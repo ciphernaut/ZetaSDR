@@ -637,6 +637,8 @@ What "the language" should give it, as a direction (not designed yet):
 - A graded surface: the same vocabulary works for today's small model through a few high-level ops and recipes, and for a stronger model through the low-level ops and graph editing, so the node does not need rewriting as models improve; the `allow` gate stays the operator's line for what any model may change.
 - The field craft as the playbook a model reads (it is already OPERATING.md), extended with worked sessions like this one written as recipes rather than prose.
 
+- **The agent's evidence side** (spec draft `docs/superpowers/specs/2026-11-19-agent-evidence-design.md`, unscheduled, three questions open for the operator in its section 12): a run auditor, a case suite scored on end states, a visible turn budget, an answer check, and several ways to one outcome on plan 42's handlers.
+
 Prerequisites already in TODO: recipes (below), the rtl_433 live decoder (spec draft `docs/superpowers/specs/2026-11-04-ism-remotes-design.md`), the layer-1 OOK fixes. Brainstorm with the operator before a spec.
 
 ## Architecture: fan-out, and the transcriber as part of its demodulator's graph (towards a ComfyUI-style editor)
