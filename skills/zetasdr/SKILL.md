@@ -214,9 +214,13 @@ Attach a job of an attachable `kind` (`transcribe`, `packets`, or a decoder row 
 
 - kind: string (JobKind: passthrough|spectrum|fm_demod|wfm_demod|am_demod|ssb_demod|aprs_decode|pocsag_decode|rds_decode|acars_decode|adsb_decode|measure|scan|identify|choose|watch|transcribe|mix|capture|packets|service|ais_decode|ble_decode|dfm_decode|dmr_decode|dvbs_ip_decode|dvbt_decode|flex_decode|gsmr_decode|hfdl_decode|lorawan_decode|lte_decode|m17_decode|m20_decode|p25_decode|rs41_decode|tetra_decode|thread_decode|vdl2_decode|video_decode|wifi_decode|wisun_decode|zigbee_decode|zwave_decode; the built-in kinds and the embedded mode rows, a node's own `schema` adds its operator rows)
 - job: string; an id from `job list`
+- language: string or null
 - stream: string or null; a voice of the job, one of its row's `voices` in `modes_list`; `null` for its main audio stream
+- service: integer or string or null
+- picture: object or null
+- sound: string or null
 
-JSON: `{"op":"job_attach","kind":"transcribe","job":"<id>","stream":null}`
+JSON: `{"op":"job_attach","kind":"transcribe","job":"<id>","language":null,"stream":null,"service":null,"picture":null,"sound":null}`
 
 CLI: `zeta job attach --kind transcribe --job <id>`
 

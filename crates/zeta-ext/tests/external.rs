@@ -582,9 +582,10 @@ fn params_take_the_mode_only() {
     let s = &stage.spec().params_schema;
     assert_eq!(stage.spec().kind, "external_decode");
     assert_eq!(stage.spec().inputs, [StreamKind::Iq, StreamKind::Audio]);
+    // Events, then a handler's packets and transport stream where it gives them.
     assert_eq!(
         stage.spec().outputs,
-        [StreamKind::Event, StreamKind::Packet]
+        [StreamKind::Event, StreamKind::Packet, StreamKind::Ts]
     );
     assert_eq!(s.get("additionalProperties"), Some(&json!(false)), "{s:?}");
     assert_eq!(s.get("required"), Some(&json!(["mode"])), "{s:?}");

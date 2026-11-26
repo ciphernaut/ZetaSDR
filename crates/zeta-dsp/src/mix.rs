@@ -79,7 +79,10 @@ pub struct MixParams {
 #[serde(deny_unknown_fields)]
 #[schemars(deny_unknown_fields)]
 pub struct MixMute {
+    /// Only this job on the channel (a service of a multiplex); `null`, or left out, is
+    /// every job on it. Left out when `null`, so a mute without one reads as before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("default" = null))]
     pub job: Option<JobId>,
     pub source: SourceId,
     pub center_hz: u64,

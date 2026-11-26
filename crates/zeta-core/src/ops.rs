@@ -454,15 +454,9 @@ pub enum Op {
     #[schemars(transform = require_attach_stream)]
     JobAttach {
         kind: JobKind,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        service: Option<ServiceSelector>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        picture: Option<ServicePicture>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        sound: Option<String>,
         job: JobId,
         /// BCP-47 language code of the speech (`en`, `de`, `pt-BR`); `null` is `en`.
-        #[serde(default, deserialize_with = "nullable_string_value")]
+        #[serde(deserialize_with = "nullable_string_value")]
         #[schemars(required, schema_with = "nullable_language")]
         language: Option<String>,
         /// The voice of `job` to read, one of its row's `voices` (`modes_list`): a DMR
@@ -474,6 +468,21 @@ pub enum Op {
         #[serde(default, deserialize_with = "nullable_string_value")]
         #[schemars(required, schema_with = "nullable_voice_schema")]
         stream: Option<String>,
+        /// `kind: service` only: the multiplex's service to decode, its `id` (a number)
+        /// or its `name` (a string), from the job's `context.ts.services`; else `null`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(schema_with = "nullable_service")]
+        service: Option<ServiceSelector>,
+        /// `kind: service` only: `{width, rate}` of its picture; `null` is 640 pixels
+        /// wide at the full rate.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(schema_with = "nullable_picture")]
+        picture: Option<ServicePicture>,
+        /// `kind: service` only: the audio track's `language`, or `off`; `null` is the
+        /// first track.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(schema_with = "nullable_sound")]
+        sound: Option<String>,
     },
     /// Retune a running job on the radio to a new band under the same id: under the
     /// source's gate its lease is moved to `center_hz`/`bandwidth_hz` (inside the current
@@ -1532,6 +1541,38 @@ fn nullable_language(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
     })
 }
 
+/// `job_attach`'s `service`: a service id or name, or `null`.
+fn nullable_service(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    schemars::json_schema!({
+        "type": ["integer", "string", "null"],
+        "minimum": 0,
+        "maximum": 65535,
+        "description": "`kind: service` only: the multiplex's service to decode, its `id` (a number) or its `name` (a string), from the job's `context.ts.services`; else `null`."
+    })
+}
+
+/// `job_attach`'s `picture`: `{width, rate}` or `null`.
+fn nullable_picture(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    schemars::json_schema!({
+        "type": ["object", "null"],
+        "additionalProperties": false,
+        "properties": {
+            "width": { "type": "integer", "minimum": 2, "maximum": 4096 },
+            "rate": { "type": "string", "enum": ["full", "half", "keys", "off"] }
+        },
+        "required": ["width", "rate"],
+        "description": "`kind: service` only: its picture's width in pixels and rate (`half`: every second frame, `keys`: key frames only, `off`: no picture); `null` is 640 pixels wide at the full rate."
+    })
+}
+
+/// `job_attach`'s `sound`: a track's language, `off`, or `null`.
+fn nullable_sound(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    schemars::json_schema!({
+        "type": ["string", "null"],
+        "description": "`kind: service` only: the audio track's `language`, or `off` for no sound; `null` is the first track."
+    })
+}
+
 /// The language a `job_attach` passing `null` transcribes.
 pub const ATTACH_LANGUAGE_DEFAULT: &str = "en";
 
@@ -1784,21 +1825,22 @@ fn require_retune_bin_hz(schema: &mut schemars::Schema) {
     }
 }
 
-/// `job_attach` requires its `stream`, after `language`, and shows no default for it;
-/// it still defaults to `null` when a request from before it leaves it out.
+/// `job_attach` requires its `language`, `stream`, `service`, `picture` and `sound`, in
+/// that order after `kind` and `job`, and shows no default for them: a strict tool lists
+/// every field. `language` must be given (if only as `null`); the others still default to
+/// `null` when a request from before them leaves them out.
 fn require_attach_stream(schema: &mut schemars::Schema) {
+    const LATER: [&str; 5] = ["language", "stream", "service", "picture", "sound"];
     if let Some(serde_json::Value::Array(req)) = schema.get_mut("required") {
-        req.retain(|f| f != "stream");
-        let at = req
-            .iter()
-            .position(|f| f == "language")
-            .map_or(req.len(), |i| i + 1);
-        req.insert(at, "stream".into());
+        req.retain(|f| !LATER.iter().any(|l| f == l));
+        req.extend(LATER.map(serde_json::Value::from));
     }
-    if let Some(serde_json::Value::Object(props)) = schema.get_mut("properties")
-        && let Some(serde_json::Value::Object(p)) = props.get_mut("stream")
-    {
-        p.remove("default");
+    if let Some(serde_json::Value::Object(props)) = schema.get_mut("properties") {
+        for name in LATER {
+            if let Some(serde_json::Value::Object(p)) = props.get_mut(name) {
+                p.remove("default");
+            }
+        }
     }
 }
 

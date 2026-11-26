@@ -724,7 +724,10 @@ fn check_units(v: &Value, defs: &Value, path: &str, seen: &mut UnitsSeen) {
                         // A feature record's `symbol_rate_line` names where the rate was read.
                         && name != "symbol_rate_line"
                         // A width rule's `center` is where to centre (`measured`, `dial`).
-                        && !(name == "center" && path.ends_with(".ModeWidthRule"));
+                        && !(name == "center" && path.ends_with(".ModeWidthRule"))
+                        // A service picture's `rate` is a word (`full`, `half`, `keys`, `off`).
+                        && !(name == "rate"
+                            && (path.ends_with(".ServicePicture") || path.ends_with(".picture")));
                     assert!(
                         !unit || name.ends_with("_hz") || name.ends_with("_baud"),
                         "{path}.{name} is a unit field without _hz/_baud"
@@ -1434,7 +1437,12 @@ fn job_attach_schema_has_a_nullable_language() {
         .filter_map(Value::as_str)
         .collect();
     req.sort();
-    assert_eq!(req, ["job", "kind", "language", "op", "stream"]);
+    assert_eq!(
+        req,
+        [
+            "job", "kind", "language", "op", "picture", "service", "sound", "stream"
+        ]
+    );
     assert_eq!(
         v["properties"]["language"]["type"],
         serde_json::json!(["string", "null"])

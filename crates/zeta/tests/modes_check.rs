@@ -1115,10 +1115,10 @@ fn the_version_probe_never_sees_the_nodes_secrets() {
         "{err}"
     );
     assert!(!err.contains("9.9.9") && !err.contains("8.8.8"), "{err}");
-    let (out, err) = run(Some("0.4.1"));
+    let (out, err) = run(Some("0.5.1"));
     assert_eq!(out.trim(), "dfm_decode@onair: skipped: no test", "{err}");
     let found = format!(
-        "zeta: handlers: onair-rx: found {} (handler onair, version 0.4.1)",
+        "zeta: handlers: onair-rx: found {} (handler onair, version 0.5.1)",
         program.display()
     );
     assert!(err.lines().any(|l| l == found), "{err}");
