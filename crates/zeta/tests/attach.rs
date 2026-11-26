@@ -109,6 +109,9 @@ async fn attach(node: &Node, job: &JobId) -> Result<OpResult, OpError> {
         kind: JobKind::Transcribe,
         job: job.clone(),
         language: None,
+        service: None,
+        picture: None,
+        sound: None,
         stream: None,
     })
     .await
@@ -571,6 +574,9 @@ async fn attach_packets(node: &Node, job: &JobId) -> JobId {
         kind: JobKind::Packets,
         job: job.clone(),
         language: None,
+        service: None,
+        picture: None,
+        sound: None,
         stream: None,
     };
     match node.apply(op).await {
@@ -1122,6 +1128,9 @@ async fn a_program_row_has_a_packet_stream_only_with_a_packets_block() {
             kind: JobKind::Packets,
             job: plain.clone(),
             language: None,
+            service: None,
+            picture: None,
+            sound: None,
             stream: None,
         })
         .await;

@@ -79,6 +79,8 @@ pub struct MixParams {
 #[serde(deny_unknown_fields)]
 #[schemars(deny_unknown_fields)]
 pub struct MixMute {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub job: Option<JobId>,
     pub source: SourceId,
     pub center_hz: u64,
 }
@@ -376,7 +378,7 @@ impl Mix {
             input.source = found.source.clone();
             input.center_hz = found.center_hz;
             let muted = self.params.muted.iter().any(|m| {
-                m.source == input.source
+                m.job.as_ref().is_none_or(|job| job == &input.job) && m.source == input.source
                     && m.center_hz.abs_diff(input.center_hz) <= CHANNEL_MATCH_HZ
             });
             if muted && !input.muted {

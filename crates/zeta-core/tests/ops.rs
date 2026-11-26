@@ -1449,6 +1449,9 @@ fn job_attach_schema_has_a_nullable_language() {
             kind: JobKind::Transcribe,
             job: JobId("j".into()),
             language: None,
+            service: None,
+            picture: None,
+            sound: None,
             stream: None,
         }
     );

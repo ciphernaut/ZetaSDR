@@ -454,9 +454,15 @@ pub enum Op {
     #[schemars(transform = require_attach_stream)]
     JobAttach {
         kind: JobKind,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        service: Option<ServiceSelector>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        picture: Option<ServicePicture>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sound: Option<String>,
         job: JobId,
         /// BCP-47 language code of the speech (`en`, `de`, `pt-BR`); `null` is `en`.
-        #[serde(deserialize_with = "nullable_string_value")]
+        #[serde(default, deserialize_with = "nullable_string_value")]
         #[schemars(required, schema_with = "nullable_language")]
         language: Option<String>,
         /// The voice of `job` to read, one of its row's `voices` (`modes_list`): a DMR
@@ -1906,6 +1912,29 @@ pub const WFM_DEEMPHASIS_US: u64 = 50;
 const FM_DEVIATION_MIN_HZ: u64 = 100;
 const FM_DEVIATION_MAX_HZ: u64 = 75_000;
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum ServiceSelector {
+    Id(u16),
+    Name(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ServicePicture {
+    pub width: u16,
+    pub rate: PictureRate,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PictureRate {
+    Full,
+    Half,
+    Keys,
+    Off,
+}
+
 /// Built-in job kinds; each expands to a graph. `fm_demod`, `wfm_demod` and
 /// `aprs_decode`, `pocsag_decode`, `rds_decode`, `acars_decode` and `adsb_decode` channelise the job band at the narrowest exact divisor of the source rate
 /// that is at least 48 kHz and at least the band; `spectrum` covers the whole
@@ -1941,6 +1970,7 @@ const FM_DEVIATION_MAX_HZ: u64 = 75_000;
 /// or any other id matching `^[a-z][a-z0-9_]*$`, which is a `Mode`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum JobKind {
+    Service,
     Passthrough,
     Spectrum,
     FmDemod,
@@ -1969,7 +1999,7 @@ pub enum JobKind {
 }
 
 /// The built-in kinds, in the order `schema` lists them: every kind but [`JobKind::Mode`].
-pub static BUILTIN_KINDS: [JobKind; 20] = [
+pub static BUILTIN_KINDS: [JobKind; 21] = [
     JobKind::Passthrough,
     JobKind::Spectrum,
     JobKind::FmDemod,
@@ -1990,6 +2020,7 @@ pub static BUILTIN_KINDS: [JobKind; 20] = [
     JobKind::Mix,
     JobKind::Capture,
     JobKind::Packets,
+    JobKind::Service,
 ];
 
 impl Serialize for JobKind {
@@ -2118,6 +2149,7 @@ impl JobKind {
             JobKind::Mix => "mix",
             JobKind::Capture => "capture",
             JobKind::Packets => "packets",
+            JobKind::Service => "service",
             JobKind::Mode(id) => &id.0,
         }
     }
@@ -2292,7 +2324,8 @@ impl JobKind {
             | JobKind::Transcribe
             | JobKind::Mix
             | JobKind::Capture
-            | JobKind::Packets => false,
+            | JobKind::Packets
+            | JobKind::Service => false,
         }
     }
 
@@ -2304,7 +2337,10 @@ impl JobKind {
     /// Whether the kind runs on another job's output (`job_attach`) rather than on the
     /// radio (`job_start`).
     pub fn attachable(&self) -> bool {
-        matches!(self, JobKind::Transcribe | JobKind::Packets)
+        matches!(
+            self,
+            JobKind::Transcribe | JobKind::Packets | JobKind::Service
+        )
     }
 
     /// Whether `plan_start` (and a set's member) may attach the kind to every job it
@@ -2664,7 +2700,7 @@ impl JobKind {
             );
         }
         Ok(match self {
-            JobKind::Transcribe | JobKind::Packets | JobKind::Mix => {
+            JobKind::Transcribe | JobKind::Packets | JobKind::Service | JobKind::Mix => {
                 unreachable!("refused above: not startable")
             }
             JobKind::AprsDecode
@@ -3692,6 +3728,11 @@ impl FrameSummary {
                 "format": format.name(),
                 "bytes": frame.len(),
             }),
+            Payload::Ts {
+                container,
+                gap,
+                data,
+            } => serde_json::json!({"container": container, "gap": gap, "bytes": data.len()}),
             Payload::Packet { link_type, data } => serde_json::json!({
                 "link_type": link_type,
                 "data": STANDARD.encode(data),
@@ -5237,7 +5278,12 @@ pub(crate) fn check_audio_policy(
 }
 
 /// The stream kinds `job_start`'s `needs` may hold: what a decoder outputs.
-const NEEDS_KINDS: [StreamKind; 3] = [StreamKind::Event, StreamKind::Packet, StreamKind::Audio];
+const NEEDS_KINDS: [StreamKind; 4] = [
+    StreamKind::Event,
+    StreamKind::Packet,
+    StreamKind::Audio,
+    StreamKind::Ts,
+];
 
 /// `job_start`'s `handler` and `needs`, before anything else is looked at: `needs` holds
 /// [`NEEDS_KINDS`] only (else `unknown` on `needs` naming them), and a kind of no mode
@@ -6406,7 +6452,20 @@ pub(crate) async fn apply(node: &Node, op: Op, transport: &str) -> Result<OpResu
             job,
             language,
             stream,
-        } => job_attach(node, kind, job, language, stream).await,
+            service,
+            picture,
+            sound,
+        } => {
+            if kind == JobKind::Service {
+                service_attach(node, job, service, picture, sound).await
+            } else if service.is_some() || picture.is_some() || sound.is_some() {
+                Err(other(
+                    "service, picture and sound apply to service attachments",
+                ))
+            } else {
+                job_attach(node, kind, job, language, stream).await
+            }
+        }
         Op::JobRetune {
             job,
             center_hz,
@@ -6884,6 +6943,136 @@ async fn job_attach(
     attach_one(node, &kind, &job, &language, stream.as_deref())
         .await
         .map(OpResult::Job)
+}
+
+async fn service_attach(
+    node: &Node,
+    job: JobId,
+    selector: Option<ServiceSelector>,
+    picture: Option<ServicePicture>,
+    sound: Option<String>,
+) -> Result<OpResult, OpError> {
+    let record = node
+        .job_list()
+        .into_iter()
+        .find(|r| r.id == job)
+        .ok_or_else(|| unknown_job(node, &job))?;
+    let input = node
+        .job_transport_stream(&job)
+        .map_err(|e| node_error(node, e))?;
+    let list = record
+        .context
+        .pointer("/ts/services")
+        .and_then(|v| v.as_array())
+        .ok_or_else(|| other("waiting for the multiplex service list"))?;
+    let choices = list
+        .iter()
+        .map(|s| format!("{} {}", s["id"], s["name"]))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let selected =
+        match selector.ok_or_else(|| other(format!("choose a service from {choices}")))? {
+            ServiceSelector::Id(id) => list
+                .iter()
+                .filter(|s| s["id"].as_u64() == Some(u64::from(id)))
+                .collect::<Vec<_>>(),
+            ServiceSelector::Name(name) => {
+                let exact: Vec<_> = list
+                    .iter()
+                    .filter(|s| s["name"].as_str() == Some(&name))
+                    .collect();
+                if exact.is_empty() {
+                    list.iter()
+                        .filter(|s| {
+                            s["name"]
+                                .as_str()
+                                .is_some_and(|n| n.to_lowercase() == name.to_lowercase())
+                        })
+                        .collect()
+                } else {
+                    exact
+                }
+            }
+        };
+    let [service] = selected.as_slice() else {
+        return Err(other(format!(
+            "unknown or ambiguous service; choose an ID from {choices}"
+        )));
+    };
+    if service["scrambled"] == true {
+        return Err(other(format!(
+            "service {} is scrambled; services: {choices}",
+            service["id"]
+        )));
+    }
+    if service["decodable"] == false {
+        return Err(other(format!("{}; services: {choices}", service["why"])));
+    }
+    if picture
+        .as_ref()
+        .is_some_and(|p| !(2..=4096).contains(&p.width))
+    {
+        return Err(other("picture width must be 2 to 4096 pixels"));
+    }
+    let audio = service["audio"]
+        .as_array()
+        .ok_or_else(|| other("invalid service audio list"))?;
+    let audio_pid = match sound.as_deref() {
+        Some("off") => None,
+        Some(lang) => Some(
+            audio
+                .iter()
+                .find(|a| a["language"] == lang)
+                .ok_or_else(|| other(format!("no audio track for {lang}")))?["pid"]
+                .clone(),
+        ),
+        None => audio.first().map(|a| a["pid"].clone()),
+    };
+    let has_video = service["video"].is_object()
+        && !picture.as_ref().is_some_and(|p| p.rate == PictureRate::Off);
+    if !has_video && audio_pid.is_none() {
+        return Err(other("service selection has no picture or sound"));
+    }
+    let stages = [
+        (
+            crate::stream_in::STREAM_IN_KIND,
+            serde_json::json!({"job":job,"stream":input,"kind":"ts"}),
+        ),
+        ("ts_service", serde_json::json!({"service":service["id"]})),
+        (
+            "av_decode",
+            serde_json::json!({"service":service["id"],"name":service["name"],"video":has_video,"audio_pid":audio_pid,"picture":picture}),
+        ),
+    ];
+    let nodes: Vec<_> = stages
+        .into_iter()
+        .map(|(kind, params)| GraphNode {
+            id: NodeId::new(),
+            kind: kind.into(),
+            params,
+        })
+        .collect();
+    let edges = nodes
+        .windows(2)
+        .map(|w| Edge {
+            from: w[0].id.clone(),
+            to: w[1].id.clone(),
+            kind: StreamKind::Ts,
+        })
+        .collect();
+    node.job_attach(
+        "service",
+        &job,
+        None,
+        Graph {
+            id: GraphId::new(),
+            nodes,
+            edges,
+        },
+    )
+    .await
+    .map(OpResult::Job)
+    .map_err(|e| node_error(node, e))
 }
 
 /// The load warning `plan_start` gives when more jobs of the attached `kind` run than

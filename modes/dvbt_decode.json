@@ -1,6 +1,7 @@
 {
   "id": "dvbt_decode",
   "name": "DVB-T digital television (signalling)",
+  "content": "broadcast",
   "family": "tv",
   "band": { "bandwidth_hz": 8000000, "centers_hz": [], "range_hz": [174000000, 862000000], "min_hz": 5000000 },
   "modulation": ["ofdm"],

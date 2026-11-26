@@ -71,6 +71,7 @@ pub enum StreamKind {
     Event,
     Sink,
     Packet,
+    Ts,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

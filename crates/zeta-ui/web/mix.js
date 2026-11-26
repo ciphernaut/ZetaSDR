@@ -59,7 +59,7 @@ const CHANNEL_MATCH_HZ = 1_000; // zeta_core::plans::CHANNEL_MATCH_HZ
 const mixNode = (mix) => ((mix.graph && mix.graph.nodes) || []).find((n) => n.kind === "mix");
 
 export function mixCovering(job, jobs, playingId) {
-  if (!job || job.input || !DEMOD_KINDS.includes(job.kind)) return null;
+  if (!job || (job.kind !== "service" && (job.input || !DEMOD_KINDS.includes(job.kind)))) return null;
   const covering = (jobs || []).filter((j) => {
     const node = j.kind === "mix" ? mixNode(j) : null;
     const sources = node && node.params ? node.params.sources : undefined;
@@ -69,7 +69,7 @@ export function mixCovering(job, jobs, playingId) {
 }
 
 const sameChannel = (m, job) =>
-  m.source === job.source && Math.abs(m.center_hz - job.tuning.center_hz) <= CHANNEL_MATCH_HZ;
+  (!m.job || m.job === job.id) && m.source === job.source && Math.abs(m.center_hz - job.tuning.center_hz) <= CHANNEL_MATCH_HZ;
 
 export function isMuted(job, mix) {
   const node = mixNode(mix);
@@ -82,7 +82,7 @@ export function muteOp(job, mixId, read, on) {
   const kept = ((node.params && node.params.muted) || []).filter((m) => !sameChannel(m, job));
   node.params = {
     ...(node.params || {}),
-    muted: on ? [...kept, { source: job.source, center_hz: job.tuning.center_hz }] : kept,
+    muted: on ? [...kept, { source: job.source, center_hz: job.tuning.center_hz, ...(job.kind === "service" ? { job: job.id } : {}) }] : kept,
   };
   return { op: "graph_put", job: mixId, graph };
 }

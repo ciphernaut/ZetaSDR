@@ -125,6 +125,7 @@ pub(crate) fn kind_name(k: StreamKind) -> &'static str {
         StreamKind::Event => "event",
         StreamKind::Sink => "sink",
         StreamKind::Packet => "packet",
+        StreamKind::Ts => "ts",
     }
 }
 
@@ -317,7 +318,9 @@ pub fn encode_frame(f: &Frame, protocol: u32) -> Result<Vec<u8>, WireError> {
                 .map_err(WireError::VideoMismatch)?;
             frame.to_vec()
         }
-        Payload::Sink(_) | Payload::Packet { .. } => return Err(WireError::KindNotCarried(kind)),
+        Payload::Sink(_) | Payload::Ts { .. } | Payload::Packet { .. } => {
+            return Err(WireError::KindNotCarried(kind));
+        }
     };
     let mut summary = FrameSummary::from_frame(f);
     summary.kind = kind;
@@ -505,7 +508,7 @@ async fn read_frame<R: AsyncRead + Unpin>(r: &mut R, protocol: u32) -> Result<Fr
             let n = p.frame;
             (Shape::Video(p), n, 1)
         }
-        k @ (StreamKind::Video | StreamKind::Sink | StreamKind::Packet) => {
+        k @ (StreamKind::Video | StreamKind::Sink | StreamKind::Packet | StreamKind::Ts) => {
             return Err(WireError::KindNotCarried(k));
         }
     };

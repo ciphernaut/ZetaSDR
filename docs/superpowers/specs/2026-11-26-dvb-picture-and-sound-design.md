@@ -585,7 +585,7 @@ is working software.
 - The mix's mute key change and its effect on stored mutes.
 - The thresholds of 5.5 (three seconds, a minute, ten minutes), set by trying.
 
-## 11. Open questions for the operator
+## 11. Operator decisions (questions 1–9 open)
 
 1. **Decode on the node, at a reduced size (recommended), or the browser's own decoder first?**
    Designed to: the node decodes, 640 wide. The alternative gives a full-resolution picture for
@@ -615,5 +615,5 @@ is working software.
 9. **Is the mark format (null packets with a tag) acceptable in a stream a recording keeps?**
    Recommended: yes, every reader ignores null packets. The alternative is marks on the event
    pipe, which cannot be ordered against the bytes.
-10. **`dvbt-rx` 0.2.0 (part M): wanted, or is OnAir enough for pictures?** Without it the DVB-T
-    row has one handler that can show a picture.
+10. **Defer picture support in `dvbt-rx` 0.2.0 (part M).** Operator decision, 2026-11-26.
+    The first plan uses OnAir for DVB-T picture and sound.

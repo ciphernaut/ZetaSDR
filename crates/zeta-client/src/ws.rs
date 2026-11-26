@@ -308,5 +308,6 @@ pub(crate) fn kind_name(kind: StreamKind) -> &'static str {
         StreamKind::Event => "event",
         StreamKind::Sink => "sink",
         StreamKind::Packet => "packet",
+        StreamKind::Ts => "ts",
     }
 }

@@ -1823,6 +1823,9 @@ async fn watch_is_neither_elastic_nor_attachable() {
         kind: JobKind::Watch,
         job: JobId::new(),
         language: None,
+        service: None,
+        picture: None,
+        sound: None,
         stream: None,
     };
     let e = node.apply(op).await.unwrap_err();

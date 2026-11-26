@@ -67,7 +67,12 @@ impl StreamInStage {
             spec: StageSpec {
                 kind: STREAM_IN_KIND,
                 inputs: vec![],
-                outputs: vec![StreamKind::Audio, StreamKind::Packet, StreamKind::Iq],
+                outputs: vec![
+                    StreamKind::Audio,
+                    StreamKind::Packet,
+                    StreamKind::Iq,
+                    StreamKind::Ts,
+                ],
                 params_schema: schemars::schema_for!(StreamInParams),
             },
         }
@@ -112,7 +117,7 @@ impl Stage for StreamInStage {
             .map_err(|e| StageError::Failed(format!("stream_in params: {e}")))?;
         if !matches!(
             p.kind,
-            StreamKind::Audio | StreamKind::Packet | StreamKind::Iq
+            StreamKind::Audio | StreamKind::Packet | StreamKind::Iq | StreamKind::Ts
         ) {
             return Err(StageError::Failed(format!(
                 "stream_in: only audio, packet and iq streams can be attached, not {}",
@@ -252,7 +257,12 @@ mod tests {
         let stage = StreamInStage::new();
         assert_eq!(
             stage.spec().outputs,
-            [StreamKind::Audio, StreamKind::Packet, StreamKind::Iq]
+            [
+                StreamKind::Audio,
+                StreamKind::Packet,
+                StreamKind::Iq,
+                StreamKind::Ts
+            ]
         );
         assert_eq!(stage.outputs_for(&params), [StreamKind::Packet]);
         let (b, o) = (bus.clone(), out.clone());

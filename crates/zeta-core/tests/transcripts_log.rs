@@ -332,6 +332,9 @@ async fn attach(node: &Node, input: &JobId, stream: Option<&str>) -> JobId {
             kind: JobKind::Transcribe,
             job: input.clone(),
             language: None,
+            service: None,
+            picture: None,
+            sound: None,
             stream: stream.map(String::from),
         })
         .await

@@ -139,6 +139,22 @@ pub fn encode_frame(
     format.check_body(width, height, body.len())?;
     let channels = match format {
         VideoFormat::Png => return Ok((body.to_vec(), width, height)),
+        VideoFormat::Jpeg => {
+            let mut decoder = jpeg_decoder::Decoder::new(body);
+            decoder.set_max_decoding_buffer_size(64 * 1024 * 1024);
+            decoder.read_info().map_err(|e| e.to_string())?;
+            let info = decoder.info().ok_or("missing JPEG header")?;
+            if (u32::from(info.width), u32::from(info.height)) != (width, height) {
+                return Err("JPEG dimensions differ from the stream header".into());
+            }
+            let format = match info.pixel_format {
+                jpeg_decoder::PixelFormat::RGB24 => VideoFormat::Rgb8,
+                jpeg_decoder::PixelFormat::L8 => VideoFormat::Gray8,
+                _ => return Err("unsupported JPEG pixel format".into()),
+            };
+            let pixels = decoder.decode().map_err(|e| e.to_string())?;
+            return encode_frame(width, height, format, &pixels, profile);
+        }
         VideoFormat::Gray8 => 1,
         VideoFormat::Rgb8 => 3,
     };

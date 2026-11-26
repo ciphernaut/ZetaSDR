@@ -204,6 +204,20 @@ def read_wav_header(src, out) -> bool:
     return True
 
 
+def transport(port, path):
+    """Split the synthetic multiplex across unaligned TCP writes and keep it open."""
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", port))
+        listener.listen(1)
+        client, _ = listener.accept()
+        with client, open(path, "rb") as fixture:
+            while block := fixture.read(1901):
+                client.sendall(block)
+                time.sleep(.002)
+            while client.recv(1):
+                pass
+
+
 def main() -> int:
     args = sys.argv[1:]
     lines = os.environ.get("FAKE_LINES", "")
@@ -221,6 +235,10 @@ def main() -> int:
         repeat = int(args[args.index("--repeat-bytes") + 1])
     next_at = 0
 
+    if "--ts-port" in args:
+        port = int(args[args.index("--ts-port") + 1])
+        path = args[args.index("--ts-file") + 1]
+        threading.Thread(target=transport, args=(port, path), daemon=True).start()
     start_pcap(args)
     out = sys.stdout.buffer
     if via.startswith("tcp:"):

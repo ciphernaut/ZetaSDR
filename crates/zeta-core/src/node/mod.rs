@@ -519,7 +519,7 @@ impl JobOutput {
 /// talking) or a held job ([`JobRecord::held`]: the mix takes it in at its first poll
 /// after the hold lifts).
 fn mixable(rec: &JobRecord) -> bool {
-    rec.input.is_none()
+    (rec.input.is_none() || rec.kind == JobKind::Service.name())
         && rec.owner.is_none()
         && rec.replay.is_none()
         && rec.held.is_none()
@@ -1314,6 +1314,22 @@ impl Inner {
             .channel
             .clone()
             .ok_or_else(|| NodeError::NoChannelStream(job.clone()))
+    }
+
+    fn transport_stream(&self, job: &JobId) -> Result<StreamId, NodeError> {
+        let jobs = self.jobs.lock().unwrap();
+        let e = jobs
+            .get(job)
+            .ok_or_else(|| NodeError::UnknownJob(job.clone()))?;
+        if e.record.state != JobState::Running {
+            return Err(NodeError::InputNotRunning(job.clone()));
+        }
+        e.outputs
+            .iter()
+            .rev()
+            .find(|o| o.kind == StreamKind::Ts)
+            .map(|o| o.id.clone())
+            .ok_or_else(|| NodeError::Other(format!("job {} has no transport stream", job.0)))
     }
 
     /// The packet stream an attached job reads from `job`: its last packet output stream
@@ -3389,6 +3405,10 @@ impl Node {
     /// The packet stream a job attached to `job` would read: the last packet output
     /// stream in `job`'s graph order. `InputNotRunning` as [`Node::job_audio_stream`],
     /// `NoPacketStream` when it outputs no packets.
+    pub fn job_transport_stream(&self, job: &JobId) -> Result<StreamId, NodeError> {
+        self.inner.transport_stream(job)
+    }
+
     pub fn job_packet_stream(&self, job: &JobId) -> Result<StreamId, NodeError> {
         self.inner.packet_stream(job)
     }

@@ -14,6 +14,12 @@ use tokio::sync::broadcast;
 use crate::port::IqBlock;
 use crate::types::{Hz, Provenance, SourceId, Span, StreamId, StreamKind, Timestamp};
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum TransportContainer {
+    Mpegts,
+}
+
 #[derive(Clone, Debug)]
 pub enum Payload {
     Iq(IqBlock),
@@ -32,6 +38,11 @@ pub enum Payload {
         height: u32,
         format: VideoFormat,
         frame: Arc<[u8]>,
+    },
+    Ts {
+        container: TransportContainer,
+        gap: bool,
+        data: Arc<[u8]>,
     },
     Text(String),
     Event(serde_json::Value),
@@ -131,6 +142,7 @@ pub enum VideoFormat {
     Gray8,
     /// A PNG file; the header's dimensions are the frame's.
     Png,
+    Jpeg,
 }
 
 impl VideoFormat {
@@ -140,6 +152,7 @@ impl VideoFormat {
             VideoFormat::Rgb8 => "rgb8",
             VideoFormat::Gray8 => "gray8",
             VideoFormat::Png => "png",
+            VideoFormat::Jpeg => "jpeg",
         }
     }
 
@@ -150,11 +163,11 @@ impl VideoFormat {
         let want = match self {
             VideoFormat::Rgb8 => pixels * 3,
             VideoFormat::Gray8 => pixels,
-            VideoFormat::Png => {
+            VideoFormat::Png | VideoFormat::Jpeg => {
                 return if len > 0 {
                     Ok(())
                 } else {
-                    Err("png video frame has an empty body".into())
+                    Err(format!("{} video frame has an empty body", self.name()))
                 };
             }
         };
@@ -175,6 +188,7 @@ impl Payload {
             Payload::Iq(_) => StreamKind::Iq,
             Payload::Audio { .. } => StreamKind::Audio,
             Payload::Video { .. } => StreamKind::Video,
+            Payload::Ts { .. } => StreamKind::Ts,
             Payload::Text(_) => StreamKind::Text,
             Payload::Event(_) => StreamKind::Event,
             Payload::Sink(_) => StreamKind::Sink,
@@ -320,6 +334,11 @@ impl StreamBus {
                 return;
             }
             if matches!(frame.payload, Payload::Audio { channels: 0, .. }) {
+                self.dropped.fetch_add(1, Ordering::Relaxed);
+                return;
+            }
+            if matches!(&frame.payload, Payload::Ts { data, .. } if data.is_empty() || data.len() > 65536 || !data.len().is_multiple_of(188))
+            {
                 self.dropped.fetch_add(1, Ordering::Relaxed);
                 return;
             }

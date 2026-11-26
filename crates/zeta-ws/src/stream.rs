@@ -360,6 +360,9 @@ fn video_message(f: &Frame, profile: &VideoProfile) -> Result<Vec<u8>, String> {
     else {
         return Err("not a video frame".to_string());
     };
+    if *format == VideoFormat::Jpeg && profile.name != "thumb" {
+        return envelope(f);
+    }
     let (png, width, height) = encode_frame(*width, *height, *format, frame, profile)?;
     envelope(&Frame::new(
         f.stream.clone(),

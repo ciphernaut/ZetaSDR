@@ -157,12 +157,14 @@ impl Access {
 pub enum Content {
     // No variant doc, as on `Access`: it would turn the schema into a `oneOf`.
     NetworkTraffic,
+    Broadcast,
 }
 
 impl Content {
     /// The word as the row file and the job's context spell it.
     pub fn word(self) -> &'static str {
         match self {
+            Content::Broadcast => "broadcast",
             Content::NetworkTraffic => "network_traffic",
         }
     }
@@ -786,10 +788,34 @@ pub struct ProgramBlock {
     /// stream; `null` when it gives none.
     #[serde(default)]
     pub packets: Option<ProgramPackets>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transport: Option<ProgramTransport>,
     /// The least version the program must report, asked by running it once at the probe;
     /// `null` for no floor (the program is only looked up).
     #[serde(default)]
     pub version: Option<VersionProbe>,
+}
+
+/// A raw transport stream served by a handler on loopback.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ProgramTransport {
+    pub via: OutputVia,
+    pub port: String,
+    pub container: crate::stream::TransportContainer,
+}
+
+impl ProgramBlock {
+    pub fn outputs(&self) -> Vec<StreamKind> {
+        let mut outputs = vec![StreamKind::Event];
+        if self.packets.is_some() {
+            outputs.push(StreamKind::Packet);
+        }
+        if self.transport.is_some() {
+            outputs.push(StreamKind::Ts);
+        }
+        outputs
+    }
 }
 
 /// How to ask a program its version, and the least one it must report: the probe runs it
@@ -1196,7 +1222,9 @@ const GRAPH_PLACEHOLDERS: [(&str, u64); 3] = [
     ("$out_rate_hz", 48_000),
 ];
 /// The placeholders a program's `args` may use.
-const PROGRAM_PLACEHOLDERS: [&str; 7] = [
+const PROGRAM_PLACEHOLDERS: [&str; 9] = [
+    "$ts_port",
+    "$width_hz",
     "$port",
     "$packet_port",
     "$rate_hz",
@@ -1255,7 +1283,10 @@ fn bad_word_field(text: &str) -> Option<String> {
     }
     if let Some(c) = v.get("content")
         && !c.is_null()
-        && word(c, &[Content::NetworkTraffic.word()])
+        && word(
+            c,
+            &[Content::NetworkTraffic.word(), Content::Broadcast.word()],
+        )
     {
         return Some("content".into());
     }
@@ -2021,6 +2052,23 @@ pub(crate) fn validate_program(p: &ProgramBlock) -> Result<(), RowError> {
     }
     if let Some(v) = &p.version {
         validate_version(v, "decoder.version")?;
+    }
+    let names_ts = p.args.iter().any(|a| placeholders(a).contains(&"$ts_port"));
+    if let Some(t) = &p.transport {
+        if t.via != OutputVia::Tcp {
+            return Err(RowError::new("decoder.transport.via", "expected tcp"));
+        }
+        if t.port != "$ts_port" || !names_ts {
+            return Err(RowError::new(
+                "decoder.transport.port",
+                "expected $ts_port in the declaration and arguments",
+            ));
+        }
+    } else if names_ts {
+        return Err(RowError::new(
+            "decoder.args",
+            "$ts_port requires a transport declaration",
+        ));
     }
     match &p.packets {
         Some(packets) => validate_packets(packets, p.output.via, &p.args),

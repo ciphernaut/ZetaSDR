@@ -186,7 +186,7 @@ fn check_hello(kind: &str, h: &Hello) -> Result<schemars::Schema, String> {
     }
     for (side, kinds) in [("input", &h.inputs), ("output", &h.outputs)] {
         if let Some(k) = kinds.iter().find(|k| match k {
-            StreamKind::Sink | StreamKind::Packet => true,
+            StreamKind::Sink | StreamKind::Packet | StreamKind::Ts => true,
             StreamKind::Video => h.protocol < 2,
             _ => false,
         }) {

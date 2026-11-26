@@ -284,6 +284,9 @@ async fn attach(node: &Node, input: &JobId) -> JobId {
         kind: JobKind::Transcribe,
         job: input.clone(),
         language: None,
+        service: None,
+        picture: None,
+        sound: None,
         stream: None,
     };
     job_of(node, op).await.unwrap()

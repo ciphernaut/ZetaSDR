@@ -491,6 +491,9 @@ async fn an_attached_job_comes_back_with_its_input() {
         kind: JobKind::Transcribe,
         job: input.clone(),
         language: None,
+        service: None,
+        picture: None,
+        sound: None,
         stream: None,
     };
     let attached = match node.apply(op).await {
@@ -540,6 +543,9 @@ async fn a_held_fault_does_not_wait_for_a_job_with_no_forwarder() {
         kind: JobKind::Transcribe,
         job: idle.clone(),
         language: None,
+        service: None,
+        picture: None,
+        sound: None,
         stream: None,
     };
     let attached = match node.apply(op).await {

@@ -203,10 +203,7 @@ pub fn outputs(row: &ModeRow, stages: &StageRegistry) -> Vec<StreamKind> {
         None => return Vec::new(),
         Some(Decoder::Graph { nodes, edges, .. }) => (nodes, edges),
         Some(Decoder::Frame(_)) => return vec![StreamKind::Event, StreamKind::Packet],
-        Some(Decoder::Program(p)) if p.packets.is_some() => {
-            return vec![StreamKind::Event, StreamKind::Packet];
-        }
-        Some(Decoder::Program(_)) => return vec![StreamKind::Event],
+        Some(Decoder::Program(p)) => return p.outputs(),
         Some(Decoder::Builtin(_)) => {
             return if row.protocol == "squelch" {
                 vec![StreamKind::Audio, StreamKind::Event]

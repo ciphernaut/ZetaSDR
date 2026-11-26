@@ -80,6 +80,8 @@ use zeta_dsp::resample::Resampler;
 use crate::packet_parsers::{PacketParser, Parsed};
 use crate::proc::{self, AbortOnDrop, EXIT_GRACE, LINE_MAX, Pipes, Proc, lock};
 
+mod transport;
+
 /// The stage kind.
 pub const EXTERNAL_DECODE_KIND: &str = "external_decode";
 /// How long the child has to open its output port, and how often it is tried.
@@ -146,7 +148,7 @@ impl ExternalDecodeStage {
             spec: StageSpec {
                 kind: EXTERNAL_DECODE_KIND,
                 inputs: vec![StreamKind::Iq, StreamKind::Audio],
-                outputs: vec![StreamKind::Event, StreamKind::Packet],
+                outputs: vec![StreamKind::Event, StreamKind::Packet, StreamKind::Ts],
                 params_schema: schemars::schema_for!(ExternalParams),
             },
             modes: handle,
@@ -301,20 +303,16 @@ impl Stage for ExternalDecodeStage {
     fn outputs_for(&self, params: &serde_json::Value) -> Vec<StreamKind> {
         let mode = params.get("mode").and_then(Value::as_str);
         let handler = params.get("handler").and_then(Value::as_str);
-        let packets = mode.zip(self.modes.get()).is_some_and(|(id, reg)| {
-            let block = match handler {
+        mode.zip(self.modes.get())
+            .and_then(|(id, reg)| match handler {
                 Some(h) => reg.program_block(id, h),
                 None => reg.get(id).and_then(|m| match &m.row.decoder {
                     Some(Decoder::Program(b)) => Some(b.clone()),
                     _ => None,
                 }),
-            };
-            block.is_some_and(|b| b.packets.is_some())
-        });
-        match packets {
-            true => vec![StreamKind::Event, StreamKind::Packet],
-            false => vec![StreamKind::Event],
-        }
+            })
+            .map(|block| block.outputs())
+            .unwrap_or_else(|| vec![StreamKind::Event])
     }
 
     async fn run(
@@ -428,15 +426,20 @@ pub async fn run_row(
     let uses_port =
         block.output.via == OutputVia::Tcp || block.args.iter().any(|a| a.contains("$port"));
     let port = match uses_port {
-        true => free_port(0).map_err(|e| fail(format!("no free loopback port: {e}")))?,
+        true => free_port(&[]).map_err(|e| fail(format!("no free loopback port: {e}")))?,
         false => 0,
     };
     let packets_via = block.packets.as_ref().map(|p| p.via);
     let uses_packet_port = packets_via == Some(OutputVia::Tcp)
         || block.args.iter().any(|a| a.contains("$packet_port"));
     let packet_port = match uses_packet_port {
-        true => free_port(port).map_err(|e| fail(format!("no free loopback port: {e}")))?,
+        true => free_port(&[port]).map_err(|e| fail(format!("no free loopback port: {e}")))?,
         false => 0,
+    };
+    let ts_port = if block.transport.is_some() {
+        free_port(&[port, packet_port]).map_err(|e| fail(format!("no free transport port: {e}")))?
+    } else {
+        0
     };
     // The fifo's directory lives as long as the run.
     let fifo_dir = match block.input.via {
@@ -459,7 +462,7 @@ pub async fn run_row(
     }
     let args = substitute(
         block,
-        (port, packet_port),
+        (port, packet_port, ts_port),
         (center_hz, p.bandwidth_hz),
         fifo.as_deref(),
     );
@@ -491,6 +494,7 @@ pub async fn run_row(
     };
 
     let last_prov = Arc::new(Mutex::new(None));
+    let origin = Arc::new(std::sync::OnceLock::new());
     // Set by the feed before it drops its writer, so a child exiting on that EOF is
     // seen as a clean end even before the writer task's result is.
     let input_done = Arc::new(AtomicBool::new(false));
@@ -503,6 +507,7 @@ pub async fn run_row(
         rx,
         first,
         sink,
+        origin: origin.clone(),
         last_prov: last_prov.clone(),
         input_done: input_done.clone(),
     };
@@ -571,6 +576,22 @@ pub async fn run_row(
             Some(AbortOnDrop(tokio::spawn(reader.run(source))))
         }
     };
+    let mut ts_task = block.transport.as_ref().map(|_| {
+        let reader = transport::TransportReader {
+            out: outputs
+                .get(1 + usize::from(block.packets.is_some()))
+                .cloned(),
+            events: out.clone(),
+            bus: bus.clone(),
+            notes: notes.clone(),
+            source: ctx.source.clone(),
+            last_prov: last_prov.clone(),
+            origin,
+            rate: block.input.rate_hz,
+            input_done: input_done.clone(),
+        };
+        AbortOnDrop(tokio::spawn(reader.run(ts_port)))
+    });
     let mut writer = match (early, feed) {
         (Some(w), _) => w,
         (None, Some(f)) => AbortOnDrop(tokio::spawn(f.run())),
@@ -610,6 +631,13 @@ pub async fn run_row(
             _ = cancel.cancelled() => {}
         }
     }
+    if let (Ok(()), Some(task)) = (&result, ts_task.as_mut()) {
+        tokio::select! {
+            _ = tokio::time::timeout(DRAIN, &mut task.0) => {}
+            _ = cancel.cancelled() => {}
+        }
+    }
+    drop(ts_task);
     drop(packet_task);
     proc::reap(&mut child, id).await;
     drop(fifo_dir);
@@ -702,7 +730,7 @@ async fn pump(
 /// `$center_khz`, `$bandwidth_hz` and `$fifo` substituted.
 fn substitute(
     block: &ProgramBlock,
-    (port, packet_port): (u16, u16),
+    (port, packet_port, ts_port): (u16, u16, u16),
     (center_hz, bandwidth_hz): (u64, u64),
     fifo: Option<&Path>,
 ) -> Vec<String> {
@@ -712,6 +740,8 @@ fn substitute(
         .iter()
         .map(|a| {
             a.replace("$packet_port", &packet_port.to_string())
+                .replace("$ts_port", &ts_port.to_string())
+                .replace("$width_hz", &bandwidth_hz.to_string())
                 .replace("$port", &port.to_string())
                 .replace("$rate_hz", &block.input.rate_hz.to_string())
                 .replace("$bandwidth_hz", &bandwidth_hz.to_string())
@@ -1004,13 +1034,13 @@ async fn sleep_until(deadline: Option<Instant>) {
 
 /// A loopback port free at the time of asking, other than `besides` (a port already
 /// picked for the run; 0 for none).
-fn free_port(besides: u16) -> io::Result<u16> {
+fn free_port(besides: &[u16]) -> io::Result<u16> {
     // Each listener is held until the answer, so the OS hands out a fresh port each try.
     let mut held = Vec::new();
     loop {
         let l = std::net::TcpListener::bind("127.0.0.1:0")?;
         let port = l.local_addr()?.port();
-        if port != besides {
+        if !besides.contains(&port) {
             return Ok(port);
         }
         held.push(l);
@@ -1167,6 +1197,7 @@ struct Feed {
     first: Option<Frame>,
     sink: Sink,
     last_prov: Arc<Mutex<Option<Provenance>>>,
+    origin: Arc<std::sync::OnceLock<Timestamp>>,
     input_done: Arc<AtomicBool>,
 }
 
@@ -1219,6 +1250,7 @@ impl Feed {
                 Ok(b) => b,
                 Err(e) => return FeedEnd::Failed(e),
             };
+            self.origin.get_or_init(|| frame.provenance.span.start_ns);
             *lock(&self.last_prov) = Some(frame.provenance.clone());
             if let Some(h) = self.header.take()
                 && w.write_all(&h).await.is_err()
@@ -1590,7 +1622,7 @@ mod tests {
         assert_eq!(
             substitute(
                 &block,
-                (30_005, 30_006),
+                (30_005, 30_006, 30_007),
                 (1_090_000_000, 0),
                 Some(Path::new("/run/x/input"))
             ),
@@ -1614,7 +1646,7 @@ mod tests {
         };
         block.args = ["$center_khz", "$center_hz"].map(String::from).to_vec();
         assert_eq!(
-            substitute(&block, (0, 0), (8_942_500, 0), None),
+            substitute(&block, (0, 0, 0), (8_942_500, 0), None),
             ["8942.5", "8942500"]
         );
     }

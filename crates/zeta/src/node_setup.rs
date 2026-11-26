@@ -67,6 +67,8 @@ pub fn registry(
     let mut registry = StageRegistry::new();
     registry.register(Arc::new(PassthroughStage::new()));
     registry.register(Arc::new(StreamInStage::new()));
+    registry.register(Arc::new(zeta_core::ts_service::TsServiceStage::default()));
+    registry.register(Arc::new(zeta_ext::av_decode::AvDecodeStage::default()));
     registry.register(Arc::new(PacketCaptureStage::new()));
     zeta_dsp::register_all(&mut registry);
     registry.register(Arc::new(TranscribeStage::new(speech, TRANSCRIBE_TIMEOUT)));

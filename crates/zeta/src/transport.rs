@@ -264,6 +264,20 @@ async fn stream_save(
     };
     let dim = |k: &str| header.payload[k].as_u64().unwrap_or(0) as u32;
     let (width, height) = (dim("width"), dim("height"));
+    let png = if header.payload["format"] == "jpeg" {
+        match zeta_vrt::video::encode_frame(
+            width,
+            height,
+            zeta_core::stream::VideoFormat::Jpeg,
+            &png,
+            &zeta_vrt::video::SHARP,
+        ) {
+            Ok((png, _, _)) => png,
+            Err(e) => return usage(&e),
+        }
+    } else {
+        png
+    };
     if let Err(e) = std::fs::write(path, &png) {
         return usage(&format!("{}: {e}", path.display()));
     }

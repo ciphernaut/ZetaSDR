@@ -1027,6 +1027,7 @@ pub enum HandlerPolicyCmd {
 /// `job start --needs`: a stream kind the job must output.
 #[derive(Clone, Copy, Debug, ValueEnum)]
 pub enum NeedArg {
+    Ts,
     Event,
     Packet,
     Audio,
@@ -1036,6 +1037,7 @@ impl From<NeedArg> for StreamKind {
     fn from(n: NeedArg) -> Self {
         match n {
             NeedArg::Event => StreamKind::Event,
+            NeedArg::Ts => StreamKind::Ts,
             NeedArg::Packet => StreamKind::Packet,
             NeedArg::Audio => StreamKind::Audio,
         }
@@ -1510,6 +1512,15 @@ pub enum JobCmd {
         /// slot2); absent = the job's main audio stream
         #[arg(long, value_name = "ROLE")]
         stream: Option<String>,
+        /// Multiplex service ID or name.
+        #[arg(long)]
+        service: Option<String>,
+        /// Service picture settings as JSON.
+        #[arg(long, value_parser = parse_service_picture)]
+        picture: Option<zeta_core::ops::ServicePicture>,
+        /// Audio language, or off.
+        #[arg(long)]
+        sound: Option<String>,
     },
     /// Move a running job to another band under the same id (its attached jobs follow)
     Retune {
@@ -2131,7 +2142,17 @@ impl Command {
                 job,
                 language,
                 stream,
+                service,
+                picture,
+                sound,
             }) => Op::JobAttach {
+                service: service.map(|s| {
+                    s.parse()
+                        .map(zeta_core::ops::ServiceSelector::Id)
+                        .unwrap_or_else(|_| zeta_core::ops::ServiceSelector::Name(s))
+                }),
+                picture,
+                sound,
                 kind,
                 job: JobId(job),
                 language,
@@ -3167,6 +3188,9 @@ mod cli_attach_tests {
                 kind: JobKind::from_name("rds_decode").unwrap(),
                 job: JobId("J1".into()),
                 language: None,
+                service: None,
+                picture: None,
+                sound: None,
                 stream: None,
             }
         );
@@ -3186,6 +3210,9 @@ mod cli_attach_tests {
                 kind: JobKind::Transcribe,
                 job: JobId("J1".into()),
                 language: Some("de".into()),
+                service: None,
+                picture: None,
+                sound: None,
                 stream: Some("slot2".into()),
             }
         );
@@ -3195,6 +3222,9 @@ mod cli_attach_tests {
                 kind: JobKind::Packets,
                 job: JobId("J1".into()),
                 language: None,
+                service: None,
+                picture: None,
+                sound: None,
                 stream: None,
             }
         );
@@ -3297,4 +3327,8 @@ mod cli_step_two_tests {
         let c = tried(&["a", "b"], &[1, 2, 3], &["b"]);
         assert_eq!(step_two_line(&c).as_deref(), Some("step 2: a, b, no frame"));
     }
+}
+
+fn parse_service_picture(s: &str) -> Result<zeta_core::ops::ServicePicture, String> {
+    serde_json::from_str(s).map_err(|e| e.to_string())
 }

@@ -12,7 +12,59 @@
 //   mountVideo(api, {panes, view, el, jobs, shownSource}) -> Video   jobs(): every source's
 //       job_list; shownSource(): the waterfall's (overlays.js hands over its lock events;
 //       while shown, each other source with a video job has its event feed subscribed)
-//     eligible()   any running video_decode job;  openThumb(jobId, canvas) / closeThumb(jobId)
+//     eligible()   any running video_decode job;  multiplexes = () => (this.jobs() || []).filter(j =>
+    j.state?.status === "running" && Array.isArray(j.context?.ts?.services));
+
+  renderServices() {
+    const multiplexes = this.multiplexes();
+    const key = JSON.stringify(multiplexes.map(j => [j.id,j.context.ts.services,this.pendingSwitch.has(j.id)]));
+    if (this.pickerKey === key) return;
+    this.pickerKey = key;
+    this.picker.replaceChildren();
+    for (const mux of multiplexes) {
+      const group = make("fieldset", "multiplex-services");
+      const legend = make("legend", "");
+      legend.textContent = mux.source + " · " + mhz(mux);
+      group.append(legend);
+      for (const service of mux.context.ts.services) {
+        const name = service.name || String(service.id);
+        for (const add of [false,true]) {
+          const button = make("button", "video-service");
+          button.type = "button";
+          button.textContent = add ? "+" : name;
+          button.title = service.why || (service.scrambled ? "scrambled" : (add ? "Add " : "Watch ") + name);
+          button.disabled = this.pendingSwitch.has(mux.id) || service.scrambled || service.decodable === false;
+          button.onclick = e => this.watchService(mux.id, service.id, add || e.shiftKey || e.ctrlKey || e.metaKey);
+          group.append(button);
+        }
+      }
+      this.picker.append(group);
+    }
+    this.picker.hidden = !multiplexes.length;
+  }
+
+  async watchService(mux, service, add) {
+    if (this.pendingSwitch.has(mux)) return;
+    this.pendingSwitch.add(mux);
+    this.renderServices();
+    try {
+      const previous = this.startedServices.get(mux);
+      const result = await this.api.op({op:"job_attach",kind:"service",job:mux,service,picture:null,sound:null,language:null,stream:null});
+      if (result.result !== "job") throw new Error(result.message || result.error || "Service did not start");
+      this.startedServices.set(mux, result.value);
+      if (!add && previous && this.job(previous)?.state?.status === "running") {
+        await this.api.op({op:"job_stop", job:previous});
+      }
+      this.selected = result.value;
+    } catch (err) {
+      this.statusText.textContent = err.message;
+    } finally {
+      this.pendingSwitch.delete(mux);
+      this.renderServices();
+    }
+  }
+
+  openThumb(jobId, canvas) / closeThumb(jobId)
 //     onLock(jobId, event)   `nolock` on the job's thumbnails while `locked` is false; status
 //     sync()   after each jobs poll: strip, selection (its job stopped: the next feed, none:
 //         panes.select(null)), feeds, and a new look-up for each picture without a socket
@@ -36,7 +88,7 @@ export const STREAM_LOOKUP_MS = 250;
 export const stats = { drawn: 0, sockets: 0, sockets_main: 0, sockets_thumb: 0, sockets_events: 0 };
 window.zetaVideo = stats;
 
-const isVideo = (j) => !!(j && j.kind === "video_decode" && j.state && j.state.status === "running");
+const isVideo = (j) => !!(j && (j.kind === "video_decode" || j.graph?.nodes?.some(n => n.kind === "av_decode" && n.params?.video)) && j.state && j.state.status === "running");
 const make = (tag, cls) => Object.assign(document.createElement(tag), { className: cls });
 const mhz = (job) => (job.tuning ? `${(job.tuning.center_hz / 1e6).toFixed(3)} MHz` : "?");
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -114,7 +166,7 @@ class Picture {
 
   decode(body) {
     this.busy = true;
-    createImageBitmap(new Blob([body], { type: "image/png" }))
+    createImageBitmap(new Blob([body]))
       .then((bmp) => {
         if (!this.closed) {
           for (const c of this.canvases()) {
@@ -153,9 +205,11 @@ class Video {
     Object.assign(this, { api, panes, view, el, jobs, shownSource, selected: null, main: null });
     Object.assign(this, { thumbs: new Map(), locks: new Map(), cells: new Map(), feeds: new Map() });
     Object.assign(this, { shown: false, polled: false, frames: 0, fps: 0, timer: null });
+    this.startedServices = new Map();
+    this.pendingSwitch = new Set();
     this.build();
     Object.assign(this, {
-      eligible: () => this.running().length > 0,
+      eligible: () => this.running().length > 0 || this.multiplexes().length > 0,
       show: () => this.onShow(),
       hide: () => this.onHide(),
       onLock: (jobId, ev) => this.lock(jobId, ev),
@@ -180,7 +234,8 @@ class Video {
     this.canvas = make("canvas", "video-main");
     this.stage.append(this.canvas);
     this.strip = make("div", "video-strip");
-    this.el.replaceChildren(status, this.stage, this.strip);
+    this.picker = make("div", "video-services");
+    this.el.replaceChildren(status, this.stage, this.picker, this.strip);
   }
 
   running = () => (this.jobs() || []).filter(isVideo);
@@ -283,7 +338,12 @@ class Video {
     this.profileBtn.textContent = profile === "smooth" ? "sharp" : "smooth";
     this.profileBtn.title = `view set video ${this.profileBtn.textContent}`;
     const job = this.job(this.selected);
-    if (!job) return void (this.statusText.textContent = "no video feed");
+    if (!job) return void (this.statusText.textContent = this.multiplexes().length ? "Select a service" : "no video feed");
+    if (job.kind === "service") {
+      const service = job.context?.service;
+      this.statusText.textContent = [job.source, service?.name || mhz(job), this.fps + " f/s"].join(" · ");
+      return;
+    }
     const ev = this.locks.get(job.id) || {};
     const lock = ev.lock ?? (ev.locked === true ? "locked" : ev.locked === false ? "no lock" : "waiting");
     const snr = Number.isFinite(ev.snr_db) ? `${ev.snr_db} dB` : "? dB";
@@ -294,6 +354,7 @@ class Video {
   // After each jobs poll.
   sync() {
     this.polled = true;
+    this.renderServices();
     const ids = new Set(this.running().map((j) => j.id));
     for (const id of [...this.locks.keys()]) if (!ids.has(id)) this.locks.delete(id);
     this.syncThumbs();
@@ -316,7 +377,7 @@ class Video {
     if (!this.selected || !ids.has(this.selected)) {
       if (run.length) return this.select(run[0].id);
       this.selected = null;
-      if (this.polled) return this.panes.select(null); // runs onHide
+      if (this.polled && !this.multiplexes().length) return this.panes.select(null); // runs onHide
     }
     for (const id of [...this.cells.keys()]) if (!ids.has(id)) this.dropCell(id);
     for (const j of run) this.cellFor(j);

@@ -174,7 +174,7 @@ fn start_params(stage: ExternalDecodeStage, params: Value, packets: bool) -> Run
     let bus = Arc::new(StreamBus::new(64));
     let out = bus.register(StreamKind::Event, prov());
     let rx_out = bus.subscribe(&out).unwrap();
-    let packets = packets.then(|| bus.register(StreamKind::Packet, prov()));
+    let packets = packets.then(|| bus.register(stage.outputs_for(&params)[1], prov()));
     let (tx, rx_in) = broadcast::channel(64);
     let context = Arc::new(Mutex::new(json!({})));
     let notes = Arc::new(Mutex::new(Vec::new()));
@@ -1556,4 +1556,48 @@ mod run_dir {
         assert_eq!(mode(a.path()), 0o700);
         assert_eq!(std::fs::read(taken.join("input")).unwrap(), b"theirs");
     }
+}
+
+#[tokio::test]
+async fn transport_publishes_services_and_aligned_frames() {
+    let fixture = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../modes/fixtures/tv-test.ts"
+    );
+    let mut row = json_row(
+        "fake_tv",
+        "cs16",
+        "stdin",
+        &["--ts-port", "$ts_port", "--ts-file", fixture],
+    );
+    row["decoder"]["transport"] = json!({"via":"tcp","port":"$ts_port","container":"mpegts"});
+    let stage = ExternalDecodeStage::new(Arc::new(registry(&[row])));
+    let mut r = start_with(stage, "fake_tv", true);
+    let mut rx = r.bus.subscribe(r.packets.as_ref().unwrap()).unwrap();
+    send(&r.tx, 4, 480, 48000);
+    let mut received = Vec::new();
+    let fixture_bytes = std::fs::read(fixture).unwrap();
+    while received.len() < fixture_bytes.len() {
+        let frame = next_packet(&mut rx, 5).await.unwrap();
+        let Payload::Ts { data, .. } = frame.payload else {
+            panic!("expected TS");
+        };
+        assert_eq!(data.len() % 188, 0);
+        assert!(data.len() <= 65536);
+        received.extend_from_slice(&data);
+    }
+    assert_eq!(received, fixture_bytes);
+    let services = r.context.lock().unwrap()["ts"]["services"].clone();
+    assert_eq!(services.as_array().unwrap().len(), 4);
+    assert_eq!(services[3]["scrambled"], true);
+    loop {
+        let event = next_event(&mut r.rx_out, 5).await.unwrap();
+        if event["type"] == "quality" {
+            assert_eq!(event["flagged_s"], 0);
+            assert_eq!(event["continuity_s"], 0);
+            break;
+        }
+    }
+    drop(r.tx);
+    result_within(r.handle, 5).await.unwrap();
 }

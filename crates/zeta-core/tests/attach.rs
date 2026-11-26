@@ -188,6 +188,9 @@ async fn attach(node: &Node, job: &JobId) -> Result<OpResult, OpError> {
         kind: JobKind::Transcribe,
         job: job.clone(),
         language: None,
+        service: None,
+        picture: None,
+        sound: None,
         stream: None,
     })
     .await
@@ -701,6 +704,9 @@ async fn attach_refuses_non_running_or_audio_less_input() {
             kind: JobKind::WfmDemod,
             job: running.clone(),
             language: None,
+            service: None,
+            picture: None,
+            sound: None,
             stream: None,
         })
         .await;
@@ -711,6 +717,9 @@ async fn attach_refuses_non_running_or_audio_less_input() {
                 kind: JobKind::Transcribe,
                 job: running.clone(),
                 language: Some(bad.into()),
+                service: None,
+                picture: None,
+                sound: None,
                 stream: None,
             })
             .await;
@@ -725,6 +734,9 @@ async fn attach_refuses_non_running_or_audio_less_input() {
                 kind: JobKind::Transcribe,
                 job: running.clone(),
                 language: Some(good.into()),
+                service: None,
+                picture: None,
+                sound: None,
                 stream: None,
             })
             .await;

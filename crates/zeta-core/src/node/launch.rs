@@ -1268,6 +1268,7 @@ impl Inner {
                 .get("kind")
                 .and_then(|k| serde_json::from_value(k.clone()).ok());
             let stream = match kind {
+                Some(StreamKind::Ts) => self.transport_stream(input)?,
                 Some(StreamKind::Packet) => self.packet_stream(input)?,
                 Some(StreamKind::Iq) => self.channel_stream(input)?,
                 _ => self.audio_stream(input, rec.stream.as_deref())?,

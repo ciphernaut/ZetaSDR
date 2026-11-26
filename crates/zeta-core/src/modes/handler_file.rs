@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 
 use super::row::{
     Demod, FieldPath, Install, ModeRow, ProgramBlock, ProgramInput, ProgramOutput, ProgramPackets,
-    RowError, VersionProbe, validate_program, validate_version,
+    ProgramTransport, RowError, VersionProbe, validate_program, validate_version,
 };
 
 /// The id a graph or frame row's own decoder goes by; never a handler file's.
@@ -77,6 +77,8 @@ struct EntryFields {
     #[serde(default)]
     packets: Option<ProgramPackets>,
     #[serde(default)]
+    transport: Option<ProgramTransport>,
+    #[serde(default)]
     demod: Option<Demod>,
     /// Event fields this handler adds that the row's schema does not have, each read as
     /// `output.fields` reads; empty for none.
@@ -96,6 +98,7 @@ impl From<EntryFields> for HandlerEntry {
                 input: e.input,
                 output: e.output,
                 packets: e.packets,
+                transport: e.transport,
                 demod: e.demod,
             },
             extra: e.extra,
@@ -116,6 +119,8 @@ pub struct HandlerBlockSpec {
     #[serde(default)]
     pub packets: Option<ProgramPackets>,
     #[serde(default)]
+    pub transport: Option<ProgramTransport>,
+    #[serde(default)]
     pub demod: Option<Demod>,
 }
 
@@ -132,6 +137,7 @@ impl HandlerEntry {
             install: file.install.clone(),
             demod: b.demod.clone(),
             packets: b.packets.clone(),
+            transport: b.transport.clone(),
             version: file.version.clone(),
         }
     }
@@ -472,7 +478,14 @@ mod tests {
         assert_eq!(
             keys,
             [
-                "args", "const", "demod", "extra", "input", "output", "packets"
+                "args",
+                "const",
+                "demod",
+                "extra",
+                "input",
+                "output",
+                "packets",
+                "transport"
             ]
         );
     }

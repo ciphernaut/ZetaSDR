@@ -556,6 +556,9 @@ async fn refusals_name_the_kind_the_state_and_the_id() {
             kind: JobKind::Transcribe,
             job: fm.clone(),
             language: None,
+            service: None,
+            picture: None,
+            sound: None,
             stream: None,
         })
         .await

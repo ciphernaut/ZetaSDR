@@ -750,13 +750,10 @@ impl ModeRegistry {
                         let reason = handler_file::validate_entry(h, entry, &m.row)
                             .err()
                             .map(|e| e.to_string());
-                        let (state, outputs) = match (&reason, &entry.block.packets) {
-                            (Some(_), _) => (ModeState::Broken, vec![]),
-                            (None, Some(_)) => (
-                                ModeState::Ready,
-                                vec![StreamKind::Event, StreamKind::Packet],
-                            ),
-                            (None, None) => (ModeState::Ready, vec![StreamKind::Event]),
+                        let (state, outputs) = if reason.is_some() {
+                            (ModeState::Broken, vec![])
+                        } else {
+                            (ModeState::Ready, entry.program_block(h).outputs())
                         };
                         m.handlers.push(ModeHandler {
                             id: h.id.clone(),

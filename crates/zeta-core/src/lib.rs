@@ -17,6 +17,7 @@ pub mod knowledge;
 pub mod learned;
 pub mod lease;
 pub mod modes;
+pub mod mpegts;
 pub mod node;
 pub mod ops;
 pub mod packet_capture;
@@ -39,4 +40,5 @@ pub mod stream_in;
 #[cfg(feature = "test-fixtures")]
 pub mod test_fixtures;
 pub mod themes;
+pub mod ts_service;
 pub mod types;

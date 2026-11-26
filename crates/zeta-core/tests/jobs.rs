@@ -1056,7 +1056,7 @@ async fn needs_packet_with_no_such_handler_is_no_handler() {
         Err(OpError::Unknown {
             field: "needs".into(),
             value: "iq".into(),
-            known: vec!["event".into(), "packet".into(), "audio".into()],
+            known: vec!["event".into(), "packet".into(), "audio".into(), "ts".into()],
         })
     );
     assert!(node.job_list().is_empty(), "nothing started");

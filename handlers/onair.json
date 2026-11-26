@@ -349,8 +349,9 @@
     "dvbt_decode": {
       "args": [
         "--mode", "dvbt", "--rate", "$rate_hz", "--format", "cs16",
-        "--freq", "$center_hz"
+        "--freq", "$center_hz", "--width", "$width_hz", "--ts-port", "$ts_port"
       ],
+      "transport": { "via": "tcp", "port": "$ts_port", "container": "mpegts" },
       "input": { "stream": "iq", "format": "cs16", "rate_hz": 10000000, "via": "stdin" },
       "output": {
         "via": "stdout",
