@@ -7,6 +7,7 @@ use async_trait::async_trait;
 use schemars::JsonSchema;
 use serde::Deserialize;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 use tokio::sync::broadcast;
 use tokio_util::sync::CancellationToken;
 
@@ -26,6 +27,41 @@ impl Default for TsServiceStage {
             outputs: vec![StreamKind::Ts],
             params_schema: schemars::schema_for!(Params),
         })
+    }
+}
+
+/// How often at most the flagged count is noted: a note persists the job record under the
+/// node's jobs lock, and a weak multiplex flags packets in most frames.
+const NOTE_EVERY: Duration = Duration::from_secs(1);
+
+/// Paces the `ts_service.flagged` note: once a [`NOTE_EVERY`] at most, and only when the
+/// count changed since the last note.
+#[derive(Default)]
+struct NotePacer {
+    noted: u64,
+    at: Option<Instant>,
+}
+
+impl NotePacer {
+    /// Whether `count` is to be noted at `now`; if so, it is taken as noted.
+    fn due(&mut self, count: u64, now: Instant) -> bool {
+        if count == self.noted
+            || self
+                .at
+                .is_some_and(|at| now.duration_since(at) < NOTE_EVERY)
+        {
+            return false;
+        }
+        self.noted = count;
+        self.at = Some(now);
+        true
+    }
+
+    /// Whether `count` is still to be noted, whatever the time (the stream ended).
+    fn last(&mut self, count: u64) -> bool {
+        let due = count != self.noted;
+        self.noted = count;
+        due
     }
 }
 
@@ -69,12 +105,19 @@ impl Stage for TsServiceStage {
         let mut cc = 0;
         let mut gap = true;
         let mut flagged = 0u64;
+        let mut pacer = NotePacer::default();
+        let note = |flagged: u64| ctx.note(serde_json::json!({"ts_service": {"flagged": flagged}}));
         loop {
             let frame = tokio::select! {
                 _ = cancel.cancelled() => return Err(StageError::Cancelled),
                 f = input.recv() => match f {
                     Ok(f) => f,
-                    Err(broadcast::error::RecvError::Closed) => return Ok(()),
+                    Err(broadcast::error::RecvError::Closed) => {
+                        if pacer.last(flagged) {
+                            note(flagged);
+                        }
+                        return Ok(());
+                    }
                     Err(broadcast::error::RecvError::Lagged(_)) => { gap = true; tables.gap(); continue; }
                 }
             };
@@ -91,7 +134,6 @@ impl Stage for TsServiceStage {
                 gap = true;
             }
             let mut bytes = Vec::new();
-            let before = flagged;
             for packet in data.chunks_exact(PACKET) {
                 let packet: &[u8; PACKET] = packet.try_into().unwrap();
                 tables.feed(packet);
@@ -117,8 +159,8 @@ impl Stage for TsServiceStage {
                     bytes.extend_from_slice(packet);
                 }
             }
-            if flagged != before {
-                ctx.note(serde_json::json!({"ts_service":{"flagged":flagged}}));
+            if pacer.due(flagged, Instant::now()) {
+                note(flagged);
             }
             if !bytes.is_empty() {
                 bus.publish(Frame::new(
@@ -133,5 +175,32 @@ impl Stage for TsServiceStage {
                 gap = false;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_flagged_count_is_noted_once_a_second_at_most_and_only_when_it_changed() {
+        let mut pacer = NotePacer::default();
+        let t0 = Instant::now();
+        let at = |ms| t0 + Duration::from_millis(ms);
+        // Nothing flagged: nothing to note.
+        assert!(!pacer.due(0, t0));
+        assert!(pacer.due(3, at(20)));
+        // Within the second, a new count waits.
+        assert!(!pacer.due(9, at(40)));
+        assert!(!pacer.due(50, at(1019)));
+        // A second on, the latest count is noted.
+        assert!(pacer.due(50, at(1020)));
+        // Unchanged, it is not noted again, however long after.
+        assert!(!pacer.due(50, at(5000)));
+        assert!(pacer.due(51, at(5001)));
+        // At the end, only a count not yet noted.
+        assert!(!pacer.last(51));
+        assert!(!pacer.due(52, at(5002)));
+        assert!(pacer.last(52));
     }
 }
