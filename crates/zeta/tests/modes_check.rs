@@ -1049,7 +1049,7 @@ fn modes_check_shows_the_version_a_handler_reported() {
         )
     };
     answer("0.2.0");
-    let why = "onair-rx 0.2.0 is older than 0.4.0 (https://github.com/ciphernaut/onair-rx)";
+    let why = "onair-rx 0.2.0 is older than 0.5.0 (https://github.com/ciphernaut/onair-rx)";
     let (out, err, code) = run(false);
     assert_eq!(
         out.trim(),
@@ -1066,12 +1066,12 @@ fn modes_check_shows_the_version_a_handler_reported() {
     assert_eq!(out.trim(), format!("dfm_decode@onair: fail: {why}"));
     assert_eq!(code, 1);
 
-    answer("0.4.0");
+    answer("0.5.0");
     let (out, err, code) = run(false);
     assert_eq!(out.trim(), "dfm_decode@onair: skipped: no test", "{err}");
     assert_eq!(code, 0);
     let found = format!(
-        "zeta: handlers: onair-rx: found {} (handler onair, version 0.4.0)",
+        "zeta: handlers: onair-rx: found {} (handler onair, version 0.5.0)",
         program.display()
     );
     assert!(err.lines().any(|l| l == found), "{err}");

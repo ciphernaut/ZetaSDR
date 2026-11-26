@@ -1570,7 +1570,7 @@ fn the_embedded_onair_handler_serves_its_modes() {
         let h = reg.handler(id, "onair").unwrap();
         assert_eq!(h.outputs, outputs, "{id}");
         assert!(!h.in_process, "{id}");
-        // Only ever the program, missing or older than the file's 0.4.0 (or its version
+        // Only ever the program, missing or older than the file's 0.5.0 (or its version
         // unread), keeps it from ready.
         if h.state != ModeState::Ready {
             let reason = h.reason.as_deref().unwrap_or_default();
@@ -1617,7 +1617,7 @@ fn the_embedded_onair_handler_serves_its_modes() {
 /// embedded file's least version, or its version not read.
 fn onair_program_reason(reason: &str) -> bool {
     reason.starts_with("onair-rx: missing")
-        || reason.contains(" is older than 0.4.0 (")
+        || reason.contains(" is older than 0.5.0 (")
         || reason.contains(": its version could not be read (")
 }
 
@@ -1728,7 +1728,7 @@ fn the_embedded_onair_handler_serves_adsb() {
         Some(zeta_core::modes::VersionProbe {
             args: vec!["--version".into()],
             pattern: "^onair-rx (\\d+(?:\\.\\d+)*)".into(),
-            min: "0.4.0".into(),
+            min: "0.5.0".into(),
         })
     );
     assert_eq!(handler_ids(&reg, "adsb_decode"), ["dump1090", "onair"]);
@@ -1744,7 +1744,7 @@ fn the_embedded_onair_handler_serves_adsb() {
     assert_eq!(onair.outputs, both);
     let installed = zeta_core::modes::handlers::find_handler(&["onair-rx".into()]);
     match installed {
-        // Found, it is ready when it reports 0.4.0 or over.
+        // Found, it is ready when it reports 0.5.0 or over.
         Some(path) if onair.state == ModeState::Ready => {
             assert_eq!(onair.program.as_ref(), Some(&path));
             assert!(onair.version.is_some(), "{onair:?}");

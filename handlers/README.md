@@ -11,7 +11,7 @@ row's own decoder. The node embeds the `*.json` files here and reads the operato
   [`decoder`](../modes/adsb_decode.json) has them.
 - `version` (optional, as a program row's `decoder.version`): the least version the program
   must report, `{"args": ["--version"], "match": "^onair-rx (\\d+(?:\\.\\d+)*)", "min":
-  "0.4.0"}`. `match` is a regular expression with exactly one group, the version; `min` is
+  "0.5.0"}`. `match` is a regular expression with exactly one group, the version; `min` is
   dotted numbers. Either wrong breaks the file at load. With the block, the probe runs the
   program found once with `args` (no shell, no input, a 2 s timeout, at most 4096 bytes of
   its stdout and of its stderr read) and takes the group of the first match, in stdout then
@@ -56,9 +56,10 @@ pictures. Where the row says on each event whether speech is produced, the entry
 that as a `const` (OnAir's DMR and P25: `{"audio": false}`); a transcriber attached to a
 handler job is refused (`job <id> has no audio stream`).
 
-The embedded `onair.json` runs OnAir's receivers through `onair-rx` 0.4.0, a program the
-operator installs, and names 0.4.0 as its least version: an older one is `unavailable`
-(`onair-rx 0.2.0 is older than 0.4.0 (...)`), and so is one that does not know `--version`. An entry has no notes field, so what OnAir gives for each mode, how it
+The embedded `onair.json` runs OnAir's receivers through `onair-rx` 0.5.0, a program the
+operator installs, and names 0.5.0 as its least version (DVB-T's entry passes `--width` and
+`--ts-port`, which 0.5.0 added; the file's floor follows the newest flag any entry passes): an
+older one is `unavailable` (`onair-rx 0.4.0 is older than 0.5.0 (...)`), and so is one that does not know `--version`. An entry has no notes field, so what OnAir gives for each mode, how it
 differs from the row's own decoder and what it was measured to cost are in
 [RECIPES.md](../RECIPES.md#a-second-opinion-on-a-decoder); the eleven rows only OnAir decodes, with
 no row decoder behind them, are in
