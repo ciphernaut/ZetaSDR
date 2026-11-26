@@ -1587,7 +1587,10 @@ async fn transport_publishes_services_and_aligned_frames() {
         received.extend_from_slice(&data);
     }
     assert_eq!(received, fixture_bytes);
-    let services = r.context.lock().unwrap()["ts"]["services"].clone();
+    // The list waits for the decoder probe, which runs beside the reads.
+    let services = ts_services(&r, Duration::from_secs(15))
+        .await
+        .expect("the service list in the context");
     assert_eq!(services.as_array().unwrap().len(), 4);
     assert_eq!(services[3]["scrambled"], true);
     loop {
@@ -1598,6 +1601,78 @@ async fn transport_publishes_services_and_aligned_frames() {
             break;
         }
     }
+    drop(r.tx);
+    result_within(r.handle, 5).await.unwrap();
+}
+
+/// Poll the context until `ts.services` is listed, for at most `within`.
+async fn ts_services(r: &Running, within: Duration) -> Option<Value> {
+    let deadline = tokio::time::Instant::now() + within;
+    loop {
+        let services = r.context.lock().unwrap()["ts"]["services"].clone();
+        if services.is_array() {
+            return Some(services);
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return None;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// A handler that drops its transport connection and takes the next: the stage connects
+/// again and goes on delivering the stream, the first batch of the new connection
+/// flagged as a gap, and notes the loss.
+#[tokio::test]
+async fn transport_connects_again_when_the_handler_drops_it() {
+    let fixture = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../modes/fixtures/tv-test.ts"
+    );
+    let mut row = json_row(
+        "fake_tv",
+        "cs16",
+        "stdin",
+        &[
+            "--ts-port",
+            "$ts_port",
+            "--ts-file",
+            fixture,
+            "--ts-serves",
+            "2",
+        ],
+    );
+    row["decoder"]["transport"] = json!({"via":"tcp","port":"$ts_port","container":"mpegts"});
+    let stage = ExternalDecodeStage::new(Arc::new(registry(&[row])));
+    let r = start_with(stage, "fake_tv", true);
+    let mut rx = r.bus.subscribe(r.packets.as_ref().unwrap()).unwrap();
+    send(&r.tx, 4, 480, 48000);
+    let fixture_bytes = std::fs::read(fixture).unwrap();
+    for serve in 0..2 {
+        let mut received = Vec::new();
+        let mut first = true;
+        while received.len() < fixture_bytes.len() {
+            let frame = next_packet(&mut rx, 10)
+                .await
+                .unwrap_or_else(|| panic!("serve {serve}: ts frames stopped"));
+            let Payload::Ts { data, gap, .. } = frame.payload else {
+                panic!("expected TS");
+            };
+            assert_eq!(data.len() % 188, 0);
+            if first && serve == 1 {
+                assert!(gap, "the new connection's first batch is a gap");
+            } else if !first {
+                assert!(!gap, "serve {serve}: a gap within one connection");
+            }
+            first = false;
+            received.extend_from_slice(&data);
+        }
+        assert_eq!(received, fixture_bytes, "serve {serve}");
+    }
+    assert_eq!(
+        r.context.lock().unwrap()["external"]["transport"],
+        "handler closed its transport output"
+    );
     drop(r.tx);
     result_within(r.handle, 5).await.unwrap();
 }

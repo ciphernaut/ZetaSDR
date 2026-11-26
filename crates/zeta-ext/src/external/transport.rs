@@ -5,6 +5,10 @@ use zeta_core::stream::TransportContainer;
 
 const PACKET: usize = 188;
 const MAX_BYTES: usize = 65536;
+/// The first wait before connecting again after the transport output closed; doubled
+/// after each refused try, up to [`RECONNECT_MAX`].
+const RECONNECT_FIRST: Duration = Duration::from_millis(100);
+const RECONNECT_MAX: Duration = Duration::from_secs(1);
 
 pub(super) struct TransportReader {
     pub out: Option<StreamId>,
@@ -76,17 +80,34 @@ impl State {
 }
 
 impl TransportReader {
+    /// Read the handler's transport output for as long as the run lives (the task is
+    /// aborted when it ends). The output closing, or a read error, while the input goes
+    /// on is noted as `external.transport` (once per reason in a row), and the port is
+    /// connected again after [`RECONNECT_FIRST`], doubling to [`RECONNECT_MAX`] while it
+    /// refuses. Each new connection is a discontinuity, as a gap mark is: the batch so far
+    /// is published, the next one is flagged `gap`, the tables and continuity start over
+    /// and its timing waits for the connection's first time mark. Once the input is done,
+    /// the output closing ends the task. The decoder probe (`av_probe::installed`) runs on
+    /// its own task: the service list waits for it, the reads do not.
     pub async fn run(self, port: u16) {
-        let Ok(mut socket) = connect_until(port, std::future::pending()).await else {
-            self.notes
-                .set("transport", "handler did not open its transport port");
-            return;
-        };
-        let decoder = crate::av_probe::installed().await;
+        let mut probe = Some(AbortOnDrop(tokio::spawn(crate::av_probe::installed())));
+        let mut decoder: Option<Arc<crate::av_probe::Decoder>> = None;
         let mut state = State {
             aligned: true,
             ..State::default()
         };
+        let mut socket = match connect_until(port, std::future::pending()).await {
+            Ok(s) => Some(s),
+            Err(_) => {
+                self.notes
+                    .set("transport", "handler did not open its transport port");
+                None
+            }
+        };
+        let mut noted: Option<String> = None;
+        let mut retry = RECONNECT_FIRST;
+        let reconnect = tokio::time::sleep(retry);
+        tokio::pin!(reconnect);
         let mut pending = Vec::new();
         let mut buf = [0; 16384];
         let mut flush = tokio::time::interval(Duration::from_millis(20));
@@ -95,16 +116,57 @@ impl TransportReader {
         report.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         report.tick().await;
         let mut since = Instant::now();
-        let reason = loop {
+        loop {
             tokio::select! {
-                result = socket.read(&mut buf) => match result {
-                    Ok(0) => break "handler closed its transport output".to_owned(),
-                    Err(e) => break format!("transport read: {e}"),
-                    Ok(n) => {
-                        pending.extend_from_slice(&buf[..n]);
-                        self.consume(&mut pending, &mut state, &decoder);
+                d = async { (&mut probe.as_mut().unwrap().0).await }, if probe.is_some() => {
+                    probe = None;
+                    let d = d.unwrap_or_else(|_| {
+                        Arc::new(crate::av_probe::Decoder::unavailable("the ffmpeg probe failed"))
+                    });
+                    self.list_services(&mut state, &d);
+                    decoder = Some(d);
+                }
+                result = async { socket.as_mut().unwrap().read(&mut buf).await }, if socket.is_some() => {
+                    let reason = match result {
+                        Ok(0) => "handler closed its transport output".to_owned(),
+                        Err(e) => format!("transport read: {e}"),
+                        Ok(n) => {
+                            pending.extend_from_slice(&buf[..n]);
+                            self.consume(&mut pending, &mut state, decoder.as_deref());
+                            retry = RECONNECT_FIRST;
+                            continue;
+                        }
+                    };
+                    socket = None;
+                    self.flush(&mut state);
+                    if self.input_done.load(Ordering::SeqCst) {
+                        return;
                     }
-                },
+                    if noted.as_deref() != Some(reason.as_str()) {
+                        self.notes.set("transport", reason.clone());
+                        noted = Some(reason);
+                    }
+                    reconnect.as_mut().reset(Instant::now() + retry);
+                }
+                _ = &mut reconnect, if socket.is_none() => {
+                    if self.input_done.load(Ordering::SeqCst) {
+                        return;
+                    }
+                    match tokio::time::timeout(CONNECT_RETRY, TcpStream::connect(("127.0.0.1", port))).await {
+                        Ok(Ok(s)) => {
+                            socket = Some(s);
+                            // A new connection starts at a packet, with no timing yet.
+                            pending.clear();
+                            state.discontinuity();
+                            state.aligned = true;
+                            state.time = None;
+                        }
+                        _ => {
+                            retry = (retry * 2).min(RECONNECT_MAX);
+                            reconnect.as_mut().reset(Instant::now() + retry);
+                        }
+                    }
+                }
                 _ = flush.tick() => self.flush(&mut state),
                 _ = report.tick() => {
                     let q = std::mem::take(&mut state.quality);
@@ -120,11 +182,40 @@ impl TransportReader {
                     self.bus.publish(Frame::new(self.events.clone(), provenance(&self.last_prov, &self.source), Payload::Event(event)));
                 }
             }
-        };
-        self.flush(&mut state);
-        if !self.input_done.load(Ordering::SeqCst) {
-            self.notes.set("transport", reason);
         }
+    }
+
+    /// Note and publish the multiplex's services, when the tables list them and the
+    /// list (with what `decoder` can decode) changed since the last.
+    fn list_services(&self, state: &mut State, decoder: &crate::av_probe::Decoder) {
+        let Some(services) = state.tables.services() else {
+            return;
+        };
+        let services: Vec<_> = services
+            .iter()
+            .map(|service| {
+                let reason = decoder.reason(service);
+                let mut item = serde_json::json!(service);
+                item["decodable"] = reason.is_none().into();
+                item["why"] = reason.into();
+                item
+            })
+            .collect();
+        let snapshot =
+            serde_json::json!({"network_id": state.tables.network_id, "services": services});
+        if state.services.as_ref() == Some(&snapshot) {
+            return;
+        }
+        state.services = Some(snapshot.clone());
+        self.notes.ctx.note(serde_json::json!({ "ts": snapshot }));
+        let mut event = snapshot;
+        event["protocol"] = "ts".into();
+        event["type"] = "services".into();
+        self.bus.publish(Frame::new(
+            self.events.clone(),
+            provenance(&self.last_prov, &self.source),
+            Payload::Event(event),
+        ));
     }
 
     fn readers(&self) -> usize {
@@ -134,7 +225,12 @@ impl TransportReader {
             .unwrap_or(0)
     }
 
-    fn consume(&self, pending: &mut Vec<u8>, state: &mut State, decoder: &crate::av_probe::Decoder) {
+    fn consume(
+        &self,
+        pending: &mut Vec<u8>,
+        state: &mut State,
+        decoder: Option<&crate::av_probe::Decoder>,
+    ) {
         let mut data = &pending[..];
         while data.len() >= PACKET {
             if data[0] != 0x47 && state.aligned {
@@ -189,28 +285,9 @@ impl TransportReader {
             } else {
                 state.observe(packet);
                 if state.tables.feed(packet)
-                    && let Some(services) = state.tables.services()
+                    && let Some(decoder) = decoder
                 {
-                    let services: Vec<_> = services.iter().map(|service| {
-                        let reason = decoder.reason(service);
-                        let mut item = serde_json::json!(service);
-                        item["decodable"] = reason.is_none().into();
-                        item["why"] = reason.into();
-                        item
-                    }).collect();
-                    let snapshot = serde_json::json!({"network_id":state.tables.network_id,"services":services});
-                    if state.services.as_ref() != Some(&snapshot) {
-                        state.services = Some(snapshot.clone());
-                        self.notes.ctx.note(serde_json::json!({"ts":snapshot}));
-                        let mut event = snapshot;
-                        event["protocol"] = "ts".into();
-                        event["type"] = "services".into();
-                        self.bus.publish(Frame::new(
-                            self.events.clone(),
-                            provenance(&self.last_prov, &self.source),
-                            Payload::Event(event),
-                        ));
-                    }
+                    self.list_services(state, decoder);
                 }
             }
             if state.batch.len() + PACKET > MAX_BYTES {

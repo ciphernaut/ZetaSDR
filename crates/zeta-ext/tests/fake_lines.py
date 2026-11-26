@@ -204,18 +204,22 @@ def read_wav_header(src, out) -> bool:
     return True
 
 
-def transport(port, path):
-    """Split the synthetic multiplex across unaligned TCP writes and keep it open."""
+def transport(port, path, serves):
+    """Split the synthetic multiplex across unaligned TCP writes, `serves` times, each to
+    a new connection: each but the last is closed once sent, the last kept open."""
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", port))
         listener.listen(1)
-        client, _ = listener.accept()
-        with client, open(path, "rb") as fixture:
-            while block := fixture.read(1901):
-                client.sendall(block)
-                time.sleep(.002)
-            while client.recv(1):
-                pass
+        for serve in range(serves):
+            client, _ = listener.accept()
+            with client, open(path, "rb") as fixture:
+                while block := fixture.read(1901):
+                    client.sendall(block)
+                    time.sleep(.002)
+                if serve + 1 < serves:
+                    continue
+                while client.recv(1):
+                    pass
 
 
 def main() -> int:
@@ -238,7 +242,8 @@ def main() -> int:
     if "--ts-port" in args:
         port = int(args[args.index("--ts-port") + 1])
         path = args[args.index("--ts-file") + 1]
-        threading.Thread(target=transport, args=(port, path), daemon=True).start()
+        serves = int(args[args.index("--ts-serves") + 1]) if "--ts-serves" in args else 1
+        threading.Thread(target=transport, args=(port, path, serves), daemon=True).start()
     start_pcap(args)
     out = sys.stdout.buffer
     if via.startswith("tcp:"):
