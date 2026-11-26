@@ -807,11 +807,13 @@ async fn modes_list_and_show_carry_content() {
         .collect();
     let carrier = infos.iter().find(|m| m["id"] == "carrier_decode").unwrap();
     assert_eq!(carrier["content"], "network_traffic");
-    // Every embedded row with a decoder of its own reports null; one with none, the
-    // modes only OnAir decodes, says what it carries.
+    // Every embedded row with a decoder of its own reports null but DVB-T's (broadcast);
+    // one with none, the modes only OnAir decodes, says what it carries.
     for m in infos.iter().filter(|m| m["id"] != "carrier_decode") {
         let want = match m["decoder_kind"].is_null() {
             true => serde_json::json!("network_traffic"),
+            // DVB-T's row says it carries broadcast television.
+            false if m["id"] == "dvbt_decode" => serde_json::json!("broadcast"),
             false => serde_json::Value::Null,
         };
         assert_eq!(m["content"], want, "{}", m["id"]);
@@ -1517,7 +1519,8 @@ fn a_handler_file_adds_a_handler_to_each_mode_it_lists() {
 
 /// `handlers/onair.json` serves its modes, the bus modes and the polled ones: each is a
 /// handler of its row, last in its list, whose program is `onair-rx`, at the receiver's
-/// input rate; the modes with packets give events and packets, the others events only;
+/// input rate; the modes with packets give events and packets, DVB-T events and its transport
+/// stream, the others events only;
 /// none is broken.
 #[test]
 fn the_embedded_onair_handler_serves_its_modes() {
@@ -1531,6 +1534,7 @@ fn the_embedded_onair_handler_serves_its_modes() {
     assert_eq!(file.broken_entries(), Vec::<String>::new());
     let events = [StreamKind::Event];
     let both = [StreamKind::Event, StreamKind::Packet];
+    let ts = [StreamKind::Event, StreamKind::Ts];
     // (mode id, the streams its OnAir entry gives, its input rate)
     let modes: [(&str, &[StreamKind], u64); 26] = [
         ("pocsag_decode", &events, 1_000_000),
@@ -1547,7 +1551,8 @@ fn the_embedded_onair_handler_serves_its_modes() {
         ("dmr_decode", &events, 48_000),
         ("p25_decode", &events, 250_000),
         ("m17_decode", &events, 250_000),
-        ("dvbt_decode", &events, 10_000_000),
+        // DVB-T also gives its transport stream (`--ts-port`, onair-rx 0.5.0).
+        ("dvbt_decode", &ts, 10_000_000),
         // The modes only OnAir decodes: events and each mode's packets.
         ("ble_decode", &both, 4_000_000),
         ("lorawan_decode", &both, 2_000_000),

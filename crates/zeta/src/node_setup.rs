@@ -947,6 +947,32 @@ mod tests {
                     zeta_core::types::JobId::new(),
                     zeta_core::types::StreamId::new(),
                 );
+                // A service's chain needs the service chosen from the multiplex's list.
+                if kind == JobKind::Service {
+                    assert!(
+                        matches!(kind.expand_attached(&AttachTo::new(&job, &stream), "en"),
+                            Err(OpError::Other { message }) if message.ends_with("use job_attach")),
+                        "{kind:?}"
+                    );
+                    let service = serde_json::json!({"id": 1, "name": "Test service"});
+                    let picture = zeta_core::ops::ServicePicture {
+                        width: 320,
+                        rate: zeta_core::ops::PictureRate::Half,
+                    };
+                    for (video, audio) in [(true, Some(101)), (true, None), (false, Some(101))] {
+                        let g = zeta_core::ops::service_graph(
+                            &job,
+                            &stream,
+                            &service,
+                            video,
+                            audio.map(serde_json::Value::from),
+                            Some(&picture),
+                        );
+                        validate(&g, &registry)
+                            .unwrap_or_else(|e| panic!("{kind:?} {video} {audio:?}: {e}"));
+                    }
+                    continue;
+                }
                 let g = kind
                     .expand_attached(&AttachTo::new(&job, &stream), "en")
                     .unwrap();

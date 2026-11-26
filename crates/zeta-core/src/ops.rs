@@ -2384,9 +2384,10 @@ impl JobKind {
     /// [`graph_denoises`]). For `packets` (a packet stream; `language` unused): `stream_in
     /// -> packet_capture {"job", "center_hz", "mode", "access", "handler"}`, the input's
     /// id, centre, mode row, its access and the handler the input runs (left out when it
-    /// has none), which the launch refreshes from the input on every relaunch. A kind
-    /// that is not [`attachable`](Self::attachable) is `other("<kind> is not
-    /// attachable")`.
+    /// has none), which the launch refreshes from the input on every relaunch. `service`
+    /// is refused (`other("service needs a service from the multiplex's list: use
+    /// job_attach")`): its graph is [`service_graph`]'s. A kind that is not
+    /// [`attachable`](Self::attachable) is `other("<kind> is not attachable")`.
     pub fn expand_attached(&self, input: &AttachTo, language: &str) -> Result<Graph, OpError> {
         let (stream_kind, chain): (StreamKind, Vec<(&str, serde_json::Value)>) = match self {
             JobKind::Transcribe => {
@@ -2418,6 +2419,13 @@ impl JobKind {
                     StreamKind::Packet,
                     vec![(crate::packet_capture::PACKET_CAPTURE_KIND, capture)],
                 )
+            }
+            // Its chain needs the service chosen from the multiplex's list.
+            JobKind::Service => {
+                return Err(OpError::Other {
+                    message: "service needs a service from the multiplex's list: use job_attach"
+                        .into(),
+                });
             }
             _ => {
                 return Err(OpError::Other {
@@ -6945,6 +6953,59 @@ async fn job_attach(
         .map(OpResult::Job)
 }
 
+/// The graph of a `service` job reading the transport stream `stream` of the multiplex
+/// `job`: `stream_in {"kind": "ts"} -> ts_service {"service"} -> av_decode {"service",
+/// "name", "video", "audio_pid", "picture"}`, joined by `ts` edges. `service` is the
+/// chosen entry of the multiplex's `context.ts.services` (its `id` and `name`); `video`
+/// whether a picture is decoded, `audio_pid` the sound track's PID (`None`: no sound).
+pub fn service_graph(
+    job: &JobId,
+    stream: &StreamId,
+    service: &serde_json::Value,
+    video: bool,
+    audio_pid: Option<serde_json::Value>,
+    picture: Option<&ServicePicture>,
+) -> Graph {
+    let stages = [
+        (
+            crate::stream_in::STREAM_IN_KIND,
+            serde_json::json!({"job": job, "stream": stream, "kind": "ts"}),
+        ),
+        ("ts_service", serde_json::json!({"service": service["id"]})),
+        (
+            "av_decode",
+            serde_json::json!({
+                "service": service["id"],
+                "name": service["name"],
+                "video": video,
+                "audio_pid": audio_pid,
+                "picture": picture,
+            }),
+        ),
+    ];
+    let nodes: Vec<_> = stages
+        .into_iter()
+        .map(|(kind, params)| GraphNode {
+            id: NodeId::new(),
+            kind: kind.into(),
+            params,
+        })
+        .collect();
+    let edges = nodes
+        .windows(2)
+        .map(|w| Edge {
+            from: w[0].id.clone(),
+            to: w[1].id.clone(),
+            kind: StreamKind::Ts,
+        })
+        .collect();
+    Graph {
+        id: GraphId::new(),
+        nodes,
+        edges,
+    }
+}
+
 async fn service_attach(
     node: &Node,
     job: JobId,
@@ -7033,44 +7094,16 @@ async fn service_attach(
     if !has_video && audio_pid.is_none() {
         return Err(other("service selection has no picture or sound"));
     }
-    let stages = [
-        (
-            crate::stream_in::STREAM_IN_KIND,
-            serde_json::json!({"job":job,"stream":input,"kind":"ts"}),
-        ),
-        ("ts_service", serde_json::json!({"service":service["id"]})),
-        (
-            "av_decode",
-            serde_json::json!({"service":service["id"],"name":service["name"],"video":has_video,"audio_pid":audio_pid,"picture":picture}),
-        ),
-    ];
-    let nodes: Vec<_> = stages
-        .into_iter()
-        .map(|(kind, params)| GraphNode {
-            id: NodeId::new(),
-            kind: kind.into(),
-            params,
-        })
-        .collect();
-    let edges = nodes
-        .windows(2)
-        .map(|w| Edge {
-            from: w[0].id.clone(),
-            to: w[1].id.clone(),
-            kind: StreamKind::Ts,
-        })
-        .collect();
-    node.job_attach(
-        "service",
+    let graph = service_graph(
         &job,
-        None,
-        Graph {
-            id: GraphId::new(),
-            nodes,
-            edges,
-        },
-    )
-    .await
+        &input,
+        service,
+        has_video,
+        audio_pid,
+        picture.as_ref(),
+    );
+    node.job_attach("service", &job, None, graph)
+        .await
     .map(OpResult::Job)
     .map_err(|e| node_error(node, e))
 }
