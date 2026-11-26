@@ -998,7 +998,7 @@ html[data-full] #pane { top: 0; height: auto; border-top: 0; z-index: 5; }
 html[data-full] #waterfall, html[data-full] #map { visibility: hidden; }
 /* A theme with the rail (console) keeps its spine, the rail's start border, beside the pane. */
 html[data-full][data-rail="on"]:not([data-footprint="narrow"]) #pane { border-inline-start: 12px solid var(--c-frame); }
-#video { height: 100%; display: grid; grid-template-rows: auto 1fr auto; background: var(--bg); }
+#video { height: 100%; display: grid; grid-template-rows: auto 1fr auto auto; background: var(--bg); }
 #video[hidden] { display: none; }
 #video .video-status { display: flex; align-items: center; gap: 8px; padding: 2px 6px; font-family: var(--font-mono); font-size: 12px; color: var(--dim); white-space: nowrap; overflow: hidden; }
 #video .video-status .text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }

@@ -12,59 +12,7 @@
 //   mountVideo(api, {panes, view, el, jobs, shownSource}) -> Video   jobs(): every source's
 //       job_list; shownSource(): the waterfall's (overlays.js hands over its lock events;
 //       while shown, each other source with a video job has its event feed subscribed)
-//     eligible()   any running video_decode job;  multiplexes = () => (this.jobs() || []).filter(j =>
-    j.state?.status === "running" && Array.isArray(j.context?.ts?.services));
-
-  renderServices() {
-    const multiplexes = this.multiplexes();
-    const key = JSON.stringify(multiplexes.map(j => [j.id,j.context.ts.services,this.pendingSwitch.has(j.id)]));
-    if (this.pickerKey === key) return;
-    this.pickerKey = key;
-    this.picker.replaceChildren();
-    for (const mux of multiplexes) {
-      const group = make("fieldset", "multiplex-services");
-      const legend = make("legend", "");
-      legend.textContent = mux.source + " · " + mhz(mux);
-      group.append(legend);
-      for (const service of mux.context.ts.services) {
-        const name = service.name || String(service.id);
-        for (const add of [false,true]) {
-          const button = make("button", "video-service");
-          button.type = "button";
-          button.textContent = add ? "+" : name;
-          button.title = service.why || (service.scrambled ? "scrambled" : (add ? "Add " : "Watch ") + name);
-          button.disabled = this.pendingSwitch.has(mux.id) || service.scrambled || service.decodable === false;
-          button.onclick = e => this.watchService(mux.id, service.id, add || e.shiftKey || e.ctrlKey || e.metaKey);
-          group.append(button);
-        }
-      }
-      this.picker.append(group);
-    }
-    this.picker.hidden = !multiplexes.length;
-  }
-
-  async watchService(mux, service, add) {
-    if (this.pendingSwitch.has(mux)) return;
-    this.pendingSwitch.add(mux);
-    this.renderServices();
-    try {
-      const previous = this.startedServices.get(mux);
-      const result = await this.api.op({op:"job_attach",kind:"service",job:mux,service,picture:null,sound:null,language:null,stream:null});
-      if (result.result !== "job") throw new Error(result.message || result.error || "Service did not start");
-      this.startedServices.set(mux, result.value);
-      if (!add && previous && this.job(previous)?.state?.status === "running") {
-        await this.api.op({op:"job_stop", job:previous});
-      }
-      this.selected = result.value;
-    } catch (err) {
-      this.statusText.textContent = err.message;
-    } finally {
-      this.pendingSwitch.delete(mux);
-      this.renderServices();
-    }
-  }
-
-  openThumb(jobId, canvas) / closeThumb(jobId)
+//     eligible()   any running video job or listed multiplex;  openThumb(jobId, canvas) / closeThumb(jobId)
 //     onLock(jobId, event)   `nolock` on the job's thumbnails while `locked` is false; status
 //     sync()   after each jobs poll: strip, selection (its job stopped: the next feed, none:
 //         panes.select(null)), feeds, and a new look-up for each picture without a socket
@@ -73,9 +21,12 @@
 // <n> f/s · <snr> dB · <profile>`, `button.video-profile` naming the other profile: sets the
 // view's `video`), `.video-stage > canvas.video-main[data-job]`, `.video-strip >
 // .thumb-cell[data-job] > canvas.video-thumb[data-job]` (`.selected` on the shown feed's;
-// `nolock` on cell and canvas while the last lock event says so). A frame is a PNG in the
-// envelope, decoded with createImageBitmap (the CSP allows no blob: images); one decode at a
-// time, a newer frame replacing a waiting one.
+// `nolock` on cell and canvas while the last lock event says so). A frame is a PNG (a service's:
+// a JPEG) in the envelope, decoded with createImageBitmap (the CSP allows no blob: images); one
+// decode at a time, a newer frame replacing a waiting one.
+// `.video-services` (hidden without one) between stage and strip: a `fieldset.multiplex-services`
+// per running multiplex whose transport stream lists services, a `button.video-service` per
+// service (watch it, replacing the multiplex's last one) and a `+` (add it beside).
 import { parseEnvelopeRaw } from "./audio.js";
 
 export const STRIP_W = 120;
@@ -166,7 +117,9 @@ class Picture {
 
   decode(body) {
     this.busy = true;
-    createImageBitmap(new Blob([body]))
+    // A PNG starts 0x89 "PNG"; a service's picture is a JPEG.
+    const type = body[0] === 0x89 ? "image/png" : "image/jpeg";
+    createImageBitmap(new Blob([body], { type }))
       .then((bmp) => {
         if (!this.closed) {
           for (const c of this.canvases()) {
@@ -235,13 +188,68 @@ class Video {
     this.stage.append(this.canvas);
     this.strip = make("div", "video-strip");
     this.picker = make("div", "video-services");
+    this.picker.hidden = true;
     this.el.replaceChildren(status, this.stage, this.picker, this.strip);
   }
 
   running = () => (this.jobs() || []).filter(isVideo);
+  // Running jobs whose transport stream lists its services (`context.ts.services`).
+  multiplexes = () =>
+    (this.jobs() || []).filter(
+      (j) => j.state?.status === "running" && Array.isArray(j.context?.ts?.services),
+    );
   picture = (id, profile, canvases, onFrame) =>
     new Picture(this.api, id, profile, canvases, { onFrame, alive: () => isVideo(this.job(id)) });
   job = (id) => (this.jobs() || []).find((j) => j.id === id) || null;
+
+  renderServices() {
+    const multiplexes = this.multiplexes();
+    const key = JSON.stringify(multiplexes.map(j => [j.id,j.context.ts.services,this.pendingSwitch.has(j.id)]));
+    if (this.pickerKey === key) return;
+    this.pickerKey = key;
+    this.picker.replaceChildren();
+    for (const mux of multiplexes) {
+      const group = make("fieldset", "multiplex-services");
+      const legend = make("legend", "");
+      legend.textContent = mux.source + " · " + mhz(mux);
+      group.append(legend);
+      for (const service of mux.context.ts.services) {
+        const name = service.name || String(service.id);
+        for (const add of [false,true]) {
+          const button = make("button", "video-service");
+          button.type = "button";
+          button.textContent = add ? "+" : name;
+          button.title = service.why || (service.scrambled ? "scrambled" : (add ? "Add " : "Watch ") + name);
+          button.disabled = this.pendingSwitch.has(mux.id) || service.scrambled || service.decodable === false;
+          button.onclick = e => this.watchService(mux.id, service.id, add || e.shiftKey || e.ctrlKey || e.metaKey);
+          group.append(button);
+        }
+      }
+      this.picker.append(group);
+    }
+    this.picker.hidden = !multiplexes.length;
+  }
+
+  async watchService(mux, service, add) {
+    if (this.pendingSwitch.has(mux)) return;
+    this.pendingSwitch.add(mux);
+    this.renderServices();
+    try {
+      const previous = this.startedServices.get(mux);
+      const result = await this.api.op({op:"job_attach",kind:"service",job:mux,service,picture:null,sound:null,language:null,stream:null});
+      if (result.result !== "job") throw new Error(result.message || result.error || "Service did not start");
+      this.startedServices.set(mux, result.value);
+      if (!add && previous && this.job(previous)?.state?.status === "running") {
+        await this.api.op({op:"job_stop", job:previous});
+      }
+      this.selected = result.value;
+    } catch (err) {
+      this.statusText.textContent = err.message;
+    } finally {
+      this.pendingSwitch.delete(mux);
+      this.renderServices();
+    }
+  }
 
   openThumb(jobId, canvas) {
     this.closeThumb(jobId);
