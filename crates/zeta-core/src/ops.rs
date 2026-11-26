@@ -7104,8 +7104,8 @@ async fn service_attach(
     );
     node.job_attach("service", &job, None, graph)
         .await
-    .map(OpResult::Job)
-    .map_err(|e| node_error(node, e))
+        .map(OpResult::Job)
+        .map_err(|e| node_error(node, e))
 }
 
 /// The load warning `plan_start` gives when more jobs of the attached `kind` run than

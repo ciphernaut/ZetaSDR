@@ -378,7 +378,8 @@ impl Mix {
             input.source = found.source.clone();
             input.center_hz = found.center_hz;
             let muted = self.params.muted.iter().any(|m| {
-                m.job.as_ref().is_none_or(|job| job == &input.job) && m.source == input.source
+                m.job.as_ref().is_none_or(|job| job == &input.job)
+                    && m.source == input.source
                     && m.center_hz.abs_diff(input.center_hz) <= CHANNEL_MATCH_HZ
             });
             if muted && !input.muted {
