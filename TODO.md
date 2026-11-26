@@ -1206,3 +1206,19 @@ From the plan's run (spec `docs/superpowers/specs/2026-11-25-choice-follow-throu
 - **The evidence can print equal numbers** (`451 Hz below 451 Hz`).
 - **One page op that never answers holds every queued job-row refresh:** the refreshes now run one at a time, and `api.op` has no timeout.
 - **A read-only open can still rewrite the burst-store index:** `BurstStore::open` persists the index when it is corrupt or a record's files are missing, also in a one-shot beside `serve`, through the same `index.json.tmp` name (older than plan 49). Open it read-only when the process does not own the state directory, as the packet store is.
+
+## Left from the DVB-T first slice (2026-11-27)
+
+The first slice of `docs/superpowers/plans/2026-11-26-dvb-picture-and-sound.md` (spec `docs/superpowers/specs/2026-11-26-dvb-picture-and-sound-design.md`) is on main: a handler's `transport` output (TCP, MPEG-TS, the marks in `docs/handler-mpegts.md`), the service list from PAT, PMT and SDT, `job_attach` `kind: service`, `ts_service`, `av_decode` through an external ffmpeg, JPEG frames on the Video tab and OnAir's DVB-T entry through `onair-rx` 0.5.0 (`--ts-port`, `--width`). Not run against a live multiplex yet. Left, one line each:
+- **Decoder definition:** no `handlers/ffmpeg.json` and no operator override; the ffmpeg arguments are fixed in `av_decode.rs`.
+- **Decoder health:** no 5 s input-without-output watchdog and no three-exits-in-ten-seconds rule.
+- **Timing:** a picture or sound frame takes the provenance of the latest input frame, not ffmpeg's timestamps; no flash/beep skew test.
+- **`$width_hz`** is the job band, not the last locked width, and no lock update is persisted.
+- **The service list waits for every PMT and an SDT:** a multiplex missing one never lists (the plan: an ID and its PID mapping suffice).
+- **Part F, adaptive picture load:** not built; `picture.rate` is a fixed parameter.
+- **Part G, the page:** no `video_strip` setting, no Watch-via action, no dimmed last frame, no Playwright scenarios.
+- **Part H:** `content: broadcast` is noted on the service job but not carried to its descendants; no recipe or UAT section.
+- **Part I:** CI installs no ffmpeg, so `dvb_service.rs` passes without its positive path there; no generator-to-picture integration test.
+- **Tests wanted:** node-level `job_attach kind: service` (by name, ambiguous, scrambled, undecodable, sound off, restart, two services on one multiplex), split sections, a bad CRC, a PMT version change, the mix's per-job mute.
+- **Q10 of the spec** is recorded as an operator decision on 2026-11-26; confirm with the operator.
+- **UI suite on the field host:** with the live node beside it, the five-shard suite flaked on a different scenario each run (`theme_hooks`, `wide_view_keeps_the_view_while_its_scan_takes_the_radio`, `an_unknown_box_says_what_it_is_trying`, `a_decode_entry_falls_elsewhere_off_its_band`, `heard_sites`), main as well; each passed alone, and the whole suite in three shards (`ZETA_UI_SHARDS=3`) passed 284 of 284.
