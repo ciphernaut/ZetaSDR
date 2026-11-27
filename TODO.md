@@ -1222,3 +1222,7 @@ The first slice of `docs/superpowers/plans/2026-11-26-dvb-picture-and-sound.md` 
 - **Tests wanted:** node-level `job_attach kind: service` (by name, ambiguous, scrambled, undecodable, sound off, restart, two services on one multiplex), split sections, a bad CRC, a PMT version change, the mix's per-job mute.
 - **Q10 of the spec** is recorded as an operator decision on 2026-11-26; confirm with the operator.
 - **UI suite on the field host:** with the live node beside it, the five-shard suite flaked on a different scenario each run (`theme_hooks`, `wide_view_keeps_the_view_while_its_scan_takes_the_radio`, `an_unknown_box_says_what_it_is_trying`, `a_decode_entry_falls_elsewhere_off_its_band`, `heard_sites`), main as well; each passed alone, and the whole suite in three shards (`ZETA_UI_SHARDS=3`) passed 284 of 284.
+
+## Smooth pictures, many at once (2026-11-28)
+
+From the operator, 2026-11-28: a service's picture and its sound through the mix stutter, and many services at once are wanted. Spec `docs/superpowers/specs/2026-11-28-smooth-pictures-design.md`, plan 50 `docs/superpowers/plans/2026-11-28-smooth-pictures.md` (a pacer and one playout clock, sound in its own process, a compressed picture by Media Source or WebCodecs, encoder pipelines as rows chosen by trial with reserved devices, a `host` op as the first slice of "Node: a baseline of the host's capabilities", optional HTTPS). It takes over "Decoder definition", "Timing" and "Part F" of "Left from the DVB-T first slice".
