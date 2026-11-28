@@ -463,7 +463,8 @@ async fn read_pieces(
 
 /// The compressed picture output: an init, then a fragment per picture, each released at
 /// its own time, as `key` or `delta`, from a key one after any let go ([`KeyGate`]). What
-/// the gate held back is counted in `held`.
+/// the gate held back is counted in `held`. The init and every key piece carry the program's
+/// run as their `generation`: a new program (a restart, a step, a row) is a new one.
 pub(super) async fn pieces(
     stdout: tokio::process::ChildStdout,
     o: Out,
@@ -504,13 +505,19 @@ pub(super) async fn pieces(
             bus.publish(Frame::new(
                 out.clone(),
                 prov,
-                video(init.bytes.clone(), VideoPart::Init { mime }),
+                video(
+                    init.bytes.clone(),
+                    VideoPart::Init {
+                        mime,
+                        generation: run,
+                    },
+                ),
             ));
         }
         if let Some(prov) = stamped(&clock, at, item.duration_ns) {
             meter.published(run, item.seq, item.media_ns, item.duration_ns);
             let part = if item.key {
-                VideoPart::Key
+                VideoPart::Key { generation: run }
             } else {
                 VideoPart::Delta
             };

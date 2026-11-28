@@ -1389,11 +1389,11 @@ async fn a_placed_service_starts_on_the_free_card_while_another_is_reserved() {
     );
     // And it gave pictures: an init, then pieces from a key one.
     assert!(
-        matches!(run.parts.first(), Some(VideoPart::Init { mime }) if mime.contains("avc1.")),
+        matches!(run.parts.first(), Some(VideoPart::Init { mime, .. }) if mime.contains("avc1.")),
         "{:?}",
         run.parts.first()
     );
-    assert_eq!(run.parts.get(1), Some(&VideoPart::Key));
+    assert!(run.parts.get(1).is_some_and(|p| p.is_key()));
     assert!(run.parts.len() > 25, "{} parts", run.parts.len());
     // Nothing, in the trial or the service, was given or asked of the reserved card.
     let opened = fake.opened();
@@ -1748,7 +1748,16 @@ async fn a_picture_program_that_dies_is_restarted_and_the_sound_never_stops() {
         .map(|(i, _)| i)
         .collect();
     assert_eq!(inits.len(), 2, "{parts:?}");
-    assert_eq!(parts[inits[1] + 1], &VideoPart::Key);
+    assert!(parts[inits[1] + 1].is_key());
+    // Each program its own generation, carried by its init and every key after it.
+    let generations: Vec<Option<u64>> = parts.iter().map(|p| p.generation()).collect();
+    assert_eq!(generations[inits[0]], Some(1));
+    assert_eq!(generations[inits[1]], Some(2));
+    for (i, g) in generations.iter().enumerate() {
+        if let Some(g) = g {
+            assert_eq!(*g, if i < inits[1] { 1 } else { 2 }, "piece {i}: {parts:?}");
+        }
+    }
     assert!(run.parts.iter().all(|(_, s)| *s == run.parts[0].1));
     // The sound never stopped: one run of contiguous spans through it all.
     assert!(run.sound.len() > 200, "{} sound frames", run.sound.len());

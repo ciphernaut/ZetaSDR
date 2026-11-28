@@ -21,11 +21,12 @@
 //       at `nowMs` on performance.now()'s clock: per requestVideoFrameCallback where the
 //       browser has it (`nowMs` its expectedDisplayTime), else from getVideoPlaybackQuality()
 //       at each tick (`nowMs` the tick's; `shownBy` says which).
-//     init(mime, bytes) -> bool   starts afresh on an initialisation segment: what was
-//         buffered is removed (or a new MediaSource is made: the first time, after a failure,
-//         while none is open with its SourceBuffer, or for a new MIME string the SourceBuffer
-//         cannot changeType to). false (and onStatus) when `canPlay(mime)` refuses it: the
-//         element is left as it is.
+//     init(mime, bytes, afresh = false) -> bool   starts afresh on an initialisation segment:
+//         what was buffered is removed (or a new MediaSource is made: the first time, after a
+//         failure, while none is open with its SourceBuffer, for a new MIME string the
+//         SourceBuffer cannot changeType to, or `afresh`: the init of another program, a new
+//         generation). false (and onStatus) when `canPlay(mime)` refuses it: the element is
+//         left as it is.
 //     append(bytes, startNs)   one fragment; queued while the SourceBuffer updates, at most
 //         OPS_MAX waiting (more fails the player); let go after a failure. Trims as tick does.
 //     tick(clockNs, clockRate = 1)   per animation frame, `clockNs` the span to show now and
@@ -260,7 +261,7 @@ export class MsePlayer {
     return this.ops.length;
   }
 
-  init(mime, bytes) {
+  init(mime, bytes, afresh = false) {
     if (this.closed) return false;
     if (!this.canPlay(mime)) {
       this.status(`this browser cannot play ${codecOf(mime)}`, true);
@@ -273,7 +274,7 @@ export class MsePlayer {
     this.timescale = timescaleOf(bytes);
     const changeable = this.sb && "changeType" in this.sb;
     const open = this.ms && this.ms.readyState === "open" && this.sb;
-    if (failed || !open || this.video.error || (mime !== this.mime && !changeable)) {
+    if (afresh || failed || !open || this.video.error || (mime !== this.mime && !changeable)) {
       this.mime = mime;
       this.fresh();
     } else {

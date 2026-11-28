@@ -101,7 +101,7 @@ fn an_fmp4_piece_goes_whole_with_its_part() {
         height: 360,
         format: VideoFormat::Fmp4,
         frame: Arc::from(body.clone()),
-        part: Some(VideoPart::Key),
+        part: Some(VideoPart::KEY),
     });
     let (h, got) = parse_envelope(&envelope(&f).unwrap()).unwrap();
     assert_eq!(

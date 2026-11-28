@@ -561,13 +561,14 @@ fn piece(id: &StreamId, part: VideoPart, n: u32) -> Frame {
 fn init_part() -> VideoPart {
     VideoPart::Init {
         mime: "video/mp4; codecs=\"avc1.64001f\"".to_string(),
+        generation: 0,
     }
 }
 
 /// A key every 25 pieces, from piece 1.
 fn nth_part(n: u32) -> VideoPart {
     if n % 25 == 1 {
-        VideoPart::Key
+        VideoPart::KEY
     } else {
         VideoPart::Delta
     }
@@ -610,14 +611,14 @@ async fn a_late_client_gets_the_init_then_starts_at_a_key() {
     let id = video_stream(&ts);
     let bus = ts.node.bus();
     bus.publish(piece(&id, init_part(), 0));
-    bus.publish(piece(&id, VideoPart::Key, 1));
+    bus.publish(piece(&id, VideoPart::KEY, 1));
     bus.publish(piece(&id, VideoPart::Delta, 2));
     let mut ws = connect(&ts, &id.0, "?format=binary").await.unwrap();
     credit(&mut ws, 10).await;
     tokio::time::sleep(Duration::from_millis(100)).await;
     // A delta needs what came before it: the client starts at the next key.
     bus.publish(piece(&id, VideoPart::Delta, 3));
-    bus.publish(piece(&id, VideoPart::Key, 4));
+    bus.publish(piece(&id, VideoPart::KEY, 4));
     bus.publish(piece(&id, VideoPart::Delta, 5));
     let mut got = Vec::new();
     for _ in 0..3 {
@@ -671,7 +672,7 @@ async fn a_stalled_client_is_skipped_to_a_key_and_told() {
     tokio::time::sleep(Duration::from_millis(100)).await;
     let bus = ts.node.bus();
     bus.publish(piece(&id, init_part(), 0));
-    bus.publish(piece(&id, VideoPart::Key, 1));
+    bus.publish(piece(&id, VideoPart::KEY, 1));
     assert_eq!(next_piece(&mut ws).await, ("init".to_string(), 0));
     assert_eq!(next_piece(&mut ws).await, ("key".to_string(), 1));
     // No credit for three seconds of pictures (40 ms each): the queue is let go past two
@@ -819,11 +820,11 @@ async fn a_lag_before_the_first_init_still_starts_on_one() {
     // loses the oldest, the stream's init and first key among them.
     let bus = ts.node.bus();
     bus.publish(piece(&id, init_part(), 0));
-    bus.publish(piece(&id, VideoPart::Key, 1));
+    bus.publish(piece(&id, VideoPart::KEY, 1));
     for n in 2..300u32 {
         bus.publish(piece(&id, VideoPart::Delta, n));
     }
-    bus.publish(piece(&id, VideoPart::Key, 300));
+    bus.publish(piece(&id, VideoPart::KEY, 300));
     bus.publish(piece(&id, VideoPart::Delta, 301));
     let (lagged, missed) = next_piece(&mut ws).await;
     assert_eq!(lagged, "lagged");
@@ -845,7 +846,7 @@ async fn a_stream_that_changes_to_jpeg_goes_on() {
     tokio::time::sleep(Duration::from_millis(100)).await;
     let bus = ts.node.bus();
     bus.publish(piece(&id, init_part(), 0));
-    bus.publish(piece(&id, VideoPart::Key, 1));
+    bus.publish(piece(&id, VideoPart::KEY, 1));
     assert_eq!(next_piece(&mut ws).await, ("init".to_string(), 0));
     assert_eq!(next_piece(&mut ws).await, ("key".to_string(), 1));
     // The same stream goes on as whole pictures.
@@ -946,7 +947,7 @@ async fn a_stream_that_ends_sends_what_it_holds_first() {
     // receiver holds them, the end after them.
     let bus = ts.node.bus();
     bus.publish(piece(&id, init_part(), 0));
-    bus.publish(piece(&id, VideoPart::Key, 1));
+    bus.publish(piece(&id, VideoPart::KEY, 1));
     for n in 2..=10u32 {
         bus.publish(piece(&id, VideoPart::Delta, n));
     }
@@ -973,7 +974,7 @@ async fn a_stream_that_ends_sends_what_it_holds_while_credit_lasts() {
     tokio::time::sleep(Duration::from_millis(100)).await;
     let bus = ts.node.bus();
     bus.publish(piece(&id, init_part(), 0));
-    bus.publish(piece(&id, VideoPart::Key, 1));
+    bus.publish(piece(&id, VideoPart::KEY, 1));
     for n in 2..=10u32 {
         bus.publish(piece(&id, VideoPart::Delta, n));
     }
@@ -1028,4 +1029,98 @@ async fn a_shutdown_is_not_held_by_a_client_taking_pieces() {
     reader.abort();
     eprintln!("the shutdown took {took:?}");
     assert!(took < Duration::from_secs(4), "the shutdown took {took:?}");
+}
+
+/// A piece of generation `g` (an init of it, or a key), body `n`.
+fn of_generation(id: &StreamId, g: u64, init: bool, n: u32) -> Frame {
+    let part = if init {
+        VideoPart::Init {
+            mime: "video/mp4; codecs=\"avc1.64001f\"".to_string(),
+            generation: g,
+        }
+    } else {
+        VideoPart::Key { generation: g }
+    };
+    piece(id, part, n)
+}
+
+/// The next message: `("lagged", missed)`, or a piece's part, number and generation (0 when
+/// it carries none).
+async fn next_generation(ws: &mut Ws) -> (String, u64, u64) {
+    match next(ws, Duration::from_secs(5)).await {
+        Some(Message::Binary(b)) => {
+            let (header, body) = parse_envelope(&b).unwrap();
+            let part = header.payload["part"].as_str().unwrap().to_string();
+            let generation = header.payload["generation"].as_u64().unwrap_or(0);
+            let n = u32::from_le_bytes(body[..4].try_into().unwrap());
+            (part, u64::from(n), generation)
+        }
+        Some(Message::Text(t)) => match serde_json::from_str(&t).unwrap() {
+            WsMessage::Lagged { missed } => ("lagged".to_string(), missed, 0),
+            other => panic!("expected lagged, got {other:?}"),
+        },
+        other => panic!("expected a message, got {other:?}"),
+    }
+}
+
+/// After a lag across a change of program (the new program's init lost with the oldest
+/// frames), the socket goes on from the new program's key with the new program's init (the
+/// bus keeps it), not the old one it still holds: never an init of one generation before a
+/// key of another.
+#[tokio::test]
+async fn after_a_lag_each_key_gets_the_init_of_its_own_generation() {
+    let dir = tempfile::tempdir().unwrap();
+    let ts = spawn(dir.path()).await;
+    let id = video_stream(&ts);
+    let mut ws = connect(&ts, &id.0, "?format=binary").await.unwrap();
+    credit(&mut ws, 2000).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let bus = ts.node.bus();
+    // Generation 1 starts while the socket reads.
+    bus.publish(of_generation(&id, 1, true, 0));
+    bus.publish(of_generation(&id, 1, false, 1));
+    assert_eq!(next_generation(&mut ws).await, ("init".into(), 0, 1));
+    assert_eq!(next_generation(&mut ws).await, ("key".into(), 1, 1));
+    // Then, at once and more than the bus holds: generation 1's deltas, generation 2's
+    // init and first key (lost with the oldest), and generation 2's pieces after them.
+    for n in 2..50u32 {
+        bus.publish(piece(&id, VideoPart::Delta, n));
+    }
+    bus.publish(of_generation(&id, 2, true, 50));
+    bus.publish(of_generation(&id, 2, false, 51));
+    for n in 52..400u32 {
+        bus.publish(piece(&id, VideoPart::Delta, n));
+    }
+    bus.publish(of_generation(&id, 2, false, 400));
+    bus.publish(piece(&id, VideoPart::Delta, 401));
+    let (lagged, missed, _) = next_generation(&mut ws).await;
+    assert_eq!(lagged, "lagged");
+    assert!(missed > 0);
+    assert_eq!(next_generation(&mut ws).await, ("init".into(), 50, 2));
+    assert_eq!(next_generation(&mut ws).await, ("key".into(), 400, 2));
+    assert_eq!(next_generation(&mut ws).await, ("delta".into(), 401, 0));
+    drop(ws);
+    ts.stop().await;
+}
+
+/// A key whose own init the socket never had (it joined during a newer program, the older
+/// one's key still on the bus) is let go: the socket waits for one it can give an init.
+#[tokio::test]
+async fn a_key_without_its_generations_init_is_let_go() {
+    let dir = tempfile::tempdir().unwrap();
+    let ts = spawn(dir.path()).await;
+    let id = video_stream(&ts);
+    let bus = ts.node.bus();
+    // Generation 2's init is the one kept when the socket opens.
+    bus.publish(of_generation(&id, 2, true, 0));
+    let mut ws = connect(&ts, &id.0, "?format=binary").await.unwrap();
+    credit(&mut ws, 100).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    bus.publish(of_generation(&id, 1, false, 1));
+    bus.publish(piece(&id, VideoPart::Delta, 2));
+    bus.publish(of_generation(&id, 2, false, 3));
+    assert_eq!(next_generation(&mut ws).await, ("init".into(), 0, 2));
+    assert_eq!(next_generation(&mut ws).await, ("key".into(), 3, 2));
+    drop(ws);
+    ts.stop().await;
 }

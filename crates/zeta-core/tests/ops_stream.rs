@@ -118,11 +118,14 @@ fn frame_summary_for_video_carries_dimensions() {
     };
     let mime = "video/mp4; codecs=\"avc1.64001f\"";
     assert_eq!(
-        piece(VideoPart::Init { mime: mime.into() }),
+        piece(VideoPart::Init {
+            mime: mime.into(),
+            generation: 0,
+        }),
         serde_json::json!({"width": 640, "height": 360, "format": "fmp4", "bytes": 9,
                            "part": "init", "mime": mime})
     );
-    assert_eq!(piece(VideoPart::Key)["part"], "key");
+    assert_eq!(piece(VideoPart::KEY)["part"], "key");
     assert_eq!(piece(VideoPart::Delta)["part"], "delta");
     assert!(piece(VideoPart::Delta).get("mime").is_none());
 }

@@ -1,6 +1,6 @@
 //! Stream routes: the `/stream/{id}` websocket push loop and `/streams/{id}/tail`.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -405,18 +405,24 @@ const PIECES_PER_PASS: usize = 16;
 pub(crate) const THUMB_ON_FMP4: &str =
     "this stream is compressed video; open the job's thumb stream";
 
+/// The most inits of earlier generations a compressed video socket keeps: a key held from
+/// before a change of program still finds its own.
+const INITS_KEPT: usize = 4;
+
 /// What a socket on a compressed video stream holds to send, in order: the pieces from a
-/// key one on (an `init` before it where one is due), each needing the ones before it.
+/// key one on, each needing the ones before it, and before a key always the init of its own
+/// generation ([`VideoPart`]): after a lag, the init the stream has now may belong to a
+/// newer program than the key the socket goes on from.
 #[derive(Default)]
 struct Pieces {
     queue: VecDeque<Frame>,
-    /// The stream's newest init.
-    init: Option<Frame>,
-    /// The init in effect at the front of `queue`.
-    front_init: Option<Frame>,
+    /// The newest init of each generation seen (at most [`INITS_KEPT`] besides the newest).
+    inits: BTreeMap<u64, Frame>,
+    /// The generation of the init in effect for what is queued last.
+    effect: Option<u64>,
     /// Deltas are let go until a key piece comes.
     want_key: bool,
-    /// The newest init goes before that key piece.
+    /// The init goes again before that key piece.
     resend_init: bool,
     /// Whether a delta let go while waiting counts as missed: not before the socket's first
     /// key piece (a late join starts there), but after a skip.
@@ -432,15 +438,55 @@ fn part_of(f: &Frame) -> Option<&VideoPart> {
     }
 }
 
+/// The generation of an init or key frame.
+fn generation_of(f: &Frame) -> u64 {
+    part_of(f).and_then(VideoPart::generation).unwrap_or(0)
+}
+
+fn is_init(f: &Frame) -> bool {
+    part_of(f).is_some_and(VideoPart::is_init)
+}
+
+fn is_key(f: &Frame) -> bool {
+    part_of(f).is_some_and(VideoPart::is_key)
+}
+
 impl Pieces {
     /// A socket's pieces, starting with the stream's kept init when it has one.
     fn new(init: Option<Frame>) -> Self {
-        Self {
-            queue: init.iter().cloned().collect(),
-            init,
+        let mut pieces = Self {
             want_key: true,
             ..Self::default()
+        };
+        if let Some(init) = init {
+            pieces.effect = Some(generation_of(&init));
+            pieces.keep(init.clone());
+            pieces.queue.push_back(init);
         }
+        pieces
+    }
+
+    /// Keeps `init` as its generation's.
+    fn keep(&mut self, init: Frame) {
+        self.inits.insert(generation_of(&init), init);
+        while self.inits.len() > INITS_KEPT + 1 {
+            self.inits.pop_first();
+        }
+    }
+
+    /// Takes the bus's kept init (the stream's newest), as its generation's when that one is
+    /// not known yet.
+    fn learn(&mut self, kept: Option<Frame>) {
+        if let Some(init) = kept
+            && !self.inits.contains_key(&generation_of(&init))
+        {
+            self.keep(init);
+        }
+    }
+
+    /// Whether any init is known.
+    fn has_init(&self) -> bool {
+        !self.inits.is_empty()
     }
 
     /// Takes `f`, a piece the bus published, and answers how many pieces were let go.
@@ -448,17 +494,24 @@ impl Pieces {
         self.seen = true;
         match part_of(&f) {
             Some(VideoPart::Init { .. }) => {
-                self.init = Some(f.clone());
+                self.effect = Some(generation_of(&f));
+                self.keep(f.clone());
                 self.queue.push_back(f);
                 self.want_key = true;
                 self.resend_init = false;
                 0
             }
-            Some(VideoPart::Key) => {
-                if std::mem::take(&mut self.resend_init)
-                    && let Some(init) = &self.init
-                {
-                    self.queue.push_back(init.clone());
+            Some(VideoPart::Key { generation }) => {
+                let generation = *generation;
+                if std::mem::take(&mut self.resend_init) || self.effect != Some(generation) {
+                    // A key whose own init is not known cannot be played: let it go, and
+                    // wait for one that can.
+                    let Some(init) = self.inits.get(&generation).cloned() else {
+                        self.want_key = true;
+                        return u64::from(self.counting);
+                    };
+                    self.queue.push_back(init);
+                    self.effect = Some(generation);
                 }
                 self.want_key = false;
                 self.counting = true;
@@ -475,22 +528,15 @@ impl Pieces {
 
     /// The next piece to send.
     fn pop(&mut self) -> Option<Frame> {
-        let f = self.queue.pop_front()?;
-        if matches!(part_of(&f), Some(VideoPart::Init { .. })) {
-            self.front_init = Some(f.clone());
-        }
-        Some(f)
+        self.queue.pop_front()
     }
 
     /// When what is held spans more than [`BEHIND_NS`] (or [`MAX_PIECES`]), keeps it only
-    /// from the newest key piece after the first, with the init in effect there before it;
+    /// from the newest key piece after the first, with its generation's init before it;
     /// with no such key, lets everything go and waits for the next. How many were let go.
     fn trim(&mut self) -> u64 {
         let start = |f: &Frame| f.provenance.span.start_ns.0;
-        let first = self
-            .queue
-            .iter()
-            .find(|f| !matches!(part_of(f), Some(VideoPart::Init { .. })));
+        let first = self.queue.iter().find(|f| !is_init(f));
         let (Some(first), Some(last)) = (first, self.queue.back()) else {
             return 0;
         };
@@ -499,25 +545,14 @@ impl Pieces {
         {
             return 0;
         }
-        let first_key = self
-            .queue
-            .iter()
-            .position(|f| matches!(part_of(f), Some(VideoPart::Key)));
-        let newest_key = self
-            .queue
-            .iter()
-            .rposition(|f| matches!(part_of(f), Some(VideoPart::Key)));
+        let first_key = self.queue.iter().position(is_key);
+        let newest_key = self.queue.iter().rposition(is_key);
         match (first_key, newest_key) {
             (Some(a), Some(k)) if k > a => {
-                let mut gone = 0;
-                for f in self.queue.drain(..k) {
-                    if matches!(part_of(&f), Some(VideoPart::Init { .. })) {
-                        self.front_init = Some(f);
-                    } else {
-                        gone += 1;
-                    }
-                }
-                if let Some(init) = &self.front_init {
+                let generation = generation_of(&self.queue[k]);
+                let gone = self.queue.drain(..k).filter(|f| !is_init(f)).count() as u64;
+                // Every key queued had its own init, so this one's is known.
+                if let Some(init) = self.inits.get(&generation) {
                     self.queue.push_front(init.clone());
                 }
                 gone
@@ -527,13 +562,9 @@ impl Pieces {
     }
 
     /// Lets everything held go, after `lost` more the bus dropped: the socket goes on from
-    /// the next key piece, the newest init before it. How many were let go.
+    /// the next key piece, its generation's init before it. How many were let go.
     fn let_go(&mut self, lost: u64) -> u64 {
-        let held = self
-            .queue
-            .drain(..)
-            .filter(|f| !matches!(part_of(f), Some(VideoPart::Init { .. })))
-            .count() as u64;
+        let held = self.queue.drain(..).filter(|f| !is_init(f)).count() as u64;
         self.want_key = true;
         self.resend_init = true;
         self.counting = true;
@@ -595,12 +626,10 @@ impl Held<'_> {
                 }
             }
             Err(RecvError::Lagged(n)) => {
-                // The frames lost may have held the stream's first init: the bus keeps it.
-                if self.pieces.init.is_none() {
-                    self.pieces.init = self.bus.kept_init(self.id);
-                }
+                // The frames lost may have held an init: the bus keeps the newest.
+                self.pieces.learn(self.bus.kept_init(self.id));
                 // A piece lost needs the ones after it gone too, up to a key piece.
-                let gone = if self.pieces.seen || self.pieces.init.is_some() {
+                let gone = if self.pieces.seen || self.pieces.has_init() {
                     self.pieces.let_go(n)
                 } else {
                     n

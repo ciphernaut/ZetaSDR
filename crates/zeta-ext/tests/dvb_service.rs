@@ -770,7 +770,7 @@ fn piece(got: &Got) -> (VideoPart, u32, u32, usize) {
 /// at least every 25; prints their sizes and bit rate.
 fn assert_compressed(name: &str, run: &Run, codecs: &str) {
     let first = piece(&run.pictures[0]);
-    let VideoPart::Init { mime } = &first.0 else {
+    let VideoPart::Init { mime, .. } = &first.0 else {
         panic!("{name}: the first frame is {:?}", first.0)
     };
     assert!(
@@ -784,10 +784,10 @@ fn assert_compressed(name: &str, run: &Run, codecs: &str) {
         parts.iter().all(|p| !matches!(p.0, VideoPart::Init { .. })),
         "{name}: one init"
     );
-    assert_eq!(parts[0].0, VideoPart::Key, "{name}: a key piece first");
+    assert!(parts[0].0.is_key(), "{name}: a key piece first");
     let mut since = 0;
     for p in &parts {
-        since = if p.0 == VideoPart::Key { 0 } else { since + 1 };
+        since = if p.0.is_key() { 0 } else { since + 1 };
         assert!(since < 25, "{name}: 25 deltas in a row");
     }
     let frames: Vec<Got> = run.pictures[1..]
@@ -798,11 +798,7 @@ fn assert_compressed(name: &str, run: &Run, codecs: &str) {
         })
         .collect();
     assert_even(name, &frames, 40 * MS, 5 * MS);
-    let keys: Vec<usize> = parts
-        .iter()
-        .filter(|p| p.0 == VideoPart::Key)
-        .map(|p| p.3)
-        .collect();
+    let keys: Vec<usize> = parts.iter().filter(|p| p.0.is_key()).map(|p| p.3).collect();
     let deltas: Vec<usize> = parts
         .iter()
         .filter(|p| p.0 == VideoPart::Delta)
@@ -934,7 +930,7 @@ async fn the_compressed_rows_at_half_rate_key_each_second() {
         let keys: Vec<i64> = run
             .pictures
             .iter()
-            .filter(|g| piece(g).0 == VideoPart::Key)
+            .filter(|g| piece(g).0.is_key())
             .map(Got::start)
             .collect();
         let pieces = run.pictures.len() - 1;
@@ -1143,7 +1139,7 @@ async fn the_vaapi_row_on_a_card_publishes_an_init_then_keyed_fragments() {
         .pictures
         .iter()
         .skip(1)
-        .filter(|g| piece(g).0 == VideoPart::Key)
+        .filter(|g| piece(g).0.is_key())
         .count();
     eprintln!(
         "vaapi: {} pieces, {keys} keys, {} thumbnails",

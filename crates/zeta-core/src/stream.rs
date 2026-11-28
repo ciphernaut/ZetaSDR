@@ -136,17 +136,59 @@ impl LinkType {
 }
 
 /// Which piece of a compressed video stream a [`Payload::Video`] frame is: written into
-/// the frame's summary as `"part"` (with `"mime"` beside it on `init`).
+/// the frame's summary as `"part"` (with `"mime"` beside it on `init`, and `"generation"`
+/// on `init` and `key` when it is not 0).
+///
+/// A stream's pieces can come from one program after another (a restart, a change of step
+/// or row), each with its own init: `generation` numbers them, the init and every key piece
+/// after it carrying the same one, so a key is always given the init of its own generation
+/// (one from another program would not decode it). A delta follows its key. 0 is a stream
+/// that numbers none (as frames made before the number was carried).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case", tag = "part")]
 pub enum VideoPart {
     /// The initialisation segment, which a player needs before any fragment; `mime` is
     /// the type with codecs a browser's player takes (`video/mp4; codecs="avc1.64001f"`).
-    Init { mime: String },
-    /// A fragment that starts with a key picture: a player can begin here.
-    Key,
+    Init {
+        mime: String,
+        #[serde(default, skip_serializing_if = "is_zero")]
+        generation: u64,
+    },
+    /// A fragment that starts with a key picture: a player can begin here, after the init
+    /// of the same generation.
+    Key {
+        #[serde(default, skip_serializing_if = "is_zero")]
+        generation: u64,
+    },
     /// A fragment that needs the ones before it, back to a key one.
     Delta,
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
+}
+
+impl VideoPart {
+    /// A key piece of a stream that numbers no generations.
+    pub const KEY: VideoPart = VideoPart::Key { generation: 0 };
+
+    /// Whether it is a key piece.
+    pub fn is_key(&self) -> bool {
+        matches!(self, VideoPart::Key { .. })
+    }
+
+    /// Whether it is an init.
+    pub fn is_init(&self) -> bool {
+        matches!(self, VideoPart::Init { .. })
+    }
+
+    /// The generation an init or a key piece carries; `None` for a delta.
+    pub fn generation(&self) -> Option<u64> {
+        match self {
+            VideoPart::Init { generation, .. } | VideoPart::Key { generation } => Some(*generation),
+            VideoPart::Delta => None,
+        }
+    }
 }
 
 /// How a [`Payload::Video`] frame's bytes are laid out.
@@ -735,7 +777,57 @@ mod tests {
     fn init() -> VideoPart {
         VideoPart::Init {
             mime: "video/mp4; codecs=\"avc1.64001f\"".into(),
+            generation: 0,
         }
+    }
+
+    #[test]
+    fn a_generation_rides_on_an_init_and_a_key_and_old_pieces_still_read() {
+        let init = VideoPart::Init {
+            mime: "video/mp4".into(),
+            generation: 3,
+        };
+        let key = VideoPart::Key { generation: 3 };
+        assert_eq!(
+            serde_json::to_value(&init).unwrap(),
+            serde_json::json!({"part": "init", "mime": "video/mp4", "generation": 3})
+        );
+        assert_eq!(
+            serde_json::to_value(&key).unwrap(),
+            serde_json::json!({"part": "key", "generation": 3})
+        );
+        // A stream that numbers none reads and writes as before.
+        assert_eq!(
+            serde_json::to_value(VideoPart::KEY).unwrap(),
+            serde_json::json!({"part": "key"})
+        );
+        let old: VideoPart = serde_json::from_value(serde_json::json!({"part": "key"})).unwrap();
+        assert_eq!(old, VideoPart::KEY);
+        let old: VideoPart =
+            serde_json::from_value(serde_json::json!({"part": "init", "mime": "m"})).unwrap();
+        assert_eq!(old.generation(), Some(0));
+        assert_eq!(VideoPart::Delta.generation(), None);
+        assert!(key.is_key() && init.is_init() && !key.is_init());
+    }
+
+    #[tokio::test]
+    async fn the_bus_keeps_the_newest_generations_init() {
+        let bus = StreamBus::new(8);
+        let id = bus.register(StreamKind::Video, prov("s"));
+        let init_of = |g| VideoPart::Init {
+            mime: "video/mp4; codecs=\"avc1.64001f\"".into(),
+            generation: g,
+        };
+        bus.publish(part_frame(&id, VideoFormat::Fmp4, Some(init_of(1)), 1));
+        bus.publish(part_frame(
+            &id,
+            VideoFormat::Fmp4,
+            Some(VideoPart::Key { generation: 1 }),
+            2,
+        ));
+        bus.publish(part_frame(&id, VideoFormat::Fmp4, Some(init_of(2)), 3));
+        let kept = bus.kept_init(&id).expect("kept");
+        assert_eq!(body_of(&kept).1.and_then(|p| p.generation()), Some(2));
     }
 
     fn body_of(f: &Frame) -> (u8, Option<VideoPart>) {
@@ -753,7 +845,7 @@ mod tests {
         let (kept, _rx) = bus.subscribe_with_init(&id).unwrap();
         assert!(kept.is_none());
         bus.publish(part_frame(&id, VideoFormat::Fmp4, Some(init()), 1));
-        bus.publish(part_frame(&id, VideoFormat::Fmp4, Some(VideoPart::Key), 2));
+        bus.publish(part_frame(&id, VideoFormat::Fmp4, Some(VideoPart::KEY), 2));
         bus.publish(part_frame(&id, VideoFormat::Fmp4, Some(init()), 3));
         bus.publish(part_frame(
             &id,
@@ -765,7 +857,7 @@ mod tests {
         assert_eq!(body_of(&kept.expect("the newest init")).0, 3);
         // Only what comes after is in the receiver: the init is not sent twice.
         assert!(rx.try_recv().is_err());
-        bus.publish(part_frame(&id, VideoFormat::Fmp4, Some(VideoPart::Key), 5));
+        bus.publish(part_frame(&id, VideoFormat::Fmp4, Some(VideoPart::KEY), 5));
         assert_eq!(body_of(&rx.recv().await.unwrap()).0, 5);
         // A stream that moves to whole pictures forgets its init: a late subscriber
         // starts on those.
@@ -790,15 +882,15 @@ mod tests {
                 height: 2,
                 format: VideoFormat::Fmp4,
                 frame: Arc::from(Vec::new()),
-                part: Some(VideoPart::Key),
+                part: Some(VideoPart::KEY),
             },
         ));
         assert_eq!(bus.dropped(), 2);
         assert!(rx.try_recv().is_err());
-        bus.publish(part_frame(&id, VideoFormat::Fmp4, Some(VideoPart::Key), 2));
+        bus.publish(part_frame(&id, VideoFormat::Fmp4, Some(VideoPart::KEY), 2));
         assert_eq!(
             body_of(&rx.recv().await.unwrap()),
-            (2, Some(VideoPart::Key))
+            (2, Some(VideoPart::KEY))
         );
         assert_eq!(VideoFormat::Fmp4.name(), "fmp4");
     }
@@ -808,7 +900,7 @@ mod tests {
         let bus = StreamBus::new(8);
         let id = bus.register(StreamKind::Video, prov("s"));
         let mut rx = bus.subscribe(&id).unwrap();
-        bus.publish(part_frame(&id, VideoFormat::Jpeg, Some(VideoPart::Key), 1));
+        bus.publish(part_frame(&id, VideoFormat::Jpeg, Some(VideoPart::KEY), 1));
         bus.publish(part_frame(&id, VideoFormat::Gray8, Some(init()), 2));
         assert_eq!(bus.dropped(), 2);
         assert!(rx.try_recv().is_err());
@@ -831,7 +923,7 @@ mod tests {
                 std::thread::spawn(move || {
                     for n in 1..=INITS {
                         bus.publish(part_frame(&id, VideoFormat::Fmp4, Some(init()), n));
-                        bus.publish(part_frame(&id, VideoFormat::Fmp4, Some(VideoPart::Key), 0));
+                        bus.publish(part_frame(&id, VideoFormat::Fmp4, Some(VideoPart::KEY), 0));
                         bus.publish(part_frame(&other, VideoFormat::Gray8, None, n));
                     }
                 })

@@ -35,6 +35,10 @@
 // keeps its init and recent fragments, and `testReplay(seconds)` gives them again (an init
 // whose first key is older than what was shown). `mseFailedAt`: performance.now() of the
 // recent failures, `mseInitAt` of the recent inits; `lastShownNs`: the span of the last picture the `<video>` presented.
+// `generation`: the main picture's init's generation (the node numbers each program of a
+// stream: a restart, a step or a row starts a new one; 0 for a stream that numbers none),
+// `generations`: how often a new one started the player afresh, `strayKeys`: key pieces let
+// go for being of another generation than the init in hand.
 // `PIECE_CREDITS`, `PIECE_TOPUP`: the credit a service's main socket grants. And
 //   mountVideo(api, {panes, view, el, jobs, shownSource, play, playingJob}) -> Video   jobs():
 //       every source's job_list; shownSource(): the waterfall's (overlays.js hands over its
@@ -190,6 +194,7 @@ Object.assign(stats, { shown: 0, maxGapMs: 0, skewMs: null, clock: null });
 Object.assign(stats, { player: null, videoTime: null, bufferedS: null, shownBy: null });
 Object.assign(stats, { mseOps: 0, mseFailures: 0, mseRecoveries: 0, lastNote: null });
 Object.assign(stats, { mseFailedAt: [], mseInitAt: [], lastShownNs: null });
+Object.assign(stats, { generation: null, generations: 0, strayKeys: 0 });
 window.zetaVideo = stats;
 // When the main picture last showed one (performance.now()); null after a new main picture.
 let shownAt = null;
@@ -326,7 +331,7 @@ class Picture {
     this.kind = profile === "thumb" ? "sockets_thumb" : "sockets_main";
     this.main = profile !== "thumb";
     if (this.main) {
-      [shownAt, stats.skewMs, stats.clock] = [null, null, null];
+      [shownAt, stats.skewMs, stats.clock, stats.generation] = [null, null, null, null];
       [stats.player, stats.videoTime, stats.bufferedS, stats.shownBy] = [null, null, null, null];
     }
     // fromThumb: the socket reads the job's `thumb` stream (whole pictures shown on arrival).
@@ -346,6 +351,9 @@ class Picture {
     // fragments since it (the test hook testCorruptAt); kept: the test hook testKeep's init
     // and recent fragments, for testReplay.
     Object.assign(this, { played: { count: 0, since: null }, sinceInit: 0, kept: null, replaying: false });
+    // generation: the init in hand's (null before one); keyed: a key of that generation has
+    // come since it, so the fragments after it may be appended.
+    Object.assign(this, { generation: null, keyed: false });
     if (this.main) mainPicture = this;
     this.mode = null;
     this.arrival = arrivalClock();
@@ -498,7 +506,14 @@ class Picture {
         onFailed: () => this.recover(),
         canPlay: playable,
       });
-      this.playable = this.player.init(payload.mime, env.body);
+      // The init of another program than the one in hand (a new generation): the player
+      // starts afresh, with a new Media Source.
+      const generation = payload.generation ?? 0;
+      const afresh = this.generation !== null && generation !== this.generation;
+      [this.generation, this.keyed] = [generation, false];
+      this.playable = this.player.init(payload.mime, env.body, afresh);
+      if (afresh) stats.generations++;
+      stats.generation = generation;
       stats.mseInitAt = [...stats.mseInitAt.slice(-19), performance.now()];
       [this.spans, this.lastNs, this.lastClock] = [[], null, null];
       this.arrival.reset();
@@ -511,6 +526,13 @@ class Picture {
       return;
     }
     if (!this.playable || !Number.isFinite(startNs)) return;
+    // A key of another generation than the init in hand would not decode: it and what
+    // follows it are let go until an init of its own comes (the node sends one first).
+    if (payload.part === "key") {
+      this.keyed = (payload.generation ?? 0) === this.generation;
+      if (!this.keyed) stats.strayKeys++;
+    }
+    if (!this.keyed) return;
     this.onFrame();
     if (this.lastNs !== null && startNs < this.lastNs) {
       // A span that steps back (the node sends an init first; this is the guard).

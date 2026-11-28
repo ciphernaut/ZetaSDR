@@ -1166,7 +1166,7 @@ mod tests {
         // Encoding.
         let mut fmp4 = video(4, 2, VideoFormat::Fmp4, vec![0; 8]);
         if let Payload::Video { part, .. } = &mut fmp4.payload {
-            *part = Some(zeta_core::stream::VideoPart::Key);
+            *part = Some(zeta_core::stream::VideoPart::KEY);
         }
         for f in [
             video(4, 2, VideoFormat::Rgb8, vec![0; 8]),

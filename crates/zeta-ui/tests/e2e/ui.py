@@ -15082,6 +15082,37 @@ def scenario_a_compressed_service_keeps_its_thumbnails(page, url, secret):
                 stop_job(url, secret, j)
 
 
+def scenario_a_new_picture_program_starts_the_player_afresh(page, url, secret):
+    # The stepping stand-in's timestamps step back at each loop (about 4 s): the node starts
+    # the picture's program again, a new generation, whose init carries its number. The
+    # tile's player starts afresh on it (a new Media Source), never takes a key of another
+    # generation, and the picture plays on.
+    if not need_ffmpeg():
+        return
+    errors = page_errors(page)
+    mux = start_multiplex(page, url, secret, handler="ts_fake_stepping")
+    service = None
+    try:
+        service = open_compressed(page, url, secret, mux)
+        first = page.evaluate("window.zetaVideo.generation")
+        assert isinstance(first, int) and first >= 1, f"a numbered init: {first}"
+        page.wait_for_function(
+            "(g) => window.zetaVideo.generation > g && window.zetaVideo.generations >= 1",
+            arg=first, timeout=20_000)
+        shown = page.evaluate("window.zetaVideo.shown")
+        page.wait_for_function("(n) => window.zetaVideo.shown >= n + 25", arg=shown,
+                               timeout=15_000)
+        seen = page.evaluate("({g: zetaVideo.generation, n: zetaVideo.generations,"
+                             " stray: zetaVideo.strayKeys, f: zetaVideo.mseFailures})")
+        assert seen["stray"] == 0 and seen["f"] == 0, f"afresh and playing: {seen}"
+        print(f"  generations: {first} -> {seen}", flush=True)
+        assert not errors, f"page errors {errors}"
+    finally:
+        if service:
+            stop_job(url, secret, service)
+        stop_job(url, secret, mux)
+
+
 def scenario_the_picture_clock_never_freezes_the_queue(page, url, secret):
     # video.js's choice of clock and its queue's bounds, simulated (no sockets): pictures come
     # at 25 or 50 a second and are drawn by clockChooser, trimCount and dueIndex on a 4 ms
