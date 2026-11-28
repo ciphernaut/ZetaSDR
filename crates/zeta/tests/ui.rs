@@ -967,6 +967,8 @@ const ALT_BLE_LINES: &str = "\
 ///   second's worth at once (plan 50 task 4).
 /// - `ts_fake_stepping` is `ts_fake` with `--loop-step`: its timestamps step back at each
 ///   loop, as a receiver's relock or a wrap would make them, so the node restarts there.
+/// - `slow.json` is an operator's `av` file with the picture row `slow`: `x264`'s, held to a
+///   third of real time (`realtime=speed=0.3`), so a service on it falls behind (plan 50).
 fn fake_handlers(dir: &Path) -> PathBuf {
     let handlers = dir.join("handlers");
     std::fs::create_dir_all(&handlers).expect("create handlers dir");
@@ -1068,6 +1070,40 @@ fn fake_handlers(dir: &Path) -> PathBuf {
         )
         .unwrap_or_else(|e| panic!("write {id}.json: {e}"));
     }
+    // Plan 50: an operator's picture row `slow`, x264's held to a third of real time by
+    // ffmpeg's `realtime` filter, so a service named on it falls behind on any host.
+    let ffmpeg: serde_json::Value =
+        serde_json::from_str(include_str!("../../../handlers/ffmpeg.json")).expect("ffmpeg.json");
+    let mut slow = ffmpeg["pipelines"]
+        .as_array()
+        .expect("pipelines")
+        .iter()
+        .find(|r| r["name"] == "x264")
+        .expect("the x264 row")
+        .clone();
+    slow["name"] = serde_json::json!("slow");
+    slow["proven"] = serde_json::json!(false);
+    slow["notes"] = serde_json::json!("x264 at a third of real time (UI tests).");
+    slow["needs"]["filters"]
+        .as_array_mut()
+        .expect("needs.filters")
+        .push(serde_json::json!("realtime"));
+    let vf = slow["picture"]
+        .as_array_mut()
+        .expect("picture")
+        .iter_mut()
+        .skip_while(|a| *a != "-vf")
+        .nth(1)
+        .expect("-vf's chain");
+    *vf = serde_json::json!(format!("{},realtime=speed=0.3", vf.as_str().unwrap()));
+    let slow_file = serde_json::json!({
+        "id": "slow", "name": "Slow rows (UI tests)", "kind": "av", "pipelines": [slow]
+    });
+    std::fs::write(
+        handlers.join("slow.json"),
+        serde_json::to_string_pretty(&slow_file).unwrap(),
+    )
+    .expect("write slow.json");
     onair["modes"]
         .as_object_mut()
         .expect("onair.json modes")
@@ -1401,6 +1437,13 @@ impl Nodes {
                 // on JPEG unless a scenario names its row.
                 "--av-prefer",
                 "jpeg",
+                // No card is ever opened by a scenario: both families reserved (on a host
+                // without them, an unmatched reservation, which still refuses a row that
+                // cannot name its device, as `nvenc`).
+                "--av-reserve",
+                "nvidia",
+                "--av-reserve",
+                "amdgpu",
                 "--knowledge-acma",
                 &register,
                 "--modes-dir",

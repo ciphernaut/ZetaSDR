@@ -14039,6 +14039,10 @@ HOST_SENTENCES_JS = """async () => {
           pipelines: [p("x264", null, true, {running: 1}), p("jpeg", null, true)],
           notes: ["--av-reserve i915 matches no device; found: /dev/dri/renderD128 (nvidia)"]}},
     {av: {probed: null, order: ["jpeg"], devices: [], pipelines: [p("jpeg", null, false, {reason: "not tried yet"})]}},
+    {av: {probed: "t", order: ["x264", "jpeg"],
+          devices: [{device: "/dev/dri/renderD129", driver: "amdgpu", state: refusal},
+                    {device: "/dev/dri/renderD130", driver: "amdgpu", state: refusal.replace("D129", "D130")}],
+          pipelines: [p("x264", null, true), p("jpeg", null, true)]}},
   ].map(v.hostSentence);
 }"""
 
@@ -14067,6 +14071,14 @@ def scenario_the_video_tab_says_which_pipeline_draws(page, url, secret):
         expect(box).to_be_hidden(timeout=5_000)
         status.hover()
         expect(box).to_be_visible(timeout=5_000)
+        page.mouse.move(5, 5)
+        expect(box).to_be_hidden(timeout=5_000)
+        # And from the keyboard: focus opens it, Escape closes it.
+        status.focus()
+        expect(box).to_be_visible(timeout=5_000)
+        expect(box).to_contain_text("pictures:", timeout=5_000)
+        page.keyboard.press("Escape")
+        expect(box).to_be_hidden(timeout=5_000)
         assert page.evaluate(HOST_SENTENCES_JS) == [
             "pictures: vaapi on /dev/dri/renderD129 (3 running), then x264; "
             "/dev/dri/renderD128 is reserved by the operator",
@@ -14075,6 +14087,10 @@ def scenario_the_video_tab_says_which_pipeline_draws(page, url, secret):
             "pictures: x264 (1 running), then jpeg; /dev/dri/renderD128 is reserved by the "
             "operator; --av-reserve i915 matches no device (found: /dev/dri/renderD128 (nvidia))",
             "pictures: measuring…",
+            "pictures: x264, then jpeg; the node's account may not open /dev/dri/renderD129 "
+            "(permission denied; the device belongs to group render); the node's account may "
+            "not open /dev/dri/renderD130 (permission denied; the device belongs to group "
+            "render), so pictures use x264",
         ]
         assert not errors, f"page errors {errors}"
     finally:
@@ -15110,6 +15126,123 @@ def scenario_a_new_picture_program_starts_the_player_afresh(page, url, secret):
     finally:
         if service:
             stop_job(url, secret, service)
+        stop_job(url, secret, mux)
+
+
+# pictureWords (video.js) on the six cases the tile names: stepped down, moved, waiting for a
+# lost card, given up, reception damaged and a job that failed; and pictureMissing.
+PICTURE_WORDS_JS = """async () => {
+  const v = await import('./video.js');
+  const run = (context) => ({state: {status: "running"}, context});
+  const cases = [
+    run({picture: "x264 at half rate (x264 on the CPU kept 0.60 of real time)"}),
+    run({picture: "jpeg at full rate (x264 on the CPU kept 0.60 of real time at key pictures only)"}),
+    run({picture: "vaapi waits for /dev/dri/renderD129 (lost: amdgpu: context is lost; a new trial clears it)", picture_missing: true}),
+    run({picture: "none (jpeg exited: ffmpeg picture exited: <b>gone</b>)", picture_missing: true}),
+    run({picture_missing: true, reception: "damaged"}),
+    {state: {status: "failed", reason: "av_decode: picture.pipeline nvenc: refused"}, context: {}},
+  ];
+  return {
+    words: cases.map((j) => v.pictureWords(j)),
+    missing: cases.map((j) => v.pictureMissing(j)),
+    quiet: [v.pictureWords(run({})), v.pictureWords(run({}), true), v.pictureMissing(run({reception: "damaged"}))],
+  };
+}"""
+
+
+def scenario_a_slow_picture_says_why_under_its_tile_and_its_cell_is_marked(page, url, secret):
+    # A service on the operator's `slow` row (x264 at a third of real time) falls behind: the
+    # node steps it down, and the words under its tile say where and why. Beside it a service
+    # that keeps up is shown, and the slow one's cell in the strip is marked `no picture`
+    # (its main picture missing) with the same words, whatever its thumbnails do.
+    if not need_ffmpeg():
+        return
+    errors = page_errors(page)
+    mux = start_multiplex(page, url, secret)
+    slow = steady = None
+    try:
+        slow = attach_service(url, secret, mux, name="ZETA TEST 1", width=640, rate=None,
+                              pipeline="slow")
+        open_video_pane(page)
+        expect(page.locator("#video canvas.video-main")).to_have_attribute(
+            "data-job", slow, timeout=10_000)
+        words = page.locator("#video .video-words .text")
+        expect(words).to_contain_text("slow at half rate (slow on the CPU kept 0.", timeout=40_000)
+        expect(words).to_contain_text("of real time)")
+        print(f"  under the tile: {words.text_content()}", flush=True)
+        steady = attach_service(url, secret, mux, name="ZETA TEST 2")
+        page.evaluate("window.zetaTest.poll()")
+        page.locator(f'#video .video-strip canvas.video-thumb[data-job="{steady}"]').click(
+            timeout=15_000)
+        cell = page.locator(f'#video .video-strip .thumb-cell[data-job="{slow}"]')
+        expect(cell).to_have_class(re.compile(r"\bmissing\b"), timeout=15_000)
+        expect(cell.locator(".words")).to_contain_text("slow at ", timeout=5_000)
+        steady_cell = page.locator(f'#video .video-strip .thumb-cell[data-job="{steady}"]')
+        expect(steady_cell).not_to_have_class(re.compile(r"\bmissing\b"))
+        assert not errors, f"page errors {errors}"
+    finally:
+        for j in (slow, steady):
+            if j:
+                stop_job(url, secret, j)
+        stop_job(url, secret, mux)
+
+
+def scenario_a_failed_service_keeps_its_tile_and_says_why(page, url, secret):
+    # A service named on `nvenc`, which the node refuses while cards are reserved (the test
+    # node reserves them), fails at start. Its tile stays, dimmed, with the job's reason in
+    # words, and its cell is marked `failed`, until it is dismissed; the pane does not fall to
+    # "Select a service". And pictureWords' six cases, as the tile says them.
+    if not need_ffmpeg():
+        return
+    errors = page_errors(page)
+    mux = start_multiplex(page, url, secret)
+    failed = None
+    try:
+        assert page.evaluate(PICTURE_WORDS_JS) == {
+            "words": [
+                "x264 at half rate (x264 on the CPU kept 0.60 of real time)",
+                "jpeg at full rate (x264 on the CPU kept 0.60 of real time at key pictures only)",
+                "vaapi waits for /dev/dri/renderD129 (lost: amdgpu: context is lost; a new trial "
+                "clears it)",
+                "no picture: jpeg exited: ffmpeg picture exited: <b>gone</b>",
+                "reception damaged",
+                "failed: av_decode: picture.pipeline nvenc: refused",
+            ],
+            "missing": [False, False, True, True, True, True],
+            "quiet": [None, "no pictures shown", False],
+        }
+        failed = attach_service(url, secret, mux, name="ZETA TEST 1", width=640, rate=None,
+                                pipeline="nvenc")
+
+        def status():
+            record = next((j for j in http_json(url, secret, "/op", {"op": "job_list"})["value"]
+                           if j["id"] == failed), None)
+            return (record or {}).get("state", {}).get("status") == "failed" and record
+
+        record = wait_until(status, 15, f"service {failed} fails")
+        reason = record["state"]["reason"]
+        open_video_pane(page)
+        expect(page.locator("#video canvas.video-main")).to_have_attribute(
+            "data-job", failed, timeout=10_000)
+        words = page.locator("#video .video-words .text")
+        expect(words).to_have_text(f"failed: {reason}", timeout=10_000)
+        expect(page.locator("#video .video-stage")).to_have_class(re.compile(r"\bfailed\b"))
+        expect(page.locator("#video .video-status .text")).to_contain_text("failed")
+        cell = page.locator(f'#video .video-strip .thumb-cell[data-job="{failed}"]')
+        expect(cell).to_have_class(re.compile(r"\bfailed\b"), timeout=5_000)
+        # Still there after polls.
+        for _ in range(3):
+            page.evaluate("window.zetaTest.poll()")
+            time.sleep(0.5)
+        expect(words).to_have_text(f"failed: {reason}")
+        print(f"  under the tile: failed: {reason}", flush=True)
+        page.locator("#video button.video-dismiss").click()
+        expect(cell).to_have_count(0, timeout=5_000)
+        expect(page.locator("#video .video-words")).to_be_hidden()
+        assert not errors, f"page errors {errors}"
+    finally:
+        if failed:
+            stop_job(url, secret, failed)
         stop_job(url, secret, mux)
 
 

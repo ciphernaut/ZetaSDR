@@ -35,6 +35,7 @@
 // keeps its init and recent fragments, and `testReplay(seconds)` gives them again (an init
 // whose first key is older than what was shown). `mseFailedAt`: performance.now() of the
 // recent failures, `mseInitAt` of the recent inits; `lastShownNs`: the span of the last picture the `<video>` presented.
+// `words`: the words under the main tile (pictureWords; null when none).
 // `generation`: the main picture's init's generation (the node numbers each program of a
 // stream: a restart, a step or a row starts a new one; 0 for a stream that numbers none),
 // `generations`: how often a new one started the player afresh, `strayKeys`: key pieces let
@@ -118,6 +119,24 @@
 //       first anchors the clock (its span due holdMs later), and so does one that would be due
 //       more than ARRIVAL_LATE_MS ago or more than holdMs + ARRIVAL_EARLY_MS ahead; true when
 //       it anchored. nowNs(): the span due at `nowMs`, null before the first.
+// Under the stage, `.video-words` (hidden when there is nothing to say): why the shown service's
+// picture is missing or reduced (pictureWords), with a `button.video-dismiss` on a service
+// that failed; the stage is `.failed` (dimmed) then. A service job that failed keeps its tile
+// and its cell until it is dismissed (on this page) or the same service of the same multiplex
+// runs again. Each strip cell has a `span.words` (the same words, its title the whole line)
+// and is `.missing` (dimmed, marked `no picture`) while its main picture is missing
+// (pictureMissing), `.failed` (marked `failed`) once its job failed: its thumbnails may keep
+// moving meanwhile, so the cell says so. The status line is focusable: the host box opens on
+// keyboard focus as on the pointer, and Escape closes it.
+//   pictureWords(job, stuck = false) -> string | null   the words under a service's tile, from
+//       its job's record as the node words them: `failed: <reason>` for a job that failed;
+//       else, while the picture is missing (the node's `picture_missing`, or `stuck`: the
+//       page has shown none for a while), `reception damaged` when the node says its input
+//       is; then the context's `picture` (`x264 at half rate (…)`, `vaapi waits for … (lost:
+//       …)`, a given-up `none (…)` as `no picture: …`), or `no pictures from the node` (the
+//       node's flag) or `no pictures shown` (the page's own).
+//   pictureMissing(job) -> bool   the job failed, its picture was given up, or the node says
+//       none has come for a while.
 // `.video-services` (hidden without one) between stage and strip: a `fieldset.multiplex-services`
 // per running multiplex whose transport stream lists services, a `button.video-service` per
 // service (watch it, replacing the multiplex's last one) and a `+` (add it beside).
@@ -748,11 +767,16 @@ export function hostSentence(host) {
   const first = order[0];
   const onCpu = first && !pipes.some((p) => p.row === first && p.ok && p.device);
   const news = [];
+  // Devices the node may not open: each in its words, the consequence said once, after the
+  // last of them.
+  const refused = [];
   for (const d of av.devices || []) {
     if (d.state === "free" || d.state === "not tried") continue;
     if (d.state === "reserved by the operator" || d.state === "busy") news.push(`${d.device} is ${d.state}`);
-    else news.push(onCpu ? `${d.state}, so pictures use ${first}` : d.state);
+    else refused.push(d.state);
   }
+  if (refused.length && onCpu) refused[refused.length - 1] += `, so pictures use ${first}`;
+  news.push(...refused);
   const lost = new Set();
   for (const p of pipes) {
     if (!p.device || lost.has(p.device) || !(p.reason || "").startsWith(LOST)) continue;
@@ -767,6 +791,42 @@ export function hostSentence(host) {
 
 // How long the host box stays after the pointer left the status line and the box.
 const HOST_BOX_HIDE_MS = 300;
+
+export function pictureWords(job, stuck = false) {
+  if (!job) return null;
+  if (job.state?.status === "failed") return `failed: ${job.state.reason || "no reason given"}`;
+  const c = job.context || {};
+  const missing = stuck || c.picture_missing === true;
+  let text = typeof c.picture === "string" && c.picture ? c.picture : null;
+  if (text && text.startsWith("none (") && text.endsWith(")")) text = `no picture: ${text.slice(6, -1)}`;
+  const damaged = missing && c.reception === "damaged";
+  const words = [];
+  if (damaged) words.push("reception damaged");
+  if (text) words.push(text);
+  else if (c.picture_missing === true && !damaged) words.push("no pictures from the node");
+  else if (stuck && !damaged) words.push("no pictures shown");
+  return words.length ? words.join("; ") : null;
+}
+
+export function pictureMissing(job) {
+  const c = job?.context || {};
+  return (
+    job?.state?.status === "failed" ||
+    c.picture_missing === true ||
+    (typeof c.picture === "string" && c.picture.startsWith("none ("))
+  );
+}
+
+// The service a service job decodes: its multiplex job's id and the service's, as a key.
+const serviceKey = (j) => {
+  const node = j?.graph?.nodes?.find((n) => n.kind === "av_decode");
+  return node ? `${j.input ?? ""}/${node.params?.service}` : null;
+};
+// A service job with a picture that failed.
+const isFailedService = (j) =>
+  !!(j?.state?.status === "failed" && j.graph?.nodes?.some((n) => n.kind === "av_decode" && n.params?.video));
+// The page has shown no picture of the main tile for this long: it says so.
+export const STUCK_MS = 3000;
 
 export function mountVideo(api, opts) {
   return new Video(api, opts);
@@ -784,12 +844,15 @@ class Video {
     Object.assign(this, { thumbs: new Map(), locks: new Map(), cells: new Map(), feeds: new Map() });
     Object.assign(this, { shown: false, polled: false, frames: 0, fps: 0, timer: null });
     this.startedServices = new Map();
+    // Failed service jobs the operator dismissed on this page; when the main tile last drew.
+    this.dismissed = new Set();
+    this.drewAt = null;
     // {id, polls}: the service the picker attached, while the jobs list does not show it yet.
     this.attaching = null;
     this.pendingSwitch = new Set();
     this.build();
     Object.assign(this, {
-      eligible: () => this.running().length > 0 || this.multiplexes().length > 0,
+      eligible: () => this.shownJobs().length > 0 || this.multiplexes().length > 0,
       show: () => this.onShow(),
       hide: () => this.onHide(),
       onLock: (jobId, ev) => this.lock(jobId, ev),
@@ -823,6 +886,16 @@ class Video {
     status.append(this.statusText, this.soundBtn, this.profileBtn);
     status.addEventListener("mouseenter", () => this.enterHost(status));
     status.addEventListener("mouseleave", () => this.leaveHost("line"));
+    // The host box on keyboard focus too (its buttons inside it included).
+    status.tabIndex = 0;
+    status.title = "pictures: the node's pipelines (hover or focus)";
+    status.addEventListener("focusin", () => this.enterHost(status));
+    status.addEventListener("focusout", (e) => {
+      if (!status.contains(e.relatedTarget)) this.leaveHost("line");
+    });
+    status.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") this.hideHost();
+    });
     this.stage = make("div", "video-stage");
     this.canvas = make("canvas", "video-main");
     // A compressed picture's element, in the canvas's box; exactly one of the two is shown.
@@ -833,13 +906,29 @@ class Video {
     this.note = make("div", "video-note");
     this.note.hidden = true;
     this.stage.append(this.canvas, this.videoEl, this.note);
+    // Why the shown service's picture is missing or reduced; a failed one's dismiss button.
+    this.words = make("div", "video-words");
+    this.wordsText = make("span", "text");
+    this.dismissBtn = make("button", "video-dismiss");
+    Object.assign(this.dismissBtn, { type: "button", textContent: "dismiss", title: "Dismiss this failed service" });
+    this.dismissBtn.addEventListener("click", () => this.dismiss(this.selected));
+    this.words.append(this.wordsText, this.dismissBtn);
+    this.words.hidden = true;
     this.strip = make("div", "video-strip");
     this.picker = make("div", "video-services");
     this.picker.hidden = true;
-    this.el.replaceChildren(status, this.stage, this.picker, this.strip);
+    this.el.replaceChildren(status, this.stage, this.words, this.picker, this.strip);
   }
 
   running = () => (this.jobs() || []).filter(isVideo);
+  // Failed service jobs still shown: not dismissed, and their service not running again.
+  failedServices = () => {
+    const jobs = this.jobs() || [];
+    const again = new Set(jobs.filter((j) => isVideo(j) && isService(j)).map(serviceKey));
+    return jobs.filter((j) => isFailedService(j) && !this.dismissed.has(j.id) && !again.has(serviceKey(j)));
+  };
+  // The tiles: every running feed, and the failed services kept.
+  shownJobs = () => [...this.running(), ...this.failedServices()];
   // Running jobs whose transport stream lists its services (`context.ts.services`).
   multiplexes = () =>
     (this.jobs() || []).filter(
@@ -952,10 +1041,11 @@ class Video {
   onShow() {
     this.shown = true;
     this.syncThumbs(); // the waterfall is hidden: its tags' sockets close
-    if (!isVideo(this.job(this.selected))) this.selected = this.running()[0]?.id ?? null;
+    if (!this.shownJobs().some((j) => j.id === this.selected)) this.selected = this.running()[0]?.id ?? null;
     this.fps = this.frames = 0;
     this.timer = setInterval(() => {
       [this.fps, this.frames] = [this.frames, 0];
+      if (this.fps > 0) this.drewAt = performance.now();
       this.paintStatus();
     }, 1000);
     this.openMain();
@@ -978,7 +1068,8 @@ class Video {
     const heard = this.heardService();
     this.selected = jobId;
     const next = this.job(jobId);
-    this.moveSound(heard, next, hasServiceSound(next));
+    // A service that failed has no sound to move to.
+    this.moveSound(heard, next, hasServiceSound(next) && isVideo(next));
     if (!this.shown) return;
     this.openMain();
     this.reconcile();
@@ -988,6 +1079,7 @@ class Video {
     this.main?.close();
     this.main = null;
     this.canvas.dataset.job = this.videoEl.dataset.job = this.selected ?? "";
+    this.drewAt = performance.now();
     this.canvas.getContext("2d").clearRect(0, 0, this.canvas.width, this.canvas.height);
     this.showPlayer("canvas");
     this.showNote(null);
@@ -1046,7 +1138,7 @@ class Video {
     const b = this.soundBtn;
     b.hidden = !isService(job);
     if (b.hidden) return;
-    const sound = hasServiceSound(job);
+    const sound = hasServiceSound(job) && !isFailedService(job);
     const on = sound && this.playingJob() === job.id;
     b.disabled = !sound;
     b.setAttribute("aria-pressed", String(on));
@@ -1059,10 +1151,13 @@ class Video {
     this.profileBtn.textContent = profile === "smooth" ? "sharp" : "smooth";
     this.profileBtn.title = `view set video ${this.profileBtn.textContent}`;
     const job = this.job(this.selected);
+    this.paintWords(job);
     if (!job) return void (this.statusText.textContent = this.multiplexes().length ? "Select a service" : "no video feed");
     if (job.kind === "service") {
       const service = job.context?.service;
-      this.statusText.textContent = [job.source, service?.name || mhz(job), this.fps + " f/s"].join(" · ");
+      const name = service?.name || job.graph?.nodes?.find((n) => n.kind === "av_decode")?.params?.name || mhz(job);
+      const rate = isFailedService(job) ? "failed" : this.fps + " f/s";
+      this.statusText.textContent = [job.source, name, rate].join(" · ");
       return;
     }
     const ev = this.locks.get(job.id) || {};
@@ -1070,6 +1165,31 @@ class Video {
     const snr = Number.isFinite(ev.snr_db) ? `${ev.snr_db} dB` : "? dB";
     const parts = [job.source, mhz(job), `${ev.system ?? "?"} ${lock}`, `${this.fps} f/s`, snr, profile];
     this.statusText.textContent = parts.join(" · ");
+  }
+
+  // The words under the main tile (pictureWords; the page's own `stuck` after STUCK_MS
+  // without a picture drawn), the stage dimmed and dismissable for a service that failed.
+  paintWords(job) {
+    const service = isService(job);
+    const failed = isFailedService(job);
+    const stuck = service && !failed && this.drewAt !== null && performance.now() - this.drewAt >= STUCK_MS;
+    const text = service ? pictureWords(job, stuck) : null;
+    // Text only: the reasons hold the programs' own words.
+    this.wordsText.textContent = text ?? "";
+    this.words.title = text ?? "";
+    this.words.hidden = !text;
+    this.dismissBtn.hidden = !failed;
+    this.stage.classList.toggle("failed", failed);
+    stats.words = text;
+  }
+
+  // A failed service's tile and cell go (on this page), and the next feed is shown.
+  dismiss(id) {
+    if (!id || !isFailedService(this.job(id))) return;
+    this.dismissed.add(id);
+    this.dropCell(id);
+    if (this.selected === id) this.selected = null;
+    this.reconcile();
   }
 
   // After each jobs poll.
@@ -1096,16 +1216,18 @@ class Video {
   reconcile() {
     if (!this.shown) return;
     const run = this.running();
-    const ids = new Set(run.map((j) => j.id));
+    const shown = this.shownJobs();
+    const ids = new Set(shown.map((j) => j.id));
     if (!this.selected || !ids.has(this.selected)) {
       // The picker's service, not listed yet: kept (its Picture opens at the sync that lists it).
       if (this.selected && this.attaching?.id === this.selected) return this.paintStatus();
-      if (run.length) return this.select(run[0].id);
+      const next = run[0] ?? shown[0];
+      if (next) return this.select(next.id);
       this.selected = null;
       if (this.polled && !this.multiplexes().length) return this.panes.select(null); // runs onHide
     }
     for (const id of [...this.cells.keys()]) if (!ids.has(id)) this.dropCell(id);
-    for (const j of run) this.cellFor(j);
+    for (const j of shown) this.cellFor(j);
     this.syncFeeds();
     this.paintStatus();
   }
@@ -1118,16 +1240,26 @@ class Video {
       cell.dataset.job = canvas.dataset.job = job.id;
       canvas.title = `${job.source} ${mhz(job)}`;
       canvas.addEventListener("click", () => this.select(job.id));
-      cell.append(canvas, Object.assign(make("span", "label"), { textContent: job.id.slice(-6) }));
+      const words = make("span", "words");
+      cell.append(canvas, Object.assign(make("span", "label"), { textContent: job.id.slice(-6) }), words);
       this.strip.append(cell);
-      c = { cell, canvas, pic: null };
+      c = { cell, canvas, words, pic: null };
       this.cells.set(job.id, c);
       this.paintLock(job.id);
     }
     const selected = job.id === this.selected;
     c.canvas.classList.toggle("selected", selected);
-    // The selected feed's cell is drawn by the main socket; every other one has its own.
-    if (selected) c.pic = c.pic?.close() ?? null;
+    // Its main picture's state, which its thumbnails do not show: they may move meanwhile.
+    const failed = isFailedService(job);
+    c.cell.classList.toggle("failed", failed);
+    c.cell.classList.toggle("missing", !failed && isService(job) && pictureMissing(job));
+    const text = isService(job) ? pictureWords(job) : null;
+    c.words.textContent = text ?? "";
+    c.words.title = text ?? "";
+    c.words.hidden = !text;
+    // The selected feed's cell is drawn by the main socket; every other one has its own (a
+    // failed one, none).
+    if (selected || failed) c.pic = c.pic?.close() ?? null;
     else c.pic ??= this.picture(job.id, "thumb", () => [c.canvas]);
   }
 
