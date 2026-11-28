@@ -494,6 +494,9 @@ impl AvTrials {
             };
             let listed = trials.devices.devices();
             let state = if trials.policy.no_trial {
+                for line in unmatched(&trials.policy, &listed) {
+                    eprintln!("zeta: av: {line}");
+                }
                 State {
                     phase: Phase::Off,
                     measured: false,
@@ -501,6 +504,10 @@ impl AvTrials {
                     devices: listed.clone(),
                 }
             } else if let Some(record) = trials.cached(&listed) {
+                // Said at every start, not only the one that tried.
+                for line in &record.notes {
+                    eprintln!("zeta: av: {line}");
+                }
                 State {
                     phase: Phase::Done,
                     measured: true,
@@ -628,7 +635,7 @@ impl AvTrials {
         cheaper_than: Option<&str>,
     ) -> Result<Option<Choice>, String> {
         if let Some(name) = named {
-            return self.held(rows, name).map(Some);
+            return self.held(rows, name, source_codec).map(Some);
         }
         Ok(match cheaper_than {
             Some(_) => self.place(rows, source_codec, cheaper_than, &[]),
@@ -654,12 +661,11 @@ impl AvTrials {
 
     /// Whether the node's policy lets `row` (as it is in the rows that will run) open
     /// `device`: a CPU row opens none; a device row only a device [`usable`] allows it.
-    fn allowed(&self, devices: &[Device], row: &AvRow, device: Option<&str>) -> bool {
+    fn allowed(&self, devices: &[Device], row: &AvRow, codec: &str, device: Option<&str>) -> bool {
         if row.device == DeviceClass::None {
             return device.is_none();
         }
-        let reserved = |d: &Device| self.policy.reserves(&d.path, d.pci.as_deref(), &d.driver);
-        usable(row, devices, &reserved)
+        usable(row, Some(codec), devices, &self.policy)
             .is_ok_and(|may| may.iter().any(|d| Some(d.path.as_str()) == device))
     }
 
@@ -708,7 +714,7 @@ impl AvTrials {
                     device: p.device.clone(),
                 };
                 if !usable
-                    || !self.allowed(&s.devices, row, p.device.as_deref())
+                    || !self.allowed(&s.devices, row, source_codec, p.device.as_deref())
                     || (busy(&p.device) && !self.policy.busy_ok)
                     || !room(p)
                     || except.contains(&here)
@@ -731,7 +737,7 @@ impl AvTrials {
     /// it: on the CPU; or on the device its trial passed on, else the first of its class the
     /// node may use. A device row with none it may use is refused in words; so is a name
     /// `rows` lacks.
-    pub fn held(&self, rows: &AvFile, name: &str) -> Result<Choice, String> {
+    pub fn held(&self, rows: &AvFile, name: &str, source_codec: &str) -> Result<Choice, String> {
         let Some(row) = rows.row(name) else {
             return Err(format!(
                 "unknown picture.pipeline {name:?}; known: {}",
@@ -745,8 +751,7 @@ impl AvTrials {
             });
         }
         let s = lock(&self.state);
-        let reserved = |d: &Device| self.policy.reserves(&d.path, d.pci.as_deref(), &d.driver);
-        let may = usable(row, &s.devices, &reserved)
+        let may = usable(row, Some(source_codec), &s.devices, &self.policy)
             .map_err(|why| format!("picture.pipeline {name}: {why}"))?;
         let passed = s
             .record
@@ -888,7 +893,7 @@ impl AvTrials {
                 running: 0,
                 full_at: None,
             };
-            match usable(row, devices, &|d| reserved(d)) {
+            match usable(row, None, devices, &self.policy) {
                 Ok(list) if list.is_empty() => pipelines.push(blank(None, why.into())),
                 Ok(list) => pipelines.extend(
                     list.into_iter()
@@ -914,6 +919,7 @@ impl AvTrials {
             devices: records,
             pipelines,
             order,
+            notes: unmatched(&self.policy, devices),
         }
     }
 
@@ -1003,39 +1009,106 @@ fn class_name(c: DeviceClass) -> &'static str {
     }
 }
 
-/// Whether a row names its device (`$device`) anywhere in its arguments.
-fn names_device(row: &AvRow) -> bool {
-    row.input
-        .values()
-        .chain([&row.picture, &row.thumb])
-        .flatten()
-        .any(|a| a.contains("$device"))
+/// Whether the arguments a row runs name its device (`$device`): for `codec`, its input
+/// for that codec (else `"*"`, as [`picture_args`] takes it) with its `picture` and
+/// `thumb`; for no codec (a trial of every source), every input it has.
+fn names_device(row: &AvRow, codec: Option<&str>) -> bool {
+    let has = |args: &Vec<String>| args.iter().any(|a| a.contains("$device"));
+    if has(&row.picture) || has(&row.thumb) {
+        return true;
+    }
+    match codec {
+        Some(c) => row
+            .input
+            .get(c)
+            .or_else(|| row.input.get("*"))
+            .is_some_and(has),
+        None => !row.input.is_empty() && row.input.values().all(has),
+    }
 }
 
-/// The devices a row may be tried on or run on: none for a CPU row; else those of its class
-/// that are not reserved, or why there are none. A device row that cannot name its device
-/// (no `$device` in its arguments) lets its program pick one, and a program's pick is not
-/// bound by class (VAAPI with no device opens the first render node, whatever its driver):
-/// so while the operator has reserved any device at all, such a row is refused.
+/// The operator's reservations in words: each entry, with the devices it matches among
+/// `devices` (or that it matches none).
+fn reserved_text(policy: &AvPolicy, devices: &[Device]) -> String {
+    policy
+        .reserve
+        .iter()
+        .map(|r| {
+            let matched: Vec<&str> = devices
+                .iter()
+                .filter(|d| {
+                    AvPolicy {
+                        reserve: vec![r.clone()],
+                        ..AvPolicy::default()
+                    }
+                    .reserves(&d.path, d.pci.as_deref(), &d.driver)
+                })
+                .map(|d| d.path.as_str())
+                .collect();
+            match matched.as_slice() {
+                [] => format!("{r} (matching no device found)"),
+                [only] if only == r => r.clone(),
+                _ => format!("{r} ({})", matched.join(", ")),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// The operator's `--av-reserve` entries that match none of `devices`, in words with the
+/// devices found: a reservation that holds nothing (a misspelt driver, say) is said.
+fn unmatched(policy: &AvPolicy, devices: &[Device]) -> Vec<String> {
+    let found = if devices.is_empty() {
+        "none".to_string()
+    } else {
+        devices
+            .iter()
+            .map(|d| match &d.pci {
+                Some(pci) => format!("{} ({}, {pci})", d.path, d.driver),
+                None => format!("{} ({})", d.path, d.driver),
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    policy
+        .reserve
+        .iter()
+        .filter(|r| {
+            !devices.iter().any(|d| {
+                AvPolicy {
+                    reserve: vec![(*r).clone()],
+                    ..AvPolicy::default()
+                }
+                .reserves(&d.path, d.pci.as_deref(), &d.driver)
+            })
+        })
+        .map(|r| format!("--av-reserve {r} matches no device; found: {found}"))
+        .collect()
+}
+
+/// The devices a row may be tried on or run on, for the source `codec` (`None`: every
+/// source it claims): none for a CPU row; else those of its class that are not reserved, or
+/// why there are none. A device row whose arguments cannot name its device (no `$device`
+/// in the vector that would run) lets its program pick one, and a program's pick is not
+/// bound by class (VAAPI with no device opens the first render node, whatever its driver),
+/// nor by what the node has listed: so while the operator has reserved anything at all,
+/// such a row is refused.
 fn usable<'a>(
     row: &AvRow,
+    codec: Option<&str>,
     devices: &'a [Device],
-    reserved: &dyn Fn(&Device) -> bool,
+    policy: &AvPolicy,
 ) -> Result<Vec<&'a Device>, String> {
     if row.device == DeviceClass::None {
         return Ok(Vec::new());
     }
-    let held_any: Vec<&str> = devices
-        .iter()
-        .filter(|d| reserved(d))
-        .map(|d| d.path.as_str())
-        .collect();
-    if !held_any.is_empty() && !names_device(row) {
+    let reserved = |d: &Device| policy.reserves(&d.path, d.pci.as_deref(), &d.driver);
+    if !policy.reserve.is_empty() && !names_device(row, codec) {
         return Err(format!(
-            "row {} cannot name its device (no $device in its arguments), and the operator \
-             has reserved {}",
+            "row {} cannot name its device (no $device in the arguments it runs), and the \
+             operator has reserved {}",
             row.name,
-            held_any.join(", ")
+            reserved_text(policy, devices)
         ));
     }
     let class = class_name(row.device);
@@ -1056,6 +1129,47 @@ fn usable<'a>(
         ));
     }
     Ok(free)
+}
+
+/// The last check before a program of a device row starts (a trial's or a service's),
+/// whatever the row says: while the operator has reserved anything, its arguments must name
+/// the device it was placed on, and no other device node. Else it is refused in words.
+pub fn device_guard(
+    row: &AvRow,
+    args: &[String],
+    device: Option<&str>,
+    policy: &AvPolicy,
+) -> Result<(), String> {
+    if row.device == DeviceClass::None || policy.reserve.is_empty() {
+        return Ok(());
+    }
+    let held = policy.reserve.join(", ");
+    let Some(device) = device else {
+        return Err(format!(
+            "row {} runs on a device and was placed on none, while the operator has reserved \
+             {held}: not started",
+            row.name
+        ));
+    };
+    if !args.iter().any(|a| a.contains(device)) {
+        return Err(format!(
+            "row {}'s arguments do not name {device}, the device it was placed on, so its \
+             program would pick one itself, while the operator has reserved {held}: not \
+             started",
+            row.name
+        ));
+    }
+    if let Some(other) = args
+        .iter()
+        .find(|a| a.replace(device, "").contains("/dev/"))
+    {
+        return Err(format!(
+            "row {}'s arguments name another device ({other}) beside {device}, while the \
+             operator has reserved {held}: not started",
+            row.name
+        ));
+    }
+    Ok(())
 }
 
 /// 64-bit FNV-1a, in hex: a hash of the rows that is the same from one build to the next.
@@ -1489,6 +1603,7 @@ async fn try_row(
     row: &AvRow,
     device: Option<&Device>,
     sources: &[Source],
+    policy: &AvPolicy,
 ) -> PipelineRecord {
     let mut record = PipelineRecord {
         row: row.name.clone(),
@@ -1521,7 +1636,12 @@ async fn try_row(
             return record;
         }
     };
-    if let Err(e) = run(program, one_picture(args), &small.path, RUN_DEADLINE, false).await {
+    let args = one_picture(args);
+    if let Err(e) = device_guard(row, &args, path, policy) {
+        record.reason = Some(e);
+        return record;
+    }
+    if let Err(e) = run(program, args, &small.path, RUN_DEADLINE, false).await {
         record.reason = Some(match device {
             Some(d) if e.to_lowercase().contains("permission denied") => refused(d),
             Some(d) => format!("it would not open on {}: {e}", d.path),
@@ -1556,6 +1676,10 @@ async fn try_row(
             }
         };
         args.extend(thumb_args(av, row, &address));
+        if let Err(e) = device_guard(row, &args, path, policy) {
+            failures.push(format!("{}: {e}", source.key()));
+            continue;
+        }
         let result = match run(program, args, &source.path, RUN_DEADLINE, true).await {
             Ok(out) => measured(row, &out),
             Err(e) => Err(e),
@@ -1720,7 +1844,6 @@ async fn trial(
             .map(|(_, s)| s.as_str())
             .unwrap_or_default()
     };
-    let reserved = |d: &Device| state_of(d) == RESERVED;
     let blank = |row: &AvRow, device: Option<&Device>, reason: String| PipelineRecord {
         row: row.name.clone(),
         device: device.map(|d| d.path.clone()),
@@ -1759,7 +1882,7 @@ async fn trial(
                 eprintln!("zeta: av trial: source {line}");
             }
             for row in &av.pipelines {
-                let devices_of_row = match usable(row, &all, &reserved) {
+                let devices_of_row = match usable(row, None, &all, policy) {
                     Ok(list) => list,
                     Err(reason) => {
                         pipelines.push(blank(row, None, reason));
@@ -1779,13 +1902,13 @@ async fn trial(
                     continue;
                 }
                 if devices_of_row.is_empty() {
-                    pipelines.push(try_row(&program, av, row, None, &made).await);
+                    pipelines.push(try_row(&program, av, row, None, &made, policy).await);
                     continue;
                 }
                 for d in devices_of_row {
                     let state = state_of(d);
                     if state == FREE || state == BUSY {
-                        pipelines.push(try_row(&program, av, row, Some(d), &made).await);
+                        pipelines.push(try_row(&program, av, row, Some(d), &made, policy).await);
                     } else {
                         pipelines.push(blank(row, Some(d), state.to_string()));
                     }
@@ -1801,6 +1924,10 @@ async fn trial(
         }
     }
     let order = order_of(&pipelines, &device_records, policy);
+    let notes = unmatched(policy, &all);
+    for line in &notes {
+        eprintln!("zeta: av trial: {line}");
+    }
     eprintln!(
         "zeta: av trial: {} pipelines on {} devices in {:.1} s ({:.1} s making or finding the sources); order {}",
         pipelines.len(),
@@ -1826,6 +1953,7 @@ async fn trial(
             devices: device_records,
             pipelines,
             order,
+            notes,
         },
         devices: all,
         keep,
@@ -1931,6 +2059,45 @@ mod tests {
         lock(&t.state).phase = Phase::Running;
         Unfinished(Some(t.clone())).done();
         assert!(lock(&t.state).phase == Phase::Running);
+    }
+
+    #[test]
+    fn the_last_check_wants_the_placed_device_and_no_other() {
+        let av = zeta_core::modes::av_file::builtin();
+        let (vaapi, jpeg) = (av.row("vaapi").unwrap(), av.row("jpeg").unwrap());
+        let held = AvPolicy {
+            reserve: vec!["nvidia".into()],
+            ..AvPolicy::default()
+        };
+        let args = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let amd = "/dev/dri/renderD129";
+        let good = args(&["-hwaccel_device", amd, "-c:v", "h264_vaapi", "pipe:1"]);
+        assert_eq!(device_guard(vaapi, &good, Some(amd), &held), Ok(()));
+        // Placed on no device.
+        let e = device_guard(vaapi, &good, None, &held).unwrap_err();
+        assert!(e.contains("placed on none") && e.contains("nvidia"), "{e}");
+        // Its arguments do not name the device: its program would pick one.
+        let bare = args(&["-hwaccel", "vaapi", "-c:v", "h264_vaapi", "pipe:1"]);
+        let e = device_guard(vaapi, &bare, Some(amd), &held).unwrap_err();
+        assert!(e.contains("do not name /dev/dri/renderD129"), "{e}");
+        // They name another device beside it.
+        let two = args(&[
+            "-hwaccel_device",
+            amd,
+            "-init_hw_device",
+            "vaapi=x:/dev/dri/renderD128",
+        ]);
+        let e = device_guard(vaapi, &two, Some(amd), &held).unwrap_err();
+        assert!(
+            e.contains("another device") && e.contains("renderD128"),
+            "{e}"
+        );
+        // Nothing reserved, or a CPU row: nothing to check.
+        assert_eq!(
+            device_guard(vaapi, &bare, None, &AvPolicy::default()),
+            Ok(())
+        );
+        assert_eq!(device_guard(jpeg, &bare, None, &held), Ok(()));
     }
 
     #[test]

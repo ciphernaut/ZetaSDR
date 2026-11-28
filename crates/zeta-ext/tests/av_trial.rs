@@ -668,7 +668,7 @@ async fn a_named_device_row_on_reserved_cards_is_refused() {
         .unwrap_err();
     assert!(
         e.starts_with("picture.pipeline nvenc: row nvenc cannot name its device")
-            && e.contains("the operator has reserved /dev/dri/renderD200"),
+            && e.contains("the operator has reserved nvidia (/dev/dri/renderD200)"),
         "{e}"
     );
     assert_eq!(pick(&t, "h264", Some("vaapi")), on("vaapi", Some(AMD)));
@@ -903,7 +903,7 @@ async fn a_row_that_cannot_name_its_device_waits_for_no_reservation() {
     };
     let words = |e: &str| {
         e.contains("row myva cannot name its device")
-            && e.contains("the operator has reserved /dev/dri/renderD200")
+            && e.contains("the operator has reserved nvidia (/dev/dri/renderD200)")
     };
     // The only device is the reserved one: not tried, not opened, not read.
     let devices = Arc::new(Devices {
@@ -980,4 +980,189 @@ async fn a_node_stage_before_its_trials_refuses_a_device_row() {
     let e = refused(stage, "vaapi").await;
     assert!(e.contains("picture trials are not set yet"), "{e}");
     assert!(fake.runs().is_empty(), "{:?}", fake.runs());
+}
+
+/// The built-in `vaapi` row as `name`, with its input for every codec replaced by `input`
+/// (a list per codec).
+fn vaapi_as(name: &str, input: &[(&str, &[&str])]) -> av_file::AvRow {
+    let mut row = av_file::builtin().row("vaapi").unwrap().clone();
+    row.name = name.into();
+    row.input = input
+        .iter()
+        .map(|(c, a)| (c.to_string(), a.iter().map(|s| s.to_string()).collect()))
+        .collect();
+    row
+}
+
+/// `fake`'s rows `names` (on H.264), with `extra` rows after them.
+fn rows_with(fake: &Fake, names: &[&str], extra: Vec<av_file::AvRow>) -> Arc<AvFile> {
+    let mut rows = (*fake.rows(names, &["h264"])).clone();
+    rows.pipelines.extend(extra);
+    Arc::new(rows)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_device_row_is_judged_on_the_arguments_it_runs() {
+    let fake = Fake::new();
+    // $device in the H.264 input only: any other codec runs `-hwaccel vaapi` bare.
+    let split = vaapi_as(
+        "split",
+        &[
+            ("h264", &["-hwaccel", "vaapi", "-hwaccel_device", "$device"]),
+            ("*", &["-hwaccel", "vaapi"]),
+        ],
+    );
+    let rows = rows_with(&fake, &["jpeg"], vec![split]);
+    let held = AvPolicy {
+        reserve: vec!["nvidia".into()],
+        ..policy()
+    };
+    let devices = Arc::new(Devices {
+        list: vec![card(200, "nvidia"), card(201, "amdgpu")],
+        ..Devices::default()
+    });
+    let t = AvTrials::with_devices(rows.clone(), held.clone(), None, devices.clone());
+    // For H.264 the vector that runs names its device: held on the AMD card.
+    assert_eq!(
+        t.choose(&t.rows(), "h264", Some("split"), None).unwrap(),
+        Some(on("split", Some(AMD)))
+    );
+    // For MPEG-2, or a codec not known, the bare vector would run: refused.
+    for codec in ["mpeg2video", ""] {
+        let e = t.choose(&t.rows(), codec, Some("split"), None).unwrap_err();
+        assert!(
+            e.contains("row split cannot name its device"),
+            "{codec}: {e}"
+        );
+    }
+    // A trial runs every source it claims: it is not tried at all.
+    let (_t, r) = tried(rows, held, None, devices).await;
+    let split = pipeline(&r, "split", None);
+    assert!(
+        split
+            .reason
+            .as_deref()
+            .unwrap()
+            .contains("cannot name its device"),
+        "{split:?}"
+    );
+    assert!(fake.opened().is_empty(), "{:?}", fake.opened());
+    assert!(!fake.runs().iter().any(|r| r.contains("h264_vaapi")));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_last_check_refuses_a_run_that_names_another_device() {
+    let fake = Fake::new();
+    fake.behave("h264_vaapi ok 8 0.01\nmjpeg ok 8 0.05\n");
+    // It names $device, so it passes the rule, but it also opens the reserved card by path.
+    let pinned = vaapi_as(
+        "pinned",
+        &[(
+            "*",
+            &[
+                "-hwaccel",
+                "vaapi",
+                "-hwaccel_device",
+                "/dev/dri/renderD200",
+                "-metadata",
+                "note=$device",
+            ],
+        )],
+    );
+    let rows = rows_with(&fake, &["jpeg"], vec![pinned]);
+    let held = AvPolicy {
+        reserve: vec!["nvidia".into()],
+        ..policy()
+    };
+    let devices = Arc::new(Devices {
+        list: vec![card(200, "nvidia"), card(201, "amdgpu")],
+        ..Devices::default()
+    });
+    // The trial does not start it.
+    let (t, r) = tried(rows.clone(), held, None, devices).await;
+    let pinned = pipeline(&r, "pinned", Some(AMD));
+    assert!(!pinned.ok);
+    let reason = pinned.reason.as_deref().unwrap();
+    assert!(
+        reason.contains("name another device") && reason.contains("not started"),
+        "{reason}"
+    );
+    assert!(fake.opened().is_empty(), "{:?}", fake.opened());
+    assert!(!fake.runs().iter().any(|r| r.contains("renderD200")));
+    // Nor does a service naming it, at the point its program would start.
+    let handle = TrialsHandle::default();
+    handle.set(t);
+    let stage = AvDecodeStage::new(rows).with_trials(handle);
+    let e = refused(stage, "pinned").await;
+    assert!(e.contains("name another device"), "{e}");
+    assert!(fake.opened().is_empty(), "{:?}", fake.opened());
+    assert!(!fake.runs().iter().any(|r| r.contains("renderD200")));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reservation_that_matches_nothing_is_said_and_still_holds() {
+    let fake = Fake::new();
+    fake.behave("h264_vaapi ok 8 0.01\nmjpeg ok 8 0.05\n");
+    // A device row with no $device: VAAPI's own pick.
+    let myva = vaapi_as("myva", &[("*", &["-hwaccel", "vaapi"])]);
+    let rows = rows_with(&fake, &["jpeg", "vaapi"], vec![myva]);
+    // A misspelt driver: it matches no device.
+    let typo = AvPolicy {
+        reserve: vec!["nvida".into()],
+        ..policy()
+    };
+    let devices = Arc::new(Devices {
+        list: vec![card(201, "amdgpu")],
+        ..Devices::default()
+    });
+    let (t, r) = tried(rows, typo, None, devices).await;
+    assert_eq!(
+        r.notes,
+        ["--av-reserve nvida matches no device; found: /dev/dri/renderD201 (amdgpu, 0000:0b:00.0)"]
+    );
+    // The rows that cannot name their device are still held back.
+    let myva = pipeline(&r, "myva", None);
+    let reason = myva.reason.as_deref().unwrap();
+    assert!(
+        reason.contains("row myva cannot name its device")
+            && reason.contains("nvida (matching no device found)"),
+        "{reason}"
+    );
+    assert!(t.choose(&t.rows(), "h264", Some("myva"), None).is_err());
+    // A row that names its device runs on the card the typo did not reserve.
+    assert!(pipeline(&r, "vaapi", Some(AMD)).ok);
+    for run in fake.runs().iter().filter(|r| r.contains("h264_vaapi")) {
+        assert!(run.contains(AMD), "{run}");
+    }
+    assert_eq!(pick(&t, "h264", None), on("vaapi", Some(AMD)));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reloaded_class_is_never_placed_on_the_old_device() {
+    let fake = Fake::new();
+    fake.behave("h264_vaapi ok 8 0.01\nmjpeg ok 8 0.05\n* fail nope\n");
+    let devices = Arc::new(Devices {
+        list: vec![card(201, "amdgpu")],
+        ..Devices::default()
+    });
+    let modes = ModesHandle::default();
+    modes.set(registry_with(&operator_file(&fake, serde_json::json!([]))));
+    let t = AvTrials::following(modes.clone(), policy(), None, devices);
+    t.start();
+    let r = finished(&t, Duration::from_secs(120)).await;
+    assert!(pipeline(&r, "vaapi", Some(AMD)).ok, "{:#?}", r.pipelines);
+    assert_eq!(pick(&t, "h264", None), on("vaapi", Some(AMD)));
+    // A reload moves vaapi to the NVIDIA class: the measured record on the AMD card no
+    // longer places it, and there is no NVIDIA card.
+    let mut vaapi = row_json("vaapi", "vaapi");
+    vaapi["device"] = "nvidia".into();
+    modes.set(registry_with(&operator_file(
+        &fake,
+        serde_json::json!([vaapi]),
+    )));
+    assert_eq!(pick(&t, "h264", None), on("jpeg", None));
+    let e = t
+        .choose(&t.rows(), "h264", Some("vaapi"), None)
+        .unwrap_err();
+    assert!(e.contains("no device of class nvidia"), "{e}");
 }

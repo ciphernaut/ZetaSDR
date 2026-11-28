@@ -160,6 +160,7 @@ fn picture_run(
         .map_err(|e| failed(format!("av_decode: {e}")))?;
     Ok(PictureRun {
         row: row.clone(),
+        device: choice.device.clone(),
         args,
         fmp4: matches!(row.output, AvOutput::Fmp4 { .. }),
         out: outputs[0].clone(),
@@ -389,6 +390,7 @@ impl Stage for AvDecodeStage {
         let drops = Arc::<InputDrops>::default();
         let mut service = Service {
             executable,
+            policy: trials.as_ref().map(|t| t.policy().clone()),
             av,
             picture,
             sound,

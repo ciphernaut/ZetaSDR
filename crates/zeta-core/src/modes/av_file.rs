@@ -229,6 +229,12 @@ pub fn parse_av_file(text: &str) -> Result<AvFile, String> {
         ("thumb", &file.thumb, &THUMB_PLACEHOLDERS),
     ] {
         check_address(at, args, allowed)?;
+        // They run under no device class: no reservation could judge them.
+        if let Some(found) = hardware_arg(args.iter()) {
+            return Err(format!(
+                "{at}: its arguments use a device ({found}); the file's {at} runs on the CPU"
+            ));
+        }
     }
     let mut names = BTreeSet::new();
     for row in &file.pipelines {
@@ -256,6 +262,15 @@ pub fn parse_av_file(text: &str) -> Result<AvFile, String> {
         if row.device == DeviceClass::None && uses_device {
             return Err(format!("{at}: $device in a row of device none"));
         }
+        if row.device == DeviceClass::None {
+            let args = row.input.values().chain([&row.picture, &row.thumb]);
+            if let Some(found) = hardware_arg(args.flatten()) {
+                return Err(format!(
+                    "{at}: device none, but its arguments use a device ({found}): declare its \
+                     device class (drm_render or nvidia), so the operator's reservations apply"
+                ));
+            }
+        }
         if row.name == DEFAULT_ROW && row.output != AvOutput::Jpeg {
             return Err(format!(
                 "{at}: the {DEFAULT_ROW} row gives jpeg, the pictures every host can make; \
@@ -269,6 +284,25 @@ pub fn parse_av_file(text: &str) -> Result<AvFile, String> {
         }
     }
     Ok(file)
+}
+
+/// Argument text that opens a video device ([`hardware_arg`]): the program's device
+/// options, and the name parts of its device codecs and filters. Argument text, not a table
+/// of makes or models: a row that opens a device by arguments not listed here is the
+/// operator's own doing.
+pub const HARDWARE_ARGS: [&str; 6] = [
+    "-hwaccel",
+    "-init_hw_device",
+    "-vaapi_device",
+    "_vaapi",
+    "_nvenc",
+    "_qsv",
+];
+
+/// The first of `args` holding [`HARDWARE_ARGS`] text, for a place that declares no
+/// device (a row of device `none`, the file's `sound` and `thumb`).
+fn hardware_arg<'a>(mut args: impl Iterator<Item = &'a String>) -> Option<&'a String> {
+    args.find(|a| HARDWARE_ARGS.iter().any(|h| a.contains(h)))
 }
 
 /// `args` name only the placeholders of `allowed` ([`check_args`]) and, when given, the
@@ -618,6 +652,44 @@ mod tests {
         assert_eq!(vaapi.thumb.last().unwrap(), "tcp://$thumb_address");
         // The CPU rows take the file's.
         assert!(av.row("x264").unwrap().thumb.is_empty());
+    }
+
+    #[test]
+    fn a_row_of_device_none_that_uses_a_device_is_refused() {
+        // The built-in file loads, its CPU rows using none of it.
+        parse_av_file(EMBEDDED.1).unwrap();
+        for (place, arg) in [
+            ("input", "-hwaccel"),
+            ("input", "-init_hw_device"),
+            ("input", "-vaapi_device"),
+            ("picture", "h264_vaapi"),
+            ("picture", "h264_nvenc"),
+            ("picture", "h264_qsv"),
+            ("picture", "scale_vaapi=w=640:h=-2"),
+            ("thumb", "-hwaccel_output_format"),
+        ] {
+            let mut r = row("x", &["-c:v", "libx264", "pipe:1"]);
+            match place {
+                "input" => r["input"]["*"] = serde_json::json!([arg, "vaapi"]),
+                "picture" => r["picture"] = serde_json::json!(["-vf", arg, "pipe:1"]),
+                _ => r["thumb"] = serde_json::json!([arg, "vaapi", "tcp://$thumb_address"]),
+            }
+            let e = parse_av_file(&operator_file(serde_json::json!([r]))).unwrap_err();
+            assert!(
+                e.contains("row x") && e.contains("declare its device class"),
+                "{arg}: {e}"
+            );
+        }
+        // The same arguments in a row that declares its device are taken.
+        let mut r = row("x", &["-c:v", "h264_vaapi", "pipe:1"]);
+        r["device"] = "drm_render".into();
+        r["input"]["*"] = serde_json::json!(["-hwaccel", "vaapi", "-hwaccel_device", "$device"]);
+        parse_av_file(&operator_file(serde_json::json!([r]))).unwrap();
+        // The file's thumb runs on the CPU.
+        let mut file: serde_json::Value = serde_json::from_str(EMBEDDED.1).unwrap();
+        file["thumb"] = serde_json::json!(["-vf", "scale_vaapi=w=120", "tcp://$thumb_address"]);
+        let e = parse_av_file(&file.to_string()).unwrap_err();
+        assert!(e.contains("thumb") && e.contains("runs on the CPU"), "{e}");
     }
 
     #[test]

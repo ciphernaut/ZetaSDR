@@ -3,6 +3,7 @@ use super::inbox::{Inbox, Part, write_stdin};
 use super::pace::{pictures, pieces, sound, thumbs};
 use super::{Clock, InputDrops};
 use crate::av_rows::{sound_args, thumb_args};
+use crate::av_trial::device_guard;
 use crate::pacer::SharedPacer;
 use crate::proc;
 use std::sync::Arc;
@@ -26,6 +27,8 @@ const THUMB_END: Duration = Duration::from_secs(1);
 /// compressed (`fmp4`) or whole JPEG pictures, and its two streams.
 pub(super) struct PictureRun {
     pub(super) row: zeta_core::modes::av_file::AvRow,
+    /// The device it was placed on (`None` on the CPU).
+    pub(super) device: Option<String>,
     pub(super) args: Vec<String>,
     pub(super) fmp4: bool,
     pub(super) out: StreamId,
@@ -35,6 +38,9 @@ pub(super) struct PictureRun {
 /// What every run of the service's programs shares.
 pub(super) struct Service {
     pub(super) executable: std::path::PathBuf,
+    /// The operator's policy, when the node's trials are known: each picture program is
+    /// checked against it as it starts ([`device_guard`]). `None` for a bare stage.
+    pub(super) policy: Option<crate::av_trial::AvPolicy>,
     /// The decoder's `av` file, whose `sound` arguments the sound program runs.
     pub(super) av: Arc<AvFile>,
     /// The picture program. A later change of row or step replaces it and restarts the
@@ -141,6 +147,12 @@ impl Service {
             self.held.clone(),
             picture.fmp4,
         );
+        // The last check, whatever the row says: the program names the device it was placed
+        // on and no other, while anything is reserved.
+        if let Some(policy) = &self.policy {
+            device_guard(&picture.row, &args, picture.device.as_deref(), policy)
+                .map_err(|e| failed(format!("av_decode: {e}")))?;
+        }
         self.spawn(Part::Picture, &args, move |proc| {
             let stdout = proc.child.stdout.take().unwrap();
             tokio::spawn(async move {

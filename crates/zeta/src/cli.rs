@@ -89,9 +89,10 @@ pub struct Cli {
     #[arg(long, global = true, value_name = "PATH")]
     pub handlers_dir: Option<PathBuf>,
     /// Never open video device DEVICE for pictures, not even to try it: a render node's
-    /// path, a PCI address or a driver name such as nvidia (repeatable). While any device is
-    /// reserved, a picture pipeline that cannot name its device is not used. A device the
-    /// node's account can never open is tried again at every start (about 12 s of
+    /// path, a PCI address or a driver name such as nvidia (repeatable). While any is given,
+    /// matching a device or not, a picture pipeline that cannot name its device is not
+    /// used; one that matches no device is said at start. A device the node's account can
+    /// never open is tried again at every start (some seconds to tens of seconds of
     /// low-priority work) until it is reserved
     #[arg(long = "av-reserve", global = true, value_name = "DEVICE")]
     pub av_reserve: Vec<String>,

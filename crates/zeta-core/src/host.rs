@@ -105,6 +105,10 @@ pub struct AvRecord {
     pub pipelines: Vec<PipelineRecord>,
     /// The rows a service is placed on, best first.
     pub order: Vec<String>,
+    /// What the operator should know of the policy against the devices found: an
+    /// `--av-reserve` entry that matches none of them, with the devices found.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
 }
 
 /// The host's view, as the node asks for it.

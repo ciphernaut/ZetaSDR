@@ -163,14 +163,28 @@ program, the rows, the devices and the policy are the same.
 
 - `--av-reserve <device>` (repeatable: a render node's path, a PCI address or a driver name
   such as `nvidia`) names devices the node never opens, not even to try or to read their
-  memory; they are recorded `reserved by the operator`. A device row that cannot name its
-  device (no `$device`, as `nvenc`) lets its program pick one, and a program's pick does not
-  follow the class (VAAPI with no device opens the first render node, whatever its driver);
-  so while any device at all is reserved such a row is neither tried nor run, and a service
-  naming it fails at start: `row nvenc cannot name its device (no $device in its arguments),
-  and the operator has reserved /dev/dri/renderD128`. A device the node's account can never
-  open is tried again at every start (about 12 s of low-priority work) until the operator
-  reserves it.
+  memory; they are recorded `reserved by the operator`. A device row whose arguments for a
+  source cannot name its device (no `$device` in the input for that codec, else `"*"`, nor in
+  `picture` or `thumb`; as `nvenc`) lets its program pick one, and a program's pick follows
+  neither the class nor what the node has found (VAAPI with no device opens the first render
+  node, whatever its driver). So while any `--av-reserve` is given, matching a device or not,
+  such a row is neither tried nor run, and a service naming it fails at start: `row nvenc
+  cannot name its device (no $device in the arguments it runs), and the operator has
+  reserved nvidia (/dev/dri/renderD128)`. In a trial a row is judged on every input it has.
+  And as a last check, whatever the row says, a device row's program is not started while
+  anything is reserved unless its arguments name the device it was placed on and no other
+  device node.
+- An `--av-reserve` entry that matches no device found (a misspelt driver, say) is said at
+  start on stderr and in the record's `notes`, with the devices found; it still holds back
+  the rows that cannot name their device.
+- A device the node's account can never open is tried again at every start (some seconds to
+  tens of seconds of low-priority work) until the operator reserves it.
+- **What the node can police.** It judges what a row declares (its `device` class) and the
+  arguments it can see. A row of device `none` (or the file's `sound` and `thumb`) whose
+  arguments hold `-hwaccel`, `-init_hw_device` or `-vaapi_device`, or a name with `_vaapi`,
+  `_nvenc` or `_qsv` (a device encoder or filter), is refused at load: it must declare its
+  device class, so that reservations apply to it. A row that opens a device through
+  arguments this short list does not know is the operator's own doing.
 - A device with less than a tenth of its memory free (where its driver says: `amdgpu`'s
   sysfs figures, `nvidia-smi` for an NVIDIA card, but not while any NVIDIA card is reserved,
   since it attaches every one) is `busy`, and its rows are left out of the order unless
