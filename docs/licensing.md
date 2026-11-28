@@ -27,12 +27,14 @@ Unicode-3.0, Zlib, MPL-2.0, CC0-1.0, MIT-0, BSL-1.0 and CDLA-Permissive-2.0 are 
 
 ## External handlers
 
-Some decoders are GPL programs: dump1090 and the rs1729 sonde decoders (`rs41mod`, `dfm09mod`,
-`m20mod`). ZetaSDR runs them as separate processes when the operator has installed them. It never
+Some decoders are GPL programs: dump1090, the rs1729 sonde decoders (`rs41mod`, `dfm09mod`,
+`m20mod`), `dumphfdl`, `dumpvdl2`, `multimon-ng`, and the operator-built `zeta-mbe` (linking
+mbelib-neo) and `dvbt-rx` (wrapping SDRangel's DVB receiver); [NOTICE](../NOTICE) lists each
+with its source. ZetaSDR runs them as separate processes when the operator has installed them. It never
 links them and never ships them, and a missing one only makes its mode row `unavailable`. A new
 decoder under the GPL follows the same rule: a program row that the operator installs, not code
-in this repository. So does one under the LGPL, such as Codec 2 (LGPL-2.1) for a future M17 row:
-it runs as an external handler. Linking it dynamically instead would bring the LGPL's obligations
+in this repository. So does one under the LGPL, such as Codec 2 (LGPL-2.1), whose `c2dec` the M17
+row runs as an external handler. Linking it dynamically instead would bring the LGPL's obligations
 (the library replaceable by the user, its source offered, the notice shipped) and needs `deny.toml`
 changed first.
 

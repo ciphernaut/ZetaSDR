@@ -156,6 +156,16 @@ ZetaSDR is licensed under the Apache License 2.0 ([LICENSE](LICENSE)). It bundle
 catalogue, a map library and fonts under their own licences, listed in [NOTICE](NOTICE);
 [docs/licensing.md](docs/licensing.md) says why Apache-2.0 and how GPL decoders are kept apart.
 
+Several decoders are other people's programs, which the node runs when you have installed them
+and never ships: [OnAir](https://on-air.dev) by Kristijonas Adomaitis, through
+[onair-rx](https://github.com/ciphernaut/onair-rx) (a second handler for most of the modes above
+and the only one for TETRA, GSM-R, LTE, DVB-S and the short-range rows such as Bluetooth LE,
+Zigbee and LoRaWAN), dump1090, the rs1729 sonde decoders, dumphfdl, dumpvdl2, multimon-ng,
+Codec 2's `c2dec`, mbelib-neo (through `zeta-mbe`), SDRangel's DVB receiver (through `dvbt-rx`)
+and FFmpeg. [NOTICE](NOTICE) lists each with its source, and acknowledges the open decoders and
+public descriptions the in-crate code was written from or checked against (OP25, DSD, SDRangel,
+kiwiclient, the radiosonde notes of bazjo and Project Horus, the M17 specification, Dire Wolf).
+
 P25 and DMR speech needs a patented vocoder that this project does not ship; [docs/vocoders.md](docs/vocoders.md) says how to build one on your own machine and what that leaves to you.
 
 ## Feedback and contributions
