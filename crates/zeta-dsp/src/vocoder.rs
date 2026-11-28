@@ -73,7 +73,7 @@ pub struct SpeechLevel(Arc<Mutex<f32>>);
 /// [`LEVEL_FALL_DB_S`] while the frames are quieter, never under the frame in hand. A
 /// call's first [`LEVEL_SETTLE_FRAMES`] measured frames move it faster, either way, so a
 /// quiet talker after a loud one is not left under the loud one's gain. Each frame's
-/// gain is ramped from the last frame's, and the output is clamped to ±1.
+/// gain is ramped from the last frame's, and the output goes through the mix's soft limit.
 struct Leveller {
     level: SpeechLevel,
     ms: f32,
@@ -128,7 +128,7 @@ impl Leveller {
         let step = (to - self.gain) / frame.len() as f32;
         for s in frame.iter_mut() {
             self.gain += step;
-            *s = (*s * self.gain).clamp(-1.0, 1.0);
+            *s = crate::mix::soft_limit(*s * self.gain);
         }
         self.gain = to;
     }
