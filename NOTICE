@@ -44,10 +44,11 @@ External programs
   rows that need it unavailable.
 
   OnAir, through onair-rx
-             A second handler for many of the modes (ADS-B, ACARS, HFDL, VDL2,
-             AIS, APRS, pagers, radiosondes, RDS, DMR, P25, M17, DVB-T) and the
-             only one for others (TETRA, GSM-R, LTE, DVB-S, Bluetooth LE,
-             LoRaWAN, Zigbee, Thread, Z-Wave, Wi-Fi, Wi-SUN).
+             An alternative handler for many of the modes (ADS-B, ACARS, HFDL,
+             VDL2, AIS, APRS, pagers, radiosondes, RDS, DMR, P25, M17, DVB-T),
+             which a node's handler policy can put first, and the only one for
+             others (TETRA, GSM-R, LTE, DVB-S, Bluetooth LE, LoRaWAN, Zigbee,
+             Thread, Z-Wave, Wi-Fi, Wi-SUN).
              OnAir by Kristijonas Adomaitis - https://on-air.dev
              OnAir contributors: https://github.com/adswill/OnAir/blob/main/CONTRIBUTORS.md
              GPL-3.0-or-later with an attribution term.

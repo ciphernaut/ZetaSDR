@@ -158,8 +158,8 @@ catalogue, a map library and fonts under their own licences, listed in [NOTICE](
 
 Several decoders are other people's programs, which the node runs when you have installed them
 and never ships: [OnAir](https://on-air.dev) by Kristijonas Adomaitis, through
-[onair-rx](https://github.com/ciphernaut/onair-rx) (a second handler for most of the modes above
-and the only one for TETRA, GSM-R, LTE, DVB-S and the short-range rows such as Bluetooth LE,
+[onair-rx](https://github.com/ciphernaut/onair-rx) (an alternative handler for most of the modes above,
+which a node's handler policy can put first, and the only one for TETRA, GSM-R, LTE, DVB-S and the short-range rows such as Bluetooth LE,
 Zigbee and LoRaWAN), dump1090, the rs1729 sonde decoders, dumphfdl, dumpvdl2, multimon-ng,
 Codec 2's `c2dec`, mbelib-neo (through `zeta-mbe`), SDRangel's DVB receiver (through `dvbt-rx`)
 and FFmpeg. [NOTICE](NOTICE) lists each with its source, and acknowledges the open decoders and
