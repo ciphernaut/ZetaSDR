@@ -701,6 +701,139 @@ async fn a_stalled_client_is_skipped_to_a_key_and_told() {
     ts.stop().await;
 }
 
+/// A piece of `len` bytes, its first four `n` (as [`piece`], larger).
+fn big_piece(id: &StreamId, part: VideoPart, n: u32, len: usize) -> Frame {
+    let mut f = piece(id, part, n);
+    if let Payload::Video { frame, .. } = &mut f.payload {
+        let mut body = n.to_le_bytes().to_vec();
+        body.resize(len, 0);
+        *frame = Arc::from(body);
+    }
+    f
+}
+
+/// A socket to `id` whose own receive buffer is small, so what the client has not read
+/// stays at the server's end instead of in its kernel.
+async fn connect_small(ts: &TestServer, id: &str, query: &str) -> Ws {
+    let socket = tokio::net::TcpSocket::new_v4().unwrap();
+    socket.set_recv_buffer_size(64 * 1024).unwrap();
+    let stream = socket.connect(ts.addr).await.unwrap();
+    let mut req = format!("ws://{}/stream/{id}{query}", ts.addr)
+        .into_client_request()
+        .unwrap();
+    req.headers_mut()
+        .insert("authorization", BEARER.parse().unwrap());
+    let (ws, _) = tokio_tungstenite::client_async(req, MaybeTlsStream::Plain(stream))
+        .await
+        .unwrap();
+    ws
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_client_on_a_slow_link_is_skipped_to_a_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let ts = spawn(dir.path()).await;
+    let id = video_stream(&ts);
+    let mut ws = connect_small(&ts, &id.0, "?format=binary").await;
+    // Ample credit: only the link is slow.
+    credit(&mut ws, 4000).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    // 25 pieces a second of 256 kB each for 8 s, a key every 25: the client reads one
+    // message every 150 ms, a sixth of that.
+    let newest = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let feeder = tokio::spawn({
+        let (node, id, newest) = (ts.node.clone(), id.clone(), newest.clone());
+        async move {
+            let mut tick = tokio::time::interval(Duration::from_millis(40));
+            node.bus().publish(big_piece(&id, init_part(), 0, 1000));
+            for n in 1..=200u32 {
+                tick.tick().await;
+                node.bus()
+                    .publish(big_piece(&id, nth_part(n), n, 256 * 1024));
+                newest.store(u64::from(n), std::sync::atomic::Ordering::SeqCst);
+            }
+        }
+    });
+    let start = std::time::Instant::now();
+    let mut told = None;
+    let mut worst = 0u64;
+    let mut after_lag = Vec::new();
+    while !feeder.is_finished() {
+        let Some(m) = next(&mut ws, Duration::from_secs(5)).await else {
+            break;
+        };
+        match m {
+            Message::Binary(b) => {
+                let (part, n) = piece_of(&b);
+                let behind = newest
+                    .load(std::sync::atomic::Ordering::SeqCst)
+                    .saturating_sub(u64::from(n));
+                if part != "init" {
+                    worst = worst.max(behind);
+                }
+                if told.is_some() && after_lag.len() < 2 {
+                    after_lag.push(part);
+                }
+            }
+            Message::Text(t) => {
+                if let WsMessage::Lagged { .. } = serde_json::from_str(&t).unwrap() {
+                    told.get_or_insert(start.elapsed());
+                }
+            }
+            _ => {}
+        }
+        tokio::time::sleep(Duration::from_millis(150)).await;
+    }
+    feeder.abort();
+    let told = told.expect("the slow client is told it lagged");
+    eprintln!(
+        "told after {told:?}; worst {} ms behind the newest published",
+        worst * 40
+    );
+    // What the client is behind by is what the node holds for it (at most two seconds of
+    // pieces) and what the two kernels' socket buffers hold, which the node cannot see: the
+    // send buffer grows to `net.ipv4.tcp_wmem`'s largest (16 MiB on the field host, about
+    // 1.5 s of these pieces). Before the fix nothing let go until the bus lagged (256
+    // pieces, ten seconds), and the client was never told within the run.
+    assert!(told < Duration::from_secs(6), "told only after {told:?}");
+    assert_eq!(after_lag, ["init", "key"]);
+    assert!(
+        worst * 40 <= 4_500,
+        "a piece {} ms behind the newest",
+        worst * 40
+    );
+    drop(ws);
+    ts.stop().await;
+}
+
+#[tokio::test]
+async fn a_lag_before_the_first_init_still_starts_on_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let ts = spawn(dir.path()).await;
+    let id = video_stream(&ts);
+    let mut ws = connect(&ts, &id.0, "?format=binary").await.unwrap();
+    credit(&mut ws, 1000).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    // More than the bus holds, at once, while the socket's task cannot run: its receiver
+    // loses the oldest, the stream's init and first key among them.
+    let bus = ts.node.bus();
+    bus.publish(piece(&id, init_part(), 0));
+    bus.publish(piece(&id, VideoPart::Key, 1));
+    for n in 2..300u32 {
+        bus.publish(piece(&id, VideoPart::Delta, n));
+    }
+    bus.publish(piece(&id, VideoPart::Key, 300));
+    bus.publish(piece(&id, VideoPart::Delta, 301));
+    let (lagged, missed) = next_piece(&mut ws).await;
+    assert_eq!(lagged, "lagged");
+    assert!(missed > 0);
+    assert_eq!(next_piece(&mut ws).await, ("init".to_string(), 0));
+    assert_eq!(next_piece(&mut ws).await, ("key".to_string(), 300));
+    assert_eq!(next_piece(&mut ws).await, ("delta".to_string(), 301));
+    drop(ws);
+    ts.stop().await;
+}
+
 #[tokio::test]
 async fn a_stream_that_changes_to_jpeg_goes_on() {
     let dir = tempfile::tempdir().unwrap();

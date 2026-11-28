@@ -390,19 +390,26 @@ impl StreamBus {
                     self.dropped.fetch_add(1, Ordering::Relaxed);
                     return;
                 }
-                // Kept and sent under one lock, which `subscribe_with_init` takes too: a
-                // subscriber either finds this init kept or receives it, never neither.
-                let mut inits = self.inits.write().unwrap();
+                // An init is kept and sent under one write lock, which
+                // `subscribe_with_init` takes to read: a subscriber either finds it kept or
+                // receives it, never neither and never both. Only an init, or a whole
+                // picture on a stream with one kept, takes the write lock; every other
+                // video frame is sent without it, so streams do not wait on each other.
                 match part {
                     Some(VideoPart::Init { .. }) => {
+                        let mut inits = self.inits.write().unwrap();
                         inits.insert(frame.stream.clone(), frame.clone());
+                        let _ = tx.send(frame);
                     }
-                    Some(_) => {}
-                    None => {
+                    None if self.inits.read().unwrap().contains_key(&frame.stream) => {
+                        let mut inits = self.inits.write().unwrap();
                         inits.remove(&frame.stream);
+                        let _ = tx.send(frame);
+                    }
+                    _ => {
+                        let _ = tx.send(frame);
                     }
                 }
-                let _ = tx.send(frame);
                 return;
             }
             if frame.kind == StreamKind::Event {
@@ -462,6 +469,12 @@ impl StreamBus {
         let (_, tx) = streams.get(id)?;
         let inits = self.inits.read().unwrap();
         Some((inits.get(id).cloned(), tx.subscribe()))
+    }
+
+    /// The stream's newest `init` frame, if it has one kept (see
+    /// [`StreamBus::subscribe_with_init`]).
+    pub fn kept_init(&self, id: &StreamId) -> Option<Frame> {
+        self.inits.read().unwrap().get(id).cloned()
     }
 
     /// Live subscribers of a registered stream; `None` if it is not registered.
@@ -801,6 +814,66 @@ mod tests {
         assert!(rx.try_recv().is_err());
         // Nor is an init kept from a frame the bus refused.
         assert!(bus.subscribe_with_init(&id).unwrap().0.is_none());
+    }
+
+    /// A subscriber gets each init exactly once, kept or live, however publishing and
+    /// subscribing interleave: the inits it is given are consecutive from the kept one.
+    #[test]
+    fn a_subscriber_racing_the_inits_gets_each_once() {
+        const INITS: u8 = 200;
+        for round in 0..20 {
+            let bus = Arc::new(StreamBus::new(1024));
+            let id = bus.register(StreamKind::Video, prov("s"));
+            // Another stream's pictures meanwhile, which take no lock of the inits.
+            let other = bus.register(StreamKind::Video, prov("s"));
+            let publisher = {
+                let (bus, id, other) = (bus.clone(), id.clone(), other.clone());
+                std::thread::spawn(move || {
+                    for n in 1..=INITS {
+                        bus.publish(part_frame(&id, VideoFormat::Fmp4, Some(init()), n));
+                        bus.publish(part_frame(&id, VideoFormat::Fmp4, Some(VideoPart::Key), 0));
+                        bus.publish(part_frame(&other, VideoFormat::Gray8, None, n));
+                    }
+                })
+            };
+            let subscribers: Vec<_> = (0..4)
+                .map(|k| {
+                    let (bus, id) = (bus.clone(), id.clone());
+                    std::thread::spawn(move || {
+                        // Each subscribes at its own moment in the run.
+                        for _ in 0..(k * 50 + round * 7) {
+                            std::thread::yield_now();
+                        }
+                        let (kept, rx) = bus.subscribe_with_init(&id).unwrap();
+                        (kept.map(|f| body_of(&f).0), rx)
+                    })
+                })
+                .collect();
+            publisher.join().unwrap();
+            for s in subscribers {
+                let (kept, mut rx) = s.join().unwrap();
+                let mut inits: Vec<u8> = kept.into_iter().collect();
+                while let Ok(f) = rx.try_recv() {
+                    if let (n, Some(VideoPart::Init { .. })) = body_of(&f) {
+                        inits.push(n);
+                    }
+                }
+                let first = *inits.first().unwrap_or(&(INITS + 1));
+                let want: Vec<u8> = (first..=INITS).collect();
+                assert_eq!(inits, want, "round {round}: inits given not each once");
+            }
+        }
+    }
+
+    #[test]
+    fn whole_pictures_on_a_stream_without_an_init_leave_the_kept_ones_alone() {
+        let bus = StreamBus::new(8);
+        let a = bus.register(StreamKind::Video, prov("s"));
+        let b = bus.register(StreamKind::Video, prov("s"));
+        bus.publish(part_frame(&a, VideoFormat::Fmp4, Some(init()), 1));
+        bus.publish(part_frame(&b, VideoFormat::Jpeg, None, 2));
+        assert_eq!(body_of(&bus.kept_init(&a).unwrap()).0, 1);
+        assert!(bus.kept_init(&b).is_none());
     }
 
     #[tokio::test]

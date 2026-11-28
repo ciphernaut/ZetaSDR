@@ -404,12 +404,51 @@ pub(super) async fn thumbs(
     clock: Clock,
 ) -> Result<(), String> {
     let (socket, _) = listener.accept().await.map_err(|e| e.to_string())?;
+    take_thumbs(socket, |width, height, bytes| {
+        if let Some(prov) = stamped(&clock, wall_ns(), 0) {
+            bus.publish(Frame::new(
+                out.clone(),
+                prov,
+                Payload::Video {
+                    width,
+                    height,
+                    format: VideoFormat::Jpeg,
+                    frame: Arc::from(bytes),
+                    part: None,
+                },
+            ));
+        }
+    })
+    .await
+}
+
+/// Reads thumbnails from `socket` to `publish` until it ends. One that cannot be read
+/// stops the thumbnails, said once, but the rest of the output is still read and dropped:
+/// closing the socket would fail the program's write to its second output, and ffmpeg
+/// (6.1) then ends with an error once its input does, which would end the picture with it.
+async fn take_thumbs<R: tokio::io::AsyncRead + Unpin>(
+    socket: R,
+    publish: impl FnMut(u32, u32, Vec<u8>),
+) -> Result<(), String> {
     let mut reader = BufReader::new(socket);
+    if let Err(e) = read_thumbs(&mut reader, publish).await {
+        eprintln!("[av_decode] thumbnails stopped ({e}); the rest of them is read and dropped");
+        tokio::io::copy(&mut reader, &mut tokio::io::sink())
+            .await
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+async fn read_thumbs<R: tokio::io::AsyncBufRead + Unpin>(
+    reader: &mut R,
+    mut publish: impl FnMut(u32, u32, Vec<u8>),
+) -> Result<(), String> {
     let mut line = Vec::new();
     let mut length = None;
     loop {
         line.clear();
-        if !proc::read_line(&mut reader, &mut line, 1024)
+        if !proc::read_line(reader, &mut line, 1024)
             .await
             .map_err(|e| e.to_string())?
         {
@@ -434,20 +473,7 @@ pub(super) async fn thumbs(
                 .await
                 .map_err(|e| e.to_string())?;
             let (width, height) = jpeg_size(&bytes).ok_or("invalid JPEG dimensions")?;
-            let now = wall_ns();
-            if let Some(prov) = stamped(&clock, now, 0) {
-                bus.publish(Frame::new(
-                    out.clone(),
-                    prov,
-                    Payload::Video {
-                        width,
-                        height,
-                        format: VideoFormat::Jpeg,
-                        frame: Arc::from(bytes),
-                        part: None,
-                    },
-                ));
-            }
+            publish(width, height, bytes);
         }
     }
 }
@@ -598,6 +624,50 @@ mod tests {
     const HOLD_NS: u64 = HOLD.as_nanos() as u64;
     /// Room for a loaded two-CPU runner's late wake-ups.
     const SLACK_NS: u64 = 100_000_000;
+
+    /// The smallest JPEG header [`jpeg_size`] reads: 32 wide, 16 high.
+    fn tiny_jpeg() -> Vec<u8> {
+        vec![
+            0xff, 0xd8, 0xff, 0xc0, 0, 11, 8, 0, 16, 0, 32, 1, 1, 0x11, 0, 0xff, 0xd9,
+        ]
+    }
+
+    fn part(body: &[u8]) -> Vec<u8> {
+        let mut p = format!(
+            "--ffmpeg\r\nContent-type: image/jpeg\r\nContent-length: {}\r\n\r\n",
+            body.len()
+        )
+        .into_bytes();
+        p.extend_from_slice(body);
+        p.extend_from_slice(b"\r\n");
+        p
+    }
+
+    #[tokio::test]
+    async fn a_bad_thumbnail_stops_the_thumbnails_but_not_the_program() {
+        use tokio::io::AsyncWriteExt;
+        let (theirs, ours) = tokio::io::duplex(1024);
+        // The program's side: a thumbnail, one that is no JPEG, then a megabyte more of
+        // output, every write of which must succeed.
+        let writer = tokio::spawn(async move {
+            let mut theirs = theirs;
+            theirs.write_all(&part(&tiny_jpeg())).await?;
+            theirs.write_all(&part(b"not a jpeg")).await?;
+            for _ in 0..256 {
+                theirs.write_all(&part(&[0u8; 4096])).await?;
+            }
+            theirs.shutdown().await
+        });
+        let mut got = Vec::new();
+        take_thumbs(ours, |w, h, bytes| got.push((w, h, bytes.len())))
+            .await
+            .unwrap();
+        writer
+            .await
+            .unwrap()
+            .expect("the program's writes all succeed");
+        assert_eq!(got, [(32, 16, tiny_jpeg().len())]);
+    }
 
     #[test]
     fn the_gate_passes_pieces_in_order_from_a_key_with_the_init_first() {

@@ -28,8 +28,20 @@ pub const TRANSPORT: [&str; 7] = [
     "pipe:0",
 ];
 
-/// `$key_interval`: a key picture each second at 25 a second.
+/// `$key_interval` at the full rate: a key picture each second at 25 a second.
 pub const KEY_INTERVAL: u32 = 25;
+
+/// `$key_interval` at `rate`, in the pictures the encoder is given, so that a key comes
+/// each second whatever the step: 25 at the full rate, 13 at half (`$select` has halved
+/// them first), and 1 at key pictures only (each picture a second or so apart already,
+/// each one a key).
+pub fn key_interval(rate: &PictureRate) -> u32 {
+    match rate {
+        PictureRate::Half => KEY_INTERVAL.div_ceil(2),
+        PictureRate::Keys => 1,
+        PictureRate::Full | PictureRate::Off => KEY_INTERVAL,
+    }
+}
 
 /// `$bitrate` for each pixel of width, in bits a second (800 kbit/s at 640).
 const BITS_PER_WIDTH: u32 = 1250;
@@ -82,7 +94,7 @@ pub fn picture_args(
             "select" => Fill::Text(String::new()),
             "skip" => Fill::Args(Vec::new()),
             "bitrate" => Fill::Text((u32::from(step.width) * BITS_PER_WIDTH).to_string()),
-            "key_interval" => Fill::Text(KEY_INTERVAL.to_string()),
+            "key_interval" => Fill::Text(key_interval(&step.rate).to_string()),
             other => return Err(format!("${other} is not a row's placeholder")),
         })
     };
@@ -300,7 +312,8 @@ mod tests {
                 args[at + 1].as_str()
             };
             assert_eq!(after("-c:v"), encoder);
-            assert_eq!(after("-g"), "25");
+            // Half the pictures: a key every 13 of them is still one each second.
+            assert_eq!(after("-g"), "13");
             assert_eq!(after("-b:v"), "800000");
             assert!(after("-vf").ends_with(",select=not(mod(n\\,2))"), "{name}");
             assert!(
@@ -310,7 +323,11 @@ mod tests {
             assert_eq!(args.last().unwrap(), "pipe:1");
         }
         let x264 = picture_args(av.row("x264").unwrap(), "", None, &at(PictureRate::Full));
-        assert!(x264.unwrap().windows(2).any(|w| w == ["-bf", "0"]));
+        let x264 = x264.unwrap();
+        assert!(x264.windows(2).any(|w| w == ["-bf", "0"]));
+        assert!(x264.windows(2).any(|w| w == ["-g", "25"]));
+        let keys = picture_args(av.row("x264").unwrap(), "", None, &at(PictureRate::Keys));
+        assert!(keys.unwrap().windows(2).any(|w| w == ["-g", "1"]));
         let vp9 = picture_args(av.row("vp9").unwrap(), "", None, &at(PictureRate::Full));
         assert!(
             vp9.unwrap()

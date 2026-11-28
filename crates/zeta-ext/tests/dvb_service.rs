@@ -153,6 +153,18 @@ async fn run_with(
     pipeline: Option<&str>,
     feed: Feed,
 ) -> Run {
+    run_at(service, video, audio_pid, pipeline, "full", feed).await
+}
+
+/// As [`run_with`], the picture (when a row is named) at `rate`.
+async fn run_at(
+    service: u16,
+    video: bool,
+    audio_pid: Option<u16>,
+    pipeline: Option<&str>,
+    rate: &str,
+    feed: Feed,
+) -> Run {
     let bus = Arc::new(StreamBus::new(512));
     let source = SourceId("tv-test".into());
     let prov = Provenance {
@@ -195,7 +207,7 @@ async fn run_with(
             .await
     });
     let picture_params =
-        pipeline.map(|row| serde_json::json!({"width": 640, "rate": "full", "pipeline": row}));
+        pipeline.map(|row| serde_json::json!({"width": 640, "rate": rate, "pipeline": row}));
     let args = serde_json::json!({"service":service,"name":"ZETA TEST","video":video,
         "audio_pid":audio_pid,"picture":picture_params});
     let notes = Arc::new(Mutex::new(Vec::new()));
@@ -867,6 +879,41 @@ async fn a_picture_only_service_runs() {
                 assert_even("picture only", &run.pictures, 40 * MS, 5 * MS);
             }
             Some(name) => assert_compressed(name, &run, "avc1."),
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_compressed_rows_at_half_rate_key_each_second() {
+    if no_ffmpeg() {
+        return;
+    }
+    // Both encoders also put a key on the fixture's flash each second (a scene cut), so on
+    // this fixture the gaps hold at a two-second interval too (measured: 4 keys at `-g 25`,
+    // 8 at `-g 13` from x264); the interval itself is pinned by `av_rows`' unit test. On a
+    // broadcast without such cuts, these are the gaps the interval alone makes.
+    for row in ["x264", "vp9"] {
+        let run = run_at(1, true, Some(257), Some(row), "half", Feed::SecondBursts).await;
+        let keys: Vec<i64> = run
+            .pictures
+            .iter()
+            .filter(|g| piece(g).0 == VideoPart::Key)
+            .map(Got::start)
+            .collect();
+        let pieces = run.pictures.len() - 1;
+        eprintln!("{row} at half: {pieces} pieces, {} keys", keys.len());
+        assert!(
+            (40..=60).contains(&pieces),
+            "{row}: {pieces} pieces at half rate"
+        );
+        assert!(keys.len() >= 3, "{row}: {} keys", keys.len());
+        for w in keys.windows(2) {
+            let apart = w[1] - w[0];
+            assert!(
+                apart <= 1_100 * MS,
+                "{row}: key pieces {} ms apart",
+                apart / MS
+            );
         }
     }
 }

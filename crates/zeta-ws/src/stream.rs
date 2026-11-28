@@ -13,7 +13,10 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
 use tokio::sync::OwnedSemaphorePermit;
-use tokio::sync::broadcast::{self, error::RecvError};
+use tokio::sync::broadcast::{
+    self,
+    error::{RecvError, TryRecvError},
+};
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, sleep_until, timeout};
 use tokio_util::task::task_tracker::TaskTrackerToken;
@@ -158,7 +161,7 @@ pub(crate) async fn ws(
                 Mode::Text => connection(socket, init, rx, st, permit, tracked).await,
                 Mode::Binary => connection_binary(socket, rx, st, id, permit, tracked).await,
                 Mode::Video(p) => {
-                    connection_video(socket, init, rx, st, p, permit, tracked).await;
+                    connection_video(socket, id, init, rx, st, p, permit, tracked).await;
                 }
             }
         })
@@ -416,6 +419,8 @@ struct Pieces {
     /// Whether a delta let go while waiting counts as missed: not before the socket's first
     /// key piece (a late join starts there), but after a skip.
     counting: bool,
+    /// A piece has come: the stream is compressed video.
+    seen: bool,
 }
 
 fn part_of(f: &Frame) -> Option<&VideoPart> {
@@ -438,6 +443,7 @@ impl Pieces {
 
     /// Takes `f`, a piece the bus published, and answers how many pieces were let go.
     fn push(&mut self, f: Frame) -> u64 {
+        self.seen = true;
         match part_of(&f) {
             Some(VideoPart::Init { .. }) => {
                 self.init = Some(f.clone());
@@ -544,6 +550,80 @@ fn is_piece(f: &Frame) -> bool {
     )
 }
 
+/// What a video socket holds between the bus and its client: the pieces of compressed
+/// video, the newest whole picture, and what was let go since the last message sent.
+struct Held<'a> {
+    pieces: Pieces,
+    latest: Option<Frame>,
+    missed: u64,
+    thumb: bool,
+    bus: &'a StreamBus,
+    id: &'a StreamId,
+    stats: &'a StatsHandle,
+}
+
+/// Why a video socket closes: its reason and close code.
+type Closing = (&'static str, u16);
+
+impl Held<'_> {
+    fn skipped(&mut self, n: u64) {
+        self.missed = self.missed.saturating_add(n);
+        self.stats.video_frames_skipped(n);
+    }
+
+    /// Takes what the bus gave the socket; `Some` when the socket must close.
+    fn take(&mut self, next: Result<Frame, RecvError>) -> Option<Closing> {
+        match next {
+            Ok(frame) if is_piece(&frame) => {
+                if self.thumb {
+                    return Some((THUMB_ON_FMP4, close_code::UNSUPPORTED));
+                }
+                // A whole picture still waiting is older than the stream's move to
+                // compressed video.
+                let mut gone = u64::from(self.latest.take().is_some());
+                gone += self.pieces.push(frame);
+                self.skipped(gone);
+            }
+            Ok(frame) => {
+                if self.latest.replace(frame).is_some() {
+                    self.skipped(1);
+                }
+            }
+            Err(RecvError::Lagged(n)) => {
+                // The frames lost may have held the stream's first init: the bus keeps it.
+                if self.pieces.init.is_none() {
+                    self.pieces.init = self.bus.kept_init(self.id);
+                }
+                // A piece lost needs the ones after it gone too, up to a key piece.
+                let gone = if self.pieces.seen || self.pieces.init.is_some() {
+                    self.pieces.let_go(n)
+                } else {
+                    n
+                };
+                self.skipped(gone);
+            }
+            Err(RecvError::Closed) => return Some(("stream ended", close_code::NORMAL)),
+        }
+        None
+    }
+
+    /// Takes everything the bus has for the socket now, so that what waits is all in
+    /// [`Pieces`], where the two-second rule sees it, and not in the receiver.
+    fn drain(&mut self, rx: &mut broadcast::Receiver<Frame>) -> Option<Closing> {
+        loop {
+            let next = match rx.try_recv() {
+                Ok(frame) => Ok(frame),
+                Err(TryRecvError::Empty) => return None,
+                Err(TryRecvError::Lagged(n)) => Err(RecvError::Lagged(n)),
+                Err(TryRecvError::Closed) => Err(RecvError::Closed),
+            };
+            if let Some(closing) = self.take(next) {
+                return Some(closing);
+            }
+        }
+    }
+}
+
 /// The binary-mode loop for a video stream, credits as in [`connection_binary`].
 ///
 /// Whole pictures (every format but `fmp4`): only the newest frame is kept. A frame that
@@ -555,14 +635,18 @@ fn is_piece(f: &Frame) -> bool {
 /// of what the sockets report as missed.
 ///
 /// Compressed video (`fmp4`, see [`Pieces`]): the stream's kept init first, then every
-/// piece in order from the next key one, as it came, each spending a credit. When what
-/// waits spans more than two seconds, or the bus lags, the socket is skipped forward to a
-/// key piece with the init sent again before it, and what was let go is counted. A `thumb`
-/// socket is closed on such a stream, naming the job's thumb stream instead.
+/// piece in order from the next key one, as it came, each spending a credit. Before each
+/// piece is sent the bus's receiver is drained into the pieces held, so a client slow to
+/// take them (a slow link, not only one short of credit) is held to the same rule: when
+/// what waits spans more than two seconds, or the bus lags, the socket is skipped forward
+/// to a key piece with the init sent again before it, and what was let go is counted. A
+/// `thumb` socket is closed on such a stream, naming the job's thumb stream instead.
 ///
 /// The count goes out as `{"type":"lagged","missed":K}` just before the next frame sent.
+#[allow(clippy::too_many_arguments)]
 async fn connection_video(
     mut socket: WebSocket,
+    id: StreamId,
     init: Option<Frame>,
     mut rx: broadcast::Receiver<Frame>,
     st: Shared,
@@ -577,32 +661,45 @@ async fn connection_video(
         close(&mut socket, THUMB_ON_FMP4, close_code::UNSUPPORTED, limit).await;
         return;
     }
+    let bus = st.node.bus();
     let interval = Duration::from_millis(profile.min_interval_ms);
     let mut credit: u32 = 0;
-    let mut missed: u64 = 0;
-    let mut pieces = Pieces::new(init);
-    let mut latest: Option<Frame> = None;
+    let mut held = Held {
+        pieces: Pieces::new(init),
+        latest: None,
+        missed: 0,
+        thumb,
+        bus: &bus,
+        id: &id,
+        stats: &st.stats,
+    };
     let mut due_at = Instant::now();
     let mut encoding: Option<JoinHandle<Result<Vec<u8>, String>>> = None;
     loop {
         // Pieces go first, in order, and never wait for an encode or an interval.
-        while encoding.is_none()
-            && credit > 0
-            && let Some(piece) = pieces.pop()
-        {
+        while encoding.is_none() && credit > 0 {
+            if let Some((reason, code)) = held.drain(&mut rx) {
+                close(&mut socket, reason, code, limit).await;
+                return;
+            }
+            let Some(piece) = held.pieces.pop() else {
+                break;
+            };
             let Ok(message) = envelope(&piece) else {
                 // What follows it needs it: go on from the next key piece.
-                let gone = pieces.let_go(1);
-                missed = missed.saturating_add(gone);
-                st.stats.video_frames_skipped(gone);
+                let gone = held.pieces.let_go(1);
+                held.skipped(gone);
                 continue;
             };
-            if missed > 0 {
-                if !send_json(&mut socket, &WsMessage::Lagged { missed }, limit).await {
+            if held.missed > 0 {
+                let lagged = WsMessage::Lagged {
+                    missed: held.missed,
+                };
+                if !send_json(&mut socket, &lagged, limit).await {
                     st.stats.ws_dropped_slow();
                     return;
                 }
-                missed = 0;
+                held.missed = 0;
             }
             if !send(&mut socket, Message::Binary(message.into()), limit).await {
                 st.stats.ws_dropped_slow();
@@ -613,16 +710,16 @@ async fn connection_video(
         }
         if encoding.is_none()
             && credit > 0
-            && pieces.queue.is_empty()
+            && held.pieces.queue.is_empty()
             && Instant::now() >= due_at
-            && let Some(frame) = latest.take()
+            && let Some(frame) = held.latest.take()
         {
             encoding = Some(tokio::task::spawn_blocking(move || {
                 video_message(&frame, profile)
             }));
         }
         // A frame waits only for the interval: sleep until it is due.
-        let waiting = encoding.is_none() && credit > 0 && latest.is_some();
+        let waiting = encoding.is_none() && credit > 0 && held.latest.is_some();
         tokio::select! {
             biased;
             () = st.ws_shutdown.cancelled() => {
@@ -637,16 +734,16 @@ async fn connection_video(
             done = async { encoding.as_mut().expect("guarded").await }, if encoding.is_some() => {
                 encoding = None;
                 let Ok(Ok(message)) = done else {
-                    missed = missed.saturating_add(1);
-                    st.stats.video_frames_skipped(1);
+                    held.skipped(1);
                     continue;
                 };
-                if missed > 0 {
-                    if !send_json(&mut socket, &WsMessage::Lagged { missed }, limit).await {
+                if held.missed > 0 {
+                    let lagged = WsMessage::Lagged { missed: held.missed };
+                    if !send_json(&mut socket, &lagged, limit).await {
                         st.stats.ws_dropped_slow();
                         return;
                     }
-                    missed = 0;
+                    held.missed = 0;
                 }
                 if !send(&mut socket, Message::Binary(message.into()), limit).await {
                     st.stats.ws_dropped_slow();
@@ -657,36 +754,12 @@ async fn connection_video(
                 due_at = Instant::now() + interval;
                 st.stats.video_frame_sent();
             }
-            next = rx.recv() => match next {
-                Ok(frame) if is_piece(&frame) => {
-                    if thumb {
-                        close(&mut socket, THUMB_ON_FMP4, close_code::UNSUPPORTED, limit).await;
-                        return;
-                    }
-                    // A whole picture still waiting is older than the stream's move to
-                    // compressed video.
-                    let mut gone = u64::from(latest.take().is_some());
-                    gone += pieces.push(frame);
-                    missed = missed.saturating_add(gone);
-                    st.stats.video_frames_skipped(gone);
-                }
-                Ok(frame) => {
-                    if latest.replace(frame).is_some() {
-                        missed = missed.saturating_add(1);
-                        st.stats.video_frames_skipped(1);
-                    }
-                }
-                Err(RecvError::Lagged(n)) => {
-                    // A piece lost needs the ones after it gone too, up to a key piece.
-                    let gone = if pieces.init.is_some() { pieces.let_go(n) } else { n };
-                    missed = missed.saturating_add(gone);
-                    st.stats.video_frames_skipped(gone);
-                }
-                Err(RecvError::Closed) => {
-                    close(&mut socket, "stream ended", close_code::NORMAL, limit).await;
+            next = rx.recv() => {
+                if let Some((reason, code)) = held.take(next).or_else(|| held.drain(&mut rx)) {
+                    close(&mut socket, reason, code, limit).await;
                     return;
                 }
-            },
+            }
             () = sleep_until(due_at), if waiting => {}
         }
     }

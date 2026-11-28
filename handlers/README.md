@@ -125,7 +125,8 @@ A row's arguments take these placeholders:
 - `$skip`: no argument, or `-skip_frame nokey` at key pictures only (a whole argument, in
   `input`);
 - `$bitrate`: 1250 bits a second for each pixel of width (800000 at 640);
-- `$key_interval`: `25`, a key picture each second.
+- `$key_interval`: a key picture each second in the pictures the encoder is given: `25` at
+  the full rate, `13` at half, `1` at key pictures only.
 
 Any other `$name` in a row (`$Width` and `$rate2` included: a name is letters, digits and `_`,
 and only these lower-case ones are placeholders) breaks the file at load, naming the row and
