@@ -94,9 +94,11 @@ pub(crate) fn nullable_f64<'de, D: serde::Deserializer<'de>>(
 /// actually delivered over the last 10 s, to the hertz (`null` before two
 /// blocks arrived), reads that overflowed (samples lost in the driver), reads
 /// that timed out, stream restarts (a stream whose stamps ran ahead of the
-/// wall clock), and tune gaps: overflows the reader's own blocked tune caused
-/// (it could not read while the device retuned), which fall among the samples
-/// a tune discards anyway and so are not in `overflows`. `tune_gaps` defaults
+/// wall clock, or one reopened for an input change on another channel, which
+/// does not count toward the limit on restarts), and tune gaps: overflows the
+/// reader's own blocked tune caused (it could not read while the device
+/// retuned), which fall among the samples a tune discards anyway and so are
+/// not in `overflows`. `tune_gaps` defaults
 /// when absent, so the stats of an older worker still load; every source of
 /// this version writes it, so the schema requires it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -628,7 +630,7 @@ pub trait Port: Send + Sync {
     }
     /// A counter the port bumps each time it recovers from a fault on its own
     /// (a respawned worker that found the device again), so the node can
-    /// restore the source's pin, gain and jobs. `None` for a port that never
+    /// restore the source's pin, input, gain and jobs. `None` for a port that never
     /// heals by itself: its faults clear only on the operator's next tune.
     fn healed(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
         None

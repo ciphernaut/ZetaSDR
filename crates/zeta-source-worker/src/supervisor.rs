@@ -260,8 +260,8 @@ pub(crate) struct Snapshot {
     pub(crate) starting: Option<Starting>,
     /// Where the live worker's device is attached, from its hello.
     pub(crate) attachment: Option<String>,
-    /// The live worker's receive input and its options, from its hello and its
-    /// `set_input` replies.
+    /// The live worker's receive input and its options, from its hello, its
+    /// statuses that carry one and its `set_input` replies.
     pub(crate) input: Option<InputInfo>,
 }
 
@@ -1405,6 +1405,10 @@ fn read_stdout(
                     s.stats = st.stats;
                     s.transport_dropped = st.transport_dropped;
                     s.depth = st.depth;
+                    // A status without one (an older child) leaves the hello's.
+                    if st.input.is_some() {
+                        s.input = st.input;
+                    }
                 }
             }
             Frame::Control(Control::Reply { reply, result }) => {

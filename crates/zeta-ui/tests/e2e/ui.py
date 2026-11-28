@@ -14812,6 +14812,8 @@ def scenario_source_input_switches(page, url, secret):
         page.evaluate("window.zetaTest.poll()")
         expect(options).to_have_count(4, timeout=5_000)
         expect(page.locator("#src-menu .inputs")).to_contain_text("Input")
+        # No worker: the box offers no link diagnostics.
+        expect(page.locator("#src-menu .link-diag")).to_be_hidden()
         expect(options).to_have_text(["ch 0 · TX/RX", "ch 0 · RX2", "ch 1 · TX/RX", "ch 1 · RX2"])
         for i in range(4):
             expect(options.nth(i)).to_have_attribute("title", INPUT_TITLE)
@@ -14885,11 +14887,18 @@ def scenario_source_input_command(page, url, secret):
                       "antenna": "RX2"}, op
         expect(page.locator("#transcript .line.note:not(.error)",
                             has_text="input tone: ch 1 RX2")).to_have_count(1, timeout=5_000)
+        # A port name with a space: every word after the channel is the name.
+        run_cmd(page, "source input 1 LNA W")
+        op = input_sent(page, st, 2)
+        assert op == {"op": "source_set_input", "source": "tone", "channel": 1,
+                      "antenna": "LNA W"}, op
+        expect(page.locator("#transcript .line.note:not(.error)",
+                            has_text="input tone: ch 1 LNA W")).to_have_count(1, timeout=5_000)
         run_cmd(page, "source input 1")
         expect(page.locator("#transcript .line.note.error",
                             has_text="source input: expected <channel> <antenna>")
                ).to_have_count(1, timeout=5_000)
-        assert len(st["sent"]) == 1, st["sent"]
+        assert len(st["sent"]) == 2, st["sent"]
     finally:
         page.unroute("**/op")
 

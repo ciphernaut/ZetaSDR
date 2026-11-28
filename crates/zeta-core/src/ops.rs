@@ -51,40 +51,38 @@ pub struct SignalBand {
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 #[schemars(deny_unknown_fields)]
 pub enum Op {
-    /// List the sources: id, capabilities, `current` band, `holders` (the
-    /// rigid lease holders' job ids), `elastic` (the jobs following the
-    /// capture, see `job_start`), `pin` (the band `source_pin` holds the source
-    /// at, `null` for none), `fault`, the source's unrecoverable failure (`null` when
-    /// healthy; a healed fault stays until recovery has seen the jobs end, normally up to
-    /// one poll after the worker's hello, and a `job_start` in that hold is accepted, its
-    /// job possibly failing and being relaunched under its id), `bank`, the channel bank shared by the capture's channels
-    /// (`bin_hz`, `consumers`, `dropped`, the input blocks it dropped because it could
-    /// not keep up; `null` for none), `gain`, the overall receive
-    /// gain (`db`, `null` while automatic; `min_db`, `max_db`, `automatic`,
-    /// `automatic_available`; `null` for a source without adjustable gain), `input`,
-    /// the receive input (`current` and `options`, each a `channel` and an `antenna`;
-    /// `null` for a source with one), and `stats`, the stream's counters since it
-    /// opened (`measured_rate_hz`, the rate delivered over the last 10 s, `null`
-    /// before any; `overflows`,
-    /// `timeouts`, `restarts`, streams reopened because their samples ran ahead
-    /// of the clock; `tune_gaps`, overflows the reader's own blocked tune caused,
-    /// which are not in `overflows`; `null` for a source that keeps none), and
-    /// `depth`, the sample depth in force on a link that carries more than one
-    /// (`bits`, `lossless`, `max_bandwidth_hz`, one of `capabilities.depths`;
-    /// `null` for a source with one), and `worker`, the child
-    /// process the source runs in (`pid`, `restarts`, `since_ns`; `transport`,
-    /// how its blocks reach the node: `path` `shm` or `pipe`, `format`,
-    /// `ring_bytes`, `null` while none runs or from an older worker; and
-    /// `transport_dropped`, what it could not hand over: ring pieces (2 MiB) the node
-    /// had not released, or whole blocks its own pump could not take (pipe queue full,
-    /// broadcast lagging); `attachment`, where its device is attached
-    /// (`usb:<bus>-<path>@<speed>`, `null` where it cannot tell); and `link_measure`, the
-    /// figures the latest hello measured (`max_bandwidth_hz`, `depths`) with the link
-    /// speed they were measured at (`at_speed`), cached for the next start (see
-    /// `source_measure`); and `starting`, what a worker not yet live is doing
-    /// (`what` `measuring`, `detail`, `step` of `of`, `eta_ms`: the most time left),
-    /// `null` otherwise;
-    /// `null` for a source that runs in the node), and `ring`, the IQ history
+    /// List the sources: id, capabilities, `current` band, `holders` (the rigid lease
+    /// holders' job ids), `elastic` (the jobs following the capture, see `job_start`),
+    /// `pin` (the band `source_pin` holds the source at, `null` for none), `fault`, the
+    /// source's unrecoverable failure (`null` when healthy; a healed fault stays until
+    /// recovery has seen the jobs end, normally up to one poll after the worker's hello,
+    /// and a `job_start` in that hold is accepted, its job possibly failing and being
+    /// relaunched under its id), `bank`, the channel bank shared by the capture's
+    /// channels (`bin_hz`, `consumers`, `dropped`, the input blocks it dropped because
+    /// it could not keep up; `null` for none), `gain`, the overall receive gain (`db`,
+    /// `null` while automatic; `min_db`, `max_db`, `automatic`, `automatic_available`;
+    /// `null` for a source without adjustable gain), `input`, the receive input
+    /// (`current` and `options`, each a `channel` and an `antenna`; `null` for a source
+    /// with one), and `stats`, the stream's counters since it opened
+    /// (`measured_rate_hz`, the rate delivered over the last 10 s, `null` before any;
+    /// `overflows`, `timeouts`, `restarts`, streams reopened because their samples ran
+    /// ahead of the clock, or for an input change on another channel, which does not
+    /// count toward the limit on restarts; `tune_gaps`, overflows the reader's own
+    /// blocked tune caused, which are not in `overflows`; `null` for a source that keeps
+    /// none), and `depth`, the sample depth in force on a link that carries more than
+    /// one (`bits`, `lossless`, `max_bandwidth_hz`, one of `capabilities.depths`; `null`
+    /// for a source with one), and `worker`, the child process the source runs in
+    /// (`pid`, `restarts`, `since_ns`; `transport`, how its blocks reach the node:
+    /// `path` `shm` or `pipe`, `format`, `ring_bytes`, `null` while none runs or from an
+    /// older worker; and `transport_dropped`, what it could not hand over: ring pieces
+    /// (2 MiB) the node had not released, or whole blocks its own pump could not take
+    /// (pipe queue full, broadcast lagging); `attachment`, where its device is attached
+    /// (`usb:<bus>-<path>@<speed>`, `null` where it cannot tell); and `link_measure`,
+    /// the figures the latest hello measured (`max_bandwidth_hz`, `depths`) with the
+    /// link speed they were measured at (`at_speed`), cached for the next start (see
+    /// `source_measure`); and `starting`, what a worker not yet live is doing (`what`
+    /// `measuring`, `detail`, `step` of `of`, `eta_ms`: the most time left), `null`
+    /// otherwise; `null` for a source that runs in the node), and `ring`, the IQ history
     /// (`seconds` sized to, `held_s` held now, `run_s` of it in the newest run, `gaps` in
     /// it; `null` before the first block; a `classify` or `iq_read` span older than it
     /// fails `too_old`, one across a gap in the capture `gap`), and `position`

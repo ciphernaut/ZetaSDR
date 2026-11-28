@@ -238,6 +238,7 @@ fn status_of(port: &dyn Port, transport_dropped: u64) -> Status {
         stats: port.stats(),
         transport_dropped,
         depth: port.depth(),
+        input: port.input(),
     }
 }
 
@@ -648,6 +649,7 @@ mod tests {
             stats: None,
             transport_dropped: 0,
             depth: None,
+            input: None,
         })
     }
 

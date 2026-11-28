@@ -3,14 +3,14 @@
 //! The port spawns a worker that speaks the protocol of [`crate::wire`] (the
 //! node spawns `zeta soapy-worker`, the tests the fake worker) and keeps a
 //! snapshot of what the worker last reported, so the synchronous `Port`
-//! methods (`fault`, `current`, `gain`, `stats`, `depth`, `input`) answer from memory
-//! and never wait on the child. `tune`, `set_gain`, `set_depth` and `set_input` are round
-//! trips under a gate. A
-//! supervisor task ([`crate::supervisor`]) owns the child: it reaps a worker
-//! that died, turns the way it died into the port's fault, respawns it with a
-//! bounded backoff and bumps [`Port::healed`] when a fresh worker says hello
-//! after a fault. [`Port::remeasure`] has it end the live worker and spawn one
-//! that measures its link again.
+//! methods (`fault`, `current`, `gain`, `stats`, `depth`, `input`) answer
+//! from memory and never wait on the child. `tune`, `set_gain`, `set_depth`
+//! and `set_input` are round trips under a gate. A supervisor task
+//! ([`crate::supervisor`]) owns the child: it reaps a worker that died, turns
+//! the way it died into the port's fault, respawns it with a bounded backoff
+//! and bumps [`Port::healed`] when a fresh worker says hello after a fault.
+//! [`Port::remeasure`] has it end the live worker and spawn one that measures
+//! its link again.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -47,10 +47,12 @@ pub const BACKOFF_MAX: Duration = Duration::from_secs(5);
 pub const ALIVE_RESET: Duration = Duration::from_secs(60);
 /// How long a worker is given to exit after `shutdown` before it is killed.
 pub const SHUTDOWN_GRACE: Duration = Duration::from_secs(2);
-/// How long a `tune` or `set_gain` waits for the worker's reply: the worker's
-/// own `SoapySource` bounds a retune by its `RETUNE_ACK` (5 s), plus 2 s for
-/// the pipe and the worker. Copied rather than imported so this crate does not
-/// depend on the driver crate.
+/// How long a request (`tune`, `set_gain`, `set_depth`, `set_input`) waits for
+/// the worker's reply: the worker's own `SoapySource` bounds a retune's wait
+/// by its `RETUNE_ACK` (2 s), a gain change's two waits by 2 s each, and an
+/// input switch's waits by its `INPUT_ACK` (5 s) together, leaving at least 2 s
+/// for the device calls after them, the pipe and the worker. Copied rather
+/// than imported so this crate does not depend on the driver crate.
 pub const TUNE_TIMEOUT: Duration = Duration::from_secs(7);
 /// How long a live worker may go without a status before it is faulted
 /// `soapy worker for <id>: no status for 10 s` and killed, to be respawned as

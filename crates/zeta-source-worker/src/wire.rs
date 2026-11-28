@@ -17,8 +17,9 @@
 //! `transport` and no `transport_dropped` (both read as their defaults) and
 //! sends every block on the pipe as a kind-1 frame.
 //!
-//! Protocol 3's hello has `transport.format` as a real field: `cf32`, or `sc16` when the child writes a 16-bit device's samples to the
-//! ring unconverted (ring version 2, whose header says the same; an `sc16`
+//! Protocol 3's hello has `transport.format` as a real field: `cf32`, or
+//! `sc16` when the child writes a 16-bit device's samples to the ring
+//! unconverted (ring version 2, whose header says the same; an `sc16`
 //! descriptor's `n` counts `i16` pairs, up to twice a `cf32` slot's). The
 //! pipe's kind-1 blocks are `cf32` always. Its hello also names the depth in
 //! force (`depth`) and where the device is attached (`attachment`), and a
@@ -32,10 +33,10 @@
 //!
 //! Protocol 4 is this build's. It adds the receive input: a device that offers
 //! two or more (a channel and an antenna port each) names the one in force and
-//! all of them in its hello's `input` (absent: `None`), and switches on
-//! `set_input`, answered with the same record after it. The node speaks
-//! protocols 1 and 4: a protocol-2 child's ring is of version 1, which this
-//! node cannot read.
+//! all of them in its hello's and each status's `input` (absent: `None`), and
+//! switches on `set_input`, answered with the same record after it. The node
+//! speaks protocols 1 and 4: a protocol-2 child's ring is of version 1, which
+//! this node cannot read.
 //!
 //! [`Control::Progress`] frames report what a child is doing before its hello
 //! (the rate probe of its link, up to a minute or more). Only before the
@@ -161,6 +162,10 @@ pub struct Status {
     /// The sample depth in force; `None` for a source with one depth.
     #[serde(default)]
     pub depth: Option<Depth>,
+    /// The receive input in force and the options, as in the [`Hello`]; `None`
+    /// for a device with one input, or from a child of an older build.
+    #[serde(default)]
+    pub input: Option<InputInfo>,
 }
 
 /// A successful answer to a request: the band after a tune, the gain after a

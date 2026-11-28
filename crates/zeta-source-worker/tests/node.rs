@@ -540,3 +540,86 @@ async fn a_respawn_that_measures_says_so_on_the_feed() {
     assert_eq!(kinds, ["measuring", "measured"]);
     assert_eq!(source(&node).await.worker.unwrap().starting, None);
 }
+
+/// The record's lines after its `n`th `start` (counted from 1): what that spawn was asked.
+fn spawn_lines(rec: &Path, n: usize) -> Vec<String> {
+    let text = std::fs::read_to_string(rec).unwrap_or_default();
+    let lines: Vec<String> = text.lines().map(String::from).collect();
+    let Some(at) = lines
+        .iter()
+        .enumerate()
+        .filter(|(_, l)| l.starts_with("start "))
+        .nth(n - 1)
+        .map(|(i, _)| i)
+    else {
+        return Vec::new();
+    };
+    lines[at + 1..].to_vec()
+}
+
+/// A worker killed and respawned gets the source's recorded input back from the node's
+/// heal, before the recorded gain, through the real worker path: the ops, the record,
+/// the supervisor's respawn and the requests to the fresh worker.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_respawned_worker_gets_the_recorded_input_back_before_the_gain() {
+    let dir = tempfile::tempdir().unwrap();
+    let rec = dir.path().join("record");
+    let c = cfg(
+        "stream",
+        &rec,
+        "ZETA_FAKE_INPUTS=0:TX/RX,0:RX2,1:TX/RX,1:RX2",
+    );
+    let (port, attach) = WorkerPort::open(c, None, None).await.unwrap();
+    assert_eq!(attach, Attach::Hello);
+    let node = node_over(&dir.path().join("state"), port).await;
+    let gain = Op::SourceSetGain {
+        source: f(),
+        gain_db: Some(20.0),
+    };
+    node.apply(gain).await.unwrap();
+    let input = Op::SourceSetInput {
+        source: f(),
+        channel: 1,
+        antenna: "RX2".into(),
+    };
+    node.apply(input).await.unwrap();
+    let first = source(&node).await.worker.unwrap().pid.unwrap();
+
+    let killed = std::process::Command::new("kill")
+        .args(["-KILL", &first.to_string()])
+        .status()
+        .unwrap();
+    assert!(killed.success());
+    // The heal: a fresh worker, the gain (applied after the input) reached it, no fault.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let info = source(&node).await;
+        let respawned = info
+            .worker
+            .as_ref()
+            .is_some_and(|w| w.restarts == 1 && w.pid != Some(first));
+        let lines = spawn_lines(&rec, 2);
+        let gained = lines.iter().any(|l| l.starts_with("gain "));
+        if respawned && gained && info.fault.is_none() {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out: the heal, source {info:?}, record {lines:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let current = source(&node).await.input.map(|i| i.current);
+    assert_eq!(
+        current.map(|i| (i.channel, i.antenna)),
+        Some((1, "RX2".to_string()))
+    );
+    let lines = spawn_lines(&rec, 2);
+    let input_at = lines.iter().position(|l| l == "input 1 RX2");
+    let gain_at = lines.iter().position(|l| l.starts_with("gain "));
+    assert!(
+        input_at.is_some() && input_at < gain_at,
+        "the input before the gain: {lines:?}"
+    );
+    assert_eq!(lines[gain_at.unwrap()], "gain 20");
+}

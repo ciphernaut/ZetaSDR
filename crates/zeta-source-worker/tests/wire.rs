@@ -140,13 +140,15 @@ fn control_messages_round_trip_in_the_spec_shape() {
                 }),
                 transport_dropped: 0,
                 depth: Some(depth()),
+                input: None,
             }),
             json!({"status": {"fault": "unplugged",
                 "current": {"center_hz": 144800000, "bandwidth_hz": 12500},
                 "gain": null,
                 "stats": {"measured_rate_hz": 2000000, "overflows": 1, "timeouts": 2, "restarts": 3,
                     "tune_gaps": 4}, "transport_dropped": 0,
-                "depth": {"bits": 8, "lossless": false, "max_bandwidth_hz": {"measured": 30720000}}}}),
+                "depth": {"bits": 8, "lossless": false, "max_bandwidth_hz": {"measured": 30720000}},
+                "input": null}}),
         ),
     ];
     // The stats of an older worker, without `tune_gaps`, still load.
@@ -224,6 +226,7 @@ fn a_truncated_frame_is_an_error_and_a_clean_eof_is_none() {
             stats: None,
             transport_dropped: 0,
             depth: None,
+            input: None,
         })),
     )
     .unwrap();
@@ -435,6 +438,36 @@ fn a_hello_without_input_still_parses() {
         panic!("expected a hello");
     };
     assert_eq!(h.input, None);
+}
+
+#[test]
+fn a_status_carries_the_input_and_one_without_still_parses() {
+    let st = Status {
+        fault: None,
+        current: None,
+        gain: None,
+        stats: None,
+        transport_dropped: 0,
+        depth: None,
+        input: Some(two_inputs()),
+    };
+    let v = serde_json::to_value(Control::Status(st.clone())).unwrap();
+    assert_eq!(
+        v["status"]["input"],
+        json!({"current": {"channel": 0, "antenna": "TX/RX"},
+            "options": [{"channel": 0, "antenna": "TX/RX"}, {"channel": 1, "antenna": "RX2"}]})
+    );
+    assert_eq!(
+        serde_json::from_value::<Control>(v).unwrap(),
+        Control::Status(st)
+    );
+    // A status of a child that says nothing of the input.
+    let v = json!({"status": {"fault": null, "current": null, "gain": null, "stats": null,
+        "transport_dropped": 0, "depth": null}});
+    let Control::Status(st) = serde_json::from_value(v).unwrap() else {
+        panic!("expected a status");
+    };
+    assert_eq!(st.input, None);
 }
 
 #[test]

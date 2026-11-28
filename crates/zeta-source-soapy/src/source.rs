@@ -100,6 +100,12 @@ const QUIET_READS: u32 = 10;
 pub const MAX_OVERFLOW_RUN: u32 = 100;
 /// Default wait of `tune` for the reader thread to apply a retune.
 const RETUNE_ACK: Duration = Duration::from_secs(2);
+/// Default bound of `set_input`'s waits on the reader thread, its ack and a
+/// running reader's end together: a channel switch closes, selects, sets the
+/// rate, centre and gain, and opens again (twice when it goes back), and may
+/// outlast [`RETUNE_ACK`] on a real device. Under the worker port's reply bound
+/// (7 s), with room for the device calls after a reader's end and the pipe.
+const INPUT_ACK: Duration = Duration::from_secs(5);
 /// Window of [`SoapySource::measured_rate_hz`].
 const RATE_WINDOW: Duration = Duration::from_secs(10);
 /// How far (ns) a block's end may run ahead of the wall clock before the
@@ -163,16 +169,24 @@ enum Cmd {
 
 /// The device's inputs as read now: every antenna port each receive channel
 /// lists, and the one in use; `None` for fewer than two ([`InputInfo::of`]) or
-/// a device that cannot say which is in use.
-fn read_input(dev: &dyn SoapyDevice) -> Option<InputInfo> {
+/// a device that cannot say which is in use. A channel whose ports cannot be
+/// listed is left out, and a current input that is not among the options
+/// lists none: each says so in one line naming source `id`.
+fn read_input(id: &SourceId, dev: &dyn SoapyDevice) -> Option<InputInfo> {
     let channels = dev.rx_channels().ok()?;
     let mut options = Vec::new();
     for ch in 0..channels {
         let Ok(channel) = u16::try_from(ch) else {
             break;
         };
-        for antenna in dev.rx_antennas(ch).unwrap_or_default() {
-            options.push(Input { channel, antenna });
+        match dev.rx_antennas(ch) {
+            Ok(names) => {
+                options.extend(names.into_iter().map(|antenna| Input { channel, antenna }))
+            }
+            Err(e) => eprintln!(
+                "zeta: soapy {}: antennas of ch {ch}: {e}; its ports are left out",
+                id.0
+            ),
         }
     }
     let (ch, antenna) = dev.input().ok()?;
@@ -180,6 +194,12 @@ fn read_input(dev: &dyn SoapyDevice) -> Option<InputInfo> {
         channel: u16::try_from(ch).ok()?,
         antenna,
     };
+    if options.len() >= 2 && !options.contains(&current) {
+        eprintln!(
+            "zeta: soapy {}: input ch {} {} is not among the ports listed; no input is offered",
+            id.0, current.channel, current.antenna
+        );
+    }
     InputInfo::of(current, options)
 }
 
@@ -445,7 +465,7 @@ impl SoapySource {
         let format = pick_format(native, &supported).map_err(PortError::Unsupported)?;
         let status = Status {
             gain: read_gain(dev.as_ref()),
-            input: read_input(dev.as_ref()),
+            input: read_input(&id, dev.as_ref()),
             ..Status::default()
         };
         let fe = front_end(&dev.driver_key(), &dev.hardware_key());
@@ -499,6 +519,8 @@ impl SoapySource {
 
     /// How long `tune` waits for the reader thread to apply a retune
     /// (default 2 s); past it the port faults with `soapy retune timed out`.
+    /// `set_gain` waits as long, `set_input` two and a half times as long
+    /// ([`INPUT_ACK`], 5 s, at the default).
     pub fn with_retune_timeout(mut self, d: Duration) -> Self {
         self.retune_timeout = d;
         self
@@ -1035,10 +1057,11 @@ impl Port for SoapySource {
             return Err(e);
         }
         let cmd = |ack| Cmd::Gain { db, ack };
-        if let Some(g) = self.on_reader("set_gain", cmd).await? {
+        let bound = self.retune_timeout;
+        if let Some(g) = self.on_reader("set_gain", bound, cmd).await? {
             return Ok(g);
         }
-        self.reader_ended("set_gain").await?;
+        self.reader_ended("set_gain", bound).await?;
         if let Some(e) = self.lost_error() {
             return Err(e);
         }
@@ -1052,8 +1075,10 @@ impl Port for SoapySource {
     /// Checked against the options read at open, then applied as
     /// [`Port::set_gain`] is: by the live, unfaulted reader between reads (see
     /// the module's notes), else on the device directly once a reader still
-    /// running has ended, with the same timeouts and texts. A failed switch is
-    /// `Io`, the device back on the old input.
+    /// running has ended, with the same texts. The wait for the reader's ack
+    /// and for a running reader's end share one bound, [`INPUT_ACK`] (scaled
+    /// with `retune_timeout`), as a channel switch reopens the stream. A failed
+    /// switch is `Io`, the device back on the old input.
     async fn set_input(&self, input: Input) -> Result<InputInfo, PortError> {
         self.check_input(&input)?;
         if let Some(e) = self.lost_error() {
@@ -1065,10 +1090,12 @@ impl Port for SoapySource {
         }
         let to = input.clone();
         let cmd = move |ack| Cmd::Input { input: to, ack };
-        if let Some(info) = self.on_reader("set_input", cmd).await? {
+        let (started, bound) = (Instant::now(), self.input_timeout());
+        if let Some(info) = self.on_reader("set_input", bound, cmd).await? {
             return Ok(info);
         }
-        self.reader_ended("set_input").await?;
+        let left = bound.saturating_sub(started.elapsed());
+        self.reader_ended("set_input", left).await?;
         if let Some(e) = self.lost_error() {
             return Err(e);
         }
@@ -1077,15 +1104,23 @@ impl Port for SoapySource {
 }
 
 impl SoapySource {
+    /// `set_input`'s bound: [`INPUT_ACK`], scaled as `retune_timeout` is from
+    /// [`RETUNE_ACK`], so a test that shortens one shortens both.
+    fn input_timeout(&self) -> Duration {
+        self.retune_timeout
+            .mul_f64(INPUT_ACK.as_secs_f64() / RETUNE_ACK.as_secs_f64())
+    }
+
     /// Hand the command `cmd` makes to the live, unfaulted reader and wait up
-    /// to `retune_timeout` for its ack: `Ok(None)` when no reader takes it (none
-    /// is live, it faulted, or it ended before applying it), so the caller goes
-    /// to the device. Past the timeout it is `Io` (`soapy <call> timed out`)
-    /// and the ack is closed, so a reader that has not started the command
-    /// skips it. The caller holds the gate.
+    /// to `bound` for its ack: `Ok(None)` when no reader takes it (none is
+    /// live, it faulted, or it ended before applying it), so the caller goes
+    /// to the device. Past the bound it is `Io` (`soapy <call> timed out`) and
+    /// the ack is closed, so a reader that has not started the command skips
+    /// it. The caller holds the gate.
     async fn on_reader<T: Send>(
         &self,
         call: &str,
+        bound: Duration,
         cmd: impl FnOnce(oneshot::Sender<Result<T, String>>) -> Cmd + Send,
     ) -> Result<Option<T>, PortError> {
         let done = {
@@ -1102,7 +1137,7 @@ impl SoapySource {
         let Some(done) = done else {
             return Ok(None);
         };
-        match tokio::time::timeout(self.retune_timeout, done).await {
+        match tokio::time::timeout(bound, done).await {
             Ok(Ok(r)) => r.map(Some).map_err(PortError::Io),
             // The reader ended before applying it: the device is free.
             Ok(Err(_)) => Ok(None),
@@ -1111,12 +1146,12 @@ impl SoapySource {
         }
     }
 
-    /// Wait up to `retune_timeout` for a reader thread that is still running to
-    /// end, so a direct device call (`call`, named in the error) never overlaps
-    /// one of its own. The reader is left in place (a later `tune` joins and
-    /// replaces it).
-    async fn reader_ended(&self, call: &str) -> Result<(), PortError> {
-        let deadline = Instant::now() + self.retune_timeout;
+    /// Wait up to `bound` for a reader thread that is still running to end, so
+    /// a direct device call (`call`, named in the error) never overlaps one of
+    /// its own. The reader is left in place (a later `tune` joins and replaces
+    /// it).
+    async fn reader_ended(&self, call: &str, bound: Duration) -> Result<(), PortError> {
+        let deadline = Instant::now() + bound;
         loop {
             let running = self
                 .reader

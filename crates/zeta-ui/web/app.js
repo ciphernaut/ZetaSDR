@@ -22,9 +22,10 @@
 // `view reset`, `view clear`), handled here before both, its answer a transcript line;
 // `source pin [<center_hz> <bandwidth_hz>]`, `source unpin`, `source gain <db>|auto`,
 // `source capture fit|widest`, `source fit`, `source measure` and `source input <channel>
-// <antenna>` act on the shown source the same way (runSourceCommand: `source_pin` at its
+// <antenna…>` act on the shown source the same way (runSourceCommand: `source_pin` at its
 // `current` capture or the band given, `source_unpin`, `source_set_gain`,
-// `source_set_capture`, `source_fit`, `source_measure`, `source_set_input`, whose reply is
+// `source_set_capture`, `source_fit`, `source_measure`, `source_set_input` with every word
+// after the channel joined by single spaces as the antenna's name, whose reply is
 // `input <source>: ch <n> <antenna>`; a wrong form answers its usage line), their reply or
 // error a transcript line;
 // anything else (other text starting "view " or "source " included) goes to `api.ask`.
@@ -984,10 +985,12 @@ function sourceOp(src, words) {
     return { op: { op: "source_set_capture", source: src.id, policy: args[0] } };
   }
   if (verb === "input") {
-    if (args.length !== 2 || !INT_RE.test(args[0])) {
+    if (args.length < 2 || !INT_RE.test(args[0])) {
       return { error: "source input: expected <channel> <antenna>" };
     }
-    return { op: { op: "source_set_input", source: src.id, channel: Number(args[0]), antenna: args[1] } };
+    // Drivers name some ports with spaces: every word after the channel is the name.
+    const antenna = args.slice(1).join(" ");
+    return { op: { op: "source_set_input", source: src.id, channel: Number(args[0]), antenna } };
   }
   // gain
   if (args.length === 1 && args[0] === "auto") {

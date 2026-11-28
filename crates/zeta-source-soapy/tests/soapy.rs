@@ -1724,6 +1724,24 @@ async fn another_channel_reopens_in_order() {
     assert!(src.fault().is_none());
 }
 
+/// A channel switch slower than the retune bound (the device's select taking
+/// 300 ms against a 200 ms bound, scaled down as the gain's timeout tests
+/// scale it) still gets its answer: an input change has its own, longer bound.
+#[tokio::test]
+async fn a_slow_switch_outlasting_the_retune_bound_still_answers() {
+    let dev = Arc::new(two_channel_mock());
+    let src = slow_source(&dev, 200);
+    let mut rx = src.subscribe();
+    src.tune(tuning(100_000_000, 1_000_000)).await.unwrap();
+    next_block(&mut rx).await;
+    dev.delay_next("select_input", 300);
+    let info = src.set_input(input(1, "RX2")).await.unwrap();
+    assert_eq!(info.current, input(1, "RX2"));
+    assert_eq!(src.input().unwrap().current, input(1, "RX2"));
+    assert!(src.fault().is_none(), "{:?}", src.fault());
+    a_new_block(&src).await;
+}
+
 #[tokio::test]
 async fn a_failed_switch_goes_back() {
     let (dev, src, _rx) = two_channel_source(two_channel_mock()).await;

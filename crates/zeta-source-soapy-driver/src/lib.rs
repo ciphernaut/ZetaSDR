@@ -106,8 +106,10 @@ pub fn open(id: SourceId, args: &str) -> Result<SoapySource, PortError> {
 /// `antenna=` ask for, as `source_set_input` would
 /// ([`SoapySource::set_input_now`]): the channel defaults to 0, the antenna to
 /// the one the device reports on that channel, and an input the device does not
-/// list is refused naming the ones it has. On a device with one input, asking
-/// for that input changes nothing.
+/// list is refused naming the ones it has. A source that lists no inputs (one
+/// input, or a device that cannot say which is in use) has the request checked
+/// against the antenna ports the channel lists: a listed one is selected, any
+/// other refused naming them.
 fn open_input(
     src: &SoapySource,
     d: &Driver,
@@ -126,17 +128,27 @@ fn open_input(
     };
     let want = Input { channel, antenna };
     if src.input().is_none() {
-        let (ch, antenna) = d.input()?;
-        let only = Input {
-            channel: u16::try_from(ch).map_err(|e| e.to_string())?,
-            antenna,
-        };
-        if want == only {
+        let ch = usize::from(want.channel);
+        let listed = d.rx_antennas(ch)?;
+        if listed.contains(&want.antenna) {
+            d.select_input(ch, &want.antenna)?;
             return Ok(want);
         }
+        if listed.is_empty() {
+            return Err(format!(
+                "input ch {} {}: ch {} lists no antenna port",
+                want.channel, want.antenna, want.channel
+            ));
+        }
+        let names: Vec<String> = listed
+            .iter()
+            .map(|a| format!("ch {} {a}", want.channel))
+            .collect();
         return Err(format!(
-            "input ch {} {}: not one of ch {} {}",
-            want.channel, want.antenna, only.channel, only.antenna
+            "input ch {} {}: not one of {}",
+            want.channel,
+            want.antenna,
+            names.join(", ")
         ));
     }
     src.set_input_now(want).map(|i| i.current).map_err(text)

@@ -12,10 +12,11 @@
   lease, restarts no job and leaves a short gap in the capture; it counts in the source's
   `restarts` figure but not toward the limit on stream restarts. The choice is kept in the
   source's record (`sources/<id>.json` gains `input`) and applied again at open and after the
-  device heals; an older node ignores the field. `--source-soapy` items take `channel=N` beside
-  `antenna=NAME`, and the recorded input wins over them at open. The worker protocol is version
-  4 (`set_input`, and the hello names the input); a node and its `soapy-worker` child are the
-  same binary, so this matters only to someone running a worker of another build.
+  device heals; an older node ignores a record's `input`, and drops it the next time it writes
+  that record. `--source-soapy` items take `channel=N` beside `antenna=NAME`, and the recorded
+  input wins over them at open. The worker protocol is version 4 (`set_input`, and the hello and
+  each status name the input); a node and its `soapy-worker` child are the same binary, so this
+  matters only to someone running a worker of another build.
 - P25 packet data units are read as far as their header block: `p25_decode` gives a
   `type: packet` event for each, naming the radio (`llid`), the direction (`outbound`) and
   what the packet carries (`sap`, `service`) or, for a response, its answer (`response`,

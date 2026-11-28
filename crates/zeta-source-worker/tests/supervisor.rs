@@ -1431,6 +1431,52 @@ async fn the_worker_port_switches_its_input() {
     assert!(!record.contains("input 2"), "record: {record}");
 }
 
+/// A worker that changed its input without a reply (a switch it finished after
+/// the node stopped waiting): its status carries the input, and the port
+/// follows.
+#[tokio::test]
+async fn a_status_with_another_input_replaces_the_ports() {
+    let dir = tempdir();
+    let (cfg, _rec) = cfg_wrapped(
+        dir.path(),
+        "ZETA_FAKE_INPUTS=0:TX/RX,0:RX2,1:TX/RX,1:RX2 ZETA_FAKE_LATE_INPUT=1:RX2 \
+         exec \"$FAKE\" --script stream \"$@\"",
+    );
+    let (port, _) = open(cfg, None).await;
+    let late = Input {
+        channel: 1,
+        antenna: "RX2".into(),
+    };
+    until("the status's input", Duration::from_secs(5), || {
+        port.input().is_some_and(|i| i.current == late)
+    })
+    .await;
+    assert_eq!(port.input().unwrap().options.len(), 4);
+}
+
+/// A status without `input` (a child of an older build) leaves the input the
+/// port has: here the one its `set_input` reply gave.
+#[tokio::test]
+async fn a_status_without_an_input_leaves_the_ports() {
+    let dir = tempdir();
+    let (cfg, _rec) = cfg_wrapped(
+        dir.path(),
+        "ZETA_FAKE_INPUTS=0:TX/RX,0:RX2,1:TX/RX,1:RX2 ZETA_FAKE_STATUS_NO_INPUT=1 \
+         exec \"$FAKE\" --script stream \"$@\"",
+    );
+    let (port, _) = open(cfg, None).await;
+    let to = Input {
+        channel: 1,
+        antenna: "RX2".into(),
+    };
+    port.set_input(to.clone()).await.unwrap();
+    // The worker writes a status after each reply and every second: two have
+    // come within 1.5 s.
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert_eq!(port.input().map(|i| i.current), Some(to));
+    assert_eq!(port.fault(), None);
+}
+
 #[tokio::test]
 async fn a_worker_with_one_input_has_none_to_switch() {
     let (port, _) = open(cfg("stream"), None).await;

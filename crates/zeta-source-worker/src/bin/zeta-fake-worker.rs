@@ -57,6 +57,10 @@
 //! `ZETA_FAKE_INPUTS=CH:ANT,...` (`0:TX/RX,0:RX2,1:TX/RX,1:RX2`) gives the port
 //! those receive inputs, the first current, in the hello; `set_input` switches
 //! among them and the record shows `input <channel> <antenna>`.
+//! `ZETA_FAKE_LATE_INPUT=CH:ANT` makes that input current 300 ms after the port
+//! opens, unasked, as a switch the worker finished after the node stopped
+//! waiting for it; only its statuses say so. `ZETA_FAKE_STATUS_NO_INPUT=1`
+//! leaves `input` out of every status, as a child of an older build would.
 //!
 //! `ZETA_FAKE_ATTACHMENT=A` is where the mock source says its device is attached
 //! (`usb:1-2@480`; none without it), which the hello carries. Passed figures hold
@@ -131,6 +135,8 @@ const FEED_QUEUE_MIN: u64 = 4;
 const FEED_TICK: Duration = Duration::from_millis(5);
 /// The time between the fake's progress frames (`ZETA_FAKE_PROGRESS`).
 const PROGRESS_EVERY: Duration = Duration::from_millis(50);
+/// How long after the port opens `ZETA_FAKE_LATE_INPUT` switches the input.
+const LATE_INPUT_AFTER: Duration = Duration::from_millis(300);
 
 struct Args {
     id: String,
@@ -340,6 +346,16 @@ fn fake_inputs() -> Result<Option<InputInfo>, String> {
         .first()
         .cloned()
         .and_then(|first| InputInfo::of(first, options)))
+}
+
+/// `ZETA_FAKE_LATE_INPUT`'s `CHANNEL:ANTENNA`.
+fn late_input(v: &str) -> Result<Input, String> {
+    let bad = || format!("ZETA_FAKE_LATE_INPUT: {v:?}: not CHANNEL:ANTENNA");
+    let (c, a) = v.split_once(':').ok_or_else(bad)?;
+    Ok(Input {
+        channel: c.parse().map_err(|_| bad())?,
+        antenna: a.to_string(),
+    })
 }
 
 /// A port that records every `tune` and `set_gain` before handing it on, and
@@ -656,6 +672,8 @@ struct Bend {
     hello_format: Option<String>,
     /// Drop every status frame.
     mute_status: bool,
+    /// Leave `input` out of every status.
+    status_no_input: bool,
 }
 
 impl Bend {
@@ -666,6 +684,7 @@ impl Bend {
             || self.late_progress
             || self.hello_format.is_some()
             || self.mute_status
+            || self.status_no_input
     }
 }
 
@@ -714,6 +733,9 @@ fn bend_frames(mut frames: File, bend: Bend) -> io::Result<(File, std::sync::mps
                 let hello = matches!(f, Frame::Control(Control::Hello(_)));
                 let mut written = match (&f, bend.protocol_1) {
                     (Frame::Control(c), true) => write_protocol_1(&mut frames, c),
+                    (Frame::Control(c @ Control::Status(_)), _) if bend.status_no_input => {
+                        write_status_without_input(&mut frames, c)
+                    }
                     _ => write_frame(&mut frames, &f),
                 };
                 if hello && bend.late_progress {
@@ -740,7 +762,23 @@ fn write_protocol_1(w: &mut impl Write, c: &Control) -> io::Result<()> {
     if let Some(s) = v.get_mut("status").and_then(|s| s.as_object_mut()) {
         s.remove("transport_dropped");
     }
-    let payload = serde_json::to_vec(&v).map_err(io::Error::other)?;
+    write_control_value(w, &v)
+}
+
+/// Write the status `c` without its `input` key, as a child of an older build
+/// would (by hand, as [`write_protocol_1`] does).
+fn write_status_without_input(w: &mut impl Write, c: &Control) -> io::Result<()> {
+    let mut v = serde_json::to_value(c).map_err(io::Error::other)?;
+    if let Some(s) = v.get_mut("status").and_then(|s| s.as_object_mut()) {
+        s.remove("input");
+    }
+    write_control_value(w, &v)
+}
+
+/// Write a control frame whose JSON payload is `v`: kind 0, the length, the
+/// JSON.
+fn write_control_value(w: &mut impl Write, v: &serde_json::Value) -> io::Result<()> {
+    let payload = serde_json::to_vec(v).map_err(io::Error::other)?;
     let len = u32::try_from(payload.len()).map_err(io::Error::other)?;
     w.write_all(&[0])?;
     w.write_all(&len.to_le_bytes())?;
@@ -949,6 +987,7 @@ fn main() -> ExitCode {
             late_progress: std::env::var("ZETA_FAKE_LATE_PROGRESS").is_ok_and(|v| v == "1"),
             hello_format: std::env::var("ZETA_FAKE_HELLO_FORMAT").ok(),
             mute_status: std::env::var("ZETA_FAKE_MUTE_STATUS").is_ok_and(|v| v == "1"),
+            status_no_input: std::env::var("ZETA_FAKE_STATUS_NO_INPUT").is_ok_and(|v| v == "1"),
         };
         if let Some(p) = protocol.filter(|p| *p != 1) {
             return wrong_hello(port.as_ref(), p, frames);
@@ -960,11 +999,28 @@ fn main() -> ExitCode {
                 return ExitCode::from(EXIT_OPEN_FAILED);
             }
         };
-        let port: Arc<dyn Port> = Arc::new(Recorded {
+        let recorded = Arc::new(Recorded {
             inner: port,
             record: record.clone(),
             inputs: Mutex::new(inputs),
         });
+        if let Ok(late) = std::env::var("ZETA_FAKE_LATE_INPUT") {
+            let to = match late_input(&late) {
+                Ok(i) => i,
+                Err(e) => {
+                    eprintln!("zeta-fake-worker: {e}");
+                    return ExitCode::from(EXIT_OPEN_FAILED);
+                }
+            };
+            let r = recorded.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(LATE_INPUT_AFTER).await;
+                if let Some(info) = r.inputs.lock().unwrap().as_mut() {
+                    info.current = to;
+                }
+            });
+        }
+        let port: Arc<dyn Port> = recorded;
         // A protocol-1 worker knows nothing of rings.
         let ring = if bend.protocol_1 {
             None

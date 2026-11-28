@@ -7,9 +7,10 @@
 //! what `open` does for all of them: the input and then the gain from the source's
 //! record, the pin from the record, then the records that failed with the fault,
 //! relaunched under their own ids in resume order (widest first, elastic jobs after the
-//! rigid ones, scans after both, attached jobs last, once their inputs run). Only the records that failed during the
-//! current fault episode come back: a record that failed with the same prefix before
-//! (in an earlier episode, or under an earlier process) stays as it was.
+//! rigid ones, scans after both, attached jobs last, once their inputs run). Only the
+//! records that failed during the current fault episode come back: a record that failed
+//! with the same prefix before (in an earlier episode, or under an earlier process)
+//! stays as it was.
 
 use std::cmp::Reverse;
 use std::collections::HashMap;

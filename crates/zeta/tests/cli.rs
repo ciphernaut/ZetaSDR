@@ -3284,6 +3284,11 @@ fn source_input_maps_to_the_op() {
     .clone();
     let v = json(&out);
     assert_eq!(v["message"], "source has one input", "{v}");
+    // The flags reached the op the node applied.
+    let op = last_logged_op(dir.path());
+    assert_eq!(op["op"], "source_set_input", "{op}");
+    assert_eq!(op["channel"], 1, "{op}");
+    assert_eq!(op["antenna"], "RX2", "{op}");
 }
 
 /// `source free` against a serving node (`--node`) lists the idle sources that cover the
