@@ -1141,8 +1141,8 @@ fn usable<'a>(
 /// those that open no device ([`harmless`]). Else it is refused in words.
 ///
 /// Paths are compared whole and as written: `/dev/dri/renderD12` does not name
-/// `/dev/dri/renderD128`, and another spelling of the placed device (`/dev//dri/...`) is
-/// another device.
+/// `/dev/dri/renderD128`, and another spelling under `/dev/` of the placed device
+/// (`/dev//dri/...`) is another device. What it does not see is said at [`device_paths`].
 pub fn device_guard(
     row: &AvRow,
     args: &[String],
@@ -1187,17 +1187,33 @@ pub fn device_guard(
 
 /// The characters that end a path inside an argument: the program's own separators
 /// (`vaapi=va:/dev/dri/renderD129,driver=x`, a filter's `a=b:c`, a URL's `file:`), quotes,
-/// brackets and white space. Every other character is taken as part of the path, so a
-/// path this cannot read whole is a longer one, never the placed device.
+/// and brackets (and white space). Every other character is taken as part of the path, so
+/// a path this cannot read whole is a longer one, never the placed device.
 const PATH_ENDS: &[char] = &[
     ',', ':', '=', ';', '@', '|', '\'', '"', '(', ')', '[', ']', '{', '}', '<', '>',
 ];
 
-/// Every path under `/dev/` that `arg` names: each run of characters between
-/// [`PATH_ENDS`] that starts with `/dev/`.
+/// Every path under `/dev/` that `arg` names: from each `/dev/` in it to the next of
+/// [`PATH_ENDS`] or white space, unless a name character (an ASCII letter or digit, `_` or
+/// `-`) comes just before it, when `dev` is the end of a longer directory name
+/// (`/home/dev/x`). So `//dev/...`, `/./dev/...`, `/../dev/...` and `x+/dev/...` are device
+/// paths too.
+///
+/// Not seen: a relative path, and a link to a device from outside `/dev/`. That includes
+/// `/proc/self/root/dev/...`, whose `/dev/` follows a name character. `handlers/README.md`
+/// says so to the operator.
 fn device_paths(arg: &str) -> impl Iterator<Item = &str> {
-    arg.split(|c: char| c.is_whitespace() || PATH_ENDS.contains(&c))
-        .filter(|t| t.starts_with("/dev/"))
+    arg.match_indices("/dev/").filter_map(move |(at, _)| {
+        let named = arg[..at]
+            .chars()
+            .next_back()
+            .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+        let rest = &arg[at..];
+        let end = rest
+            .find(|c: char| c.is_whitespace() || PATH_ENDS.contains(&c))
+            .unwrap_or(rest.len());
+        (!named).then_some(&rest[..end])
+    })
 }
 
 /// A path under `/dev/` that opens no device: the null and zero devices, and the program's
@@ -2206,9 +2222,65 @@ mod tests {
                 "{plain}: {e}"
             );
         }
-        // A path that only holds `/dev/` further in is no device node.
-        let home = args(&["-hwaccel_device", amd, "-i", "/home/dev/av-trial/h264.ts"]);
-        assert_eq!(device_guard(vaapi, &home, Some(amd), &held), Ok(()));
+        // A `/dev/` that no name character comes before is a device path, wherever it is
+        // in the argument.
+        for before in [
+            "/", "/.", "/..", "x+", "!", "#", "&", "?", "%", "~", "x ", "a=b:c.",
+        ] {
+            let spelt = format!("{before}/dev/dri/renderD128");
+            let with = args(&["-hwaccel_device", amd, "-i", &spelt]);
+            let e = device_guard(vaapi, &with, Some(amd), &held).unwrap_err();
+            assert!(
+                e.contains("another device (/dev/dri/renderD128,"),
+                "{spelt}: {e}"
+            );
+        }
+        // After a name character, `dev` ends a longer directory name: no device node.
+        for plain in [
+            "/home/dev/x",
+            "/home/dev/av-trial/h264.ts",
+            "/var/lib/dev/zeta/av-trial/x.ts",
+            "/srv/my-dev/x",
+            "/srv/my_dev/x",
+        ] {
+            let with = args(&["-hwaccel_device", amd, "-i", plain]);
+            assert_eq!(
+                device_guard(vaapi, &with, Some(amd), &held),
+                Ok(()),
+                "{plain}"
+            );
+        }
+        // NOT covered, and passed: a link to a device from outside `/dev/`. Its `/dev/`
+        // follows a name character, and no argument text could tell it from a directory.
+        // The README says so to the operator; this case is here so that nobody takes it
+        // for refused.
+        let link = args(&[
+            "-hwaccel_device",
+            amd,
+            "-i",
+            "/proc/self/root/dev/dri/renderD128",
+        ]);
+        assert_eq!(device_guard(vaapi, &link, Some(amd), &held), Ok(()));
+        // The arguments the built-in vaapi row really runs for a service (as run on the
+        // AMD card): the placed device is their only `/dev/` text.
+        let real = "-nostdin -hide_banner -loglevel warning -threads 1 -hwaccel vaapi \
+            -hwaccel_device /dev/dri/renderD129 -hwaccel_output_format vaapi -copyts -f mpegts \
+            -analyzeduration 1000000 -i pipe:0 -map 0:v:0 \
+            -vf deinterlace_vaapi,scale_vaapi=w=640:h=trunc(ow/dar/2)*2,setsar=1 -fps_mode vfr \
+            -c:v h264_vaapi -bf 0 -g 25 -b:v 800000 -avoid_negative_ts disabled -use_editlist 0 \
+            -f mp4 -movflags frag_every_frame+empty_moov+default_base_moof+frag_discont pipe:1 \
+            -map 0:v:0 -vf fps=2,scale_vaapi=w=120:h=trunc(ow/dar/2)*2,hwdownload,format=nv12,setsar=1 \
+            -c:v mjpeg -threads 1 -q:v 7 -f mpjpeg tcp://127.0.0.1:41597";
+        let real: Vec<String> = real.split_whitespace().map(String::from).collect();
+        assert_eq!(
+            real.iter()
+                .flat_map(|a| device_paths(a))
+                .collect::<Vec<_>>(),
+            [amd]
+        );
+        assert_eq!(device_guard(vaapi, &real, Some(amd), &held), Ok(()));
+        let e = device_guard(vaapi, &real, Some("/dev/dri/renderD128"), &held).unwrap_err();
+        assert!(e.contains("another device (/dev/dri/renderD129,"), "{e}");
         // Nothing reserved, or a CPU row: nothing to check.
         assert_eq!(
             device_guard(vaapi, &bare, None, &AvPolicy::default()),

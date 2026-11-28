@@ -292,7 +292,7 @@ pub fn parse_av_file(text: &str) -> Result<AvFile, String> {
 /// could then hold its program to the operator's reservations. Argument text, not a table
 /// of makes or models: a row that opens a device by arguments not listed here is the
 /// operator's own doing. `handlers/README.md` names the same families.
-pub const HARDWARE_ARGS: [&str; 26] = [
+pub const HARDWARE_ARGS: [&str; 28] = [
     // Options. `-hwaccel` also covers `-hwaccel_device`, `-hwaccel_output_format` and
     // `-hwaccel_flags`; alone it lets the program pick a device (`-hwaccel none` is the
     // one harmless form, see `hardware_arg`).
@@ -322,6 +322,7 @@ pub const HARDWARE_ARGS: [&str; 26] = [
     "_rkmpp",
     "_videotoolbox",
     "_mediacodec",
+    "_mf",
     // Filters. `hwupload_cuda` opens an NVIDIA card itself; the other `_cuda` filters and
     // the `_npp` ones run on one.
     "_cuda",
@@ -336,8 +337,10 @@ pub const HARDWARE_ARGS: [&str; 26] = [
     "hwupload",
     "hwmap",
     "hwdownload",
-    // It reads a display's planes from a card node.
+    // They read a display from a card: its planes from a card node, or (on another host's
+    // system) its desktop through the card.
     "kmsgrab",
+    "ddagrab",
 ];
 
 /// The first of `args` (one argument vector) holding [`HARDWARE_ARGS`] text, for a place
@@ -725,6 +728,7 @@ mod tests {
             ("encoder", "h264_v4l2m2m"),
             ("encoder", "h264_omx"),
             ("encoder", "h264_videotoolbox"),
+            ("encoder", "h264_mf"),
             ("picture", "scale_vaapi=w=640:h=-2"),
             ("picture", "hwupload_cuda,scale_cuda=640:-2"),
             ("picture", "scale_npp=640:-2"),
@@ -736,6 +740,7 @@ mod tests {
             ("picture", "vpp_qsv=w=640"),
             ("picture", "deinterlace_vdpau"),
             ("grab", "kmsgrab"),
+            ("picture", "ddagrab=0,hwdownload"),
             ("thumb", "-hwaccel_output_format"),
         ] {
             let mut r = row("x", &["-c:v", "libx264", "pipe:1"]);

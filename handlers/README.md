@@ -174,8 +174,11 @@ program, the rows, the devices and the policy are the same.
   And as a last check, whatever the row says, a device row's program is not started while
   anything is reserved unless its arguments name the device it was placed on and no other
   path under `/dev/` (but `/dev/null`, `/dev/zero`, `/dev/stdin`, `/dev/stdout`,
-  `/dev/stderr` and `/dev/fd/<n>`, which open no device). The paths are compared whole, as
-  they are written: a longer path, or another spelling of the same node, is another device.
+  `/dev/stderr` and `/dev/fd/<n>`, which open no device). A path under `/dev/` is any text
+  from `/dev/` on, unless a letter, a digit, `_` or `-` comes just before it (so
+  `/home/dev/x` is not one, and `//dev/...`, `/./dev/...` and `x+/dev/...` are). The paths
+  are compared whole, as they are written: a longer path, or another spelling under `/dev/`
+  of the same node, is another device.
 - An `--av-reserve` entry that matches no device found (a misspelt driver, say) is said at
   start on stderr and in the record's `notes`, with the devices found; it still holds back
   the rows that cannot name their device.
@@ -190,12 +193,22 @@ program, the rows, the devices and the policy are the same.
     `-hwaccel none` is taken, since it asks for no device; `-hwaccel auto` is not;
   - a device codec, by the end of its name: `_vaapi`, `_nvenc`, `_cuvid` (NVIDIA's decoders,
     which open a card with no device option at all), `_qsv`, `_amf`, `_v4l2m2m`, `_omx`,
-    `_mmal`, `_rkmpp`, `_videotoolbox`, `_mediacodec`;
+    `_mmal`, `_rkmpp`, `_videotoolbox`, `_mediacodec`, `_mf`;
   - a device filter or input: a name with `_vaapi`, `_qsv`, `_cuda`, `_npp`, `_vulkan`,
-    `_opencl` or `_vdpau`, and `libplacebo`, `hwupload`, `hwmap`, `hwdownload`, `kmsgrab`.
+    `_opencl` or `_vdpau`, and `libplacebo`, `hwupload`, `hwmap`, `hwdownload`, `kmsgrab`,
+    `ddagrab`.
 
   A row that opens a device through arguments this list does not know is the operator's own
-  doing.
+  doing. What the node does not see or stop:
+  - The list matches its text anywhere in an argument. So a file name, a `drawtext` string
+    or a `-metadata` value that holds one of the listed texts also makes a row of device
+    `none` fail to load.
+  - A device-class row is checked for the device path it names, not for other hardware
+    families in its arguments. A `drm_render` row that also uses an NVIDIA family (`_nvenc`,
+    `_cuvid`, `hwupload_cuda`, `-init_hw_device cuda`) can open that card, and the node does
+    not stop it. Such a row is the operator's own doing.
+  - Relative paths, and links to a device from outside `/dev/` (including
+    `/proc/self/root/dev/...`), are not seen by the node.
 - A device with less than a tenth of its memory free (where its driver says: `amdgpu`'s
   sysfs figures, `nvidia-smi` for an NVIDIA card, but not while any NVIDIA card is reserved,
   since it attaches every one) is `busy`, and its rows are left out of the order unless
