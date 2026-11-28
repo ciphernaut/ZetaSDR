@@ -19,11 +19,14 @@ use std::time::Duration;
 pub const HOLD: Duration = Duration::from_millis(300);
 /// How far past the hold an item may be due before the offset is re-set.
 pub const OVERFULL: Duration = Duration::from_secs(1);
-/// How late an item may come out of its program before the pacer counts as dry: ordinary
-/// jitter releases it at once rather than re-setting. An item that came out in time is late
-/// only when its release is more than the hold behind (the pacer's own task woke late): see
-/// [`Pacer::due_read`].
+/// How late an item may come out of its program before it is behind (dry for the offset's
+/// owner, dropped for a picture following the sound): ordinary jitter releases it at once
+/// rather than re-setting. See [`Pacer::due_read`].
 pub const LATE: Duration = Duration::from_millis(20);
+/// How late the pacer itself may reach an item that came out in time (its task woke late on
+/// a loaded host) and still release it, at once and on its own span. One reached later is
+/// behind whatever its read time.
+pub const PACE_LATE: Duration = Duration::from_millis(100);
 /// How long a picture of a service with sound waits for the sound to set the offset.
 pub const SOUND_WAIT: Duration = Duration::from_secs(2);
 
@@ -130,10 +133,10 @@ impl Pacer {
 
     /// As [`Pacer::due`], for an item that came out of its program at `read_ns`. An item is
     /// behind (dry for the owner of the offset, `Late` for a picture following the sound)
-    /// when it came out more than [`LATE`] after its time, or is released more than the hold
-    /// after it; one that came out in time and is released late by less is released at once
-    /// on its own span, so the sound stays whole when the reader's task, not the program,
-    /// was slow.
+    /// when it came out more than [`LATE`] after its time, or is reached more than
+    /// [`PACE_LATE`] after it; one that came out in time and is reached late by less is
+    /// released at once on its own span, so the sound stays whole when the pacer's task, not
+    /// the program, was slow.
     pub fn due_read(&mut self, role: Role, media_ns: u64, read_ns: u64, now_ns: u64) -> Due {
         if role == Role::Picture && self.sound {
             match self.offset_ns {
@@ -161,7 +164,8 @@ impl Pacer {
     /// Whether an item due at `due` that came out at `read_ns` is behind at `now_ns`.
     fn behind(&self, due: i128, read_ns: u64, now_ns: u64) -> bool {
         let read = i128::from(read_ns.min(now_ns));
-        due < read - LATE.as_nanos() as i128 || due < i128::from(now_ns) - self.hold
+        due < read - LATE.as_nanos() as i128
+            || due < i128::from(now_ns) - PACE_LATE.as_nanos() as i128
     }
 
     /// The offset's owner: sets it at the first item and re-sets it when out of bounds.
@@ -487,31 +491,45 @@ mod tests {
     }
 
     #[test]
-    fn an_item_that_came_out_in_time_is_not_dry_when_released_late() {
+    fn an_item_read_in_time_and_reached_just_inside_100ms_is_released() {
         let mut pacer = Pacer::with_sound(HOLD);
         at(pacer.due(Role::Sound, 0, T0));
-        // Due at T0 + 320 ms; it came out at T0 + 100 ms, and the reader's task woke 80 ms
-        // late: it is released at once, on its own time.
+        // Due at T0 + 320 ms; it came out at T0 + 100 ms, and the pacer reaches it 100 ms
+        // after its time: released at once, on its own time.
         assert_eq!(
-            at(pacer.due_read(Role::Sound, 20 * MS, T0 + 100 * MS, T0 + 400 * MS)),
+            at(pacer.due_read(Role::Sound, 20 * MS, T0 + 100 * MS, T0 + 420 * MS)),
             T0 + 320 * MS
         );
-        // So is a picture following it.
+        // So is a picture following the sound.
         assert_eq!(
-            at(pacer.due_read(Role::Picture, 40 * MS, T0 + 100 * MS, T0 + 400 * MS)),
+            at(pacer.due_read(Role::Picture, 40 * MS, T0 + 100 * MS, T0 + 440 * MS)),
             T0 + 340 * MS
         );
         assert_eq!(pacer.counts(), Counts::default());
-        // More than the hold behind is dry however early it came out.
-        let now = T0 + 700 * MS;
+    }
+
+    #[test]
+    fn an_item_read_in_time_but_reached_100ms_late_is_late() {
+        let mut pacer = Pacer::with_sound(HOLD);
+        at(pacer.due(Role::Sound, 0, T0));
+        // A picture due at T0 + 340 ms that came out in time, reached 101 ms after its time:
+        // dropped and counted, and the sound's offset stays.
+        assert_eq!(
+            pacer.due_read(Role::Picture, 40 * MS, T0 + 100 * MS, T0 + 441 * MS),
+            Due::Late
+        );
+        assert_eq!(pacer.counts().late, 1);
+        // Sound due at T0 + 320 ms reached 101 ms after it: the sound re-sets, as dry.
+        let now = T0 + 421 * MS;
         assert_eq!(
             reset(
-                pacer.due_read(Role::Sound, 60 * MS, T0 + 100 * MS, now),
+                pacer.due_read(Role::Sound, 20 * MS, T0 + 100 * MS, now),
                 Why::Dry
             ),
             now + 300 * MS
         );
-        // One that came out after its time is dry, or late for a picture, as before.
+        assert_eq!(pacer.counters(), (1, 1));
+        // One that came out after its time is behind however soon it is reached.
         let mut pacer = Pacer::with_sound(HOLD);
         at(pacer.due(Role::Sound, 0, T0));
         let now = T0 + 350 * MS;

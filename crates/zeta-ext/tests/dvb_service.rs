@@ -63,18 +63,24 @@ fn collect(mut rx: broadcast::Receiver<Frame>) -> tokio::task::JoinHandle<Vec<Go
     })
 }
 
+/// The 90 kHz PCR base of a packet that carries one.
+fn pcr(packet: &[u8]) -> Option<u64> {
+    let adaptation = packet[3] & 0x20 != 0 && packet[4] >= 7 && packet[5] & 0x10 != 0;
+    adaptation.then(|| {
+        (u64::from(packet[6]) << 25)
+            | (u64::from(packet[7]) << 17)
+            | (u64::from(packet[8]) << 9)
+            | (u64::from(packet[9]) << 1)
+            | (u64::from(packet[10]) >> 7)
+    })
+}
+
 /// The multiplex's packets grouped by the second of PCR they follow.
 fn seconds_of_multiplex() -> Vec<Vec<&'static [u8]>> {
     let mut groups: Vec<Vec<&[u8]>> = vec![vec![]];
     let mut first = None;
     for packet in FIXTURE.chunks(188) {
-        let adaptation = packet[3] & 0x20 != 0 && packet[4] >= 7 && packet[5] & 0x10 != 0;
-        if adaptation {
-            let base = (u64::from(packet[6]) << 25)
-                | (u64::from(packet[7]) << 17)
-                | (u64::from(packet[8]) << 9)
-                | (u64::from(packet[9]) << 1)
-                | (u64::from(packet[10]) >> 7);
+        if let Some(base) = pcr(packet) {
             let first = *first.get_or_insert(base);
             let second = ((base - first) / 90_000) as usize;
             while groups.len() <= second {
@@ -82,6 +88,31 @@ fn seconds_of_multiplex() -> Vec<Vec<&'static [u8]>> {
             }
         }
         groups.last_mut().unwrap().push(packet);
+    }
+    groups
+}
+
+/// The multiplex's packets in groups of `slot` each at the file's own byte rate (the bytes
+/// between its first and last PCR over the time between them), as `fake_ts` sends it. PCRs
+/// are tens of ms apart, so grouping by the PCR alone would make clumps, not an even stream.
+fn slots_of_multiplex(slot: Duration) -> Vec<Vec<&'static [u8]>> {
+    let packets: Vec<&[u8]> = FIXTURE.chunks(188).collect();
+    let pcrs: Vec<(usize, u64)> = packets
+        .iter()
+        .enumerate()
+        .filter_map(|(i, p)| Some((i, pcr(p)?)))
+        .collect();
+    let ((i0, t0), (i1, t1)) = (pcrs[0], *pcrs.last().unwrap());
+    // Packets a slot holds, in thousandths of a packet.
+    let per_slot =
+        (i1 - i0) as u128 * 90_000 * slot.as_nanos() * 1000 / (u128::from(t1 - t0) * 1_000_000_000);
+    let mut groups: Vec<Vec<&[u8]>> = vec![];
+    for (i, packet) in packets.into_iter().enumerate() {
+        let k = (i as u128 * 1000 / per_slot) as usize;
+        while groups.len() <= k {
+            groups.push(vec![]);
+        }
+        groups[k].push(packet);
     }
     groups
 }
@@ -94,6 +125,9 @@ enum Feed {
     /// As `SecondBursts`, the fixture this many times end to end: its clock steps back between
     /// them, as a looping source's does.
     Passes(usize),
+    /// As `Passes`, in frames of 5 ms of the multiplex each, sent every 5 ms (as `fake_ts`
+    /// sends a live stream), not a second at a time.
+    Even(usize),
 }
 
 struct Run {
@@ -170,22 +204,30 @@ async fn run(service: u16, video: bool, feed: Feed) -> Run {
             ));
         }
     };
-    let (gap_at, passes) = match feed {
+    let second = Duration::from_secs(1);
+    let (gap_at, passes, slot) = match feed {
         Feed::AllAtOnce => {
             publish(&FIXTURE.chunks(188).collect::<Vec<_>>(), false);
-            (None, 0)
+            (None, 0, second)
         }
-        Feed::SecondBursts => (Some(usize::MAX), 1),
-        Feed::GapAt(k) => (Some(k), 1),
-        Feed::Passes(n) => (Some(usize::MAX), n),
+        Feed::SecondBursts => (Some(usize::MAX), 1, second),
+        Feed::GapAt(k) => (Some(k), 1, second),
+        Feed::Passes(n) => (Some(usize::MAX), n, second),
+        Feed::Even(n) => (Some(usize::MAX), n, Duration::from_millis(5)),
     };
     if let Some(gap_at) = gap_at {
         let start = tokio::time::Instant::now();
-        let seconds = seconds_of_multiplex();
-        let all = seconds.iter().cycle().take(seconds.len() * passes);
-        for (k, second) in all.enumerate() {
-            tokio::time::sleep_until(start + Duration::from_secs(k as u64)).await;
-            publish(second, k == gap_at);
+        let slots = if slot == second {
+            seconds_of_multiplex()
+        } else {
+            slots_of_multiplex(slot)
+        };
+        let all = slots.iter().cycle().take(slots.len() * passes);
+        for (k, packets) in all.enumerate() {
+            tokio::time::sleep_until(start + slot * k as u32).await;
+            if !packets.is_empty() {
+                publish(packets, k == gap_at);
+            }
         }
     }
     bus.unregister(&mux);
@@ -454,6 +496,71 @@ const STALL_CHILD: &str = "ZETA_DVB_SERVICE_STALL_CHILD";
 /// What the stalled run prints for the parent: its picture count.
 const STALLED: &str = "stalled pictures: ";
 
+/// This binary's test `test` again, in a child process whose ffmpeg is `stall_ffmpeg` with
+/// the stall file `var` (a `STALL_*` name) present. The wrapper is chosen through the
+/// environment, and there is no `set_var` in a threaded test binary.
+async fn in_stalled_child(test: &str, var: &str) -> std::process::Output {
+    let file = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("dvb-service-{test}-{}", std::process::id()));
+    std::fs::write(&file, b"").unwrap();
+    let out = tokio::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", test, "--test-threads=1", "--nocapture"])
+        .env(STALL_CHILD, "1")
+        .env(
+            "ZETA_HANDLER_FFMPEG",
+            concat!(env!("CARGO_MANIFEST_DIR"), "/tests/stall_ffmpeg"),
+        )
+        .env(format!("ZETA_PLUGIN_ENV_{var}"), &file)
+        .output()
+        .await
+        .unwrap();
+    let _ = std::fs::remove_file(&file);
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success() && text.contains("1 passed"),
+        "{text}\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    // The child's summary, for the log.
+    for line in String::from_utf8_lossy(&out.stderr).lines() {
+        if line.starts_with("stalled: ") {
+            eprintln!("{line}");
+        }
+    }
+    out
+}
+
+/// Sound breaks: consecutive frames more than 1 ms apart, as (where, how long) in ms from
+/// the first sound frame.
+fn sound_breaks(run: &Run) -> Vec<(f64, f64)> {
+    let first = run.sound[0].start();
+    let ms = |ns: i64| (ns as f64 / MS as f64).round();
+    run.sound
+        .windows(2)
+        .filter(|w| (w[1].start() - w[0].end()).abs() > MS)
+        .map(|w| (ms(w[0].end() - first), ms(w[1].start() - w[0].end())))
+        .collect()
+}
+
+/// Gaps of more than 1 ms between consecutive pictures, in ms.
+fn picture_gaps(run: &Run) -> Vec<f64> {
+    run.pictures
+        .windows(2)
+        .map(|w| w[1].start() - w[0].end())
+        .filter(|d| *d > MS)
+        .map(|d| d as f64 / MS as f64)
+        .collect()
+}
+
+/// The last value the decoder noted for the top-level key `key`, 0 when none.
+fn noted(run: &Run, key: &str) -> u64 {
+    run.notes
+        .iter()
+        .rev()
+        .find_map(|n| n.get(key)?.as_u64())
+        .unwrap_or(0)
+}
+
 /// The last `pacer` note's counter `key`, 0 when there is none.
 fn pacer_count(run: &Run, key: &str) -> u64 {
     run.notes
@@ -476,38 +583,9 @@ async fn a_stalled_picture_leaves_the_sound_whole() {
         return;
     }
     if std::env::var_os(STALL_CHILD).is_none() {
-        let stall = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
-            .join(format!("dvb-service-stall-{}", std::process::id()));
-        std::fs::write(&stall, b"").unwrap();
-        let child = tokio::process::Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "a_stalled_picture_leaves_the_sound_whole",
-                "--test-threads=1",
-                "--nocapture",
-            ])
-            .env(STALL_CHILD, "1")
-            .env(
-                "ZETA_HANDLER_FFMPEG",
-                concat!(env!("CARGO_MANIFEST_DIR"), "/tests/stall_ffmpeg"),
-            )
-            .env("ZETA_PLUGIN_ENV_STALL_FILE", &stall)
-            .output();
+        let child = in_stalled_child("a_stalled_picture_leaves_the_sound_whole", "STALL_FILE");
         let (steady, out) = tokio::join!(run(1, true, Feed::Passes(3)), child);
-        let _ = std::fs::remove_file(&stall);
-        let out = out.unwrap();
         let text = String::from_utf8_lossy(&out.stdout);
-        assert!(
-            out.status.success() && text.contains("1 passed"),
-            "{text}\n{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        // The stalled run's summary, for the log.
-        for line in String::from_utf8_lossy(&out.stderr).lines() {
-            if line.starts_with("stalled: ") {
-                eprintln!("{line}");
-            }
-        }
         // `--nocapture` prints a test's output after its `test … ` line, on the same line.
         let stalled: usize = text
             .lines()
@@ -529,27 +607,14 @@ async fn a_stalled_picture_leaves_the_sound_whole() {
     }
     let run = run(1, true, Feed::Passes(3)).await;
     let restarts = pacer_count(&run, "restarts");
-    let first = run.sound[0].start();
-    let ms = |ns: i64| (ns as f64 / MS as f64).round();
-    // (where, how long), in ms from the first sound frame.
-    let breaks: Vec<(f64, f64)> = run
-        .sound
-        .windows(2)
-        .filter(|w| (w[1].start() - w[0].end()).abs() > MS)
-        .map(|w| (ms(w[0].end() - first), ms(w[1].start() - w[0].end())))
-        .collect();
-    let picture_gaps: Vec<f64> = run
-        .pictures
-        .windows(2)
-        .map(|w| w[1].start() - w[0].end())
-        .filter(|d| *d > MS)
-        .map(|d| d as f64 / MS as f64)
-        .collect();
+    let breaks = sound_breaks(&run);
     eprintln!(
-        "stalled: {} sound frames, breaks (ms) {breaks:?}; {} pictures, gaps (ms) \
-         {picture_gaps:?}; notes {:?}",
+        "stalled: {} sound frames, released late by median and worst {:.1?} ms, breaks (ms) {breaks:?}; {} pictures, gaps (ms) \
+         {:?}; notes {:?}",
         run.sound.len(),
+        lateness(&run.sound),
         run.pictures.len(),
+        picture_gaps(&run),
         run.notes.last()
     );
     assert!(
@@ -562,4 +627,51 @@ async fn a_stalled_picture_leaves_the_sound_whole() {
     assert!(pacer_count(&run, "late") > 0, "{:?}", run.notes);
     assert!(pacer_count(&run, "resets") <= restarts, "{:?}", run.notes);
     println!("{STALLED}{}", run.pictures.len());
+}
+
+/// A picture program that stops reading its input (`stall_ffmpeg` SIGSTOPs it for 3 s in
+/// every 4 s, longer than the input pipe and the inbox hold) costs the picture its input, never the sound: fed evenly in 5 ms frames as a
+/// live stream is, over three passes of the fixture, the picture's inbox fills and drops
+/// frames for the picture alone, the sound's drops none, and each sound frame follows the one
+/// before within 1 ms except once at each of the two restarts.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_picture_that_stops_reading_leaves_the_sound_whole() {
+    if no_ffmpeg() {
+        return;
+    }
+    if std::env::var_os(STALL_CHILD).is_none() {
+        in_stalled_child(
+            "a_picture_that_stops_reading_leaves_the_sound_whole",
+            "STALL_INPUT_FILE",
+        )
+        .await;
+        return;
+    }
+    let run = run(1, true, Feed::Even(3)).await;
+    let restarts = pacer_count(&run, "restarts");
+    let breaks = sound_breaks(&run);
+    let (picture_lost, sound_lost) = (
+        noted(&run, "picture_input_dropped"),
+        noted(&run, "sound_input_dropped"),
+    );
+    eprintln!(
+        "stalled: {} sound frames, released late by median and worst {:.1?} ms, breaks (ms) {breaks:?}; {} pictures, gaps (ms) {:?}; \
+         picture_input_dropped {picture_lost}, sound_input_dropped {sound_lost}; pacer {:?}",
+        run.sound.len(),
+        lateness(&run.sound),
+        run.pictures.len(),
+        picture_gaps(&run),
+        run.notes.iter().rev().find_map(|n| n.get("pacer"))
+    );
+    assert!(
+        breaks.len() as u64 <= restarts,
+        "{} breaks in the sound, {restarts} restarts: {breaks:?}",
+        breaks.len()
+    );
+    assert_eq!(restarts, 2);
+    assert!(picture_lost > 0, "the picture's inbox never filled");
+    assert_eq!(sound_lost, 0);
+    assert!(run.sound.len() >= 540, "{} sound frames", run.sound.len());
+    // The picture goes on between the stops (about 3 s of it in the 12 s).
+    assert!(run.pictures.len() > 50, "{} pictures", run.pictures.len());
 }

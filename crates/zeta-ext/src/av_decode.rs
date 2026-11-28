@@ -872,6 +872,49 @@ impl Programs {
     }
 }
 
+/// Transport that came in while the programs restarted.
+#[derive(Default)]
+struct Held {
+    data: Vec<u8>,
+    /// A gap was marked, or the input lagged.
+    gap: bool,
+    /// The input ended.
+    closed: bool,
+}
+
+/// [`Programs::restart`], still taking the input meanwhile: the old sound releases what the
+/// pacer holds of it (up to about a second and a half), and a live source would otherwise
+/// pile up behind the restart and reach the new programs' inboxes all at once, more frames
+/// than they hold, or lag the input. What comes in is kept whole for the new programs.
+async fn restart_taking(
+    programs: &mut Programs,
+    service: &Service,
+    cancel: &CancellationToken,
+    input: &mut broadcast::Receiver<Frame>,
+) -> Result<Held, StageError> {
+    let mut held = Held::default();
+    let mut restart = std::pin::pin!(programs.restart(service, cancel));
+    loop {
+        tokio::select! {
+            r = &mut restart => return r.map(|()| held),
+            f = input.recv(), if !held.closed => match f {
+                Ok(Frame {
+                    payload: Payload::Ts { data, gap, .. },
+                    provenance,
+                    ..
+                }) => {
+                    *proc::lock(&service.clock) = Some(provenance);
+                    held.data.extend_from_slice(&data);
+                    held.gap |= gap;
+                }
+                Ok(_) => {}
+                Err(broadcast::error::RecvError::Lagged(_)) => held.gap = true,
+                Err(broadcast::error::RecvError::Closed) => held.closed = true,
+            },
+        }
+    }
+}
+
 #[async_trait]
 impl Stage for AvDecodeStage {
     fn spec(&self) -> &StageSpec {
@@ -1048,29 +1091,34 @@ impl Stage for AvDecodeStage {
             if gap {
                 proc::lock(&pacer).jump();
             }
-            let mut rest: &[u8] = &data;
-            let mut stepped = false;
-            while let Some(i) = watch.back_step(rest) {
+            let mut rest = data;
+            let mut closed = false;
+            while let Some(i) = watch.back_step(&rest) {
                 // The clock stepped back: the packets before the step go to these programs,
                 // which then release what they have and end; new ones take the rest from the
-                // step.
+                // step, and what came in while they started.
                 let (before, after) = rest.split_at(i * PACKET);
                 if !before.is_empty() {
                     programs.offer(&Arc::from(before), &service.drops);
                 }
-                if let Err(e) = programs.restart(&service, &cancel).await {
-                    break 'feed Err(e);
+                let held = match restart_taking(&mut programs, &service, &cancel, &mut input).await
+                {
+                    Ok(held) => held,
+                    Err(e) => break 'feed Err(e),
+                };
+                if held.gap {
+                    proc::lock(&pacer).jump();
                 }
-                rest = after;
-                stepped = true;
+                closed |= held.closed;
+                let mut next = after.to_vec();
+                next.extend_from_slice(&held.data);
+                rest = Arc::from(next);
             }
             if !rest.is_empty() {
-                let rest = if stepped {
-                    Arc::from(rest)
-                } else {
-                    data.clone()
-                };
                 programs.offer(&rest, &service.drops);
+            }
+            if closed {
+                break Ok(());
             }
         };
         if result.is_ok() {
