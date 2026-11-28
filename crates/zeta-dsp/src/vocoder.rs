@@ -50,24 +50,38 @@ pub const LEVEL_MIN_GAIN: f32 = 0.1;
 /// A frame under this mean square (-55 dBFS) is a pause: it is scaled, not measured, so
 /// the gain does not climb through the silence between words.
 pub const LEVEL_GATE_MS: f32 = 3.2e-6;
-/// How long the measured level takes to fall after a loud frame, seconds.
-pub const LEVEL_RELEASE_S: f64 = 3.0;
+/// How fast the measured level rises to a louder frame, seconds: slow enough that one
+/// loud frame (a frame the codec could not correct can decode as a squawk) moves the
+/// gain by about two decibels instead of ducking the speech after it.
+pub const LEVEL_ATTACK_S: f64 = 0.1;
+/// How fast the measured level falls while the speech is quieter, dB a second.
+pub const LEVEL_FALL_DB_S: f64 = 6.0;
+/// The measured frames at the start of a call over which the level settles on this
+/// talker, moving either way at [`LEVEL_SETTLE`] of the distance (in decibels) a frame:
+/// the last call's level is where a call starts, not what its talker is held to.
+pub const LEVEL_SETTLE_FRAMES: u32 = 15;
+pub const LEVEL_SETTLE: f32 = 0.25;
 
 /// The speech level of one audio output, kept between its calls so a call starts at the
 /// last one's gain: the mean square of the loud frames, 0 before any speech was heard.
 #[derive(Clone, Debug, Default)]
 pub struct SpeechLevel(Arc<Mutex<f32>>);
 
-/// Levels one call's speech, a feed's frame at a time. The level is the mean square of
-/// the loudest recent frame: a louder frame sets it at once (the frame is in hand before
-/// it is scaled, so nothing overshoots), a quieter one lets it fall over
-/// [`LEVEL_RELEASE_S`]. Each frame's gain is ramped from the last frame's, and the output
-/// is clamped to ±1.
+/// Levels one call's speech, a feed's frame at a time. The level follows the mean square
+/// of the call's loud frames: the first frame heard sets it, a louder frame pulls it up
+/// over [`LEVEL_ATTACK_S`] (in decibels, so one squawk does not carry it), and it falls
+/// [`LEVEL_FALL_DB_S`] while the frames are quieter, never under the frame in hand. A
+/// call's first [`LEVEL_SETTLE_FRAMES`] measured frames move it faster, either way, so a
+/// quiet talker after a loud one is not left under the loud one's gain. Each frame's
+/// gain is ramped from the last frame's, and the output is clamped to ±1.
 struct Leveller {
     level: SpeechLevel,
     ms: f32,
     gain: f32,
-    release: f32,
+    attack: f32,
+    fall: f32,
+    /// Measured frames of this call so far, up to [`LEVEL_SETTLE_FRAMES`].
+    measured: u32,
 }
 
 impl Leveller {
@@ -77,7 +91,9 @@ impl Leveller {
             level,
             ms,
             gain: Self::gain_for(ms),
-            release: (1.0 - (-frame_s / LEVEL_RELEASE_S).exp()) as f32,
+            attack: (1.0 - (-frame_s / LEVEL_ATTACK_S).exp()) as f32,
+            fall: 10f64.powf(-LEVEL_FALL_DB_S * frame_s / 10.0) as f32,
+            measured: 0,
         }
     }
 
@@ -96,10 +112,15 @@ impl Leveller {
         }
         let p = frame.iter().map(|s| s * s).sum::<f32>() / frame.len() as f32;
         if p.is_finite() && p > LEVEL_GATE_MS {
-            self.ms = if p > self.ms {
+            self.ms = if self.ms <= 0.0 {
                 p
+            } else if self.measured < LEVEL_SETTLE_FRAMES {
+                self.measured += 1;
+                self.ms * (p / self.ms).powf(LEVEL_SETTLE)
+            } else if p > self.ms {
+                self.ms * (p / self.ms).powf(self.attack)
             } else {
-                self.ms + self.release * (p - self.ms)
+                (self.ms * self.fall).max(p)
             };
             *self.level.0.lock().unwrap() = self.ms;
         }
@@ -541,9 +562,33 @@ done"#;
         let out = levelled(&mut l, 0.02, 3);
         assert!((out[2] - LEVEL_TARGET_RMS).abs() < 0.01, "{out:?}");
         // The next call on the output starts at this call's gain.
-        let mut next = Leveller::new(level, 0.02);
+        let mut next = Leveller::new(level.clone(), 0.02);
         let out = levelled(&mut next, 0.02, 2);
         assert!((out[0] - LEVEL_TARGET_RMS).abs() < 0.01, "{out:?}");
+        // A talker 20 dB louder, then a call from the quiet one again: each is at the
+        // target within 300 ms of its call's start.
+        let mut loud = Leveller::new(level.clone(), 0.02);
+        let out = levelled(&mut loud, 0.2, 20);
+        assert!((out[15] - LEVEL_TARGET_RMS).abs() < 0.02, "{out:?}");
+        let mut quiet = Leveller::new(level, 0.02);
+        let out = levelled(&mut quiet, 0.02, 20);
+        assert!(out[0] < 0.05, "{out:?}");
+        assert!((out[15] - LEVEL_TARGET_RMS).abs() < 0.02, "{out:?}");
+    }
+
+    #[test]
+    fn one_loud_frame_does_not_duck_the_speech_after_it() {
+        let mut l = Leveller::new(SpeechLevel::default(), 0.02);
+        levelled(&mut l, 0.02, 30);
+        // A squawk 12 dB over the speech, then the speech again: it stays within 2.5 dB
+        // of the target, and is back within half a decibel in under a second.
+        levelled(&mut l, 0.08, 1);
+        let out = levelled(&mut l, 0.02, 50);
+        assert!(out.iter().all(|r| *r > LEVEL_TARGET_RMS * 0.75), "{out:?}");
+        assert!(out[40] > LEVEL_TARGET_RMS * 0.94, "{out:?}");
+        // Speech that stays louder is followed within a few hundred ms.
+        let out = levelled(&mut l, 0.08, 25);
+        assert!((out[24] - LEVEL_TARGET_RMS).abs() < 0.02, "{out:?}");
     }
 
     #[test]
