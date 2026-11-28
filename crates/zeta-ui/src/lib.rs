@@ -122,6 +122,11 @@ const ASSETS: &[(&str, &str, &[u8])] = &[
         "text/javascript; charset=utf-8",
         include_bytes!("../web/video.js"),
     ),
+    (
+        "player.js",
+        "text/javascript; charset=utf-8",
+        include_bytes!("../web/player.js"),
+    ),
     // Leaflet 1.9.4 (BSD-2-Clause), verbatim from its release; map.js loads it on first use.
     (
         "vendor/leaflet/leaflet.js",
@@ -194,6 +199,7 @@ mod tests {
             ("explore.js", "text/javascript; charset=utf-8"),
             ("bits.js", "text/javascript; charset=utf-8"),
             ("video.js", "text/javascript; charset=utf-8"),
+            ("player.js", "text/javascript; charset=utf-8"),
             (
                 "vendor/leaflet/leaflet.js",
                 "text/javascript; charset=utf-8",

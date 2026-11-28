@@ -1005,8 +1005,11 @@ html[data-full][data-rail="on"]:not([data-footprint="narrow"]) #pane { border-in
 #video button.video-profile, #video button.video-sound { font: inherit; color: var(--text); background: transparent; border: 1px solid var(--border); padding: 0 6px; cursor: pointer; }
 #video button.video-sound[aria-pressed="true"] { border-color: var(--ok); color: var(--ok); }
 #video button.video-sound:disabled { cursor: default; }
-#video .video-stage { min-height: 0; min-width: 0; }
-canvas.video-main { width: 100%; height: 100%; object-fit: contain; image-rendering: auto; display: block; }
+#video .video-stage { min-height: 0; min-width: 0; position: relative; }
+/* The canvas (whole pictures) and the <video> (a compressed picture) share the tile's box; one
+   is shown at a time ([hidden] on the other). */
+canvas.video-main, video.video-main { width: 100%; height: 100%; object-fit: contain; image-rendering: auto; display: block; }
+#video .video-stage .video-note { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; padding: 12px; text-align: center; font-family: var(--font-mono); font-size: 13px; color: var(--text); background: var(--overlay-bg); pointer-events: none; }
 #video .video-strip { display: flex; gap: 4px; padding: 4px; overflow-x: auto; border-top: 1px solid var(--border); }
 #video .video-strip .thumb-cell { position: relative; flex: 0 0 auto; }
 #video .video-strip canvas.video-thumb { width: 120px; height: 90px; display: block; border: 1px solid var(--border); cursor: pointer; }

@@ -45,13 +45,14 @@ const TILE_HOSTS: [&str; 3] = [
 ];
 
 /// The app loads only its own files; the microphone tap is an AudioWorklet module from a
-/// `blob:` URL; websockets go back to the node; the map's tiles are images from the
-/// [`TILE_HOSTS`]. Styles are set through the CSSOM only, but `'unsafe-inline'` is kept for
-/// style attributes a future change may add.
+/// `blob:` URL; a compressed picture plays in a `<video>` from a Media Source's `blob:` URL;
+/// websockets go back to the node; the map's tiles are images from the [`TILE_HOSTS`].
+/// Styles are set through the CSSOM only, but `'unsafe-inline'` is kept for style attributes
+/// a future change may add.
 static CSP: LazyLock<String> = LazyLock::new(|| {
     format!(
         "default-src 'self'; script-src 'self' blob:; worker-src 'self' blob:; \
-connect-src 'self' ws: wss:; img-src 'self' data: {}; \
+connect-src 'self' ws: wss:; img-src 'self' data: {}; media-src 'self' blob:; \
 style-src 'self' 'unsafe-inline'; frame-ancestors 'none'",
         TILE_HOSTS.join(" ")
     )

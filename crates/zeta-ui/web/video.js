@@ -5,16 +5,30 @@
 // laid out (not in a `.thin` or hidden rail tag) and the pane is not shown. The Video pane
 // (#video, a `full` pane, panes.js): the selected feed at the view's `video` profile, a status
 // line and a strip of every running feed on every source (`thumb` sockets; the selected cell is
-// drawn from the main socket); leaving it closes them and reopens the tags'.
+// drawn from the main socket, or from the tile's `<video>` every STRIP_COPY_MS for a
+// compressed picture); leaving it closes them and reopens the tags'. A thumbnail socket reads
+// the job's stream with role `thumb` when it has one (a service's small JPEGs, opened with no
+// `video=` profile and shown as they come), else the job's own stream under the `thumb`
+// profile.
 //
 // Exports: stats (window.zetaVideo, e2e): {drawn, sockets} and sockets_main, sockets_thumb,
 // sockets_events (the pane's per-radio feeds; `sockets` counts the pictures'), and of the main
-// picture (the pane's, not a thumbnail's): `shown` (pictures drawn), `maxGapMs` (the longest
+// picture (the pane's, not a thumbnail's): `shown` (pictures drawn; for a compressed picture,
+// pictures the `<video>` presented: one per requestVideoFrameCallback, else the growth of its
+// playback quality's frames less dropped ones, as `shownBy` says), `maxGapMs` (the longest
 // interval between two shown pictures since the reset: a new main picture, or a test setting
-// shown and maxGapMs to 0), `skewMs` (the last shown picture's start_ns less the sound
-// clock when it was shown, ms; null when it was not shown by the sound clock) and `clock`
-// (the clock its queue went by at the last animation frame: "sound", "arrival" or "joining",
-// on its way to the sound; null for a new main picture or an analogue one), and
+// shown and maxGapMs to 0; for the `<video>`, by its expected display times), `skewMs` (the
+// last shown picture's start_ns less the sound clock when it was shown, ms; null when it was
+// not shown by the sound clock) and `clock` (the clock its queue, or its player, went by at
+// the last animation frame: "sound", "arrival" or "joining", on its way to the sound; null
+// for a new main picture or an analogue one), `player` ("canvas" for whole pictures, "mse"
+// for a compressed one in the `<video>`, "webcodecs" kept for a later player; null for a new
+// main picture), `videoTime` (the `<video>`'s position, s of the broadcast's own media time)
+// and `bufferedS` (what it has buffered ahead of that, s), both null on the canvas. Test
+// hooks: `hold = true` pauses the `<video>` and its player's tick in its place (as a hidden
+// tab's would stand still); `testRefuse = "<codec prefix>"` makes such codecs unplayable (a
+// browser without them). `PIECE_CREDITS`, `PIECE_TOPUP`: the credit a service's main socket
+// grants. And
 //   mountVideo(api, {panes, view, el, jobs, shownSource, play, playingJob}) -> Video   jobs():
 //       every source's job_list; shownSource(): the waterfall's (overlays.js hands over its
 //       lock events; while shown, each other source with a video job has its event feed
@@ -39,11 +53,18 @@
 // `button.video-sound` (`aria-pressed` while the page plays the service's own sound, titled
 // `Sound` / `Stop sound`, calling play(job); disabled, titled `this service has no sound`, for
 // one attached without sound; hidden for an analogue feed), `button.video-profile` naming the
-// other profile: sets the view's `video`), `.video-stage > canvas.video-main[data-job]`, `.video-strip >
+// other profile: sets the view's `video`), `.video-stage > canvas.video-main[data-job]`,
+// `video.video-main[data-job]` (muted, playsinline; shown instead of the canvas while the
+// frame in hand is compressed) and `.video-note` (words over the tile: `this browser cannot
+// play <codec>`; the tile keeps its last picture), `.video-strip >
 // .thumb-cell[data-job] > canvas.video-thumb[data-job]` (`.selected` on the shown feed's;
 // `nolock` on cell and canvas while the last lock event says so). A frame is a PNG (a service's:
 // a JPEG) in the envelope, decoded with createImageBitmap (the CSP allows no blob: images), one
-// decode at a time and in order (at most QUEUE_MAX waiting).
+// decode at a time and in order (at most QUEUE_MAX waiting); or a piece of a compressed picture
+// (`payload.format` "fmp4", `part` init, key or delta), which goes to an MsePlayer (player.js):
+// each init starts it afresh, each fragment is appended with its span, and its clock is the
+// queue's (clockChooser over the fragments' spans), handed to the player per animation frame
+// with the pace it keeps.
 //
 // When a picture is shown (plan 50, spec 5.1). An analogue picture (a `video_decode` job's) is
 // drawn as soon as it is decoded, a newer frame replacing one waiting: latency matters there
@@ -70,14 +91,16 @@
 //       null, trails newestNs by no more than the queue holds (SOUND_TRAIL_MAX_NS, or
 //       QUEUE_MAX pictures at the queue's own rate when that is less) and leads it by no more
 //       than SOUND_NEAR_NS (true too with nothing queued, so a start follows the sound).
-//   clockChooser() -> {pick(queue, soundNs, arrivalNs, nowMs) -> {ns, clock}, last, switches,
+//   clockChooser() -> {pick(queue, soundNs, arrivalNs, nowMs) -> {ns, clock, rate}, last, switches,
 //       reset()}   pick(): the clock to show the queue by at `nowMs` (performance.now()). It
 //       follows the sound while soundInRange; once it has left it, again only after the sound
 //       has been in range for SETTLE_MS; else the arrival clock (arrivalNs; null before the
 //       first picture). The value shown by (`ns`) never goes back: a clock followed that is
 //       behind it is joined at SLEW_RATE of real time. `clock` is "sound" (following it and on
-//       it), "joining" (following it, still ahead of it) or "arrival". `last`: the ns of the
-//       last pick (null before one); `switches`: how often it changed the clock it follows.
+//       it), "joining" (following it, still ahead of it) or "arrival"; `rate`: the pace `ns`
+//       keeps (SLEW_RATE while it waits for the clock followed, else 1: a player whose element
+//       has its own clock plays at it). `last`: the ns of the last pick (null before one);
+//       `switches`: how often it changed the clock it follows.
 //   arrivalClock(holdMs = ARRIVAL_HOLD_MS) -> {see(startNs, nowMs) -> bool, nowNs(nowMs),
 //       reset()}   see(): a picture of that span came at `nowMs` (performance.now()); the
 //       first anchors the clock (its span due holdMs later), and so does one that would be due
@@ -95,6 +118,7 @@ import {
   soundingJob,
   soundingNs,
 } from "./audio.js";
+import { MsePlayer, canMse, codecOf } from "./player.js";
 
 export const STRIP_W = 120;
 export const STRIP_H = 90;
@@ -137,11 +161,26 @@ export const SETTLE_MS = 500;
 // pictures then come at most 1.5 times as far apart (60 ms at 25 a second), never stopped.
 export const SLEW_RATE = 2 / 3;
 
+// The credit a service's main picture socket keeps granted: compressed pieces are sent in
+// order, so what the page holds credit for is what the node may send ahead of what is shown
+// (about 1 to 2 s at 25 pictures a second; the other sockets keep api.js's 256 / 128).
+export const PIECE_CREDITS = 50;
+export const PIECE_TOPUP = 25;
+
 export const stats = { drawn: 0, sockets: 0, sockets_main: 0, sockets_thumb: 0, sockets_events: 0 };
 Object.assign(stats, { shown: 0, maxGapMs: 0, skewMs: null, clock: null });
+Object.assign(stats, { player: null, videoTime: null, bufferedS: null, shownBy: null });
 window.zetaVideo = stats;
 // When the main picture last showed one (performance.now()); null after a new main picture.
 let shownAt = null;
+// The strip's cell of a compressed picture is drawn from the tile's `<video>` this far apart.
+export const STRIP_COPY_MS = 250;
+// Whether this page plays a compressed picture's MIME string: canMse, less the codecs whose
+// names start with the test hook zetaVideo.testRefuse (a browser without them, for the suite).
+const playable = (mime) => {
+  const refuse = stats.testRefuse;
+  return canMse(mime) && !(typeof refuse === "string" && refuse && codecOf(mime).startsWith(refuse));
+};
 
 export function dueIndex(queue, nowNs) {
   for (let i = queue.length - 1; i >= 0; i--) if (queue[i].startNs <= nowNs) return i;
@@ -182,11 +221,15 @@ export function clockChooser() {
       if (follow !== null && want !== follow) switches++;
       follow = want;
       const goal = want === "sound" ? soundNs : arrivalNs;
+      let rate = 1;
       if (goal !== null && (out === null || goal >= out)) out = goal;
-      else if (out !== null) out += (nowMs - at) * 1e6 * SLEW_RATE;
+      else if (out !== null) {
+        out += (nowMs - at) * 1e6 * SLEW_RATE;
+        rate = SLEW_RATE;
+      }
       at = nowMs;
       const clock = want === "arrival" ? "arrival" : out > soundNs ? "joining" : "sound";
-      return { ns: out, clock };
+      return { ns: out, clock, rate };
     },
     get last() {
       return out;
@@ -225,14 +268,13 @@ const make = (tag, cls) => Object.assign(document.createElement(tag), { classNam
 const mhz = (job) => (job.tuning ? `${(job.tuning.center_hz / 1e6).toFixed(3)} MHz` : "?");
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-// The id of the first GET /streams entry of `kind` with no role whose provenance passes
-// `match`, or null: a stream with a role (a service's `thumb`) is not the job's own.
-async function streamWhere(api, kind, match) {
-  const list = await api.streams();
-  const s = list.find((x) => x.kind === kind && (x.role ?? null) === null && x.provenance && match(x.provenance));
-  return s ? s.id : null;
-}
-const videoOf = (api, jobId) => streamWhere(api, "video", (p) => p.job === jobId);
+// The first entry of `list` (GET /streams) of `kind` and `role` (null: none, the job's own; a
+// service's `thumb` is its small pictures) whose provenance passes `match` and whose id passes
+// `usable`; its id, or null.
+const entryWhere = (list, kind, match, role = null, usable = () => true) =>
+  list.find((x) => x.kind === kind && (x.role ?? null) === role && x.provenance && match(x.provenance) && usable(x.id))
+    ?.id ?? null;
+const streamWhere = async (api, kind, match) => entryWhere(await api.streams(), kind, match);
 const feedOf = (api, source) => streamWhere(api, "event", (p) => p.job === null && p.source === source);
 
 // One video socket of `jobId` at `profile`, each frame drawn on every canvas of `canvases()`,
@@ -240,16 +282,38 @@ const feedOf = (api, source) => streamWhere(api, "event", (p) => p.job === null 
 // subscribed again (GET /streams may list it a while after); the next sync() looks again, for
 // a new stream of a job that still runs (a restarted graph's).
 class Picture {
-  constructor(api, jobId, profile, canvases, { onFrame = () => {}, alive = () => true, paced = () => false } = {}) {
+  // The main picture's options too: video() the tile's `<video>`, onPlayer(kind) when the
+  // player changes ("canvas" | "mse"), onNote(text | null) for words over the tile, copies()
+  // the canvases drawn from the `<video>` (the strip's cell of the shown job).
+  constructor(
+    api,
+    jobId,
+    profile,
+    canvases,
+    { onFrame = () => {}, alive = () => true, paced = () => false, ...tile } = {},
+  ) {
     Object.assign(this, { api, jobId, profile, canvases, onFrame, alive, paced });
+    this.video = tile.video ?? null;
+    this.onPlayer = tile.onPlayer ?? (() => {});
+    this.onNote = tile.onNote ?? (() => {});
+    this.copies = tile.copies ?? (() => []);
     this.kind = profile === "thumb" ? "sockets_thumb" : "sockets_main";
     this.main = profile !== "thumb";
-    if (this.main) [shownAt, stats.skewMs, stats.clock] = [null, null, null];
-    Object.assign(this, { sub: null, id: null, ended: new Set(), looking: false, closed: false });
+    if (this.main) {
+      [shownAt, stats.skewMs, stats.clock] = [null, null, null];
+      [stats.player, stats.videoTime, stats.bufferedS, stats.shownBy] = [null, null, null, null];
+    }
+    // fromThumb: the socket reads the job's `thumb` stream (whole pictures shown on arrival).
+    Object.assign(this, { sub: null, id: null, ended: new Set(), looking: false, closed: false, fromThumb: false });
     // pending: frames to decode, {body, startNs, queued}; queue: decoded pictures waiting to be
     // shown, {bmp, startNs}; lastNs: the newest span received; epoch: counts drop()s, so a
     // decode begun before one is let go.
     Object.assign(this, { busy: false, pending: [], queue: [], lastNs: null, raf: null, epoch: 0 });
+    // A compressed picture: its MsePlayer, whether its init plays here, the spans of the
+    // fragments given to it ({startNs}, bounded as the queue), the clock at the last tick
+    // ({ns, clock, at}) and when the strip's copy was last drawn.
+    Object.assign(this, { player: null, playable: false, spans: [], lastClock: null, copiedAt: -Infinity });
+    this.mode = null;
     this.arrival = arrivalClock();
     this.chooser = clockChooser();
     this.open();
@@ -269,17 +333,26 @@ class Picture {
     stats.sockets++;
     stats[this.kind]++;
     this.id = id;
+    // A service's main picture may be compressed pieces, sent in order: little credit ahead.
+    const credit = this.main && this.paced() ? { credits: PIECE_CREDITS, topup: PIECE_TOPUP } : {};
     this.sub = this.api.streamBinary(id, (buf) => this.frame(buf), {
-      video: this.profile,
+      ...credit,
+      // The `thumb` stream is small JPEGs already: sent as they are, under no profile.
+      video: this.fromThumb ? null : this.profile,
       onText: (msg) => msg && msg.type === "closed" && this.ended.add(this.id) && this.letGo(),
       onReconnect: async () => (this.id = await this.look()) ?? this.letGo(),
     });
   }
 
-  // The running job's video stream id, unless it is one that ended; null.
+  // The running job's video stream id, unless it is one that ended; null. A thumbnail reads
+  // the job's `thumb` stream when it has one (a service's), else its own at the thumb profile.
   async look() {
-    const id = this.alive() ? await videoOf(this.api, this.jobId).catch(() => null) : null;
-    return id !== null && !this.ended.has(id) ? id : null;
+    const list = this.alive() ? await this.api.streams().catch(() => null) : null;
+    if (!list) return null;
+    const of = (role) => entryWhere(list, "video", (p) => p.job === this.jobId, role, (id) => !this.ended.has(id));
+    const thumb = this.main ? null : of("thumb");
+    this.fromThumb = thumb !== null;
+    return thumb ?? of(null);
   }
 
   // Closes the socket for good (the stream is gone); null, for onReconnect.
@@ -299,9 +372,15 @@ class Picture {
       env = parseEnvelopeRaw(buf);
     } catch {}
     if (!env) return;
+    const payload = env.header.payload || {};
+    if (payload.format === "fmp4") return this.piece(env, payload);
+    // A whole picture: the canvas shows it (after pieces, the stream moved to whole pictures).
+    if (this.player) this.toCanvas();
+    if (this.main && this.mode !== "canvas") this.setMode("canvas");
     this.onFrame();
     const startNs = env.header.start_ns;
-    const timed = this.paced() && Number.isFinite(startNs);
+    // The thumb stream's spans are its arrival: shown as they come, not by the clock.
+    const timed = !this.fromThumb && this.paced() && Number.isFinite(startNs);
     if (timed && this.lastNs !== null && startNs < this.lastNs) {
       // A span that steps back starts a new timeline: what waits belongs to the old one.
       this.drop();
@@ -354,18 +433,109 @@ class Picture {
       });
   }
 
-  // The clock the queue is shown by now (clockChooser's {ns, clock}), from the sound's while
-  // this page plays the mix or this job, and the arrival clock.
-  clock(nowMs) {
+  // The clock `queue` ({startNs}: the decoded pictures, or a compressed picture's fragments)
+  // is shown by now (clockChooser's {ns, clock, rate}), from the sound's while this page plays
+  // the mix or this job, and the arrival clock.
+  clock(nowMs, queue = this.queue) {
     const playing = soundingJob();
     const sound = playing && (playing.mix || playing.job === this.jobId) ? soundingNs() : null;
-    return this.chooser.pick(this.queue, sound, this.arrival.nowNs(nowMs), nowMs);
+    return this.chooser.pick(queue, sound, this.arrival.nowNs(nowMs), nowMs);
+  }
+
+  // A piece of a compressed picture (the main picture's only: a thumbnail reads whole ones).
+  // An init starts the player afresh (and the clocks with it); a fragment is appended, and
+  // its span goes by the clocks as a decoded picture's does.
+  piece(env, payload) {
+    if (!this.main || !this.video) return;
+    const startNs = env.header.start_ns;
+    if (payload.part === "init") {
+      this.player ??= new MsePlayer(this.video(), {
+        onStatus: (text) => this.onNote(text),
+        onShown: (ns, nowMs, count) => this.shownMse(ns, nowMs, count),
+        canPlay: playable,
+      });
+      this.playable = this.player.init(payload.mime, env.body);
+      [this.spans, this.lastNs, this.lastClock] = [[], null, null];
+      this.arrival.reset();
+      this.chooser.reset();
+      if (this.playable) {
+        this.setMode("mse");
+        stats.shownBy = this.player.shownBy;
+      }
+      return;
+    }
+    if (!this.playable || !Number.isFinite(startNs)) return;
+    this.onFrame();
+    if (this.lastNs !== null && startNs < this.lastNs) {
+      // A span that steps back (the node sends an init first; this is the guard).
+      this.spans = [];
+      this.arrival.reset();
+      this.chooser.reset();
+    }
+    this.lastNs = startNs;
+    this.player.append(env.body, startNs);
+    this.spans.push({ startNs });
+    this.spans.splice(0, trimCount(this.spans));
+    this.arrival.see(startNs, performance.now());
+    this.raf ??= requestAnimationFrame(() => this.tick());
+  }
+
+  // One animation frame of a compressed picture: the clock is picked and handed to the
+  // player (zetaVideo.hold, a test hook, pauses the element instead), and its figures shown.
+  tickMse() {
+    const now = performance.now();
+    if (this.playable && this.spans.length) {
+      const clock = this.clock(now, this.spans);
+      this.lastClock = { ...clock, at: now };
+      stats.clock = clock.clock;
+      if (stats.hold) this.player.hold();
+      else if (clock.ns !== null) this.player.tick(clock.ns, clock.rate);
+    }
+    [stats.videoTime, stats.bufferedS] = [this.player.videoTime, this.player.bufferedS];
+    this.raf = requestAnimationFrame(() => this.tick());
+  }
+
+  // `count` pictures presented by the `<video>`, the newest of span `ns`, at `nowMs`: counted
+  // as the canvas counts its shown ones; skewMs against the sound clock as at the last tick,
+  // carried on to `nowMs`; the strip's copy drawn from the element STRIP_COPY_MS apart.
+  shownMse(ns, nowMs, count) {
+    stats.drawn += count;
+    if (shownAt !== null) stats.maxGapMs = Math.max(stats.maxGapMs, nowMs - shownAt);
+    shownAt = nowMs;
+    stats.shown += count;
+    const c = this.lastClock;
+    stats.skewMs = c && c.clock === "sound" && ns !== null ? (ns - (c.ns + (nowMs - c.at) * 1e6)) / 1e6 : null;
+    if (nowMs - this.copiedAt < STRIP_COPY_MS) return;
+    this.copiedAt = nowMs;
+    const v = this.video?.();
+    for (const cell of this.copies()) if (cell && v) cell.getContext("2d").drawImage(v, 0, 0, cell.width, cell.height);
+  }
+
+  // The tile's player: "canvas" (whole pictures) or "mse"; the tile shows the one in use.
+  setMode(kind) {
+    this.mode = kind;
+    if (!this.main) return;
+    stats.player = kind;
+    this.onPlayer(kind);
+  }
+
+  // Back to whole pictures: the player goes, and with it the words over the tile.
+  toCanvas() {
+    this.player.close();
+    [this.player, this.playable, this.spans, this.lastNs, this.lastClock] = [null, false, [], null, null];
+    if (this.raf !== null) cancelAnimationFrame(this.raf);
+    this.raf = null;
+    this.arrival.reset();
+    this.chooser.reset();
+    this.onNote(null);
   }
 
   // One animation frame: the newest due picture is drawn, the older due ones are dropped.
   tick() {
     this.raf = null;
-    if (this.closed || !this.queue.length) return;
+    if (this.closed) return;
+    if (this.player) return this.tickMse();
+    if (!this.queue.length) return;
     const clock = this.clock(performance.now());
     if (this.main) stats.clock = clock.clock;
     const i = clock.ns === null ? -1 : dueIndex(this.queue, clock.ns);
@@ -405,6 +575,8 @@ class Picture {
   close() {
     this.closed = true;
     this.drop();
+    this.player?.close();
+    this.player = null;
     if (this.raf !== null) cancelAnimationFrame(this.raf);
     this.raf = null;
     return this.letGo();
@@ -466,7 +638,14 @@ class Video {
     status.append(this.statusText, this.soundBtn, this.profileBtn);
     this.stage = make("div", "video-stage");
     this.canvas = make("canvas", "video-main");
-    this.stage.append(this.canvas);
+    // A compressed picture's element, in the canvas's box; exactly one of the two is shown.
+    this.videoEl = make("video", "video-main");
+    Object.assign(this.videoEl, { muted: true, playsInline: true, hidden: true, disablePictureInPicture: true });
+    this.videoEl.setAttribute("playsinline", "");
+    // Words over the tile (a codec this browser cannot play).
+    this.note = make("div", "video-note");
+    this.note.hidden = true;
+    this.stage.append(this.canvas, this.videoEl, this.note);
     this.strip = make("div", "video-strip");
     this.picker = make("div", "video-services");
     this.picker.hidden = true;
@@ -481,11 +660,12 @@ class Video {
     );
   // `paced()`: a service's picture goes by the clock, an analogue one is drawn on arrival (asked
   // at each frame, as the job's record may come after the Picture).
-  picture = (id, profile, canvases, onFrame) =>
+  picture = (id, profile, canvases, onFrame, tile = {}) =>
     new Picture(this.api, id, profile, canvases, {
       onFrame,
       alive: () => isVideo(this.job(id)),
       paced: () => isService(this.job(id)),
+      ...tile,
     });
   job = (id) => (this.jobs() || []).find((j) => j.id === id) || null;
 
@@ -619,13 +799,31 @@ class Video {
   openMain() {
     this.main?.close();
     this.main = null;
-    this.canvas.dataset.job = this.selected ?? "";
+    this.canvas.dataset.job = this.videoEl.dataset.job = this.selected ?? "";
     this.canvas.getContext("2d").clearRect(0, 0, this.canvas.width, this.canvas.height);
+    this.showPlayer("canvas");
+    this.showNote(null);
     this.paintStatus();
     if (!this.selected) return;
     const id = this.selected;
     const canvases = () => [this.fitMain(), this.cells.get(id)?.canvas];
-    this.main = this.picture(id, this.view.get("video"), canvases, () => this.frames++);
+    this.main = this.picture(id, this.view.get("video"), canvases, () => this.frames++, {
+      video: () => this.videoEl,
+      onPlayer: (kind) => this.showPlayer(kind),
+      onNote: (text) => this.showNote(text),
+      copies: () => [this.cells.get(id)?.canvas],
+    });
+  }
+
+  // The tile shows the canvas or the `<video>`, by the player of the frame in hand.
+  showPlayer(kind) {
+    this.canvas.hidden = kind === "mse";
+    this.videoEl.hidden = kind !== "mse";
+  }
+
+  showNote(text) {
+    this.note.textContent = text ?? "";
+    this.note.hidden = !text;
   }
 
   // The main canvas at the largest 4:3 that fits the stage (device pixels).

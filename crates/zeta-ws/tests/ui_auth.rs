@@ -286,6 +286,13 @@ async fn ui_files_carry_a_content_security_policy() {
         assert!(csp.contains("default-src 'self'"), "{csp}");
         assert!(csp.contains("frame-ancestors 'none'"), "{csp}");
         assert!(csp.contains("connect-src 'self' ws: wss:"), "{csp}");
+        // A compressed picture's `<video>` plays from a Media Source's `blob:` URL.
+        assert!(
+            csp.split(';')
+                .map(str::trim)
+                .any(|d| d == "media-src 'self' blob:"),
+            "{csp}"
+        );
         // The map's tiles, and nothing else, come from outside the node: exactly the tile
         // providers' hosts (map.js TILE_PROVIDERS; ui.rs checks the two lists agree).
         let img = csp

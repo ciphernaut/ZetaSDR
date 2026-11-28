@@ -14475,6 +14475,236 @@ def scenario_a_service_can_be_transcribed(page, url, secret):
                 stop_job(url, secret, j)
 
 
+# A compressed picture (plan 50, spec 5.3): the `vp9` row's fragmented MP4, which the Video
+# pane plays in a muted `<video>` through Media Source (player.js). VP9, since every Chromium
+# plays it; the node derives the MIME string from the init segment it sends.
+VP9 = {"width": 640, "rate": "full", "pipeline": "vp9"}
+VIDEO_EL = "#video video.video-main"
+# The Media Source tile's figures (video.js): the player, its position (the broadcast's own
+# media time, s), what is buffered ahead of it (s), and the newest buffered media time (s).
+VIDEO_MSE_JS = """() => {
+  const v = document.querySelector('#video video.video-main');
+  const b = v ? v.buffered : null;
+  return {player: zetaVideo.player, videoTime: zetaVideo.videoTime,
+          bufferedS: zetaVideo.bufferedS, shown: zetaVideo.shown, maxGapMs: zetaVideo.maxGapMs,
+          skewMs: zetaVideo.skewMs, clock: zetaVideo.clock, paused: v ? v.paused : null,
+          edge: b && b.length ? b.end(b.length - 1) : null};
+}"""
+# Whether canvas `sel` has been drawn on (its centre pixel is not transparent).
+CANVAS_DRAWN_JS = """(sel) => {
+  const c = document.querySelector(sel);
+  if (!c || !c.width || !c.height) return false;
+  return c.getContext('2d').getImageData(c.width >> 1, c.height >> 1, 1, 1).data[3] > 0;
+}"""
+
+
+def open_compressed(page, url, secret, mux, name="ZETA TEST 1"):
+    """Attach `name` on the `vp9` row, open the Video pane and wait for the Media Source tile to
+    show it and its position to move; the service job's id."""
+    service = attach_service(url, secret, mux, name=name, **VP9)
+    open_video_pane(page)
+    expect(page.locator(VIDEO_EL)).to_have_attribute("data-job", service, timeout=10_000)
+    page.wait_for_function(
+        "() => window.zetaVideo.player === 'mse' && window.zetaVideo.shown > 5", timeout=20_000)
+    return service
+
+
+def scenario_a_compressed_service_plays_in_a_video_element(page, url, secret):
+    # A service on the `vp9` row: the tile shows a `<video>` (its canvas hidden), whose
+    # position is the broadcast's time and moves at the picture's own pace: 3 s within 3.5 s.
+    if not need_ffmpeg():
+        return
+    errors = page_errors(page)
+    mux = start_multiplex(page, url, secret)
+    service = None
+    try:
+        service = open_compressed(page, url, secret, mux)
+        expect(page.locator(VIDEO_EL)).to_be_visible()
+        expect(page.locator("#video canvas.video-main")).to_be_hidden()
+        seen = page.evaluate(VIDEO_MSE_JS)
+        assert seen["videoTime"] > 0 and seen["paused"] is False, f"playing: {seen}"
+        start, at = seen["videoTime"], time.monotonic()
+        page.wait_for_function("(t) => window.zetaVideo.videoTime >= t + 3", arg=start,
+                               timeout=5_000)
+        took = time.monotonic() - at
+        assert took <= 3.5, f"3 s of picture took {took:.2f} s: {page.evaluate(VIDEO_MSE_JS)}"
+        assert not errors, f"page errors {errors}"
+    finally:
+        if service:
+            stop_job(url, secret, service)
+        stop_job(url, secret, mux)
+
+
+def scenario_a_compressed_picture_follows_its_sound(page, url, secret):
+    # As a_service_picture_follows_its_sound, for the Media Source tile: with the mix playing,
+    # each picture the element presents is within 80 ms of the sound, for 3 s on end.
+    if not need_ffmpeg():
+        return
+    errors = page_errors(page)
+    stop_mixes(url, secret)
+    mux = start_multiplex(page, url, secret)
+    service = None
+    try:
+        service = open_compressed(page, url, secret, mux)
+        page.locator("#listen-all").click()
+        page.wait_for_function(
+            "() => window.zetaAudio.framesPlayed > 0 && !!window.zetaAudio.soundingNs"
+            " && window.zetaAudio.soundingNs() !== null", timeout=10_000)
+        since, first, seen, deadline = None, None, None, time.monotonic() + 20
+        while True:
+            seen = page.evaluate(VIDEO_MSE_JS)
+            now = time.monotonic()
+            if (seen["skewMs"] is None or abs(seen["skewMs"]) > 80
+                    or seen["clock"] != "sound" or seen["player"] != "mse"):
+                since = None
+            elif since is None:
+                since, first = now, seen["shown"]
+            if since is not None and now - since >= 3.0:
+                assert seen["shown"] - first >= 50, f"pictures kept coming: {first} -> {seen}"
+                break
+            assert now < deadline, f"the picture within 80 ms of the sound for 3 s: last {seen}"
+            time.sleep(0.1)
+        print(f"  mse follows the sound: {seen}", flush=True)
+        assert not errors, f"page errors {errors}"
+    finally:
+        try:
+            if service:
+                stop_job(url, secret, service)
+            stop_job(url, secret, mux)
+        finally:
+            stop_mixes(url, secret)
+
+
+def scenario_a_compressed_picture_keeps_moving_when_the_sound_trails(page, url, secret):
+    # As a_picture_keeps_moving_when_the_sound_trails, for the Media Source tile: the sound
+    # clock 3 s behind (out of range: the arrival clock), then 1.5 s behind (joined in slow
+    # motion: the element plays at the clock's pace), then on time. The element's position
+    # never goes back and its pictures keep coming throughout.
+    if not need_ffmpeg():
+        return
+    errors = page_errors(page)
+    stop_mixes(url, secret)
+    mux = start_multiplex(page, url, secret)
+    service = None
+    try:
+        service = open_compressed(page, url, secret, mux)
+        page.locator("#listen-all").click()
+        page.wait_for_function("() => window.zetaVideo.clock === 'sound'", timeout=10_000)
+        last = page.evaluate("window.zetaVideo.videoTime")
+        clocks = set()
+        for trail, windows in ((3e9, 6), (1.5e9, 8), (0, 4)):
+            page.evaluate("(t) => { window.zetaAudio.testTrailNs = t; }", trail)
+            for _ in range(windows):
+                first = page.evaluate("window.zetaVideo.shown")
+                for _ in range(5):
+                    page.wait_for_timeout(100)
+                    seen = page.evaluate(VIDEO_MSE_JS)
+                    assert seen["videoTime"] >= last, f"never back: {last} -> {seen}"
+                    last = seen["videoTime"]
+                    clocks.add(seen["clock"])
+                assert seen["shown"] - first >= 4, f"moving at trail {trail}: {first} -> {seen}"
+        assert {"arrival", "joining", "sound"} <= clocks, f"the clocks it went by: {clocks}"
+        page.wait_for_function("() => window.zetaVideo.clock === 'sound'", timeout=5_000)
+        assert not errors, f"page errors {errors}"
+    finally:
+        try:
+            page.evaluate("() => { window.zetaAudio.testTrailNs = 0; }")
+            if service:
+                stop_job(url, secret, service)
+            stop_job(url, secret, mux)
+        finally:
+            stop_mixes(url, secret)
+
+
+def scenario_a_returning_tab_seeks_to_the_live_edge(page, url, secret):
+    # The element held still for 5 s (the test hook zetaVideo.hold pauses it and the player's
+    # tick, as a hidden tab's would be): the fragments go on arriving and buffer ahead. Let go,
+    # the player seeks to the live edge: less than 1.5 s buffered ahead, within 1 s of the
+    # newest fragment, and the pictures move again.
+    if not need_ffmpeg():
+        return
+    errors = page_errors(page)
+    mux = start_multiplex(page, url, secret)
+    service = None
+    try:
+        service = open_compressed(page, url, secret, mux)
+        page.evaluate("() => { window.zetaVideo.hold = true; }")
+        page.wait_for_timeout(5_000)
+        held = page.evaluate(VIDEO_MSE_JS)
+        assert held["paused"] is True and held["bufferedS"] > 3, f"held: {held}"
+        page.evaluate("() => { window.zetaVideo.hold = false; }")
+        page.wait_for_function(
+            """() => {
+              const v = document.querySelector('#video video.video-main');
+              const b = v.buffered;
+              return !v.paused && b.length && window.zetaVideo.bufferedS < 1.5
+                && b.end(b.length - 1) - window.zetaVideo.videoTime < 1;
+            }""", timeout=5_000)
+        first = page.evaluate("window.zetaVideo.shown")
+        page.wait_for_function("(n) => window.zetaVideo.shown >= n", arg=first + 25,
+                               timeout=5_000)
+        print(f"  held {held}; let go {page.evaluate(VIDEO_MSE_JS)}", flush=True)
+        assert not errors, f"page errors {errors}"
+    finally:
+        page.evaluate("() => { window.zetaVideo.hold = false; }")
+        if service:
+            stop_job(url, secret, service)
+        stop_job(url, secret, mux)
+
+
+def scenario_an_unplayable_codec_says_so(page, url, secret):
+    # A MIME string the browser refuses: the tile says so in words over it, naming the codec,
+    # and plays nothing. Every MIME the node can send (avc1, avc3, vp09) plays in this
+    # Chromium, so the test hook zetaVideo.testRefuse (a codec prefix canMse is to refuse)
+    # stands in for a browser without VP9.
+    if not need_ffmpeg():
+        return
+    errors = page_errors(page)
+    mux = start_multiplex(page, url, secret)
+    service = None
+    try:
+        page.evaluate("() => { window.zetaVideo.testRefuse = 'vp09'; }")
+        service = attach_service(url, secret, mux, **VP9)
+        open_video_pane(page)
+        note = page.locator("#video .video-stage .video-note")
+        expect(note).to_be_visible(timeout=20_000)
+        expect(note).to_contain_text("this browser cannot play vp09.", timeout=1_000)
+        assert page.evaluate("window.zetaVideo.player") != "mse"
+        expect(page.locator(VIDEO_EL)).to_be_hidden()
+        assert not errors, f"page errors {errors}"
+    finally:
+        page.evaluate("() => { delete window.zetaVideo.testRefuse; }")
+        if service:
+            stop_job(url, secret, service)
+        stop_job(url, secret, mux)
+
+
+def scenario_a_compressed_service_keeps_its_thumbnails(page, url, secret):
+    # Two services on the `vp9` row: the strip's other cell reads its job's `thumb` stream
+    # (small JPEGs) and is drawn, and the shown one's cell is drawn from the tile's `<video>`.
+    if not need_ffmpeg():
+        return
+    errors = page_errors(page)
+    mux = start_multiplex(page, url, secret)
+    first = second = None
+    try:
+        first = attach_service(url, secret, mux, name="ZETA TEST 1", **VP9)
+        second = attach_service(url, secret, mux, name="ZETA TEST 2", **VP9)
+        open_video_pane(page)
+        expect(page.locator("#video .video-strip canvas")).to_have_count(2, timeout=15_000)
+        page.wait_for_function("() => window.zetaVideo.player === 'mse'", timeout=20_000)
+        page.wait_for_function("() => window.zetaVideo.sockets_thumb >= 1", timeout=10_000)
+        for job in (first, second):
+            page.wait_for_function(
+                CANVAS_DRAWN_JS, arg=f'#video .video-strip canvas.video-thumb[data-job="{job}"]',
+                timeout=10_000)
+        assert not errors, f"page errors {errors}"
+    finally:
+        for j in (first, second, mux):
+            if j:
+                stop_job(url, secret, j)
+
+
 def scenario_the_picture_clock_never_freezes_the_queue(page, url, secret):
     # video.js's choice of clock and its queue's bounds, simulated (no sockets): pictures come
     # at 25 or 50 a second and are drawn by clockChooser, trimCount and dueIndex on a 4 ms
