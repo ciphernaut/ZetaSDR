@@ -8,8 +8,9 @@ use tokio::sync::broadcast;
 use tokio_util::sync::CancellationToken;
 
 use crate::port::{
-    GainInfo, IqReceiver, LinkMeasure, Port, PortError, PortStats, SWEEP_ROWS_CAPACITY, Starting,
-    SweepPlan, SweepRequest, SweepRow, SweepRows, SweepState, Tuning, WorkerInfo,
+    GainInfo, Input, InputInfo, IqReceiver, LinkMeasure, Port, PortError, PortStats,
+    SWEEP_ROWS_CAPACITY, Starting, SweepPlan, SweepRequest, SweepRow, SweepRows, SweepState,
+    Tuning, WorkerInfo,
 };
 use crate::stage::{Backend, Stage, StageContext, StageError, StageSpec};
 use crate::stream::{Frame, Payload, StreamBus};
@@ -44,6 +45,10 @@ pub struct FaultablePort {
     held: Mutex<bool>,
     gain: Mutex<Option<f64>>,
     gains: Mutex<Vec<Option<f64>>>,
+    /// The receive inputs the port offers (empty: one input) and the one it is on.
+    inputs: Mutex<(Vec<Input>, usize)>,
+    /// Every `set_gain` and `set_input`, in order, as `set_gain(40)` / `set_input(1,RX2)`.
+    calls: Mutex<Vec<String>>,
     /// The worker record's `starting`, set by [`FaultablePort::set_starting`].
     starting: Mutex<Option<Starting>>,
     starting_changed: tokio::sync::watch::Sender<u64>,
@@ -74,6 +79,8 @@ impl FaultablePort {
             held: Mutex::new(false),
             gain: Mutex::new(Some(GAIN_RANGE_DB.0)),
             gains: Mutex::new(Vec::new()),
+            inputs: Mutex::new((Vec::new(), 0)),
+            calls: Mutex::new(Vec::new()),
             starting: Mutex::new(None),
             starting_changed: tokio::sync::watch::channel(0).0,
             latest: Mutex::new(None),
@@ -127,6 +134,22 @@ impl FaultablePort {
         self.gains.lock().unwrap().clone()
     }
 
+    /// The port offers `options` as receive inputs, the first current.
+    pub fn with_inputs(self: Arc<Self>, options: Vec<Input>) -> Arc<Self> {
+        *self.inputs.lock().unwrap() = (options, 0);
+        self
+    }
+
+    /// Every `set_gain` and `set_input` the port was asked for, in order.
+    pub fn calls(&self) -> Vec<String> {
+        self.calls.lock().unwrap().clone()
+    }
+
+    fn input_info(&self) -> Option<InputInfo> {
+        let (options, at) = &*self.inputs.lock().unwrap();
+        InputInfo::of(options.get(*at)?.clone(), options.clone())
+    }
+
     fn gain_info(&self) -> GainInfo {
         let db = *self.gain.lock().unwrap();
         GainInfo {
@@ -174,6 +197,10 @@ impl Port for FaultablePort {
     }
     async fn set_gain(&self, db: Option<f64>) -> Result<GainInfo, PortError> {
         self.gains.lock().unwrap().push(db);
+        self.calls.lock().unwrap().push(match db {
+            Some(v) => format!("set_gain({v})"),
+            None => "set_gain(auto)".into(),
+        });
         if let Some(v) = db
             && !(GAIN_RANGE_DB.0..=GAIN_RANGE_DB.1).contains(&v)
         {
@@ -184,6 +211,23 @@ impl Port for FaultablePort {
         }
         *self.gain.lock().unwrap() = db;
         Ok(self.gain_info())
+    }
+    fn input(&self) -> Option<InputInfo> {
+        self.input_info()
+    }
+    async fn set_input(&self, input: Input) -> Result<InputInfo, PortError> {
+        let info = self
+            .input_info()
+            .ok_or_else(|| PortError::Unsupported("source has one input".into()))?;
+        self.calls
+            .lock()
+            .unwrap()
+            .push(format!("set_input({},{})", input.channel, input.antenna));
+        info.check(&input)?;
+        let mut inputs = self.inputs.lock().unwrap();
+        inputs.1 = inputs.0.iter().position(|o| *o == input).unwrap();
+        drop(inputs);
+        Ok(self.input_info().unwrap())
     }
     fn healed(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
         Some(self.healed.subscribe())
