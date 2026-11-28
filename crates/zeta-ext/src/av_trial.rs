@@ -2310,17 +2310,31 @@ mod tests {
             "/proc/self/root/dev/dri/renderD128",
         ]);
         assert_eq!(device_guard(vaapi, &link, Some(amd), &held), Ok(()));
-        // The arguments the built-in vaapi row really runs for a service (as run on the
-        // AMD card): the placed device is their only `/dev/` text.
-        let real = "-nostdin -hide_banner -loglevel warning -threads 1 -hwaccel vaapi \
-            -hwaccel_device /dev/dri/renderD129 -hwaccel_output_format vaapi -copyts -f mpegts \
+        // The arguments the built-in vaapi row really runs for a service (decoded on the
+        // CPU, the card opened by name for the filters and the encoder): the placed device is
+        // their only `/dev/` text.
+        let real = "-nostdin -hide_banner -loglevel warning -threads 1 \
+            -init_hw_device vaapi=va:/dev/dri/renderD129 -filter_hw_device va -copyts -f mpegts \
             -analyzeduration 1000000 -i pipe:0 -map 0:v:0 \
-            -vf deinterlace_vaapi,scale_vaapi=w=640:h=trunc(ow/dar/2)*2,setsar=1 -fps_mode vfr \
-            -c:v h264_vaapi -bf 0 -g 25 -b:v 800000 -avoid_negative_ts disabled -use_editlist 0 \
-            -f mp4 -movflags frag_every_frame+empty_moov+default_base_moof+frag_discont pipe:1 \
-            -map 0:v:0 -vf fps=2,scale_vaapi=w=120:h=trunc(ow/dar/2)*2,hwdownload,format=nv12,setsar=1 \
-            -c:v mjpeg -threads 1 -q:v 7 -f mpjpeg tcp://127.0.0.1:41597";
+            -vf format=nv12,hwupload,deinterlace_vaapi,scale_vaapi=w=640:h=trunc(ow/dar/2)*2,setsar=1 \
+            -fps_mode vfr -c:v h264_vaapi -bf 0 -g 25 -b:v 800000 -avoid_negative_ts disabled \
+            -use_editlist 0 -f mp4 -movflags frag_every_frame+empty_moov+default_base_moof+frag_discont \
+            pipe:1 -map 0:v:0 -vf fps=2,scale=120:-2,setsar=1 -c:v mjpeg -threads 1 -q:v 7 \
+            -f mpjpeg tcp://127.0.0.1:41597";
         let real: Vec<String> = real.split_whitespace().map(String::from).collect();
+        // It is the vector the stage runs.
+        let built = {
+            let av = zeta_core::modes::av_file::builtin();
+            let row = av.row("vaapi").unwrap();
+            let step = Step {
+                width: 640,
+                rate: zeta_core::ops::PictureRate::Full,
+            };
+            let mut args = crate::av_rows::picture_args(row, "h264", Some(amd), &step).unwrap();
+            args.extend(crate::av_rows::thumb_args(av, row, "127.0.0.1:41597"));
+            args
+        };
+        assert_eq!(built, real);
         assert_eq!(
             real.iter()
                 .flat_map(|a| device_paths(a))

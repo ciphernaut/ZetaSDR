@@ -696,11 +696,28 @@ mod tests {
             // A row written from the documentation says what to check.
             assert!(proven || row.notes.is_some(), "{name}");
         }
-        // The card's frames are not in the CPU's memory: its thumbnails come down first.
+        // The vaapi row decodes on the CPU (no -hwaccel, so the card never sees a damaged
+        // broadcast), names its card for the filters, and takes the file's thumb from the
+        // CPU's frames, as the CPU rows do.
         let vaapi = av.row("vaapi").unwrap();
-        assert!(vaapi.thumb.iter().any(|a| a.contains("hwdownload")));
-        assert_eq!(vaapi.thumb.last().unwrap(), "tcp://$thumb_address");
-        // The CPU rows take the file's.
+        for input in vaapi.input.values() {
+            assert!(
+                input.iter().all(|a| !a.starts_with("-hwaccel")),
+                "{input:?}"
+            );
+            assert!(
+                input
+                    .windows(2)
+                    .any(|w| w == ["-init_hw_device", "vaapi=va:$device"])
+            );
+        }
+        assert!(
+            vaapi
+                .picture
+                .iter()
+                .any(|a| a.starts_with("format=nv12,hwupload,"))
+        );
+        assert!(vaapi.thumb.is_empty());
         assert!(av.row("x264").unwrap().thumb.is_empty());
     }
 

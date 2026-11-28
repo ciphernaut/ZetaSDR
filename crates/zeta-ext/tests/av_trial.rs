@@ -1019,7 +1019,9 @@ async fn a_row_that_cannot_name_its_device_waits_for_no_reservation() {
     let mut myva = av_file::builtin().row("vaapi").unwrap().clone();
     myva.name = "myva".into();
     for args in myva.input.values_mut() {
-        args.retain(|a| a != "-hwaccel_device" && a != "$device");
+        for a in args.iter_mut() {
+            *a = a.replace(":$device", "");
+        }
     }
     rows.pipelines.push(myva);
     let rows = Arc::new(rows);
@@ -1374,7 +1376,8 @@ async fn a_placed_service_starts_on_the_free_card_while_another_is_reserved() {
     let service = runs.last().unwrap();
     assert!(
         service.contains("-c:v h264_vaapi")
-            && service.contains(&format!("-hwaccel_device {AMD} "))
+            && service.contains(&format!("-init_hw_device vaapi=va:{AMD} "))
+            && !service.contains("-hwaccel")
             && service.contains("pipe:0")
             && service.contains("tcp://127.0.0.1:"),
         "{service}"

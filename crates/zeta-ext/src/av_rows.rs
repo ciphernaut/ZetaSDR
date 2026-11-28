@@ -300,15 +300,22 @@ mod tests {
         assert_eq!(thumb.last().unwrap(), "tcp://127.0.0.1:40124");
         assert!(thumb.windows(2).any(|w| w == ["-f", "mpjpeg"]), "{thumb:?}");
         assert!(thumb.iter().all(|a| !a.contains('$')), "{thumb:?}");
-        // A row of its own thumb takes it: the card's pictures come down first.
+        // A row of its own thumb takes it.
+        let mut own = jpeg();
+        own.thumb = strings(&["-map", "0:v:0", "-f", "mpjpeg", "tcp://$thumb_address"]);
+        let mine = thumb_args(av, &own, "127.0.0.1:40124");
+        assert_eq!(
+            mine,
+            ["-map", "0:v:0", "-f", "mpjpeg", "tcp://127.0.0.1:40124"]
+        );
+        // The vaapi row decodes on the CPU, so the file's thumb serves it from the CPU's
+        // frames, before they go up to the card.
         let vaapi = thumb_args(av, av.row("vaapi").unwrap(), "127.0.0.1:40124");
-        assert_ne!(vaapi, thumb);
-        assert!(vaapi.iter().any(|a| a.contains("hwdownload")), "{vaapi:?}");
-        assert_eq!(vaapi.last().unwrap(), "tcp://127.0.0.1:40124");
+        assert_eq!(vaapi, thumb);
     }
 
     #[test]
-    fn the_vaapi_row_opens_its_device_and_encodes_on_it() {
+    fn the_vaapi_row_decodes_on_the_cpu_and_encodes_on_its_device() {
         let av = av_file::builtin();
         let row = av.row("vaapi").unwrap();
         let device = "/dev/dri/renderD129";
@@ -318,16 +325,20 @@ mod tests {
                 let i = args.iter().position(|a| a == flag).unwrap();
                 args[i + 1].as_str()
             };
-            assert_eq!(after("-hwaccel"), "vaapi");
-            assert_eq!(after("-hwaccel_device"), device);
-            assert_eq!(after("-hwaccel_output_format"), "vaapi");
+            // The broadcast is decoded on the CPU: no -hwaccel of any kind.
+            assert!(args.iter().all(|a| !a.starts_with("-hwaccel")), "{args:?}");
+            // The card is opened by name, before the input, for the filters.
+            assert_eq!(after("-init_hw_device"), format!("vaapi=va:{device}"));
+            assert_eq!(after("-filter_hw_device"), "va");
             assert!(
-                args.iter().position(|a| a == "-hwaccel").unwrap()
+                args.iter().position(|a| a == "-init_hw_device").unwrap()
                     < args.iter().position(|a| a == "-i").unwrap()
             );
+            // Clean frames go up to it for deinterlace, scale and encode.
             assert_eq!(
                 after("-vf"),
-                "deinterlace_vaapi,scale_vaapi=w=640:h=trunc(ow/dar/2)*2,setsar=1"
+                "format=nv12,hwupload,deinterlace_vaapi,\
+                 scale_vaapi=w=640:h=trunc(ow/dar/2)*2,setsar=1"
             );
             assert_eq!(after("-c:v"), "h264_vaapi");
             assert_eq!(after("-bf"), "0");

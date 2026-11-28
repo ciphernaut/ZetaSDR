@@ -73,27 +73,22 @@
       "needs": {
         "hwaccels": ["vaapi"],
         "encoders": ["h264_vaapi", "mjpeg"],
-        "filters": ["deinterlace_vaapi", "scale_vaapi", "setsar", "select", "fps", "hwdownload", "format"]
+        "filters": ["format", "hwupload", "deinterlace_vaapi", "scale_vaapi", "setsar", "select", "fps", "scale"]
       },
       "output": { "fmp4": "h264" },
       "input": {
-        "*": ["$skip", "-hwaccel", "vaapi", "-hwaccel_device", "$device", "-hwaccel_output_format", "vaapi"]
+        "*": ["$skip", "-init_hw_device", "vaapi=va:$device", "-filter_hw_device", "va"]
       },
       "picture": [
-        "-map", "0:v:0", "-vf", "deinterlace_vaapi,scale_vaapi=w=$width:h=trunc(ow/dar/2)*2,setsar=1$select",
+        "-map", "0:v:0", "-vf", "format=nv12,hwupload,deinterlace_vaapi,scale_vaapi=w=$width:h=trunc(ow/dar/2)*2,setsar=1$select",
         "-fps_mode", "vfr",
         "-c:v", "h264_vaapi", "-bf", "0", "-g", "$key_interval", "-b:v", "$bitrate",
         "-avoid_negative_ts", "disabled", "-use_editlist", "0",
         "-f", "mp4", "-movflags", "frag_every_frame+empty_moov+default_base_moof+frag_discont",
         "pipe:1"
       ],
-      "thumb": [
-        "-map", "0:v:0", "-vf", "fps=2,scale_vaapi=w=120:h=trunc(ow/dar/2)*2,hwdownload,format=nv12,setsar=1",
-        "-c:v", "mjpeg", "-threads", "1", "-q:v", "7",
-        "-f", "mpjpeg", "tcp://$thumb_address"
-      ],
       "proven": true,
-      "notes": "Decode, deinterlace, scale and encode all on a render node's card (VAAPI serves AMD and Intel cards alike); measured on the field host's AMD card on 2026-11-28 at 0.03 of a core and 16 times real time on a 1080-line H.264 source by hand, and by the node's trial at 0.02 of a core and 14 times (H.264) and 8 times (MPEG-2) real time at 1080 lines. Its first picture is the broadcast's third (the card's deinterlacer gives none for the first two), 80 ms after the CPU rows' first. The height follows the display aspect (ow/dar, then setsar=1) as the CPU rows do, so a 16:9 576-line broadcast gives 640x360, where h=-2 gave 640x512. The row has its own thumb: the card's frames are not in the CPU's memory, so the file's thumb (yadif on the CPU) fails at once; here they are cut to 2 a second and scaled on the card, then brought down (hwdownload) for the JPEG encoder. A codec the card cannot decode falls back to the CPU and the card's filters refuse its frames: the trial records that per source."
+      "notes": "Decodes on the CPU on purpose, then deinterlaces, scales and encodes on a render node's card (VAAPI serves AMD and Intel cards alike): a broadcast is often damaged, the CPU's decoders conceal that, and on the field host's AMD card a damaged multiplex fed to the card's own decoder hung its video engine and reset the whole card. Only clean decoded frames go up to the card (format=nv12,hwupload), which is opened by name (-init_hw_device vaapi=va:$device) so the operator's reservations hold. The thumbnails are the file's, from the CPU's frames before they go up. The height follows the display aspect (ow/dar, then setsar=1) as the CPU rows do, so a 16:9 576-line broadcast gives 640x360. Its first picture is the broadcast's third (the card's deinterlacer gives none for the first two). A codec the CPU cannot decode is refused by the trial per source."
     },
     {
       "name": "nvenc",
