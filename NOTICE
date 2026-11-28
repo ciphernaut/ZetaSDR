@@ -38,6 +38,78 @@ Fonts of the page themes
              Copyright 2020 The Inter Project Authors (https://github.com/rsms/inter)
 
 External programs
-  dump1090 and the rs1729 sonde decoders (rs41mod, dfm09mod, m20mod) are GPL
-  programs. ZetaSDR runs them as separate processes when the operator has
-  installed them; it neither distributes nor links them.
+  ZetaSDR runs the programs below as separate processes when the operator has
+  installed them; it neither distributes nor links them. Each is its authors'
+  work under its own licence (GPL or LGPL), and a missing one only makes the
+  rows that need it unavailable.
+
+  OnAir, through onair-rx
+             An alternative handler for many of the modes (ADS-B, ACARS, HFDL,
+             VDL2, AIS, APRS, pagers, radiosondes, RDS, DMR, P25, M17, DVB-T),
+             which a node's handler policy can put first, and the only one for
+             others (TETRA, GSM-R, LTE, DVB-S, Bluetooth LE, LoRaWAN, Zigbee,
+             Thread, Z-Wave, Wi-Fi, Wi-SUN).
+             OnAir by Kristijonas Adomaitis - https://on-air.dev
+             OnAir contributors: https://github.com/adswill/OnAir/blob/main/CONTRIBUTORS.md
+             GPL-3.0-or-later with an attribution term.
+             onair-rx, the wrapper: https://github.com/ciphernaut/onair-rx
+  dump1090 (or readsb)
+             ADS-B. https://github.com/flightaware/dump1090
+  rs41mod, dfm09mod, m20mod
+             Radiosondes, the rs1729 decoders. https://github.com/rs1729/RS
+  dumphfdl   HFDL. https://github.com/szpajder/dumphfdl
+  dumpvdl2   VDL Mode 2. https://github.com/szpajder/dumpvdl2
+  multimon-ng
+             FLEX pagers. https://github.com/EliasOenal/multimon-ng
+  c2dec      Codec 2 speech for M17. https://github.com/drowe67/codec2
+  zeta-mbe   IMBE and AMBE+2 speech for P25 and DMR, linking mbelib-neo.
+             https://github.com/ciphernaut/zeta-mbe
+             https://github.com/arancormonk/mbelib-neo
+  dvbt-rx    DVB-T, a wrapper around SDRangel's modemdvb receiver.
+             https://github.com/ciphernaut/dvbt-rx
+  FFmpeg     Pictures and sound of video rows. https://ffmpeg.org
+
+Acknowledgements
+  The code below was written from, or checked against, other people's public
+  work. Apart from the one test vector named, nothing of it is bundled.
+
+  P25 phase 1 and DMR (crates/zeta-dsp/src/p25.rs, dmr.rs)
+             Where no published description was to hand, code tables, bit
+             positions and the vocoder frames' layout were taken from where
+             open decoders agree, compared value by value: OP25
+             (https://osmocom.org/projects/op25), DSD
+             (https://github.com/szechyjs/dsd), mbelib-neo
+             (https://github.com/arancormonk/mbelib-neo) and OnAir's P25
+             receiver (https://on-air.dev). The P25 packet data blocks' trellis
+             and checks follow SDRangel's dvp25
+             (https://github.com/f4exb/sdrangel), which credits OP25, MMDVMHost
+             and DSD-FME. The synthesised P25 and DMR captures were decoded by
+             dsd-fme (https://github.com/lwvmobile/dsd-fme) as an independent
+             check.
+  KiwiSDR source (crates/zeta-source-kiwi)
+             The protocol follows the kiwiclient reference client and the
+             KiwiSDR server's source, by John Seamons
+             (https://github.com/jks-prv/kiwiclient,
+             https://github.com/jks-prv/Beagle_SDR_GPS).
+  Radiosonde frames (crates/zeta-dsp/src/rs41_frame.rs, dfm_frame.rs, m20_frame.rs)
+             Written from public descriptions: the RS41_Decoding notes
+             (https://github.com/bazjo/RS41_Decoding), J. Frielingsdorf's
+             master thesis (TH Köln, 2021), the RECESSIM wiki and the
+             radiosonde_auto_rx wiki of Project Horus
+             (https://github.com/projecthorus/radiosonde_auto_rx). The rs1729
+             decoders served as the oracle.
+  M17 (crates/zeta-dsp/src/m17.rs)
+             Written from the M17 Project's specification
+             (https://github.com/M17-Project/M17_spec).
+  AX.25 test vector
+             crates/zeta-dsp/tests/data/direwolf-1.7-vk3abc9-48k.wav was
+             generated with Dire Wolf 1.7's gen_packets
+             (https://github.com/wb2osz/direwolf) and is bundled with the tests.
+  Services the node or its page can reach, none bundled
+             Map tiles: (c) OpenStreetMap contributors; OpenTopoMap (CC-BY-SA);
+             Esri. The page shows each layer's attribution on the map.
+             Radiosonde telemetry is offered to SondeHub (https://sondehub.org),
+             and only with a callsign the operator gives.
+             Licence lookups read the ACMA Register of Radiocommunications
+             Licences through acma-local
+             (https://github.com/ciphernaut/acma-local).
