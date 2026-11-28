@@ -34,6 +34,7 @@ zeta-plugin = { path = "../zeta-plugin" }
 rusqlite = { version = "0.42.0", features = ["bundled"], optional = true }
 
 [dev-dependencies]
+jpeg-decoder = { version = "0.3", default-features = false }
 tokio = { version = "1.53.3", features = ["rt-multi-thread"] }
 zeta-dsp = { path = "../zeta-dsp", features = ["test-fixtures"] }
 zeta-ext = { path = ".", features = ["test-fake"] }

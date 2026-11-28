@@ -1,6 +1,7 @@
 //! A synthetic multiplex through the service filter and the installed AV decoder.
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use tokio::sync::broadcast;
 use tokio_util::sync::CancellationToken;
 use zeta_core::stage::{Stage, StageContext};
 use zeta_core::stream::{Frame, Payload, StreamBus, TransportContainer, VideoFormat};
@@ -8,12 +9,99 @@ use zeta_core::ts_service::TsServiceStage;
 use zeta_core::types::{Provenance, SourceId, Span, StreamKind, Timestamp};
 use zeta_ext::av_decode::AvDecodeStage;
 
-#[tokio::test]
-async fn service_decodes_moving_pictures_and_audible_samples() {
+const FIXTURE: &[u8] = include_bytes!("../../../modes/fixtures/tv-test.ts");
+const MS: i64 = 1_000_000;
+
+fn wall_ns() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos() as u64
+}
+
+fn no_ffmpeg() -> bool {
     if zeta_ext::proc::find_handler(&["ffmpeg".into()]).is_none() {
         eprintln!("skipped: ffmpeg is not installed");
-        return;
+        return true;
     }
+    false
+}
+
+/// A frame as the test received it: the wall time it arrived and the frame.
+struct Got {
+    at_ns: u64,
+    frame: Frame,
+}
+
+impl Got {
+    fn start(&self) -> i64 {
+        self.frame.provenance.span.start_ns.0 as i64
+    }
+    fn end(&self) -> i64 {
+        self.frame.provenance.span.end_ns.0 as i64
+    }
+    /// How long after its span's start the frame arrived.
+    fn late(&self) -> i64 {
+        self.at_ns as i64 - self.start()
+    }
+}
+
+/// Records every frame of `rx` with its arrival time until the stream closes.
+fn collect(mut rx: broadcast::Receiver<Frame>) -> tokio::task::JoinHandle<Vec<Got>> {
+    tokio::spawn(async move {
+        let mut got = Vec::new();
+        loop {
+            match rx.recv().await {
+                Ok(frame) => got.push(Got {
+                    at_ns: wall_ns(),
+                    frame,
+                }),
+                Err(broadcast::error::RecvError::Lagged(n)) => panic!("lagged {n}"),
+                Err(broadcast::error::RecvError::Closed) => return got,
+            }
+        }
+    })
+}
+
+/// The multiplex's packets grouped by the second of PCR they follow.
+fn seconds_of_multiplex() -> Vec<Vec<&'static [u8]>> {
+    let mut groups: Vec<Vec<&[u8]>> = vec![vec![]];
+    let mut first = None;
+    for packet in FIXTURE.chunks(188) {
+        let adaptation = packet[3] & 0x20 != 0 && packet[4] >= 7 && packet[5] & 0x10 != 0;
+        if adaptation {
+            let base = (u64::from(packet[6]) << 25)
+                | (u64::from(packet[7]) << 17)
+                | (u64::from(packet[8]) << 9)
+                | (u64::from(packet[9]) << 1)
+                | (u64::from(packet[10]) >> 7);
+            let first = *first.get_or_insert(base);
+            let second = ((base - first) / 90_000) as usize;
+            while groups.len() <= second {
+                groups.push(vec![]);
+            }
+        }
+        groups.last_mut().unwrap().push(packet);
+    }
+    groups
+}
+
+enum Feed {
+    AllAtOnce,
+    SecondBursts,
+    /// As `SecondBursts`, with the first frame of the given second marked `gap`.
+    GapAt(usize),
+}
+
+struct Run {
+    pictures: Vec<Got>,
+    sound: Vec<Got>,
+    /// What the decoder noted in its context.
+    notes: Vec<serde_json::Value>,
+}
+
+/// Runs `ts_service` and `av_decode` over the fixture for `service`, fed as `feed` says.
+async fn run(service: u16, video: bool, feed: Feed) -> Run {
     let bus = Arc::new(StreamBus::new(512));
     let source = SourceId("tv-test".into());
     let prov = Provenance {
@@ -28,10 +116,10 @@ async fn service_decodes_moving_pictures_and_audible_samples() {
     let register = |k| bus.register(k, prov.clone());
     let mux = register(StreamKind::Ts);
     let single = register(StreamKind::Ts);
-    let picture = register(StreamKind::Video);
+    let picture = video.then(|| register(StreamKind::Video));
     let sound = register(StreamKind::Audio);
-    let mut frames = bus.subscribe(&picture).unwrap();
-    let mut pcm = bus.subscribe(&sound).unwrap();
+    let pictures = picture.as_ref().map(|p| collect(bus.subscribe(p).unwrap()));
+    let sounds = collect(bus.subscribe(&sound).unwrap());
     let filter_rx = bus.subscribe(&mux).unwrap();
     let decoder_rx = bus.subscribe(&single).unwrap();
     let stop = CancellationToken::new();
@@ -44,7 +132,7 @@ async fn service_decodes_moving_pictures_and_audible_samples() {
     let filter = tokio::spawn(async move {
         TsServiceStage::default()
             .run(
-                serde_json::json!({"service":1}),
+                serde_json::json!({ "service": service }),
                 vec![filter_rx],
                 vec![out],
                 sender,
@@ -53,24 +141,46 @@ async fn service_decodes_moving_pictures_and_audible_samples() {
             )
             .await
     });
-    let args = serde_json::json!({"service":1,"name":"ZETA TEST 1","video":true,"audio_pid":257,"picture":null});
-    let (sender, ctx, cancel) = (bus.clone(), StageContext::new(source), stop.clone());
-    let outputs = vec![picture, sound, register(StreamKind::Event)];
+    let args = serde_json::json!({"service":service,"name":"ZETA TEST","video":video,"audio_pid":257,"picture":null});
+    let notes = Arc::new(Mutex::new(Vec::new()));
+    let mut ctx = StageContext::new(source);
+    let noted = notes.clone();
+    ctx.note = Some(Arc::new(move |v| noted.lock().unwrap().push(v)));
+    let (sender, cancel) = (bus.clone(), stop.clone());
+    let mut outputs: Vec<_> = picture.iter().cloned().collect();
+    outputs.extend([sound.clone(), register(StreamKind::Event)]);
     let decoder = tokio::spawn(async move {
         AvDecodeStage::default()
             .run(args, vec![decoder_rx], outputs, sender, cancel, ctx)
             .await
     });
-    for bytes in include_bytes!("../../../modes/fixtures/tv-test.ts").chunks(188 * 50) {
-        bus.publish(Frame::new(
-            mux.clone(),
-            prov.clone(),
-            Payload::Ts {
-                container: TransportContainer::Mpegts,
-                gap: false,
-                data: Arc::from(bytes),
-            },
-        ));
+    let publish = |packets: &[&[u8]], gap: bool| {
+        for (i, chunk) in packets.chunks(50).enumerate() {
+            bus.publish(Frame::new(
+                mux.clone(),
+                prov.clone(),
+                Payload::Ts {
+                    container: TransportContainer::Mpegts,
+                    gap: gap && i == 0,
+                    data: Arc::from(chunk.concat()),
+                },
+            ));
+        }
+    };
+    let gap_at = match feed {
+        Feed::AllAtOnce => {
+            publish(&FIXTURE.chunks(188).collect::<Vec<_>>(), false);
+            None
+        }
+        Feed::SecondBursts => Some(usize::MAX),
+        Feed::GapAt(k) => Some(k),
+    };
+    if let Some(gap_at) = gap_at {
+        let start = tokio::time::Instant::now();
+        for (k, second) in seconds_of_multiplex().iter().enumerate() {
+            tokio::time::sleep_until(start + Duration::from_secs(k as u64)).await;
+            publish(second, k == gap_at);
+        }
     }
     bus.unregister(&mux);
     tokio::time::timeout(Duration::from_secs(5), filter)
@@ -84,22 +194,206 @@ async fn service_decodes_moving_pictures_and_audible_samples() {
         .unwrap()
         .unwrap()
         .unwrap();
-    let mut pictures = Vec::new();
-    while let Ok(frame) = frames.try_recv() {
-        let Payload::Video {
+    if let Some(p) = &picture {
+        bus.unregister(p);
+    }
+    bus.unregister(&sound);
+    let pictures = match pictures {
+        Some(p) => p.await.unwrap(),
+        None => vec![],
+    };
+    let notes = notes.lock().unwrap().clone();
+    Run {
+        pictures,
+        sound: sounds.await.unwrap(),
+        notes,
+    }
+}
+
+/// The last `pacer` counters the decoder noted, `(resets, dry)`.
+fn pacer_noted(run: &Run) -> Option<(u64, u64)> {
+    run.notes.iter().rev().find_map(|n| {
+        let p = n.get("pacer")?;
+        Some((p["resets"].as_u64()?, p["dry"].as_u64()?))
+    })
+}
+
+/// The span starts of the first of each run of items `bright` holds for.
+fn onsets(frames: &[Got], bright: impl Fn(&Got) -> bool) -> Vec<i64> {
+    let mut was = false;
+    let mut out = Vec::new();
+    for f in frames {
+        let is = bright(f);
+        if is && !was {
+            out.push(f.start());
+        }
+        was = is;
+    }
+    out
+}
+
+fn samples(got: &Got) -> &[f32] {
+    match &got.frame.payload {
+        Payload::Audio {
+            sample_rate_hz,
+            channels,
+            samples,
+        } => {
+            assert_eq!((sample_rate_hz.0, *channels), (48_000, 1));
+            samples
+        }
+        p => panic!("expected sound, got {p:?}"),
+    }
+}
+
+fn jpeg(got: &Got) -> &[u8] {
+    match &got.frame.payload {
+        Payload::Video {
             width,
             format,
             frame,
             ..
-        } = frame.payload
-        else {
-            panic!("expected picture");
-        };
-        assert_eq!(width, 640);
-        assert_eq!(format, VideoFormat::Jpeg);
-        assert!(frame.starts_with(&[0xff, 0xd8]));
-        pictures.push(frame);
+        } => {
+            assert_eq!(*width, 640);
+            assert_eq!(*format, VideoFormat::Jpeg);
+            assert!(frame.starts_with(&[0xff, 0xd8]) && frame.ends_with(&[0xff, 0xd9]));
+            frame
+        }
+        p => panic!("expected a picture, got {p:?}"),
     }
+}
+
+fn mean_luma(jpeg: &[u8]) -> f64 {
+    let mut decoder = jpeg_decoder::Decoder::new(jpeg);
+    let pixels = decoder.decode().unwrap();
+    pixels.iter().map(|&p| f64::from(p)).sum::<f64>() / pixels.len() as f64
+}
+
+/// Median and worst of how late frames arrived after their spans' starts, in ms.
+fn lateness(frames: &[Got]) -> (f64, f64) {
+    let mut late: Vec<_> = frames.iter().map(Got::late).collect();
+    late.sort();
+    let ms = |n: i64| n as f64 / MS as f64;
+    (ms(late[late.len() / 2]), ms(*late.last().unwrap()))
+}
+
+/// Consecutive spans start `step` apart within `within`; no frame arrived before its span's
+/// start; the median frame arrived within 10 ms of it and the worst within 40 ms (one picture).
+/// The arrival is taken in the test's own receiving task, so a loaded host's wake-up delays
+/// count too: on the field host, beside the live node, medians were about 1 ms and the worst
+/// of seven runs 10.2 ms, so 10 ms for every frame would flake.
+fn assert_even(what: &str, frames: &[Got], step: i64, within: i64) {
+    assert!(frames.len() > 20, "{what}: {} frames", frames.len());
+    for w in frames.windows(2) {
+        let d = w[1].start() - w[0].start();
+        assert!(
+            (d - step).abs() <= within,
+            "{what}: spans {} ms apart",
+            d as f64 / MS as f64
+        );
+    }
+    let (median, worst) = lateness(frames);
+    eprintln!(
+        "{what}: {} frames, published late by median {median:.2} ms, worst {worst:.2} ms",
+        frames.len()
+    );
+    for f in frames {
+        assert!(f.end() > f.start());
+        assert!(f.late() >= 0, "{what}: published before its span");
+    }
+    assert!(
+        median <= 10.,
+        "{what}: median {median:.2} ms after the span's start"
+    );
+    assert!(
+        worst <= 40.,
+        "{what}: worst {worst:.2} ms after the span's start"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn service_decodes_moving_pictures_and_audible_samples() {
+    if no_ffmpeg() {
+        return;
+    }
+    let run = run(1, true, Feed::AllAtOnce).await;
+    let pictures: Vec<_> = run.pictures.iter().map(jpeg).collect();
     assert!(pictures.len() > 25 && pictures.windows(2).any(|p| p[0] != p[1]));
-    assert!(std::iter::from_fn(||pcm.try_recv().ok()).any(|frame|matches!(frame.payload,Payload::Audio{samples,..} if samples.iter().any(|s|s.abs()>0.1))));
+    assert!(
+        run.sound
+            .iter()
+            .any(|f| samples(f).iter().any(|s| s.abs() > 0.1))
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn pictures_and_sound_leave_evenly() {
+    if no_ffmpeg() {
+        return;
+    }
+    let run = run(1, true, Feed::SecondBursts).await;
+    for p in &run.pictures {
+        jpeg(p);
+        assert_eq!(p.end() - p.start(), 40 * MS);
+    }
+    assert_even("pictures", &run.pictures, 40 * MS, 5 * MS);
+    let full = &run.sound[..run.sound.len() - 1];
+    for s in full {
+        assert_eq!(samples(s).len(), 960);
+        assert_eq!(s.end() - s.start(), 20 * MS);
+    }
+    assert_even("sound", &run.sound, 20 * MS, MS / 1000);
+    // The service's sound and picture are on one clock: within a picture of each other.
+    let first = (run.pictures[0].start() - run.sound[0].start()).abs();
+    assert!(first < 40 * MS, "first picture and sound {first} ns apart");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_flash_and_the_beep_leave_together() {
+    if no_ffmpeg() {
+        return;
+    }
+    let run = run(1, true, Feed::SecondBursts).await;
+    // The fixture flashes and beeps together at the start of every second.
+    let flashes = onsets(&run.pictures, |p| mean_luma(jpeg(p)) > 200.);
+    let beeps = onsets(&run.sound, |s| samples(s).iter().any(|s| s.abs() > 0.1));
+    assert!(flashes.len() >= 3, "{} flashes", flashes.len());
+    assert_eq!(flashes.len(), beeps.len());
+    for (flash, beep) in flashes.iter().zip(&beeps) {
+        let skew = flash - beep;
+        eprintln!(
+            "flash {} ms after the first picture, skew to its beep {:.2} ms",
+            (flash - run.pictures[0].start()) / MS,
+            skew as f64 / MS as f64
+        );
+        assert!(skew.abs() < 40 * MS, "skew {skew} ns");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_gap_mark_resets_the_pacer_and_is_noted() {
+    if no_ffmpeg() {
+        return;
+    }
+    let steady = run(1, true, Feed::SecondBursts).await;
+    assert_eq!(pacer_noted(&steady), None, "{:?}", steady.notes);
+    let run = run(1, true, Feed::GapAt(2)).await;
+    let (resets, _) = pacer_noted(&run).expect("a pacer note");
+    assert!(resets >= 1, "{:?}", run.notes);
+    assert!(run.pictures.len() > 25 && run.sound.len() > 50);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_radio_service_paces_sound_alone() {
+    if no_ffmpeg() {
+        return;
+    }
+    let run = run(3, false, Feed::SecondBursts).await;
+    assert!(run.pictures.is_empty());
+    assert_even("radio sound", &run.sound, 20 * MS, MS / 1000);
+    assert!(
+        run.sound
+            .iter()
+            .any(|f| samples(f).iter().any(|s| s.abs() > 0.1))
+    );
 }

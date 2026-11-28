@@ -3998,6 +3998,7 @@ dependencies = [
  "async-trait",
  "axum",
  "futures-util",
+ "jpeg-decoder",
  "num-complex",
  "reqwest",
  "rusqlite",

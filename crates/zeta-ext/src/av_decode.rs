@@ -1,18 +1,23 @@
-//! Decode one programme with an operator-installed FFmpeg process.
+//! Decode one programme with an operator-installed FFmpeg process. Its outputs keep the
+//! broadcast's timestamps (fragmented MP4 pictures, fragmented QuickTime PCM), and the
+//! service's pictures and sound leave through one [`Pacer`](crate::pacer::Pacer) on the
+//! node's wall clock: a frame's span is its release time and its duration.
+use crate::fmp4::{self, Segment};
+use crate::pacer::{Due, HOLD, Pacer, SharedPacer};
 use crate::proc;
 use async_trait::async_trait;
 use schemars::JsonSchema;
 use serde::Deserialize;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
-use tokio::io::{AsyncReadExt, AsyncWriteExt, BufReader};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use tokio::io::{AsyncWriteExt, BufReader};
 use tokio::net::TcpListener;
 use tokio::sync::broadcast;
 use tokio_util::sync::CancellationToken;
 use zeta_core::ops::{PictureRate, ServicePicture};
 use zeta_core::stage::{Backend, Stage, StageContext, StageError, StageSpec};
 use zeta_core::stream::{Frame, Payload, StreamBus, VideoFormat};
-use zeta_core::types::{Hz, Provenance, StreamId, StreamKind};
+use zeta_core::types::{Hz, Provenance, Span, StreamId, StreamKind, Timestamp};
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -58,86 +63,170 @@ fn jpeg_size(jpeg: &[u8]) -> Option<(u32, u32)> {
     None
 }
 
+/// The latest input frame's provenance: the source, job and channel a release keeps.
 type Clock = Arc<Mutex<Option<Provenance>>>;
+
+/// A sound frame: 20 ms at 48 kHz, one channel.
+const SOUND_BLOCK: usize = 960;
+const SOUND_RATE: u64 = 48_000;
+
+fn wall_ns() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos() as u64)
+}
+
+/// Asks the service's pacer when `media_ns` is due and sleeps until then; the release time.
+async fn release(pacer: &SharedPacer, media_ns: u64) -> u64 {
+    let (Due::At(due) | Due::Reset(due)) = proc::lock(pacer).due(media_ns, wall_ns());
+    let now = wall_ns();
+    if due > now {
+        tokio::time::sleep(Duration::from_nanos(due - now)).await;
+    }
+    due
+}
+
+/// The latest input's provenance with the span `[due, due + duration_ns)`.
+fn stamped(clock: &Clock, due: u64, duration_ns: u64) -> Option<Provenance> {
+    let mut prov = proc::lock(clock).clone()?;
+    prov.span = Span {
+        start_ns: Timestamp(due),
+        end_ns: Timestamp(due + duration_ns),
+    };
+    Some(prov)
+}
+
+/// The picture output: an MP4 fragment per JPEG picture, each released at its own time.
 async fn pictures(
     stdout: tokio::process::ChildStdout,
     bus: Arc<StreamBus>,
     out: StreamId,
     clock: Clock,
+    pacer: SharedPacer,
 ) -> Result<(), String> {
     let mut reader = BufReader::new(stdout);
-    let mut line = Vec::new();
-    let mut length = None;
-    loop {
-        line.clear();
-        if !proc::read_line(&mut reader, &mut line, 1024)
-            .await
-            .map_err(|e| e.to_string())?
-        {
-            return Ok(());
-        }
-        let header = std::str::from_utf8(&line)
-            .map_err(|e| e.to_string())?
-            .trim();
-        if let Some((field, n)) = header.split_once(':')
-            && field.eq_ignore_ascii_case("content-length")
-        {
-            length = Some(n.trim().parse::<usize>().map_err(|e| e.to_string())?);
-        } else if header.is_empty()
-            && let Some(n) = length.take()
-        {
-            if !(1..=16 * 1024 * 1024).contains(&n) {
-                return Err("invalid JPEG length".into());
-            }
-            let mut bytes = vec![0; n];
-            reader
-                .read_exact(&mut bytes)
-                .await
-                .map_err(|e| e.to_string())?;
-            let (width, height) = jpeg_size(&bytes).ok_or("invalid JPEG dimensions")?;
-            if let Some(prov) = proc::lock(&clock).clone() {
-                bus.publish(Frame::new(
-                    out.clone(),
-                    prov,
-                    Payload::Video {
-                        width,
-                        height,
-                        format: VideoFormat::Jpeg,
-                        frame: Arc::from(bytes),
-                    },
-                ));
-            }
+    let mut timescale = 0;
+    while let Some(segment) = fmp4::next_segment(&mut reader, &mut timescale)
+        .await
+        .map_err(|e| e.to_string())?
+    {
+        let Segment::Media(fragment) = segment else {
+            continue;
+        };
+        let jpeg = &fragment.bytes[fragment.sample.clone()];
+        let (width, height) = jpeg_size(jpeg).ok_or("invalid JPEG dimensions")?;
+        let due = release(&pacer, fragment.decode_ns).await;
+        if let Some(prov) = stamped(&clock, due, fragment.duration_ns) {
+            bus.publish(Frame::new(
+                out.clone(),
+                prov,
+                Payload::Video {
+                    width,
+                    height,
+                    format: VideoFormat::Jpeg,
+                    frame: Arc::from(jpeg),
+                },
+            ));
         }
     }
+    Ok(())
 }
+
+fn sound_span_ns(samples: usize) -> u64 {
+    samples as u64 * 1_000_000_000 / SOUND_RATE
+}
+
+/// Releases one block of sound at its media time.
+async fn send_sound(
+    bus: &StreamBus,
+    out: &StreamId,
+    clock: &Clock,
+    pacer: &SharedPacer,
+    samples: Vec<f32>,
+    media_ns: u64,
+) {
+    let duration = sound_span_ns(samples.len());
+    let due = release(pacer, media_ns).await;
+    if let Some(prov) = stamped(clock, due, duration) {
+        bus.publish(Frame::new(
+            out.clone(),
+            prov,
+            Payload::Audio {
+                sample_rate_hz: Hz(SOUND_RATE),
+                channels: 1,
+                samples: Arc::from(samples),
+            },
+        ));
+    }
+}
+
+/// The sound output: QuickTime fragments of PCM, re-blocked to 20 ms frames, each released
+/// at its own time (the fragment's decode time plus the samples before it).
 async fn sound(
     listener: TcpListener,
     bus: Arc<StreamBus>,
     out: StreamId,
     clock: Clock,
+    pacer: SharedPacer,
 ) -> Result<(), String> {
-    let (mut socket, _) = listener.accept().await.map_err(|e| e.to_string())?;
-    let mut bytes = [0; 1920];
-    loop {
-        match socket.read_exact(&mut bytes).await {
-            Ok(_) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(()),
-            Err(e) => return Err(e.to_string()),
+    let (socket, _) = listener.accept().await.map_err(|e| e.to_string())?;
+    let mut reader = BufReader::new(socket);
+    let mut timescale = 0;
+    // Samples not yet sent, and the media time of the first of them.
+    let mut pending: Vec<f32> = Vec::new();
+    let mut pending_ns = 0;
+    while let Some(segment) = fmp4::next_segment(&mut reader, &mut timescale)
+        .await
+        .map_err(|e| e.to_string())?
+    {
+        let Segment::Media(fragment) = segment else {
+            continue;
+        };
+        if u64::from(timescale) != SOUND_RATE {
+            return Err(format!("sound at {timescale} Hz, not {SOUND_RATE}"));
         }
-        let samples: Vec<_> = bytes
-            .chunks_exact(2)
-            .map(|s| f32::from(i16::from_le_bytes([s[0], s[1]])) / 32768.)
-            .collect();
-        if let Some(prov) = proc::lock(&clock).clone() {
-            bus.publish(Frame::new(
-                out.clone(),
-                prov,
-                Payload::Audio {
-                    sample_rate_hz: Hz(48000),
-                    channels: 1,
-                    samples: Arc::from(samples),
-                },
-            ));
+        // A fragment that does not follow on (a jump in the broadcast's time) starts afresh,
+        // after what is left of the one before.
+        let next = pending_ns + sound_span_ns(pending.len());
+        if pending.is_empty() || next.abs_diff(fragment.decode_ns) > 1_000_000 {
+            if !pending.is_empty() {
+                let rest = std::mem::take(&mut pending);
+                send_sound(&bus, &out, &clock, &pacer, rest, pending_ns).await;
+            }
+            pending_ns = fragment.decode_ns;
+        }
+        pending.extend(
+            fragment.bytes[fragment.sample.clone()]
+                .chunks_exact(2)
+                .map(|s| f32::from(i16::from_le_bytes([s[0], s[1]])) / 32768.),
+        );
+        while pending.len() >= SOUND_BLOCK {
+            let block = pending.drain(..SOUND_BLOCK).collect();
+            send_sound(&bus, &out, &clock, &pacer, block, pending_ns).await;
+            pending_ns += sound_span_ns(SOUND_BLOCK);
+        }
+    }
+    if !pending.is_empty() {
+        send_sound(&bus, &out, &clock, &pacer, pending, pending_ns).await;
+    }
+    Ok(())
+}
+
+fn pacer_note((resets, dry): (u64, u64)) -> serde_json::Value {
+    serde_json::json!({"pacer": {"resets": resets, "dry": dry}})
+}
+
+/// Notes the pacer's counters in the job's context when they change, at most once a second.
+async fn note_pacer(pacer: SharedPacer, ctx: StageContext) {
+    let mut noted = (0, 0);
+    let mut tick = tokio::time::interval(Duration::from_secs(1));
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        tick.tick().await;
+        let counters = proc::lock(&pacer).counters();
+        if counters != noted {
+            noted = counters;
+            ctx.note(pacer_note(counters));
         }
     }
 }
@@ -198,8 +287,12 @@ impl Stage for AvDecodeStage {
         if matches!(p.picture.as_ref().map(|s| &s.rate), Some(PictureRate::Keys)) {
             args.extend(["-skip_frame".into(), "nokey".into()]);
         }
+        // The input's own timestamps, kept to the outputs: with `-avoid_negative_ts disabled`
+        // and `frag_discont`, each fragment's `tfdt` is the broadcast's time, so sound and
+        // picture are on one clock.
         args.extend(
             [
+                "-copyts",
                 "-f",
                 "mpegts",
                 "-analyzeduration",
@@ -225,8 +318,12 @@ impl Stage for AvDecodeStage {
                     "1",
                     "-q:v",
                     "5",
+                    "-avoid_negative_ts",
+                    "disabled",
                     "-f",
-                    "mpjpeg",
+                    "mp4",
+                    "-movflags",
+                    "frag_every_frame+empty_moov+default_base_moof+frag_discont",
                     "pipe:1",
                 ]
                 .map(String::from),
@@ -248,8 +345,14 @@ impl Stage for AvDecodeStage {
                     "48000",
                     "-c:a",
                     "pcm_s16le",
+                    "-avoid_negative_ts",
+                    "disabled",
                     "-f",
-                    "s16le",
+                    "mov",
+                    "-movflags",
+                    "empty_moov+default_base_moof+frag_discont",
+                    "-frag_duration",
+                    "20000",
                 ]
                 .map(String::from),
             );
@@ -275,12 +378,14 @@ impl Stage for AvDecodeStage {
             tail.clone(),
         )));
         let clock: Clock = Arc::default();
+        let pacer: SharedPacer = Arc::new(Mutex::new(Pacer::new(HOLD)));
         let picture_task = child.child.stdout.take().map(|out| {
             proc::AbortOnDrop(tokio::spawn(pictures(
                 out,
                 bus.clone(),
                 outputs[0].clone(),
                 clock.clone(),
+                pacer.clone(),
             )))
         });
         let sound_task = listener.map(|sock| {
@@ -289,17 +394,22 @@ impl Stage for AvDecodeStage {
                 bus.clone(),
                 outputs[usize::from(p.video)].clone(),
                 clock.clone(),
+                pacer.clone(),
             )))
         });
         ctx.note(
             serde_json::json!({"service":{"id":p.service,"name":p.name},"content":"broadcast"}),
         );
+        let _notes = proc::AbortOnDrop(tokio::spawn(note_pacer(pacer.clone(), ctx.clone())));
         let mut stdin = child.child.stdin.take().unwrap();
         let feed = async {
             loop {
                 match input.recv().await {
                     Ok(f) => {
-                        if let Payload::Ts { data, .. } = f.payload {
+                        if let Payload::Ts { data, gap, .. } = f.payload {
+                            if gap {
+                                proc::lock(&pacer).jump();
+                            }
                             *proc::lock(&clock) = Some(f.provenance);
                             stdin
                                 .write_all(&data)
@@ -307,7 +417,8 @@ impl Stage for AvDecodeStage {
                                 .map_err(|e| StageError::Failed(e.to_string()))?;
                         }
                     }
-                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                    // Transport lost here is a gap like one marked upstream.
+                    Err(broadcast::error::RecvError::Lagged(_)) => proc::lock(&pacer).jump(),
                     Err(broadcast::error::RecvError::Closed) => return Ok(()),
                 }
             }
@@ -342,6 +453,11 @@ impl Stage for AvDecodeStage {
             };
         }
         proc::reap(&mut child, "av_decode").await;
+        // What changed since the last tick.
+        let counters = proc::lock(&pacer).counters();
+        if counters != (0, 0) {
+            ctx.note(pacer_note(counters));
+        }
         result
     }
 }

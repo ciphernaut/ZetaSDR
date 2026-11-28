@@ -85,6 +85,7 @@ async fn probe(path: &Path) -> Result<HashSet<String>, String> {
     let decoders = names(listing(path, "-decoders").await?);
     for (flag, required) in [
         ("-demuxers", &["mpegts"][..]),
+        ("-muxers", &["mp4", "mov"][..]),
         ("-encoders", &["mjpeg", "pcm_s16le"][..]),
         ("-filters", &["scale", "yadif"][..]),
     ] {
