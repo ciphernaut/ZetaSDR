@@ -1,0 +1,15 @@
+#!/bin/sh
+# Test stand-in for ffmpeg, set through ZETA_HANDLER_FFMPEG: runs the first ffmpeg on PATH
+# with the same arguments. While the file named by $STALL_FILE exists and the arguments
+# encode a picture (`-c:v`), its stdout goes through stall.py, which holds it back for 1.5 s
+# in every 3 s; otherwise the real program replaces this one. The node passes STALL_FILE to
+# its programs only as ZETA_PLUGIN_ENV_STALL_FILE.
+real=$(command -v ffmpeg) || { echo "stall_ffmpeg: no ffmpeg on PATH" >&2; exit 127; }
+if [ -n "$STALL_FILE" ] && [ -e "$STALL_FILE" ]; then
+  for a in "$@"; do
+    if [ "$a" = "-c:v" ]; then
+      exec python3 -I "$(dirname "$0")/stall.py" "$real" "$@"
+    fi
+  done
+fi
+exec "$real" "$@"

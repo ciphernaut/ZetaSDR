@@ -1,0 +1,3 @@
+#!/bin/sh
+# Test stand-in for a DVB-T handler with a transport output: see fake_ts.py.
+exec python3 -I "$(dirname "$0")/fake_ts.py" "$@"

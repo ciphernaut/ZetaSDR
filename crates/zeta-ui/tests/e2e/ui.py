@@ -26,6 +26,7 @@ import itertools
 import json
 import os
 import re
+import shutil
 import socket
 import struct
 import subprocess
@@ -13823,14 +13824,72 @@ def stop_videos(url, secret):
             stop_job(url, secret, j["id"])
 
 
-def open_video_pane(page, job):
-    """Click the tag's thumbnail (once it locks) and wait for the full view."""
-    thumb = page.locator(f'#waterfall .job-tag[data-job="{job}"] canvas.video-thumb')
+def open_video_pane(page, job=None):
+    """Click the tag's thumbnail of video job `job` (once it locks), or with no job the pane's
+    tab (once it shows: a service's picture has no tag), and wait for the full view."""
     page.evaluate("window.zetaTest.poll()")
-    expect(thumb).to_be_visible(timeout=10_000)
-    expect(thumb).not_to_have_class(re.compile("nolock"), timeout=10_000)
-    thumb.click()
+    if job is None:
+        tab = pane_tab(page, "video")
+        expect(tab).to_be_visible(timeout=10_000)
+        tab.click()
+    else:
+        thumb = page.locator(f'#waterfall .job-tag[data-job="{job}"] canvas.video-thumb')
+        expect(thumb).to_be_visible(timeout=10_000)
+        expect(thumb).not_to_have_class(re.compile("nolock"), timeout=10_000)
+        thumb.click()
     expect(page.locator("html")).to_have_attribute("data-full", "video")
+
+
+# A stand-in multiplex: a `dvbt_decode` job on the `video` source run by the `ts_fake` handler
+# (ui.rs `fake_handlers`: zeta-ext's `fake_ts`, which ignores its IQ and serves
+# `modes/fixtures/tv-test.ts` in a loop on its transport output at the file's own bit rate).
+# Its services (`ZETA TEST 1` and `ZETA TEST 2` with H.264 pictures and sound, `ZETA RADIO`,
+# `ZETA SCRAMBLED`) are decoded by the node's ffmpeg, so these scenarios need one.
+MUX_SOURCE = "video"
+MUX_HANDLER = "ts_fake"
+
+
+def need_ffmpeg():
+    """Whether the host has ffmpeg; without one prints that the scenario is skipped."""
+    if shutil.which("ffmpeg"):
+        return True
+    print("scenario skipped: ffmpeg is not installed", flush=True)
+    return False
+
+
+def start_multiplex(page, url, secret):
+    """Log in showing the `video` source and start a stand-in multiplex there; its job id, once
+    its context lists the services (the node reads them from the transport stream)."""
+    select_source(page, url, secret, MUX_SOURCE)
+    reply = try_op(url, secret, {
+        "op": "job_start", "kind": "dvbt_decode", "source": MUX_SOURCE,
+        "center_hz": VIDEO_CENTER_HZ, "bandwidth_hz": VIDEO_BAND_HZ, "deviation_hz": None,
+        "sideband": None, "elastic": False, "replace": [], "handler": MUX_HANDLER})
+    assert reply.get("result") == "job", reply
+    job = reply["value"]
+
+    def services():
+        record = next((j for j in http_json(url, secret, "/op", {"op": "job_list"})["value"]
+                       if j["id"] == job), None)
+        listed = ((record or {}).get("context") or {}).get("ts", {}).get("services")
+        return isinstance(listed, list) and listed
+
+    try:
+        wait_until(services, 20, f"multiplex {job} lists its services")
+    except BaseException:
+        stop_job(url, secret, job)
+        raise
+    return job
+
+
+def attach_service(url, secret, multiplex, name="ZETA TEST 1", **picture):
+    """`job_attach kind: service` of `name` on `multiplex`, its picture `{width, rate}` from
+    `picture` when given (else the node's default); the service job's id."""
+    reply = try_op(url, secret, {
+        "op": "job_attach", "kind": "service", "job": multiplex, "service": name,
+        "picture": picture or None, "sound": None, "language": None, "stream": None})
+    assert reply.get("result") == "job", reply
+    return reply["value"]
 
 
 def scenario_video_thumbnail_rides_the_tag(page, url, secret):
@@ -13934,6 +13993,30 @@ def scenario_video_feed_stopping_falls_back_to_the_next(page, url, secret):
         assert not errors, f"page errors {errors}"
     finally:
         stop_videos(url, secret)
+
+
+def scenario_a_service_shows_a_moving_picture(page, url, secret):
+    # A multiplex's service on the Video pane: its picture keeps coming, 20 frames within 5 s
+    # of the first (the fixture runs at 25 frames a second).
+    if not need_ffmpeg():
+        return
+    errors = page_errors(page)
+    mux = start_multiplex(page, url, secret)
+    service = None
+    try:
+        service = attach_service(url, secret, mux)
+        open_video_pane(page)
+        expect(page.locator("#video canvas.video-main")).to_have_attribute(
+            "data-job", service, timeout=10_000)
+        page.wait_for_function("() => window.zetaVideo.drawn > 0", timeout=15_000)
+        first = page.evaluate("window.zetaVideo.drawn")
+        page.wait_for_function("(n) => window.zetaVideo.drawn >= n", arg=first + 20,
+                               timeout=5_000)
+        assert not errors, f"page errors {errors}"
+    finally:
+        if service:
+            stop_job(url, secret, service)
+        stop_job(url, secret, mux)
 
 
 def scenario_decode_video_greys_when_the_box_is_too_wide(page, url, secret):

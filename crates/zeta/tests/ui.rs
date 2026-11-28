@@ -15,7 +15,8 @@
 //! 106.1 MHz, 480 kHz; see [`rds_fixture`]), and `--modes-dir` holding the
 //! `fake_pos` program row (zeta-ext's `fake_lines`, printing two fixes of one sonde 2 s into a
 //! job; see [`fake_pos_row`]), `--handlers-dir` holding `alt`, a second handler of
-//! `aprs_decode` with no packet output (see [`fake_handlers`]), and `--sets-dir` holding
+//! `aprs_decode` with no packet output, and `ts_fake`, a stand-in multiplex for `dvbt_decode`
+//! (see [`fake_handlers`]), and `--sets-dir` holding
 //! [`fake_sets`]' `two_sources`, and
 //! `kiwi`, a KiwiSDR on 127.0.0.1 (zeta-source-kiwi's `FakeKiwi`, see [`start_fake_kiwi`]),
 //! whose waterfall draws [`KIWI_CARRIERS`] where they sit in the view asked (their
@@ -956,6 +957,12 @@ const ALT_BLE_LINES: &str = "\
 ///   channel at 2 MHz.
 /// - `quiet` is a third handler of `fake_pair` whose lines file is empty: it never prints, a
 ///   silent sibling (plan 43).
+/// - `ts_fake` is a stand-in multiplex (plan 50): OnAir's `dvbt_decode` entry run by
+///   zeta-ext's `fake_ts` (pinned with `ZETA_HANDLER_FAKE_TS`), its arguments only
+///   `--ts-port $ts_port` and its input at 8 MHz (the `video` source's rate, so the channel
+///   reaches it unresampled), which drops its IQ, prints OnAir's `locked` line and serves
+///   `modes/fixtures/tv-test.ts` in a loop on the transport output at the file's own rate.
+///   A job names it (`handler: ts_fake`).
 fn fake_handlers(dir: &Path) -> PathBuf {
     let handlers = dir.join("handlers");
     std::fs::create_dir_all(&handlers).expect("create handlers dir");
@@ -1020,6 +1027,25 @@ fn fake_handlers(dir: &Path) -> PathBuf {
     // embedded one of its id: this one keeps only OnAir's ADS-B entry.
     let mut onair: serde_json::Value =
         serde_json::from_str(include_str!("../../../handlers/onair.json")).expect("onair.json");
+    let mut dvbt = onair["modes"]["dvbt_decode"].clone();
+    assert!(
+        dvbt["transport"].is_object(),
+        "onair.json's DVB-T entry has a transport"
+    );
+    dvbt["args"] = serde_json::json!(["--ts-port", "$ts_port"]);
+    dvbt["input"]["rate_hz"] = serde_json::json!(8_000_000);
+    let ts_fake = serde_json::json!({
+        "id": "ts_fake",
+        "name": "Stand-in multiplex (UI tests)",
+        "programs": ["fake_ts"],
+        "install": {"url": "https://example.invalid/ts_fake"},
+        "modes": {"dvbt_decode": dvbt}
+    });
+    std::fs::write(
+        handlers.join("ts_fake.json"),
+        serde_json::to_string_pretty(&ts_fake).unwrap(),
+    )
+    .expect("write ts_fake.json");
     onair["modes"]
         .as_object_mut()
         .expect("onair.json modes")
@@ -1336,6 +1362,8 @@ impl Nodes {
         let sets = sets.to_str().expect("sets path is UTF-8");
         let fake_lines = repo_root().join("crates/zeta-ext/tests/fake_lines");
         let fake_lines = fake_lines.to_str().expect("fake_lines path is UTF-8");
+        let fake_ts = repo_root().join("crates/zeta-ext/tests/fake_ts");
+        let fake_ts = fake_ts.to_str().expect("fake_ts path is UTF-8");
         // adsb_decode's program pinned to the test stand-in, so the mode is ready whether or
         // not the host has dump1090 (a CI runner has none; the ADS-B width scenario needs it).
         let fake_dump1090 = repo_root().join("crates/zeta-ext/tests/fake_dump1090");
@@ -1393,6 +1421,7 @@ impl Nodes {
             &["--stt-socket", sock],
             &[
                 ("ZETA_HANDLER_FAKE_LINES", fake_lines),
+                ("ZETA_HANDLER_FAKE_TS", fake_ts),
                 ("ZETA_HANDLER_DUMP1090", fake_dump1090),
                 // OnAir stays unavailable whatever this host has installed, so the
                 // scenarios see the same handlers everywhere.
