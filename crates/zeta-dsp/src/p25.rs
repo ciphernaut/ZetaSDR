@@ -56,6 +56,14 @@
 //!   remembered, unconfirmed. On the air (a trunked network's data channels, 28 November
 //!   2026) header blocks pass their check, confirmed data and responses among them, the
 //!   responses' status counting up by one as an acknowledged sequence would.
+//! - **The packet data blocks** (no published description to hand): the rate 3/4 trellis
+//!   (`TRELLIS_THREE_QUARTER`, `POINT_WORDS`), the confirmed block's 9-bit check
+//!   (`crc9`, CRC-9 with `x^9 + x^6 + x^4 + x^3 + 1`, inverted) and the packet's CRC-32
+//!   (`pdu_crc32`, the standard polynomial, inverted, bits most significant first) were
+//!   taken from sdrangel's `dvp25` (GPL-3; its `block34Decode`, `packetCrc` and `dvcrc`,
+//!   which credit OP25, MMDVMHost and DSD-FME). The rate 3/4 blocks use the same point
+//!   interleave as the rate 1/2 header, which is checked against the air. On the air the
+//!   confirmed packets' blocks pass both their 9-bit and the packet CRC-32 checks.
 //!
 //! **The signal.** 4800 dibits/s, C4FM at ±1800 and ±600 Hz ([`crate::fsk4`]). Each data
 //! unit starts with the 24-dibit frame sync and the 32-dibit NID. From the sync's first
@@ -77,11 +85,15 @@
 //!   through Reed-Solomon (24,12,13), its hexbits in pairs as 12 Golay (24,12,8) words,
 //!   then 20 null bits.
 //! - **TSDU** (`0x7`) is reported by its NID and not parsed.
-//! - **PDU** (`0xC`): blocks of 196 bits, each 12 octets through a rate 1/2 trellis code
-//!   (48 dibits and a flushing zero dibit, 49 points of 4 bits, 4 states) and an interleave
-//!   of the points. Only the first, the header block, is read: its format, service access
-//!   point, MFID, logical link ID, direction and block count, under a 16-bit check. The
-//!   data blocks after it are skipped.
+//! - **PDU** (`0xC`): blocks of 196 bits. The header block is 12 octets through a rate 1/2
+//!   trellis code (48 dibits and a flushing zero dibit, 49 points of 4 bits, 4 states) and
+//!   an interleave of the points: its format, service access point, MFID, logical link ID,
+//!   direction, block count, pad and offset, under a 16-bit check. The data blocks follow in
+//!   the same transmission, and are decoded by the packet's kind: a confirmed packet's
+//!   through a rate 3/4 trellis (48 tribits and a flushing zero, 8 states; a block serial
+//!   number and a 9-bit check, then 16 octets of payload), an unconfirmed packet's through
+//!   the rate 1/2 code (12 octets of payload). The blocks are joined, the trailing four
+//!   octets checked as the packet's CRC-32.
 //!
 //! **An IMBE frame** (88 bits as vectors `u0`–`u7` of 12, 12, 12, 12, 11, 11, 11 and 7
 //! bits) is four Golay (23,12) words, three Hamming (15,11) words and `u7` bare: 144 bits.
@@ -156,8 +168,16 @@ const TDULC_DIBITS: usize = 216;
 const PDU_HEADER_DIBITS: usize = 158;
 /// Bits of a data block on the air: 49 points of 4 bits.
 const PDU_BLOCK_BITS: usize = 196;
+/// Octets a rate 1/2 block carries: the header, and an unconfirmed data block.
 const PDU_BLOCK_OCTETS: usize = 12;
-/// Points of a rate 1/2 block: 48 dibits of data and the flushing one.
+/// Octets a rate 3/4 block carries: a confirmed data block (a serial number and a 9-bit
+/// check, then 16 octets of payload).
+const PDU_BLOCK34_OCTETS: usize = 18;
+/// Payload octets a confirmed data block carries, after its serial number and check.
+const PDU_CONFIRMED_PAYLOAD: usize = 16;
+/// The most data blocks a header may claim that the framer will wait for and read.
+const PDU_MAX_BLOCKS: usize = 64;
+/// Points of a rate 1/2 or 3/4 block: 48 dibits or tribits of data and the flushing one.
 const TRELLIS_POINTS: usize = 49;
 /// The rate 1/2 trellis: the 4 bits sent (two dibits, the first above) for each state (the
 /// dibit before, 0 at the block's start) and input dibit.
@@ -166,6 +186,24 @@ const TRELLIS_HALF: [[u8; 4]; 4] = [
     [0xE, 0x0, 0xD, 0x3],
     [0x9, 0x7, 0xA, 0x4],
     [0x5, 0xB, 0x6, 0x8],
+];
+/// The rate 3/4 trellis (TIA-102.BAAA 7.5): the constellation point (0..16) sent for each
+/// state (the tribit before, 0 at the block's start) and input tribit; the point's 4 bits
+/// are [`POINT_WORDS`]. Taken from sdrangel's `dvp25` (MMDVMHost's `P25Trellis` tables).
+const TRELLIS_THREE_QUARTER: [[u8; 8]; 8] = [
+    [0, 8, 4, 12, 2, 10, 6, 14],
+    [4, 12, 2, 10, 6, 14, 0, 8],
+    [1, 9, 5, 13, 3, 11, 7, 15],
+    [5, 13, 3, 11, 7, 15, 1, 9],
+    [3, 11, 7, 15, 1, 9, 5, 13],
+    [7, 15, 1, 9, 5, 13, 3, 11],
+    [2, 10, 6, 14, 0, 8, 4, 12],
+    [6, 14, 0, 8, 4, 12, 2, 10],
+];
+/// The 4 bits of each rate 3/4 constellation point (dibit +3 = 01, +1 = 00, -1 = 10,
+/// -3 = 11).
+const POINT_WORDS: [u8; 16] = [
+    0x2, 0xA, 0x7, 0xF, 0xE, 0x6, 0xB, 0x3, 0xD, 0x5, 0x8, 0x0, 0x1, 0x9, 0x4, 0xC,
 ];
 const STATUS_PERIOD: usize = 36;
 /// The status symbol of a radio talking direct ("unknown, use for talk-around").
@@ -330,6 +368,12 @@ pub struct PacketHeader {
     pub confirm: bool,
     /// Data blocks that follow the header, 7 bits.
     pub blocks: u8,
+    /// Padding octets at the end of the reassembled payload, before the packet check, 5
+    /// bits (`0` in a header that carries no data blocks).
+    pub pad: u8,
+    /// The data header offset, 6 bits: secondary headers (an extended address, an
+    /// encryption sync) that the payload begins with, counted in blocks.
+    pub offset: u8,
 }
 
 impl PacketHeader {
@@ -347,6 +391,12 @@ impl PacketHeader {
             },
             status,
         ))
+    }
+
+    /// The packet asks for confirmed delivery: its data blocks are rate 3/4 and carry a
+    /// block serial number and a check, and its payload is 16 octets a block.
+    pub fn confirmed(&self) -> bool {
+        self.format == PDU_FORMAT_CONFIRMED && self.confirm
     }
 }
 
@@ -420,9 +470,15 @@ pub enum P25Unit {
     Terminator { lc: Option<LinkControl> },
     /// A trunking signalling unit (not parsed).
     Trunking,
-    /// A packet data unit: its header block, `None` when the block's check fails. The
-    /// data blocks after it are not read.
-    Packet(Option<PacketHeader>),
+    /// A packet data unit: its header block (`None` when the header's check fails), and the
+    /// payload its data blocks carry, reassembled and checked against the packet's CRC-32
+    /// (`None` when the header fails, claims no data blocks, or a block or the packet check
+    /// fails). The payload still holds any secondary headers and the trailing pad octets;
+    /// the packet CRC-32 is stripped.
+    Packet {
+        header: Option<PacketHeader>,
+        data: Option<Vec<u8>>,
+    },
     /// A DUID no data unit is defined for.
     Other(u8),
 }
@@ -485,18 +541,37 @@ impl P25Framer {
             }
             let at = self.buf[start].at;
             if duid == DUID_PDU {
-                // The header block only: the data blocks are left to the sync search.
+                // The header block, then (when it decodes) its data blocks. A PDU is one
+                // transmission: one sync and NID, then the blocks, status symbols running
+                // on through them all. Read the header first to learn how many blocks.
                 if self.buf.len() < start + PDU_HEADER_DIBITS {
                     pos = start;
                     break;
                 }
-                let bits = info_bits(&self.buf[start..start + PDU_HEADER_DIBITS]);
-                let hard: Vec<u8> = bits[HEADER_BITS..]
-                    .iter()
-                    .map(|&b| u8::from(b >= 128))
-                    .collect();
-                out.push((at, nac, P25Unit::Packet(packet_header(&hard))));
-                pos = start + PDU_HEADER_DIBITS;
+                let hard =
+                    |bits: &[u8]| -> Vec<u8> { bits.iter().map(|&b| u8::from(b >= 128)).collect() };
+                let hbits = info_bits(&self.buf[start..start + PDU_HEADER_DIBITS]);
+                let header = packet_header(&hard(&hbits[HEADER_BITS..]));
+                let blocks = header
+                    .map(|h| usize::from(h.blocks).min(PDU_MAX_BLOCKS))
+                    .unwrap_or(0);
+                if blocks == 0 {
+                    out.push((at, nac, P25Unit::Packet { header, data: None }));
+                    pos = start + PDU_HEADER_DIBITS;
+                    continue;
+                }
+                // Enough raw dibits for the sync, NID and all blocks, status among them.
+                let info = HEADER_BITS / 2 + PDU_BLOCK_BITS / 2 * (1 + blocks);
+                let raw = raw_for_info(info);
+                if self.buf.len() < start + raw {
+                    pos = start;
+                    break;
+                }
+                let bits = info_bits(&self.buf[start..start + raw]);
+                let h = header.expect("blocks > 0 only when the header decoded");
+                let data = packet_payload(&h, &hard(&bits[HEADER_BITS..]));
+                out.push((at, nac, P25Unit::Packet { header, data }));
+                pos = start + raw;
                 continue;
             }
             let Some(len) = unit_dibits(duid) else {
@@ -717,6 +792,8 @@ fn packet_header(bits: &[u8]) -> Option<PacketHeader> {
         outbound: o[0] & 0x20 != 0,
         confirm: o[0] & 0x40 != 0,
         blocks: o[6] & 0x7F,
+        pad: o[7] & 0x1F,
+        offset: o[9] & 0x3F,
     })
 }
 
@@ -729,6 +806,8 @@ fn packet_octets(h: &PacketHeader) -> [u8; PDU_BLOCK_OCTETS] {
     o[2] = h.mfid;
     o[3..6].copy_from_slice(&h.llid.to_be_bytes()[1..]);
     o[6] = 0x80 | (h.blocks & 0x7F);
+    o[7] = h.pad & 0x1F;
+    o[9] = h.offset & 0x3F;
     let check = packet_check(&o[..10]);
     o[10..].copy_from_slice(&check.to_be_bytes());
     o
@@ -754,13 +833,217 @@ fn trellis_block(octets: &[u8; PDU_BLOCK_OCTETS]) -> Vec<u8> {
     bits
 }
 
+/// The raw dibits (status symbols among them) that hold `info` information dibits from a
+/// unit's sync, status falling on every 36th raw dibit.
+fn raw_for_info(info: usize) -> usize {
+    let (mut got, mut i) = (0usize, 0usize);
+    while got < info {
+        if i % STATUS_PERIOD != STATUS_PERIOD - 1 {
+            got += 1;
+        }
+        i += 1;
+    }
+    i
+}
+
+/// A confirmed data block's 18 octets from its 196 hard bits: the points in the coder's
+/// order, the most likely path through the rate 3/4 trellis (Viterbi over the points'
+/// Hamming distances, from state 0 to the flushing tribit's state 0), then the 9-bit check
+/// over the block serial number and the 16 payload octets. `None` when the check fails.
+fn block34_octets(bits: &[u8]) -> Option<[u8; PDU_BLOCK34_OCTETS]> {
+    if bits.len() < PDU_BLOCK_BITS {
+        return None;
+    }
+    let point = |j: usize| {
+        let at = 4 * block_point(j);
+        bits[at..at + 4].iter().fold(0u8, |w, &b| w << 1 | (b & 1))
+    };
+    const FAR: u32 = u32::MAX / 2;
+    let mut cost = [0u32; 8];
+    cost[1..].fill(FAR);
+    let mut from = [[0u8; 8]; TRELLIS_POINTS];
+    for (j, back) in from.iter_mut().enumerate() {
+        let got = point(j);
+        let mut next = [FAR; 8];
+        for (state, row) in TRELLIS_THREE_QUARTER.iter().enumerate() {
+            for (tribit, &pt) in row.iter().enumerate() {
+                let c = cost[state] + (POINT_WORDS[usize::from(pt)] ^ got).count_ones();
+                if c < next[tribit] {
+                    next[tribit] = c;
+                    back[tribit] = state as u8;
+                }
+            }
+        }
+        cost = next;
+    }
+    let mut tribits = [0u8; TRELLIS_POINTS];
+    let mut state = 0u8;
+    for j in (0..TRELLIS_POINTS).rev() {
+        tribits[j] = state;
+        state = from[j][usize::from(state)];
+    }
+    let mut o = [0u8; PDU_BLOCK34_OCTETS];
+    for (t, &tri) in tribits[..TRELLIS_POINTS - 1].iter().enumerate() {
+        for b in 0..3 {
+            let bit = 3 * t + b;
+            o[bit / 8] |= (tri >> (2 - b) & 1) << (7 - bit % 8);
+        }
+    }
+    let want = u16::from(o[0] & 1) << 8 | u16::from(o[1]);
+    (crc9(&confirmed_covered(&o)) == want).then_some(o)
+}
+
+/// The bits a confirmed block's 9-bit check covers: the 7-bit block serial number (the top
+/// of the first octet) and the 16 payload octets, the two check bits between them left out.
+fn confirmed_covered(o: &[u8; PDU_BLOCK34_OCTETS]) -> Vec<u8> {
+    let mut covered = Vec::with_capacity(7 + 8 * PDU_CONFIRMED_PAYLOAD);
+    for i in 0..7 {
+        covered.push(o[0] >> (7 - i) & 1);
+    }
+    for &byte in &o[2..] {
+        for b in (0..8).rev() {
+            covered.push(byte >> b & 1);
+        }
+    }
+    covered
+}
+
+/// The 9-bit check of a confirmed data block: CRC-9 with `x^9 + x^6 + x^4 + x^3 + 1`, no
+/// initial value, inverted (sdrangel's `dvcrc` `dmr9`, as MMDVMHost has it).
+fn crc9(bits: &[u8]) -> u16 {
+    let mut crc = 0u16;
+    for &bit in bits {
+        let fb = (crc >> 8 & 1) ^ u16::from(bit & 1);
+        crc = crc << 1 & 0x1FF;
+        if fb != 0 {
+            crc ^= 0x059;
+        }
+    }
+    crc ^ 0x1FF
+}
+
+/// A packet's CRC-32 over its reassembled data but the last four octets: `x^32 + x^26 +
+/// … + 1` (the standard polynomial `0x04C11DB7`), no initial value, inverted, bits most
+/// significant first.
+fn pdu_crc32(bytes: &[u8]) -> u32 {
+    let mut crc = 0u32;
+    for &b in bytes {
+        for j in 0..8 {
+            let fb = ((crc >> 31) ^ (u32::from(b) >> (7 - j))) & 1;
+            crc <<= 1;
+            if fb != 0 {
+                crc ^= 0x04C1_1DB7;
+            }
+        }
+    }
+    crc ^ 0xFFFF_FFFF
+}
+
+/// The payload a PDU's data blocks carry, from the unit's information bits after the sync
+/// and NID (the header block first, then the data blocks). Each block is decoded by its
+/// rate — rate 3/4 and 16 payload octets for a confirmed packet, rate 1/2 and 12 for an
+/// unconfirmed one — and the blocks are joined and checked against the trailing CRC-32,
+/// which is then dropped. `None` when a block or the packet check fails. The pad octets and
+/// any secondary headers stay in: the caller reads them with the header's `pad` and
+/// `offset`.
+fn packet_payload(h: &PacketHeader, body: &[u8]) -> Option<Vec<u8>> {
+    let blocks = usize::from(h.blocks).min(PDU_MAX_BLOCKS);
+    if blocks == 0 {
+        return None;
+    }
+    let mut data = Vec::new();
+    for k in 1..=blocks {
+        let at = PDU_BLOCK_BITS * k;
+        let blk = body.get(at..at + PDU_BLOCK_BITS)?;
+        if h.confirmed() {
+            data.extend_from_slice(&block34_octets(blk)?[2..]);
+        } else {
+            data.extend_from_slice(&trellis_octets(blk)?);
+        }
+    }
+    let n = data.len();
+    if n < 4 {
+        return None;
+    }
+    let got = u32::from_be_bytes(data[n - 4..].try_into().ok()?);
+    (pdu_crc32(&data[..n - 4]) == got).then(|| {
+        data.truncate(n - 4);
+        data
+    })
+}
+
+/// A confirmed data block's 196 bits on the air from its 18 octets: 48 tribits and a
+/// flushing zero tribit through the rate 3/4 trellis, each point put where the interleave
+/// sends it.
+fn trellis_block34(octets: &[u8; PDU_BLOCK34_OCTETS]) -> Vec<u8> {
+    let tribit = |t: usize| -> usize {
+        (0..3).fold(0usize, |v, b| {
+            let bit = 3 * t + b;
+            v << 1 | usize::from(octets[bit / 8] >> (7 - bit % 8) & 1)
+        })
+    };
+    let mut bits = vec![0u8; PDU_BLOCK_BITS];
+    let mut state = 0usize;
+    for t in 0..TRELLIS_POINTS {
+        let tri = if t < TRELLIS_POINTS - 1 { tribit(t) } else { 0 };
+        let word = POINT_WORDS[usize::from(TRELLIS_THREE_QUARTER[state][tri])];
+        let at = 4 * block_point(t);
+        for (k, b) in bits[at..at + 4].iter_mut().enumerate() {
+            *b = word >> (3 - k) & 1;
+        }
+        state = tri;
+    }
+    bits
+}
+
+/// A confirmed data block's 18 octets carrying `payload` (16 octets): the block serial
+/// number, the 9-bit check, then the payload.
+fn confirmed_block(dbsn: u8, payload: &[u8; PDU_CONFIRMED_PAYLOAD]) -> [u8; PDU_BLOCK34_OCTETS] {
+    let mut o = [0u8; PDU_BLOCK34_OCTETS];
+    o[0] = (dbsn & 0x7F) << 1;
+    o[2..].copy_from_slice(payload);
+    let c = crc9(&confirmed_covered(&o));
+    o[0] |= (c >> 8) as u8 & 1;
+    o[1] = c as u8;
+    o
+}
+
 /// A packet data unit as dibits: its header block, then `header.blocks` data blocks of
-/// pseudo-random bits ([`control_fill`]; nothing here reads a data block).
+/// pseudo-random bits ([`control_fill`]), which carry no valid payload. For the header
+/// alone; [`encode_packet_data`] builds one whose blocks carry a payload.
 pub fn encode_packet(nac: u16, header: PacketHeader) -> Vec<u8> {
     let mut bits = header_bits(nac, DUID_PDU);
     bits.extend(trellis_block(&packet_octets(&header)));
     let fill = usize::from(header.blocks) * PDU_BLOCK_BITS;
     bits.extend(control_fill(nac, header.llid, fill));
+    let n = bits.len();
+    unit_symbols(bits, n, STATUS_IDLE)
+}
+
+/// A confirmed packet data unit carrying `payload` as dibits: the header (its `blocks` and
+/// `pad` set to fit the payload), then confirmed data blocks of `payload`, the pad, and the
+/// packet CRC-32. For tests.
+pub fn encode_packet_data(nac: u16, header: PacketHeader, payload: &[u8]) -> Vec<u8> {
+    let blocks = (payload.len() + 4).div_ceil(PDU_CONFIRMED_PAYLOAD).max(1);
+    let cap = blocks * PDU_CONFIRMED_PAYLOAD;
+    let pad = cap - 4 - payload.len();
+    let header = PacketHeader {
+        format: PDU_FORMAT_CONFIRMED,
+        confirm: true,
+        blocks: blocks as u8,
+        pad: pad as u8,
+        ..header
+    };
+    let mut m = payload.to_vec();
+    m.resize(cap - 4, 0);
+    m.extend_from_slice(&pdu_crc32(&m).to_be_bytes());
+    let mut bits = header_bits(nac, DUID_PDU);
+    bits.extend(trellis_block(&packet_octets(&header)));
+    for (i, chunk) in m.chunks(PDU_CONFIRMED_PAYLOAD).enumerate() {
+        let mut p = [0u8; PDU_CONFIRMED_PAYLOAD];
+        p.copy_from_slice(chunk);
+        bits.extend(trellis_block34(&confirmed_block(i as u8, &p)));
+    }
     let n = bits.len();
     unit_symbols(bits, n, STATUS_IDLE)
 }
@@ -2079,6 +2362,8 @@ mod tests {
             outbound: false,
             confirm: false,
             blocks: 2,
+            pad: 0,
+            offset: 0,
         }
     }
 
@@ -2093,18 +2378,80 @@ mod tests {
             outbound: true,
             confirm: true,
             blocks: 0,
+            pad: 0,
+            offset: 0,
         };
         for invert in [false, true] {
+            // packet()'s two data blocks are pseudo-random, so the packet check fails and
+            // its payload is None; the header still decodes and the blocks are consumed.
             let mut dibits = encode_packet(NAC, packet());
             dibits.extend(encode_packet(NAC, confirmed));
             let units = receive(&on_air(&dibits, invert), &mut P25Framer::new());
             let got: Vec<(u16, P25Unit)> = units.into_iter().map(|u| (u.1, u.2)).collect();
             let want = vec![
-                (NAC, P25Unit::Packet(Some(packet()))),
-                (NAC, P25Unit::Packet(Some(confirmed))),
+                (
+                    NAC,
+                    P25Unit::Packet {
+                        header: Some(packet()),
+                        data: None,
+                    },
+                ),
+                (
+                    NAC,
+                    P25Unit::Packet {
+                        header: Some(confirmed),
+                        data: None,
+                    },
+                ),
             ];
             assert_eq!(got, want, "invert {invert}");
         }
+    }
+
+    #[test]
+    fn a_confirmed_packet_gives_back_its_payload() {
+        // A payload that spans three confirmed blocks (48 octets hold 44 of payload plus the
+        // 4-octet packet check): its bytes come back, and a one-bit flip in a block fails the
+        // packet's check so nothing is reported as its payload.
+        let payload: Vec<u8> = (0..40u8)
+            .map(|i| i.wrapping_mul(7).wrapping_add(3))
+            .collect();
+        for invert in [false, true] {
+            let dibits = encode_packet_data(NAC, packet(), &payload);
+            let units = receive(&on_air(&dibits, invert), &mut P25Framer::new());
+            assert_eq!(units.len(), 1, "invert {invert}: {units:?}");
+            let P25Unit::Packet { header, data } = &units[0].2 else {
+                panic!("not a packet: {:?}", units[0].2);
+            };
+            let h = header.expect("header decodes");
+            assert!(h.confirmed() && h.blocks == 3, "{h:?}");
+            // The payload, then one pad octet, with the CRC-32 stripped.
+            let data = data.as_ref().expect("payload decodes and checks");
+            assert_eq!(&data[..payload.len()], &payload[..], "invert {invert}");
+            assert_eq!(data.len(), payload.len() + usize::from(h.pad));
+        }
+    }
+
+    #[test]
+    fn a_damaged_confirmed_block_drops_the_payload() {
+        let payload: Vec<u8> = (0..30u8).collect();
+        let dibits = encode_packet_data(NAC, packet(), &payload);
+        let mut iq = on_air(&dibits, false);
+        // Wipe the middle fifth of the transmission, well past the header: that destroys a
+        // data block's points beyond what its trellis and 9-bit check recover.
+        let n = iq.len();
+        for s in iq[2 * n / 5..3 * n / 5].iter_mut() {
+            *s = Complex::new(0.0, 0.0);
+        }
+        let units = receive(&iq, &mut P25Framer::new());
+        let P25Unit::Packet { header, data } = &units[0].2 else {
+            panic!("not a packet");
+        };
+        assert!(
+            header.is_some(),
+            "the header, before the damage, still decodes"
+        );
+        assert!(data.is_none(), "a damaged block must not yield a payload");
     }
 
     #[test]
