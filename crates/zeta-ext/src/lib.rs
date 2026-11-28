@@ -13,6 +13,7 @@ pub mod av_rows;
 pub mod av_trial;
 pub mod external;
 pub mod fmp4;
+pub mod follow;
 pub mod mcp_client;
 pub mod pacer;
 pub mod packet_parsers;
