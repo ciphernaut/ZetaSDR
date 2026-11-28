@@ -98,7 +98,7 @@ use tokio::io::AsyncWriteExt;
 use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::{broadcast, oneshot, watch};
 use zeta_core::port::{
-    AS_ASKED_PREFIX, GainInfo, IqBlock, PortError, PortStats, Starting, TransportInfo,
+    AS_ASKED_PREFIX, GainInfo, InputInfo, IqBlock, PortError, PortStats, Starting, TransportInfo,
     TransportPath, Tuning, link_speed, measured_line, measuring_line,
 };
 use zeta_core::types::{Capabilities, Claim, Depth, Hz, SourceId, Timestamp};
@@ -260,6 +260,9 @@ pub(crate) struct Snapshot {
     pub(crate) starting: Option<Starting>,
     /// Where the live worker's device is attached, from its hello.
     pub(crate) attachment: Option<String>,
+    /// The live worker's receive input and its options, from its hello, its
+    /// statuses that carry one and its `set_input` replies.
+    pub(crate) input: Option<InputInfo>,
 }
 
 impl Snapshot {
@@ -1373,6 +1376,7 @@ fn read_stdout(
                     s.transport_dropped = 0;
                     s.depth = h.depth.clone();
                     s.attachment = h.attachment.clone();
+                    s.input = h.input.clone();
                 }
                 let _ = tx.send((h, measuring));
             }
@@ -1401,6 +1405,10 @@ fn read_stdout(
                     s.stats = st.stats;
                     s.transport_dropped = st.transport_dropped;
                     s.depth = st.depth;
+                    // A status without one (an older child) leaves the hello's.
+                    if st.input.is_some() {
+                        s.input = st.input;
+                    }
                 }
             }
             Frame::Control(Control::Reply { reply, result }) => {

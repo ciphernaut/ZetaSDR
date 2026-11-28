@@ -9,7 +9,7 @@ use zeta_core::job::JobState;
 use zeta_core::node::{Node, NodeConfig};
 use zeta_core::ops::{JobKind, Op};
 use zeta_core::port::{
-    IqBlock, IqReceiver, Port, PortError, Sc16Block, Sc16Receiver, Tuning, sc16_to_cf32,
+    Input, IqBlock, IqReceiver, Port, PortError, Sc16Block, Sc16Receiver, Tuning, sc16_to_cf32,
 };
 use zeta_core::stage::{Backend, PassthroughStage, StageRegistry};
 use zeta_core::types::{Claim, Depth, Hz, SourceId};
@@ -1609,6 +1609,275 @@ async fn the_reader_runs_while_either_side_has_a_receiver() {
     );
     drop(raw);
     assert_deactivated(&dev).await;
+}
+
+// The receive input: a channel and an antenna port on it, switched by the
+// reader between reads.
+
+fn input(channel: u16, antenna: &str) -> Input {
+    Input {
+        channel,
+        antenna: antenna.into(),
+    }
+}
+
+/// Two channels with two antenna ports each, as SoapyUHD lists a B210's,
+/// streaming in real time. The mock starts on channel 0's last port, `RX2`.
+fn two_channel_mock() -> MockDevice {
+    MockDevice::hackrf_like()
+        .with_inputs(vec![vec!["TX/RX", "RX2"], vec!["TX/RX", "RX2"]])
+        .with_paced_reads()
+}
+
+/// A source on [`two_channel_mock`], tuned, with a block received, and the
+/// receiver that keeps its reader running.
+async fn two_channel_source(dev: MockDevice) -> (Arc<MockDevice>, Arc<SoapySource>, IqReceiver) {
+    let dev = Arc::new(dev);
+    let src = source(&dev);
+    let mut rx = src.subscribe();
+    src.tune(tuning(100_000_000, 1_000_000)).await.unwrap();
+    next_block(&mut rx).await;
+    (dev, src, rx)
+}
+
+/// A block sent after now: a receiver taken now sees none sent before.
+async fn a_new_block(src: &SoapySource) -> IqBlock {
+    next_block(&mut src.subscribe()).await
+}
+
+/// Whether `want` appears in `calls` in its order, other calls between.
+fn in_order(calls: &[String], want: &[&str]) -> bool {
+    let mut at = calls.iter();
+    want.iter().all(|w| at.any(|c| c == w))
+}
+
+#[tokio::test]
+async fn the_options_are_every_channel_and_antenna() {
+    let (_dev, src, _rx) = two_channel_source(two_channel_mock()).await;
+    let info = src.input().unwrap();
+    assert_eq!(
+        info.options,
+        [
+            input(0, "TX/RX"),
+            input(0, "RX2"),
+            input(1, "TX/RX"),
+            input(1, "RX2")
+        ]
+    );
+    assert_eq!(info.current, input(0, "RX2"));
+}
+
+#[tokio::test]
+async fn an_antenna_on_the_same_channel_does_not_reopen() {
+    let (dev, src, _rx) = two_channel_source(two_channel_mock()).await;
+    let restarts = src.stats().unwrap().restarts;
+    let from = dev.calls().len();
+    let info = src.set_input(input(0, "TX/RX")).await.unwrap();
+    assert_eq!(src.stats().unwrap().restarts, restarts);
+    assert_eq!(info.current, input(0, "TX/RX"));
+    assert_eq!(src.input().unwrap().current, input(0, "TX/RX"));
+    let since = &dev.calls()[from..];
+    assert!(
+        since.contains(&"select_input(0,TX/RX)".to_string()),
+        "{since:?}"
+    );
+    assert!(!since.iter().any(|c| c.starts_with("open_rx")), "{since:?}");
+    let on: Vec<(String, String)> = dev
+        .call_threads()
+        .into_iter()
+        .filter(|(c, _)| c.starts_with("select_input"))
+        .collect();
+    assert_eq!(on, [("select_input(0,TX/RX)".into(), "soapy-sdr0".into())]);
+    a_new_block(&src).await;
+}
+
+#[tokio::test]
+async fn another_channel_reopens_in_order() {
+    let (dev, src, _rx) = two_channel_source(two_channel_mock()).await;
+    let before = src.current();
+    let restarts = src.stats().unwrap().restarts;
+    let from = dev.calls().len();
+    let info = src.set_input(input(1, "RX2")).await.unwrap();
+    assert_eq!(info.current, input(1, "RX2"));
+    let since = dev.calls()[from..].to_vec();
+    assert!(
+        in_order(
+            &since,
+            &[
+                "drop",
+                "select_input(1,RX2)",
+                "set_sample_rate(1000000)",
+                "set_frequency(100000000)",
+                "set_gain(0)",
+                "open_rx(Cs8)",
+                "activate"
+            ]
+        ),
+        "{since:?}"
+    );
+    assert!(!since.contains(&"select_input_while_open".to_string()));
+    let b = a_new_block(&src).await;
+    assert_eq!(b.center_hz, Hz(100_000_000));
+    assert_eq!(src.stats().unwrap().restarts, restarts + 1);
+    assert_eq!(src.current(), before);
+    assert_eq!(src.input().unwrap().current, input(1, "RX2"));
+    assert!(src.fault().is_none());
+}
+
+/// A channel switch slower than the retune bound (the device's select taking
+/// 300 ms against a 200 ms bound, scaled down as the gain's timeout tests
+/// scale it) still gets its answer: an input change has its own, longer bound.
+#[tokio::test]
+async fn a_slow_switch_outlasting_the_retune_bound_still_answers() {
+    let dev = Arc::new(two_channel_mock());
+    let src = slow_source(&dev, 200);
+    let mut rx = src.subscribe();
+    src.tune(tuning(100_000_000, 1_000_000)).await.unwrap();
+    next_block(&mut rx).await;
+    dev.delay_next("select_input", 300);
+    let info = src.set_input(input(1, "RX2")).await.unwrap();
+    assert_eq!(info.current, input(1, "RX2"));
+    assert_eq!(src.input().unwrap().current, input(1, "RX2"));
+    assert!(src.fault().is_none(), "{:?}", src.fault());
+    a_new_block(&src).await;
+}
+
+#[tokio::test]
+async fn a_failed_switch_goes_back() {
+    let (dev, src, _rx) = two_channel_source(two_channel_mock()).await;
+    let from = dev.calls().len();
+    dev.fail_next("select_input", "no such port");
+    let e = src.set_input(input(1, "RX2")).await.unwrap_err();
+    assert!(
+        matches!(&e, PortError::Io(m) if m == "soapy select_input(1,RX2): no such port"),
+        "{e}"
+    );
+    assert_eq!(src.input().unwrap().current, input(0, "RX2"));
+    let since = dev.calls()[from..].to_vec();
+    assert!(
+        in_order(
+            &since,
+            &[
+                "select_input(1,RX2)",
+                "select_input(0,RX2)",
+                "set_sample_rate(1000000)",
+                "set_frequency(100000000)",
+                "open_rx(Cs8)",
+                "activate"
+            ]
+        ),
+        "{since:?}"
+    );
+    assert!(src.fault().is_none(), "{:?}", src.fault());
+    a_new_block(&src).await;
+}
+
+/// The way back fails too: the device is lost, as when a reopen fails, and the
+/// closed stream is not touched again.
+#[tokio::test]
+async fn a_failed_switch_that_cannot_go_back_loses_the_device() {
+    let (dev, src, _rx) = two_channel_source(two_channel_mock()).await;
+    dev.fail_next("select_input", "no such port");
+    dev.fail_next("select_input", "still no port");
+    let e = src.set_input(input(1, "RX2")).await.unwrap_err();
+    let want = "soapy select_input(1,RX2): no such port; \
+                back to ch 0 RX2: soapy select_input(0,RX2): still no port";
+    assert!(matches!(&e, PortError::Io(m) if m == want), "{e}");
+    assert_ended_at(&dev, "select_input(0,RX2)").await;
+    assert!(src.is_lost());
+    assert_eq!(src.fault().as_deref(), Some(want));
+    assert_eq!(src.input().unwrap().current, input(0, "RX2"));
+}
+
+#[tokio::test]
+async fn an_input_that_is_no_option_is_refused() {
+    let dev = Arc::new(two_channel_mock());
+    let src = source(&dev);
+    let e = src.set_input(input(2, "RX2")).await.unwrap_err();
+    assert!(
+        matches!(&e, PortError::Unsupported(m)
+            if m == "input ch 2 RX2: not one of ch 0 TX/RX, ch 0 RX2, ch 1 TX/RX, ch 1 RX2"),
+        "{e}"
+    );
+    let e = src.set_input_now(input(0, "LNAW")).unwrap_err();
+    assert!(matches!(&e, PortError::Unsupported(_)), "{e}");
+    assert!(dev.calls().is_empty(), "{:?}", dev.calls());
+}
+
+#[tokio::test]
+async fn an_input_with_no_reader_goes_to_the_device() {
+    let dev = Arc::new(two_channel_mock());
+    let src = source(&dev);
+    let info = src.set_input(input(1, "RX2")).await.unwrap();
+    assert_eq!(info.current, input(1, "RX2"));
+    assert_eq!(src.input().unwrap().current, input(1, "RX2"));
+    let on: Vec<(String, String)> = dev
+        .call_threads()
+        .into_iter()
+        .filter(|(c, _)| c.starts_with("select_input"))
+        .collect();
+    assert_eq!(on.len(), 1, "{on:?}");
+    assert_eq!(on[0].0, "select_input(1,RX2)");
+    assert_ne!(on[0].1, "soapy-sdr0", "on the caller's thread");
+    // The driver's `open` takes the same path.
+    let info = src.set_input_now(input(0, "TX/RX")).unwrap();
+    assert_eq!(info.current, input(0, "TX/RX"));
+    assert!(!dev.calls().contains(&"select_input_while_open".to_string()));
+}
+
+#[tokio::test]
+async fn an_input_after_a_queued_retune_keeps_both() {
+    let (_dev, src, _rx) = two_channel_source(two_channel_mock()).await;
+    let (tuned, switched) = tokio::join!(
+        src.tune(tuning(101_000_000, 2_000_000)),
+        src.set_input(input(1, "RX2"))
+    );
+    tuned.unwrap();
+    switched.unwrap();
+    assert_eq!(src.current(), Some(tuning(101_000_000, 2_000_000)));
+    assert_eq!(src.input().unwrap().current, input(1, "RX2"));
+    let b = a_new_block(&src).await;
+    assert_eq!(
+        (b.center_hz, b.sample_rate_hz),
+        (Hz(101_000_000), Hz(2_000_000))
+    );
+}
+
+#[tokio::test]
+async fn a_gain_the_new_channel_refuses_does_not_undo_the_switch() {
+    use zeta_source_soapy::device::SoapyDevice;
+    let dev = two_channel_mock().with_gain_range_on(1, 0.0, 30.0);
+    let (dev, src, _rx) = two_channel_source(dev).await;
+    src.set_gain(Some(60.0)).await.unwrap();
+    let from = dev.calls().len();
+    let info = src.set_input(input(1, "RX2")).await.unwrap();
+    assert_eq!(info.current, input(1, "RX2"));
+    let since = dev.calls()[from..].to_vec();
+    assert!(
+        in_order(
+            &since,
+            &["select_input(1,RX2)", "set_gain(60)", "open_rx(Cs8)"]
+        ),
+        "{since:?}"
+    );
+    let g = src.gain().unwrap();
+    assert_eq!(g.db, Some(dev.gain().unwrap()));
+    assert_eq!((g.db, g.min_db, g.max_db), (Some(0.0), 0.0, 30.0));
+    assert!(src.fault().is_none());
+    a_new_block(&src).await;
+}
+
+#[tokio::test]
+async fn a_device_with_one_input_has_none() {
+    let dev = Arc::new(MockDevice::hackrf_like());
+    let src = source(&dev);
+    assert_eq!(src.input(), None);
+    let e = src.set_input(input(0, "TX/RX")).await.unwrap_err();
+    assert!(
+        matches!(&e, PortError::Unsupported(m) if m == "source has one input"),
+        "{e}"
+    );
+    assert!(dev.calls().is_empty(), "{:?}", dev.calls());
 }
 
 #[test]

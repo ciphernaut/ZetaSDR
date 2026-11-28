@@ -3,7 +3,8 @@ use std::io::Cursor;
 use num_complex::Complex;
 use serde_json::json;
 use zeta_core::port::{
-    GainInfo, IqBlock, PortError, PortStats, Starting, TransportInfo, TransportPath, Tuning,
+    GainInfo, Input, InputInfo, IqBlock, PortError, PortStats, Starting, TransportInfo,
+    TransportPath, Tuning,
 };
 use zeta_core::types::{Capabilities, Claim, Depth, Hz, SampleFormat, Timestamp};
 use zeta_source_worker::wire::*;
@@ -88,13 +89,14 @@ fn control_messages_round_trip_in_the_spec_shape() {
                 transport: None,
                 depth: None,
                 attachment: Some("usb:2-1.4@5000".into()),
+                input: None,
             }),
             json!({"hello": {
-                "protocol": 3,
+                "protocol": 4,
                 "capabilities": serde_json::to_value(caps()).unwrap(),
                 "gain": serde_json::to_value(gain()).unwrap(),
                 "driver": "hackrf", "transport": null, "depth": null,
-                "attachment": "usb:2-1.4@5000"}}),
+                "attachment": "usb:2-1.4@5000", "input": null}}),
         ),
         (
             Control::Reply {
@@ -138,13 +140,15 @@ fn control_messages_round_trip_in_the_spec_shape() {
                 }),
                 transport_dropped: 0,
                 depth: Some(depth()),
+                input: None,
             }),
             json!({"status": {"fault": "unplugged",
                 "current": {"center_hz": 144800000, "bandwidth_hz": 12500},
                 "gain": null,
                 "stats": {"measured_rate_hz": 2000000, "overflows": 1, "timeouts": 2, "restarts": 3,
                     "tune_gaps": 4}, "transport_dropped": 0,
-                "depth": {"bits": 8, "lossless": false, "max_bandwidth_hz": {"measured": 30720000}}}}),
+                "depth": {"bits": 8, "lossless": false, "max_bandwidth_hz": {"measured": 30720000}},
+                "input": null}}),
         ),
     ];
     // The stats of an older worker, without `tune_gaps`, still load.
@@ -222,6 +226,7 @@ fn a_truncated_frame_is_an_error_and_a_clean_eof_is_none() {
             stats: None,
             transport_dropped: 0,
             depth: None,
+            input: None,
         })),
     )
     .unwrap();
@@ -316,6 +321,7 @@ fn hello_carries_the_transport_and_reads_without_it() {
         }),
         depth: None,
         attachment: None,
+        input: None,
     };
     let v = serde_json::to_value(Control::Hello(h.clone())).unwrap();
     assert_eq!(
@@ -337,10 +343,10 @@ fn hello_carries_the_transport_and_reads_without_it() {
 }
 
 #[test]
-fn a_protocol_3_hello_round_trips() {
-    // Protocol 3: the ring's format is `cf32` or `sc16`, beside the depth and
-    // the attachment the hello gained before it.
-    assert_eq!(PROTOCOL, 3);
+fn a_protocol_4_hello_round_trips() {
+    // Protocol 4: the hello names the receive input, beside the ring's format,
+    // the depth and the attachment.
+    assert_eq!(PROTOCOL, 4);
     let h = Hello {
         protocol: PROTOCOL,
         capabilities: caps(),
@@ -353,15 +359,18 @@ fn a_protocol_3_hello_round_trips() {
         }),
         depth: Some(depth()),
         attachment: Some("usb:2-1.4@5000".into()),
+        input: Some(two_inputs()),
     };
     let shape = json!({"hello": {
-        "protocol": 3,
+        "protocol": 4,
         "capabilities": serde_json::to_value(caps()).unwrap(),
         "gain": serde_json::to_value(gain()).unwrap(),
         "driver": "uhd",
         "transport": {"path": "shm", "format": "sc16", "ring_bytes": 65011776},
         "depth": {"bits": 8, "lossless": false, "max_bandwidth_hz": {"measured": 30720000}},
-        "attachment": "usb:2-1.4@5000"}});
+        "attachment": "usb:2-1.4@5000",
+        "input": {"current": {"channel": 0, "antenna": "TX/RX"},
+            "options": [{"channel": 0, "antenna": "TX/RX"}, {"channel": 1, "antenna": "RX2"}]}}});
     let c = Control::Hello(h);
     assert_eq!(serde_json::to_value(&c).unwrap(), shape);
     let mut buf = Vec::new();
@@ -370,6 +379,95 @@ fn a_protocol_3_hello_round_trips() {
         Some(Frame::Control(back)) => assert_eq!(back, c),
         other => panic!("expected the hello, got {other:?}"),
     }
+}
+
+fn two_inputs() -> InputInfo {
+    let a = |channel, antenna: &str| Input {
+        channel,
+        antenna: antenna.into(),
+    };
+    InputInfo {
+        current: a(0, "TX/RX"),
+        options: vec![a(0, "TX/RX"), a(1, "RX2")],
+    }
+}
+
+#[test]
+fn set_input_round_trips() {
+    let r = parse_request(r#"{"id":7,"cmd":"set_input","channel":1,"antenna":"RX2"}"#).unwrap();
+    assert_eq!(r.id, 7);
+    assert_eq!(
+        r.cmd,
+        Cmd::SetInput {
+            channel: 1,
+            antenna: "RX2".into()
+        }
+    );
+    assert!(parse_request(r#"{"id":7,"cmd":"set_input","channel":1}"#).is_err());
+    assert!(
+        parse_request(r#"{"id":7,"cmd":"set_input","channel":1,"antenna":"RX2","x":1}"#).is_err()
+    );
+    let mut buf = Vec::new();
+    write_request(&mut buf, &r).unwrap();
+    assert_eq!(
+        parse_request(std::str::from_utf8(&buf).unwrap()).unwrap(),
+        r
+    );
+
+    // The reply carries the input record, and is not read as another reply.
+    let c = Control::Reply {
+        reply: 7,
+        result: Ok(Reply::Input(two_inputs())),
+    };
+    let v = serde_json::to_value(&c).unwrap();
+    assert_eq!(
+        v,
+        json!({"reply": 7, "ok": {"current": {"channel": 0, "antenna": "TX/RX"},
+            "options": [{"channel": 0, "antenna": "TX/RX"}, {"channel": 1, "antenna": "RX2"}]}})
+    );
+    assert_eq!(serde_json::from_value::<Control>(v).unwrap(), c);
+}
+
+#[test]
+fn a_hello_without_input_still_parses() {
+    // A worker of an older build says nothing of the receive input.
+    let v = json!({"hello": {"protocol": PROTOCOL,
+        "capabilities": serde_json::to_value(caps()).unwrap(),
+        "gain": null, "driver": "x"}});
+    let Control::Hello(h) = serde_json::from_value(v).unwrap() else {
+        panic!("expected a hello");
+    };
+    assert_eq!(h.input, None);
+}
+
+#[test]
+fn a_status_carries_the_input_and_one_without_still_parses() {
+    let st = Status {
+        fault: None,
+        current: None,
+        gain: None,
+        stats: None,
+        transport_dropped: 0,
+        depth: None,
+        input: Some(two_inputs()),
+    };
+    let v = serde_json::to_value(Control::Status(st.clone())).unwrap();
+    assert_eq!(
+        v["status"]["input"],
+        json!({"current": {"channel": 0, "antenna": "TX/RX"},
+            "options": [{"channel": 0, "antenna": "TX/RX"}, {"channel": 1, "antenna": "RX2"}]})
+    );
+    assert_eq!(
+        serde_json::from_value::<Control>(v).unwrap(),
+        Control::Status(st)
+    );
+    // A status of a child that says nothing of the input.
+    let v = json!({"status": {"fault": null, "current": null, "gain": null, "stats": null,
+        "transport_dropped": 0, "depth": null}});
+    let Control::Status(st) = serde_json::from_value(v).unwrap() else {
+        panic!("expected a status");
+    };
+    assert_eq!(st.input, None);
 }
 
 #[test]

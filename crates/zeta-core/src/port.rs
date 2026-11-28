@@ -38,6 +38,51 @@ pub struct GainInfo {
     pub automatic_available: bool,
 }
 
+/// A source's receive input: the channel (counted from 0) and the antenna port on it,
+/// under the names the driver lists.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(deny_unknown_fields)]
+pub struct Input {
+    pub channel: u16,
+    pub antenna: String,
+}
+
+/// The receive input a source is on and every input it offers.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(deny_unknown_fields)]
+pub struct InputInfo {
+    pub current: Input,
+    pub options: Vec<Input>,
+}
+
+impl InputInfo {
+    /// `None` unless `options` has two or more entries and holds `current`: a source
+    /// with one input has nothing to choose.
+    pub fn of(current: Input, options: Vec<Input>) -> Option<Self> {
+        (options.len() >= 2 && options.contains(&current)).then_some(Self { current, options })
+    }
+
+    /// `Ok` when `want` is one of the options, else `Unsupported` naming them all.
+    pub fn check(&self, want: &Input) -> Result<(), PortError> {
+        if self.options.contains(want) {
+            return Ok(());
+        }
+        let list: Vec<String> = self
+            .options
+            .iter()
+            .map(|o| format!("ch {} {}", o.channel, o.antenna))
+            .collect();
+        Err(PortError::Unsupported(format!(
+            "input ch {} {}: not one of {}",
+            want.channel,
+            want.antenna,
+            list.join(", ")
+        )))
+    }
+}
+
 /// Deserialize a required `Option<f64>`: present, a number or `null`.
 pub(crate) fn nullable_f64<'de, D: serde::Deserializer<'de>>(
     d: D,
@@ -49,9 +94,11 @@ pub(crate) fn nullable_f64<'de, D: serde::Deserializer<'de>>(
 /// actually delivered over the last 10 s, to the hertz (`null` before two
 /// blocks arrived), reads that overflowed (samples lost in the driver), reads
 /// that timed out, stream restarts (a stream whose stamps ran ahead of the
-/// wall clock), and tune gaps: overflows the reader's own blocked tune caused
-/// (it could not read while the device retuned), which fall among the samples
-/// a tune discards anyway and so are not in `overflows`. `tune_gaps` defaults
+/// wall clock, or one reopened for an input change on another channel, which
+/// does not count toward the limit on restarts), and tune gaps: overflows the
+/// reader's own blocked tune caused (it could not read while the device
+/// retuned), which fall among the samples a tune discards anyway and so are
+/// not in `overflows`. `tune_gaps` defaults
 /// when absent, so the stats of an older worker still load; every source of
 /// this version writes it, so the schema requires it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -570,9 +617,20 @@ pub trait Port: Send + Sync {
             "source has no adjustable gain".into(),
         ))
     }
+    /// The receive input the source is on and the ones it offers; `None` when it has
+    /// fewer than two.
+    fn input(&self) -> Option<InputInfo> {
+        None
+    }
+    /// Switch the source to `input`, one of [`Port::input`]'s options; the result is the
+    /// input after the change.
+    async fn set_input(&self, input: Input) -> Result<InputInfo, PortError> {
+        let _ = input;
+        Err(PortError::Unsupported("source has one input".into()))
+    }
     /// A counter the port bumps each time it recovers from a fault on its own
     /// (a respawned worker that found the device again), so the node can
-    /// restore the source's pin, gain and jobs. `None` for a port that never
+    /// restore the source's pin, input, gain and jobs. `None` for a port that never
     /// heals by itself: its faults clear only on the operator's next tune.
     fn healed(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
         None
@@ -679,6 +737,46 @@ pub trait Port: Send + Sync {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn input(channel: u16, antenna: &str) -> Input {
+        Input {
+            channel,
+            antenna: antenna.into(),
+        }
+    }
+
+    fn two_channels() -> Vec<Input> {
+        vec![
+            input(0, "RX2"),
+            input(0, "TX/RX"),
+            input(1, "RX2"),
+            input(1, "TX/RX"),
+        ]
+    }
+
+    #[test]
+    fn input_info_needs_two_options() {
+        assert!(InputInfo::of(input(0, "RX2"), vec![input(0, "RX2")]).is_none());
+        assert!(InputInfo::of(input(0, "RX2"), two_channels()).is_some());
+    }
+
+    #[test]
+    fn check_names_the_options() {
+        let info = InputInfo::of(input(0, "RX2"), two_channels()).unwrap();
+        assert!(info.check(&input(1, "TX/RX")).is_ok());
+        assert_eq!(
+            info.check(&input(2, "RX2")),
+            Err(PortError::Unsupported(
+                "input ch 2 RX2: not one of ch 0 RX2, ch 0 TX/RX, ch 1 RX2, ch 1 TX/RX".into()
+            ))
+        );
+    }
+
+    #[test]
+    fn input_rejects_unknown_fields() {
+        let bad = r#"{"channel":0,"antenna":"RX2","x":1}"#;
+        assert!(serde_json::from_str::<Input>(bad).is_err());
+    }
 
     /// A port that does not override `sweep`.
     struct Plain(SourceId, Capabilities);

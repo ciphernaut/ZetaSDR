@@ -135,7 +135,7 @@ fn hello_is_the_first_frame_and_carries_the_capabilities() {
     let hello = read_hello(&Frames::new(stdout));
     assert_eq!(hello.driver, "fake");
     assert_eq!(hello.protocol, PROTOCOL);
-    assert_eq!(hello.protocol, 3);
+    assert_eq!(hello.protocol, 4);
     let Claim::Asserted(Hz(max)) = hello.capabilities.max_bandwidth_hz else {
         panic!("{:?}", hello.capabilities.max_bandwidth_hz);
     };
@@ -360,10 +360,8 @@ fn with_a_ring_the_hello_says_shm_and_blocks_arrive_as_descriptors() {
     let ring = Ring::create(DEFAULT_RING_BYTES).unwrap();
     let (mut child, mut stdin, frames) = spawn_ring("stream", &[], &ring);
     let hello = read_hello(&frames);
-    assert_eq!(hello.protocol, 3);
-    let transport = hello
-        .transport
-        .expect("a protocol-3 hello names its transport");
+    assert_eq!(hello.protocol, 4);
+    let transport = hello.transport.expect("a hello names its transport");
     assert_eq!(transport.path, TransportPath::Shm);
     assert_eq!(transport.format, "cf32");
     assert_eq!(transport.ring_bytes, ring.bytes() as u64);
@@ -431,9 +429,7 @@ fn without_a_ring_blocks_come_on_the_pipe() {
     let (mut child, mut stdin, stdout) = spawn("stream");
     let frames = Frames::new(stdout);
     let hello = read_hello(&frames);
-    let transport = hello
-        .transport
-        .expect("a protocol-3 hello names its transport");
+    let transport = hello.transport.expect("a hello names its transport");
     assert_eq!(transport.path, TransportPath::Pipe);
     assert_eq!(transport.format, "cf32");
     assert_eq!(transport.ring_bytes, 0);
@@ -457,9 +453,7 @@ fn no_ring_env_makes_the_fake_ignore_the_fd() {
     let ring = Ring::create(DEFAULT_RING_BYTES).unwrap();
     let (mut child, mut stdin, frames) = spawn_ring("stream", &[("ZETA_FAKE_NO_RING", "1")], &ring);
     let hello = read_hello(&frames);
-    let transport = hello
-        .transport
-        .expect("a protocol-3 hello names its transport");
+    let transport = hello.transport.expect("a hello names its transport");
     assert_eq!(transport.path, TransportPath::Pipe);
     assert_eq!(transport.ring_bytes, 0);
     send(&mut stdin, 1, tune(100_000_000, 2_000_000));

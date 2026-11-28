@@ -4,12 +4,13 @@
 //! A supervised worker port (`zeta-source-worker`) that loses its device faults, and every
 //! job on the source fails with a `source <id>: ` reason. When a fresh worker finds the
 //! device again the port bumps [`Port::healed`]; the node then does for that one source
-//! what `open` does for all of them: the gain from the source's record, the pin from the
-//! record, then the records that failed with the fault, relaunched under their own ids
-//! in resume order (widest first, elastic jobs after the rigid ones, scans after both,
-//! attached jobs last, once their inputs run). Only the records that failed during the
-//! current fault episode come back: a record that failed with the same prefix before
-//! (in an earlier episode, or under an earlier process) stays as it was.
+//! what `open` does for all of them: the input and then the gain from the source's
+//! record, the pin from the record, then the records that failed with the fault,
+//! relaunched under their own ids in resume order (widest first, elastic jobs after the
+//! rigid ones, scans after both, attached jobs last, once their inputs run). Only the
+//! records that failed during the current fault episode come back: a record that failed
+//! with the same prefix before (in an earlier episode, or under an earlier process)
+//! stays as it was.
 
 use std::cmp::Reverse;
 use std::collections::HashMap;
@@ -525,17 +526,17 @@ impl Inner {
 
     /// Recover source `id` after its port healed: the startup resume replayed for this
     /// one source. Under the source's gate, so no `job_start` interleaves: cache the
-    /// port's capabilities again, re-apply the gain from `sources/<id>.json` (a refusal
-    /// is logged, not fatal), re-take the pin from that record (a live fault left the
-    /// pin lease held, so this tunes the same band again; a pin that failed at startup
-    /// was never leased, which is why the record and not the lease is the truth; a
-    /// failure is logged and the record keeps the pin), then relaunch the records that
-    /// failed with the source's fault during this episode with
+    /// port's capabilities again, re-apply the input and then the gain from
+    /// `sources/<id>.json` (a refusal is logged, not fatal), re-take the pin from that
+    /// record (a live fault left the pin lease held, so this tunes the same band again; a
+    /// pin that failed at startup was never leased, which is why the record and not the
+    /// lease is the truth; a failure is logged and the record keeps the pin), then
+    /// relaunch the records that failed with the source's fault during this episode with
     /// [`Inner::resume_records`], the attached ones after their inputs. The episode
     /// closes once the port reports no fault (a port that faulted again during the
     /// recovery keeps it open, so its next heal relaunches what failed this time). One
-    /// stderr line says what came back. With no episode open the gain and pin are
-    /// re-applied and nothing is relaunched.
+    /// stderr line says what came back. With no episode open the input, gain and pin
+    /// are re-applied and nothing is relaunched.
     ///
     /// Jobs learn of a fault by polling [`Port::fault`], so a worker back quicker than a
     /// poll could leave one `Running` on a radio nobody tunes. A port that still reports
@@ -556,12 +557,25 @@ impl Inner {
         let guard = self.leases.gate_guard(id).await;
         port.heal_settled();
         self.note_capabilities(port.as_ref());
-        let (gain, pin) = self
+        let (input, gain, pin) = self
             .sources
             .lock()
             .unwrap()
             .get(id)
-            .map_or((None, None), |r| (r.gain.as_ref().map(|g| g.db), r.pin));
+            .map_or((None, None, None), |r| {
+                (r.input.clone(), r.gain.as_ref().map(|g| g.db), r.pin)
+            });
+        // The input before the gain, as at open.
+        let input = match input {
+            Some(want) => match port.set_input(want.clone()).await {
+                Ok(_) => Some(want),
+                Err(e) => {
+                    eprintln!("zeta: source {}: input: {}", id.0, gain_error(e));
+                    None
+                }
+            },
+            None => None,
+        };
         let gain = match gain {
             Some(db) => match port.set_gain(db).await {
                 Ok(_) => Some(db),
@@ -655,6 +669,9 @@ impl Inner {
         let mut parts = Vec::new();
         if let Some(t) = pin {
             parts.push(format!("pin {}/{} Hz", t.center_hz.0, t.bandwidth_hz.0));
+        }
+        if let Some(i) = input {
+            parts.push(format!("input ch {} {}", i.channel, i.antenna));
         }
         if let Some(db) = gain {
             parts.push(match db {

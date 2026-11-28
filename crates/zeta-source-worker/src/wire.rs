@@ -17,9 +17,9 @@
 //! `transport` and no `transport_dropped` (both read as their defaults) and
 //! sends every block on the pipe as a kind-1 frame.
 //!
-//! Protocol 3 is this build's. Its hello's `transport.format` is a real field:
-//! `cf32`, or `sc16` when the child writes a 16-bit device's samples to the
-//! ring unconverted (ring version 2, whose header says the same; an `sc16`
+//! Protocol 3's hello has `transport.format` as a real field: `cf32`, or
+//! `sc16` when the child writes a 16-bit device's samples to the ring
+//! unconverted (ring version 2, whose header says the same; an `sc16`
 //! descriptor's `n` counts `i16` pairs, up to twice a `cf32` slot's). The
 //! pipe's kind-1 blocks are `cf32` always. Its hello also names the depth in
 //! force (`depth`) and where the device is attached (`attachment`), and a
@@ -29,9 +29,14 @@
 //! its hello's and each status's `depth` (absent: `None`, a child with one
 //! depth or of an older build), and changes it on `set_depth`, answered with
 //! the depth after it; a child that can tell where its device is attached
-//! names it in its hello's `attachment` (absent: `None`). The node speaks
-//! protocols 1 and 3: a protocol-2 child's ring is of version 1, which this
-//! node cannot read.
+//! names it in its hello's `attachment` (absent: `None`).
+//!
+//! Protocol 4 is this build's. It adds the receive input: a device that offers
+//! two or more (a channel and an antenna port each) names the one in force and
+//! all of them in its hello's and each status's `input` (absent: `None`), and
+//! switches on `set_input`, answered with the same record after it. The node
+//! speaks protocols 1 and 4: a protocol-2 child's ring is of version 1, which
+//! this node cannot read.
 //!
 //! [`Control::Progress`] frames report what a child is doing before its hello
 //! (the rate probe of its link, up to a minute or more). Only before the
@@ -45,11 +50,13 @@ use std::sync::Arc;
 
 use num_complex::Complex;
 use serde::{Deserialize, Serialize};
-use zeta_core::port::{GainInfo, IqBlock, PortError, PortStats, Starting, TransportInfo, Tuning};
+use zeta_core::port::{
+    GainInfo, InputInfo, IqBlock, PortError, PortStats, Starting, TransportInfo, Tuning,
+};
 use zeta_core::types::{Capabilities, Depth, Hz, Timestamp};
 
 /// The protocol version the child announces in its [`Hello`].
-pub const PROTOCOL: u32 = 3;
+pub const PROTOCOL: u32 = 4;
 
 /// The largest payload `read_frame` accepts (64 MiB), so a corrupt length
 /// cannot make the reader allocate without bound.
@@ -73,6 +80,11 @@ pub enum Cmd {
     /// Run the link at `bits` per sample (`Port::set_depth`).
     SetDepth {
         bits: u8,
+    },
+    /// Switch the receive input (`Port::set_input`).
+    SetInput {
+        channel: u16,
+        antenna: String,
     },
     Shutdown,
 }
@@ -128,6 +140,11 @@ pub struct Hello {
     /// source cannot tell, or from a child of an older build.
     #[serde(default)]
     pub attachment: Option<String>,
+    /// The receive input in force and every input the device offers
+    /// ([`zeta_core::port::Port::input`]); `None` for a device with one input,
+    /// or from a child of an older build.
+    #[serde(default)]
+    pub input: Option<InputInfo>,
 }
 
 /// The child's health, sent whenever it changes and periodically.
@@ -145,16 +162,21 @@ pub struct Status {
     /// The sample depth in force; `None` for a source with one depth.
     #[serde(default)]
     pub depth: Option<Depth>,
+    /// The receive input in force and the options, as in the [`Hello`]; `None`
+    /// for a device with one input, or from a child of an older build.
+    #[serde(default)]
+    pub input: Option<InputInfo>,
 }
 
 /// A successful answer to a request: the band after a tune, the gain after a
-/// gain change, the depth after a depth change.
+/// gain change, the depth after a depth change, the input after an input switch.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum Reply {
     Tuning(Tuning),
     Gain(GainInfo),
     Depth(Depth),
+    Input(InputInfo),
 }
 
 /// A control message from the child.

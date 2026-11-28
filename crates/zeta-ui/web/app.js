@@ -21,9 +21,13 @@
 // `reset` or `clear` is a view command (view.js: `view set <key> <value>`, `view show`,
 // `view reset`, `view clear`), handled here before both, its answer a transcript line;
 // `source pin [<center_hz> <bandwidth_hz>]`, `source unpin`, `source gain <db>|auto`,
-// `source capture fit|widest` and `source measure` act on the shown source the same way (runSourceCommand: `source_pin` at its
-// `current` capture or the band given, `source_unpin`, `source_set_gain`, `source_measure`),
-// their reply or error a transcript line;
+// `source capture fit|widest`, `source fit`, `source measure` and `source input <channel>
+// <antenna…>` act on the shown source the same way (runSourceCommand: `source_pin` at its
+// `current` capture or the band given, `source_unpin`, `source_set_gain`,
+// `source_set_capture`, `source_fit`, `source_measure`, `source_set_input` with every word
+// after the channel joined by single spaces as the antenna's name, whose reply is
+// `input <source>: ch <n> <antenna>`; a wrong form answers its usage line), their reply or
+// error a transcript line;
 // anything else (other text starting "view " or "source " included) goes to `api.ask`.
 // Every ask carries askContext() (the shown radio, `main`, `radio_policy`, `radio_prefer`);
 // after the answer, selectionNotes(selection) adds a note per source a radio op ran on off
@@ -492,6 +496,7 @@ function healthPairs(s) {
     ["rate", rate == null ? "—" : String(rate).replace(/\B(?=(\d{3})+(?!\d))/g, " ")],
     ["ovf", s.stats?.overflows ?? "—"],
     ["gain", g ? (g.db == null ? "auto" : `${g.db} dB`) : "—"],
+    ...(s.input ? [["in", `${s.input.current.channel}·${s.input.current.antenna}`]] : []),
     ["hold", (s.holders || []).length],
     ["bank", s.bank ? s.bank.bin_hz : "direct"],
   ];
@@ -503,15 +508,19 @@ function healthPairs(s) {
 
 // A source tab is a <button> and holds no control, so a source's own actions sit in one hover
 // box beside the strip, `div#src-menu`: shown under a tab while the pointer is on a tab whose
-// source has a `worker` record, or on the box, and hidden SRC_MENU_HIDE_MS after it left both.
-// "Run link diagnostics" applies `source_measure` (applyOp: a conflict gets the usual
-// stop-and-retry); when the respawn's worker says hello the transcript gets the result
-// (noteDiagnostics). While jobs hold the source a second entry, "Fit capture to jobs (N jobs
-// restart)", applies `source_fit`: the capture narrowed to the jobs, the way back from a widen.
+// source has a `worker` record or an `input`, or on the box, and hidden SRC_MENU_HIDE_MS after
+// it left both. "Run link diagnostics" (with a worker) applies `source_measure` (applyOp: a
+// conflict gets the usual stop-and-retry); when the respawn's worker says hello the transcript
+// gets the result (noteDiagnostics). While jobs hold the source a second entry, "Fit capture to
+// jobs (N jobs restart)", applies `source_fit`: the capture narrowed to the jobs, the way back
+// from a widen. With an `input`, the group `div.inputs` under them, headed "Input": one
+// `button.input-option` per option (`ch <n> · <antenna>`, `data-channel`, `data-antenna`), the
+// current one `aria-current="true"` and disabled; a click applies `source_set_input`.
 const SRC_MENU_HIDE_MS = 300;
 const LINK_DIAG_TITLE = "measures the rates this radio's link sustains: about a minute, the host will be busy";
 const FIT_TITLE =
   "narrows the capture to the narrowest that holds the jobs on this radio; they restart on it (a short gap)";
+const INPUT_TITLE = "every job on this radio hears the new input after a short gap";
 const srcMenu = { el: null, source: null, tab: null, over: null, hide: null };
 
 function srcMenuEl() {
@@ -550,7 +559,52 @@ function srcMenuEl() {
   return el;
 }
 
-// The pointer came onto `tab`: the box shows under it when its source has a worker record.
+// The box's input group for `input` (a `source_list` record's), kept while the options and the
+// current one are unchanged, so a poll does not replace a button under the pointer; removed
+// when `input` is null.
+function paintInputs(el, input) {
+  let group = el.querySelector(".inputs");
+  if (!input) {
+    group?.remove();
+    return;
+  }
+  const key = JSON.stringify(input);
+  if (group && group.dataset.key === key) return;
+  if (!group) {
+    group = document.createElement("div");
+    group.className = "inputs";
+    el.append(group);
+  }
+  group.dataset.key = key;
+  const head = document.createElement("div");
+  head.className = "inputs-head";
+  head.textContent = "Input";
+  const cur = input.current || {};
+  group.replaceChildren(
+    head,
+    ...(input.options || []).map(({ channel, antenna }) => {
+      const b = document.createElement("button");
+      b.className = "input-option";
+      b.textContent = `ch ${channel} · ${antenna}`;
+      b.dataset.channel = String(channel);
+      b.dataset.antenna = antenna;
+      b.title = INPUT_TITLE;
+      if (channel === cur.channel && antenna === cur.antenna) {
+        b.setAttribute("aria-current", "true");
+        b.disabled = true;
+      }
+      b.onclick = () => {
+        const source = srcMenu.source;
+        hideSrcMenu();
+        if (source) applyOp({ op: "source_set_input", source, channel, antenna });
+      };
+      return b;
+    }),
+  );
+}
+
+// The pointer came onto `tab`: the box shows under it when its source has a worker record or
+// an input.
 function enterSrcTab(tab) {
   srcMenu.over = "tab";
   srcMenu.tab = tab;
@@ -574,13 +628,14 @@ function hideSrcMenu() {
   if (srcMenu.el) srcMenu.el.hidden = true;
 }
 
-// Show the box under the tab the pointer is on, or hide it when that tab's source has no
-// worker record (each poll calls this too, so a record that arrives later shows it).
+// Show the box under the tab the pointer is on, or hide it when that tab's source has neither
+// a worker record nor an input (each poll calls this too, so a record that arrives later shows
+// it).
 function refreshSrcMenu() {
   const tab = srcMenu.tab;
   if (!tab || srcMenu.over !== "tab") return;
   const s = state.sources.find((x) => x.id === tab.dataset.id);
-  if (!s || !s.worker) {
+  if (!s || (!s.worker && !s.input)) {
     if (srcMenu.el) srcMenu.el.hidden = true;
     srcMenu.source = null;
     return;
@@ -590,10 +645,12 @@ function refreshSrcMenu() {
   el.style.left = `${Math.max(0, Math.round(r.left))}px`;
   el.style.top = `${Math.round(r.bottom)}px`;
   srcMenu.source = s.id;
+  el.querySelector(".link-diag").hidden = !s.worker;
   const n = (s.holders || []).length;
   const fit = el.querySelector(".fit-capture");
   fit.hidden = n === 0;
   fit.textContent = `Fit capture to jobs (${n} job${n === 1 ? "" : "s"} restart${n === 1 ? "s" : ""})`;
+  paintInputs(el, s.input);
   el.hidden = false;
 }
 
@@ -762,6 +819,8 @@ async function applyOp(op, { errors = false, retry = null } = {}) {
       awaitDiagnostics(op.source, kept);
       t.note(sourceReply(op, result));
     }
+    // The box's input switch gets the same line as the command's.
+    if (op.op === "source_set_input") t.note(sourceReply(op, result));
     if (op.op === "plan_start" || op.op === "set_start") noteRefusals(result && result.value);
   } catch (e) {
     if (notApplied(e)) t.note(`${op.op}: ${e.message}`, true);
@@ -925,6 +984,14 @@ function sourceOp(src, words) {
     }
     return { op: { op: "source_set_capture", source: src.id, policy: args[0] } };
   }
+  if (verb === "input") {
+    if (args.length < 2 || !INT_RE.test(args[0])) {
+      return { error: "source input: expected <channel> <antenna>" };
+    }
+    // Drivers name some ports with spaces: every word after the channel is the name.
+    const antenna = args.slice(1).join(" ");
+    return { op: { op: "source_set_input", source: src.id, channel: Number(args[0]), antenna } };
+  }
   // gain
   if (args.length === 1 && args[0] === "auto") {
     return { op: { op: "source_set_gain", source: src.id, gain_db: null } };
@@ -953,14 +1020,18 @@ function sourceReply(op, result) {
       ? `capture ${op.source}: widest (its full width, from the next time a job tunes it free)`
       : `capture ${op.source}: fit (the narrowest rate that holds the jobs, from the next time a job tunes it free)`;
   }
+  if (op.op === "source_set_input") {
+    const c = result?.value?.current || op;
+    return `input ${op.source}: ch ${c.channel} ${c.antenna}`;
+  }
   const g = (result && result.value) || {};
   if (g.automatic || g.db === null || g.db === undefined) return `gain ${op.source}: automatic`;
   return `gain ${op.source}: ${g.db} dB (${g.min_db}..=${g.max_db})`;
 }
 
 // `source pin [<center_hz> <bandwidth_hz>]`, `source unpin`, `source gain <db>|auto`,
-// `source measure`, `source capture fit|widest`, `source fit` on the shown source: {text, error} for the
-// transcript, or {text: null}
+// `source measure`, `source capture fit|widest`, `source fit`, `source input <channel>
+// <antenna>` on the shown source: {text, error} for the transcript, or {text: null}
 // when a conflict was offered its retry line instead (offerReplace).
 export async function runSourceCommand(st, words) {
   let src;
@@ -1192,7 +1263,7 @@ async function runCommand(text) {
     state.transcript.note(r.text, r.error);
     return;
   }
-  if (/^source\s+(pin|unpin|gain|measure|capture|fit)\b/.test(text)) {
+  if (/^source\s+(pin|unpin|gain|measure|capture|fit|input)\b/.test(text)) {
     state.transcript.user(text);
     const r = await runSourceCommand(state, text.split(/\s+/).slice(1));
     if (r.text !== null) state.transcript.note(r.text, r.error);

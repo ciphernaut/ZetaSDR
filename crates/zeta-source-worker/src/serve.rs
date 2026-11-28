@@ -44,7 +44,7 @@ use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWriteExt, BufReader, DuplexStre
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::{Notify, broadcast, oneshot};
 use zeta_core::port::{
-    IqBlock, Port, Sc16Block, Sc16Receiver, TransportInfo, TransportPath, Tuning,
+    Input, IqBlock, Port, Sc16Block, Sc16Receiver, TransportInfo, TransportPath, Tuning,
 };
 use zeta_core::types::{Hz, Timestamp};
 
@@ -238,6 +238,7 @@ fn status_of(port: &dyn Port, transport_dropped: u64) -> Status {
         stats: port.stats(),
         transport_dropped,
         depth: port.depth(),
+        input: port.input(),
     }
 }
 
@@ -305,6 +306,7 @@ pub async fn serve(
         transport: Some(transport),
         depth: port.depth(),
         attachment: port.attachment(),
+        input: port.input(),
     }));
 
     let dropped = Arc::new(AtomicU64::new(0));
@@ -355,6 +357,10 @@ pub async fn serve(
                         .map(Reply::Tuning),
                     Cmd::SetGain { gain_db } => port.set_gain(gain_db).await.map(Reply::Gain),
                     Cmd::SetDepth { bits } => port.set_depth(bits).await.map(Reply::Depth),
+                    Cmd::SetInput { channel, antenna } => port
+                        .set_input(Input { channel, antenna })
+                        .await
+                        .map(Reply::Input),
                 };
                 writer.control(Control::Reply { reply: req.id, result });
                 replied.notify_one();
@@ -643,6 +649,7 @@ mod tests {
             stats: None,
             transport_dropped: 0,
             depth: None,
+            input: None,
         })
     }
 

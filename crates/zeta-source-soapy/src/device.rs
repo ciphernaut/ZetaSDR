@@ -43,6 +43,22 @@ pub trait SoapyDevice: Send + Sync {
     /// Native format, and supported formats intersected with {CS8, CS16, CF32}.
     fn formats(&self) -> Result<(Option<WireFormat>, Vec<WireFormat>), String>;
     fn rx_channels(&self) -> Result<usize, String>;
+    /// The antenna ports receive channel `channel` lists, in the driver's order
+    /// and under its names; empty when it lists none.
+    fn rx_antennas(&self, _channel: usize) -> Result<Vec<String>, String> {
+        Ok(Vec::new())
+    }
+    /// The channel every per-channel call addresses, and its antenna.
+    fn input(&self) -> Result<(usize, String), String> {
+        Ok((0, String::new()))
+    }
+    /// Address `channel` from now on and set its antenna. With another channel than the
+    /// current one: only while no stream is open, and every other setting (sample rate,
+    /// frequency, gain) may be back at the driver's default afterwards, because a device
+    /// may be opened again for it; the caller sets them again.
+    fn select_input(&self, _channel: usize, _antenna: &str) -> Result<(), String> {
+        Err("device has one input".into())
+    }
     fn set_frequency(&self, hz: f64) -> Result<(), String>;
     fn set_sample_rate(&self, hz: f64) -> Result<(), String>;
     fn sample_rate(&self) -> Result<f64, String>;

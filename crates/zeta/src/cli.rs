@@ -1388,6 +1388,19 @@ pub enum SourceCmd {
         #[arg(long, value_enum)]
         policy: CapturePolicyArg,
     },
+    /// Set which receive channel and antenna port a source listens on (persisted;
+    /// restored on restart)
+    Input {
+        /// Source id
+        #[arg(long)]
+        source: String,
+        /// Receive channel, counted from 0, as in `source list`'s `input.options`
+        #[arg(long)]
+        channel: u16,
+        /// Antenna port, by the driver's own name for it
+        #[arg(long)]
+        antenna: String,
+    },
     /// Set a source's overall receive gain (persisted; re-applied on restart)
     Gain {
         /// Source id
@@ -1990,6 +2003,7 @@ impl Command {
                     | SourceCmd::Unpin { .. }
                     | SourceCmd::Measure { .. }
                     | SourceCmd::Gain { .. }
+                    | SourceCmd::Input { .. }
                     | SourceCmd::Capture { .. }
                     | SourceCmd::Fit { .. }
             ) | Command::Job(
@@ -2116,6 +2130,15 @@ impl Command {
             }) => Op::SourceFree {
                 center_hz: Hz(center_hz),
                 bandwidth_hz: Hz(bandwidth_hz),
+            },
+            Command::Source(SourceCmd::Input {
+                source,
+                channel,
+                antenna,
+            }) => Op::SourceSetInput {
+                source: SourceId(source),
+                channel,
+                antenna,
             },
             // clap admits exactly one of `--db` and `--auto`.
             Command::Source(SourceCmd::Gain {

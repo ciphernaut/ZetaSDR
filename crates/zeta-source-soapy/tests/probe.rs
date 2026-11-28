@@ -347,6 +347,7 @@ fn a_max_rate_item_asserts_the_cap_and_is_stripped_from_the_driver_args() {
                 usable: None,
                 bits: None,
                 antenna: None,
+                channel: None,
             }
         )
     );

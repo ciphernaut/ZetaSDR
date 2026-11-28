@@ -24,7 +24,7 @@ use crate::modes::{
     ModeId, ModeRegistry, ModeRow, ModeState, Rides, Role, Subject, is_mode_id, template,
 };
 use crate::node::{AfterGate, Node, NodeError, StartHandler};
-use crate::port::{GainInfo, Port, PortError, PortStats, Tuning, WorkerInfo};
+use crate::port::{GainInfo, Input, InputInfo, Port, PortError, PortStats, Tuning, WorkerInfo};
 use crate::ring::RingError;
 use crate::stage::Readiness;
 use crate::station::Station;
@@ -51,38 +51,38 @@ pub struct SignalBand {
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 #[schemars(deny_unknown_fields)]
 pub enum Op {
-    /// List the sources: id, capabilities, `current` band, `holders` (the
-    /// rigid lease holders' job ids), `elastic` (the jobs following the
-    /// capture, see `job_start`), `pin` (the band `source_pin` holds the source
-    /// at, `null` for none), `fault`, the source's unrecoverable failure (`null` when
-    /// healthy; a healed fault stays until recovery has seen the jobs end, normally up to
-    /// one poll after the worker's hello, and a `job_start` in that hold is accepted, its
-    /// job possibly failing and being relaunched under its id), `bank`, the channel bank shared by the capture's channels
-    /// (`bin_hz`, `consumers`, `dropped`, the input blocks it dropped because it could
-    /// not keep up; `null` for none), `gain`, the overall receive
-    /// gain (`db`, `null` while automatic; `min_db`, `max_db`, `automatic`,
-    /// `automatic_available`; `null` for a source without adjustable gain), and
-    /// `stats`, the stream's counters since it opened (`measured_rate_hz`, the
-    /// rate delivered over the last 10 s, `null` before any; `overflows`,
-    /// `timeouts`, `restarts`, streams reopened because their samples ran ahead
-    /// of the clock; `tune_gaps`, overflows the reader's own blocked tune caused,
-    /// which are not in `overflows`; `null` for a source that keeps none), and
-    /// `depth`, the sample depth in force on a link that carries more than one
-    /// (`bits`, `lossless`, `max_bandwidth_hz`, one of `capabilities.depths`;
-    /// `null` for a source with one), and `worker`, the child
-    /// process the source runs in (`pid`, `restarts`, `since_ns`; `transport`,
-    /// how its blocks reach the node: `path` `shm` or `pipe`, `format`,
-    /// `ring_bytes`, `null` while none runs or from an older worker; and
-    /// `transport_dropped`, what it could not hand over: ring pieces (2 MiB) the node
-    /// had not released, or whole blocks its own pump could not take (pipe queue full,
-    /// broadcast lagging); `attachment`, where its device is attached
-    /// (`usb:<bus>-<path>@<speed>`, `null` where it cannot tell); and `link_measure`, the
-    /// figures the latest hello measured (`max_bandwidth_hz`, `depths`) with the link
-    /// speed they were measured at (`at_speed`), cached for the next start (see
-    /// `source_measure`); and `starting`, what a worker not yet live is doing
-    /// (`what` `measuring`, `detail`, `step` of `of`, `eta_ms`: the most time left),
-    /// `null` otherwise;
-    /// `null` for a source that runs in the node), and `ring`, the IQ history
+    /// List the sources: id, capabilities, `current` band, `holders` (the rigid lease
+    /// holders' job ids), `elastic` (the jobs following the capture, see `job_start`),
+    /// `pin` (the band `source_pin` holds the source at, `null` for none), `fault`, the
+    /// source's unrecoverable failure (`null` when healthy; a healed fault stays until
+    /// recovery has seen the jobs end, normally up to one poll after the worker's hello,
+    /// and a `job_start` in that hold is accepted, its job possibly failing and being
+    /// relaunched under its id), `bank`, the channel bank shared by the capture's
+    /// channels (`bin_hz`, `consumers`, `dropped`, the input blocks it dropped because
+    /// it could not keep up; `null` for none), `gain`, the overall receive gain (`db`,
+    /// `null` while automatic; `min_db`, `max_db`, `automatic`, `automatic_available`;
+    /// `null` for a source without adjustable gain), `input`, the receive input
+    /// (`current` and `options`, each a `channel` and an `antenna`; `null` for a source
+    /// with one), and `stats`, the stream's counters since it opened
+    /// (`measured_rate_hz`, the rate delivered over the last 10 s, `null` before any;
+    /// `overflows`, `timeouts`, `restarts`, streams reopened because their samples ran
+    /// ahead of the clock, or for an input change on another channel, which does not
+    /// count toward the limit on restarts; `tune_gaps`, overflows the reader's own
+    /// blocked tune caused, which are not in `overflows`; `null` for a source that keeps
+    /// none), and `depth`, the sample depth in force on a link that carries more than
+    /// one (`bits`, `lossless`, `max_bandwidth_hz`, one of `capabilities.depths`; `null`
+    /// for a source with one), and `worker`, the child process the source runs in
+    /// (`pid`, `restarts`, `since_ns`; `transport`, how its blocks reach the node:
+    /// `path` `shm` or `pipe`, `format`, `ring_bytes`, `null` while none runs or from an
+    /// older worker; and `transport_dropped`, what it could not hand over: ring pieces
+    /// (2 MiB) the node had not released, or whole blocks its own pump could not take
+    /// (pipe queue full, broadcast lagging); `attachment`, where its device is attached
+    /// (`usb:<bus>-<path>@<speed>`, `null` where it cannot tell); and `link_measure`,
+    /// the figures the latest hello measured (`max_bandwidth_hz`, `depths`) with the
+    /// link speed they were measured at (`at_speed`), cached for the next start (see
+    /// `source_measure`); and `starting`, what a worker not yet live is doing (`what`
+    /// `measuring`, `detail`, `step` of `of`, `eta_ms`: the most time left), `null`
+    /// otherwise; `null` for a source that runs in the node), and `ring`, the IQ history
     /// (`seconds` sized to, `held_s` held now, `run_s` of it in the newest run, `gaps` in
     /// it; `null` before the first block; a `classify` or `iq_read` span older than it
     /// fails `too_old`, one across a gap in the capture `gap`), and `position`
@@ -185,6 +185,17 @@ pub enum Op {
         #[serde(deserialize_with = "crate::port::nullable_f64")]
         #[schemars(required, schema_with = "nullable_gain_db")]
         gain_db: Option<f64>,
+    },
+    /// Set which receive channel and antenna port the source listens on, live; one of
+    /// `source_list`'s `input.options`. Every job on the source hears the new input
+    /// after a short gap; none is restarted. Persisted and re-applied when the node
+    /// opens.
+    SourceSetInput {
+        source: SourceId,
+        /// The receive channel, counted from 0.
+        channel: u16,
+        /// The antenna port on that channel, under the driver's name for it.
+        antenna: String,
     },
     /// Narrow a held source's capture to the jobs holding it: the source is retuned
     /// to its narrowest rate that holds the band bounding every holder and its pin,
@@ -3453,6 +3464,10 @@ pub struct SourceInfo {
     /// adjustable gain (a recording, a KiwiSDR, another node, a VRT stream).
     #[schemars(required, schema_with = "crate::types::nullable::<GainInfo>")]
     pub gain: Option<GainInfo>,
+    /// The receive input the source is on and the ones it offers
+    /// (`source_set_input`); `null` for a source with one.
+    #[schemars(required, schema_with = "crate::types::nullable::<InputInfo>")]
+    pub input: Option<InputInfo>,
     /// The stream's health counters (`Port::stats`): measured rate, overflows,
     /// read timeouts, stream restarts; `null` for a source that keeps none.
     #[schemars(required, schema_with = "crate::types::nullable::<PortStats>")]
@@ -4473,6 +4488,9 @@ pub enum OpResult {
     },
     /// A source's gain after `source_set_gain`.
     Gain(GainInfo),
+    /// A source's input after `source_set_input`.
+    #[serde(rename = "source_input")]
+    Input(InputInfo),
     /// `plan_start`: the capture the channels run in, what started, what already ran,
     /// what was refused, and warnings to repeat to the operator.
     PlanStart {
@@ -4542,6 +4560,7 @@ impl Op {
             Op::SourceMeasure { .. } => "source_measure",
             Op::SourceFree { .. } => "source_free",
             Op::SourceSetGain { .. } => "source_set_gain",
+            Op::SourceSetInput { .. } => "source_set_input",
             Op::SourceFit { .. } => "source_fit",
             Op::SourceSetCapture { .. } => "source_set_capture",
             Op::JobStart { .. } => "job_start",
@@ -4680,6 +4699,7 @@ impl OpResult {
             OpResult::ChoicePolicy(_) => "choice_policy",
             OpResult::Classification { .. } => "classification",
             OpResult::Gain(_) => "gain",
+            OpResult::Input(_) => "source_input",
             OpResult::PlanStart { .. } => "plan_start",
             OpResult::SetStart { .. } => "set_start",
             OpResult::SetStopped { .. } => "set_stopped",
@@ -6006,6 +6026,7 @@ pub(crate) async fn apply(node: &Node, op: Op, transport: &str) -> Result<OpResu
                         dropped: b.dropped(),
                     }),
                     gain: node.port(&id).and_then(|p| p.gain()),
+                    input: node.port(&id).and_then(|p| p.input()),
                     stats: node.port(&id).and_then(|p| p.stats()),
                     worker: node.port(&id).and_then(|p| p.worker()),
                     position: node.source_position(&id),
@@ -6128,6 +6149,19 @@ pub(crate) async fn apply(node: &Node, op: Op, transport: &str) -> Result<OpResu
             node.source_set_gain(&source, gain_db)
                 .await
                 .map(OpResult::Gain)
+                .map_err(|e| node_error(node, e))
+        }
+        Op::SourceSetInput {
+            source,
+            channel,
+            antenna,
+        } => {
+            if node.port(&source).is_none() {
+                return Err(unknown_source(node, &source));
+            }
+            node.source_set_input(&source, Input { channel, antenna })
+                .await
+                .map(OpResult::Input)
                 .map_err(|e| node_error(node, e))
         }
         Op::SourceFit { source } => {

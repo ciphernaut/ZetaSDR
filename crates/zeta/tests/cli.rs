@@ -3256,6 +3256,41 @@ fn source_gain_cli_requires_db_or_auto() {
     assert!(json(&out)["value"][0]["gain"].is_null());
 }
 
+/// `source input` maps to `source_set_input`; a file source has one input, so the node
+/// refuses it and names the reason.
+#[test]
+fn source_input_maps_to_the_op() {
+    let dir = tempfile::tempdir().unwrap();
+    zeta(dir.path(), &["source", "input", "--source", "tone"])
+        .assert()
+        .code(1);
+    let out = zeta(
+        dir.path(),
+        &[
+            "source",
+            "input",
+            "--source",
+            "tone",
+            "--channel",
+            "1",
+            "--antenna",
+            "RX2",
+        ],
+    )
+    .assert()
+    .code(2)
+    .get_output()
+    .stdout
+    .clone();
+    let v = json(&out);
+    assert_eq!(v["message"], "source has one input", "{v}");
+    // The flags reached the op the node applied.
+    let op = last_logged_op(dir.path());
+    assert_eq!(op["op"], "source_set_input", "{op}");
+    assert_eq!(op["channel"], 1, "{op}");
+    assert_eq!(op["antenna"], "RX2", "{op}");
+}
+
 /// `source free` against a serving node (`--node`) lists the idle sources that cover the
 /// band as `free` and the held one under `busy` with its holder; the recording that
 /// cannot cover it is in neither. A one-shot `source free` reads while `serve` owns the

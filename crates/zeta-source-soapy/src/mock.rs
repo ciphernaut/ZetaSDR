@@ -115,8 +115,18 @@ pub struct MockDevice {
     range_reads: Mutex<usize>,
     /// Whether the device has automatic gain (default true).
     gain_mode_available: bool,
-    /// `(db, automatic)`: the gain set and whether automatic gain is on.
-    gain: Mutex<(f64, bool)>,
+    /// Per channel, `(db, automatic)`: the gain set and whether automatic gain
+    /// is on.
+    gain: Mutex<Vec<(f64, bool)>>,
+    /// `(channel, min, max)`: a channel's own gain range in dB, in place of
+    /// [`GAIN_RANGE_DB`].
+    gain_ranges: Vec<(usize, f64, f64)>,
+    /// The antenna ports each channel lists.
+    antennas: Vec<Vec<String>>,
+    /// The channel addressed and its antenna.
+    selected: Mutex<(usize, String)>,
+    /// Streams open (opened and not yet dropped).
+    open_streams: Arc<AtomicUsize>,
     gone: Arc<Gone>,
     hardware: String,
     garbage: Option<Arc<TuneGarbage>>,
@@ -130,6 +140,10 @@ pub struct MockDevice {
 
 /// The stream argument a device names its link formats under (SoapyUHD's).
 const WIRE: &str = "WIRE";
+
+/// A channel's gain range in dB unless [`MockDevice::with_gain_range_on`]
+/// gives it another.
+const GAIN_RANGE_DB: (f64, f64) = (0.0, 76.0);
 
 impl MockDevice {
     pub fn hackrf_like() -> Self {
@@ -163,7 +177,11 @@ impl MockDevice {
             shortfall: Mutex::new((0.0, 0)),
             range_reads: Mutex::new(0),
             gain_mode_available: true,
-            gain: Mutex::new((0.0, false)),
+            gain: Mutex::new(vec![(0.0, false)]),
+            gain_ranges: Vec::new(),
+            antennas: vec![vec!["TX/RX".into()]],
+            selected: Mutex::new((0, "TX/RX".into())),
+            open_streams: Arc::default(),
             gone: Arc::default(),
             hardware: String::new(),
             garbage: None,
@@ -244,9 +262,36 @@ impl MockDevice {
     }
 
     /// Whether the device has automatic gain (`has_gain_mode`); the default is
-    /// true. The gain range is always 0 to 76 dB.
+    /// true. The gain range is 0 to 76 dB unless
+    /// [`MockDevice::with_gain_range_on`] gives a channel another.
     pub fn with_gain_mode(mut self, available: bool) -> Self {
         self.gain_mode_available = available;
+        self
+    }
+
+    /// Channel `channel`'s own gain range, `min` to `max` dB: `set_gain`
+    /// outside it fails, as a driver refuses a gain its stage cannot give.
+    pub fn with_gain_range_on(mut self, channel: usize, min: f64, max: f64) -> Self {
+        self.gain_ranges.push((channel, min, max));
+        self
+    }
+
+    /// The receive channels and the antenna ports each lists (default one
+    /// channel with `TX/RX`, as a HackRF's). The device starts on channel 0's
+    /// last port, as UHD starts a B2xx on `RX2`. Each channel keeps its own
+    /// gain, from 0 dB.
+    pub fn with_inputs(mut self, per_channel: Vec<Vec<&str>>) -> Self {
+        self.antennas = per_channel
+            .iter()
+            .map(|a| a.iter().map(|s| s.to_string()).collect())
+            .collect();
+        self.channels = self.antennas.len();
+        let first = self.antennas.first().and_then(|a| a.last());
+        *self.selected.get_mut().unwrap() = (0, first.cloned().unwrap_or_default());
+        self.gain
+            .get_mut()
+            .unwrap()
+            .resize(self.channels.max(1), (0.0, false));
         self
     }
 
@@ -383,8 +428,8 @@ impl MockDevice {
     }
 
     /// Make the named call (`set_frequency`, `set_sample_rate`, `open_rx`,
-    /// `activate`, `set_gain`, `set_gain_mode`) fail once with `msg`; calls are
-    /// still recorded.
+    /// `activate`, `set_gain`, `set_gain_mode`, `select_input`) fail once with
+    /// `msg`; calls are still recorded.
     pub fn fail_on(self, op: &str, msg: &str) -> Self {
         self.fails.lock().unwrap().push((op.into(), msg.into()));
         self
@@ -412,7 +457,7 @@ impl MockDevice {
     }
 
     /// `(call, thread name)` of each control call (`set_frequency`,
-    /// `set_sample_rate`, `set_gain`, `set_gain_mode`), in order.
+    /// `set_sample_rate`, `set_gain`, `set_gain_mode`, `select_input`), in order.
     pub fn call_threads(&self) -> Vec<(String, String)> {
         self.threads.lock().unwrap().clone()
     }
@@ -449,6 +494,26 @@ impl MockDevice {
             std::thread::sleep(std::time::Duration::from_millis(ms));
         }
         take_fail(&self.fails, op)
+    }
+
+    /// The channel addressed now.
+    fn channel(&self) -> usize {
+        self.selected.lock().unwrap().0
+    }
+
+    /// The gain range of the channel addressed.
+    fn gain_range_now(&self) -> (f64, f64) {
+        let ch = self.channel();
+        self.gain_ranges
+            .iter()
+            .rfind(|(c, ..)| *c == ch)
+            .map_or(GAIN_RANGE_DB, |&(_, min, max)| (min, max))
+    }
+
+    /// The gain state of the channel addressed.
+    fn gain_now<T>(&self, f: impl FnOnce(&mut (f64, bool)) -> T) -> T {
+        let ch = self.channel();
+        f(&mut self.gain.lock().unwrap()[ch])
     }
 }
 
@@ -493,6 +558,32 @@ impl SoapyDevice for MockDevice {
     fn rx_channels(&self) -> Result<usize, String> {
         self.gone.touch("rx_channels")?;
         Ok(self.channels)
+    }
+    fn rx_antennas(&self, channel: usize) -> Result<Vec<String>, String> {
+        self.gone.touch("rx_antennas")?;
+        Ok(self.antennas.get(channel).cloned().unwrap_or_default())
+    }
+    fn input(&self) -> Result<(usize, String), String> {
+        self.gone.touch("input")?;
+        Ok(self.selected.lock().unwrap().clone())
+    }
+    /// Recorded as `select_input(<channel>,<antenna>)`. Another channel while a
+    /// stream is open is recorded as `select_input_while_open` and fails, as
+    /// the seam forbids it.
+    fn select_input(&self, channel: usize, antenna: &str) -> Result<(), String> {
+        if channel != self.channel() && self.open_streams.load(Ordering::SeqCst) > 0 {
+            self.rec("select_input_while_open".into());
+            return Err(format!("channel {channel} asked while a stream is open"));
+        }
+        self.control(format!("select_input({channel},{antenna})"), || {
+            self.check("select_input")?;
+            let listed = self.antennas.get(channel);
+            if !listed.is_some_and(|a| a.iter().any(|a| a == antenna)) {
+                return Err(format!("channel {channel} has no antenna {antenna}"));
+            }
+            *self.selected.lock().unwrap() = (channel, antenna.into());
+            Ok(())
+        })
     }
     fn set_frequency(&self, hz: f64) -> Result<(), String> {
         self.control(format!("set_frequency({hz})"), || {
@@ -557,11 +648,13 @@ impl SoapyDevice for MockDevice {
         if let Some(w) = wire.as_ref().filter(|w| self.refused_wires.contains(w)) {
             return Err(format!("{WIRE}={w}: format not supported"));
         }
+        self.open_streams.fetch_add(1, Ordering::SeqCst);
         Ok(Box::new(MockRx {
             reads: self.reads.clone(),
             calls: self.calls.clone(),
             fails: self.fails.clone(),
             gone: self.gone.clone(),
+            open_streams: self.open_streams.clone(),
             next: 0,
             format,
             scratch: Vec::new(),
@@ -577,16 +670,20 @@ impl SoapyDevice for MockDevice {
     }
     fn gain_range(&self) -> Result<(f64, f64), String> {
         self.gone.touch("gain_range")?;
-        Ok((0.0, 76.0))
+        Ok(self.gain_range_now())
     }
     fn gain(&self) -> Result<f64, String> {
         self.gone.touch("gain")?;
-        Ok(self.gain.lock().unwrap().0)
+        Ok(self.gain_now(|g| g.0))
     }
     fn set_gain(&self, db: f64) -> Result<(), String> {
         self.control(format!("set_gain({db})"), || {
             self.check("set_gain")?;
-            self.gain.lock().unwrap().0 = db;
+            let (min, max) = self.gain_range_now();
+            if !(min..=max).contains(&db) {
+                return Err(format!("gain {db} outside {min}..={max} dB"));
+            }
+            self.gain_now(|g| g.0 = db);
             Ok(())
         })
     }
@@ -596,7 +693,7 @@ impl SoapyDevice for MockDevice {
     }
     fn gain_mode(&self) -> Result<bool, String> {
         self.gone.touch("gain_mode")?;
-        Ok(self.gain.lock().unwrap().1)
+        Ok(self.gain_now(|g| g.1))
     }
     fn set_gain_mode(&self, automatic: bool) -> Result<(), String> {
         self.control(format!("set_gain_mode({automatic})"), || {
@@ -604,7 +701,7 @@ impl SoapyDevice for MockDevice {
             if !self.gain_mode_available {
                 return Err("no automatic gain".into());
             }
-            self.gain.lock().unwrap().1 = automatic;
+            self.gain_now(|g| g.1 = automatic);
             Ok(())
         })
     }
@@ -722,6 +819,8 @@ struct MockRx {
     calls: Arc<Mutex<Vec<String>>>,
     fails: Arc<Mutex<Vec<(String, String)>>>,
     gone: Arc<Gone>,
+    /// The device's count of open streams, which this one leaves when dropped.
+    open_streams: Arc<AtomicUsize>,
     next: u64,
     /// The format the stream was opened in: a `CS16` stream gives 16-bit
     /// samples (see the module's notes).
@@ -823,6 +922,7 @@ impl MockRx {
 impl Drop for MockRx {
     fn drop(&mut self) {
         self.calls.lock().unwrap().push("drop".into());
+        self.open_streams.fetch_sub(1, Ordering::SeqCst);
         // Dropping a stream of a vanished device is a native call on it.
         let _ = self.gone.touch("drop");
     }

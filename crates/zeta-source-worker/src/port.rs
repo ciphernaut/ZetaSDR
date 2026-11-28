@@ -3,14 +3,14 @@
 //! The port spawns a worker that speaks the protocol of [`crate::wire`] (the
 //! node spawns `zeta soapy-worker`, the tests the fake worker) and keeps a
 //! snapshot of what the worker last reported, so the synchronous `Port`
-//! methods (`fault`, `current`, `gain`, `stats`, `depth`) answer from memory
-//! and never wait on the child. `tune`, `set_gain` and `set_depth` are round
-//! trips under a gate. A
-//! supervisor task ([`crate::supervisor`]) owns the child: it reaps a worker
-//! that died, turns the way it died into the port's fault, respawns it with a
-//! bounded backoff and bumps [`Port::healed`] when a fresh worker says hello
-//! after a fault. [`Port::remeasure`] has it end the live worker and spawn one
-//! that measures its link again.
+//! methods (`fault`, `current`, `gain`, `stats`, `depth`, `input`) answer
+//! from memory and never wait on the child. `tune`, `set_gain`, `set_depth`
+//! and `set_input` are round trips under a gate. A supervisor task
+//! ([`crate::supervisor`]) owns the child: it reaps a worker that died, turns
+//! the way it died into the port's fault, respawns it with a bounded backoff
+//! and bumps [`Port::healed`] when a fresh worker says hello after a fault.
+//! [`Port::remeasure`] has it end the live worker and spawn one that measures
+//! its link again.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -20,7 +20,8 @@ use std::time::Duration;
 use async_trait::async_trait;
 use tokio::sync::{oneshot, watch};
 use zeta_core::port::{
-    GainInfo, IqReceiver, LinkMeasure, Port, PortError, PortStats, Tuning, WorkerInfo,
+    GainInfo, Input, InputInfo, IqReceiver, LinkMeasure, Port, PortError, PortStats, Tuning,
+    WorkerInfo,
 };
 use zeta_core::types::{Capabilities, Claim, Depth, Hz, SourceId};
 
@@ -46,10 +47,12 @@ pub const BACKOFF_MAX: Duration = Duration::from_secs(5);
 pub const ALIVE_RESET: Duration = Duration::from_secs(60);
 /// How long a worker is given to exit after `shutdown` before it is killed.
 pub const SHUTDOWN_GRACE: Duration = Duration::from_secs(2);
-/// How long a `tune` or `set_gain` waits for the worker's reply: the worker's
-/// own `SoapySource` bounds a retune by its `RETUNE_ACK` (5 s), plus 2 s for
-/// the pipe and the worker. Copied rather than imported so this crate does not
-/// depend on the driver crate.
+/// How long a request (`tune`, `set_gain`, `set_depth`, `set_input`) waits for
+/// the worker's reply: the worker's own `SoapySource` bounds a retune's wait
+/// by its `RETUNE_ACK` (2 s), a gain change's two waits by 2 s each, and an
+/// input switch's waits by its `INPUT_ACK` (5 s) together, leaving at least 2 s
+/// for the device calls after them, the pipe and the worker. Copied rather
+/// than imported so this crate does not depend on the driver crate.
 pub const TUNE_TIMEOUT: Duration = Duration::from_secs(7);
 /// How long a live worker may go without a status before it is faulted
 /// `soapy worker for <id>: no status for 10 s` and killed, to be respawned as
@@ -457,6 +460,15 @@ fn settle_gain(shared: &Shared, link: &Arc<Link>, g: GainInfo) {
     }
 }
 
+/// Record an input the worker on `link` confirmed, while it is the live one
+/// (see [`settle_tune`]); the next worker reports its own in its hello.
+fn settle_input(shared: &Shared, link: &Arc<Link>, i: InputInfo) {
+    let mut s = shared.snapshot();
+    if s.link.as_ref().is_some_and(|l| Arc::ptr_eq(l, link)) {
+        s.input = Some(i);
+    }
+}
+
 /// Record a depth the worker on `link` confirmed, while it is the live one
 /// (see [`settle_tune`]): its stream is closed, so nothing is tuned until the
 /// next tune. The next worker opens at the source's own depth and says so in
@@ -575,6 +587,25 @@ impl Port for WorkerPort {
 
     fn stats(&self) -> Option<PortStats> {
         self.shared.snapshot().stats.clone()
+    }
+
+    fn input(&self) -> Option<InputInfo> {
+        self.shared.snapshot().input.clone()
+    }
+
+    async fn set_input(&self, input: Input) -> Result<InputInfo, PortError> {
+        let _gate = self.gate.lock().await;
+        let cmd = Cmd::SetInput {
+            channel: input.channel,
+            antenna: input.antenna,
+        };
+        match self.request(cmd, "set_input").await? {
+            (Reply::Input(i), link) => {
+                settle_input(&self.shared, &link, i.clone());
+                Ok(i)
+            }
+            (r, _) => Err(unexpected(&self.id, "set_input", &r)),
+        }
     }
 
     async fn set_gain(&self, db: Option<f64>) -> Result<GainInfo, PortError> {

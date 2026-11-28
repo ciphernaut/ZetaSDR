@@ -45,6 +45,7 @@ async fn live_llm_tunes_a_source() {
         fault: None,
         bank: None,
         gain: None,
+        input: None,
         stats: None,
         worker: None,
         ring: None,

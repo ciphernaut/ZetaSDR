@@ -49,6 +49,18 @@
 //! set up, so [`Port::set_depth`] ends the reader (under the gate, as the rate
 //! probe's end does: nothing needs ordering between reads, since the stream
 //! goes) and the next tune opens a stream at the new depth.
+//!
+//! The receive input (a channel and one of its antenna ports, [`Port::input`])
+//! is read when the source opens and set by [`Port::set_input`], ordered with
+//! retunes and gain changes as the gain is: through the reader between reads,
+//! on the device directly while no reader runs. Another antenna on the stream's
+//! channel is set on the running stream, and its settle dropped as after a tune
+//! in place. Another channel closes the stream, addresses the channel, sets the
+//! rate, the centre and the gain setting in force there and opens a new stream,
+//! counted as a restart and dropped as after a reopen. A step that fails takes
+//! the device back to the old input the same way; when that fails too the
+//! device is lost, as when a reopen fails. The gain is read again after a
+//! switch: the new channel may have another range, or refuse the setting.
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -61,7 +73,8 @@ use async_trait::async_trait;
 use num_complex::Complex;
 use tokio::sync::{broadcast, oneshot};
 use zeta_core::port::{
-    GainInfo, IqBlock, IqReceiver, Port, PortError, PortStats, Sc16Block, Sc16Receiver, Tuning,
+    GainInfo, Input, InputInfo, IqBlock, IqReceiver, Port, PortError, PortStats, Sc16Block,
+    Sc16Receiver, Tuning,
 };
 use zeta_core::types::{Capabilities, Claim, Depth, Hz, SourceId, Timestamp};
 
@@ -87,6 +100,12 @@ const QUIET_READS: u32 = 10;
 pub const MAX_OVERFLOW_RUN: u32 = 100;
 /// Default wait of `tune` for the reader thread to apply a retune.
 const RETUNE_ACK: Duration = Duration::from_secs(2);
+/// Default bound of `set_input`'s waits on the reader thread, its ack and a
+/// running reader's end together: a channel switch closes, selects, sets the
+/// rate, centre and gain, and opens again (twice when it goes back), and may
+/// outlast [`RETUNE_ACK`] on a real device. Under the worker port's reply bound
+/// (7 s), with room for the device calls after a reader's end and the pipe.
+const INPUT_ACK: Duration = Duration::from_secs(5);
 /// Window of [`SoapySource::measured_rate_hz`].
 const RATE_WINDOW: Duration = Duration::from_secs(10);
 /// How far (ns) a block's end may run ahead of the wall clock before the
@@ -111,9 +130,12 @@ struct Status {
     /// Overflows inside a tune's window (see [`PortStats::tune_gaps`]).
     tune_gaps: u64,
     timeouts: u64,
-    /// Streams restarted because their stamps ran ahead of the wall clock.
+    /// Streams restarted because their stamps ran ahead of the wall clock, or
+    /// opened again on another channel ([`switch`]).
     restarts: u64,
-    /// When each restart within the last [`RESTART_WINDOW`] happened.
+    /// When each restart of a stream ahead of the clock within the last
+    /// [`RESTART_WINDOW`] happened (a switch is the operator's, and never
+    /// counts toward [`MAX_RESTARTS`]).
     restart_times: VecDeque<Instant>,
     /// `(when, samples)` per block over the last [`RATE_WINDOW`].
     window: VecDeque<(Instant, u64)>,
@@ -123,6 +145,9 @@ struct Status {
     /// The overall receive gain as last applied (read at open); `None` for a
     /// device that reports no gain range.
     gain: Option<GainInfo>,
+    /// The receive input in use and the options, read at open; `None` for a
+    /// device with fewer than two.
+    input: Option<InputInfo>,
 }
 
 /// A command handed to the reader thread, applied between reads.
@@ -134,6 +159,80 @@ enum Cmd {
         db: Option<f64>,
         ack: oneshot::Sender<Result<GainInfo, String>>,
     },
+    /// A checked input (see [`switch`]), acknowledged with the input after it
+    /// or the failed device call.
+    Input {
+        input: Input,
+        ack: oneshot::Sender<Result<InputInfo, String>>,
+    },
+}
+
+/// The device's inputs as read now: every antenna port each receive channel
+/// lists, and the one in use; `None` for fewer than two ([`InputInfo::of`]) or
+/// a device that cannot say which is in use. A channel whose ports cannot be
+/// listed is left out, and a current input that is not among the options
+/// lists none: each says so in one line naming source `id`.
+fn read_input(id: &SourceId, dev: &dyn SoapyDevice) -> Option<InputInfo> {
+    let channels = dev.rx_channels().ok()?;
+    let mut options = Vec::new();
+    for ch in 0..channels {
+        let Ok(channel) = u16::try_from(ch) else {
+            break;
+        };
+        match dev.rx_antennas(ch) {
+            Ok(names) => {
+                options.extend(names.into_iter().map(|antenna| Input { channel, antenna }))
+            }
+            Err(e) => eprintln!(
+                "zeta: soapy {}: antennas of ch {ch}: {e}; its ports are left out",
+                id.0
+            ),
+        }
+    }
+    let (ch, antenna) = dev.input().ok()?;
+    let current = Input {
+        channel: u16::try_from(ch).ok()?,
+        antenna,
+    };
+    if options.len() >= 2 && !options.contains(&current) {
+        eprintln!(
+            "zeta: soapy {}: input ch {} {} is not among the ports listed; no input is offered",
+            id.0, current.channel, current.antenna
+        );
+    }
+    InputInfo::of(current, options)
+}
+
+/// Address `input`'s channel and set its antenna.
+fn select_input(dev: &dyn SoapyDevice, input: &Input) -> Result<(), String> {
+    let (ch, ant) = (input.channel, &input.antenna);
+    dev.select_input(usize::from(ch), ant)
+        .map_err(|e| format!("soapy select_input({ch},{ant}): {e}"))
+}
+
+/// Record that the device is on `input` and read its gain again, as its range
+/// may differ per channel (a device that reports none keeps the gain recorded):
+/// the input after it. Only for a source with inputs.
+fn on_input(dev: &dyn SoapyDevice, status: &Mutex<Status>, input: Input) -> InputInfo {
+    let gain = read_gain(dev);
+    let mut st = status.lock().unwrap();
+    st.gain = gain.or(st.gain);
+    let info = st
+        .input
+        .as_mut()
+        .expect("an input is checked against the options before it is set");
+    info.current = input;
+    info.clone()
+}
+
+/// The gain setting in force, as [`apply_gain`] takes it (`None`: automatic
+/// gain); nothing for a device without a gain it reports.
+fn gain_setting(st: &Status) -> Option<Option<f64>> {
+    let g = st.gain?;
+    match g.automatic {
+        true => Some(None),
+        false => g.db.map(Some),
+    }
 }
 
 /// The device's gain as read now: `None` when it reports no usable range.
@@ -289,7 +388,8 @@ impl Drop for Reader {
     }
 }
 
-/// A SoapySDR device's first receive channel as a push [`Port`]. Nothing
+/// A SoapySDR device's receive channel (the one its driver addresses, or the
+/// one [`Port::set_input`] chose) as a push [`Port`]. Nothing
 /// touches the device until the first `tune`; dropping the source stops its
 /// reader thread. The broadcast lives as long as the source, so receivers
 /// taken before a fault (the node's ring feeder) resume after a retune; a
@@ -365,6 +465,7 @@ impl SoapySource {
         let format = pick_format(native, &supported).map_err(PortError::Unsupported)?;
         let status = Status {
             gain: read_gain(dev.as_ref()),
+            input: read_input(&id, dev.as_ref()),
             ..Status::default()
         };
         let fe = front_end(&dev.driver_key(), &dev.hardware_key());
@@ -418,6 +519,8 @@ impl SoapySource {
 
     /// How long `tune` waits for the reader thread to apply a retune
     /// (default 2 s); past it the port faults with `soapy retune timed out`.
+    /// `set_gain` waits as long, `set_input` two and a half times as long
+    /// ([`INPUT_ACK`], 5 s, at the default).
     pub fn with_retune_timeout(mut self, d: Duration) -> Self {
         self.retune_timeout = d;
         self
@@ -604,6 +707,46 @@ impl SoapySource {
         apply_gain(self.dev.as_ref(), &self.status, db).map_err(PortError::Io)
     }
 
+    /// Refuse an input that is not one of the options read at open, and any on
+    /// a device with fewer than two.
+    fn check_input(&self, want: &Input) -> Result<(), PortError> {
+        match &self.status.lock().unwrap().input {
+            None => Err(PortError::Unsupported("source has one input".into())),
+            Some(info) => info.check(want),
+        }
+    }
+
+    /// [`Port::set_input`] on the device directly, for a source nothing streams
+    /// from yet (the driver's `channel=` and `antenna=` at open): the same checks,
+    /// texts and device calls. Once the source is shared, use [`Port::set_input`],
+    /// which orders the change with retunes.
+    pub fn set_input_now(&self, input: Input) -> Result<InputInfo, PortError> {
+        self.check_input(&input)?;
+        if let Some(e) = self.lost_error() {
+            return Err(e);
+        }
+        self.select_now(input)
+    }
+
+    /// Put the device on `to` while no stream is open: address it, and on another
+    /// channel set the gain setting in force there (a gain it refuses leaves the
+    /// driver's, read back). The next tune sets the rate and centre.
+    fn select_now(&self, to: Input) -> Result<InputInfo, PortError> {
+        let dev = self.dev.as_ref();
+        let (from, gain) = {
+            let st = self.status.lock().unwrap();
+            let from = st.input.as_ref().map(|i| i.current.channel);
+            (from, gain_setting(&st))
+        };
+        select_input(dev, &to).map_err(PortError::Io)?;
+        if from != Some(to.channel)
+            && let Some(g) = gain
+        {
+            let _ = apply_gain(dev, &self.status, g);
+        }
+        Ok(on_input(dev, &self.status, to))
+    }
+
     /// Whether the reader gave the device up as lost (unplugged, an overflow
     /// storm, a failed retune): final, every later `tune` refuses.
     pub fn is_lost(&self) -> bool {
@@ -692,9 +835,7 @@ impl SoapySource {
                 RateError::Narrow(m) => PortError::Unsupported(m),
             })?;
         let actual = rate.actual;
-        let hw = hw_hz(center_hz, self.ppm);
-        dev.set_frequency(hw as f64)
-            .map_err(|e| self.fail(format!("soapy set_frequency({hw}): {e}")))?;
+        set_centre(dev.as_ref(), center_hz, self.ppm).map_err(|m| self.fail(m))?;
         let args = self.stream_args();
         let mut rx = dev
             .open_rx(self.format, &args)
@@ -747,6 +888,13 @@ impl SoapySource {
 /// million.
 fn hw_hz(center_hz: u64, ppm: f64) -> u64 {
     (center_hz as f64 * (1.0 + ppm / 1e6)).round() as u64
+}
+
+/// Tune the hardware to `center_hz` corrected by `ppm` ([`hw_hz`]).
+fn set_centre(dev: &dyn SoapyDevice, center_hz: u64, ppm: f64) -> Result<(), String> {
+    let hw = hw_hz(center_hz, ppm);
+    dev.set_frequency(hw as f64)
+        .map_err(|e| format!("soapy set_frequency({hw}): {e}"))
 }
 
 fn out_of_range(field: &'static str, value: u64, min: u64, max: u64) -> PortError {
@@ -908,40 +1056,102 @@ impl Port for SoapySource {
         if let Some(e) = self.lost_error() {
             return Err(e);
         }
-        let ack = {
-            let reader = self.reader.lock().unwrap();
-            let live = reader.as_ref().filter(|r| r.alive());
-            match live {
-                Some(r) if self.status.lock().unwrap().fault.is_none() => {
-                    let (ack, done) = oneshot::channel();
-                    r.cmds.send(Cmd::Gain { db, ack }).ok().map(|()| done)
-                }
-                _ => None,
-            }
-        };
-        if let Some(done) = ack {
-            match tokio::time::timeout(self.retune_timeout, done).await {
-                Ok(Ok(r)) => return r.map_err(PortError::Io),
-                // The reader ended before applying it: the device is free.
-                Ok(Err(_)) => {}
-                // Dropping `done` closes the ack: the reader skips the command.
-                Err(_) => return Err(PortError::Io("soapy set_gain timed out".into())),
-            }
+        let cmd = |ack| Cmd::Gain { db, ack };
+        let bound = self.retune_timeout;
+        if let Some(g) = self.on_reader("set_gain", bound, cmd).await? {
+            return Ok(g);
         }
-        self.reader_ended().await?;
+        self.reader_ended("set_gain", bound).await?;
         if let Some(e) = self.lost_error() {
             return Err(e);
         }
         apply_gain(self.dev.as_ref(), &self.status, db).map_err(PortError::Io)
     }
+
+    fn input(&self) -> Option<InputInfo> {
+        self.status.lock().unwrap().input.clone()
+    }
+
+    /// Checked against the options read at open, then applied as
+    /// [`Port::set_gain`] is: by the live, unfaulted reader between reads (see
+    /// the module's notes), else on the device directly once a reader still
+    /// running has ended, with the same texts. The wait for the reader's ack
+    /// and for a running reader's end share one bound, [`INPUT_ACK`] (scaled
+    /// with `retune_timeout`), as a channel switch reopens the stream. A failed
+    /// switch is `Io`, the device back on the old input.
+    async fn set_input(&self, input: Input) -> Result<InputInfo, PortError> {
+        self.check_input(&input)?;
+        if let Some(e) = self.lost_error() {
+            return Err(e);
+        }
+        let _gate = self.gate.lock().await;
+        if let Some(e) = self.lost_error() {
+            return Err(e);
+        }
+        let to = input.clone();
+        let cmd = move |ack| Cmd::Input { input: to, ack };
+        let (started, bound) = (Instant::now(), self.input_timeout());
+        if let Some(info) = self.on_reader("set_input", bound, cmd).await? {
+            return Ok(info);
+        }
+        let left = bound.saturating_sub(started.elapsed());
+        self.reader_ended("set_input", left).await?;
+        if let Some(e) = self.lost_error() {
+            return Err(e);
+        }
+        self.select_now(input)
+    }
 }
 
 impl SoapySource {
-    /// Wait up to `retune_timeout` for a reader thread that is still running to
-    /// end, so a direct device call never overlaps one of its own. The reader
-    /// is left in place (a later `tune` joins and replaces it).
-    async fn reader_ended(&self) -> Result<(), PortError> {
-        let deadline = Instant::now() + self.retune_timeout;
+    /// `set_input`'s bound: [`INPUT_ACK`], scaled as `retune_timeout` is from
+    /// [`RETUNE_ACK`], so a test that shortens one shortens both.
+    fn input_timeout(&self) -> Duration {
+        self.retune_timeout
+            .mul_f64(INPUT_ACK.as_secs_f64() / RETUNE_ACK.as_secs_f64())
+    }
+
+    /// Hand the command `cmd` makes to the live, unfaulted reader and wait up
+    /// to `bound` for its ack: `Ok(None)` when no reader takes it (none is
+    /// live, it faulted, or it ended before applying it), so the caller goes
+    /// to the device. Past the bound it is `Io` (`soapy <call> timed out`) and
+    /// the ack is closed, so a reader that has not started the command skips
+    /// it. The caller holds the gate.
+    async fn on_reader<T: Send>(
+        &self,
+        call: &str,
+        bound: Duration,
+        cmd: impl FnOnce(oneshot::Sender<Result<T, String>>) -> Cmd + Send,
+    ) -> Result<Option<T>, PortError> {
+        let done = {
+            let reader = self.reader.lock().unwrap();
+            let live = reader.as_ref().filter(|r| r.alive());
+            match live {
+                Some(r) if self.status.lock().unwrap().fault.is_none() => {
+                    let (ack, done) = oneshot::channel();
+                    r.cmds.send(cmd(ack)).ok().map(|()| done)
+                }
+                _ => None,
+            }
+        };
+        let Some(done) = done else {
+            return Ok(None);
+        };
+        match tokio::time::timeout(bound, done).await {
+            Ok(Ok(r)) => r.map(Some).map_err(PortError::Io),
+            // The reader ended before applying it: the device is free.
+            Ok(Err(_)) => Ok(None),
+            // Dropping `done` closes the ack: the reader skips the command.
+            Err(_) => Err(PortError::Io(format!("soapy {call} timed out"))),
+        }
+    }
+
+    /// Wait up to `bound` for a reader thread that is still running to end, so
+    /// a direct device call (`call`, named in the error) never overlaps one of
+    /// its own. The reader is left in place (a later `tune` joins and replaces
+    /// it).
+    async fn reader_ended(&self, call: &str, bound: Duration) -> Result<(), PortError> {
+        let deadline = Instant::now() + bound;
         loop {
             let running = self
                 .reader
@@ -954,9 +1164,9 @@ impl SoapySource {
                 return Ok(());
             }
             if Instant::now() >= deadline {
-                return Err(PortError::Io(
-                    "soapy set_gain: the reader thread has not stopped".into(),
-                ));
+                return Err(PortError::Io(format!(
+                    "soapy {call}: the reader thread has not stopped"
+                )));
             }
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
@@ -1113,36 +1323,110 @@ fn apply(
     rate: Rate,
 ) -> Result<(Rate, Tuned), RateError> {
     let io = RateError::Io;
-    let hw = hw_hz(cmd.center_hz, ctx.ppm);
+    let dev = ctx.dev.as_ref();
     if cmd.rate_hz == picked && rate.actual >= cmd.bandwidth_hz {
         let called = Instant::now();
-        ctx.dev
-            .set_frequency(hw as f64)
-            .map_err(|e| io(format!("soapy set_frequency({hw}): {e}")))?;
+        set_centre(dev, cmd.center_hz, ctx.ppm).map_err(io)?;
         let returned = Instant::now();
         let took = returned.duration_since(called);
         return Ok((rate, Tuned::InPlace { took, returned }));
     }
     *rx = Box::new(Closed);
-    let got = match set_rate(ctx.dev.as_ref(), &ctx.rates, cmd.rate_hz, cmd.bandwidth_hz) {
+    let got = match set_rate(dev, &ctx.rates, cmd.rate_hz, cmd.bandwidth_hz) {
         Err(RateError::Narrow(m)) => {
-            let back = set_rate(ctx.dev.as_ref(), &ctx.rates, rate.asked, 0)?;
-            if back.actual != rate.actual {
-                return Err(io(format!(
-                    "soapy: restoring {} Hz gave {} Hz, not {} Hz",
-                    rate.asked, back.actual, rate.actual
-                )));
-            }
+            set_rate_again(dev, &ctx.rates, rate).map_err(io)?;
             open(ctx, rx).map_err(io)?;
             return Err(RateError::Narrow(m));
         }
         r => r?,
     };
-    ctx.dev
-        .set_frequency(hw as f64)
-        .map_err(|e| io(format!("soapy set_frequency({hw}): {e}")))?;
+    set_centre(dev, cmd.center_hz, ctx.ppm).map_err(io)?;
     open(ctx, rx).map_err(io)?;
     Ok((got, Tuned::Reopened))
+}
+
+/// Set the rate a stream ran at (`rate.asked`) again, and check the device
+/// gives what it gave then (`rate.actual`).
+fn set_rate_again(dev: &dyn SoapyDevice, rates: &RateModel, rate: Rate) -> Result<(), String> {
+    let back = set_rate(dev, rates, rate.asked, 0).map_err(|e| match e {
+        RateError::Io(m) | RateError::Narrow(m) => m,
+    })?;
+    if back.actual != rate.actual {
+        return Err(format!(
+            "soapy: restoring {} Hz gave {} Hz, not {} Hz",
+            rate.asked, back.actual, rate.actual
+        ));
+    }
+    Ok(())
+}
+
+/// How [`switch`] ended.
+enum Switch {
+    /// The device is on the new input, its stream as `Tuned` left it.
+    To(Tuned),
+    /// A step failed (the message) and the device is back on the old input.
+    Back(Tuned, String),
+    /// A step failed and so did the way back: the device is lost.
+    Lost(String),
+}
+
+/// Put the device on `to` from `from` between reads, the stream at `center`
+/// and `rate`. On the stream's channel the antenna is set on the running
+/// stream; on another the stream is opened again there ([`reopen_on`]). A
+/// step that fails takes the device back to `from` the same way.
+fn switch(
+    ctx: &Ctx,
+    rx: &mut Box<dyn SoapyRx>,
+    from: &Input,
+    to: &Input,
+    center: u64,
+    rate: Rate,
+) -> Switch {
+    let gain = gain_setting(&ctx.status.lock().unwrap());
+    let in_place = from.channel == to.channel;
+    let on = |rx: &mut Box<dyn SoapyRx>, input: &Input| -> Result<Tuned, String> {
+        if !in_place {
+            return reopen_on(ctx, rx, input, center, rate, gain).map(|()| Tuned::Reopened);
+        }
+        let called = Instant::now();
+        select_input(ctx.dev.as_ref(), input)?;
+        let returned = Instant::now();
+        let took = returned.duration_since(called);
+        Ok(Tuned::InPlace { took, returned })
+    };
+    match on(rx, to) {
+        Ok(tuned) => Switch::To(tuned),
+        Err(e) => match on(rx, from) {
+            Ok(tuned) => Switch::Back(tuned, e),
+            Err(back) => Switch::Lost(format!(
+                "{e}; back to ch {} {}: {back}",
+                from.channel, from.antenna
+            )),
+        },
+    }
+}
+
+/// Close the stream and open a new one on `input` ([`open`]), with the rate
+/// and centre in force set there, and the gain setting in force (`gain`, as
+/// [`apply_gain`] takes it): a gain the channel refuses leaves its own, read
+/// after the switch ([`on_input`]), and is no failure.
+fn reopen_on(
+    ctx: &Ctx,
+    rx: &mut Box<dyn SoapyRx>,
+    input: &Input,
+    center: u64,
+    rate: Rate,
+    gain: Option<Option<f64>>,
+) -> Result<(), String> {
+    let dev = ctx.dev.as_ref();
+    *rx = Box::new(Closed);
+    select_input(dev, input)?;
+    set_rate_again(dev, &ctx.rates, rate)?;
+    set_centre(dev, center, ctx.ppm)?;
+    if let Some(g) = gain {
+        let _ = apply_gain(dev, &ctx.status, g);
+    }
+    open(ctx, rx)
 }
 
 /// The read length while a tune settles at `rate_hz`: a millisecond of
@@ -1237,8 +1521,8 @@ impl Window {
 /// that would end more than [`MAX_AHEAD_NS`] after now is not sent: the
 /// stream is reopened and reads are discarded until the wall clock passes the
 /// last block sent (`catch_up`), then the clock anchors there. After the
-/// stream opens and after each retune, the tune's [`Window`] is dropped
-/// first.
+/// stream opens and after each retune or switch of input ([`switch`]), the
+/// tune's [`Window`] is dropped first.
 fn run(ctx: Ctx, mut rx: Box<dyn SoapyRx>, mut center: u64, mut picked: u64, mut rate: Rate) {
     // A reopen continues after the previous stream's last block.
     let last_end = ctx.status.lock().unwrap().last_end;
@@ -1272,6 +1556,37 @@ fn run(ctx: Ctx, mut rx: Box<dyn SoapyRx>, mut center: u64, mut picked: u64, mut
                 Cmd::Gain { ack, .. } if ack.is_closed() => continue,
                 Cmd::Gain { db, ack } => {
                     let _ = ack.send(apply_gain(ctx.dev.as_ref(), &ctx.status, db));
+                    continue;
+                }
+                Cmd::Input { ack, .. } if ack.is_closed() => continue,
+                Cmd::Input { input, ack } => {
+                    let from = ctx.status.lock().unwrap().input.clone();
+                    let Some(from) = from.map(|i| i.current) else {
+                        let _ = ack.send(Err("source has one input".into()));
+                        continue;
+                    };
+                    let (tuned, on, done) = match switch(&ctx, &mut rx, &from, &input, center, rate)
+                    {
+                        Switch::To(tuned) => (tuned, input, Ok(())),
+                        Switch::Back(tuned, m) => (tuned, from, Err(m)),
+                        Switch::Lost(m) => {
+                            ctx.lose(m.clone());
+                            lost = true;
+                            let _ = ack.send(Err(m));
+                            break;
+                        }
+                    };
+                    let info = on_input(ctx.dev.as_ref(), &ctx.status, on);
+                    {
+                        let mut st = ctx.status.lock().unwrap();
+                        st.window.clear();
+                        if matches!(tuned, Tuned::Reopened) {
+                            st.restarts += 1;
+                        }
+                    }
+                    clock.reanchor(clock.rate);
+                    window = Window::after(tuned, ctx.settle, clock.rate);
+                    let _ = ack.send(done.map(|()| info));
                     continue;
                 }
             };
