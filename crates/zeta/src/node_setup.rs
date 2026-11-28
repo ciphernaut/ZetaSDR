@@ -525,7 +525,14 @@ fn open_trials(modes: &ModesHandle, av: AvPolicy, state_dir: &Path, resume: bool
             rows.row_names().join(", ")
         );
     }
-    let trials = AvTrials::new(rows, av, Some(state_dir.to_path_buf()));
+    // The trials read the rows through the node's own handle: a reload's rows are judged at
+    // once, and tried on request.
+    let trials = AvTrials::following(
+        modes.clone(),
+        av,
+        Some(state_dir.to_path_buf()),
+        Arc::new(zeta_ext::av_trial::HostDevices),
+    );
     if resume {
         trials.start();
     }

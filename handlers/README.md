@@ -163,8 +163,14 @@ program, the rows, the devices and the policy are the same.
 
 - `--av-reserve <device>` (repeatable: a render node's path, a PCI address or a driver name
   such as `nvidia`) names devices the node never opens, not even to try or to read their
-  memory; they are recorded `reserved by the operator`. A row that cannot name its device
-  (no `$device`, as `nvenc`) is not run while a device of its class is reserved.
+  memory; they are recorded `reserved by the operator`. A device row that cannot name its
+  device (no `$device`, as `nvenc`) lets its program pick one, and a program's pick does not
+  follow the class (VAAPI with no device opens the first render node, whatever its driver);
+  so while any device at all is reserved such a row is neither tried nor run, and a service
+  naming it fails at start: `row nvenc cannot name its device (no $device in its arguments),
+  and the operator has reserved /dev/dri/renderD128`. A device the node's account can never
+  open is tried again at every start (about 12 s of low-priority work) until the operator
+  reserves it.
 - A device with less than a tenth of its memory free (where its driver says: `amdgpu`'s
   sysfs figures, `nvidia-smi` for an NVIDIA card, but not while any NVIDIA card is reserved,
   since it attaches every one) is `busy`, and its rows are left out of the order unless

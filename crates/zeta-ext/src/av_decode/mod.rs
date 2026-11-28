@@ -70,11 +70,12 @@ pub struct AvDecodeStage {
     spec: StageSpec,
     rows: Rows,
     /// The node's trials, which place a picture that names no row and refuse a named row
-    /// whose devices are all reserved; without them (until set, and for a stage of its own)
-    /// a picture runs its named row, else `jpeg`, on no device, unchecked: no operator's
-    /// policy is known there, so a named device row that does not name its device (as
-    /// `nvenc`) would open whichever card its program picks.
-    trials: TrialsHandle,
+    /// the operator's reservations forbid. A node's stage has a handle
+    /// ([`AvDecodeStage::with_trials`]); while it holds no trials, no reservation is known,
+    /// so a named device row is refused and an unnamed picture runs on `jpeg`. A bare stage
+    /// (`None`: tests, a stage of its own) has no policy at all and runs a named row, else
+    /// `jpeg`, on no device, unchecked.
+    trials: Option<TrialsHandle>,
 }
 
 /// A picture program that fails this soon after it starts, on a device, did not start: the
@@ -96,14 +97,14 @@ impl AvDecodeStage {
                 params_schema: schemars::schema_for!(Params),
             },
             rows,
-            trials: TrialsHandle::default(),
+            trials: None,
         }
     }
 
     /// This stage placing pictures by the trials `trials` holds when a service starts (the
     /// node sets them once the rows are loaded).
     pub fn with_trials(mut self, trials: TrialsHandle) -> Self {
-        self.trials = trials;
+        self.trials = Some(trials);
         self
     }
 
@@ -318,7 +319,9 @@ impl Stage for AvDecodeStage {
         // so the stage restarts both on one (`ClockWatch`). The row is found before the
         // program, so a row the file lacks is named whatever is installed. A picture that
         // names its row (`picture.pipeline`) is held to it; else the trials place it.
-        let trials = self.trials.get();
+        let trials = self.trials.as_ref().and_then(TrialsHandle::get);
+        // A node's stage whose trials are not set yet knows no reservation.
+        let unset = self.trials.is_some() && trials.is_none();
         let named = p.picture.as_ref().and_then(|s| s.pipeline.clone());
         let codec = p.video_codec.clone().unwrap_or_default();
         let step = Step {
@@ -330,11 +333,29 @@ impl Stage for AvDecodeStage {
         };
         // A named row the node may not run (its devices reserved) is refused here, before
         // any program starts.
+        // The rows judged are the ones this start runs (`av`), never another copy.
         let mut choice = match &trials {
             Some(t) if p.video => t
-                .choose(&codec, named.as_deref(), None)
+                .choose(&av, &codec, named.as_deref(), None)
                 .map_err(|e| failed(format!("av_decode: {e}")))?
                 .unwrap_or_else(Choice::jpeg),
+            _ if unset && p.video => match named.as_deref() {
+                Some(name)
+                    if av
+                        .row(name)
+                        .is_some_and(|r| r.device != av_file::DeviceClass::None) =>
+                {
+                    return Err(failed(format!(
+                        "av_decode: picture.pipeline {name} runs on a device, and the node's \
+                         picture trials are not set yet, so its reserved devices are not known"
+                    )));
+                }
+                Some(name) => Choice {
+                    row: name.into(),
+                    device: None,
+                },
+                None => Choice::jpeg(),
+            },
             _ => Choice {
                 row: named.clone().unwrap_or_else(|| DEFAULT_ROW.into()),
                 device: None,
@@ -417,7 +438,7 @@ impl Stage for AvDecodeStage {
                         }}));
                     }
                     failed_on.push(choice.clone());
-                    let next = t.next_after(&codec, &failed_on);
+                    let next = t.next_after(&service.av, &codec, &failed_on);
                     if failed_on.contains(&next) {
                         break Err(e);
                     }

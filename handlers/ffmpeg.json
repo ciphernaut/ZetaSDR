@@ -111,7 +111,7 @@
         "pipe:1"
       ],
       "proven": false,
-      "notes": "Unproven: written from FFmpeg's documentation of h264_nvenc, not yet run on a host. Decodes and deinterlaces on the CPU, and the encoder takes the frames up to the card itself. It cannot name its card ($device is a render node, NVENC takes a CUDA index), so the node runs it only when no NVIDIA device is reserved. To check: that it opens (a driver's session limit shows as a start that fails), -bf 0 and -zerolatency give no reordered pictures, the output is avc1 in fragmented MP4 with a key picture each second, and the CPU it takes against x264's."
+      "notes": "Unproven: written from FFmpeg's documentation of h264_nvenc, not yet run on a host. Decodes and deinterlaces on the CPU, and the encoder takes the frames up to the card itself. It cannot name its card: $device is a render node, and NVENC and the cuda method take a CUDA index. An index could be had from the cards' PCI order without opening any (with CUDA_DEVICE_ORDER=PCI_BUS_ID), but whether CUDA then leaves the other cards unopened is not known without opening one to see, so the row stays unnamed, and while the operator has reserved any device the node neither tries nor runs it. To check: that it opens (a driver's session limit shows as a start that fails), -bf 0 and -zerolatency give no reordered pictures, the output is avc1 in fragmented MP4 with a key picture each second, and the CPU it takes against x264's."
     },
     {
       "name": "qsv",

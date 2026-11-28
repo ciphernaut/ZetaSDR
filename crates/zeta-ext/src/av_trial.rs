@@ -43,6 +43,7 @@ use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpListener;
 use tokio::sync::watch;
+use zeta_core::modes::ModesHandle;
 use zeta_core::modes::av_file::{AvFile, AvOutput, AvRow, DEFAULT_ROW, DeviceClass};
 use zeta_core::modes::handlers::ProgramStamp;
 
@@ -397,10 +398,30 @@ struct Cache {
     record: AvRecord,
 }
 
+/// Where the trials read the rows they try and judge.
+enum RowsFrom {
+    File(Arc<AvFile>),
+    /// The registry's at each use (the embedded rows while it holds none): the stage's
+    /// own, so a reload's rows are the ones tried and judged.
+    Modes(ModesHandle),
+}
+
+impl RowsFrom {
+    fn now(&self) -> Arc<AvFile> {
+        match self {
+            RowsFrom::File(av) => av.clone(),
+            RowsFrom::Modes(modes) => Arc::new(modes.get().map_or_else(
+                || zeta_core::modes::av_file::builtin().clone(),
+                |m| m.av().clone(),
+            )),
+        }
+    }
+}
+
 /// The trials of one node, their record, and the services placed by it.
 pub struct AvTrials {
     me: Weak<AvTrials>,
-    av: Arc<AvFile>,
+    rows: RowsFrom,
     policy: AvPolicy,
     state_dir: Option<PathBuf>,
     devices: Arc<dyn DeviceSource>,
@@ -428,11 +449,36 @@ impl AvTrials {
         state_dir: Option<PathBuf>,
         devices: Arc<dyn DeviceSource>,
     ) -> Arc<Self> {
+        Self::build(RowsFrom::File(av), policy, state_dir, devices)
+    }
+
+    /// The trials of the rows `modes` holds at each use (the stage's own registry, so a
+    /// reload's rows are tried on request and judged at once), on `devices`.
+    pub fn following(
+        modes: ModesHandle,
+        policy: AvPolicy,
+        state_dir: Option<PathBuf>,
+        devices: Arc<dyn DeviceSource>,
+    ) -> Arc<Self> {
+        Self::build(RowsFrom::Modes(modes), policy, state_dir, devices)
+    }
+
+    /// The rows the trials try and judge now.
+    pub fn rows(&self) -> Arc<AvFile> {
+        self.rows.now()
+    }
+
+    fn build(
+        rows: RowsFrom,
+        policy: AvPolicy,
+        state_dir: Option<PathBuf>,
+        devices: Arc<dyn DeviceSource>,
+    ) -> Arc<Self> {
         let (finished, _) = watch::channel(0);
         Arc::new_cyclic(|me| {
             let trials = AvTrials {
                 me: me.clone(),
-                av,
+                rows,
                 policy,
                 state_dir,
                 devices,
@@ -499,8 +545,10 @@ impl AvTrials {
         };
         tokio::spawn(async move {
             let unfinished = Unfinished(Some(me.clone()));
+            // The rows as they are now, tried and kept as one.
+            let rows = me.rows();
             let tried = match me.sources_dir() {
-                Ok(dir) => trial(&me.av, &me.policy, me.devices.clone(), &dir).await,
+                Ok(dir) => trial(&rows, &me.policy, me.devices.clone(), &dir).await,
                 Err(e) => {
                     let devices = lock(&me.state).devices.clone();
                     Tried {
@@ -514,7 +562,7 @@ impl AvTrials {
                 }
             };
             if tried.keep {
-                me.write_cache(&tried.record, &tried.devices);
+                me.write_cache(&tried.record, &tried.devices, &rows);
             } else {
                 // A record that could clear is tried again at the next start.
                 me.forget_cache();
@@ -574,27 +622,28 @@ impl AvTrials {
     ///   none with room is: stay where you are.
     pub fn choose(
         &self,
+        rows: &AvFile,
         source_codec: &str,
         named: Option<&str>,
         cheaper_than: Option<&str>,
     ) -> Result<Option<Choice>, String> {
         if let Some(name) = named {
-            return self.held(name).map(Some);
+            return self.held(rows, name).map(Some);
         }
         Ok(match cheaper_than {
-            Some(_) => self.place(source_codec, cheaper_than, &[]),
+            Some(_) => self.place(rows, source_codec, cheaper_than, &[]),
             None => Some(
-                self.place(source_codec, None, &[])
+                self.place(rows, source_codec, None, &[])
                     .unwrap_or_else(Choice::jpeg),
             ),
         })
     }
 
     /// The next place for a picture that failed at `tried` (each a start that failed on
-    /// its device): the first in the order, as [`AvTrials::choose`] places one, that is
-    /// none of them; `jpeg` as the floor.
-    pub fn next_after(&self, source_codec: &str, tried: &[Choice]) -> Choice {
-        self.place(source_codec, None, tried)
+    /// its device): the first in the order, as [`AvTrials::choose`] places one on `rows`,
+    /// that is none of them; `jpeg` as the floor.
+    pub fn next_after(&self, rows: &AvFile, source_codec: &str, tried: &[Choice]) -> Choice {
+        self.place(rows, source_codec, None, tried)
             .unwrap_or_else(Choice::jpeg)
     }
 
@@ -603,10 +652,24 @@ impl AvTrials {
         lock(&self.loads).get(&c.key()).map_or(0, |l| l.running)
     }
 
+    /// Whether the node's policy lets `row` (as it is in the rows that will run) open
+    /// `device`: a CPU row opens none; a device row only a device [`usable`] allows it.
+    fn allowed(&self, devices: &[Device], row: &AvRow, device: Option<&str>) -> bool {
+        if row.device == DeviceClass::None {
+            return device.is_none();
+        }
+        let reserved = |d: &Device| self.policy.reserves(&d.path, d.pci.as_deref(), &d.driver);
+        usable(row, devices, &reserved)
+            .is_ok_and(|may| may.iter().any(|d| Some(d.path.as_str()) == device))
+    }
+
     /// The first place in the order for `source_codec` (see [`AvTrials::choose`]), not in
-    /// `except`; `None` when there is none, or nothing is measured yet.
+    /// `except`; `None` when there is none, or nothing is measured yet. Each row is judged
+    /// as it is in `rows` (the ones that will run): a row they lack, or whose device the
+    /// policy does not allow it now, is passed over.
     fn place(
         &self,
+        rows: &AvFile,
         source_codec: &str,
         cheaper_than: Option<&str>,
         except: &[Choice],
@@ -631,20 +694,21 @@ impl AvTrials {
         };
         let leaving = cheaper_than.and_then(|c| cost_of(&s.record, c, source_codec));
         for name in &s.record.order {
-            let Some(row) = self.av.row(name) else {
+            let Some(row) = rows.row(name) else {
                 continue;
             };
             for p in s.record.pipelines.iter().filter(|p| &p.row == name) {
                 let usable = if tried {
                     p.ok && fits(p, source_codec)
                 } else {
-                    row.device == DeviceClass::None || p.device.is_some()
+                    true
                 };
                 let here = Choice {
                     row: p.row.clone(),
                     device: p.device.clone(),
                 };
                 if !usable
+                    || !self.allowed(&s.devices, row, p.device.as_deref())
                     || (busy(&p.device) && !self.policy.busy_ok)
                     || !room(p)
                     || except.contains(&here)
@@ -663,14 +727,16 @@ impl AvTrials {
         None
     }
 
-    /// A named row as [`AvTrials::choose`] holds it.
-    pub fn held(&self, name: &str) -> Result<Choice, String> {
-        let Some(row) = self.av.row(name) else {
-            // Not a row: the stage names the rows there are.
-            return Ok(Choice {
-                row: name.into(),
-                device: None,
-            });
+    /// The row `name` of `rows` (the ones the stage will run), as [`AvTrials::choose`] holds
+    /// it: on the CPU; or on the device its trial passed on, else the first of its class the
+    /// node may use. A device row with none it may use is refused in words; so is a name
+    /// `rows` lacks.
+    pub fn held(&self, rows: &AvFile, name: &str) -> Result<Choice, String> {
+        let Some(row) = rows.row(name) else {
+            return Err(format!(
+                "unknown picture.pipeline {name:?}; known: {}",
+                rows.row_names().join(", ")
+            ));
         };
         if row.device == DeviceClass::None {
             return Ok(Choice {
@@ -737,9 +803,9 @@ impl AvTrials {
         Ok(scratch.as_ref().expect("made above").path().to_path_buf())
     }
 
-    fn cache_key(&self, devices: &[Device]) -> CacheKey {
+    fn cache_key(&self, devices: &[Device], rows: &AvFile) -> CacheKey {
         let account = Account::now();
-        let program = ProgramStamp::found(&self.av.programs).map(|s| {
+        let program = ProgramStamp::found(&rows.programs).map(|s| {
             let modified = s
                 .modified
                 .and_then(|m| m.duration_since(UNIX_EPOCH).ok())
@@ -748,9 +814,7 @@ impl AvTrials {
         });
         CacheKey {
             program,
-            rows: fnv(serde_json::to_string(&*self.av)
-                .unwrap_or_default()
-                .as_bytes()),
+            rows: fnv(serde_json::to_string(rows).unwrap_or_default().as_bytes()),
             devices: devices.to_vec(),
             policy: self.policy.clone(),
             account,
@@ -761,7 +825,7 @@ impl AvTrials {
     fn cached(&self, devices: &[Device]) -> Option<AvRecord> {
         let path = self.state_dir.as_ref()?.join(CACHE_FILE);
         let cache: Cache = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
-        if cache.key != self.cache_key(devices) {
+        if cache.key != self.cache_key(devices, &self.rows()) {
             return None;
         }
         let mut record = cache.record;
@@ -779,12 +843,12 @@ impl AvTrials {
         }
     }
 
-    fn write_cache(&self, record: &AvRecord, devices: &[Device]) {
+    fn write_cache(&self, record: &AvRecord, devices: &[Device], rows: &AvFile) {
         let Some(dir) = &self.state_dir else {
             return;
         };
         let cache = Cache {
-            key: self.cache_key(devices),
+            key: self.cache_key(devices, rows),
             record: record.clone(),
         };
         let path = dir.join(CACHE_FILE);
@@ -801,6 +865,7 @@ impl AvTrials {
     /// The record before any trial: each row untried, for `why`; the devices by policy
     /// alone, never opened.
     fn untried(&self, devices: &[Device], why: &str) -> AvRecord {
+        let rows = self.rows();
         let reserved = |d: &Device| self.policy.reserves(&d.path, d.pci.as_deref(), &d.driver);
         let records = devices
             .iter()
@@ -811,7 +876,7 @@ impl AvTrials {
             })
             .collect();
         let mut pipelines = Vec::new();
-        for row in &self.av.pipelines {
+        for row in &rows.pipelines {
             let blank = |device: Option<String>, reason: String| PipelineRecord {
                 row: row.name.clone(),
                 device,
@@ -835,7 +900,7 @@ impl AvTrials {
         let mut order: Vec<String> = Vec::new();
         if self.policy.no_trial {
             for name in &self.policy.prefer {
-                if self.av.row(name).is_some() && !order.contains(name) {
+                if rows.row(name).is_some() && !order.contains(name) {
                     order.push(name.clone());
                 }
             }
@@ -947,9 +1012,11 @@ fn names_device(row: &AvRow) -> bool {
         .any(|a| a.contains("$device"))
 }
 
-/// The devices a row may be tried on: none for a CPU row; else those of its class that
-/// are not reserved, or why there are none. A row that cannot name its device runs only
-/// when no device of its class is reserved, since it would pick one itself.
+/// The devices a row may be tried on or run on: none for a CPU row; else those of its class
+/// that are not reserved, or why there are none. A device row that cannot name its device
+/// (no `$device` in its arguments) lets its program pick one, and a program's pick is not
+/// bound by class (VAAPI with no device opens the first render node, whatever its driver):
+/// so while the operator has reserved any device at all, such a row is refused.
 fn usable<'a>(
     row: &AvRow,
     devices: &'a [Device],
@@ -957,6 +1024,19 @@ fn usable<'a>(
 ) -> Result<Vec<&'a Device>, String> {
     if row.device == DeviceClass::None {
         return Ok(Vec::new());
+    }
+    let held_any: Vec<&str> = devices
+        .iter()
+        .filter(|d| reserved(d))
+        .map(|d| d.path.as_str())
+        .collect();
+    if !held_any.is_empty() && !names_device(row) {
+        return Err(format!(
+            "row {} cannot name its device (no $device in its arguments), and the operator \
+             has reserved {}",
+            row.name,
+            held_any.join(", ")
+        ));
     }
     let class = class_name(row.device);
     let of_class: Vec<&Device> = devices.iter().filter(|d| d.class() == row.device).collect();
@@ -968,13 +1048,6 @@ fn usable<'a>(
         .filter(|d| reserved(d))
         .map(|d| d.path.as_str())
         .collect();
-    if !held.is_empty() && !names_device(row) {
-        return Err(format!(
-            "it cannot name its device (no $device in its arguments), and a device of \
-             class {class} is reserved by the operator ({})",
-            held.join(", ")
-        ));
-    }
     let free: Vec<&Device> = of_class.into_iter().filter(|d| !reserved(d)).collect();
     if free.is_empty() {
         return Err(format!(
@@ -1661,7 +1734,14 @@ async fn trial(
     };
     let found = proc::find_handler(&av.programs);
     let listings = match &found {
-        Some(path) => av_probe::listings(path).await,
+        // A listing has 2 s; on a busy host it may miss that once and answer the next time.
+        Some(path) => match av_probe::listings(path).await {
+            Ok(l) => Ok(l),
+            Err(_) => {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                av_probe::listings(path).await
+            }
+        },
         None => Err(format!("{program_name} is not installed")),
     };
     let mut pipelines = Vec::new();
