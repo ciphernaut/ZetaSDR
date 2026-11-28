@@ -15,8 +15,8 @@
 //! 106.1 MHz, 480 kHz; see [`rds_fixture`]), and `--modes-dir` holding the
 //! `fake_pos` program row (zeta-ext's `fake_lines`, printing two fixes of one sonde 2 s into a
 //! job; see [`fake_pos_row`]), `--handlers-dir` holding `alt`, a second handler of
-//! `aprs_decode` with no packet output, and `ts_fake`, a stand-in multiplex for `dvbt_decode`
-//! (see [`fake_handlers`]), and `--sets-dir` holding
+//! `aprs_decode` with no packet output, and `ts_fake`, `ts_fake_bursty` and
+//! `ts_fake_stepping`, stand-in multiplexes for `dvbt_decode` (see [`fake_handlers`]), and `--sets-dir` holding
 //! [`fake_sets`]' `two_sources`, and
 //! `kiwi`, a KiwiSDR on 127.0.0.1 (zeta-source-kiwi's `FakeKiwi`, see [`start_fake_kiwi`]),
 //! whose waterfall draws [`KIWI_CARRIERS`] where they sit in the view asked (their
@@ -961,8 +961,12 @@ const ALT_BLE_LINES: &str = "\
 ///   zeta-ext's `fake_ts` (pinned with `ZETA_HANDLER_FAKE_TS`), its arguments only
 ///   `--ts-port $ts_port` and its input at 8 MHz (the `video` source's rate, so the channel
 ///   reaches it unresampled), which drops its IQ, prints OnAir's `locked` line and serves
-///   `modes/fixtures/tv-test.ts` in a loop on the transport output at the file's own rate.
-///   A job names it (`handler: ts_fake`).
+///   `modes/fixtures/tv-test.ts` in a loop on the transport output at the file's own rate,
+///   its time running on across the loops. A job names it (`handler: ts_fake`).
+/// - `ts_fake_bursty` is `ts_fake` with `--burst-ms 1000`: the stream comes in bursts, a
+///   second's worth at once (plan 50 task 4).
+/// - `ts_fake_stepping` is `ts_fake` with `--loop-step`: its timestamps step back at each
+///   loop, as a receiver's relock or a wrap would make them, so the node restarts there.
 fn fake_handlers(dir: &Path) -> PathBuf {
     let handlers = dir.join("handlers");
     std::fs::create_dir_all(&handlers).expect("create handlers dir");
@@ -1034,18 +1038,36 @@ fn fake_handlers(dir: &Path) -> PathBuf {
     );
     dvbt["args"] = serde_json::json!(["--ts-port", "$ts_port"]);
     dvbt["input"]["rate_hz"] = serde_json::json!(8_000_000);
-    let ts_fake = serde_json::json!({
-        "id": "ts_fake",
-        "name": "Stand-in multiplex (UI tests)",
-        "programs": ["fake_ts"],
-        "install": {"url": "https://example.invalid/ts_fake"},
-        "modes": {"dvbt_decode": dvbt}
-    });
-    std::fs::write(
-        handlers.join("ts_fake.json"),
-        serde_json::to_string_pretty(&ts_fake).unwrap(),
-    )
-    .expect("write ts_fake.json");
+    let mut bursty = dvbt.clone();
+    bursty["args"] = serde_json::json!(["--ts-port", "$ts_port", "--burst-ms", "1000"]);
+    let mut stepping = dvbt.clone();
+    stepping["args"] = serde_json::json!(["--ts-port", "$ts_port", "--loop-step"]);
+    for (id, name, entry) in [
+        ("ts_fake", "Stand-in multiplex (UI tests)", dvbt),
+        (
+            "ts_fake_bursty",
+            "Bursty stand-in multiplex (UI tests)",
+            bursty,
+        ),
+        (
+            "ts_fake_stepping",
+            "Stepping stand-in multiplex (UI tests)",
+            stepping,
+        ),
+    ] {
+        let file = serde_json::json!({
+            "id": id,
+            "name": name,
+            "programs": ["fake_ts"],
+            "install": {"url": format!("https://example.invalid/{id}")},
+            "modes": {"dvbt_decode": entry}
+        });
+        std::fs::write(
+            handlers.join(format!("{id}.json")),
+            serde_json::to_string_pretty(&file).unwrap(),
+        )
+        .unwrap_or_else(|e| panic!("write {id}.json: {e}"));
+    }
     onair["modes"]
         .as_object_mut()
         .expect("onair.json modes")
