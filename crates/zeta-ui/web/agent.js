@@ -973,15 +973,20 @@ function stopButton(job, onStop) {
   return stop;
 }
 
-// `jobs` with each attached job moved right after its input (in list order); one whose input
-// is not in `jobs` keeps its place.
+// `jobs` with each attached job moved right after its input (in list order), at any depth (a
+// transcriber of a multiplex's service under the service, under the multiplex); one whose
+// input is not in `jobs` keeps its place.
 function underInputs(jobs) {
   const ids = new Set(jobs.map((j) => j.id));
   const out = [];
-  for (const j of jobs) {
-    if (j.input && ids.has(j.input)) continue;
-    out.push(j, ...jobs.filter((a) => a.input === j.id));
-  }
+  const placed = new Set();
+  const place = (j) => {
+    if (placed.has(j.id)) return;
+    placed.add(j.id);
+    out.push(j);
+    for (const a of jobs) if (a.input === j.id) place(a);
+  };
+  for (const j of jobs) if (!(j.input && ids.has(j.input))) place(j);
   return out;
 }
 

@@ -14353,6 +14353,128 @@ def scenario_a_picture_only_service_has_no_sound(page, url, secret):
         stop_job(url, secret, mux)
 
 
+def scenario_the_service_picker_moves_the_sound(page, url, secret):
+    # A service watched from the picker (`button.video-service`, which replaces the one the
+    # picker started) takes the sound over when the page played the shown service's own.
+    if not need_ffmpeg():
+        return
+    errors = page_errors(page)
+    stop_mixes(url, secret)
+    mux = start_multiplex(page, url, secret)
+
+    def services():
+        return [j for j in http_json(url, secret, "/op", {"op": "job_list"})["value"]
+                if j["kind"] == "service" and j.get("input") == mux
+                and j["state"]["status"] == "running"]
+
+    try:
+        open_video_pane(page)
+        picker = page.locator("#video .video-services button.video-service")
+        picker.filter(has_text=re.compile(r"^ZETA TEST 1$")).click()
+        first = wait_until(services, 10, "the picker's first service runs")[0]["id"]
+        page.evaluate("window.zetaTest.poll()")
+        main = page.locator("#video canvas.video-main")
+        expect(main).to_have_attribute("data-job", first, timeout=10_000)
+        sound = page.locator(VIDEO_SOUND)
+        expect(sound).to_be_enabled(timeout=10_000)
+        sound.click()
+        playing_frames(page, first)
+        picker.filter(has_text=re.compile(r"^ZETA TEST 2$")).click()
+        second = wait_until(lambda: [j["id"] for j in services() if j["id"] != first], 10,
+                            "the picker's second service runs")[0]
+        playing_frames(page, second)
+        wait_until(lambda: first not in [j["id"] for j in services()], 10,
+                   "the picker stops the service it replaced")
+        page.evaluate("window.zetaTest.poll()")
+        expect(main).to_have_attribute("data-job", second, timeout=10_000)
+        expect(sound).to_have_attribute("aria-pressed", "true", timeout=10_000)
+        assert not errors, f"page errors {errors}"
+    finally:
+        for j in services():
+            stop_job(url, secret, j["id"])
+        stop_job(url, secret, mux)
+
+
+def scenario_a_picture_only_tile_stops_the_sound(page, url, secret):
+    # With a service's own sound on, choosing a picture-only service's tile stops the sound:
+    # the page never plays a service it no longer shows.
+    if not need_ffmpeg():
+        return
+    errors = page_errors(page)
+    stop_mixes(url, secret)
+    mux = start_multiplex(page, url, secret)
+    services = []
+    try:
+        services.append(attach_service(url, secret, mux))
+        reply = try_op(url, secret, {
+            "op": "job_attach", "kind": "service", "job": mux, "service": "ZETA TEST 2",
+            "picture": None, "sound": "off", "language": None, "stream": None})
+        assert reply.get("result") == "job", reply
+        services.append(reply["value"])
+        first, mute = services
+        open_video_pane(page)
+        cell = lambda job: page.locator(  # noqa: E731
+            f'#video .video-strip canvas.video-thumb[data-job="{job}"]')
+        expect(cell(first)).to_be_visible(timeout=10_000)
+        expect(cell(mute)).to_be_visible(timeout=10_000)
+        cell(first).click()
+        main = page.locator("#video canvas.video-main")
+        expect(main).to_have_attribute("data-job", first, timeout=10_000)
+        sound = page.locator(VIDEO_SOUND)
+        expect(sound).to_be_enabled(timeout=10_000)
+        sound.click()
+        playing_frames(page, first)
+        cell(mute).click()
+        expect(main).to_have_attribute("data-job", mute, timeout=10_000)
+        page.wait_for_function("() => window.zetaAudio.playing === null", timeout=5_000)
+        expect(sound).to_be_disabled()
+        expect(sound).to_have_attribute("aria-pressed", "false")
+        assert not errors, f"page errors {errors}"
+    finally:
+        for s in services:
+            stop_job(url, secret, s)
+        stop_job(url, secret, mux)
+
+
+def scenario_a_service_can_be_transcribed(page, url, secret):
+    # A service's row offers Transcribe (R10: a transcriber attaches to its sound as to any
+    # voice job's). The node accepts the attach; the transcriber reads the service's own
+    # audio stream and keeps running. The fixture's sound is an 80 ms beep a second, which is
+    # no speech, so no transcript is asserted.
+    if not need_ffmpeg():
+        return
+    errors = page_errors(page)
+    mux = start_multiplex(page, url, secret)
+    service = attached = None
+    try:
+        service = attach_service(url, secret, mux)
+        row = job_row(page, service)
+        button = row.locator("button.transcribe")
+        expect(button).to_have_text("Transcribe", timeout=10_000)
+        button.click()
+        attached = wait_attached(url, secret, service)["id"]
+        assert_attached_row(page, service, attached)
+        stream = wait_until(lambda: audio_streams_of(url, secret, service).get(None), 10,
+                            "the service's audio stream")
+
+        def record():
+            return next(j for j in http_json(url, secret, "/op", {"op": "job_list"})["value"]
+                        if j["id"] == attached)
+
+        reads = next(n for n in record()["graph"]["nodes"] if n["kind"] == "stream_in")
+        assert reads["params"] == {"job": service, "kind": "audio", "stream": stream}, reads
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            state = record()["state"]
+            assert state["status"] == "running", f"the transcriber runs: {state}"
+            time.sleep(0.5)
+        assert not errors, f"page errors {errors}"
+    finally:
+        for j in (attached, service, mux):
+            if j:
+                stop_job(url, secret, j)
+
+
 def scenario_the_picture_clock_never_freezes_the_queue(page, url, secret):
     # video.js's choice of clock and its queue's bounds, simulated (no sockets): pictures come
     # at 25 or 50 a second and are drawn by clockChooser, trimCount and dueIndex on a 4 ms

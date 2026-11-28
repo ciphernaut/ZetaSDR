@@ -24,10 +24,15 @@
 //     eligible()   any running video job or listed multiplex;  openThumb(jobId, canvas) / closeThumb(jobId)
 //     onLock(jobId, event)   `nolock` on the job's thumbnails while `locked` is false; status
 //     sync()   after each jobs poll: strip, selection (its job stopped: the next feed, none:
-//         panes.select(null)), feeds, and a new look-up for each picture without a socket
+//         panes.select(null); a service the picker attached is selected at once and kept until
+//         the list shows it, ATTACH_POLLS at most), feeds, and a new look-up for each picture
+//         without a socket
 //     refresh()   on a source switch;  show() / hide()   panes.js;  destroy()
-//     select(jobId)   shows that feed; when the page plays the sound of the running service
-//         it leaves, it plays the chosen one's instead (play), if it has sound
+//     select(jobId)   shows that feed. The sound follows the shown service: when the page
+//         plays the sound of the running service it leaves, it plays the chosen one's instead
+//         (play), or, when the chosen one has none (a picture-only service, an analogue
+//         feed), stops (play on the job that plays). A service watched from the picker
+//         (`button.video-service`, replacing or added) is followed the same way.
 //     paintSound()   the sound button against playingJob() (app.js, whenever the sound changes)
 // The pane's DOM: `.video-status` (`span.text` `<source> · <centre MHz> · <system> <lock> ·
 // <n> f/s · <snr> dB · <profile>`, a service's `<source> · <name> · <n> f/s`; for a service, a
@@ -97,6 +102,9 @@ export const STRIP_H = 90;
 // apart (as audio.js), then again at each sync() until it has one.
 export const STREAM_LOOKUPS = 20;
 export const STREAM_LOOKUP_MS = 250;
+// A service the picker attached is shown at once and stays selected until the jobs list shows
+// it, for at most this many polls (then reconcile picks a running feed as before).
+export const ATTACH_POLLS = 5;
 
 // How far the sound clock may legitimately trail a picture that has just come: the sound queued
 // ahead of the speaker (audio.js MAX_AHEAD_S, the most before it is cut, and MAX_LEAD_S, the
@@ -418,6 +426,8 @@ class Video {
     Object.assign(this, { thumbs: new Map(), locks: new Map(), cells: new Map(), feeds: new Map() });
     Object.assign(this, { shown: false, polled: false, frames: 0, fps: 0, timer: null });
     this.startedServices = new Map();
+    // {id, polls}: the service the picker attached, while the jobs list does not show it yet.
+    this.attaching = null;
     this.pendingSwitch = new Set();
     this.build();
     Object.assign(this, {
@@ -510,15 +520,22 @@ class Video {
     if (this.pendingSwitch.has(mux)) return;
     this.pendingSwitch.add(mux);
     this.renderServices();
+    // Whether the page plays the shown service's sound, taken before the stop below ends it.
+    const heard = this.heardService();
     try {
       const previous = this.startedServices.get(mux);
       const result = await this.api.op({op:"job_attach",kind:"service",job:mux,service,picture:null,sound:null,language:null,stream:null});
       if (result.result !== "job") throw new Error(result.message || result.error || "Service did not start");
       this.startedServices.set(mux, result.value);
+      // Attached with `sound: null`, it plays the service's first audio track, if it lists one.
+      const entry = this.job(mux)?.context?.ts?.services?.find((s) => s.id === service);
+      const sound = Array.isArray(entry?.audio) && entry.audio.length > 0;
+      this.moveSound(heard, { id: result.value, kind: "service" }, sound);
+      this.attaching = { id: result.value, polls: 0 };
+      this.select(result.value);
       if (!add && previous && this.job(previous)?.state?.status === "running") {
         await this.api.op({op:"job_stop", job:previous});
       }
-      this.selected = result.value;
     } catch (err) {
       this.statusText.textContent = err.message;
     } finally {
@@ -589,13 +606,10 @@ class Video {
   }
 
   select(jobId) {
-    const leaving = this.selected;
+    const heard = this.heardService();
     this.selected = jobId;
-    // The sound moves with the choice when it is the running service's being left (not a mix's
-    // or another job's, nor one whose job has stopped).
-    const [left, next] = [this.job(leaving), this.job(jobId)];
-    const heard = leaving !== null && this.playingJob() === leaving && isVideo(left) && isService(left);
-    if (heard && jobId !== leaving && hasServiceSound(next)) this.play(next);
+    const next = this.job(jobId);
+    this.moveSound(heard, next, hasServiceSound(next));
     if (!this.shown) return;
     this.openMain();
     this.reconcile();
@@ -621,6 +635,22 @@ class Video {
     const h = Math.max(3, Math.round((w * 3) / 4));
     if (c.width !== w || c.height !== h) Object.assign(c, { width: w, height: h });
     return c;
+  }
+
+  // The shown job when the page plays its own sound and it is a running service, else null
+  // (the mix playing, another job's sound, nothing, or a service that has stopped).
+  heardService() {
+    const job = this.job(this.selected);
+    return job && this.playingJob() === job.id && isVideo(job) && isService(job) ? job : null;
+  }
+
+  // The sound follows the shown service: `heard` (heardService() before the choice) gives way
+  // to `next` (a job record, or {id, kind} of one just attached), which plays when `sound`;
+  // without sound the page stops (play on the job that plays stops it). Nothing changes when
+  // the page no longer plays `heard` (stopped meanwhile) or the choice is the same job.
+  moveSound(heard, next, sound) {
+    if (!heard || next?.id === heard.id || this.playingJob() !== heard.id) return;
+    this.play(sound && next ? next : heard);
   }
 
   // The sound button: shown for a service, pressed while the page plays its own sound.
@@ -661,6 +691,8 @@ class Video {
     this.renderServices();
     const ids = new Set(this.running().map((j) => j.id));
     for (const id of [...this.locks.keys()]) if (!ids.has(id)) this.locks.delete(id);
+    const a = this.attaching;
+    if (a && (ids.has(a.id) || ++a.polls > ATTACH_POLLS)) this.attaching = null;
     this.syncThumbs();
     this.main?.open();
     for (const c of this.cells.values()) c.pic?.open();
@@ -679,6 +711,8 @@ class Video {
     const run = this.running();
     const ids = new Set(run.map((j) => j.id));
     if (!this.selected || !ids.has(this.selected)) {
+      // The picker's service, not listed yet: kept (its Picture opens at the sync that lists it).
+      if (this.selected && this.attaching?.id === this.selected) return this.paintStatus();
       if (run.length) return this.select(run[0].id);
       this.selected = null;
       if (this.polled && !this.multiplexes().length) return this.panes.select(null); // runs onHide

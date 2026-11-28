@@ -2098,7 +2098,11 @@ function toggleAudio(job, { ctx = null, role = null } = {}) {
   const same = state.audio && state.audio.jobId === job.id && state.audio.role === role;
   stopAudio();
   if (!same && state.api) {
-    const entry = { jobId: job.id, role, mix: job.kind === "mix", seen: !ctx, player: null };
+    // `seen`: a list polled has shown the job, so one that no longer does means it ended
+    // (stopAudioUnlessRunning). A job just started (a mix, a service the Video picker just
+    // attached) is not in a list polled before it.
+    const listed = !ctx && (state.lastJobs || []).some((j) => j.id === job.id);
+    const entry = { jobId: job.id, role, mix: job.kind === "mix", seen: listed, player: null };
     state.audio = entry;
     entry.player = playJob(state.api, job, {
       ctx,
