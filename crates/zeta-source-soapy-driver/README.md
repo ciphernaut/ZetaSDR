@@ -1,7 +1,8 @@
 # zeta-source-soapy-driver
 
 The real SoapySDR adapter for `zeta-source-soapy`: `impl SoapyDevice for
-Driver` over `soapysdr::Device` (receive channel 0), `open(id, args)` and
+Driver` over `soapysdr::Device` (one receive channel at a time, channel 0 unless
+`channel=N` or `source_set_input` picks another), `open(id, args)` and
 `find(filter)` (the `SoapySDRUtil --find` equivalent).
 
 It links libSoapySDR, so it is **excluded from the workspace** (root
