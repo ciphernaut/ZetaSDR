@@ -58,7 +58,9 @@
 //! **Packets.** A packet data unit whose header block passes its check gives one
 //! `type: packet` event, call open or not: `llid` (the radio it is for when `outbound`,
 //! else the radio it is from), `sap` and `service` (what it carries, null for a service
-//! access point with no name here), `format`, `confirm`, `mfid` and `blocks` (data blocks
+//! access point with no name here; both null in a response, which has `response`, `ack`,
+//! `nack` or `selective retry`, and `status`, an acknowledgement's packet number, instead),
+//! `format`, `confirm`, `mfid` and `blocks` (data blocks
 //! after the header, which are not read: nothing of a packet's payload is decoded, and
 //! whether it is encrypted shows only where the service's name says so). A header that
 //! fails its check is counted and gives no event.
@@ -643,13 +645,20 @@ fn channel_fields(nac: u16, control: bool) -> serde_json::Value {
 }
 
 /// A packet event's fields (`"type": "packet"`): the header block's, `service` (the
-/// service access point's name, null for one with no name here) and `network`, the line
+/// service access point's name, null for one with no name here), for a response `response`
+/// and `status` in place of `sap` and `service`, and `network`, the line
 /// the row's summary shows (`packet from radio 9990001: packet data, NAC 291`). The radio
 /// is `llid`, not `src` or `dst`: a packet is no call, and the row's subjects are callers.
 fn packet_fields(nac: u16, h: &PacketHeader) -> serde_json::Value {
-    let service = packet_service(h.sap);
+    let response = h.response();
+    let sap = response.is_none().then_some(h.sap);
+    let service = sap.and_then(packet_service);
     let way = if h.outbound { "to" } else { "from" };
-    let what = service.map_or_else(|| format!("service {}", h.sap), str::to_owned);
+    let what = match (response, service) {
+        (Some((answer, status)), _) => format!("{answer} {status}"),
+        (None, Some(name)) => name.to_owned(),
+        (None, None) => format!("service {}", h.sap),
+    };
     serde_json::json!({
         "type": "packet",
         "protocol": PROTOCOL,
@@ -658,8 +667,10 @@ fn packet_fields(nac: u16, h: &PacketHeader) -> serde_json::Value {
         "outbound": h.outbound,
         "confirm": h.confirm,
         "format": h.format,
-        "sap": h.sap,
+        "sap": sap,
         "service": service,
+        "response": response.map(|r| r.0),
+        "status": response.map(|r| r.1),
         "mfid": h.mfid,
         "blocks": h.blocks,
         "network": format!("packet {way} radio {}: {what}, NAC {nac}", h.llid),
@@ -831,9 +842,9 @@ mod tests {
 
     use super::*;
     use crate::p25::{
-        Call, LcMark, PDU_FORMAT_UNCONFIRMED, coded_sync, damaged_sync, encode_call,
-        encode_call_header, encode_call_lc, encode_call_syncs, encode_control, encode_packet,
-        level_blocks,
+        Call, LcMark, PDU_FORMAT_RESPONSE, PDU_FORMAT_UNCONFIRMED, coded_sync, damaged_sync,
+        encode_call, encode_call_header, encode_call_lc, encode_call_syncs, encode_control,
+        encode_packet, level_blocks,
     };
     use crate::synth::{awgn, c4fm_modulate, parse_params, synthesise};
     use crate::voice_call::fake_mbe;
@@ -1326,6 +1337,7 @@ mod tests {
         let mut h = Harness::start(&mbe, 4096);
         let header = |outbound, sap| PacketHeader {
             format: PDU_FORMAT_UNCONFIRMED,
+            class: 3,
             sap,
             mfid: 0,
             llid: SRC,
@@ -1335,11 +1347,21 @@ mod tests {
         };
         let mut dibits = encode_packet(NAC, header(false, 0x20));
         dibits.extend(encode_packet(NAC, header(true, 0x2A)));
+        // An acknowledgement of packet 4 (class 0, type 1, status 4).
+        dibits.extend(encode_packet(
+            NAC,
+            PacketHeader {
+                format: PDU_FORMAT_RESPONSE,
+                class: 0,
+                blocks: 0,
+                ..header(true, 0b001_100)
+            },
+        ));
         h.send(&on_air(&dibits, RATE), RATE);
-        let r = h.end(|h| h.events.len() >= 3).await;
+        let r = h.end(|h| h.events.len() >= 4).await;
         assert!(r.is_ok(), "{r:?}");
         // The channel's event, then one per packet.
-        assert_eq!(h.events.len(), 3, "{:?}", h.events);
+        assert_eq!(h.events.len(), 4, "{:?}", h.events);
         has(&h.events[0], json!({"type": "channel", "control": false}));
         has(
             &h.events[1],
@@ -1354,7 +1376,16 @@ mod tests {
             &h.events[2],
             json!({
                 "type": "packet", "outbound": true, "sap": 0x2A, "service": null,
+                "response": null, "status": null,
                 "summary": "packet to radio 9990001: service 42, NAC 291",
+            }),
+        );
+        has(
+            &h.events[3],
+            json!({
+                "type": "packet", "format": 0x03, "response": "ack", "status": 4,
+                "sap": null, "service": null,
+                "summary": "packet to radio 9990001: ack 4, NAC 291",
             }),
         );
         for e in &h.events {

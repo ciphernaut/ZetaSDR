@@ -51,8 +51,11 @@
 //!   link ID and the block count were compared, value by value, with OnAir's `onair_p25`
 //!   (GPL-3; its trellis module and its packet reader and generator). The confirm bit and
 //!   the service access points' names ([`packet_service`]) other than 0, 4 and 61 were not
-//!   in it: they are given as the open decoders' lists are remembered, unconfirmed. None
-//!   of it has been checked against a packet received on the air.
+//!   in it, nor a response header's class, type and status
+//!   ([`PacketHeader::response`]): they are given as the open decoders' lists are
+//!   remembered, unconfirmed. On the air (a trunked network's data channels, 28 November
+//!   2026) header blocks pass their check, confirmed data and responses among them, the
+//!   responses' status counting up by one as an acknowledged sequence would.
 //!
 //! **The signal.** 4800 dibits/s, C4FM at ±1800 and ±600 Hz ([`crate::fsk4`]). Each data
 //! unit starts with the 24-dibit frame sync and the 32-dibit NID. From the sync's first
@@ -311,7 +314,12 @@ pub type ImbeSoft = [u8; IMBE_FEED_BYTES];
 pub struct PacketHeader {
     /// The header format, 5 bits ([`PDU_FORMAT_CONFIRMED`] and the others).
     pub format: u8,
-    /// The service access point, 6 bits: what the packet carries ([`packet_service`]).
+    /// The top two bits of the header's second octet: ones in a data header, the answer's
+    /// class in a response.
+    pub class: u8,
+    /// The second octet's low 6 bits. In a data header the service access point: what the
+    /// packet carries ([`packet_service`]). In a response ([`PDU_FORMAT_RESPONSE`]) the
+    /// answer's type (3 bits) and status (3 bits), read by [`Self::response`].
     pub sap: u8,
     pub mfid: u8,
     /// The logical link ID, 24 bits: the radio the packet is for (`outbound`) or from.
@@ -322,6 +330,24 @@ pub struct PacketHeader {
     pub confirm: bool,
     /// Data blocks that follow the header, 7 bits.
     pub blocks: u8,
+}
+
+impl PacketHeader {
+    /// A response's answer and its status, `None` for any other format: `ack` (class 0,
+    /// type 1; the status is the number of the packet acknowledged), `nack` (class 1; the
+    /// type says why), `selective retry` (class 2, type 0) or `response` for the rest.
+    pub fn response(&self) -> Option<(&'static str, u8)> {
+        let (kind, status) = (self.sap >> 3, self.sap & 0x7);
+        (self.format == PDU_FORMAT_RESPONSE).then_some((
+            match (self.class, kind) {
+                (0, 1) => "ack",
+                (1, _) => "nack",
+                (2, 0) => "selective retry",
+                _ => "response",
+            },
+            status,
+        ))
+    }
 }
 
 /// Header format: a response to a confirmed packet.
@@ -684,6 +710,7 @@ fn packet_header(bits: &[u8]) -> Option<PacketHeader> {
     let check = u16::from(o[10]) << 8 | u16::from(o[11]);
     (packet_check(&o[..10]) == check).then(|| PacketHeader {
         format: o[0] & 0x1F,
+        class: o[1] >> 6,
         sap: o[1] & 0x3F,
         mfid: o[2],
         llid: u32::from(o[3]) << 16 | u32::from(o[4]) << 8 | u32::from(o[5]),
@@ -698,7 +725,7 @@ fn packet_header(bits: &[u8]) -> Option<PacketHeader> {
 fn packet_octets(h: &PacketHeader) -> [u8; PDU_BLOCK_OCTETS] {
     let mut o = [0u8; PDU_BLOCK_OCTETS];
     o[0] = u8::from(h.confirm) << 6 | u8::from(h.outbound) << 5 | (h.format & 0x1F);
-    o[1] = 0xC0 | (h.sap & 0x3F);
+    o[1] = h.class << 6 | (h.sap & 0x3F);
     o[2] = h.mfid;
     o[3..6].copy_from_slice(&h.llid.to_be_bytes()[1..]);
     o[6] = 0x80 | (h.blocks & 0x7F);
@@ -2045,6 +2072,7 @@ mod tests {
     fn packet() -> PacketHeader {
         PacketHeader {
             format: PDU_FORMAT_UNCONFIRMED,
+            class: 3,
             sap: 0x20,
             mfid: 0,
             llid: SRC,
@@ -2058,6 +2086,7 @@ mod tests {
     fn a_packet_unit_gives_its_header() {
         let confirmed = PacketHeader {
             format: PDU_FORMAT_CONFIRMED,
+            class: 3,
             sap: 0x04,
             mfid: 0x90,
             llid: DST,
@@ -2105,6 +2134,28 @@ mod tests {
         let mut octets = packet_octets(&packet());
         octets[11] ^= 0x01;
         assert_eq!(packet_header(&trellis_block(&octets)), None);
+    }
+
+    #[test]
+    fn a_response_packet_names_its_answer_not_a_service() {
+        // An acknowledgement of packet 4: class 0, type 1, status 4 in the octet a data
+        // header keeps its service access point in.
+        let ack = PacketHeader {
+            format: PDU_FORMAT_RESPONSE,
+            class: 0,
+            sap: 0b001_100,
+            outbound: true,
+            blocks: 0,
+            ..packet()
+        };
+        let got = packet_header(&trellis_block(&packet_octets(&ack)));
+        assert_eq!(got, Some(ack));
+        assert_eq!(ack.response(), Some(("ack", 4)));
+        assert_eq!(
+            PacketHeader { class: 1, ..ack }.response(),
+            Some(("nack", 4))
+        );
+        assert_eq!(packet().response(), None);
     }
 
     #[test]
