@@ -852,6 +852,12 @@ impl AvTrials {
         }
     }
 
+    /// Forgets every lost device, as a trial's end does.
+    #[cfg(test)]
+    pub(crate) fn forget_lost(&self) {
+        lock(&self.lost).clear();
+    }
+
     /// Why `device` is lost ([`AvTrials::lost`]), until the next trial; `None` when it is not.
     pub fn is_lost(&self, device: &str) -> Option<String> {
         lock(&self.lost).get(device).cloned()

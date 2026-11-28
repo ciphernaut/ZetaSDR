@@ -216,7 +216,8 @@ program, the rows, the devices and the policy are the same.
   with the words, and no row is placed there, while the picture moves at once to the next
   row off it. Nothing starts on a lost device again before that trial, whichever service
   lost it: another service's picture there that exits (in any words) moves at once too, and
-  a named row (`picture.pipeline`) waits, its context saying `picture: <row> waits for
+  a named row (`picture.pipeline`), even one attached while the device is lost (its sound
+  starts alone), waits, its context saying `picture: <row> waits for
   <device> (lost: <words>; a new trial clears it)` (event `"state": "waiting"`), and starts
   again by itself once a trial has cleared it. The next trial tries them all again on its
   own clean sources. The words are read once the program's stderr has been read to its end

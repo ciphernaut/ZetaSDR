@@ -1479,6 +1479,17 @@ async fn served_passes(
     seconds: u32,
     passes: usize,
 ) -> Served {
+    served_with(stage, pipeline, seconds, passes, true).await
+}
+
+/// As [`served_passes`]; without sound (a picture-only service) when `with_sound` is false.
+async fn served_with(
+    stage: AvDecodeStage,
+    pipeline: Option<&str>,
+    seconds: u32,
+    passes: usize,
+    with_sound: bool,
+) -> Served {
     let bus = Arc::new(StreamBus::new(4096));
     let source = SourceId("tv-test".into());
     let prov = Provenance {
@@ -1534,14 +1545,18 @@ async fn served_passes(
             .await
     });
     let params = serde_json::json!({"service": 1, "name": "T", "video": true,
-        "video_codec": "h264", "audio_pid": 257,
+        "video_codec": "h264", "audio_pid": with_sound.then_some(257),
         "picture": pipeline.map(|row| serde_json::json!({"width": 640, "rate": "full", "pipeline": row}))});
     let notes = Arc::new(Mutex::new(Vec::new()));
     let mut ctx = StageContext::new(source);
     let noted = notes.clone();
     ctx.note = Some(Arc::new(move |v| noted.lock().unwrap().push(v)));
     let (decoder_rx, sender, cancel) = (bus.subscribe(&single).unwrap(), bus.clone(), stop.clone());
-    let outputs = vec![picture.clone(), thumb.clone(), sound.clone(), event.clone()];
+    let mut outputs = vec![picture.clone(), thumb.clone()];
+    if with_sound {
+        outputs.push(sound.clone());
+    }
+    outputs.push(event.clone());
     let decoder = tokio::spawn(async move {
         stage
             .run(params, vec![decoder_rx], outputs, sender, cancel, ctx)
@@ -2082,5 +2097,109 @@ async fn a_named_row_waits_for_its_lost_device_and_runs_again_after_a_trial() {
     assert!(
         run.picture_events()
             .contains(&("waiting".to_string(), "vaapi".to_string()))
+    );
+}
+
+/// A named row attached on a card another service has lost opens nothing until a trial has
+/// cleared the card: with sound, the sound starts alone and plays; without, nothing starts
+/// and the job runs on, waiting. Either way the picture starts by itself after the trial.
+async fn attached_on_a_lost_card(with_sound: bool) {
+    let fake = Fake::new();
+    let (t, rows) = on_the_card(&fake).await;
+    fake.behave("h264_vaapi clock\nmjpeg clock\n");
+    t.lost(&on("vaapi", Some(AMD)), "amdgpu: the context is lost");
+    let marked = fake.runs().len();
+    let handle = TrialsHandle::default();
+    handle.set(t.clone());
+    let stage = AvDecodeStage::new(rows)
+        .with_trials(handle)
+        .with_retry(quick());
+    let run = tokio::spawn(served_with(stage, Some("vaapi"), 8, 1, with_sound));
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert_eq!(on_card_since(&fake, marked), 0, "{:#?}", fake.runs());
+    assert_eq!(fake.lines("sound-runs").len(), usize::from(with_sound));
+    fake.behave("h264_vaapi ok 8 0.01\nmjpeg ok 8 0.05\n");
+    t.av(true).await;
+    let tried = fake.runs().len();
+    fake.behave("h264_vaapi clock\n");
+    let until = Instant::now() + Duration::from_secs(3);
+    while on_card_since(&fake, tried) == 0 {
+        assert!(Instant::now() < until, "not started: {:#?}", fake.runs());
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let run = run.await.unwrap();
+    assert_eq!(run.ended, Ok(()), "{:?}", run.notes);
+    assert!(
+        run.picture_notes().iter().any(|n| n
+            == "vaapi waits for /dev/dri/renderD201 (lost: amdgpu: the context is lost; a new trial clears it)"),
+        "{:?}",
+        run.picture_notes()
+    );
+    let events = run.picture_events();
+    assert_eq!(
+        events.first(),
+        Some(&("waiting".to_string(), "vaapi".to_string()))
+    );
+    assert!(events.contains(&("started".to_string(), "vaapi".to_string())));
+    if with_sound {
+        assert!(run.sound.len() > 300, "{} sound frames", run.sound.len());
+        assert_eq!(run.sound_breaks(), 0);
+    } else {
+        assert!(run.sound.is_empty());
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_named_row_attached_on_a_lost_card_waits_with_its_sound_playing() {
+    attached_on_a_lost_card(true).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_named_picture_only_row_attached_on_a_lost_card_waits() {
+    attached_on_a_lost_card(false).await;
+}
+
+/// `next_after` passes over every row on a lost device: a placed picture whose restart finds
+/// both cards lost goes to the CPU, and neither card is opened again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_picture_whose_cards_are_all_lost_goes_to_the_cpu() {
+    let fake = Fake::new();
+    fake.behave("h264_vaapi ok 8 0.01\nmjpeg ok 8 0.05\n");
+    let rows = fake.rows(&["jpeg", "vaapi"], &["h264"]);
+    let devices = Arc::new(Devices {
+        list: vec![card(201, "amdgpu"), card(202, "amdgpu")],
+        ..Devices::default()
+    });
+    let (t, r) = tried(rows.clone(), policy(), None, devices).await;
+    assert!(pipeline(&r, "vaapi", Some(AMD)).ok && pipeline(&r, "vaapi", Some(AMD2)).ok);
+    // Its program dies 2.5 s in (past the start), in words of its own; its restart, a second later, is
+    // where both cards are found lost.
+    fake.behave("h264_vaapi die-after 2500 the fake encoder died\nmjpeg clock\n");
+    let handle = TrialsHandle::default();
+    handle.set(t.clone());
+    let stage = AvDecodeStage::new(rows).with_trials(handle);
+    let run = tokio::spawn(served(stage, None, 7));
+    tokio::time::sleep(Duration::from_millis(3_000)).await;
+    let marked = fake.runs().len();
+    t.lost(&on("vaapi", Some(AMD)), "amdgpu: the context is lost");
+    t.lost(&on("vaapi", Some(AMD2)), "amdgpu: the context is lost");
+    let run = run.await.unwrap();
+    assert_eq!(run.ended, Ok(()), "{:?}", run.notes);
+    let since = &fake.runs()[marked..];
+    assert!(
+        since.iter().all(|r| !r.contains(AMD) && !r.contains(AMD2)),
+        "{since:#?}"
+    );
+    let rows = run.pipelines();
+    assert_eq!(rows.last().map(String::as_str), Some("jpeg"), "{rows:?}");
+    // Moved without a run there: the words say it was not started.
+    let notes = run.picture_notes();
+    assert!(
+        notes
+            .iter()
+            .any(|n| n.contains("was not started, its device lost")
+                && n.ends_with("moves to jpeg")
+                && !n.contains("exited")),
+        "{notes:?}"
     );
 }

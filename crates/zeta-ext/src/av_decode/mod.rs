@@ -250,6 +250,9 @@ struct Life {
     restart_at: Option<Instant>,
     /// A named row waits for its lost device (and has said so).
     waiting: bool,
+    /// Run just before a named row asks whether its device is lost, in tests.
+    #[cfg(test)]
+    before_check: Option<Box<dyn Fn() + Send + Sync>>,
     trials: Option<Arc<AvTrials>>,
     /// The service names its row (`picture.pipeline`): it is never moved.
     named: bool,
@@ -353,10 +356,12 @@ impl Life {
                 Some(Instant::now() + self.retry.backoff[self.retry.backoff.len() - 1]);
             return false;
         }
+        // `next_after` passes over every row on a lost device, so the next is never on one.
         self.move_on(
             service,
-            &format!("its device was lost ({why})"),
-            "is on a lost device",
+            &format!("its device {device} is lost ({why})"),
+            "was not started, its device lost",
+            false,
         );
         service.picture.is_some()
     }
@@ -404,9 +409,16 @@ impl Life {
         }
         let waits = self.retry.backoff.len();
         if self.named && lost {
-            // It waits for the device, never reopening it before a trial has cleared it.
-            self.may_start(service);
-            return;
+            #[cfg(test)]
+            if let Some(hook) = &self.before_check {
+                hook();
+            }
+            // It waits for the device, never reopening it before a trial has cleared it. When
+            // the device is not (or no longer) marked lost (no trials to mark it; a trial
+            // cleared it meanwhile), it is retried at its back-off as any named row.
+            if !self.may_start(service) {
+                return;
+            }
         }
         if self.named {
             let wait = self.retry.backoff[self.tries.min(waits - 1)];
@@ -437,12 +449,13 @@ impl Life {
         } else {
             "exited after three restarts"
         };
-        self.move_on(service, words, why);
+        self.move_on(service, words, why, true);
     }
 
     /// Moves the picture to the next row in the order off the places it left (it `why` there,
     /// in `words`), to start at once; or gives it up when there is none.
-    fn move_on(&mut self, service: &mut Service, words: &str, why: &str) {
+    /// `exited`: it ran and exited there (else it was not started at all).
+    fn move_on(&mut self, service: &mut Service, words: &str, why: &str, exited: bool) {
         let row = self.choice.row.clone();
         let place = self
             .choice
@@ -460,7 +473,8 @@ impl Life {
             picture_run(&service.av, &next, &self.codec, &self.step, &self.outputs).ok()
         };
         let Some(run) = run else {
-            self.note_picture(format!("none ({row} exited: {words})"));
+            let how = if exited { "exited" } else { "not started" };
+            self.note_picture(format!("none ({row} {how}: {words})"));
             self.event(service, "none", Some(words));
             service.picture = None;
             self.restart_at = None;
@@ -706,7 +720,6 @@ impl Stage for AvDecodeStage {
             drops: drops.clone(),
             held: drops.held.clone(),
         };
-        let mut programs = service.start().await?;
         ctx.note(
             serde_json::json!({"service":{"id":p.service,"name":p.name},"content":"broadcast"}),
         );
@@ -718,6 +731,8 @@ impl Stage for AvDecodeStage {
             tries: 0,
             restart_at: None,
             waiting: false,
+            #[cfg(test)]
+            before_check: None,
             trials: trials.clone(),
             named: named.is_some(),
             retry: self.retry.clone(),
@@ -726,7 +741,20 @@ impl Stage for AvDecodeStage {
             outputs,
             ctx: ctx.clone(),
         };
-        if p.video {
+        // The first start too never opens a lost device: an unnamed picture moves first, and
+        // a named one waits (the sound, if any, starts alone) until a trial clears it.
+        let parked = if p.video && !life.may_start(&mut service) {
+            service.picture.take()
+        } else {
+            None
+        };
+        if p.video && parked.is_none() && service.picture.is_none() && service.sound.is_none() {
+            return Err(failed("av_decode: no picture (its device is lost)"));
+        }
+        let mut programs = service.start().await?;
+        if parked.is_some() {
+            service.picture = parked;
+        } else if p.video && service.picture.is_some() {
             life.started(&service);
         }
         let _notes = proc::AbortOnDrop(tokio::spawn(note_tally(
@@ -884,6 +912,7 @@ mod tests {
             tries: 0,
             restart_at: None,
             waiting: false,
+            before_check: None,
             trials: None,
             named: false,
             retry,
@@ -893,6 +922,75 @@ mod tests {
             ctx: StageContext::new(zeta_core::types::SourceId("t".into())),
         };
         (service, life)
+    }
+
+    /// Devices as a test names them, never opened.
+    struct NoDevices;
+
+    impl crate::av_trial::DeviceSource for NoDevices {
+        fn devices(&self) -> Vec<crate::av_trial::Device> {
+            Vec::new()
+        }
+        fn memory(&self, _: &crate::av_trial::Device) -> Option<(u64, u64)> {
+            None
+        }
+        fn open(&self, _: &crate::av_trial::Device) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// A named vaapi picture on a card, as [`long_run`] but on the card and named.
+    fn named_on_card(trials: Option<Arc<AvTrials>>) -> (Service, Life) {
+        let (mut service, mut life) = long_run();
+        life.choice = Choice {
+            row: "vaapi".into(),
+            device: Some("/dev/dri/renderD201".into()),
+        };
+        life.named = true;
+        life.trials = trials;
+        life.began = Instant::now();
+        service.picture = Some(
+            picture_run(&service.av, &life.choice, "h264", &life.step, &life.outputs).unwrap(),
+        );
+        (service, life)
+    }
+
+    const LOST: &str = "amdgpu: The CS has cancelled because the context is lost.";
+
+    #[tokio::test]
+    async fn a_named_picture_that_says_lost_with_no_trials_is_retried() {
+        let (mut service, mut life) = named_on_card(None);
+        life.died(&mut service, LOST, &[LOST.to_string()]);
+        // Nothing could mark the device, so it is retried at its first wait, not left down.
+        let at = life.restart_at.expect("retried");
+        let wait = at - Instant::now();
+        assert!(wait <= life.retry.backoff[0], "{wait:?}");
+        assert_eq!((life.tries, life.waiting), (1, false));
+        assert_eq!(life.choice.row, "vaapi");
+    }
+
+    #[tokio::test]
+    async fn a_named_picture_whose_mark_is_cleared_before_the_check_is_retried() {
+        let av = Arc::new(zeta_core::modes::av_file::builtin().clone());
+        let policy = crate::av_trial::AvPolicy {
+            no_trial: true,
+            ..Default::default()
+        };
+        let trials = AvTrials::with_devices(av, policy, None, Arc::new(NoDevices));
+        let (mut service, mut life) = named_on_card(Some(trials.clone()));
+        // A trial ends between the program's lost words marking the card and the check.
+        let clearing = trials.clone();
+        life.before_check = Some(Box::new(move || clearing.forget_lost()));
+        life.died(&mut service, LOST, &[LOST.to_string()]);
+        assert!(trials.is_lost("/dev/dri/renderD201").is_none());
+        let at = life.restart_at.expect("retried");
+        assert!(at - Instant::now() <= life.retry.backoff[0]);
+        assert_eq!((life.tries, life.waiting), (1, false));
+        // And without the clearing, it waits for the card instead.
+        let (mut service, mut life) = named_on_card(Some(trials.clone()));
+        life.died(&mut service, LOST, &[LOST.to_string()]);
+        assert!(life.waiting);
+        assert!(trials.is_lost("/dev/dri/renderD201").is_some());
     }
 
     #[tokio::test]
