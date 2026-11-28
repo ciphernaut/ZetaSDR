@@ -473,8 +473,10 @@ pub enum Op {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[schemars(schema_with = "nullable_service")]
         service: Option<ServiceSelector>,
-        /// `kind: service` only: `{width, rate}` of its picture; `null` is 640 pixels
-        /// wide at the full rate.
+        /// `kind: service` only: `{width, rate, pipeline}` of its picture; `null` is 640
+        /// pixels wide at the full rate, as `jpeg`. `pipeline` names a row of the
+        /// decoder's `av` file (`handlers/ffmpeg.json`, or an operator's); one that is not
+        /// a row is refused, `unknown picture.pipeline "<name>"; known: jpeg, ...`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[schemars(schema_with = "nullable_picture")]
         picture: Option<ServicePicture>,
@@ -1558,10 +1560,11 @@ fn nullable_picture(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
         "additionalProperties": false,
         "properties": {
             "width": { "type": "integer", "minimum": 2, "maximum": 4096 },
-            "rate": { "type": "string", "enum": ["full", "half", "keys", "off"] }
+            "rate": { "type": "string", "enum": ["full", "half", "keys", "off"] },
+            "pipeline": { "type": ["string", "null"] }
         },
-        "required": ["width", "rate"],
-        "description": "`kind: service` only: its picture's width in pixels and rate (`half`: every second frame, `keys`: key frames only, `off`: no picture); `null` is 640 pixels wide at the full rate."
+        "required": ["width", "rate", "pipeline"],
+        "description": "`kind: service` only: its picture's width in pixels, rate (`half`: every second frame, `keys`: key frames only, `off`: no picture) and pipeline (a row of the decoder's `av` file, `null` for `jpeg`); `null` is 640 pixels wide at the full rate as `jpeg`."
     })
 }
 
@@ -1966,6 +1969,10 @@ pub enum ServiceSelector {
 pub struct ServicePicture {
     pub width: u16,
     pub rate: PictureRate,
+    /// The decoder's picture pipeline to run, a row of `handlers/ffmpeg.json` or of an
+    /// operator's `av` file; `None` is `jpeg`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pipeline: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -6997,9 +7004,10 @@ async fn job_attach(
 
 /// The graph of a `service` job reading the transport stream `stream` of the multiplex
 /// `job`: `stream_in {"kind": "ts"} -> ts_service {"service"} -> av_decode {"service",
-/// "name", "video", "audio_pid", "picture"}`, joined by `ts` edges. `service` is the
-/// chosen entry of the multiplex's `context.ts.services` (its `id` and `name`); `video`
-/// whether a picture is decoded, `audio_pid` the sound track's PID (`None`: no sound).
+/// "name", "video", "video_codec", "audio_pid", "picture"}`, joined by `ts` edges.
+/// `service` is the chosen entry of the multiplex's `context.ts.services` (its `id`,
+/// `name` and `video.codec`, the row's `input` chosen by it); `video` whether a picture is
+/// decoded, `audio_pid` the sound track's PID (`None`: no sound).
 pub fn service_graph(
     job: &JobId,
     stream: &StreamId,
@@ -7020,6 +7028,7 @@ pub fn service_graph(
                 "service": service["id"],
                 "name": service["name"],
                 "video": video,
+                "video_codec": service["video"]["codec"],
                 "audio_pid": audio_pid,
                 "picture": picture,
             }),
@@ -7055,6 +7064,16 @@ async fn service_attach(
     picture: Option<ServicePicture>,
     sound: Option<String>,
 ) -> Result<OpResult, OpError> {
+    if let Some(name) = picture.as_ref().and_then(|p| p.pipeline.as_deref()) {
+        let known = node.modes().av().row_names();
+        if !known.iter().any(|k| k == name) {
+            return Err(OpError::Unknown {
+                field: "picture.pipeline".into(),
+                value: name.into(),
+                known,
+            });
+        }
+    }
     let record = node
         .job_list()
         .into_iter()

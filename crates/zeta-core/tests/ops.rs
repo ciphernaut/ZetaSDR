@@ -1470,6 +1470,45 @@ fn job_attach_schema_has_a_nullable_language() {
     assert!(!JobKind::WfmDemod.attachable());
 }
 
+/// A service attach whose `picture` names `pipeline`, on a job that does not exist.
+fn attach_service_with(pipeline: &str) -> Op {
+    serde_json::from_value(serde_json::json!({
+        "op": "job_attach", "kind": "service", "job": "nope", "language": null,
+        "stream": null, "service": 1, "sound": null,
+        "picture": {"width": 640, "rate": "full", "pipeline": pipeline}
+    }))
+    .unwrap()
+}
+
+#[tokio::test]
+async fn a_service_attach_naming_no_row_is_refused_with_the_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    let node = Node::open(cfg(dir.path()), registry(), vec![])
+        .await
+        .unwrap();
+    let e = node.apply(attach_service_with("nvenc9")).await.unwrap_err();
+    match &e {
+        OpError::Unknown {
+            field,
+            value,
+            known,
+        } => {
+            assert_eq!(
+                (field.as_str(), value.as_str()),
+                ("picture.pipeline", "nvenc9")
+            );
+            assert!(known.iter().any(|k| k == "jpeg"), "{known:?}");
+        }
+        other => panic!("expected Unknown, got {other:?}"),
+    }
+    assert!(e.to_string().contains("jpeg"), "{e}");
+    // A row that exists passes the check, to the job's.
+    match node.apply(attach_service_with("jpeg")).await {
+        Err(OpError::Unknown { field, .. }) => assert_eq!(field, "job"),
+        other => panic!("expected the unknown job, got {other:?}"),
+    }
+}
+
 #[test]
 fn transcribe_expands_attached_to_stream_in_denoise_vad_transcribe() {
     let (job, stream) = (JobId("in".into()), StreamId("s".into()));

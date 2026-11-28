@@ -1,0 +1,505 @@
+//! The decoder's file, `handlers/ffmpeg.json` (`"kind": "av"`): the program the
+//! `av_decode` stage runs, its sound's and thumbnail's arguments, and its **picture
+//! pipelines**, one row each (spec 5.4). A row says what it needs (a device class and the
+//! program's hardware methods, encoders and filters), its output, and its arguments with
+//! placeholders: `input` by source codec (`"*"` for any), placed before the transport's
+//! `-i`, and `picture` after it.
+//!
+//! The file is embedded, and an operator's `av` file in `--handlers-dir` adds rows or
+//! replaces the rows of the same name, and gives the program, `sound` and `thumb` where it
+//! names them ([`AvFile::merge`]). The registry tells an `av` file from a handler file by
+//! its `"kind": "av"`; one that does not parse is listed broken with its reason and changes
+//! nothing.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
+use std::sync::LazyLock;
+
+use serde::{Deserialize, Serialize};
+
+/// The embedded file: `(file, contents)`.
+pub const EMBEDDED: (&str, &str) = (
+    "handlers/ffmpeg.json",
+    include_str!("../../../../handlers/ffmpeg.json"),
+);
+
+/// The row a service's picture runs when it names none: on the CPU, so every host with the
+/// program has it.
+pub const DEFAULT_ROW: &str = "jpeg";
+
+/// The placeholders of a row's `input` and `picture`.
+pub const ROW_PLACEHOLDERS: [&str; 6] = [
+    "device",
+    "width",
+    "select",
+    "skip",
+    "bitrate",
+    "key_interval",
+];
+/// The placeholder of the file's `sound`: the loopback address its output is read from.
+pub const SOUND_PLACEHOLDERS: [&str; 1] = ["sound_address"];
+/// The placeholder of the file's `thumb`: the loopback address its output is read from.
+pub const THUMB_PLACEHOLDERS: [&str; 1] = ["thumb_address"];
+/// The placeholders that stand for none or several arguments: each is a whole argument.
+const LIST_PLACEHOLDERS: [&str; 1] = ["skip"];
+
+/// The `kind` of an `av` file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AvKind {
+    Av,
+}
+
+/// An `av` file: the embedded one, an operator's, or the two merged.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AvFile {
+    /// `^[a-z0-9][a-z0-9_-]*$`.
+    pub id: String,
+    pub name: String,
+    pub kind: AvKind,
+    /// Names tried on `PATH` in order (or an absolute path), the first found used; empty
+    /// in an operator's file keeps the embedded file's.
+    #[serde(default)]
+    pub programs: Vec<String>,
+    /// The sound program's arguments after its stream is chosen (`-map 0:i:<pid>`), ending
+    /// in its output, which names `$sound_address`; empty keeps the embedded file's.
+    #[serde(default)]
+    pub sound: Vec<String>,
+    /// The thumbnail output's arguments, naming `$thumb_address`; empty keeps the embedded
+    /// file's.
+    #[serde(default)]
+    pub thumb: Vec<String>,
+    pub pipelines: Vec<AvRow>,
+}
+
+/// One picture pipeline.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AvRow {
+    /// `^[a-z0-9][a-z0-9_-]*$`, unique in its file.
+    pub name: String,
+    pub device: DeviceClass,
+    #[serde(default)]
+    pub needs: AvNeeds,
+    pub output: AvOutput,
+    /// Arguments before the transport's `-i`, by source codec (`h264`, `mpeg2video`), `"*"`
+    /// for any other.
+    pub input: BTreeMap<String, Vec<String>>,
+    /// Arguments after the transport's `-i`: the stream, filters, encoder and output.
+    pub picture: Vec<String>,
+    /// `false` for a row written from the program's documentation, not yet run on a host.
+    pub proven: bool,
+    /// Why its arguments are as they are, for people.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notes: Option<String>,
+}
+
+/// The device a row opens.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DeviceClass {
+    /// None: the CPU.
+    None,
+    /// A DRM render node (`/dev/dri/renderD*`).
+    DrmRender,
+    /// An NVIDIA device.
+    Nvidia,
+}
+
+/// What of the program's own listings a row uses.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AvNeeds {
+    #[serde(default)]
+    pub hwaccels: Vec<String>,
+    #[serde(default)]
+    pub encoders: Vec<String>,
+    #[serde(default)]
+    pub filters: Vec<String>,
+}
+
+/// A row's output: `"jpeg"`, or `{"fmp4": "<codec>"}`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "OutputText", into = "OutputText")]
+pub enum AvOutput {
+    Jpeg,
+    Fmp4 { codec: String },
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+enum OutputText {
+    Jpeg,
+    Fmp4(String),
+}
+
+impl From<OutputText> for AvOutput {
+    fn from(o: OutputText) -> Self {
+        match o {
+            OutputText::Jpeg => AvOutput::Jpeg,
+            OutputText::Fmp4(codec) => AvOutput::Fmp4 { codec },
+        }
+    }
+}
+
+impl From<AvOutput> for OutputText {
+    fn from(o: AvOutput) -> Self {
+        match o {
+            AvOutput::Jpeg => OutputText::Jpeg,
+            AvOutput::Fmp4 { codec } => OutputText::Fmp4(codec),
+        }
+    }
+}
+
+static BUILTIN: LazyLock<AvFile> =
+    LazyLock::new(|| parse_av_file(EMBEDDED.1).expect("the embedded handlers/ffmpeg.json parses"));
+
+/// The embedded file.
+pub fn builtin() -> &'static AvFile {
+    &BUILTIN
+}
+
+impl Default for AvFile {
+    /// The embedded file.
+    fn default() -> Self {
+        builtin().clone()
+    }
+}
+
+impl AvFile {
+    /// The row named `name`.
+    pub fn row(&self, name: &str) -> Option<&AvRow> {
+        self.pipelines.iter().find(|r| r.name == name)
+    }
+
+    /// The rows' names, in order.
+    pub fn row_names(&self) -> Vec<String> {
+        self.pipelines.iter().map(|r| r.name.clone()).collect()
+    }
+
+    /// `other`'s rows over these: each replaces the row of its name, or is added after
+    /// them. Its `programs`, `sound` and `thumb` replace these where it names them.
+    pub fn merge(&mut self, other: AvFile) {
+        for row in other.pipelines {
+            match self.pipelines.iter_mut().find(|r| r.name == row.name) {
+                Some(r) => *r = row,
+                None => self.pipelines.push(row),
+            }
+        }
+        for (mine, theirs) in [
+            (&mut self.programs, other.programs),
+            (&mut self.sound, other.sound),
+            (&mut self.thumb, other.thumb),
+        ] {
+            if !theirs.is_empty() {
+                *mine = theirs;
+            }
+        }
+    }
+}
+
+/// Whether `text` is an `av` file: JSON whose `kind` is `av`.
+pub fn is_av_file(text: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(text).is_ok_and(|v| v["kind"] == "av")
+}
+
+/// Parse and check an `av` file: an id and row names of `^[a-z0-9][a-z0-9_-]*$`, no
+/// two rows of one name, a row serving some codec, only each place's own placeholders
+/// ([`ROW_PLACEHOLDERS`], [`SOUND_PLACEHOLDERS`], [`THUMB_PLACEHOLDERS`]), `$skip` a whole
+/// argument, `$device` only in a row that opens a device, and `sound` and `thumb`, when
+/// given, naming their address.
+pub fn parse_av_file(text: &str) -> Result<AvFile, String> {
+    let file: AvFile = serde_json::from_str(text).map_err(|e| e.to_string())?;
+    if !is_id(&file.id) {
+        return Err(format!("id: {:?} is not ^[a-z0-9][a-z0-9_-]*$", file.id));
+    }
+    for (at, args, allowed) in [
+        ("sound", &file.sound, &SOUND_PLACEHOLDERS),
+        ("thumb", &file.thumb, &THUMB_PLACEHOLDERS),
+    ] {
+        check_args(at, args, allowed)?;
+        if !args.is_empty() && !args.iter().any(|a| !scan(a).is_empty()) {
+            return Err(format!(
+                "{at}: no ${}, the address its output is read from",
+                allowed[0]
+            ));
+        }
+    }
+    let mut names = BTreeSet::new();
+    for row in &file.pipelines {
+        let at = format!("row {}", row.name);
+        if !is_id(&row.name) {
+            return Err(format!("{at}: the name is not ^[a-z0-9][a-z0-9_-]*$"));
+        }
+        if !names.insert(&row.name) {
+            return Err(format!("{at}: a second row of that name"));
+        }
+        if row.input.is_empty() {
+            return Err(format!("{at}: input: no codec, not even \"*\""));
+        }
+        for (codec, args) in &row.input {
+            check_args(&format!("{at}: input {codec}"), args, &ROW_PLACEHOLDERS)?;
+        }
+        check_args(&format!("{at}: picture"), &row.picture, &ROW_PLACEHOLDERS)?;
+        let uses_device = row
+            .input
+            .values()
+            .chain([&row.picture])
+            .flatten()
+            .any(|a| scan(a).iter().any(|(_, n)| *n == "device"));
+        if row.device == DeviceClass::None && uses_device {
+            return Err(format!("{at}: $device in a row of device none"));
+        }
+        if let AvOutput::Fmp4 { codec } = &row.output
+            && codec.is_empty()
+        {
+            return Err(format!("{at}: output: fmp4 names no codec"));
+        }
+    }
+    Ok(file)
+}
+
+fn is_id(s: &str) -> bool {
+    let mut chars = s.chars();
+    chars
+        .next()
+        .is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+        && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-')
+}
+
+/// The placeholders of `arg`: each `$name` (`name` of `a-z` and `_`) and its byte range.
+fn scan(arg: &str) -> Vec<(Range<usize>, &str)> {
+    let bytes = arg.as_bytes();
+    let mut found = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] != b'$' {
+            i += 1;
+            continue;
+        }
+        let end = bytes[i + 1..]
+            .iter()
+            .position(|b| !(b.is_ascii_lowercase() || *b == b'_'))
+            .map_or(bytes.len(), |n| i + 1 + n);
+        if end > i + 1 {
+            found.push((i..end, &arg[i + 1..end]));
+        }
+        i = end.max(i + 1);
+    }
+    found
+}
+
+/// `args` name only placeholders of `allowed`, and each list placeholder as a whole
+/// argument; else `<at>: ...` naming the placeholder.
+fn check_args(at: &str, args: &[String], allowed: &[&str]) -> Result<(), String> {
+    for arg in args {
+        for (range, name) in scan(arg) {
+            if !allowed.contains(&name) {
+                let known: Vec<_> = allowed.iter().map(|p| format!("${p}")).collect();
+                return Err(format!(
+                    "{at}: unknown placeholder ${name} (known here: {})",
+                    known.join(", ")
+                ));
+            }
+            if LIST_PLACEHOLDERS.contains(&name) && range.len() != arg.len() {
+                return Err(format!(
+                    "{at}: ${name} stands for none or two arguments, so it is a whole argument"
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// What a placeholder stands for: text in its argument, or arguments of their own (a
+/// whole argument's only).
+pub enum Fill {
+    Text(String),
+    Args(Vec<String>),
+}
+
+/// `args` with each placeholder replaced by what `fill` gives for its name; `fill`'s error,
+/// or one for arguments in place of part of an argument.
+pub fn expand(
+    args: &[String],
+    mut fill: impl FnMut(&str) -> Result<Fill, String>,
+) -> Result<Vec<String>, String> {
+    let mut out = Vec::with_capacity(args.len());
+    for arg in args {
+        let found = scan(arg);
+        if let [(range, name)] = found.as_slice()
+            && range.len() == arg.len()
+        {
+            match fill(name)? {
+                Fill::Text(t) => out.push(t),
+                Fill::Args(a) => out.extend(a),
+            }
+            continue;
+        }
+        let mut text = String::new();
+        let mut last = 0;
+        for (range, name) in found {
+            text.push_str(&arg[last..range.start]);
+            match fill(name)? {
+                Fill::Text(t) => text.push_str(&t),
+                Fill::Args(_) => return Err(format!("${name} is a whole argument")),
+            }
+            last = range.end;
+        }
+        text.push_str(&arg[last..]);
+        out.push(text);
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::modes::{ModeRegistry, ModeState};
+    use crate::stage::StageRegistry;
+
+    /// An operator's `av` file with `pipelines` as given.
+    fn operator_file(pipelines: serde_json::Value) -> String {
+        serde_json::json!({
+            "id": "mine", "name": "Mine", "kind": "av", "pipelines": pipelines
+        })
+        .to_string()
+    }
+
+    fn row(name: &str, picture: &[&str]) -> serde_json::Value {
+        serde_json::json!({
+            "name": name, "device": "none", "output": {"fmp4": "h264"},
+            "input": {"*": []}, "picture": picture, "proven": false
+        })
+    }
+
+    fn load(files: &[(&str, &str)]) -> (tempfile::TempDir, ModeRegistry) {
+        let d = tempfile::tempdir().unwrap();
+        for (name, text) in files {
+            std::fs::write(d.path().join(name), text).unwrap();
+        }
+        let reg = ModeRegistry::load_with(&StageRegistry::new(), None, Some(d.path()));
+        (d, reg)
+    }
+
+    fn names(av: &AvFile) -> Vec<&str> {
+        av.pipelines.iter().map(|r| r.name.as_str()).collect()
+    }
+
+    #[test]
+    fn the_built_in_file_parses_and_has_the_jpeg_row() {
+        let file = parse_av_file(EMBEDDED.1).unwrap();
+        assert_eq!((file.id.as_str(), file.kind), ("ffmpeg", AvKind::Av));
+        assert_eq!(file.programs, ["ffmpeg"]);
+        assert_eq!(file.sound.last().unwrap(), "tcp://$sound_address");
+        assert_eq!(file.thumb.last().unwrap(), "tcp://$thumb_address");
+        let jpeg = file.row(DEFAULT_ROW).expect("the jpeg row");
+        assert_eq!(
+            (&jpeg.device, &jpeg.output, jpeg.proven),
+            (&DeviceClass::None, &AvOutput::Jpeg, true)
+        );
+        assert_eq!(jpeg.input["*"], ["$skip"]);
+        // The registry holds it, and lists the embedded file beside the handler files.
+        let (_d, reg) = load(&[]);
+        assert_eq!(reg.av(), &file);
+        let listed = reg
+            .handler_files()
+            .iter()
+            .find(|f| f.file == EMBEDDED.0)
+            .expect("the embedded av file is listed");
+        assert_eq!(
+            (listed.id.as_str(), listed.state, &listed.reason),
+            ("ffmpeg", ModeState::Ready, &None)
+        );
+        assert!(listed.handler.is_none());
+        // A registry built by hand has the built-in rows too.
+        assert_eq!(ModeRegistry::default().av(), &file);
+    }
+
+    #[test]
+    fn an_operators_row_replaces_one_by_name_and_adds_another() {
+        let mine = operator_file(serde_json::json!([
+            row("jpeg", &["-map", "0:v:0", "-c:v", "mjpeg", "pipe:1"]),
+            row("x264", &["-c:v", "libx264", "-b:v", "$bitrate", "pipe:1"]),
+        ]));
+        let (_d, reg) = load(&[("mine.json", &mine)]);
+        let av = reg.av();
+        assert_eq!(names(av), ["jpeg", "x264"]);
+        assert_eq!(
+            av.row("jpeg").unwrap().picture,
+            ["-map", "0:v:0", "-c:v", "mjpeg", "pipe:1"]
+        );
+        // What the operator's file leaves out is the built-in file's.
+        let builtin = parse_av_file(EMBEDDED.1).unwrap();
+        assert_eq!(
+            (&av.programs, &av.sound, &av.thumb),
+            (&builtin.programs, &builtin.sound, &builtin.thumb)
+        );
+        let f = reg.handler_files().iter().find(|f| f.id == "mine").unwrap();
+        assert_eq!((f.state, &f.reason), (ModeState::Ready, &None));
+        // A handler file is not taken for an av file, nor an av file for one.
+        let onair = reg
+            .handler_files()
+            .iter()
+            .find(|f| f.id == "onair")
+            .unwrap();
+        assert_eq!(onair.state, ModeState::Ready, "{:?}", onair.reason);
+        assert!(
+            reg.startup_lines()
+                .iter()
+                .all(|l| !l.starts_with("zeta: handler mine")),
+            "{:?}",
+            reg.startup_lines()
+        );
+    }
+
+    #[test]
+    fn a_malformed_operators_file_leaves_the_built_in_rows() {
+        let mut bad = row("x264", &["pipe:1"]);
+        bad["output"] = "png".into();
+        let (_d, reg) = load(&[
+            ("bad.json", &operator_file(serde_json::json!([bad]))),
+            ("worse.json", r#"{"kind": "av", "id": "worse""#),
+        ]);
+        assert_eq!(reg.av(), &parse_av_file(EMBEDDED.1).unwrap());
+        let bad = reg.handler_files().iter().find(|f| f.id == "mine").unwrap();
+        assert_eq!(bad.state, ModeState::Broken);
+        assert!(bad.file.ends_with("bad.json"), "{}", bad.file);
+        let reason = bad.reason.as_deref().unwrap();
+        assert!(reason.contains("png"), "{reason}");
+        assert!(
+            reg.startup_lines()
+                .iter()
+                .any(|l| l.starts_with("zeta: handler mine (") && l.contains("png")),
+            "{:?}",
+            reg.startup_lines()
+        );
+        // JSON that does not parse is listed as a broken handler file by its name.
+        let worse = reg
+            .handler_files()
+            .iter()
+            .find(|f| f.id == "worse")
+            .unwrap();
+        assert_eq!(worse.state, ModeState::Broken);
+    }
+
+    #[test]
+    fn an_unknown_placeholder_is_refused_by_name() {
+        let text = operator_file(serde_json::json!([row(
+            "x264",
+            &["-c:v", "libx264", "-r", "$rate", "pipe:1"]
+        )]));
+        let e = parse_av_file(&text).unwrap_err();
+        assert!(e.contains("x264") && e.contains("$rate"), "{e}");
+        // The sound's arguments take only its address.
+        let mut file: serde_json::Value = serde_json::from_str(EMBEDDED.1).unwrap();
+        file["sound"] = serde_json::json!(["-ar", "$width", "tcp://$sound_address"]);
+        let e = parse_av_file(&file.to_string()).unwrap_err();
+        assert!(e.contains("sound") && e.contains("$width"), "{e}");
+        // `$skip` is a whole argument, since it is none or two.
+        let text = operator_file(serde_json::json!([row("x", &["-x$skip"])]));
+        let e = parse_av_file(&text).unwrap_err();
+        assert!(e.contains("row x") && e.contains("$skip"), "{e}");
+    }
+}

@@ -2,6 +2,7 @@
 use super::inbox::{Inbox, Part, write_stdin};
 use super::pace::{pictures, sound};
 use super::{Clock, InputDrops};
+use crate::av_rows::sound_args;
 use crate::pacer::SharedPacer;
 use crate::proc;
 use std::sync::Arc;
@@ -10,6 +11,7 @@ use std::time::Duration;
 use tokio::net::TcpListener;
 use tokio::sync::broadcast;
 use tokio_util::sync::CancellationToken;
+use zeta_core::modes::av_file::AvFile;
 use zeta_core::stage::StageError;
 use zeta_core::stream::{Frame, Payload, StreamBus};
 use zeta_core::types::StreamId;
@@ -20,11 +22,13 @@ const RESTART_DRAIN: Duration = Duration::from_secs(3);
 /// What every run of the service's programs shares.
 pub(super) struct Service {
     pub(super) executable: std::path::PathBuf,
+    /// The decoder's `av` file, whose `sound` arguments the sound program runs.
+    pub(super) av: Arc<AvFile>,
     /// The picture program's arguments and output.
     pub(super) picture: Option<(Vec<String>, StreamId)>,
-    /// The sound program's arguments, the last of them its output address (set at each
-    /// start), and output.
-    pub(super) sound: Option<(Vec<String>, StreamId)>,
+    /// The sound's track (its PID) and output; its program's arguments are made at each
+    /// start, with that start's output address.
+    pub(super) sound: Option<(u16, StreamId)>,
     pub(super) bus: Arc<StreamBus>,
     pub(super) clock: Clock,
     pub(super) pacer: SharedPacer,
@@ -116,14 +120,12 @@ impl Service {
     /// Starts the sound's program, with a fresh loopback listener for its output, and its
     /// reader; `None` for a service without sound.
     async fn spawn_sound(&self) -> Result<Option<Program>, StageError> {
-        let Some((args, out)) = &self.sound else {
+        let Some((pid, out)) = &self.sound else {
             return Ok(None);
         };
         let listener = TcpListener::bind("127.0.0.1:0").await.map_err(failed)?;
-        let mut args = args.clone();
-        if let Some(address) = args.last_mut() {
-            *address = format!("tcp://{}", listener.local_addr().map_err(failed)?);
-        }
+        let address = listener.local_addr().map_err(failed)?.to_string();
+        let args = sound_args(&self.av, *pid, &address);
         let (bus, out, clock, pacer) = (
             self.bus.clone(),
             out.clone(),

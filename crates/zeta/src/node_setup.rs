@@ -68,7 +68,9 @@ pub fn registry(
     registry.register(Arc::new(PassthroughStage::new()));
     registry.register(Arc::new(StreamInStage::new()));
     registry.register(Arc::new(zeta_core::ts_service::TsServiceStage::default()));
-    registry.register(Arc::new(zeta_ext::av_decode::AvDecodeStage::default()));
+    registry.register(Arc::new(zeta_ext::av_decode::AvDecodeStage::deferred(
+        modes.clone(),
+    )));
     registry.register(Arc::new(PacketCaptureStage::new()));
     zeta_dsp::register_all(&mut registry);
     registry.register(Arc::new(TranscribeStage::new(speech, TRANSCRIBE_TIMEOUT)));
@@ -958,6 +960,7 @@ mod tests {
                     let picture = zeta_core::ops::ServicePicture {
                         width: 320,
                         rate: zeta_core::ops::PictureRate::Half,
+                        pipeline: None,
                     };
                     for (video, audio) in [(true, Some(101)), (true, None), (false, Some(101))] {
                         let g = zeta_core::ops::service_graph(

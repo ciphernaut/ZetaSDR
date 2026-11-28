@@ -1,0 +1,265 @@
+//! The decoder's programs' arguments, from the rows of its `av` file
+//! ([`zeta_core::modes::av_file`]). Every program starts with [`PROCESS`] and reads the
+//! service's transport from its stdin with [`TRANSPORT`]; a row's `input` for the source
+//! codec goes between the two, its `picture` after them. The sound's stream is chosen
+//! here (`-map 0:i:<pid>`), then the file's `sound` arguments follow.
+use zeta_core::modes::av_file::{self, AvFile, AvRow, Fill};
+pub use zeta_core::ops::PictureRate;
+
+/// Arguments every program starts with.
+pub const PROCESS: [&str; 6] = [
+    "-nostdin",
+    "-hide_banner",
+    "-loglevel",
+    "warning",
+    "-threads",
+    "1",
+];
+
+/// How every program reads the transport. With `-copyts` the input's own timestamps reach
+/// the outputs, so both programs, reading the same packets, are on one clock.
+pub const TRANSPORT: [&str; 7] = [
+    "-copyts",
+    "-f",
+    "mpegts",
+    "-analyzeduration",
+    "1000000",
+    "-i",
+    "pipe:0",
+];
+
+/// `$key_interval`: a key picture each second at 25 a second.
+pub const KEY_INTERVAL: u32 = 25;
+
+/// `$bitrate` for each pixel of width, in bits a second (800 kbit/s at 640).
+const BITS_PER_WIDTH: u32 = 1250;
+
+/// The size and rate a picture runs at.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Step {
+    pub width: u16,
+    pub rate: PictureRate,
+}
+
+fn strings(a: &[&str]) -> Vec<String> {
+    a.iter().map(|s| s.to_string()).collect()
+}
+
+/// The picture program's arguments for `row` on a source of `source_codec`, opening
+/// `device` (a row's `$device`), at `step`: [`PROCESS`], the row's `input` for the codec
+/// (else `"*"`), [`TRANSPORT`], then its `picture`. An error names the row: no input for
+/// the codec, `$device` without a device, `rate` `off`, or a placeholder a row does not
+/// take.
+pub fn picture_args(
+    row: &AvRow,
+    source_codec: &str,
+    device: Option<&str>,
+    step: &Step,
+) -> Result<Vec<String>, String> {
+    let at = |e: String| format!("row {}: {e}", row.name);
+    let input = row
+        .input
+        .get(source_codec)
+        .or_else(|| row.input.get("*"))
+        .ok_or_else(|| at(format!("no input for {source_codec}, and no \"*\"")))?;
+    if step.rate == PictureRate::Off {
+        return Err(at("a picture at rate off has no arguments".into()));
+    }
+    let fill = |name: &str| {
+        Ok(match name {
+            "device" => Fill::Text(
+                device
+                    .ok_or("it opens a device, and none was given")?
+                    .into(),
+            ),
+            "width" => Fill::Text(step.width.to_string()),
+            "select" if step.rate == PictureRate::Half => {
+                Fill::Text(",select=not(mod(n\\,2))".into())
+            }
+            "skip" if step.rate == PictureRate::Keys => {
+                Fill::Args(strings(&["-skip_frame", "nokey"]))
+            }
+            "select" => Fill::Text(String::new()),
+            "skip" => Fill::Args(Vec::new()),
+            "bitrate" => Fill::Text((u32::from(step.width) * BITS_PER_WIDTH).to_string()),
+            "key_interval" => Fill::Text(KEY_INTERVAL.to_string()),
+            other => return Err(format!("${other} is not a row's placeholder")),
+        })
+    };
+    let mut args = strings(&PROCESS);
+    args.extend(av_file::expand(input, fill).map_err(at)?);
+    args.extend(strings(&TRANSPORT));
+    args.extend(av_file::expand(&row.picture, fill).map_err(at)?);
+    Ok(args)
+}
+
+/// The sound program's arguments for the track `pid`, its output at `address` (a
+/// loopback `host:port`): [`PROCESS`], [`TRANSPORT`], `-map 0:i:<pid>`, then the file's
+/// `sound` with `$sound_address` filled.
+pub fn sound_args(file: &AvFile, pid: u16, address: &str) -> Vec<String> {
+    let mut args = strings(&PROCESS);
+    args.extend(strings(&TRANSPORT));
+    args.extend(["-map".into(), format!("0:i:{pid}")]);
+    // The file was checked at load: `$sound_address` is its sound's only placeholder.
+    args.extend(
+        file.sound
+            .iter()
+            .map(|a| a.replace("$sound_address", address)),
+    );
+    args
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn strings(a: &[&str]) -> Vec<String> {
+        a.iter().map(|s| s.to_string()).collect()
+    }
+
+    fn jpeg() -> AvRow {
+        av_file::builtin().row("jpeg").unwrap().clone()
+    }
+
+    fn at(rate: PictureRate) -> Step {
+        Step { width: 640, rate }
+    }
+
+    /// The picture program's arguments Task 3's stage built for a 640-wide picture at the
+    /// full rate.
+    fn todays_picture() -> Vec<String> {
+        strings(&[
+            "-nostdin",
+            "-hide_banner",
+            "-loglevel",
+            "warning",
+            "-threads",
+            "1",
+            "-copyts",
+            "-f",
+            "mpegts",
+            "-analyzeduration",
+            "1000000",
+            "-i",
+            "pipe:0",
+            "-map",
+            "0:v:0",
+            "-vf",
+            "yadif,scale=640:trunc(ow/dar/2)*2,setsar=1",
+            "-fps_mode",
+            "vfr",
+            "-c:v",
+            "mjpeg",
+            "-threads",
+            "1",
+            "-q:v",
+            "5",
+            "-avoid_negative_ts",
+            "disabled",
+            "-use_editlist",
+            "0",
+            "-f",
+            "mp4",
+            "-movflags",
+            "frag_every_frame+empty_moov+default_base_moof+frag_discont",
+            "pipe:1",
+        ])
+    }
+
+    #[test]
+    fn the_jpeg_row_at_640_full_gives_todays_arguments() {
+        for codec in ["mpeg2video", "h264", ""] {
+            assert_eq!(
+                picture_args(&jpeg(), codec, None, &at(PictureRate::Full)).unwrap(),
+                todays_picture(),
+                "{codec}"
+            );
+        }
+        assert_eq!(
+            sound_args(av_file::builtin(), 257, "127.0.0.1:40123"),
+            strings(&[
+                "-nostdin",
+                "-hide_banner",
+                "-loglevel",
+                "warning",
+                "-threads",
+                "1",
+                "-copyts",
+                "-f",
+                "mpegts",
+                "-analyzeduration",
+                "1000000",
+                "-i",
+                "pipe:0",
+                "-map",
+                "0:i:257",
+                "-ac",
+                "1",
+                "-ar",
+                "48000",
+                "-c:a",
+                "pcm_s16le",
+                "-avoid_negative_ts",
+                "disabled",
+                "-use_editlist",
+                "0",
+                "-f",
+                "mov",
+                "-movflags",
+                "empty_moov+default_base_moof+frag_discont",
+                "-frag_duration",
+                "20000",
+                "tcp://127.0.0.1:40123",
+            ])
+        );
+    }
+
+    #[test]
+    fn half_rate_adds_the_select() {
+        let mut want = todays_picture();
+        want[16] = "yadif,scale=640:trunc(ow/dar/2)*2,setsar=1,select=not(mod(n\\,2))".into();
+        assert_eq!(
+            picture_args(&jpeg(), "h264", None, &at(PictureRate::Half)).unwrap(),
+            want
+        );
+    }
+
+    #[test]
+    fn keys_adds_the_skip() {
+        let mut want = todays_picture();
+        want.splice(6..6, strings(&["-skip_frame", "nokey"]));
+        assert_eq!(
+            picture_args(&jpeg(), "h264", None, &at(PictureRate::Keys)).unwrap(),
+            want
+        );
+    }
+
+    #[test]
+    fn a_row_takes_its_codecs_input_its_device_and_the_bitrate() {
+        let mut row = jpeg();
+        row.input
+            .insert("h264".into(), strings(&["-hwaccel_device", "$device"]));
+        row.picture = strings(&["-g", "$key_interval", "-b:v", "$bitrate", "pipe:1"]);
+        let step = Step {
+            width: 720,
+            rate: PictureRate::Full,
+        };
+        let args = picture_args(&row, "h264", Some("/dev/dri/renderD128"), &step).unwrap();
+        assert_eq!(
+            &args[6..8],
+            ["-hwaccel_device", "/dev/dri/renderD128"],
+            "{args:?}"
+        );
+        assert_eq!(&args[15..], ["-g", "25", "-b:v", "900000", "pipe:1"]);
+        // Another codec takes `*`; `$device` without one is refused, naming the row.
+        assert_eq!(
+            &picture_args(&row, "mpeg2video", None, &step).unwrap()[6..8],
+            ["-copyts", "-f"]
+        );
+        let e = picture_args(&row, "h264", None, &step).unwrap_err();
+        assert!(e.contains("jpeg") && e.contains("device"), "{e}");
+        row.input.remove("*");
+        let e = picture_args(&row, "mpeg2video", None, &step).unwrap_err();
+        assert!(e.contains("mpeg2video"), "{e}");
+    }
+}

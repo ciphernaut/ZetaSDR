@@ -73,3 +73,55 @@ excluded, and it runs when it is the best one ready.
 
 A broken file, or an entry naming no mode or failing validation, is reported at startup
 and never stops the node.
+
+## The decoder's file (`"kind": "av"`)
+
+`ffmpeg.json` is not a handler file: its `"kind": "av"` marks it as the file of the `av_decode`
+stage, which decodes a DVB-T service's picture and sound (`job_attach` with `kind: service`). A
+file with that `kind` is read as one, and any other as a handler file, from the embedded files
+and from `--handlers-dir` alike.
+
+- `id`, `name`: as a handler file's; `kind`: `"av"`.
+- `programs`: names tried on `PATH` in order (or an absolute path), the first found used;
+  `ZETA_HANDLER_FFMPEG` overrides it as for a handler.
+- `sound`: the sound program's arguments after its track is chosen, ending in its output, which
+  names `$sound_address` (the loopback `host:port` the stage reads it from, new at each start).
+- `thumb`: a thumbnail output's arguments, naming `$thumb_address` (not yet run).
+- `pipelines`: the **picture pipelines**, one row each:
+  - `name`: `^[a-z0-9][a-z0-9_-]*$`, unique in the file; a service's `picture.pipeline` names
+    it, and `jpeg` is what one naming none runs;
+  - `device`: what it opens, `none` (the CPU), `drm_render` (a `/dev/dri/renderD*` node) or
+    `nvidia`;
+  - `needs`: the program's `hwaccels`, `encoders` and `filters` it uses, each a list;
+  - `output`: `"jpeg"`, or `{"fmp4": "<codec>"}`;
+  - `input`: by the source's codec (`h264`, `mpeg2video`, as the multiplex's service list names
+    it), the arguments placed before the transport's `-i`; `"*"` for any codec not named;
+  - `picture`: the arguments after it: the stream, filters, encoder and output;
+  - `proven`: `false` for a row written from the program's documentation and not yet run;
+  - `notes` (optional): why its arguments are as they are.
+
+Every program starts with `-nostdin -hide_banner -loglevel warning -threads 1` and reads the
+transport from its stdin with `-copyts -f mpegts -analyzeduration 1000000 -i pipe:0`: a row's
+`input` goes between the two, its `picture` after them. The sound's track is chosen with
+`-map 0:i:<pid>` before the file's `sound`. Keep `-avoid_negative_ts disabled` and
+`frag_discont` on an output: with them each fragment's time is the broadcast's, the clock the
+stage paces pictures and sound by. With `empty_moov` no edit list can be meaningful, so
+`-use_editlist 0` writes the same bytes without ffmpeg's warning about it.
+
+A row's arguments take these placeholders:
+
+- `$device`: the device the row opens (only in a row whose `device` is not `none`);
+- `$width`: the picture's width in pixels;
+- `$select`: empty, or `,select=not(mod(n\,2))` at the half rate (inside a filter);
+- `$skip`: no argument, or `-skip_frame nokey` at key pictures only (a whole argument, in
+  `input`);
+- `$bitrate`: 1250 bits a second for each pixel of width (800000 at 640);
+- `$key_interval`: `25`, a key picture each second.
+
+Any other `$name` in a row breaks the file at load, naming the row and the placeholder; so does
+one of `sound`'s or `thumb`'s other than its own address.
+
+An operator's `av` file in `--handlers-dir` needs `id`, `name`, `kind` and `pipelines`. Its
+rows replace the rows of the same name and are added after the others; `programs`, `sound` and
+`thumb`, where it gives them, replace the embedded file's. A file that does not load is listed
+broken with its reason at startup and changes nothing: the embedded rows still serve.

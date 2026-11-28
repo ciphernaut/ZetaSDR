@@ -17,6 +17,7 @@
 //! accepted signature's row written, say): every reader takes the registry from the
 //! handle at each use, so it sees the old rows or the new ones, never a mix.
 
+pub mod av_file;
 pub mod derive;
 pub mod handler_file;
 pub mod handlers;
@@ -266,7 +267,8 @@ pub struct LoadedHandlerFile {
     pub state: ModeState,
     /// Why the file is broken (`<field>: <error>`); `None` when ready.
     pub reason: Option<String>,
-    /// The file as parsed; `None` when broken.
+    /// The file as parsed; `None` when broken, and for an `av` file (its rows are
+    /// [`ModeRegistry::av`]'s).
     pub handler: Option<HandlerFile>,
     /// Each mode entry of a ready file: `None` when it loaded, else why not (`no mode of
     /// that id`, the row's own handler's id, or `<field>: <error>`).
@@ -435,10 +437,14 @@ const EMBEDDED: [(&str, &str); 32] = [
 ];
 
 /// The embedded handler files, one each under `handlers/` in the repo.
-const EMBEDDED_HANDLERS: [(&str, &str); 1] = [(
-    "handlers/onair.json",
-    include_str!("../../../../handlers/onair.json"),
-)];
+/// `handlers/ffmpeg.json` is the decoder's `av` file ([`av_file`]).
+const EMBEDDED_HANDLERS: [(&str, &str); 2] = [
+    (
+        "handlers/onair.json",
+        include_str!("../../../../handlers/onair.json"),
+    ),
+    av_file::EMBEDDED,
+];
 
 /// The file in the state directory recording when `zeta modes check` last passed each
 /// program row (see [`ModeRegistry::load_checked`]).
@@ -510,6 +516,7 @@ pub struct ModeRegistry {
     modes: Vec<LoadedMode>,
     handler_files: Vec<LoadedHandlerFile>,
     weights: weights::Weights,
+    av: av_file::AvFile,
 }
 
 impl ModeRegistry {
@@ -532,7 +539,8 @@ impl ModeRegistry {
     /// listed beside it (see [`LoadedMode::row`]). Then the handler files, the embedded
     /// ones and those of `handlers_dir` (read the same way): a valid operator file
     /// replaces the file of its id, and each file's entries are checked against the
-    /// rows they serve. Never fails.
+    /// rows they serve. A file of `"kind": "av"` among them is the decoder's
+    /// ([`ModeRegistry::av`]): its rows go over the embedded ones. Never fails.
     pub fn load_with(
         stages: &StageRegistry,
         modes_dir: Option<&Path>,
@@ -684,6 +692,9 @@ impl ModeRegistry {
     /// entries that did not parse recorded in its `entries`; a broken one is listed
     /// beside it (and leaves that one in force).
     fn add_handler_file(&mut self, file: String, text: &str) {
+        if av_file::is_av_file(text) {
+            return self.add_av_file(file, text);
+        }
         let (h, unparsed) = match handler_file::parse_handler_file(text) {
             Ok(parsed) => parsed,
             Err(e) => {
@@ -705,11 +716,45 @@ impl ModeRegistry {
                 .map(|(mode, e)| (mode, Some(e.to_string())))
                 .collect(),
         };
-        let same = |f: &&mut LoadedHandlerFile| f.id == loaded.id && f.state == ModeState::Ready;
+        let same = |f: &&mut LoadedHandlerFile| {
+            f.id == loaded.id && f.state == ModeState::Ready && f.handler.is_some()
+        };
         match self.handler_files.iter_mut().find(same) {
             Some(f) => *f = loaded,
             None => self.handler_files.push(loaded),
         }
+    }
+
+    /// Parse one `av` file: a valid one's rows go over the rows so far
+    /// ([`av_file::AvFile::merge`]) and it is listed `ready`; a broken one is listed with
+    /// its reason and changes nothing.
+    fn add_av_file(&mut self, file: String, text: &str) {
+        match av_file::parse_av_file(text) {
+            Ok(f) => {
+                let id = f.id.clone();
+                self.av.merge(f);
+                self.handler_files.push(LoadedHandlerFile {
+                    file,
+                    id,
+                    state: ModeState::Ready,
+                    reason: None,
+                    handler: None,
+                    entries: BTreeMap::new(),
+                });
+            }
+            Err(e) => {
+                let id = serde_json::from_str::<serde_json::Value>(text)
+                    .ok()
+                    .and_then(|v| v["id"].as_str().map(String::from))
+                    .unwrap_or_else(|| stem(Path::new(&file)));
+                self.add_broken_handler_file(id, file, e);
+            }
+        }
+    }
+
+    /// The decoder's file: the embedded rows, with each operator `av` file's over them.
+    pub fn av(&self) -> &av_file::AvFile {
+        &self.av
     }
 
     fn add_broken_handler_file(&mut self, id: String, file: String, reason: String) {

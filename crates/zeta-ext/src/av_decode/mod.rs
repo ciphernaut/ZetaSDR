@@ -3,12 +3,15 @@
 //! costs the sound anything. Their outputs keep the broadcast's timestamps (fragmented MP4
 //! pictures, fragmented QuickTime PCM), and the service's pictures and sound leave through
 //! one [`Pacer`](crate::pacer::Pacer) on the node's wall clock, whose offset the sound owns:
-//! a frame's span is its release time and its duration.
+//! a frame's span is its release time and its duration. The programs' arguments come from
+//! the decoder's `av` file ([`crate::av_rows`]): the picture's from the row its
+//! `picture.pipeline` names (`jpeg` when none), the sound's from the file's `sound`.
 mod clock;
 mod inbox;
 mod pace;
 mod programs;
 
+use crate::av_rows::{Step, picture_args};
 use crate::pacer::{Counts, HOLD, Pacer, SharedPacer};
 use crate::proc;
 use async_trait::async_trait;
@@ -21,6 +24,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::broadcast;
 use tokio_util::sync::CancellationToken;
+use zeta_core::modes::ModesHandle;
+use zeta_core::modes::av_file::{self, AvFile, DEFAULT_ROW};
 use zeta_core::ops::{PictureRate, ServicePicture};
 use zeta_core::stage::{Backend, Stage, StageContext, StageError, StageSpec};
 use zeta_core::stream::{Frame, Payload, StreamBus};
@@ -32,20 +37,68 @@ struct Params {
     service: u16,
     name: String,
     video: bool,
+    /// The picture's codec, from the multiplex's service list (`h264`, `mpeg2video`):
+    /// which of a row's `input`s runs. Absent from a graph made before it was given.
+    #[serde(default)]
+    video_codec: Option<String>,
     audio_pid: Option<u16>,
     picture: Option<ServicePicture>,
 }
 
-pub struct AvDecodeStage(StageSpec);
+/// Where the stage reads the decoder's `av` file.
+enum Rows {
+    File(Arc<AvFile>),
+    /// The registry's ([`zeta_core::modes::ModeRegistry::av`]) at each start: the
+    /// embedded file until one is set.
+    Modes(ModesHandle),
+}
+
+pub struct AvDecodeStage {
+    spec: StageSpec,
+    rows: Rows,
+}
+
+impl AvDecodeStage {
+    fn with(rows: Rows) -> Self {
+        Self {
+            spec: StageSpec {
+                kind: "av_decode",
+                inputs: vec![StreamKind::Ts],
+                outputs: vec![StreamKind::Video, StreamKind::Audio, StreamKind::Event],
+                params_schema: schemars::schema_for!(Params),
+            },
+            rows,
+        }
+    }
+
+    /// A stage running the rows of `av`.
+    pub fn new(av: Arc<AvFile>) -> Self {
+        Self::with(Rows::File(av))
+    }
+
+    /// A stage running the rows of the registry `modes` holds when a service starts (the
+    /// embedded ones and the operator's over them), and the embedded ones until it holds
+    /// one: the node sets it once the rows are loaded against the stage registry.
+    pub fn deferred(modes: ModesHandle) -> Self {
+        Self::with(Rows::Modes(modes))
+    }
+
+    fn av(&self) -> Arc<AvFile> {
+        match &self.rows {
+            Rows::File(av) => av.clone(),
+            Rows::Modes(modes) => Arc::new(
+                modes
+                    .get()
+                    .map_or_else(|| av_file::builtin().clone(), |m| m.av().clone()),
+            ),
+        }
+    }
+}
 
 impl Default for AvDecodeStage {
+    /// A stage running the embedded rows.
     fn default() -> Self {
-        Self(StageSpec {
-            kind: "av_decode",
-            inputs: vec![StreamKind::Ts],
-            outputs: vec![StreamKind::Video, StreamKind::Audio, StreamKind::Event],
-            params_schema: schemars::schema_for!(Params),
-        })
+        Self::new(Arc::new(av_file::builtin().clone()))
     }
 }
 
@@ -129,7 +182,7 @@ async fn note_tally(pacer: SharedPacer, drops: Arc<InputDrops>, ctx: StageContex
 #[async_trait]
 impl Stage for AvDecodeStage {
     fn spec(&self) -> &StageSpec {
-        &self.0
+        &self.spec
     }
     fn backend(&self) -> Backend {
         Backend::Cpu
@@ -165,91 +218,44 @@ impl Stage for AvDecodeStage {
         let Some(mut input) = inputs.pop() else {
             return Err(failed("av_decode needs transport input"));
         };
-        let executable = proc::find_handler(&["ffmpeg".into()])
-            .ok_or_else(|| failed("ffmpeg is not installed"))?;
-        let strings = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        let common = strings(&[
-            "-nostdin",
-            "-hide_banner",
-            "-loglevel",
-            "warning",
-            "-threads",
-            "1",
-        ]);
-        // The input's own timestamps, kept to the outputs: with `-avoid_negative_ts disabled`
-        // and `frag_discont`, each fragment's `tfdt` is the broadcast's time, so the two
-        // programs, reading the same packets, are on one clock. ffmpeg does not mend a step
-        // back under `-copyts`, so the stage restarts both on one (`ClockWatch`).
-        // `-use_editlist 0`: with `empty_moov` no edit list can be meaningful; the output is
-        // the same bytes without ffmpeg's warning about it.
-        let input_args = strings(&[
-            "-copyts",
-            "-f",
-            "mpegts",
-            "-analyzeduration",
-            "1000000",
-            "-i",
-            "pipe:0",
-        ]);
-        let picture = p.video.then(|| {
-            let width = p.picture.as_ref().map_or(640, |s| s.width);
-            let mut args = common.clone();
-            if matches!(p.picture.as_ref().map(|s| &s.rate), Some(PictureRate::Keys)) {
-                args.extend(strings(&["-skip_frame", "nokey"]));
-            }
-            args.extend(input_args.iter().cloned());
-            let mut filter = format!("yadif,scale={width}:trunc(ow/dar/2)*2,setsar=1");
-            if matches!(p.picture.as_ref().map(|s| &s.rate), Some(PictureRate::Half)) {
-                filter.push_str(",select=not(mod(n\\,2))");
-            }
-            args.extend(["-map".into(), "0:v:0".into(), "-vf".into(), filter]);
-            args.extend(strings(&[
-                "-fps_mode",
-                "vfr",
-                "-c:v",
-                "mjpeg",
-                "-threads",
-                "1",
-                "-q:v",
-                "5",
-                "-avoid_negative_ts",
-                "disabled",
-                "-use_editlist",
-                "0",
-                "-f",
-                "mp4",
-                "-movflags",
-                "frag_every_frame+empty_moov+default_base_moof+frag_discont",
-                "pipe:1",
-            ]));
-            (args, outputs[0].clone())
-        });
-        let sound = p.audio_pid.map(|pid| {
-            let mut args = common.clone();
-            args.extend(input_args.iter().cloned());
-            args.extend(["-map".into(), format!("0:i:{pid}")]);
-            args.extend(strings(&[
-                "-ac",
-                "1",
-                "-ar",
-                "48000",
-                "-c:a",
-                "pcm_s16le",
-                "-avoid_negative_ts",
-                "disabled",
-                "-use_editlist",
-                "0",
-                "-f",
-                "mov",
-                "-movflags",
-                "empty_moov+default_base_moof+frag_discont",
-                "-frag_duration",
-                "20000",
-            ]));
-            // The loopback address, set at each start.
-            args.push(String::new());
-            (args, outputs[usize::from(p.video)].clone())
-        });
+        let av = self.av();
+        let executable = proc::find_handler(&av.programs).ok_or_else(|| {
+            let program = av.programs.first().map_or("ffmpeg", String::as_str);
+            failed(format!("{program} is not installed"))
+        })?;
+        // The arguments are the `av` file's (`handlers/ffmpeg.json`, see `av_rows`): the
+        // input's own timestamps are kept to the outputs, so the two programs, reading the
+        // same packets, are on one clock. ffmpeg does not mend a step back under `-copyts`,
+        // so the stage restarts both on one (`ClockWatch`).
+        let picture = if p.video {
+            let name = p
+                .picture
+                .as_ref()
+                .and_then(|s| s.pipeline.as_deref())
+                .unwrap_or(DEFAULT_ROW);
+            let row = av.row(name).ok_or_else(|| {
+                failed(format!(
+                    "av_decode: unknown picture.pipeline {name:?}; known: {}",
+                    av.row_names().join(", ")
+                ))
+            })?;
+            let step = Step {
+                width: p.picture.as_ref().map_or(640, |s| s.width),
+                rate: p
+                    .picture
+                    .as_ref()
+                    .map_or(PictureRate::Full, |s| s.rate.clone()),
+            };
+            let codec = p.video_codec.as_deref().unwrap_or_default();
+            let args = picture_args(row, codec, None, &step)
+                .map_err(|e| failed(format!("av_decode: {e}")))?;
+            Some((args, outputs[0].clone()))
+        } else {
+            None
+        };
+        let sound = p
+            .audio_pid
+            .map(|pid| (pid, outputs[usize::from(p.video)].clone()));
         // The sound, when there is any, owns the offset.
         let pacer: SharedPacer = Arc::new(Mutex::new(if sound.is_some() {
             Pacer::with_sound(HOLD)
@@ -259,6 +265,7 @@ impl Stage for AvDecodeStage {
         let drops = Arc::<InputDrops>::default();
         let service = Service {
             executable,
+            av,
             picture,
             sound,
             bus,
