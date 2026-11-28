@@ -14652,6 +14652,186 @@ def scenario_a_returning_tab_seeks_to_the_live_edge(page, url, secret):
         stop_job(url, secret, mux)
 
 
+UNSTAND_JS = "() => { delete window.zetaAudio.testTrailNs; window.zetaAudio.testTrailNs = 0; }"
+
+
+def scenario_a_compressed_picture_never_goes_back_when_the_sound_stands(page, url, secret):
+    # The mix's clock standing still, exactly (testTrailNs made a getter that takes off
+    # whatever the sound advanced since it was set, as a stalled output would): clockChooser's
+    # clock stands with it, the element ahead of it slows to the band's floor and never seeks
+    # back (past SEEK_S it used to), and once the sound trails out of range (about 1.9 s) the
+    # arrival clock takes over. The position never goes back and the pictures keep coming;
+    # with the stand ended the sound is followed again.
+    if not need_ffmpeg():
+        return
+    errors = page_errors(page)
+    stop_mixes(url, secret)
+    mux = start_multiplex(page, url, secret)
+    service = None
+    try:
+        service = open_compressed(page, url, secret, mux)
+        page.locator("#listen-all").click()
+        page.wait_for_function("() => window.zetaVideo.clock === 'sound'", timeout=10_000)
+        page.wait_for_timeout(1_000)
+        page.evaluate("""() => {
+          const a = window.zetaAudio, at = a.soundingNs();
+          let inside = false;
+          Object.defineProperty(a, 'testTrailNs', {configurable: true, get() {
+            if (inside) return 0;
+            inside = true;
+            const raw = a.soundingNs();
+            inside = false;
+            return raw === null ? 0 : raw - at;
+          }});
+        }""")
+        last = page.evaluate("window.zetaVideo.videoTime")
+        clocks = set()
+        for _ in range(12):
+            first = page.evaluate("window.zetaVideo.shown")
+            for _ in range(5):
+                page.wait_for_timeout(100)
+                seen = page.evaluate(VIDEO_MSE_JS)
+                assert seen["videoTime"] >= last, f"never back: {last} -> {seen}"
+                last = seen["videoTime"]
+                clocks.add(seen["clock"])
+            assert seen["shown"] - first >= 4, f"moving while the sound stands: {first} -> {seen}"
+        assert "arrival" in clocks, f"the arrival clock took over: {clocks}"
+        page.evaluate(UNSTAND_JS)
+        page.wait_for_function("() => window.zetaVideo.clock === 'sound'", timeout=5_000)
+        print(f"  stands: clocks {sorted(clocks)}; {page.evaluate(VIDEO_MSE_JS)}", flush=True)
+        assert not errors, f"page errors {errors}"
+    finally:
+        try:
+            page.evaluate(UNSTAND_JS)
+            if service:
+                stop_job(url, secret, service)
+            stop_job(url, secret, mux)
+        finally:
+            stop_mixes(url, secret)
+
+
+def scenario_a_broken_fragment_recovers_the_picture(page, url, secret):
+    # A fragment the browser cannot decode (the test hook zetaVideo.testCorrupt): the player
+    # fails, says so over the tile, opens its socket again for the kept init, and the picture
+    # moves again within a few seconds, the words gone.
+    if not need_ffmpeg():
+        return
+    errors = page_errors(page)
+    mux = start_multiplex(page, url, secret)
+    service = None
+    try:
+        service = open_compressed(page, url, secret, mux)
+        page.evaluate("() => { window.zetaVideo.testCorrupt = 1; }")
+        page.wait_for_function("() => window.zetaVideo.mseFailures >= 1", timeout=5_000)
+        failed_at = time.monotonic()
+        assert "could not be" in (page.evaluate("window.zetaVideo.lastNote") or ""), \
+            page.evaluate("window.zetaVideo.lastNote")
+        first = page.evaluate("window.zetaVideo.shown")
+        page.wait_for_function("(n) => window.zetaVideo.shown >= n", arg=first + 25,
+                               timeout=6_000)
+        expect(page.locator("#video .video-stage .video-note")).to_be_hidden(timeout=1_000)
+        seen = page.evaluate(VIDEO_MSE_JS)
+        assert seen["player"] == "mse", seen
+        recoveries = page.evaluate("window.zetaVideo.mseRecoveries")
+        assert recoveries == 1, f"one recovery: {recoveries}"
+        print(f"  recovered: 25 pictures {time.monotonic() - failed_at:.2f} s after the failure",
+              flush=True)
+        assert not errors, f"page errors {errors}"
+    finally:
+        page.evaluate("() => { window.zetaVideo.testCorrupt = 0; }")
+        if service:
+            stop_job(url, secret, service)
+        stop_job(url, secret, mux)
+
+
+def scenario_a_picture_that_keeps_failing_stops_trying_and_says_so(page, url, secret):
+    # Every fragment garbage: the player fails each time, its queue for the closed Media
+    # Source stays bounded (nothing is queued while it is not open), it opens its socket again
+    # MSE_RECOVERIES (3) times, backing off, then stops and leaves the words on the tile.
+    if not need_ffmpeg():
+        return
+    errors = page_errors(page)
+    mux = start_multiplex(page, url, secret)
+    service = None
+    try:
+        service = open_compressed(page, url, secret, mux)
+        page.evaluate("() => { window.zetaVideo.testCorrupt = 1e9; }")
+        most, deadline = 0, time.monotonic() + 12
+        while page.evaluate("window.zetaVideo.mseRecoveries") < 3:
+            most = max(most, page.evaluate("window.zetaVideo.mseOps"))
+            assert time.monotonic() < deadline, page.evaluate(
+                "({r: zetaVideo.mseRecoveries, f: zetaVideo.mseFailures})")
+            time.sleep(0.1)
+        for _ in range(40):
+            most = max(most, page.evaluate("window.zetaVideo.mseOps"))
+            time.sleep(0.1)
+        state = page.evaluate("({r: zetaVideo.mseRecoveries, f: zetaVideo.mseFailures,"
+                              " s: zetaVideo.sockets_main})")
+        assert state["r"] == 3 and state["f"] >= 4 and state["s"] == 1, f"stopped trying: {state}"
+        assert most <= 64, f"the queue stayed bounded: {most}"
+        note = page.locator("#video .video-stage .video-note")
+        expect(note).to_be_visible()
+        expect(note).to_contain_text("could not be")
+        print(f"  gave up: {state}, most queued {most}", flush=True)
+        assert not errors, f"page errors {errors}"
+    finally:
+        page.evaluate("() => { window.zetaVideo.testCorrupt = 0; }")
+        if service:
+            stop_job(url, secret, service)
+        stop_job(url, secret, mux)
+
+
+def scenario_a_hidden_tab_keeps_its_buffer_trimmed(page, url, secret):
+    # The tab hidden for 16 s (document.visibilityState reads `hidden`, the page is told, and
+    # zetaVideo.hold stands in for the animation frames a hidden tab does not get): fragments
+    # go on arriving and are trimmed as they come, so the buffer stays near KEEP_S + SEEK_S
+    # (11 s) and never grows with the time hidden. Shown again, the player seeks forward to
+    # the newest and the pictures move.
+    if not need_ffmpeg():
+        return
+    errors = page_errors(page)
+    mux = start_multiplex(page, url, secret)
+    service = None
+    span_js = """() => { const b = document.querySelector('#video video.video-main').buffered;
+                         return b.length ? b.end(b.length - 1) - b.start(0) : null; }"""
+    try:
+        service = open_compressed(page, url, secret, mux)
+        page.evaluate("""() => {
+          Object.defineProperty(document, 'visibilityState', {configurable: true, get: () => 'hidden'});
+          document.dispatchEvent(new Event('visibilitychange'));
+          window.zetaVideo.hold = true;
+        }""")
+        before = page.evaluate(VIDEO_MSE_JS)
+        page.wait_for_timeout(16_000)
+        hidden = page.evaluate(VIDEO_MSE_JS)
+        span = page.evaluate(span_js)
+        assert hidden["edge"] - hidden["videoTime"] > 10, f"the position stood: {hidden}"
+        assert span is not None and span <= 13.5, f"trimmed while hidden: {span} s buffered"
+        page.evaluate("""() => {
+          delete document.visibilityState;
+          document.dispatchEvent(new Event('visibilitychange'));
+          window.zetaVideo.hold = false;
+        }""")
+        page.wait_for_function(
+            """() => {
+              const v = document.querySelector('#video video.video-main');
+              const b = v.buffered;
+              return !v.paused && b.length && window.zetaVideo.bufferedS < 1.5
+                && b.end(b.length - 1) - window.zetaVideo.videoTime < 1;
+            }""", timeout=5_000)
+        shown = page.evaluate(VIDEO_MSE_JS)
+        assert shown["videoTime"] > before["videoTime"], f"forward: {before} -> {shown}"
+        page.wait_for_function("(n) => window.zetaVideo.shown >= n", arg=shown["shown"] + 25,
+                               timeout=5_000)
+        print(f"  hidden: {span:.2f} s buffered after 16 s; {hidden} -> {shown}", flush=True)
+        assert not errors, f"page errors {errors}"
+    finally:
+        page.evaluate("() => { delete document.visibilityState; window.zetaVideo.hold = false; }")
+        if service:
+            stop_job(url, secret, service)
+        stop_job(url, secret, mux)
+
+
 def scenario_an_unplayable_codec_says_so(page, url, secret):
     # A MIME string the browser refuses: the tile says so in words over it, naming the codec,
     # and plays nothing. Every MIME the node can send (avc1, avc3, vp09) plays in this

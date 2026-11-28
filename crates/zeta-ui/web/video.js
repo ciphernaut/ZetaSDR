@@ -24,11 +24,14 @@
 // for a new main picture or an analogue one), `player` ("canvas" for whole pictures, "mse"
 // for a compressed one in the `<video>`, "webcodecs" kept for a later player; null for a new
 // main picture), `videoTime` (the `<video>`'s position, s of the broadcast's own media time)
-// and `bufferedS` (what it has buffered ahead of that, s), both null on the canvas. Test
-// hooks: `hold = true` pauses the `<video>` and its player's tick in its place (as a hidden
-// tab's would stand still); `testRefuse = "<codec prefix>"` makes such codecs unplayable (a
-// browser without them). `PIECE_CREDITS`, `PIECE_TOPUP`: the credit a service's main socket
-// grants. And
+// and `bufferedS` (what it has buffered ahead of that, s), both null on the canvas;
+// `mseOps` (operations waiting for its SourceBuffer), `mseFailures` (the player's failures),
+// `mseRecoveries` (sockets opened again after one: RECOVER_MS doubling, MSE_RECOVERIES in a
+// row at most), `lastNote` (the last words put over the tile). Test hooks: `hold = true`
+// pauses the `<video>` and its player's tick in its place (as a hidden tab's would stand
+// still); `testRefuse = "<codec prefix>"` makes such codecs unplayable (a browser without
+// them); `testCorrupt = n` turns the next n fragments into garbage (a decode failure).
+// `PIECE_CREDITS`, `PIECE_TOPUP`: the credit a service's main socket grants. And
 //   mountVideo(api, {panes, view, el, jobs, shownSource, play, playingJob}) -> Video   jobs():
 //       every source's job_list; shownSource(): the waterfall's (overlays.js hands over its
 //       lock events; while shown, each other source with a video job has its event feed
@@ -166,10 +169,16 @@ export const SLEW_RATE = 2 / 3;
 // (about 1 to 2 s at 25 pictures a second; the other sockets keep api.js's 256 / 128).
 export const PIECE_CREDITS = 50;
 export const PIECE_TOPUP = 25;
+// A compressed picture whose player failed opens its socket again (the node gives a new socket
+// the kept init) after RECOVER_MS, doubled for each failure in a row; after MSE_RECOVERIES in
+// a row without a picture shown it stops, leaving the words on the tile until the next init.
+export const RECOVER_MS = 500;
+export const MSE_RECOVERIES = 3;
 
 export const stats = { drawn: 0, sockets: 0, sockets_main: 0, sockets_thumb: 0, sockets_events: 0 };
 Object.assign(stats, { shown: 0, maxGapMs: 0, skewMs: null, clock: null });
 Object.assign(stats, { player: null, videoTime: null, bufferedS: null, shownBy: null });
+Object.assign(stats, { mseOps: 0, mseFailures: 0, mseRecoveries: 0, lastNote: null });
 window.zetaVideo = stats;
 // When the main picture last showed one (performance.now()); null after a new main picture.
 let shownAt = null;
@@ -313,6 +322,9 @@ class Picture {
     // fragments given to it ({startNs}, bounded as the queue), the clock at the last tick
     // ({ns, clock, at}) and when the strip's copy was last drawn.
     Object.assign(this, { player: null, playable: false, spans: [], lastClock: null, copiedAt: -Infinity });
+    // failures: the player's failures in a row (none since a picture was shown); retry: the
+    // timer that opens the socket again after one.
+    Object.assign(this, { failures: 0, retry: null });
     this.mode = null;
     this.arrival = arrivalClock();
     this.chooser = clockChooser();
@@ -449,9 +461,12 @@ class Picture {
     if (!this.main || !this.video) return;
     const startNs = env.header.start_ns;
     if (payload.part === "init") {
+      // Whole pictures still waiting from before the stream moved to pieces go.
+      this.drop();
       this.player ??= new MsePlayer(this.video(), {
-        onStatus: (text) => this.onNote(text),
+        onStatus: (text) => this.note(text),
         onShown: (ns, nowMs, count) => this.shownMse(ns, nowMs, count),
+        onFailed: () => this.recover(),
         canPlay: playable,
       });
       this.playable = this.player.init(payload.mime, env.body);
@@ -473,7 +488,15 @@ class Picture {
       this.chooser.reset();
     }
     this.lastNs = startNs;
-    this.player.append(env.body, startNs);
+    let body = env.body;
+    // The test hook zetaVideo.testCorrupt = n: the next n fragments are garbage (a decode
+    // failure the player must recover from).
+    if (stats.testCorrupt > 0) {
+      stats.testCorrupt--;
+      body = new Uint8Array(body.length).fill(0xff);
+    }
+    this.player.append(body, startNs);
+    stats.mseOps = this.player.waiting;
     this.spans.push({ startNs });
     this.spans.splice(0, trimCount(this.spans));
     this.arrival.see(startNs, performance.now());
@@ -492,13 +515,36 @@ class Picture {
       else if (clock.ns !== null) this.player.tick(clock.ns, clock.rate);
     }
     [stats.videoTime, stats.bufferedS] = [this.player.videoTime, this.player.bufferedS];
+    stats.mseOps = this.player.waiting;
     this.raf = requestAnimationFrame(() => this.tick());
+  }
+
+  // Words over the tile (the main picture's; the last kept in zetaVideo.lastNote).
+  note(text) {
+    if (text) stats.lastNote = text;
+    this.onNote(text);
+  }
+
+  // The player failed: the socket is opened again for the kept init, after RECOVER_MS doubled
+  // for each failure in a row, at most MSE_RECOVERIES times in a row (then the words stay
+  // until an init comes on the open socket).
+  recover() {
+    stats.mseFailures++;
+    this.failures++;
+    if (this.closed || this.failures > MSE_RECOVERIES || this.retry !== null) return;
+    stats.mseRecoveries++;
+    this.letGo();
+    this.retry = setTimeout(() => {
+      this.retry = null;
+      this.open();
+    }, RECOVER_MS * 2 ** (this.failures - 1));
   }
 
   // `count` pictures presented by the `<video>`, the newest of span `ns`, at `nowMs`: counted
   // as the canvas counts its shown ones; skewMs against the sound clock as at the last tick,
   // carried on to `nowMs`; the strip's copy drawn from the element STRIP_COPY_MS apart.
   shownMse(ns, nowMs, count) {
+    this.failures = 0;
     stats.drawn += count;
     if (shownAt !== null) stats.maxGapMs = Math.max(stats.maxGapMs, nowMs - shownAt);
     shownAt = nowMs;
@@ -577,6 +623,8 @@ class Picture {
     this.drop();
     this.player?.close();
     this.player = null;
+    clearTimeout(this.retry);
+    this.retry = null;
     if (this.raf !== null) cancelAnimationFrame(this.raf);
     this.raf = null;
     return this.letGo();

@@ -10,31 +10,43 @@
 //   canMse(mime) -> bool   MediaSource.isTypeSupported(mime); false without Media Source.
 //   codecOf(mime) -> string   the `codecs` parameter of a MIME string (the whole string
 //       without one).
-//   new MsePlayer(videoEl, {onStatus, onShown, canPlay = canMse})
+//   new MsePlayer(videoEl, {onStatus, onShown, onFailed, canPlay = canMse})
 //       onStatus(text | null): a sentence for the tile (null clears it): `this browser cannot
-//       play <codec>`, or the element's own error. onShown(frameNs, nowMs, count): `count`
+//       play <codec>`, or a failure's words, which go once a picture plays again.
+//       onFailed(text): the element or its SourceBuffer failed (a decode error, a SourceBuffer
+//       that could not be made or would not take the pictures, a second full buffer): it lets
+//       every fragment go until the next init, which the caller gets by opening its socket
+//       again (the node gives a new socket the kept init). onShown(frameNs, nowMs, count): `count`
 //       new pictures were presented, the newest of span `frameNs` (null before a mapping),
 //       at `nowMs` on performance.now()'s clock: per requestVideoFrameCallback where the
 //       browser has it (`nowMs` its expectedDisplayTime), else from getVideoPlaybackQuality()
 //       at each tick (`nowMs` the tick's; `shownBy` says which).
 //     init(mime, bytes) -> bool   starts afresh on an initialisation segment: what was
-//         buffered is removed (or a new MediaSource is made: the first time, after an
-//         element error, or for a new MIME string the SourceBuffer cannot changeType to).
-//         false (and onStatus) when `canPlay(mime)` refuses it: the element is left as it is.
-//     append(bytes, startNs)   one fragment; queued while the SourceBuffer updates.
+//         buffered is removed (or a new MediaSource is made: the first time, after a failure,
+//         while none is open with its SourceBuffer, or for a new MIME string the SourceBuffer
+//         cannot changeType to). false (and onStatus) when `canPlay(mime)` refuses it: the
+//         element is left as it is.
+//     append(bytes, startNs)   one fragment; queued while the SourceBuffer updates, at most
+//         OPS_MAX waiting (more fails the player); let go after a failure. Trims as tick does.
 //     tick(clockNs, clockRate = 1)   per animation frame, `clockNs` the span to show now and
 //         `clockRate` the pace that clock keeps (clockChooser's `rate`: SLEW_RATE while it
 //         joins the sound). The target media position is the one whose span is clockNs. Within
 //         SEEK_S of it the error is taken up by playbackRate, clockRate times [RATE_MIN,
 //         RATE_MAX]. It seeks to the target, held within what is buffered (the newest buffered
-//         picture when the target is past it): more than SEEK_S out, or JUMP_S behind (a clock
-//         that jumped ahead), after the tab returns to `visible`, when the position is in no
-//         buffered range, or when the target is in another one. Before the first buffered
-//         picture is due the element waits paused on it. Buffered media more than KEEP_S
-//         behind the position is removed.
+//         picture when the target is past it), but only forward (the first seek after an init
+//         excepted: a new timeline): more than SEEK_S out, or JUMP_S behind (a clock that
+//         jumped ahead), after the tab returns to `visible`, when the position is in no
+//         buffered range, or when the target is in another one. A target behind the position
+//         is never sought: the element plays at clockRate x RATE_MIN until the clock comes
+//         (and a sound clock standing behind long enough is left for the arrival clock, by
+//         clockChooser), so a picture never goes back. Before the first buffered picture is
+//         due after an init the element waits paused on it; after that it never stops for the
+//         clock. Buffered media more than KEEP_S behind the position, or KEEP_S + SEEK_S behind
+//         the newest (a hidden tab's position stands), is removed.
 //     hold()   pauses the element (the test hook zetaVideo.hold, in place of tick).
 //     videoTime   the element's position (s, media time) or null; bufferedS: buffered ahead
-//         of it (s) or null; shownBy: "frame-callback" or "playback-quality".
+//         of it (s) or null; waiting: operations queued for the SourceBuffer; failed; shownBy:
+//         "frame-callback" or "playback-quality".
 //     close()   lets the element go (no source) and stops listening to it.
 
 export const RATE_MIN = 0.95;
@@ -55,6 +67,8 @@ const EDGE_S = 0.05;
 // A clock that jumps ahead of the position by more than this (s) is followed by a seek, as the
 // canvas skips the pictures between (a nudge of 5 % would take 20 times as long).
 export const JUMP_S = 0.15;
+// The most operations waiting for the SourceBuffer (about 2.5 s of pictures at 25 a second).
+export const OPS_MAX = 64;
 
 export function canMse(mime) {
   return typeof MediaSource !== "undefined" && typeof mime === "string" && MediaSource.isTypeSupported(mime);
@@ -143,13 +157,18 @@ function rangeOf(b, t) {
 const clamp = (x, lo, hi) => Math.min(hi, Math.max(lo, x));
 
 export class MsePlayer {
-  constructor(videoEl, { onStatus = () => {}, onShown = () => {}, canPlay = canMse } = {}) {
-    Object.assign(this, { video: videoEl, onStatus, onShown, canPlay });
+  constructor(videoEl, { onStatus = () => {}, onShown = () => {}, onFailed = () => {}, canPlay = canMse } = {}) {
+    Object.assign(this, { video: videoEl, onStatus, onShown, onFailed, canPlay });
     // ms, sb, url: the MediaSource, its SourceBuffer and object URL; ops: what waits for the
     // SourceBuffer ({append}, {removeAll}, {remove: [from, to]}, {change: mime}); mime,
     // timescale: of the init in force; offsetNs: a picture's span less its media time (ns).
     Object.assign(this, { ms: null, sb: null, url: null, ops: [], mime: null, timescale: null });
     Object.assign(this, { offsetNs: null, reseek: true, closed: false, starting: false, retried: false });
+    // failed: the element or its SourceBuffer failed, until the next init (fragments are let
+    // go meanwhile); noted: words are on the tile, cleared once a picture plays; newTimeline:
+    // since the init, before its first seek (the one seek that may go back: a new timeline);
+    // waitingFirst: since the init, before the clock reached the first buffered picture.
+    Object.assign(this, { failed: false, noted: false, newTimeline: true, waitingFirst: true });
     this.listening = new AbortController();
     const signal = this.listening.signal;
     document.addEventListener(
@@ -162,7 +181,8 @@ export class MsePlayer {
     videoEl.addEventListener(
       "error",
       () => {
-        if (this.ms && videoEl.error) this.onStatus(`the picture could not be played: ${videoEl.error.message || "error " + videoEl.error.code}`);
+        const e = videoEl.error;
+        if (this.ms && e) this.fail(`the picture could not be played: ${e.message || "error " + e.code}`);
       },
       { signal },
     );
@@ -178,9 +198,30 @@ export class MsePlayer {
     // expects to show it: the element's pictures do not wait for the page's own thread.
     this.callback = this.video.requestVideoFrameCallback((now, meta) => {
       if (this.closed) return;
-      this.onShown(this.nsAt(meta.mediaTime), meta.expectedDisplayTime ?? now, 1);
+      this.shown(this.nsAt(meta.mediaTime), meta.expectedDisplayTime ?? now, 1);
       this.watchFrames();
     });
+  }
+
+  // Pictures play: words a failure left on the tile go.
+  shown(ns, nowMs, count) {
+    if (this.noted && !this.failed) this.status(null);
+    this.onShown(ns, nowMs, count);
+  }
+
+  status(text) {
+    this.noted = !!text;
+    this.onStatus(text);
+  }
+
+  // The element or its SourceBuffer failed: what waits is let go, fragments are let go until
+  // the next init, the words go on the tile and onFailed(text) asks for that init.
+  fail(text) {
+    if (this.failed || this.closed) return;
+    this.failed = true;
+    this.ops = [];
+    this.status(text);
+    this.onFailed(text);
   }
 
   // The span (ns, node clock) of media time `t` (s), or null before a mapping.
@@ -198,28 +239,34 @@ export class MsePlayer {
     return Math.max(0, b.end(b.length - 1) - this.video.currentTime);
   }
 
+  // What waits for the SourceBuffer (at most OPS_MAX).
+  get waiting() {
+    return this.ops.length;
+  }
+
   init(mime, bytes) {
     if (this.closed) return false;
     if (!this.canPlay(mime)) {
-      this.onStatus(`this browser cannot play ${codecOf(mime)}`);
+      this.status(`this browser cannot play ${codecOf(mime)}`);
       return false;
     }
-    this.onStatus(null);
+    if (this.noted) this.status(null);
+    const failed = this.failed;
+    Object.assign(this, { failed: false, retried: false, offsetNs: null, reseek: true });
+    Object.assign(this, { newTimeline: true, waitingFirst: true });
     this.timescale = timescaleOf(bytes);
-    [this.offsetNs, this.reseek] = [null, true];
     const changeable = this.sb && "changeType" in this.sb;
-    if (!this.ms || this.ms.readyState === "closed" || this.video.error || (mime !== this.mime && !changeable)) {
+    const open = this.ms && this.ms.readyState === "open" && this.sb;
+    if (failed || !open || this.video.error || (mime !== this.mime && !changeable)) {
       this.mime = mime;
       this.fresh();
     } else {
       this.ops = [];
-      if (this.sb && this.ms.readyState === "open") {
-        try {
-          this.sb.abort();
-        } catch {}
-        this.ops.push({ removeAll: true });
-        if (mime !== this.mime) this.ops.push({ change: mime });
-      }
+      try {
+        this.sb.abort();
+      } catch {}
+      this.ops.push({ removeAll: true });
+      if (mime !== this.mime) this.ops.push({ change: mime });
       this.mime = mime;
     }
     this.ops.push({ append: bytes });
@@ -228,11 +275,17 @@ export class MsePlayer {
   }
 
   append(bytes, startNs) {
-    if (this.closed || !this.ms) return;
+    if (this.closed || !this.ms || this.failed) return;
+    if (this.ops.length >= OPS_MAX) {
+      // The SourceBuffer is not taking them (never opened, or stuck): start again.
+      this.fail("the picture could not be played: the browser stopped taking its pictures");
+      return;
+    }
     const t = fragmentTime(bytes, this.timescale);
     if (t !== null && Number.isFinite(startNs)) this.offsetNs = startNs - t * 1e9;
     this.ops.push({ append: bytes });
     this.run();
+    this.trim();
   }
 
   // A new MediaSource on the element, its SourceBuffer made once it opens.
@@ -241,6 +294,7 @@ export class MsePlayer {
     const ms = new MediaSource();
     Object.assign(this, { ms, sb: null, ops: [] });
     this.url = URL.createObjectURL(ms);
+    const signal = this.listening.signal;
     ms.addEventListener(
       "sourceopen",
       () => {
@@ -250,14 +304,15 @@ export class MsePlayer {
         try {
           this.sb = ms.addSourceBuffer(this.mime);
         } catch (e) {
-          this.onStatus(`this browser cannot play ${codecOf(this.mime)} (${e.message})`);
+          this.fail(`this browser cannot play ${codecOf(this.mime)} (${e.message})`);
           return;
         }
         this.sb.mode = "segments";
-        this.sb.addEventListener("updateend", () => this.run(), { signal: this.listening.signal });
+        this.sb.addEventListener("updateend", () => this.run(), { signal });
+        this.sb.addEventListener("error", () => this.fail("the picture could not be decoded"), { signal });
         this.run();
       },
-      { once: true, signal: this.listening.signal },
+      { once: true, signal },
     );
     this.video.src = this.url;
   }
@@ -265,7 +320,7 @@ export class MsePlayer {
   // Gives the SourceBuffer the next thing waiting, unless it is busy.
   run() {
     const sb = this.sb;
-    if (this.closed || !sb || this.ms.readyState !== "open") return;
+    if (this.closed || this.failed || !sb || this.ms.readyState !== "open") return;
     while (this.ops.length && !sb.updating) {
       const op = this.ops.shift();
       try {
@@ -285,17 +340,29 @@ export class MsePlayer {
           const pos = this.video.currentTime;
           this.ops.unshift({ remove: [0, Math.max(0, pos - 1)] }, op);
         } else if (op.append) {
-          this.onStatus(`the picture could not be played: ${e.message}`);
-          this.ops = [];
+          this.fail(`the picture could not be played: ${e.message}`);
           return;
         }
       }
     }
   }
 
+  // Buffered media more than KEEP_S behind the position goes, and more than KEEP_S + SEEK_S
+  // behind the newest (a position standing still: a hidden tab), in steps of TRIM_STEP_S.
+  trim() {
+    const b = this.video.buffered;
+    if (!b.length || this.ops.some((o) => o.remove)) return;
+    const [first, last] = [b.start(0), b.end(b.length - 1)];
+    const cut = Math.max(this.video.currentTime - KEEP_S, last - KEEP_S - SEEK_S);
+    if (cut - first > TRIM_STEP_S) {
+      this.ops.push({ remove: [first, cut] });
+      this.run();
+    }
+  }
+
   tick(clockNs, clockRate = 1) {
     const v = this.video;
-    if (this.closed || !this.ms || !Number.isFinite(clockNs) || this.offsetNs === null) return;
+    if (this.closed || !this.ms || this.failed || !Number.isFinite(clockNs) || this.offsetNs === null) return;
     if (this.shownBy === "playback-quality") this.countFrames();
     const b = v.buffered;
     if (!b.length || v.seeking) return;
@@ -306,23 +373,28 @@ export class MsePlayer {
     const there = rangeOf(b, target);
     const error = pos - target;
     const to = clamp(target, first, Math.max(first, last - EDGE_S));
-    const jump = to - pos > JUMP_S;
-    if (this.reseek || here < 0 || (there >= 0 && there !== here) || Math.abs(error) > SEEK_S || jump) {
-      this.reseek = false;
+    const seek = this.reseek || here < 0 || (there >= 0 && there !== here) || Math.abs(error) > SEEK_S || to - pos > JUMP_S;
+    // A seek goes forward only (no picture older than one shown), but for the first after an
+    // init (a new timeline). Ahead of the clock, the element slows to the band's floor
+    // instead; a clock standing behind long enough leaves the sound (clockChooser) for the
+    // arrival clock.
+    if (seek && (to - pos > 1e-3 || this.newTimeline)) {
       if (Math.abs(to - pos) > 1e-3) v.currentTime = to;
+      [this.reseek, this.newTimeline] = [false, false];
       this.rate(clockRate);
     } else {
+      this.reseek = false;
       const nudge = Math.abs(error) < RATE_DEADBAND_S ? 1 : clamp(1 - error * RATE_GAIN, RATE_MIN, RATE_MAX);
       this.rate(clockRate * nudge);
     }
-    // Before the first buffered picture is due (a start, or the clock behind what is kept):
-    // the element waits on it.
-    if (target < first) v.pause();
-    else this.play();
-    if (pos - first > KEEP_S + TRIM_STEP_S && !this.ops.some((o) => o.remove)) {
-      this.ops.push({ remove: [first, pos - KEEP_S] });
-      this.run();
+    // Before the first buffered picture is due after an init, the element waits on it; after
+    // that it never stops for the clock.
+    if (this.waitingFirst && target < first) v.pause();
+    else {
+      this.waitingFirst = false;
+      this.play();
     }
+    this.trim();
   }
 
   rate(r) {
@@ -338,7 +410,7 @@ export class MsePlayer {
     // error of the page's.
     Promise.resolve(v.play())
       .catch((e) => {
-        if (e && e.name === "NotAllowedError") this.onStatus("the browser will not play the picture without a click");
+        if (e && e.name === "NotAllowedError") this.status("the browser will not play the picture without a click");
       })
       .finally(() => {
         this.starting = false;
@@ -355,7 +427,7 @@ export class MsePlayer {
     const q = this.video.getVideoPlaybackQuality?.();
     if (!q) return;
     const n = q.totalVideoFrames - q.droppedVideoFrames;
-    if (n > this.frames) this.onShown(this.nsAt(this.video.currentTime), performance.now(), n - this.frames);
+    if (n > this.frames) this.shown(this.nsAt(this.video.currentTime), performance.now(), n - this.frames);
     this.frames = n;
   }
 
