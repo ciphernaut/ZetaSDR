@@ -56,24 +56,65 @@
 //       zero, `lead 350 ms` when the lead is over LEAD_S, joined by a comma; "" otherwise.
 //       app.js puts it in the playing mix's row (it is the page's count, not the node's
 //       `underruns`).
+//   soundingNs() -> number | null
+//       The node time (ns since the epoch, a Number) of the sound now leaving the speaker on
+//       this page: the newest placed frame's `start_ns`, moved on by the context clock since
+//       its scheduled start (ctx.currentTime less ctx.outputLatency). A frame's span is on the
+//       node's wall clock (a service's sound and picture share it; the mix stamps its output
+//       with it too), so a picture's `start_ns` compares with it directly. While the mix plays,
+//       MIX_LAG_NS is taken off: the mix sends a sample that long after its input released it.
+//       null when nothing plays: no player, a context not running, a queue just cut, or the
+//       newest frame ended more than SOUNDING_STALE_S ago. The JSON number of a span is already
+//       a double (about 256 ns apart at today's epoch), so the result is good to well under a
+//       microsecond; compare it only by differences, as video.js does.
+//   soundingJob() -> {job, mix} | null
+//       Whose sound soundingNs() follows: the job id being played and whether it is a mix;
+//       null when nothing plays.
 //   window.zetaAudio = {framesPlayed, framesDropped, playing, lastRate, lastChannels,
-//       gaps, gapMs, leadMs}: frames scheduled and frames cut (beyond MAX_AHEAD_S) since the
-//       last playJob, the job id being played (null when stopped), the sample_rate_hz of the
-//       last frame's header (null before one), the channels of the last frame's header (null
-//       before one), the dry re-anchors of this page (planFrame), the time they stood silent
-//       (ms) and the current lead (ms); read by the e2e scenarios. Every player that uses
-//       playJob shares this path: a job row's play button (a demodulator, a voice's stream or
-//       the mix); `onGap()` is called at each dry re-anchor.
+//       gaps, gapMs, leadMs, soundingNs}: frames scheduled and frames cut (beyond MAX_AHEAD_S)
+//       since the last playJob, the job id being played (null when stopped), the
+//       sample_rate_hz of the last frame's header (null before one), the channels of the last
+//       frame's header (null before one), the dry re-anchors of this page (planFrame), the
+//       time they stood silent (ms), the current lead (ms) and the function soundingNs; read
+//       by the e2e scenarios. Every player that uses playJob shares this path: a job row's
+//       play button (a demodulator, a voice's stream or the mix); `onGap()` is called at each
+//       dry re-anchor.
 
 export const LEAD_S = 0.1; // the lead a player starts with and falls back to
 export const MAX_LEAD_S = 0.5; // the most a starved page grows its lead to
 export const LEAD_QUIET_S = 60; // a lead over LEAD_S falls back one step after this long with no gap
 export const CONTIGUOUS_NS = 5_000_000; // a frame starting this near the last one's end continues it
 export const MAX_AHEAD_S = 1.0;
+// How long after its input released a sample the mix sends it (on its own span clock): the
+// wait for the 20 ms tick that drains it, PREBUFFER_MS (40 ms, zeta-dsp mix.rs) and at times
+// one tick more, so 40 to 80 ms. It stays put while the input feeds without a break and is
+// drawn again after one; it was measured at 50, 75 and 82 ms over three of a service's breaks
+// (its sound's beep against the same beep in the mix). It is not exact: the middle of the
+// measured 50 to 82 ms is taken off soundingNs() while the mix plays, which leaves the page
+// within about 20 ms of the sound.
+export const MIX_LAG_NS = 60_000_000;
+// A newest frame that ended this long ago means nothing is sounding.
+export const SOUNDING_STALE_S = 1.0;
 const STREAM_LOOKUPS = 20;
 const STREAM_LOOKUP_MS = 250;
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// The newest frame placed by the player that plays: {ctx, job, mix, startNs, at, end}, `at`
+// and `end` its scheduled start and end on ctx's clock (s). null when nothing plays.
+let sounding = null;
+
+export function soundingNs() {
+  const s = sounding;
+  if (!s || s.ctx.state !== "running") return null;
+  const now = s.ctx.currentTime - (s.ctx.outputLatency || 0);
+  if (now - s.end > SOUNDING_STALE_S) return null;
+  return s.startNs + (now - s.at) * 1e9 - (s.mix ? MIX_LAG_NS : 0);
+}
+
+export function soundingJob() {
+  return sounding ? { job: sounding.job, mix: sounding.mix } : null;
+}
 
 window.zetaAudio = {
   framesPlayed: 0,
@@ -84,6 +125,7 @@ window.zetaAudio = {
   gaps: 0,
   gapMs: 0,
   leadMs: LEAD_S * 1000,
+  soundingNs,
 };
 
 export function newState() {
@@ -194,7 +236,9 @@ export function playJob(
     gaps: 0,
     gapMs: 0,
     leadMs: LEAD_S * 1000,
+    soundingNs,
   };
+  const mine = () => sounding !== null && sounding.ctx === ctx;
 
   // Cut a queue grown past MAX_AHEAD_S: played late it would be delay for good.
   const reanchor = () => {
@@ -203,6 +247,7 @@ export function playJob(
     for (const src of queued) src.stop();
     window.zetaAudio.framesDropped += queued.size;
     queued.clear();
+    if (mine()) sounding = null;
     st = { ...st, nextStart: now + st.lead };
   };
   const wake = () => {
@@ -218,6 +263,7 @@ export function playJob(
     ctx.removeEventListener("statechange", wake);
     document.removeEventListener("visibilitychange", wake);
     if (sub) sub.close();
+    if (mine()) sounding = null;
     ctx.close().catch(() => {});
     if (window.zetaAudio.playing === job.id) window.zetaAudio.playing = null;
     onEnd();
@@ -281,6 +327,11 @@ export function playJob(
     src.onended = () => queued.delete(src);
     queued.add(src);
     src.start(start);
+    const startNs = frame.header.start_ns;
+    if (Number.isFinite(startNs)) {
+      const mix = job.kind === "mix";
+      sounding = { ctx, job: job.id, mix, startNs, at: start, end: start + n / rate };
+    }
     window.zetaAudio.framesPlayed += 1;
   };
 

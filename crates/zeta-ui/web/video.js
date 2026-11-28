@@ -8,7 +8,11 @@
 // drawn from the main socket); leaving it closes them and reopens the tags'.
 //
 // Exports: stats (window.zetaVideo, e2e): {drawn, sockets} and sockets_main, sockets_thumb,
-// sockets_events (the pane's per-radio feeds; `sockets` counts the pictures') and
+// sockets_events (the pane's per-radio feeds; `sockets` counts the pictures'), and of the main
+// picture (the pane's, not a thumbnail's): `shown` (pictures drawn), `maxGapMs` (the longest
+// interval between two shown pictures since the reset: a new main picture, or a test setting
+// shown and maxGapMs to 0) and `skewMs` (the last shown picture's start_ns less the sound
+// clock when it was shown, ms; null when it was not shown by the sound clock), and
 //   mountVideo(api, {panes, view, el, jobs, shownSource}) -> Video   jobs(): every source's
 //       job_list; shownSource(): the waterfall's (overlays.js hands over its lock events;
 //       while shown, each other source with a video job has its event feed subscribed)
@@ -22,12 +26,32 @@
 // view's `video`), `.video-stage > canvas.video-main[data-job]`, `.video-strip >
 // .thumb-cell[data-job] > canvas.video-thumb[data-job]` (`.selected` on the shown feed's;
 // `nolock` on cell and canvas while the last lock event says so). A frame is a PNG (a service's:
-// a JPEG) in the envelope, decoded with createImageBitmap (the CSP allows no blob: images); one
-// decode at a time, a newer frame replacing a waiting one.
+// a JPEG) in the envelope, decoded with createImageBitmap (the CSP allows no blob: images), one
+// decode at a time and in order (at most QUEUE_MAX waiting).
+//
+// When a picture is shown (plan 50, spec 5.1). An analogue picture (a `video_decode` job's) is
+// drawn as soon as it is decoded, a newer frame replacing one waiting: latency matters there
+// and it has no paced sound. A service's picture (a job whose graph has an `av_decode` node:
+// `paced()`, given where the Picture is made) is paced: its frame's span (`start_ns`) is on
+// the node's wall clock, and a decoded picture whose span advances on the last one's waits in
+// a queue (at most QUEUE_MAX, the oldest dropped) and is drawn on requestAnimationFrame once
+// the clock reaches it (dueIndex; older ones due by then are dropped unseen). The clock is the
+// sound this page plays (audio.js soundingNs) when that is the mix or the picture's own job
+// and the newest queued span is within SOUND_NEAR_NS of it; else the picture's arrivalClock:
+// its first picture is due ARRIVAL_HOLD_MS after it came, the rest by their spans. A paced
+// frame whose span does not advance (none, or the same as the last) is drawn on arrival too; a
+// span that steps back drops what waits and anchors the arrival clock again.
+//   dueIndex(queue, nowNs) -> the index of the newest queued picture ({startNs}) whose startNs
+//       is at most nowNs, or -1.
+//   arrivalClock(holdMs = ARRIVAL_HOLD_MS) -> {see(startNs, nowMs) -> bool, nowNs(nowMs),
+//       reset()}   see(): a picture of that span came at `nowMs` (performance.now()); the
+//       first anchors the clock (its span due holdMs later), and so does one that would be due
+//       more than ARRIVAL_LATE_MS ago or more than holdMs + ARRIVAL_EARLY_MS ahead; true when
+//       it anchored. nowNs(): the span due at `nowMs`, null before the first.
 // `.video-services` (hidden without one) between stage and strip: a `fieldset.multiplex-services`
 // per running multiplex whose transport stream lists services, a `button.video-service` per
 // service (watch it, replacing the multiplex's last one) and a `+` (add it beside).
-import { parseEnvelopeRaw } from "./audio.js";
+import { parseEnvelopeRaw, soundingJob, soundingNs } from "./audio.js";
 
 export const STRIP_W = 120;
 export const STRIP_H = 90;
@@ -36,10 +60,50 @@ export const STRIP_H = 90;
 export const STREAM_LOOKUPS = 20;
 export const STREAM_LOOKUP_MS = 250;
 
+// The most decoded pictures waiting to be shown, and the most frames waiting to be decoded.
+export const QUEUE_MAX = 50;
+// Without a sound clock, how long after it came the first picture is shown.
+export const ARRIVAL_HOLD_MS = 400;
+// A picture that would be due this long ago, or this long beyond the hold, anchors the arrival
+// clock again (a stall, or spans that run off the wall clock).
+export const ARRIVAL_LATE_MS = 1000;
+export const ARRIVAL_EARLY_MS = 2000;
+// The sound clock is the pictures' only while their spans are within this of it (an analogue
+// picture's spans and a demodulator's sound need not be on one clock).
+export const SOUND_NEAR_NS = 2e9;
+
 export const stats = { drawn: 0, sockets: 0, sockets_main: 0, sockets_thumb: 0, sockets_events: 0 };
+Object.assign(stats, { shown: 0, maxGapMs: 0, skewMs: null });
 window.zetaVideo = stats;
+// When the main picture last showed one (performance.now()); null after a new main picture.
+let shownAt = null;
+
+export function dueIndex(queue, nowNs) {
+  for (let i = queue.length - 1; i >= 0; i--) if (queue[i].startNs <= nowNs) return i;
+  return -1;
+}
+
+export function arrivalClock(holdMs = ARRIVAL_HOLD_MS) {
+  let anchor = null; // {ns, ms}: the span `ns` is due at performance.now() `ms`
+  return {
+    see(startNs, nowMs) {
+      if (anchor) {
+        const due = anchor.ms + (startNs - anchor.ns) / 1e6;
+        if (due >= nowMs - ARRIVAL_LATE_MS && due <= nowMs + holdMs + ARRIVAL_EARLY_MS) return false;
+      }
+      anchor = { ns: startNs, ms: nowMs + holdMs };
+      return true;
+    },
+    nowNs: (nowMs) => (anchor ? anchor.ns + (nowMs - anchor.ms) * 1e6 : null),
+    reset() {
+      anchor = null;
+    },
+  };
+}
 
 const isVideo = (j) => !!(j && (j.kind === "video_decode" || j.graph?.nodes?.some(n => n.kind === "av_decode" && n.params?.video)) && j.state && j.state.status === "running");
+// A service's picture (paced by the node, shown by the clock); not an analogue one.
+const isService = (j) => !!j?.graph?.nodes?.some((n) => n.kind === "av_decode");
 const make = (tag, cls) => Object.assign(document.createElement(tag), { className: cls });
 const mhz = (job) => (job.tuning ? `${(job.tuning.center_hz / 1e6).toFixed(3)} MHz` : "?");
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -58,11 +122,17 @@ const feedOf = (api, source) => streamWhere(api, "event", (p) => p.job === null 
 // subscribed again (GET /streams may list it a while after); the next sync() looks again, for
 // a new stream of a job that still runs (a restarted graph's).
 class Picture {
-  constructor(api, jobId, profile, canvases, { onFrame = () => {}, alive = () => true } = {}) {
-    Object.assign(this, { api, jobId, profile, canvases, onFrame, alive });
+  constructor(api, jobId, profile, canvases, { onFrame = () => {}, alive = () => true, paced = () => false } = {}) {
+    Object.assign(this, { api, jobId, profile, canvases, onFrame, alive, paced });
     this.kind = profile === "thumb" ? "sockets_thumb" : "sockets_main";
+    this.main = profile !== "thumb";
+    if (this.main) [shownAt, stats.skewMs] = [null, null];
     Object.assign(this, { sub: null, id: null, ended: new Set(), looking: false, closed: false });
-    Object.assign(this, { busy: false, waiting: null });
+    // pending: frames to decode, {body, startNs, queued}; queue: decoded pictures waiting to be
+    // shown, {bmp, startNs}; lastNs: the newest span received; epoch: counts drop()s, so a
+    // decode begun before one is let go.
+    Object.assign(this, { busy: false, pending: [], queue: [], lastNs: null, raf: null, epoch: 0 });
+    this.arrival = arrivalClock();
     this.open();
   }
 
@@ -105,43 +175,120 @@ class Picture {
 
   frame(buf) {
     if (this.closed) return;
-    let body = null;
+    let env = null;
     try {
-      body = parseEnvelopeRaw(buf).body;
+      env = parseEnvelopeRaw(buf);
     } catch {}
-    if (!body) return;
+    if (!env) return;
     this.onFrame();
-    if (this.busy) this.waiting = body;
-    else this.decode(body);
+    const startNs = env.header.start_ns;
+    const timed = this.paced() && Number.isFinite(startNs);
+    if (timed && this.lastNs !== null && startNs < this.lastNs) {
+      // A span that steps back starts a new timeline: what waits belongs to the old one.
+      this.drop();
+      this.arrival.reset();
+      this.lastNs = null;
+    }
+    const queued = timed && (this.lastNs === null || startNs > this.lastNs);
+    if (timed) this.lastNs = startNs;
+    if (queued) this.arrival.see(startNs, performance.now());
+    // A frame drawn on arrival replaces one of its kind waiting to be decoded, as before.
+    else this.pending = this.pending.filter((f) => f.queued);
+    this.pending.push({ body: env.body, startNs, queued });
+    if (this.pending.length > QUEUE_MAX) this.pending.shift();
+    if (!this.busy) this.decode();
   }
 
-  decode(body) {
+  decode() {
+    // A queued frame whose successor is already due would be dropped unseen: not decoded (a
+    // page that decodes slower than the pictures come keeps to the newest, as before).
+    const p = this.pending;
+    while (p.length > 1 && p[0].queued && p[1].queued) {
+      const clock = this.clock(performance.now(), p[1].startNs);
+      if (clock.ns === null || p[1].startNs > clock.ns) break;
+      p.shift();
+    }
+    const next = p.shift();
+    if (!next || this.closed) return;
     this.busy = true;
+    const { body, startNs, queued } = next;
+    const epoch = this.epoch;
     // A PNG starts 0x89 "PNG"; a service's picture is a JPEG.
     const type = body[0] === 0x89 ? "image/png" : "image/jpeg";
     createImageBitmap(new Blob([body], { type }))
       .then((bmp) => {
-        if (!this.closed) {
-          for (const c of this.canvases()) {
-            if (c) c.getContext("2d").drawImage(bmp, 0, 0, c.width, c.height);
-          }
-          stats.drawn++;
+        if (this.closed || epoch !== this.epoch) return bmp.close();
+        if (!queued) {
+          this.show(bmp, startNs, null);
+          return bmp.close();
         }
-        bmp.close();
+        this.queue.push({ bmp, startNs });
+        if (this.queue.length > QUEUE_MAX) this.queue.shift().bmp.close();
+        this.raf ??= requestAnimationFrame(() => this.tick());
       })
       .catch(() => {})
       .finally(() => {
         this.busy = false;
-        const next = this.waiting;
-        this.waiting = null;
-        if (next && !this.closed) this.decode(next);
+        this.decode();
       });
+  }
+
+  // The clock the queue is shown by, {ns, sound}: the sound's while this page plays the mix or
+  // this job and the span `near` (by default the newest queued) is near it, else the arrival
+  // clock (ns null before the first picture).
+  clock(nowMs, near = this.queue.length ? this.queue[this.queue.length - 1].startNs : null) {
+    const playing = soundingJob();
+    const sound = playing && (playing.mix || playing.job === this.jobId) ? soundingNs() : null;
+    if (sound !== null && near !== null && Math.abs(near - sound) <= SOUND_NEAR_NS) {
+      return { ns: sound, sound: true };
+    }
+    return { ns: this.arrival.nowNs(nowMs), sound: false };
+  }
+
+  // One animation frame: the newest due picture is drawn, the older due ones are dropped.
+  tick() {
+    this.raf = null;
+    if (this.closed || !this.queue.length) return;
+    const clock = this.clock(performance.now());
+    const i = clock.ns === null ? -1 : dueIndex(this.queue, clock.ns);
+    if (i >= 0) {
+      const due = this.queue.splice(0, i + 1);
+      const shown = due.pop();
+      for (const d of due) d.bmp.close();
+      this.show(shown.bmp, shown.startNs, clock);
+      shown.bmp.close();
+    }
+    if (this.queue.length) this.raf = requestAnimationFrame(() => this.tick());
+  }
+
+  // Draws `bmp` on every canvas; `clock` is the one it was due by (null: drawn on arrival).
+  show(bmp, startNs, clock) {
+    for (const c of this.canvases()) {
+      if (c) c.getContext("2d").drawImage(bmp, 0, 0, c.width, c.height);
+    }
+    stats.drawn++;
+    if (!this.main) return;
+    const now = performance.now();
+    if (shownAt !== null) stats.maxGapMs = Math.max(stats.maxGapMs, now - shownAt);
+    shownAt = now;
+    stats.shown++;
+    stats.skewMs = clock && clock.sound ? (startNs - clock.ns) / 1e6 : null;
+  }
+
+  // Drops what waits to be decoded and shown, and the decode under way.
+  drop() {
+    this.epoch++;
+    this.pending = [];
+    for (const q of this.queue) q.bmp.close();
+    this.queue = [];
   }
 
   // Closes it for good; null (`pic = pic?.close() ?? null`).
   close() {
     this.closed = true;
-    this.waiting = null;
+    this.drop();
+    if (this.raf !== null) cancelAnimationFrame(this.raf);
+    this.raf = null;
     return this.letGo();
   }
 }
@@ -198,8 +345,14 @@ class Video {
     (this.jobs() || []).filter(
       (j) => j.state?.status === "running" && Array.isArray(j.context?.ts?.services),
     );
+  // `paced()`: a service's picture goes by the clock, an analogue one is drawn on arrival (asked
+  // at each frame, as the job's record may come after the Picture).
   picture = (id, profile, canvases, onFrame) =>
-    new Picture(this.api, id, profile, canvases, { onFrame, alive: () => isVideo(this.job(id)) });
+    new Picture(this.api, id, profile, canvases, {
+      onFrame,
+      alive: () => isVideo(this.job(id)),
+      paced: () => isService(this.job(id)),
+    });
   job = (id) => (this.jobs() || []).find((j) => j.id === id) || null;
 
   renderServices() {

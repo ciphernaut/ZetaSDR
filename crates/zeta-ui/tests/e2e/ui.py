@@ -13842,7 +13842,8 @@ def open_video_pane(page, job=None):
 
 # A stand-in multiplex: a `dvbt_decode` job on the `video` source run by the `ts_fake` handler
 # (ui.rs `fake_handlers`: zeta-ext's `fake_ts`, which ignores its IQ and serves
-# `modes/fixtures/tv-test.ts` in a loop on its transport output at the file's own bit rate).
+# `modes/fixtures/tv-test.ts` in a loop on its transport output at the file's own bit rate, its
+# time running on across the loops; `ts_fake_stepping` steps its timestamps back at each).
 # Its services (`ZETA TEST 1` and `ZETA TEST 2` with H.264 pictures and sound, `ZETA RADIO`,
 # `ZETA SCRAMBLED`) are decoded by the node's ffmpeg, so these scenarios need one.
 MUX_SOURCE = "video"
@@ -13857,14 +13858,15 @@ def need_ffmpeg():
     return False
 
 
-def start_multiplex(page, url, secret):
-    """Log in showing the `video` source and start a stand-in multiplex there; its job id, once
-    its context lists the services (the node reads them from the transport stream)."""
+def start_multiplex(page, url, secret, handler=MUX_HANDLER):
+    """Log in showing the `video` source and start a stand-in multiplex there, run by `handler`
+    (`ts_fake_bursty`: the stream a second's worth at a time); its job id, once its context
+    lists the services (the node reads them from the transport stream)."""
     select_source(page, url, secret, MUX_SOURCE)
     reply = try_op(url, secret, {
         "op": "job_start", "kind": "dvbt_decode", "source": MUX_SOURCE,
         "center_hz": VIDEO_CENTER_HZ, "bandwidth_hz": VIDEO_BAND_HZ, "deviation_hz": None,
-        "sideband": None, "elastic": False, "replace": [], "handler": MUX_HANDLER})
+        "sideband": None, "elastic": False, "replace": [], "handler": handler})
     assert reply.get("result") == "job", reply
     job = reply["value"]
 
@@ -14017,6 +14019,85 @@ def scenario_a_service_shows_a_moving_picture(page, url, secret):
         if service:
             stop_job(url, secret, service)
         stop_job(url, secret, mux)
+
+
+# The Video pane's picture statistics (video.js): shown pictures, the longest interval between
+# two since the reset, and the clock's lead over the last one (null without a sound clock).
+VIDEO_SHOWN_JS = "({shown: zetaVideo.shown, maxGapMs: zetaVideo.maxGapMs, skewMs: zetaVideo.skewMs})"
+
+
+def scenario_a_bursty_service_is_shown_evenly(page, url, secret):
+    # The stand-in sends its stream a second's worth at a time (`ts_fake_bursty`) and the page
+    # plays no sound, so the pictures go by the arrival clock (the first 400 ms after it came,
+    # the rest by their spans): over 6 s at least 100 of the fixture's 150 are shown, never
+    # more than 120 ms (three frame times) apart.
+    if not need_ffmpeg():
+        return
+    errors = page_errors(page)
+    mux = start_multiplex(page, url, secret, handler="ts_fake_bursty")
+    service = None
+    try:
+        service = attach_service(url, secret, mux)
+        open_video_pane(page)
+        expect(page.locator("#video canvas.video-main")).to_have_attribute(
+            "data-job", service, timeout=10_000)
+        page.wait_for_function("() => window.zetaVideo.drawn > 0", timeout=15_000)
+        assert page.evaluate("window.zetaAudio.playing") is None, "the page plays no sound"
+        page.evaluate("() => Object.assign(window.zetaVideo, {shown: 0, maxGapMs: 0})")
+        page.wait_for_timeout(6_000)
+        seen = page.evaluate(VIDEO_SHOWN_JS)
+        assert seen["shown"] >= 100 and seen["maxGapMs"] <= 120, f"shown evenly: {seen}"
+        assert seen["skewMs"] is None, f"no sound clock: {seen}"
+        assert not errors, f"page errors {errors}"
+    finally:
+        if service:
+            stop_job(url, secret, service)
+        stop_job(url, secret, mux)
+
+
+def scenario_a_service_picture_follows_its_sound(page, url, secret):
+    # The page plays the mix, which carries the service's sound: the Video pane's clock is the
+    # sound now leaving the speaker (audio.js soundingNs), and each picture is shown when that
+    # sound reaches its span, within 80 ms, for 3 s on end.
+    if not need_ffmpeg():
+        return
+    errors = page_errors(page)
+    stop_mixes(url, secret)
+    mux = start_multiplex(page, url, secret)
+    service = None
+    try:
+        service = attach_service(url, secret, mux)
+        open_video_pane(page)
+        expect(page.locator("#video canvas.video-main")).to_have_attribute(
+            "data-job", service, timeout=10_000)
+        page.wait_for_function("() => window.zetaVideo.drawn > 0", timeout=15_000)
+        page.locator("#listen-all").click()
+        page.wait_for_function(
+            "() => window.zetaAudio.framesPlayed > 0 && !!window.zetaAudio.soundingNs"
+            " && window.zetaAudio.soundingNs() !== null", timeout=10_000)
+        mixes = mix_jobs(url, secret)
+        assert len(mixes) == 1 and page.evaluate("window.zetaAudio.playing") == mixes[0]["id"], \
+            f"the mix plays: {mixes}"
+        since, seen, deadline = None, None, time.monotonic() + 20
+        while True:
+            seen = page.evaluate(VIDEO_SHOWN_JS)
+            now = time.monotonic()
+            if seen["skewMs"] is None or abs(seen["skewMs"]) > 80:
+                since = None
+            elif since is None:
+                since = now
+            if since is not None and now - since >= 3.0:
+                break
+            assert now < deadline, f"the picture within 80 ms of the sound for 3 s: last {seen}"
+            time.sleep(0.1)
+        assert not errors, f"page errors {errors}"
+    finally:
+        try:
+            if service:
+                stop_job(url, secret, service)
+            stop_job(url, secret, mux)
+        finally:
+            stop_mixes(url, secret)
 
 
 def scenario_decode_video_greys_when_the_box_is_too_wide(page, url, secret):
