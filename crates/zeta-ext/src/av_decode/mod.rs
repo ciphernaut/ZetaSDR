@@ -229,8 +229,8 @@ fn words(e: StageError) -> String {
 /// What wakes the feed loop.
 enum Wake {
     Input(Result<Frame, broadcast::error::RecvError>),
-    /// The picture's program exited, in these words.
-    PictureDied(String),
+    /// The picture's program exited, in these words, its last stderr lines one by one.
+    PictureDied(String, Vec<String>),
     /// The picture, down, is due to start again.
     Restart,
 }
@@ -306,9 +306,17 @@ impl Life {
         self.event(service, "started", None);
     }
 
-    /// The picture's program exited, or would not start, in `words`: noted, and the picture
-    /// started again here after a wait, moved to the next row, or given up.
-    fn died(&mut self, service: &mut Service, words: &str) {
+    /// A picture's program would not start, in `words`: as [`Life::died`], a run of no
+    /// length (so a long run before it does not start its row's tries again).
+    fn start_failed(&mut self, service: &mut Service, words: &str) {
+        self.began = Instant::now();
+        self.died(service, words, &[words.to_string()]);
+    }
+
+    /// The picture's program exited, or would not start, in `words` (`lines`: its last
+    /// stderr lines, each read alone for a lost device): noted, and the picture started
+    /// again here after a wait, moved to the next row, or given up.
+    fn died(&mut self, service: &mut Service, words: &str, lines: &[String]) {
         let ran = self.began.elapsed();
         let row = self.choice.row.clone();
         let place = self
@@ -322,7 +330,7 @@ impl Life {
         // A placed picture whose device would not take it: with others running there the
         // device is full at them; alone, it is this start's failure, noted in its words.
         let early = !self.named && on_device && ran < START_FAIL;
-        let lost = on_device && device_lost(words);
+        let lost = on_device && lines.iter().any(|line| device_lost(line));
         if let Some(t) = self.trials.as_ref().filter(|_| lost) {
             t.lost(&self.choice, words);
         }
@@ -401,7 +409,7 @@ impl Life {
         }
         match programs.start_picture(service).await {
             Ok(()) => self.started(service),
-            Err(e) => self.died(service, &words(e)),
+            Err(e) => self.start_failed(service, &words(e)),
         }
     }
 }
@@ -655,10 +663,10 @@ impl Stage for AvDecodeStage {
             let restart_at = life.restart_at;
             let wake = tokio::select! {
                 _ = cancel.cancelled() => break Err(StageError::Cancelled),
-                (part, e) = programs.exited() => match part {
+                (part, exit) = programs.exited() => match part {
                     // Only the sound's program exiting fails the job.
-                    Part::Sound => break Err(e),
-                    Part::Picture => Wake::PictureDied(words(e)),
+                    Part::Sound => break Err(exit.error),
+                    Part::Picture => Wake::PictureDied(words(exit.error), exit.lines),
                 },
                 _ = tokio::time::sleep_until(restart_at.unwrap_or_else(Instant::now)),
                     if restart_at.is_some() => Wake::Restart,
@@ -667,9 +675,9 @@ impl Stage for AvDecodeStage {
             let frame = match wake {
                 Wake::Input(f) => f,
                 // The feed goes on meanwhile: the old program is stopped, not drained.
-                Wake::PictureDied(words) => {
+                Wake::PictureDied(words, lines) => {
                     programs.drop_picture().await;
-                    life.died(&mut service, &words);
+                    life.died(&mut service, &words, &lines);
                     // A service with no sound has nothing left once its picture is given up.
                     if service.picture.is_none() && service.sound.is_none() {
                         break Err(failed(format!("av_decode: no picture ({words})")));
@@ -722,8 +730,16 @@ impl Stage for AvDecodeStage {
                 if held.gap {
                     proc::lock(&pacer).jump();
                 }
-                // A picture that was down started again with the others.
-                if life.restart_at.is_some() && programs.has_picture() {
+                // The picture's new program, or its failure to start, which costs the sound
+                // nothing: it is handled as any picture's.
+                if let Some(e) = held.picture_failed {
+                    life.start_failed(&mut service, &words(e));
+                    if service.picture.is_none() && service.sound.is_none() {
+                        break 'feed Err(failed(
+                            "av_decode: no picture (it would not start again)",
+                        ));
+                    }
+                } else if programs.has_picture() {
                     life.started(&service);
                 }
                 closed |= held.closed;
@@ -754,6 +770,50 @@ impl Stage for AvDecodeStage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_start_that_fails_after_a_long_run_still_counts_its_tries() {
+        let (mut service, outputs) = programs::test_service("/bin/cat", true, None, None);
+        let step = Step {
+            width: 640,
+            rate: PictureRate::Full,
+        };
+        let x264 = Choice {
+            row: "x264".into(),
+            device: None,
+        };
+        service.picture = Some(picture_run(&service.av, &x264, "h264", &step, &outputs).unwrap());
+        let retry = PictureRetry::default();
+        let mut life = Life {
+            choice: x264,
+            running: None,
+            left: Vec::new(),
+            // The last program ran past `recovered_after` before it died.
+            began: Instant::now()
+                .checked_sub(retry.recovered_after + Duration::from_secs(10))
+                .unwrap(),
+            tries: 0,
+            restart_at: None,
+            trials: None,
+            named: false,
+            retry,
+            codec: "h264".into(),
+            step,
+            outputs,
+            ctx: StageContext::new(zeta_core::types::SourceId("t".into())),
+        };
+        life.died(&mut service, "the program died", &[]);
+        assert_eq!(life.tries, 1, "a long run starts the count again");
+        // Then each start fails: a run of no length, so the count goes on and the row moves.
+        for tries in 2..=3 {
+            life.start_failed(&mut service, "it would not start");
+            assert_eq!((life.tries, life.choice.row.as_str()), (tries, "x264"));
+        }
+        life.start_failed(&mut service, "it would not start");
+        assert_eq!(life.choice, Choice::jpeg());
+        assert_eq!(life.left.len(), 1);
+        assert!(life.restart_at.is_some());
+    }
 
     #[test]
     fn a_picture_comes_with_a_thumb_stream_after_it() {

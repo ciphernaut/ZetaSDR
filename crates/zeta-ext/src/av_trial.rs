@@ -275,13 +275,11 @@ impl Choice {
 
 type Key = (String, Option<String>);
 
-/// The services on a row and device now, the count it was found full at, and why its device
-/// was lost under it ([`AvTrials::lost`]).
+/// The services on a row and device now, and the count it was found full at.
 #[derive(Default)]
 struct Load {
     running: u32,
     full_at: Option<u32>,
-    lost: Option<String>,
 }
 
 /// Words of a program whose device was lost or reset under it, as the AMD card's driver
@@ -297,15 +295,20 @@ pub const LOST_WORDS: [&str; 4] = [
     "failed to end picture encode",
 ];
 
-/// Whether a program's last words say its device was lost ([`LOST_WORDS`], or `ring`
-/// followed by `timeout` on one line).
-pub fn device_lost(words: &str) -> bool {
-    words.lines().any(|line| {
-        let line = line.to_ascii_lowercase();
-        LOST_WORDS.iter().any(|w| line.contains(w))
-            || line
-                .find("ring ")
-                .is_some_and(|at| line[at..].contains("timeout"))
+/// Whether one line of a program's last words says its device was lost ([`LOST_WORDS`], or
+/// the word `ring` followed by `timeout` on the line). Give it the lines one by one: joined
+/// lines would match `ring` and `timeout` across them.
+pub fn device_lost(line: &str) -> bool {
+    let line = line.to_ascii_lowercase();
+    if LOST_WORDS.iter().any(|w| line.contains(w)) {
+        return true;
+    }
+    let word = |c: Option<char>| c.is_some_and(|c| c.is_ascii_alphanumeric());
+    line.match_indices("ring").any(|(at, _)| {
+        let end = at + "ring".len();
+        !word(line[..at].chars().next_back())
+            && !word(line[end..].chars().next())
+            && line[end..].contains("timeout")
     })
 }
 
@@ -458,6 +461,8 @@ pub struct AvTrials {
     devices: Arc<dyn DeviceSource>,
     state: Mutex<State>,
     loads: Loads,
+    /// The devices lost under a service since the last trial, with the words that said so.
+    lost: Mutex<BTreeMap<String, String>>,
     /// Counts finished trials.
     finished: watch::Sender<u64>,
     /// The sources' directory when there is no state directory, kept while the trials are.
@@ -520,6 +525,7 @@ impl AvTrials {
                     devices: Vec::new(),
                 }),
                 loads: Loads::default(),
+                lost: Mutex::default(),
                 finished,
                 scratch: Mutex::new(None),
             };
@@ -623,8 +629,8 @@ impl AvTrials {
         // A count found full, and a device lost, hold until the next trial.
         for load in lock(&self.loads).values_mut() {
             load.full_at = None;
-            load.lost = None;
         }
+        lock(&self.lost).clear();
         self.finished.send_modify(|n| *n += 1);
     }
 
@@ -632,17 +638,18 @@ impl AvTrials {
     pub fn record(&self) -> AvRecord {
         let mut record = lock(&self.state).record.clone();
         let loads = lock(&self.loads);
+        let lost = lock(&self.lost);
         for p in &mut record.pipelines {
             if let Some(load) = loads.get(&(p.row.clone(), p.device.clone())) {
                 p.running = load.running;
                 p.full_at = load.full_at;
-                if let Some(why) = &load.lost {
-                    p.ok = false;
-                    p.reason = Some(format!(
-                        "its device was lost under a service ({why}); not placed on until the \
-                         next trial"
-                    ));
-                }
+            }
+            if let Some(why) = p.device.as_ref().and_then(|d| lost.get(d)) {
+                p.ok = false;
+                p.reason = Some(format!(
+                    "its device was lost under a service ({why}); not placed on until the next \
+                     trial"
+                ));
             }
         }
         record
@@ -731,10 +738,11 @@ impl AvTrials {
                 .and_then(|l| l.full_at.map(|f| l.running < f))
                 .unwrap_or(true)
         };
+        let lost_devices = lock(&self.lost);
         let lost = |p: &PipelineRecord| {
-            loads
-                .get(&(p.row.clone(), p.device.clone()))
-                .is_some_and(|l| l.lost.is_some())
+            p.device
+                .as_ref()
+                .is_some_and(|d| lost_devices.contains_key(d))
         };
         let busy = |device: &Option<String>| {
             s.record
@@ -834,11 +842,14 @@ impl AvTrials {
     }
 
     /// `c`'s device was lost under a service (its program's words, `why`, say so:
-    /// [`device_lost`]): nothing is placed on `c` until the next trial, which tries it again,
-    /// and the record shows it not `ok`, with the words. A picture that names its row is
-    /// still held to it ([`AvTrials::held`]).
+    /// [`device_lost`]): no row is placed on that device until the next trial, which tries
+    /// them again, and the record shows every row on it not `ok`, with the words. A picture
+    /// that names its row is still held to it ([`AvTrials::held`]). Nothing for a choice on
+    /// the CPU.
     pub fn lost(&self, c: &Choice, why: &str) {
-        lock(&self.loads).entry(c.key()).or_default().lost = Some(why.trim().to_string());
+        if let Some(device) = &c.device {
+            lock(&self.lost).insert(device.clone(), why.trim().to_string());
+        }
     }
 
     /// The policy the trials run under.

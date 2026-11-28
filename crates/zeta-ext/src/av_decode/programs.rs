@@ -21,6 +21,9 @@ use zeta_core::types::StreamId;
 const RESTART_DRAIN: Duration = Duration::from_secs(3);
 /// How long the thumbnails may go on after the picture's own output has ended.
 const THUMB_END: Duration = Duration::from_secs(1);
+/// How long, once a program has exited, its stderr may take to be read to its end, so that
+/// its last words (a lost device's) are in the tail.
+const STDERR_END: Duration = Duration::from_millis(500);
 
 /// The picture program of a service: its row (whose `thumb`, or else the file's, makes the
 /// thumbnails), its arguments (the row's, without the thumbnail's), whether its output is
@@ -67,7 +70,23 @@ struct Program {
     writer: proc::AbortOnDrop<Result<(), String>>,
     reader: proc::AbortOnDrop<Result<(), String>>,
     tail: proc::Tail,
-    _stderr: proc::AbortOnDrop<()>,
+    /// The task copying its stderr to the tail; `None` once it has read to the end.
+    stderr: Option<proc::AbortOnDrop<()>>,
+}
+
+/// Waits, at most [`STDERR_END`], for the copy of a program's stderr to reach its end.
+async fn stderr_end(stderr: &mut Option<proc::AbortOnDrop<()>>) {
+    if let Some(copy) = stderr
+        && tokio::time::timeout(STDERR_END, &mut copy.0).await.is_ok()
+    {
+        *stderr = None;
+    }
+}
+
+/// A program's exit: its error, and its last stderr lines one by one.
+pub(super) struct Exit {
+    pub(super) error: StageError,
+    pub(super) lines: Vec<String>,
 }
 
 /// The service's programs. Each is started, finished and stopped on its own: the picture's
@@ -118,7 +137,7 @@ impl Service {
             writer,
             reader,
             tail,
-            _stderr: stderr,
+            stderr: Some(stderr),
         })
     }
 
@@ -213,13 +232,20 @@ impl Service {
 
 impl Program {
     /// Resolves when the process exits; while it is still being fed, that is a failure.
-    async fn exited(&mut self) -> StageError {
+    /// Its words are read once its stderr has been read to the end (or for
+    /// [`STDERR_END`]): a program that says its last and aborts at once would otherwise
+    /// lose that line.
+    async fn exited(&mut self) -> Exit {
         let status = self.proc.child.wait().await;
-        failed(format!(
-            "ffmpeg {} exited ({status:?}): {}",
-            self.part.name(),
-            proc::tail_text(&self.tail)
-        ))
+        stderr_end(&mut self.stderr).await;
+        Exit {
+            error: failed(format!(
+                "ffmpeg {} exited ({status:?}): {}",
+                self.part.name(),
+                proc::tail_text(&self.tail)
+            )),
+            lines: proc::lock(&self.tail).iter().cloned().collect(),
+        }
     }
 
     /// Closes the input and waits, at most `within`, for the program to take what is queued,
@@ -236,11 +262,13 @@ impl Program {
             writer,
             reader,
             tail,
+            stderr,
             ..
         } = self;
         let drain = async {
             let wrote = (&mut writer.0).await.map_err(failed)?;
             let status = proc.child.wait().await.map_err(failed)?;
+            stderr_end(stderr).await;
             if !status.success() {
                 return Err(failed(format!("ffmpeg {name}: {}", proc::tail_text(tail))));
             }
@@ -290,7 +318,7 @@ async fn finish_one(
 }
 
 /// Waits for `program` to exit; never, when there is none.
-async fn exited(program: &mut Option<Program>) -> StageError {
+async fn exited(program: &mut Option<Program>) -> Exit {
     match program {
         Some(p) => p.exited().await,
         None => std::future::pending().await,
@@ -311,7 +339,7 @@ impl Programs {
     }
 
     /// Either program's exit, and which it was.
-    pub(super) async fn exited(&mut self) -> (Part, StageError) {
+    pub(super) async fn exited(&mut self) -> (Part, Exit) {
         let Programs { picture, sound } = self;
         tokio::select! {
             e = exited(picture) => (Part::Picture, e),
@@ -380,13 +408,14 @@ impl Programs {
     /// sound does, since once the sound has re-set the offset the picture's old items could
     /// only be dropped, and a slow picture must not hold the sound's restart. The old readers
     /// are stopped before the jump, so no item of theirs takes the re-set meant for the new
-    /// programs' first. `Err` on a cancel or when a new program cannot start; a drain's
-    /// failure is only logged.
+    /// programs' first. `Err` on a cancel or when the new sound cannot start; a picture that
+    /// cannot start is left down and its error given back (`Ok(Some)`), for the stage to
+    /// handle as any picture's failure; a drain's failure is only logged.
     async fn restart(
         &mut self,
         service: &Service,
         cancel: &CancellationToken,
-    ) -> Result<(), StageError> {
+    ) -> Result<Option<StageError>, StageError> {
         let drained = {
             let Programs { picture, sound } = self;
             let has_sound = sound.is_some();
@@ -420,8 +449,14 @@ impl Programs {
             pacer.jump();
             pacer.count_restart();
         }
-        *self = service.start().await?;
-        Ok(())
+        self.sound = service.spawn_sound().await?;
+        match service.spawn_picture().await {
+            Ok(picture) => {
+                self.picture = picture;
+                Ok(None)
+            }
+            Err(e) => Ok(Some(e)),
+        }
     }
 }
 
@@ -433,6 +468,8 @@ pub(super) struct Held {
     pub(super) gap: bool,
     /// The input ended.
     pub(super) closed: bool,
+    /// The new picture would not start, so it is down.
+    pub(super) picture_failed: Option<StageError>,
 }
 
 /// [`Programs::restart`], still taking the input meanwhile: the old sound releases what the
@@ -449,7 +486,9 @@ pub(super) async fn restart_taking(
     let mut restart = std::pin::pin!(programs.restart(service, cancel));
     loop {
         tokio::select! {
-            r = &mut restart => return r.map(|()| held),
+            r = &mut restart => {
+                return r.map(|picture_failed| Held { picture_failed, ..held });
+            }
             f = input.recv(), if !held.closed => match f {
                 Ok(Frame {
                     payload: Payload::Ts { data, gap, .. },
@@ -465,5 +504,86 @@ pub(super) async fn restart_taking(
                 Err(broadcast::error::RecvError::Closed) => held.closed = true,
             },
         }
+    }
+}
+
+/// A service for the tests: its programs run `executable`; its sound on PID 257 when
+/// `sound`; its picture `picture`; the operator's `policy`. Also its three streams
+/// (picture, thumbnails, event).
+#[cfg(test)]
+pub(super) fn test_service(
+    executable: &str,
+    sound: bool,
+    picture: Option<PictureRun>,
+    policy: Option<crate::av_trial::AvPolicy>,
+) -> (Service, Vec<StreamId>) {
+    use zeta_core::types::{Provenance, SourceId, Span, StreamKind, Timestamp};
+    let bus = Arc::new(StreamBus::new(64));
+    let prov = Provenance {
+        source: SourceId("t".into()),
+        job: None,
+        channel: None,
+        span: Span {
+            start_ns: Timestamp(0),
+            end_ns: Timestamp(0),
+        },
+    };
+    let outputs = vec![
+        bus.register(StreamKind::Video, prov.clone()),
+        bus.register(StreamKind::Video, prov.clone()),
+        bus.register(StreamKind::Event, prov.clone()),
+    ];
+    let sound = sound.then(|| (257, bus.register(StreamKind::Audio, prov)));
+    let drops = Arc::<InputDrops>::default();
+    let service = Service {
+        executable: executable.into(),
+        policy,
+        av: Arc::new(zeta_core::modes::av_file::builtin().clone()),
+        picture,
+        sound,
+        bus,
+        clock: Arc::default(),
+        pacer: Arc::new(std::sync::Mutex::new(crate::pacer::Pacer::with_sound(
+            crate::pacer::HOLD,
+        ))),
+        drops: drops.clone(),
+        held: drops.held.clone(),
+    };
+    (service, outputs)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_picture_that_will_not_start_after_a_clock_step_leaves_the_sound_started() {
+        let av = zeta_core::modes::av_file::builtin();
+        let held = crate::av_trial::AvPolicy {
+            reserve: vec!["nvidia".into()],
+            ..Default::default()
+        };
+        // A device row placed on a card its arguments do not name: the last check refuses
+        // it at every start, before any program runs.
+        let (mut service, outputs) = test_service("/bin/cat", true, None, Some(held));
+        service.picture = Some(PictureRun {
+            row: av.row("vaapi").unwrap().clone(),
+            device: Some("/dev/dri/renderD201".into()),
+            args: vec!["-i".into(), "pipe:0".into(), "pipe:1".into()],
+            fmp4: true,
+            out: outputs[0].clone(),
+            thumb: outputs[1].clone(),
+        });
+        let mut programs = Programs::default();
+        let picture = programs
+            .restart(&service, &CancellationToken::new())
+            .await
+            .expect("the sound starts, so the restart does");
+        let e = picture.expect("the picture's failure given back");
+        assert!(e.to_string().contains("not started"), "{e}");
+        assert!(!programs.has_picture());
+        assert!(programs.sound.is_some());
+        assert_eq!(proc::lock(&service.pacer).counts().restarts, 1);
+        programs.stop().await;
     }
 }

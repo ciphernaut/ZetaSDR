@@ -211,11 +211,13 @@ program, the rows, the devices and the policy are the same.
     `/proc/self/root/dev/...`), are not seen by the node.
 - **A device lost under a service.** A device row's program whose last words say its device
   was lost or reset (`context is lost`, `VRAM is lost`, `device lost`, `Failed to end picture
-  encode`, or `ring` and then `timeout` on one line, without case) marks that row on that
-  device not `ok` in the record, with the words, and nothing is placed there again until the
-  next trial, which tries it again on its own clean sources. The list is
-  kept short on purpose: a program that dies in other words is started again on the same
-  device.
+  encode`, or the word `ring` and then `timeout` on one of its last stderr lines, without
+  case) loses that device until the next trial: every row's record on it shows not `ok`,
+  with the words, and no row is placed there, while the picture moves at once to the next
+  row off it. The next trial tries them all again on its own clean sources. The words are
+  read once the program's stderr has been read to its end (or for half a second), so a
+  program that says them and aborts at once is not missed. The list is kept short on
+  purpose: a program that dies in other words is started again on the same device.
 - A device with less than a tenth of its memory free (where its driver says: `amdgpu`'s
   sysfs figures, `nvidia-smi` for an NVIDIA card, but not while any NVIDIA card is reserved,
   since it attaches every one) is `busy`, and its rows are left out of the order unless
@@ -248,7 +250,10 @@ sound: only the sound's program exiting fails the job. Each exit is in the job's
 - when `jpeg` itself dies through its three restarts, the picture is given up
   (`picture: none (jpeg exited: ...)`, `"state": "none"`) and the sound plays on;
 - a named row (`picture.pipeline`) is never moved: it starts again every 4 s for as long as
-  the service runs, and the context says so.
+  the service runs, and the context says so;
+- a picture that will not start (its program cannot be run, or the last check refuses it),
+  after a clock step's restart of both programs too, is handled the same way, as a run of
+  no length; the sound is started again and plays on.
 
 Each start is a fresh init, then pictures from a key one, on the same streams.
 

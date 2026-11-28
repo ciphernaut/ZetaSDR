@@ -29,8 +29,11 @@ Usage: fake_ffmpeg.py ME [ARGS...], ME being the path the shell script was run a
     clock            reads its stdin away and writes the canned fragments over and over at
                      25 a second, each with its decode time on the wall clock (as the
                      sound's, so they keep time with it), until its stdin ends; exits 0.
-    die-after MS WORDS  as clock, then MS ms after it began says WORDS on stderr and exits
-                     134, as a program whose device failed it.
+    die-after MS WORDS  as clock, then MS ms after it began writes 1500 lines (40 kB) of chatter
+                     and WORDS on stderr and exits 134 at once, as a program whose device
+                     failed it.
+    die-then-say MS WORDS  as die-after, but WORDS reach stderr 100 ms after it exits,
+                     from a child left holding stderr: its reader is behind its exit.
   No behaviour file is `ok 8`.
 """
 
@@ -41,6 +44,10 @@ import struct
 import sys
 import threading
 import time
+import warnings
+
+# A fork in a threaded program is warned of; the child here only sleeps and writes.
+warnings.simplefilter("ignore", DeprecationWarning)
 
 # The wall time the stand-ins' decode times count from, so a picture's and a sound's agree.
 EPOCH = 1_700_000_000.0
@@ -193,9 +200,10 @@ def sound(args):
     os._exit(0)
 
 
-def clock(init, frags, die_after=None, words=""):
+def clock(init, frags, die_after=None, words="", late=False):
     """The canned fragments over and over at 25 a second, their decode times on the wall
-    clock, until stdin ends, or until `die_after` seconds when given."""
+    clock, until stdin ends, or until `die_after` seconds when given; with `late`, the words
+    come from a child left holding stderr, 100 ms after this program has exited."""
     ended = stdin_ends()
     out = sys.stdout.buffer
     out.write(init)
@@ -206,8 +214,17 @@ def clock(init, frags, die_after=None, words=""):
     i = 0
     while not ended.is_set():
         if die_after is not None and time.time() - start >= die_after:
-            sys.stderr.write(words + "\n")
+            # As a program that aborts: a burst of chatter, its last words, and gone in the
+            # same instant, so its reader has the most still to read when it exits.
+            sys.stderr.write("".join(f"[fake] frame {n} queued\n" for n in range(1500)))
             sys.stderr.flush()
+            if late and os.fork() == 0:
+                time.sleep(0.1)
+                os.write(2, (words + "\n").encode())
+                os._exit(0)
+            if not late:
+                sys.stderr.write(words + "\n")
+                sys.stderr.flush()
             os._exit(134)
         try:
             out.write(with_decode_time(frags[i % len(frags)], base + i * ticks))
@@ -272,8 +289,9 @@ def main():
     if what[0] == "fail":
         sys.stderr.write(" ".join(what[1:]) + "\n")
         return 1
-    speed = 1.0 if what[0] in ("slow", "clock", "die-after") else float(what[1])
-    cpu = float(what[2]) if len(what) > 2 and what[0] not in ("die-after",) else 0.01
+    timed = ("slow", "clock", "die-after", "die-then-say")
+    speed = 1.0 if what[0] in timed else float(what[1])
+    cpu = float(what[2]) if len(what) > 2 and what[0] not in timed else 0.01
     ended = threading.Event()
 
     def read_away():
@@ -286,8 +304,8 @@ def main():
     init, frags = segments(os.path.join(here, "data", f"fake-{kind}.mp4"))
     if what[0] == "clock":
         clock(init, frags)
-    if what[0] == "die-after":
-        clock(init, frags, int(what[1]) / 1000, " ".join(what[2:]))
+    if what[0] in ("die-after", "die-then-say"):
+        clock(init, frags, int(what[1]) / 1000, " ".join(what[2:]), what[0] == "die-then-say")
     if "-frames:v" in args:
         frags = frags[:1]
     out = sys.stdout.buffer

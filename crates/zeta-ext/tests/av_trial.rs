@@ -1466,6 +1466,17 @@ impl Served {
 /// (PID 257), fed evenly over `seconds`, its picture on the row `pipeline` names or else the
 /// one `stage` places it on. The stand-in makes the sound (see fake_ffmpeg.py).
 async fn served(stage: AvDecodeStage, pipeline: Option<&str>, seconds: u32) -> Served {
+    served_passes(stage, pipeline, seconds, 1).await
+}
+
+/// As [`served`], the multiplex `passes` times end to end over the `seconds`: its clock
+/// steps back between them, as a looping source's does, and the stage restarts its programs.
+async fn served_passes(
+    stage: AvDecodeStage,
+    pipeline: Option<&str>,
+    seconds: u32,
+    passes: usize,
+) -> Served {
     let bus = Arc::new(StreamBus::new(4096));
     let source = SourceId("tv-test".into());
     let prov = Provenance {
@@ -1534,9 +1545,13 @@ async fn served(stage: AvDecodeStage, pipeline: Option<&str>, seconds: u32) -> S
             .run(params, vec![decoder_rx], outputs, sender, cancel, ctx)
             .await
     });
-    // The multiplex once, spread evenly over the time: the stand-ins read their input away
-    // and keep their own time, until it ends.
-    let packets: Vec<&[u8]> = MULTIPLEX.chunks(188).collect();
+    // The multiplex, spread evenly over the time: the stand-ins read their input away and
+    // keep their own time, until it ends.
+    let packets: Vec<&[u8]> = MULTIPLEX
+        .chunks(188)
+        .cycle()
+        .take(MULTIPLEX.len() / 188 * passes)
+        .collect();
     let slots = seconds as usize * 10;
     let start = tokio::time::Instant::now();
     for (k, slot) in packets.chunks(packets.len().div_ceil(slots)).enumerate() {
@@ -1722,13 +1737,29 @@ async fn a_lost_device_is_not_used_again_until_a_trial() {
     let fake = Fake::new();
     let trial_behaviour = "h264_vaapi ok 8 0.01\nmjpeg ok 8 0.05\n";
     fake.behave(trial_behaviour);
-    let rows = fake.rows(&["jpeg", "vaapi"], &["h264"]);
+    // A second row on the same card, as an operator's file might add.
+    let other = vaapi_as(
+        "vaapi2",
+        &[(
+            "h264",
+            &[
+                "$skip",
+                "-init_hw_device",
+                "vaapi=va:$device",
+                "-filter_hw_device",
+                "va",
+            ],
+        )],
+    );
+    let rows = rows_with(&fake, &["jpeg", "vaapi"], vec![other]);
     let devices = Arc::new(Devices {
         list: vec![card(201, "amdgpu")],
         ..Devices::default()
     });
     let (t, r) = tried(rows.clone(), policy(), None, devices).await;
-    assert_eq!(r.order.first().map(String::as_str), Some("vaapi"));
+    assert!(pipeline(&r, "vaapi2", Some(AMD)).ok, "{:#?}", r.pipelines);
+    let first = r.order.first().cloned().unwrap();
+    assert!(first.starts_with("vaapi"), "{:?}", r.order);
     let trial_runs = fake.runs().len();
     // On the service, the card's context is lost two and a half seconds in (past the start).
     fake.behave(
@@ -1741,31 +1772,34 @@ async fn a_lost_device_is_not_used_again_until_a_trial() {
         .with_retry(quick());
     let run = served(stage, None, 6).await;
     assert_eq!(run.ended, Ok(()), "{:?}", run.notes);
-    // Straight to the next row, not back to the card.
-    assert_eq!(run.pipelines(), ["vaapi", "jpeg"], "{:?}", run.notes);
+    // Straight to the next row off the card, not back to it, nor to the other row on it.
+    assert_eq!(run.pipelines(), [first.as_str(), "jpeg"], "{:?}", run.notes);
     let on_card = fake.runs()[trial_runs..]
         .iter()
         .filter(|r| r.contains(AMD))
         .count();
     assert_eq!(on_card, 1, "{:#?}", fake.runs());
-    // The record says so, and another service is not placed there.
+    // The record says so for every row on the card, and another service is not placed there.
     let record = t.record();
-    let vaapi = pipeline(&record, "vaapi", Some(AMD));
-    assert!(!vaapi.ok);
-    assert!(
-        vaapi
-            .reason
-            .as_deref()
-            .is_some_and(|r| r.contains("context is lost")),
-        "{:?}",
-        vaapi.reason
-    );
+    for row in ["vaapi", "vaapi2"] {
+        let p = pipeline(&record, row, Some(AMD));
+        assert!(!p.ok, "{row}");
+        assert!(
+            p.reason
+                .as_deref()
+                .is_some_and(|r| r.contains("context is lost")),
+            "{row}: {:?}",
+            p.reason
+        );
+    }
     assert_eq!(pick(&t, "h264", None), Choice::jpeg());
-    // A trial tries it again, and it is placed on once more.
+    // A trial tries both again, and the card is placed on once more.
     fake.behave(trial_behaviour);
     t.av(true).await;
-    assert!(pipeline(&t.record(), "vaapi", Some(AMD)).ok);
-    assert_eq!(pick(&t, "h264", None), on("vaapi", Some(AMD)));
+    let record = t.record();
+    assert!(pipeline(&record, "vaapi", Some(AMD)).ok);
+    assert!(pipeline(&record, "vaapi2", Some(AMD)).ok);
+    assert_eq!(pick(&t, "h264", None).device.as_deref(), Some(AMD));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1833,7 +1867,90 @@ fn the_words_of_a_lost_device_are_known() {
         "the fake encoder died",
         "Packet corrupt (stream = 0, dts = 1)",
         "timeout before the ring",
+        "error during decoding, then a timeout",
+        "a string with a timeout",
+        "the ringtimeout",
     ] {
         assert!(!device_lost(words), "{words}");
     }
+    // A program's tail, taken line by line: `during` on one line and `timeout` on the next
+    // are not a ring's timeout, even where the lines are shown joined.
+    let tail = ["error during decoding", "connection timeout"];
+    assert!(!tail.iter().any(|l| device_lost(l)));
+    assert!(!device_lost(&tail.join("; ")));
+    let tail = [
+        "[h264 @ 0x1] error during decoding",
+        "amdgpu: ring vcn_enc_0.0 timeout, signaled seq=1, emitted seq=2",
+    ];
+    assert!(tail.iter().any(|l| device_lost(l)));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_clock_step_whose_picture_does_not_start_again_costs_the_sound_nothing() {
+    let fake = Fake::new();
+    // The first run lives to the clock's step back; the run after the step dies at once;
+    // the next lives.
+    fake.behave(
+        "libx264@1 clock\nlibx264@2 fail the fake encoder would not start\nlibx264 clock\nmjpeg clock\n",
+    );
+    let stage = untried_stage(&fake, &["jpeg", "x264"], &["x264"], quick());
+    let run = served_passes(stage, None, 8, 2).await;
+    assert_eq!(run.ended, Ok(()), "{:?}", run.notes);
+    let restarts = run
+        .notes
+        .iter()
+        .rev()
+        .find_map(|n| n.get("pacer")?.get("restarts")?.as_u64())
+        .unwrap_or(0);
+    assert_eq!(restarts, 1, "{:?}", run.notes);
+    let started = |row: &str| ("started".to_string(), row.to_string());
+    assert_eq!(
+        run.picture_events(),
+        [
+            started("x264"),
+            started("x264"),
+            ("failed".into(), "x264".into()),
+            started("x264"),
+        ]
+    );
+    assert_eq!(run.failed().len(), 1);
+    // The sound was restarted with the picture and played on: one break, at the step.
+    assert!(run.sound_breaks() <= 1, "{} breaks", run.sound_breaks());
+    let step = run.sound.len() / 2;
+    assert!(run.sound.len() > 300, "{} sound frames", run.sound.len());
+    assert!(run.sound[step..].len() > 100);
+    assert_eq!(fake.lines("sound-runs").len(), 2);
+}
+
+/// A dying program's last words are read once its stderr has ended, not only what was read
+/// when it exited: here they reach stderr 100 ms after the program has gone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_last_words_of_a_program_are_read_after_it_exits() {
+    let fake = Fake::new();
+    fake.behave("h264_vaapi ok 8 0.01\nmjpeg ok 8 0.05\n");
+    let rows = fake.rows(&["jpeg", "vaapi"], &["h264"]);
+    let devices = Arc::new(Devices {
+        list: vec![card(201, "amdgpu")],
+        ..Devices::default()
+    });
+    let (t, _) = tried(rows.clone(), policy(), None, devices).await;
+    fake.behave(
+        "h264_vaapi die-then-say 2500 amdgpu: The CS has cancelled because the context is lost.\nmjpeg clock\n",
+    );
+    let handle = TrialsHandle::default();
+    handle.set(t.clone());
+    let stage = AvDecodeStage::new(rows)
+        .with_trials(handle)
+        .with_retry(quick());
+    let run = served(stage, None, 5).await;
+    assert_eq!(run.ended, Ok(()), "{:?}", run.notes);
+    assert_eq!(run.pipelines(), ["vaapi", "jpeg"], "{:?}", run.notes);
+    assert!(
+        run.failed()[0]["reason"]
+            .as_str()
+            .is_some_and(|r| r.contains("context is lost")),
+        "{:?}",
+        run.failed()
+    );
+    assert!(!pipeline(&t.record(), "vaapi", Some(AMD)).ok);
 }
