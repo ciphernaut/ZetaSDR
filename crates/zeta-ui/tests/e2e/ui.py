@@ -14109,7 +14109,8 @@ def scenario_a_service_picture_follows_its_sound(page, url, secret):
 def scenario_a_picture_keeps_moving_when_the_sound_trails(page, url, secret):
     # The sound clock trailing the pictures by more than their queue holds (a test offset puts
     # soundingNs() 3 s behind, as a long output latency could): the picture goes by the arrival
-    # clock meanwhile and keeps moving, and by the sound again once the offset is cleared.
+    # clock meanwhile and keeps moving; at 1.5 s behind it keeps moving while it joins the
+    # sound, and it is on the sound's clock once the offset is cleared.
     if not need_ffmpeg():
         return
     errors = page_errors(page)
@@ -14131,6 +14132,14 @@ def scenario_a_picture_keeps_moving_when_the_sound_trails(page, url, secret):
         seen = page.evaluate(VIDEO_SHOWN_JS)
         assert seen["clock"] == "arrival" and seen["shown"] - first >= 50, \
             f"moving by the arrival clock: {first} -> {seen}"
+        # Back in range but 1.5 s behind what was shown: the picture joins the sound without
+        # stopping (it slows to SLEW_RATE until the sound catches up).
+        page.evaluate("() => { window.zetaAudio.testTrailNs = 1.5e9; }")
+        for _ in range(6):
+            first = page.evaluate("window.zetaVideo.shown")
+            page.wait_for_timeout(500)
+            seen = page.evaluate(VIDEO_SHOWN_JS)
+            assert seen["shown"] - first >= 4, f"moving while it joins: {first} -> {seen}"
         page.evaluate("() => { window.zetaAudio.testTrailNs = 0; }")
         page.wait_for_function("() => window.zetaVideo.clock === 'sound'", timeout=5_000)
         first = page.evaluate("window.zetaVideo.shown")
@@ -14148,60 +14157,78 @@ def scenario_a_picture_keeps_moving_when_the_sound_trails(page, url, secret):
 
 def scenario_the_picture_clock_never_freezes_the_queue(page, url, secret):
     # video.js's choice of clock and its queue's bounds, simulated (no sockets): pictures come
-    # at 25 or 50 a second and are drawn by pickClock and dueIndex on a 4 ms frame clock while
-    # the sound clock trails them by 0.1 to 3 s. Within what the queue holds the sound clock is
-    # followed; beyond it the arrival clock; either way every picture's turn comes (nothing
-    # frozen, no interval over three pictures' time).
+    # at 25 or 50 a second and are drawn by clockChooser, trimCount and dueIndex on a 4 ms
+    # frame clock while the sound clock trails them. From the first picture shown, no interval
+    # between two is over two pictures' time and no shown picture is older than one before it:
+    # - a steady trail of 0.1 to 3 s: the sound clock below SOUND_TRAIL_MAX_NS, the arrival
+    #   clock above it;
+    # - a trail stepping 0.1 s -> 3 s -> 1.5 s -> 0.1 s: back on the sound clock by the end of
+    #   the 1.5 s step (it joins at SLEW_RATE after SETTLE_MS in range);
+    # - a trail swinging 2.0 s / 2.1 s (just inside and outside the limit) every 200 ms for 5 s:
+    #   at most one switch, as an in-range spell of 200 ms is shorter than SETTLE_MS.
     login(page, url, secret)
     r = page.evaluate("""async () => {
       const v = await import('./video.js');
       const NS = 1e9, BASE = 1.8e18;
-      const run = (fps, trailS, sound = true) => {
-        let queue = [], next = 0, shown = 0, last = null, gap = 0, evicted = 0;
-        const clocks = new Set();
-        for (let t = 0; t < 6; t += 0.004) {
+      const run = (fps, trail, end) => {
+        const c = v.clockChooser();
+        let queue = [], next = 0, shown = [], last = null, gap = 0, back = 0, clockAt = {};
+        for (let t = 0; t < end; t += 0.004) {
           while (next <= t) {
             queue.push({startNs: BASE + next * NS});
             next += 1 / fps;
-            const k = v.trimCount(queue);
-            evicted += k;
-            queue.splice(0, k);
+            queue.splice(0, v.trimCount(queue));
           }
-          const soundNs = sound ? BASE + (t - trailS) * NS : null;
+          const soundNs = trail(t) === null ? null : BASE + (t - trail(t)) * NS;
           const arrivalNs = BASE + (t - v.ARRIVAL_HOLD_MS / 1000) * NS;
-          const c = v.pickClock(queue, soundNs, arrivalNs);
-          const i = v.dueIndex(queue, c.ns);
+          const k = c.pick(queue, soundNs, arrivalNs, t * 1000);
+          clockAt[Math.round(t * 10)] = k.clock;
+          const i = k.ns === null ? -1 : v.dueIndex(queue, k.ns);
           if (i < 0) continue;
+          const pic = queue[i].startNs;
           queue.splice(0, i + 1);
-          if (t < 3.5) continue;  // past every trail's start
-          clocks.add(c.clock);
-          shown++;
+          if (shown.length && pic <= shown[shown.length - 1]) back++;
+          shown.push(pic);
           if (last !== null) gap = Math.max(gap, t - last);
           last = t;
         }
-        return {fps, trailS, shown, gapMs: Math.round(gap * 1000), clocks: [...clocks].sort(),
-                evicted, max: queue.length};
+        return {fps, shown: shown.length, gapMs: Math.round(gap * 1000), back,
+                switches: c.switches, clockAt};
       };
-      const out = [];
-      for (const fps of [25, 50]) for (const trail of [0.1, 0.5, 1.0, 1.5, 1.95, 2.5, 3.0]) {
-        out.push(run(fps, trail));
+      const out = {steady: [], steps: [], swing: []};
+      for (const fps of [25, 50]) {
+        for (const tr of [0.1, 0.5, 1.0, 1.5, 1.95, 2.5, 3.0]) {
+          out.steady.push({trail: tr, ...run(fps, () => tr, 6)});
+        }
+        const steps = (t) => t < 2 ? 0.1 : t < 5 ? 3 : t < 11 ? 1.5 : 0.1;
+        out.steps.push(run(fps, steps, 13));
+        const swing = (t) => t < 1 ? 0.1 : Math.floor((t - 1) / 0.2) % 2 ? 2.1 : 2.0;
+        out.swing.push(run(fps, swing, 6));
       }
-      out.push(run(50, 0, false));
-      const limit = {queueMax: v.QUEUE_MAX, trailS: v.SOUND_TRAIL_MAX_NS / NS};
-      return {out, limit};
+      return {out, limitS: v.SOUND_TRAIL_MAX_NS / NS, queueMax: v.QUEUE_MAX};
     }""")
-    limit = r["limit"]
-    assert limit["queueMax"] >= 50 * limit["trailS"], f"the queue holds the trail at 50/s: {limit}"
-    for run in r["out"]:
-        want = "sound" if run["trailS"] > 0 and run["trailS"] < limit["trailS"] - 0.01 else \
-            "arrival"
-        if abs(run["trailS"] - limit["trailS"]) < 0.1:
-            want = None  # at the edge either clock will do
+    out, limit = r["out"], r["limitS"]
+    assert r["queueMax"] >= 50 * limit, f"the queue holds the trail at 50/s: {r['queueMax']}"
+    for run in out["steady"] + out["steps"] + out["swing"]:
         frame = 1000 / run["fps"]
-        assert run["shown"] >= 0.9 * 2.5 * run["fps"], f"pictures kept coming: {run}"
-        assert run["gapMs"] <= 3 * frame, f"no interval over three pictures: {run}"
-        if want:
-            assert run["clocks"] == [want], f"the {want} clock: {run}"
+        summary = {k: run[k] for k in run if k != "clockAt"}
+        assert run["gapMs"] <= 2 * frame, f"no interval over two pictures: {summary}"
+        assert run["back"] == 0, f"no picture older than one shown: {summary}"
+    def at(run, t):
+        return run["clockAt"][str(round(t * 10))]
+
+    for run in out["steady"]:
+        want = "sound" if run["trail"] < limit else "arrival"
+        late = {at(run, t) for t in (4.0, 5.0, 5.9)}
+        assert run["shown"] >= 0.8 * run["fps"] * (6 - min(run["trail"], 2.1) - 0.5), \
+            f"pictures kept coming: {run['shown']} at {run['fps']}/s, trail {run['trail']} s"
+        assert late == {want}, f"the {want} clock at a trail of {run['trail']} s: {late}"
+    for run in out["steps"]:
+        seen = [at(run, t) for t in (1.9, 4.9, 10.9, 12.9)]
+        assert seen == ["sound", "arrival", "sound", "sound"], \
+            f"the clocks through the steps: {seen}, {run['switches']} switches"
+    for run in out["swing"]:
+        assert run["switches"] <= 1, f"a trail swinging at the limit switches once: {run}"
 
 
 def scenario_decode_video_greys_when_the_box_is_too_wide(page, url, secret):
