@@ -15,17 +15,26 @@
 // clock when it was shown, ms; null when it was not shown by the sound clock) and `clock`
 // (the clock its queue went by at the last animation frame: "sound", "arrival" or "joining",
 // on its way to the sound; null for a new main picture or an analogue one), and
-//   mountVideo(api, {panes, view, el, jobs, shownSource}) -> Video   jobs(): every source's
-//       job_list; shownSource(): the waterfall's (overlays.js hands over its lock events;
-//       while shown, each other source with a video job has its event feed subscribed)
+//   mountVideo(api, {panes, view, el, jobs, shownSource, play, playingJob}) -> Video   jobs():
+//       every source's job_list; shownSource(): the waterfall's (overlays.js hands over its
+//       lock events; while shown, each other source with a video job has its event feed
+//       subscribed); play(job): plays the job's own sound on this page, or stops it while it
+//       plays (app.js, as the job row's ▶); playingJob(): the id of the job whose sound this
+//       page plays (a mix's while the mix plays), or null
 //     eligible()   any running video job or listed multiplex;  openThumb(jobId, canvas) / closeThumb(jobId)
 //     onLock(jobId, event)   `nolock` on the job's thumbnails while `locked` is false; status
 //     sync()   after each jobs poll: strip, selection (its job stopped: the next feed, none:
 //         panes.select(null)), feeds, and a new look-up for each picture without a socket
-//     refresh()   on a source switch;  show() / hide()   panes.js;  select(jobId);  destroy()
+//     refresh()   on a source switch;  show() / hide()   panes.js;  destroy()
+//     select(jobId)   shows that feed; when the page plays the sound of the running service
+//         it leaves, it plays the chosen one's instead (play), if it has sound
+//     paintSound()   the sound button against playingJob() (app.js, whenever the sound changes)
 // The pane's DOM: `.video-status` (`span.text` `<source> · <centre MHz> · <system> <lock> ·
-// <n> f/s · <snr> dB · <profile>`, `button.video-profile` naming the other profile: sets the
-// view's `video`), `.video-stage > canvas.video-main[data-job]`, `.video-strip >
+// <n> f/s · <snr> dB · <profile>`, a service's `<source> · <name> · <n> f/s`; for a service, a
+// `button.video-sound` (`aria-pressed` while the page plays the service's own sound, titled
+// `Sound` / `Stop sound`, calling play(job); disabled, titled `this service has no sound`, for
+// one attached without sound; hidden for an analogue feed), `button.video-profile` naming the
+// other profile: sets the view's `video`), `.video-stage > canvas.video-main[data-job]`, `.video-strip >
 // .thumb-cell[data-job] > canvas.video-thumb[data-job]` (`.selected` on the shown feed's;
 // `nolock` on cell and canvas while the last lock event says so). A frame is a PNG (a service's:
 // a JPEG) in the envelope, decoded with createImageBitmap (the CSP allows no blob: images), one
@@ -72,7 +81,15 @@
 // `.video-services` (hidden without one) between stage and strip: a `fieldset.multiplex-services`
 // per running multiplex whose transport stream lists services, a `button.video-service` per
 // service (watch it, replacing the multiplex's last one) and a `+` (add it beside).
-import { MAX_AHEAD_S, MAX_LEAD_S, MIX_LAG_NS, parseEnvelopeRaw, soundingJob, soundingNs } from "./audio.js";
+import {
+  MAX_AHEAD_S,
+  MAX_LEAD_S,
+  MIX_LAG_NS,
+  hasServiceSound,
+  parseEnvelopeRaw,
+  soundingJob,
+  soundingNs,
+} from "./audio.js";
 
 export const STRIP_W = 120;
 export const STRIP_H = 90;
@@ -390,11 +407,14 @@ export function mountVideo(api, opts) {
 }
 
 class Video {
-  constructor(api, { panes, view, el, jobs = () => [], shownSource = () => null }) {
+  constructor(
+    api,
+    { panes, view, el, jobs = () => [], shownSource = () => null, play = () => {}, playingJob = () => null },
+  ) {
     // thumbs: jobId -> {canvas, pic | null} (the tags'); locks: jobId -> the last video event;
     // cells: jobId -> {cell, canvas, pic} (the strip's); feeds: radio -> its event feed while
     // shown; main: the main Picture; frames: received by it in the current second.
-    Object.assign(this, { api, panes, view, el, jobs, shownSource, selected: null, main: null });
+    Object.assign(this, { api, panes, view, el, jobs, shownSource, play, playingJob, selected: null, main: null });
     Object.assign(this, { thumbs: new Map(), locks: new Map(), cells: new Map(), feeds: new Map() });
     Object.assign(this, { shown: false, polled: false, frames: 0, fps: 0, timer: null });
     this.startedServices = new Map();
@@ -420,8 +440,19 @@ class Video {
     this.profileBtn.addEventListener("click", () => {
       this.view.set("video", this.view.get("video") === "smooth" ? "sharp" : "smooth");
     });
+    // The service's own sound, on this page without the mix (the click is the gesture that
+    // lets its AudioContext start).
+    this.soundBtn = make("button", "video-sound");
+    this.soundBtn.type = "button";
+    this.soundBtn.textContent = "sound";
+    this.soundBtn.hidden = true;
+    this.soundBtn.addEventListener("click", () => {
+      const job = this.job(this.selected);
+      if (hasServiceSound(job)) this.play(job);
+      this.paintSound();
+    });
     const status = make("div", "video-status");
-    status.append(this.statusText, this.profileBtn);
+    status.append(this.statusText, this.soundBtn, this.profileBtn);
     this.stage = make("div", "video-stage");
     this.canvas = make("canvas", "video-main");
     this.stage.append(this.canvas);
@@ -558,7 +589,13 @@ class Video {
   }
 
   select(jobId) {
+    const leaving = this.selected;
     this.selected = jobId;
+    // The sound moves with the choice when it is the running service's being left (not a mix's
+    // or another job's, nor one whose job has stopped).
+    const [left, next] = [this.job(leaving), this.job(jobId)];
+    const heard = leaving !== null && this.playingJob() === leaving && isVideo(left) && isService(left);
+    if (heard && jobId !== leaving && hasServiceSound(next)) this.play(next);
     if (!this.shown) return;
     this.openMain();
     this.reconcile();
@@ -586,7 +623,21 @@ class Video {
     return c;
   }
 
+  // The sound button: shown for a service, pressed while the page plays its own sound.
+  paintSound() {
+    const job = this.job(this.selected);
+    const b = this.soundBtn;
+    b.hidden = !isService(job);
+    if (b.hidden) return;
+    const sound = hasServiceSound(job);
+    const on = sound && this.playingJob() === job.id;
+    b.disabled = !sound;
+    b.setAttribute("aria-pressed", String(on));
+    b.title = !sound ? "this service has no sound" : on ? "Stop sound" : "Sound";
+  }
+
   paintStatus() {
+    this.paintSound();
     const profile = this.view.get("video");
     this.profileBtn.textContent = profile === "smooth" ? "sharp" : "smooth";
     this.profileBtn.title = `view set video ${this.profileBtn.textContent}`;

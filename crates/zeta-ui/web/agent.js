@@ -48,7 +48,8 @@
 //   isAudioJob(job, rowOf)      AUDIO_KINDS, or a job whose own outputs list `audio` (actions.js
 //                               jobOutputs: the outputs of the handler it runs, from its mode
 //                               row's `handlers`, never the mode's union; the row's `outputs`
-//                               for a job with no `handler`) (startJobs' `audioKind`: kind -> row)
+//                               for a job with no `handler`) (startJobs' `audioKind`: kind -> row),
+//                               or a service job with sound (audio.js hasServiceSound)
 //   startJobs(api, el, transcript, {onJobs, onPlay, onTranscribe, onGraph, playing, squelch,
 //                                   view, position, onHot, shownSource})
 //                                                       -> {close, refresh, redraw}
@@ -95,7 +96,8 @@
 //       onPlay(job, {role}) with the new voice at once.
 //       An attached job (one with an `input` job) is a `.job.attached` row placed right
 //       under its input's row, its kind shown as `↳ <kind>` (`↳ <kind> (<stream>)` when it
-//       reads a voice: the job's `stream`), with neither of the audio buttons. A job's
+//       reads a voice: the job's `stream`), with neither of the audio buttons unless it is a
+//       `service` job with sound (a multiplex's service: its own audio stream). A job's
 //       `state.reason` (a failure) is also the row's tooltip.
 //       A running scan waiting for its source (`context.scan.waiting`: it gave way to another
 //       request, or the source was held when it started) shows `.waiting`, `waiting: <the
@@ -182,6 +184,7 @@
 //       set_list's entries; `key` the set id, `title` its name)
 //   SET_STOP_CONFIRM_MS         how long a set group's Stop stays armed (3000)
 import { jobHandler, jobOutputs, runAction } from "./actions.js";
+import { hasServiceSound } from "./audio.js";
 import { channelColour } from "./overlays.js";
 import { mixCovering } from "./mix.js";
 import { channelLabel } from "./plans.js";
@@ -227,9 +230,14 @@ const TITLED = ["band", "source", "events"];
 export const AUDIO_KINDS = ["fm_demod", "wfm_demod", "am_demod", "ssb_demod", "mix"];
 // Whether a job's row gets ▶ and Transcribe: its kind is a voice demodulator, or the job's own
 // outputs (actions.js jobOutputs: its handler's, from its mode row's `handlers`, else the row's
-// `outputs`) list `audio`. `rowOf(kind)` gives the row, or null/undefined.
+// `outputs`) list `audio`, or it decodes a service's sound (audio.js hasServiceSound: an
+// `av_decode` node with an `audio_pid`). `rowOf(kind)` gives the row, or null/undefined.
 export function isAudioJob(job, rowOf) {
-  return AUDIO_KINDS.includes(job.kind) || jobOutputs(job, rowOf?.(job.kind)).includes("audio");
+  return (
+    AUDIO_KINDS.includes(job.kind) ||
+    jobOutputs(job, rowOf?.(job.kind)).includes("audio") ||
+    hasServiceSound(job)
+  );
 }
 export const SQUELCH_KINDS = ["fm_demod", "am_demod"];
 export const QUIET_OPS = new Set([
@@ -861,7 +869,9 @@ function jobRow(
     row.append(actions);
     return row;
   }
-  const audio = !attached && isAudioJob(job, audioKind);
+  // An attached job reads its input's streams, so it has no ▶ of its own; a multiplex's
+  // service decodes its own sound.
+  const audio = (job.kind === "service" || !attached) && isAudioJob(job, audioKind);
   // The voice play and Transcribe use: the picked one of a row with voices, else the main
   // stream (null).
   const voices = audio ? (audioKind?.(job.kind)?.voices ?? []) : [];

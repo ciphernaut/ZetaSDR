@@ -873,7 +873,8 @@ class Menu {
       packets: this.packetsFor(job),
       jobs: this.jobs(),
       rows: this.rows,
-      audio: !job.input && this.isAudio(job),
+      // As the row's ▶ (agent.js): not an attached job, unless a service with its own sound.
+      audio: (job.kind === "service" || !job.input) && this.isAudio(job),
       running: job.state?.status === "running",
       playing: this.playing(job.id),
       role,

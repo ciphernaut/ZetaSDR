@@ -102,7 +102,8 @@
 //        span the newest painted on the shown source, else null; null without a band), `mute`
 //        app.js muteFor(job) ({muted, title, run} or null), `packets` app.js packetsFor(job) (the
 //        running packets job taking it, or null), `rows` as in a box's ctx, `playing` whether the page plays it, `audio`
-//        whether the job has an audio stream to play (not an attached job), `running` whether it
+//        whether the job has an audio stream to play (not an attached job, unless a service
+//        with sound), `running` whether it
 //        runs, `role` the voice to play and transcribe (null: the main stream), `play(job,
 //        {role})` and `transcribe(job, {role})` the row's ▶ and Transcribe callbacks (app.js)
 //   capture: {surface: "capture", host, capture, sel, rows}: `capture` a capture_list record,
@@ -271,7 +272,7 @@
 //   listen Listen          (Next) the row's ▶: play(job, {role}) (app.js toggleAudio), reading
 //                          `Stop listening` while the page plays any of its streams, and then
 //                          stopping it (app.js); a job with an audio stream, not an
-//                          attached one
+//                          attached one (a service with sound is offered it)
 //   transcribe Transcribe  (Next) the row's Transcribe: transcribe(job, {role}), job_attach
 //                          kind=transcribe; a running job with audio
 //   ride   Decode: <rider>  (Next, after Transcribe; the rider row's `label`, else its name)

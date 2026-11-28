@@ -11,6 +11,9 @@
 //       De-interleaves audio into at most two channels: mono stays one, stereo is two, and
 //       anything above 2 keeps only the first two (a downmix by dropping the rest). A trailing
 //       partial frame is ignored.
+//   hasServiceSound(job) -> bool
+//       Whether a job decodes a broadcast service's sound: its graph has an `av_decode` node
+//       whose `params.audio_pid` is a number (null: the service was attached without sound).
 //   audioStreamId(api, jobId, role = null) -> Promise<id | null>
 //       The GET /streams entry with provenance.job == jobId, kind "audio" and `role` equal to
 //       `role` (null: the job's main stream, the one with no role; a voice's role, such as
@@ -209,6 +212,11 @@ export function splitChannels(samples, channels) {
     split.push(data);
   }
   return split;
+}
+
+export function hasServiceSound(job) {
+  const nodes = job?.graph?.nodes ?? [];
+  return nodes.some((n) => n.kind === "av_decode" && typeof n.params?.audio_pid === "number");
 }
 
 export async function audioStreamId(api, jobId, role = null) {

@@ -1429,6 +1429,9 @@ function start(api) {
     el: $("#video"),
     jobs: () => state.lastJobs,
     shownSource: () => state.selected ?? null,
+    // The tile's sound button: the service's own stream, as its row's ▶ (no mix lag).
+    play: (job) => listenTo(job),
+    playingJob: () => state.audio?.jobId ?? null,
   });
   state.video = video;
   state.panes.register("video", "video", {
@@ -1494,13 +1497,7 @@ function start(api) {
     // A job's menu offers the row's ▶ and Transcribe as its Listen and Transcribe.
     isAudio: (job) => isAudioJob(job, (kind) => state.subjects?.rowOf(kind) ?? null),
     // Listen reads `Stop listening` while the job plays any of its streams, and then stops it.
-    play: (job, opts) => {
-      if (state.audio && state.audio.jobId === job.id) {
-        stopAudio();
-        state.jobs?.redraw();
-        syncListen();
-      } else toggleAudio(job, opts);
-    },
+    play: listenTo,
     transcribe: (job, { role = null } = {}) => applyOp(attachOp(job.id, role)),
     playing: (id) => !!state.audio && state.audio.jobId === id,
     command: (text) => {
@@ -2121,6 +2118,16 @@ function toggleAudio(job, { ctx = null, role = null } = {}) {
   syncListen();
 }
 
+// A job menu's Listen and the Video tile's sound button: stops the job while the page plays any
+// of its streams, else plays its `role` stream (toggleAudio).
+function listenTo(job, opts = {}) {
+  if (state.audio && state.audio.jobId === job.id) {
+    stopAudio();
+    state.jobs?.redraw();
+    syncListen();
+  } else toggleAudio(job, opts);
+}
+
 // #listen-all: pressed while a mix plays it stops; else `mix_start` for `sources` (null:
 // every source) and plays the mix it answers. The context is made first, inside the click.
 let listening = false; // a mix_start of listen() is in flight
@@ -2155,8 +2162,10 @@ async function listen(sources, { toggle }) {
   state.jobs?.refresh();
 }
 
-// #listen-all follows the audio: pressed (and `Stop listening`) while a mix plays.
+// #listen-all follows the audio: pressed (and `Stop listening`) while a mix plays; so does the
+// Video tile's sound button, pressed while its service's own sound plays.
 function syncListen() {
+  state.video?.paintSound();
   const b = $("#listen-all");
   if (!b) return;
   const on = !!(state.audio && state.audio.mix);
