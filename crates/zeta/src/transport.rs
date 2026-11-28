@@ -46,6 +46,7 @@ pub async fn dispatch(cli: Cli) -> Result<ExitCode, Cli> {
         let (sources, plugins) = (cli.sources(), cli.plugins.clone());
         let source_positions = cli.source_positions();
         let burst_policy = cli.burst_policy();
+        let av = cli.av_policy();
         let Command::Ask(args) = cli.command else {
             unreachable!("matched above")
         };
@@ -74,6 +75,7 @@ pub async fn dispatch(cli: Cli) -> Result<ExitCode, Cli> {
             speech,
             cli.knowledge_acma,
             cli.registers_dir,
+            av,
         )
         .await);
     }
@@ -137,6 +139,7 @@ async fn remote(cli: Cli, url: &str) -> ExitCode {
             None,
             None,
             None,
+            Default::default(),
         )
         .await;
     }

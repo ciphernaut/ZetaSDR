@@ -21,9 +21,11 @@ const RESTART_DRAIN: Duration = Duration::from_secs(3);
 /// How long the thumbnails may go on after the picture's own output has ended.
 const THUMB_END: Duration = Duration::from_secs(1);
 
-/// The picture program of a service: its arguments (the row's, without the thumbnail's),
-/// whether its output is compressed (`fmp4`) or whole JPEG pictures, and its two streams.
+/// The picture program of a service: its row (whose `thumb`, or else the file's, makes the
+/// thumbnails), its arguments (the row's, without the thumbnail's), whether its output is
+/// compressed (`fmp4`) or whole JPEG pictures, and its two streams.
 pub(super) struct PictureRun {
+    pub(super) row: zeta_core::modes::av_file::AvRow,
     pub(super) args: Vec<String>,
     pub(super) fmp4: bool,
     pub(super) out: StreamId,
@@ -128,7 +130,7 @@ impl Service {
         } else {
             let listener = TcpListener::bind("127.0.0.1:0").await.map_err(failed)?;
             let address = listener.local_addr().map_err(failed)?.to_string();
-            args.extend(thumb_args(&self.av, &address));
+            args.extend(thumb_args(&self.av, &picture.row, &address));
             Some((listener, picture.thumb.clone()))
         };
         let (bus, out, clock, pacer, held, fmp4) = (
@@ -296,13 +298,24 @@ impl Programs {
         }
     }
 
-    /// Either program's exit.
-    pub(super) async fn exited(&mut self) -> StageError {
+    /// Either program's exit, and which it was.
+    pub(super) async fn exited(&mut self) -> (Part, StageError) {
         let Programs { picture, sound } = self;
         tokio::select! {
-            e = exited(picture) => e,
-            e = exited(sound) => e,
+            e = exited(picture) => (Part::Picture, e),
+            e = exited(sound) => (Part::Sound, e),
         }
+    }
+
+    /// Stops the picture's program and starts it again from `service`'s picture (another
+    /// row, or another device): its reader publishes its own init, then goes on from a key
+    /// piece, on the same streams. The sound's is not touched.
+    pub(super) async fn restart_picture(&mut self, service: &Service) -> Result<(), StageError> {
+        if let Some(old) = self.picture.take() {
+            old.stop().await;
+        }
+        self.picture = service.spawn_picture().await?;
+        Ok(())
     }
 
     /// Finishes both at once ([`Program::finish`]). A cancel wins; else the first error is

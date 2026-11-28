@@ -5,7 +5,10 @@
 //! one [`Pacer`](crate::pacer::Pacer) on the node's wall clock, whose offset the sound owns:
 //! a frame's span is its release time and its duration. The programs' arguments come from
 //! the decoder's `av` file ([`crate::av_rows`]): the picture's from the row its
-//! `picture.pipeline` names (`jpeg` when none), the sound's from the file's `sound`.
+//! `picture.pipeline` names, else the one the node's trials place it on
+//! ([`crate::av_trial::AvTrials::choose`]; `jpeg` without them), on that row's device; the
+//! sound's from the file's `sound`. A placed picture whose device fails it within
+//! [`START_FAIL`] moves to the next row in the order.
 //!
 //! The picture leaves as the row's output says: whole JPEG pictures, or compressed video
 //! (`fmp4`: an init, then one fragment per picture, `key` or `delta`, from a key one after
@@ -17,10 +20,12 @@ mod pace;
 mod programs;
 
 use crate::av_rows::{Step, picture_args};
+use crate::av_trial::{Choice, TrialsHandle};
 use crate::pacer::{Counts, HOLD, Pacer, SharedPacer};
 use crate::proc;
 use async_trait::async_trait;
 use clock::{ClockWatch, PACKET};
+use inbox::Part;
 use programs::{PictureRun, Service, failed, restart_taking};
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -64,7 +69,15 @@ enum Rows {
 pub struct AvDecodeStage {
     spec: StageSpec,
     rows: Rows,
+    /// The node's trials, which place a picture that names no row; without them (until
+    /// set, and for a stage of its own) a picture runs its named row, else `jpeg`, on no
+    /// device.
+    trials: TrialsHandle,
 }
+
+/// A picture program that fails this soon after it starts, on a device, did not start: the
+/// device is full at the count running, and the service takes the next row.
+const START_FAIL: Duration = Duration::from_secs(2);
 
 impl AvDecodeStage {
     fn with(rows: Rows) -> Self {
@@ -81,7 +94,15 @@ impl AvDecodeStage {
                 params_schema: schemars::schema_for!(Params),
             },
             rows,
+            trials: TrialsHandle::default(),
         }
+    }
+
+    /// This stage placing pictures by the trials `trials` holds when a service starts (the
+    /// node sets them once the rows are loaded).
+    pub fn with_trials(mut self, trials: TrialsHandle) -> Self {
+        self.trials = trials;
+        self
     }
 
     /// A stage running the rows of `av`.
@@ -113,6 +134,40 @@ impl Default for AvDecodeStage {
     fn default() -> Self {
         Self::new(Arc::new(av_file::builtin().clone()))
     }
+}
+
+/// The picture program for `choice`: its row's arguments for `codec` at `step` on its
+/// device, its output kind, and the job's picture and thumbnail streams. A row the file
+/// lacks is refused with the rows it has.
+fn picture_run(
+    av: &AvFile,
+    choice: &Choice,
+    codec: &str,
+    step: &Step,
+    outputs: &[StreamId],
+) -> Result<PictureRun, StageError> {
+    let name = &choice.row;
+    let row = av.row(name).ok_or_else(|| {
+        failed(format!(
+            "av_decode: unknown picture.pipeline {name:?}; known: {}",
+            av.row_names().join(", ")
+        ))
+    })?;
+    let args = picture_args(row, codec, choice.device.as_deref(), step)
+        .map_err(|e| failed(format!("av_decode: {e}")))?;
+    Ok(PictureRun {
+        row: row.clone(),
+        args,
+        fmp4: matches!(row.output, AvOutput::Fmp4 { .. }),
+        out: outputs[0].clone(),
+        thumb: outputs[1].clone(),
+    })
+}
+
+/// The job's note of where its picture runs: `{"pipeline": {"row", "device"}}`, the
+/// device `null` on the CPU.
+fn pipeline_note(choice: &Choice) -> serde_json::Value {
+    serde_json::json!({"pipeline": {"row": choice.row, "device": choice.device}})
 }
 
 /// The latest input frame's provenance: the source, job and channel a release keeps.
@@ -259,38 +314,35 @@ impl Stage for AvDecodeStage {
         // input's own timestamps are kept to the outputs, so the two programs, reading the
         // same packets, are on one clock. ffmpeg does not mend a step back under `-copyts`,
         // so the stage restarts both on one (`ClockWatch`). The row is found before the
-        // program, so a row the file lacks is named whatever is installed.
-        let picture = if p.video {
-            let name = p
+        // program, so a row the file lacks is named whatever is installed. A picture that
+        // names its row (`picture.pipeline`) is held to it; else the trials place it.
+        let trials = self.trials.get();
+        let named = p.picture.as_ref().and_then(|s| s.pipeline.clone());
+        let codec = p.video_codec.clone().unwrap_or_default();
+        let step = Step {
+            width: p.picture.as_ref().map_or(640, |s| s.width),
+            rate: p
                 .picture
                 .as_ref()
-                .and_then(|s| s.pipeline.as_deref())
-                .unwrap_or(DEFAULT_ROW);
-            let row = av.row(name).ok_or_else(|| {
-                failed(format!(
-                    "av_decode: unknown picture.pipeline {name:?}; known: {}",
-                    av.row_names().join(", ")
-                ))
-            })?;
-            let step = Step {
-                width: p.picture.as_ref().map_or(640, |s| s.width),
-                rate: p
-                    .picture
-                    .as_ref()
-                    .map_or(PictureRate::Full, |s| s.rate.clone()),
-            };
-            let codec = p.video_codec.as_deref().unwrap_or_default();
-            let args = picture_args(row, codec, None, &step)
-                .map_err(|e| failed(format!("av_decode: {e}")))?;
-            Some(PictureRun {
-                args,
-                fmp4: matches!(row.output, AvOutput::Fmp4 { .. }),
-                out: outputs[0].clone(),
-                thumb: outputs[1].clone(),
-            })
+                .map_or(PictureRate::Full, |s| s.rate.clone()),
+        };
+        let mut choice = match &trials {
+            Some(t) => t.choose(&codec, named.as_deref(), None),
+            None => Choice {
+                row: named.clone().unwrap_or_else(|| DEFAULT_ROW.into()),
+                device: None,
+            },
+        };
+        let picture = if p.video {
+            Some(picture_run(&av, &choice, &codec, &step, &outputs)?)
         } else {
             None
         };
+        // The service counts on its row and device while it runs there.
+        let mut running = trials
+            .as_ref()
+            .filter(|_| p.video)
+            .map(|t| t.started(&choice));
         let executable = proc::find_handler(&av.programs).ok_or_else(|| {
             let program = av.programs.first().map_or("ffmpeg", String::as_str);
             failed(format!("{program} is not installed"))
@@ -305,7 +357,7 @@ impl Stage for AvDecodeStage {
             Pacer::new(HOLD)
         }));
         let drops = Arc::<InputDrops>::default();
-        let service = Service {
+        let mut service = Service {
             executable,
             av,
             picture,
@@ -317,9 +369,13 @@ impl Stage for AvDecodeStage {
             held: drops.held.clone(),
         };
         let mut programs = service.start().await?;
+        let mut picture_began = tokio::time::Instant::now();
         ctx.note(
             serde_json::json!({"service":{"id":p.service,"name":p.name},"content":"broadcast"}),
         );
+        if p.video {
+            ctx.note(pipeline_note(&choice));
+        }
         let _notes = proc::AbortOnDrop(tokio::spawn(note_tally(
             pacer.clone(),
             drops.clone(),
@@ -329,7 +385,42 @@ impl Stage for AvDecodeStage {
         let mut result = 'feed: loop {
             let frame = tokio::select! {
                 _ = cancel.cancelled() => break Err(StageError::Cancelled),
-                e = programs.exited() => break Err(e),
+                (part, e) = programs.exited() => {
+                    // A placed picture whose device would not take it moves on: the device
+                    // is full at the others, and the next row in the order is tried.
+                    let early = part == Part::Picture
+                        && named.is_none()
+                        && choice.device.is_some()
+                        && picture_began.elapsed() < START_FAIL;
+                    let Some(t) = trials.as_ref().filter(|_| early) else {
+                        break Err(e);
+                    };
+                    drop(running.take());
+                    t.filled(&choice);
+                    let next = t.choose(&codec, None, None);
+                    if next == choice {
+                        break Err(e);
+                    }
+                    eprintln!(
+                        "[av_decode] {} on {}: {e}; the picture moves to {}",
+                        choice.row,
+                        choice.device.as_deref().unwrap_or("the CPU"),
+                        next.row
+                    );
+                    let run = picture_run(&service.av, &next, &codec, &step, &outputs);
+                    service.picture = match run {
+                        Ok(run) => Some(run),
+                        Err(e) => break Err(e),
+                    };
+                    if let Err(e) = programs.restart_picture(&service).await {
+                        break Err(e);
+                    }
+                    choice = next;
+                    running = Some(t.started(&choice));
+                    picture_began = tokio::time::Instant::now();
+                    ctx.note(pipeline_note(&choice));
+                    continue;
+                }
                 f = input.recv() => f,
             };
             let (data, gap) = match frame {

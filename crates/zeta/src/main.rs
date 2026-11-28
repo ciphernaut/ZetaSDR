@@ -70,6 +70,7 @@ async fn main() -> ExitCode {
     let (sources, plugins) = (cli.sources(), cli.plugins.clone());
     let source_positions = cli.source_positions();
     let mut burst_policy = cli.burst_policy();
+    let av_policy = cli.av_policy();
     let state_dir = match cli.state_dir.map_or_else(node_setup::default_state_dir, Ok) {
         Ok(d) => d,
         Err(e) => return fail(&e),
@@ -226,6 +227,7 @@ async fn main() -> ExitCode {
         cli.sets_dir.clone(),
         cli.run_dir.clone(),
         speech.clone(),
+        av_policy,
     )
     .await
     {

@@ -88,6 +88,21 @@ pub struct Cli {
     /// [default: $XDG_CONFIG_HOME/zetasdr/handlers or ~/.config/zetasdr/handlers]
     #[arg(long, global = true, value_name = "PATH")]
     pub handlers_dir: Option<PathBuf>,
+    /// Never open video device DEVICE for pictures, not even to try it: a render node's
+    /// path, a PCI address or a driver name such as nvidia (repeatable)
+    #[arg(long = "av-reserve", global = true, value_name = "DEVICE")]
+    pub av_reserve: Vec<String>,
+    /// Keep picture pipelines on a video device with less than a tenth of its memory free
+    /// in the order (after those on free devices)
+    #[arg(long, global = true)]
+    pub av_busy_ok: bool,
+    /// Put these picture pipelines first in the order, in this order
+    #[arg(long, global = true, value_name = "ROW[,ROW]", value_delimiter = ',')]
+    pub av_prefer: Vec<String>,
+    /// Run no picture pipeline trials, for tests and constrained hosts: the order is
+    /// --av-prefer, then jpeg, each untried
+    #[arg(long, global = true)]
+    pub av_no_trial: bool,
     /// Directory of the operator's themes (one folder each), read after the built-in ones;
     /// a theme with a built-in id replaces it [default: $XDG_CONFIG_HOME/zetasdr/themes or
     /// ~/.config/zetasdr/themes]
@@ -183,6 +198,17 @@ pub struct Cli {
 }
 
 impl Cli {
+    /// The operator's policy over the video devices: `--av-reserve`, `--av-busy-ok`,
+    /// `--av-prefer` and `--av-no-trial`.
+    pub fn av_policy(&self) -> zeta_core::host::AvPolicy {
+        zeta_core::host::AvPolicy {
+            reserve: self.av_reserve.clone(),
+            busy_ok: self.av_busy_ok,
+            prefer: self.av_prefer.clone(),
+            no_trial: self.av_no_trial,
+        }
+    }
+
     /// The burst store's policy: the defaults, with `--bursts-keep-mb` and
     /// `--bursts-keep-days` where given. The store is expired at open only when one of
     /// them was given (the caller also turns that on for `serve` and off for a one-shot

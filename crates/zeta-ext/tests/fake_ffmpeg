@@ -1,0 +1,6 @@
+#!/bin/sh
+# Test stand-in for ffmpeg in the trial's tests (tests/av_trial.rs): see fake_ffmpeg.py. A
+# test copies both files into a directory of its own, so the behaviour and opened files
+# beside the copy ($0.behaviour, $0.opened) are its own. exec keeps the pid, whose CPU time
+# the trial reads.
+exec python3 -I "$(dirname "$0")/fake_ffmpeg.py" "$0" "$@"

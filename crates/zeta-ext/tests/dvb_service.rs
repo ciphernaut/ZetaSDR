@@ -3,11 +3,13 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::broadcast;
 use tokio_util::sync::CancellationToken;
+use zeta_core::modes::av_file;
 use zeta_core::stage::{Stage, StageContext};
 use zeta_core::stream::{Frame, Payload, StreamBus, TransportContainer, VideoFormat, VideoPart};
 use zeta_core::ts_service::TsServiceStage;
 use zeta_core::types::{Provenance, SourceId, Span, StreamKind, Timestamp};
 use zeta_ext::av_decode::AvDecodeStage;
+use zeta_ext::av_trial::{AvPolicy, AvTrials, Device, DeviceSource, TrialsHandle};
 
 const FIXTURE: &[u8] = include_bytes!("../../../modes/fixtures/tv-test.ts");
 const MS: i64 = 1_000_000;
@@ -165,6 +167,20 @@ async fn run_at(
     rate: &str,
     feed: Feed,
 ) -> Run {
+    let stage = AvDecodeStage::default();
+    run_stage(stage, service, video, audio_pid, pipeline, rate, feed).await
+}
+
+/// As [`run_at`], on `stage`.
+async fn run_stage(
+    stage: AvDecodeStage,
+    service: u16,
+    video: bool,
+    audio_pid: Option<u16>,
+    pipeline: Option<&str>,
+    rate: &str,
+    feed: Feed,
+) -> Run {
     let bus = Arc::new(StreamBus::new(512));
     let source = SourceId("tv-test".into());
     let prov = Provenance {
@@ -223,7 +239,7 @@ async fn run_at(
         .collect();
     outputs.push(register(StreamKind::Event));
     let decoder = tokio::spawn(async move {
-        AvDecodeStage::default()
+        stage
             .run(args, vec![decoder_rx], outputs, sender, cancel, ctx)
             .await
     });
@@ -918,4 +934,169 @@ async fn the_compressed_rows_at_half_rate_key_each_second() {
             );
         }
     }
+}
+
+/// Render nodes as a test names them, never opened by the test's node.
+struct Cards(Vec<Device>);
+
+impl DeviceSource for Cards {
+    fn devices(&self) -> Vec<Device> {
+        self.0.clone()
+    }
+    fn memory(&self, _: &Device) -> Option<(u64, u64)> {
+        None
+    }
+    fn open(&self, _: &Device) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// A stage placing pictures by `trials`.
+fn placed_by(trials: Arc<AvTrials>) -> AvDecodeStage {
+    let handle = TrialsHandle::default();
+    handle.set(trials);
+    AvDecodeStage::default().with_trials(handle)
+}
+
+/// The `pipeline` notes the decoder made, in order.
+fn pipelines(run: &Run) -> Vec<serde_json::Value> {
+    run.notes
+        .iter()
+        .filter_map(|n| n.get("pipeline").cloned())
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_placed_picture_whose_device_fails_moves_to_the_next_row() {
+    if no_ffmpeg() {
+        return;
+    }
+    // A render node no host has: the vaapi row fails at once on it.
+    let card = Device {
+        path: "/dev/dri/renderD250".into(),
+        driver: "amdgpu".into(),
+        pci: None,
+        group: None,
+    };
+    let policy = AvPolicy {
+        prefer: vec!["vaapi".into()],
+        no_trial: true,
+        ..AvPolicy::default()
+    };
+    let trials = AvTrials::with_devices(
+        Arc::new(av_file::builtin().clone()),
+        policy,
+        None,
+        Arc::new(Cards(vec![card])),
+    );
+    let run = run_stage(
+        placed_by(trials.clone()),
+        1,
+        true,
+        Some(257),
+        None,
+        "full",
+        Feed::SecondBursts,
+    )
+    .await;
+    assert_eq!(
+        pipelines(&run),
+        [
+            serde_json::json!({"row": "vaapi", "device": "/dev/dri/renderD250"}),
+            serde_json::json!({"row": "jpeg", "device": null}),
+        ],
+        "{:?}",
+        run.notes
+    );
+    // The pictures are the jpeg row's from its start (the fixture's first second or two went to
+    // the program that failed, and the next starts at a key picture), and the sound went on.
+    assert!(run.pictures.len() > 25, "{} pictures", run.pictures.len());
+    let is_jpeg = |g: &Got| match &g.frame.payload {
+        Payload::Video { format, .. } => *format == VideoFormat::Jpeg,
+        _ => false,
+    };
+    assert!(run.pictures.iter().all(is_jpeg));
+    assert!(run.sound.len() > 150, "{} sound frames", run.sound.len());
+    // The card is full at none, until the next trial; nothing runs on it.
+    let record = trials.record();
+    let vaapi = record.pipelines.iter().find(|p| p.row == "vaapi").unwrap();
+    assert_eq!((vaapi.running, vaapi.full_at), (0, Some(0)));
+}
+
+/// The decode time of the first fragment after `init`, in nanoseconds.
+async fn first_decode_ns(init: &[u8], piece: &[u8]) -> u64 {
+    let bytes = [init, piece].concat();
+    let mut r = &bytes[..];
+    let mut timescale = 0;
+    while let Some(s) = zeta_ext::fmp4::next_segment(&mut r, &mut timescale)
+        .await
+        .unwrap()
+    {
+        if let zeta_ext::fmp4::Segment::Media(f) = s {
+            return f.decode_ns;
+        }
+    }
+    panic!("no fragment")
+}
+
+/// The vaapi row on a card this account may open: set `ZETA_TEST_VAAPI=1` to run it (the
+/// node's own account on a host with a VAAPI card; skipped otherwise). The NVIDIA cards are
+/// reserved, so only a render node of another driver is used.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_vaapi_row_on_a_card_publishes_an_init_then_keyed_fragments() {
+    if no_ffmpeg() {
+        return;
+    }
+    if std::env::var_os("ZETA_TEST_VAAPI").is_none() {
+        eprintln!("skipped: ZETA_TEST_VAAPI is not set");
+        return;
+    }
+    let policy = AvPolicy {
+        reserve: vec!["nvidia".into()],
+        no_trial: true,
+        ..AvPolicy::default()
+    };
+    let trials = AvTrials::new(Arc::new(av_file::builtin().clone()), policy, None);
+    let run = run_stage(
+        placed_by(trials),
+        1,
+        true,
+        Some(257),
+        Some("vaapi"),
+        "full",
+        Feed::SecondBursts,
+    )
+    .await;
+    let noted = pipelines(&run);
+    eprintln!("vaapi: {noted:?}");
+    assert_eq!(noted.len(), 1, "{:?}", run.notes);
+    assert_eq!(noted[0]["row"], "vaapi");
+    assert_compressed("vaapi", &run, "avc1.");
+    let Payload::Video { frame: init, .. } = &run.pictures[0].frame.payload else {
+        panic!("an init first")
+    };
+    let Payload::Video { frame: first, .. } = &run.pictures[1].frame.payload else {
+        panic!("a piece after it")
+    };
+    // The broadcast's own timestamps are kept to the fragments.
+    let at = first_decode_ns(init, first).await;
+    eprintln!("vaapi: first fragment at {:.3} s", at as f64 / 1e9);
+    assert!(at > 1_000_000_000, "first fragment at {at} ns");
+    let keys = run
+        .pictures
+        .iter()
+        .skip(1)
+        .filter(|g| piece(g).0 == VideoPart::Key)
+        .count();
+    eprintln!(
+        "vaapi: {} pieces, {keys} keys, {} thumbnails",
+        run.pictures.len() - 1,
+        run.thumbs.len()
+    );
+    assert!(keys >= 4, "{keys} keys");
+    assert!(
+        (6..=10).contains(&run.thumbs.len()),
+        "{} thumbnails",
+        run.thumbs.len()
+    );
 }

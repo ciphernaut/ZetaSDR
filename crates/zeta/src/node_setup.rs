@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use zeta_core::bursts::BurstPolicy;
 use zeta_core::classify::StubClassifier;
+use zeta_core::host::AvPolicy;
 use zeta_core::knowledge::StaticKnowledge;
 use zeta_core::modes::{Install, ModeRegistry, ModeState};
 use zeta_core::node::{Node, NodeConfig};
@@ -19,6 +20,7 @@ use zeta_core::port::Port;
 use zeta_core::stage::{Backend, PassthroughStage, StageRegistry};
 use zeta_core::stream_in::StreamInStage;
 use zeta_core::types::{Hz, SourceId, SourcePosition};
+use zeta_ext::av_trial::{AvTrials, TrialsHandle};
 use zeta_ext::{ExternalDecodeStage, ModesHandle};
 use zeta_plugin::host::PluginCommand;
 use zeta_source_file::{FileOpts, FileSource};
@@ -64,13 +66,24 @@ pub fn registry(
     modes: &ModesHandle,
     run_dir: Option<&Path>,
 ) -> StageRegistry {
+    registry_with(speech, modes, &TrialsHandle::default(), run_dir)
+}
+
+/// [`registry`] whose `av_decode` places a picture that names no row by the trials
+/// `trials` will hold (set once the rows are loaded: see [`open`]).
+pub fn registry_with(
+    speech: Option<Arc<dyn SpeechBackend>>,
+    modes: &ModesHandle,
+    trials: &TrialsHandle,
+    run_dir: Option<&Path>,
+) -> StageRegistry {
     let mut registry = StageRegistry::new();
     registry.register(Arc::new(PassthroughStage::new()));
     registry.register(Arc::new(StreamInStage::new()));
     registry.register(Arc::new(zeta_core::ts_service::TsServiceStage::default()));
-    registry.register(Arc::new(zeta_ext::av_decode::AvDecodeStage::deferred(
-        modes.clone(),
-    )));
+    registry.register(Arc::new(
+        zeta_ext::av_decode::AvDecodeStage::deferred(modes.clone()).with_trials(trials.clone()),
+    ));
     registry.register(Arc::new(PacketCaptureStage::new()));
     zeta_dsp::register_all(&mut registry);
     registry.register(Arc::new(TranscribeStage::new(speech, TRANSCRIBE_TIMEOUT)));
@@ -362,9 +375,10 @@ async fn with_plugins(
     plugins: &[PluginSpec],
     speech: Option<Arc<dyn SpeechBackend>>,
     modes: &ModesHandle,
+    trials: &TrialsHandle,
     run_dir: &Path,
 ) -> Result<StageRegistry, String> {
-    let mut reg = registry(speech, modes, Some(run_dir));
+    let mut reg = registry_with(speech, modes, trials, Some(run_dir));
     for p in plugins {
         if reg.spec(&p.kind).is_some() {
             return Err(format!(
@@ -461,16 +475,20 @@ pub async fn open(
     sets_dir: Option<PathBuf>,
     run_dir: Option<PathBuf>,
     speech: Option<Arc<dyn SpeechBackend>>,
+    av: AvPolicy,
 ) -> Result<(Node, RemotePorts), String> {
-    let (registry, modes, modes_dir, handlers_dir) = load_modes(
+    let trials = TrialsHandle::default();
+    let (registry, modes, modes_dir, handlers_dir) = load_modes_with(
         &state_dir,
         run_dir,
         plugins,
         speech,
         modes_dir,
         handlers_dir,
+        &trials,
     )
     .await?;
+    trials.set(open_trials(&modes, av, &state_dir, resume));
     let themes = load_themes(themes_dir);
     let (node, remotes) = open_with(
         state_dir,
@@ -493,6 +511,25 @@ pub async fn open(
         eprintln!("{line}");
     }
     Ok((node, remotes))
+}
+
+/// The trials of the rows `modes` holds under the operator's policy `av`, cached in
+/// `state_dir`: run in the background now for `serve` (`resume`); a one-shot only reads
+/// the cache (else its pictures run on `jpeg` unless they name a row). A row `--av-prefer`
+/// names that the rows lack is reported on stderr.
+fn open_trials(modes: &ModesHandle, av: AvPolicy, state_dir: &Path, resume: bool) -> Arc<AvTrials> {
+    let rows = Arc::new(modes.get().map(|m| m.av().clone()).unwrap_or_default());
+    for name in av.prefer.iter().filter(|n| rows.row(n).is_none()) {
+        eprintln!(
+            "zeta: --av-prefer: no picture pipeline {name}; known: {}",
+            rows.row_names().join(", ")
+        );
+    }
+    let trials = AvTrials::new(rows, av, Some(state_dir.to_path_buf()));
+    if resume {
+        trials.start();
+    }
+    trials
 }
 
 /// The themes (`--themes-dir`, else [`zeta_core::themes::default_operator_dir`]) over the
@@ -522,9 +559,33 @@ pub async fn load_modes(
     modes_dir: Option<PathBuf>,
     handlers_dir: Option<PathBuf>,
 ) -> Result<(StageRegistry, ModesHandle, Option<PathBuf>, Option<PathBuf>), String> {
+    let trials = TrialsHandle::default();
+    load_modes_with(
+        state_dir,
+        run_dir,
+        plugins,
+        speech,
+        modes_dir,
+        handlers_dir,
+        &trials,
+    )
+    .await
+}
+
+/// [`load_modes`] with the registry's `av_decode` placing pictures by the trials `trials`
+/// will hold.
+async fn load_modes_with(
+    state_dir: &Path,
+    run_dir: Option<PathBuf>,
+    plugins: &[PluginSpec],
+    speech: Option<Arc<dyn SpeechBackend>>,
+    modes_dir: Option<PathBuf>,
+    handlers_dir: Option<PathBuf>,
+    trials: &TrialsHandle,
+) -> Result<(StageRegistry, ModesHandle, Option<PathBuf>, Option<PathBuf>), String> {
     let handle = ModesHandle::default();
     let run_dir = run_dir.unwrap_or_else(|| state_dir.join("run"));
-    let registry = with_plugins(plugins, speech, &handle, &run_dir).await?;
+    let registry = with_plugins(plugins, speech, &handle, trials, &run_dir).await?;
     // The rows validate against every stage (`external_decode` and the plugins
     // included); program rows are probed after the plugins, and the registry is finished
     // before the stages and the node share it.

@@ -66,6 +66,75 @@
       ],
       "proven": true,
       "notes": "VP9 on the CPU: realtime, no look-ahead (-lag-in-frames 0, else libvpx holds about a second), a key picture each second, one fragment per picture."
+    },
+    {
+      "name": "vaapi",
+      "device": "drm_render",
+      "needs": {
+        "hwaccels": ["vaapi"],
+        "encoders": ["h264_vaapi", "mjpeg"],
+        "filters": ["deinterlace_vaapi", "scale_vaapi", "setsar", "select", "fps", "hwdownload", "format"]
+      },
+      "output": { "fmp4": "h264" },
+      "input": {
+        "*": ["$skip", "-hwaccel", "vaapi", "-hwaccel_device", "$device", "-hwaccel_output_format", "vaapi"]
+      },
+      "picture": [
+        "-map", "0:v:0", "-vf", "deinterlace_vaapi,scale_vaapi=w=$width:h=trunc(ow/dar/2)*2,setsar=1$select",
+        "-fps_mode", "vfr",
+        "-c:v", "h264_vaapi", "-bf", "0", "-g", "$key_interval", "-b:v", "$bitrate",
+        "-avoid_negative_ts", "disabled", "-use_editlist", "0",
+        "-f", "mp4", "-movflags", "frag_every_frame+empty_moov+default_base_moof+frag_discont",
+        "pipe:1"
+      ],
+      "thumb": [
+        "-map", "0:v:0", "-vf", "fps=2,scale_vaapi=w=120:h=trunc(ow/dar/2)*2,hwdownload,format=nv12,setsar=1",
+        "-c:v", "mjpeg", "-threads", "1", "-q:v", "7",
+        "-f", "mpjpeg", "tcp://$thumb_address"
+      ],
+      "proven": true,
+      "notes": "Decode, deinterlace, scale and encode all on a render node's card (VAAPI serves AMD and Intel cards alike); measured on the field host's AMD card on 2026-11-28 at 0.03 of a core and 16 times real time on a 1080-line H.264 source by hand, and by the node's trial at 0.02 of a core and 14 times (H.264) and 8 times (MPEG-2) real time at 1080 lines. Its first picture is the broadcast's third (the card's deinterlacer gives none for the first two), 80 ms after the CPU rows' first. The height follows the display aspect (ow/dar, then setsar=1) as the CPU rows do, so a 16:9 576-line broadcast gives 640x360, where h=-2 gave 640x512. The row has its own thumb: the card's frames are not in the CPU's memory, so the file's thumb (yadif on the CPU) fails at once; here they are cut to 2 a second and scaled on the card, then brought down (hwdownload) for the JPEG encoder. A codec the card cannot decode falls back to the CPU and the card's filters refuse its frames: the trial records that per source."
+    },
+    {
+      "name": "nvenc",
+      "device": "nvidia",
+      "needs": { "encoders": ["h264_nvenc"], "filters": ["yadif", "scale", "setsar", "select", "format"] },
+      "output": { "fmp4": "h264" },
+      "input": { "*": ["$skip"] },
+      "picture": [
+        "-map", "0:v:0", "-vf", "yadif,scale=$width:trunc(ow/dar/2)*2,setsar=1$select,format=nv12",
+        "-fps_mode", "vfr",
+        "-c:v", "h264_nvenc", "-preset", "p1", "-tune", "ll", "-zerolatency", "1",
+        "-bf", "0", "-g", "$key_interval", "-b:v", "$bitrate",
+        "-avoid_negative_ts", "disabled", "-use_editlist", "0",
+        "-f", "mp4", "-movflags", "frag_every_frame+empty_moov+default_base_moof+frag_discont",
+        "pipe:1"
+      ],
+      "proven": false,
+      "notes": "Unproven: written from FFmpeg's documentation of h264_nvenc, not yet run on a host. Decodes and deinterlaces on the CPU, and the encoder takes the frames up to the card itself. It cannot name its card ($device is a render node, NVENC takes a CUDA index), so the node runs it only when no NVIDIA device is reserved. To check: that it opens (a driver's session limit shows as a start that fails), -bf 0 and -zerolatency give no reordered pictures, the output is avc1 in fragmented MP4 with a key picture each second, and the CPU it takes against x264's."
+    },
+    {
+      "name": "qsv",
+      "device": "drm_render",
+      "needs": {
+        "hwaccels": ["qsv", "vaapi"],
+        "encoders": ["h264_qsv"],
+        "filters": ["yadif", "scale", "setsar", "select", "format", "hwupload"]
+      },
+      "output": { "fmp4": "h264" },
+      "input": {
+        "*": ["$skip", "-init_hw_device", "vaapi=va:$device", "-init_hw_device", "qsv=qs@va", "-filter_hw_device", "qs"]
+      },
+      "picture": [
+        "-map", "0:v:0", "-vf", "yadif,scale=$width:trunc(ow/dar/2)*2,setsar=1$select,format=nv12,hwupload=extra_hw_frames=16",
+        "-fps_mode", "vfr",
+        "-c:v", "h264_qsv", "-preset", "veryfast", "-bf", "0", "-g", "$key_interval", "-b:v", "$bitrate",
+        "-avoid_negative_ts", "disabled", "-use_editlist", "0",
+        "-f", "mp4", "-movflags", "frag_every_frame+empty_moov+default_base_moof+frag_discont",
+        "pipe:1"
+      ],
+      "proven": false,
+      "notes": "Unproven: written from FFmpeg's QSV documentation (a QSV device derived from the VAAPI one on the render node), not yet run on a host. Decodes and deinterlaces on the CPU and uploads to the card. Needs an Intel card and its media driver; on another make it fails at once, which the trial records. To check: that it opens, -bf 0 gives no reordered pictures, the output is avc1 in fragmented MP4 with a key picture each second, and the CPU it takes against the vaapi row's on the same card."
     }
   ]
 }

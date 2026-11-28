@@ -42,6 +42,7 @@ pub async fn run(
     speech: Option<Arc<dyn SpeechBackend>>,
     knowledge_acma: Option<crate::sources::AcmaFlag>,
     registers_dir: Option<PathBuf>,
+    av: zeta_core::host::AvPolicy,
 ) -> ExitCode {
     let request = match read_request(args.request.as_deref()) {
         Ok(r) => r,
@@ -96,6 +97,7 @@ pub async fn run(
                 sets_dir,
                 run_dir,
                 speech,
+                av,
             );
             let (node, remotes) = match opened.await {
                 Ok((n, r)) => (Arc::new(n), r),

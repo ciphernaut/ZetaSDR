@@ -73,29 +73,74 @@ async fn listing(path: &Path, flag: &str) -> Result<String, String> {
     answer.map_err(|_| format!("ffmpeg {flag} did not answer within 2 s"))?
 }
 
+/// What the program says it has: its version line's program and version (`ffmpeg 6.1.1`),
+/// and the names of its listings.
+pub(crate) struct Listings {
+    pub(crate) version: String,
+    pub(crate) decoders: HashSet<String>,
+    pub(crate) encoders: HashSet<String>,
+    pub(crate) filters: HashSet<String>,
+    pub(crate) hwaccels: HashSet<String>,
+    pub(crate) muxers: HashSet<String>,
+    pub(crate) demuxers: HashSet<String>,
+}
+
+/// The names of a listing whose lines are a flags column, then the name (`-decoders`,
+/// `-encoders`, `-filters`, `-muxers`, `-demuxers`; `mp4,m4a` names two).
+fn names(s: &str) -> HashSet<String> {
+    s.lines()
+        .filter_map(|l| l.split_whitespace().nth(1))
+        .flat_map(|s| s.split(','))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The names of `-hwaccels`: a heading, then one name a line.
+fn methods(s: &str) -> HashSet<String> {
+    s.lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.ends_with(':'))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// `ffmpeg 6.1.1` from `ffmpeg version 6.1.1 Copyright ...`; the first line as it is
+/// otherwise.
+fn version_of(s: &str) -> String {
+    let line = s.lines().next().unwrap_or_default().trim();
+    match line.split_whitespace().collect::<Vec<_>>().as_slice() {
+        [program, "version", version, ..] => format!("{program} {version}"),
+        _ => line.to_owned(),
+    }
+}
+
+/// The program's listings, each asked with a bound of 2 s.
+pub(crate) async fn listings(path: &Path) -> Result<Listings, String> {
+    Ok(Listings {
+        version: version_of(&listing(path, "-version").await?),
+        decoders: names(&listing(path, "-decoders").await?),
+        encoders: names(&listing(path, "-encoders").await?),
+        filters: names(&listing(path, "-filters").await?),
+        hwaccels: methods(&listing(path, "-hwaccels").await?),
+        muxers: names(&listing(path, "-muxers").await?),
+        demuxers: names(&listing(path, "-demuxers").await?),
+    })
+}
+
 async fn probe(path: &Path) -> Result<HashSet<String>, String> {
-    let _version = listing(path, "-version").await?;
-    let names = |s: String| -> HashSet<String> {
-        s.lines()
-            .filter_map(|l| l.split_whitespace().nth(1))
-            .flat_map(|s| s.split(','))
-            .map(str::to_owned)
-            .collect()
-    };
-    let decoders = names(listing(path, "-decoders").await?);
-    for (flag, required) in [
-        ("-demuxers", &["mpegts"][..]),
+    let found = listings(path).await?;
+    for (flag, names, required) in [
+        ("-demuxers", &found.demuxers, &["mpegts"][..]),
         // `mpjpeg` carries the thumbnails.
-        ("-muxers", &["mp4", "mov", "mpjpeg"][..]),
-        ("-encoders", &["mjpeg", "pcm_s16le"][..]),
-        ("-filters", &["scale", "yadif"][..]),
+        ("-muxers", &found.muxers, &["mp4", "mov", "mpjpeg"][..]),
+        ("-encoders", &found.encoders, &["mjpeg", "pcm_s16le"][..]),
+        ("-filters", &found.filters, &["scale", "yadif"][..]),
     ] {
-        let found = names(listing(path, flag).await?);
-        if let Some(missing) = required.iter().find(|n| !found.contains(**n)) {
+        if let Some(missing) = required.iter().find(|n| !names.contains(**n)) {
             return Err(format!("ffmpeg {flag} lacks {missing}"));
         }
     }
-    Ok(decoders)
+    Ok(found.decoders)
 }
 
 type Cache = Option<(Option<ProgramStamp>, Arc<Decoder>)>;
@@ -125,4 +170,36 @@ pub(crate) async fn installed() -> Arc<Decoder> {
     });
     *cache = Some((stamp, decoder.clone()));
     decoder
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_listings_are_read_by_their_shape() {
+        let encoders = "Encoders:\n V..... = Video\n ------\n V....D libx264              libx264 H.264\n V..... h264_vaapi           H.264/AVC (VAAPI) (codec h264)\n";
+        assert_eq!(
+            names(encoders),
+            ["=", "libx264", "h264_vaapi"]
+                .into_iter()
+                .map(String::from)
+                .collect()
+        );
+        let muxers = "File formats:\n --\n  E mp4             MP4 (MPEG-4 Part 14)\n  E mov,mp4,m4a     QuickTime\n";
+        assert!(names(muxers).contains("m4a") && names(muxers).contains("mov"));
+        let hwaccels = "Hardware acceleration methods:\nvdpau\ncuda\nvaapi\n\n";
+        assert_eq!(
+            methods(hwaccels),
+            ["vdpau", "cuda", "vaapi"]
+                .into_iter()
+                .map(String::from)
+                .collect()
+        );
+        assert_eq!(
+            version_of("ffmpeg version 6.1.1-3ubuntu5 Copyright (c) 2000-2023\nbuilt with"),
+            "ffmpeg 6.1.1-3ubuntu5"
+        );
+        assert_eq!(version_of("odd"), "odd");
+    }
 }

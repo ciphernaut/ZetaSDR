@@ -12,6 +12,7 @@ pub mod classify;
 pub mod cut;
 pub mod emission;
 pub mod graph;
+pub mod host;
 pub mod job;
 pub mod knowledge;
 pub mod learned;

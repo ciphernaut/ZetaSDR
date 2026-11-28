@@ -91,6 +91,11 @@ pub struct AvRow {
     pub input: BTreeMap<String, Vec<String>>,
     /// Arguments after the transport's `-i`: the stream, filters, encoder and output.
     pub picture: Vec<String>,
+    /// The row's own thumbnail output, naming `$thumb_address`, in place of the file's
+    /// `thumb`: for a row whose decoded pictures are not in the CPU's memory (a device's
+    /// frames, which the file's CPU filters cannot take). Empty takes the file's.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub thumb: Vec<String>,
     /// `false` for a row written from the program's documentation, not yet run on a host.
     pub proven: bool,
     /// Why its arguments are as they are, for people.
@@ -213,7 +218,7 @@ pub fn is_av_file(text: &str) -> bool {
 /// capitals or digits is one of none), `$skip` a whole argument and `$select` part of
 /// one, `$device` only in a row that opens a device, the row named [`DEFAULT_ROW`] giving
 /// `jpeg` (it is the floor every host has, so an operator's row of that name cannot take
-/// it away), and `sound` and `thumb`, when given, naming their address.
+/// it away), and `sound`, `thumb` and a row's `thumb`, when given, naming their address.
 pub fn parse_av_file(text: &str) -> Result<AvFile, String> {
     let file: AvFile = serde_json::from_str(text).map_err(|e| e.to_string())?;
     if !is_id(&file.id) {
@@ -223,13 +228,7 @@ pub fn parse_av_file(text: &str) -> Result<AvFile, String> {
         ("sound", &file.sound, &SOUND_PLACEHOLDERS),
         ("thumb", &file.thumb, &THUMB_PLACEHOLDERS),
     ] {
-        check_args(at, args, allowed)?;
-        if !args.is_empty() && !args.iter().any(|a| !scan(a).is_empty()) {
-            return Err(format!(
-                "{at}: no ${}, the address its output is read from",
-                allowed[0]
-            ));
-        }
+        check_address(at, args, allowed)?;
     }
     let mut names = BTreeSet::new();
     for row in &file.pipelines {
@@ -247,6 +246,7 @@ pub fn parse_av_file(text: &str) -> Result<AvFile, String> {
             check_args(&format!("{at}: input {codec}"), args, &ROW_PLACEHOLDERS)?;
         }
         check_args(&format!("{at}: picture"), &row.picture, &ROW_PLACEHOLDERS)?;
+        check_address(&format!("{at}: thumb"), &row.thumb, &THUMB_PLACEHOLDERS)?;
         let uses_device = row
             .input
             .values()
@@ -269,6 +269,19 @@ pub fn parse_av_file(text: &str) -> Result<AvFile, String> {
         }
     }
     Ok(file)
+}
+
+/// `args` name only the placeholders of `allowed` ([`check_args`]) and, when given, the
+/// first of them: the address their output is read from.
+fn check_address(at: &str, args: &[String], allowed: &[&str]) -> Result<(), String> {
+    check_args(at, args, allowed)?;
+    if !args.is_empty() && !args.iter().any(|a| !scan(a).is_empty()) {
+        return Err(format!(
+            "{at}: no ${}, the address its output is read from",
+            allowed[0]
+        ));
+    }
+    Ok(())
 }
 
 fn is_id(s: &str) -> bool {
@@ -449,7 +462,10 @@ mod tests {
         ]));
         let (_d, reg) = load(&[("mine.json", &mine)]);
         let av = reg.av();
-        assert_eq!(names(av), ["jpeg", "x264", "vp9", "h264_mine"]);
+        assert_eq!(
+            names(av),
+            ["jpeg", "x264", "vp9", "vaapi", "nvenc", "qsv", "h264_mine"]
+        );
         assert_eq!(
             av.row("jpeg").unwrap().picture,
             ["-map", "0:v:0", "-c:v", "mjpeg", "pipe:1"]
@@ -574,8 +590,17 @@ mod tests {
     #[test]
     fn the_built_in_compressed_rows_are_there() {
         let av = builtin();
-        assert_eq!(av.row_names(), ["jpeg", "x264", "vp9"]);
-        for (name, codec) in [("x264", "h264"), ("vp9", "vp9")] {
+        assert_eq!(
+            av.row_names(),
+            ["jpeg", "x264", "vp9", "vaapi", "nvenc", "qsv"]
+        );
+        for (name, codec, device, proven) in [
+            ("x264", "h264", DeviceClass::None, true),
+            ("vp9", "vp9", DeviceClass::None, true),
+            ("vaapi", "h264", DeviceClass::DrmRender, true),
+            ("nvenc", "h264", DeviceClass::Nvidia, false),
+            ("qsv", "h264", DeviceClass::DrmRender, false),
+        ] {
             let row = av.row(name).unwrap();
             assert_eq!(
                 row.output,
@@ -583,7 +608,32 @@ mod tests {
                     codec: codec.into()
                 }
             );
-            assert!(row.proven && row.device == DeviceClass::None, "{name}");
+            assert_eq!((row.device, row.proven), (device, proven), "{name}");
+            // A row written from the documentation says what to check.
+            assert!(proven || row.notes.is_some(), "{name}");
         }
+        // The card's frames are not in the CPU's memory: its thumbnails come down first.
+        let vaapi = av.row("vaapi").unwrap();
+        assert!(vaapi.thumb.iter().any(|a| a.contains("hwdownload")));
+        assert_eq!(vaapi.thumb.last().unwrap(), "tcp://$thumb_address");
+        // The CPU rows take the file's.
+        assert!(av.row("x264").unwrap().thumb.is_empty());
+    }
+
+    #[test]
+    fn a_rows_thumb_names_its_address() {
+        let mut r = row("x", &["pipe:1"]);
+        r["thumb"] = serde_json::json!(["-map", "0:v:0", "-f", "mpjpeg", "pipe:2"]);
+        let e = parse_av_file(&operator_file(serde_json::json!([r.clone()]))).unwrap_err();
+        assert!(
+            e.contains("row x: thumb") && e.contains("$thumb_address"),
+            "{e}"
+        );
+        r["thumb"] = serde_json::json!(["-vf", "scale=$width:-2", "tcp://$thumb_address"]);
+        let e = parse_av_file(&operator_file(serde_json::json!([r.clone()]))).unwrap_err();
+        assert!(e.contains("row x: thumb") && e.contains("$width"), "{e}");
+        r["thumb"] = serde_json::json!(["-f", "mpjpeg", "tcp://$thumb_address"]);
+        let file = parse_av_file(&operator_file(serde_json::json!([r]))).unwrap();
+        assert_eq!(file.pipelines[0].thumb.len(), 3);
     }
 }

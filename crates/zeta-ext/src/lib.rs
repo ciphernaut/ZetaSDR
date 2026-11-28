@@ -10,6 +10,7 @@ pub mod adsb;
 pub mod av_decode;
 mod av_probe;
 pub mod av_rows;
+pub mod av_trial;
 pub mod external;
 pub mod fmp4;
 pub mod mcp_client;

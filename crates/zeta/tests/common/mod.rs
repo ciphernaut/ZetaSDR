@@ -55,6 +55,9 @@ impl ServeProc {
             .arg(dir.join("state"))
             .arg("--source-file")
             .arg(format!("tone={}", meta.display()))
+            // No picture pipeline trials: they would run the host's own ffmpeg on its
+            // devices at each start (they are tested on their own, in zeta-ext).
+            .arg("--av-no-trial")
             .args(extra)
             .args(["serve", "--listen", "127.0.0.1:0", "--secret", secret])
             .args(serve_extra)

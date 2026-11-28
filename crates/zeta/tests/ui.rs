@@ -1397,6 +1397,10 @@ impl Nodes {
             dir.path(),
             SECRET,
             &[
+                // `--av-no-trial` (the helper's) and jpeg first: a service's picture stays
+                // on JPEG unless a scenario names its row.
+                "--av-prefer",
+                "jpeg",
                 "--knowledge-acma",
                 &register,
                 "--modes-dir",

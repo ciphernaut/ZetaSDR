@@ -121,12 +121,18 @@ pub fn sound_args(file: &AvFile, pid: u16, address: &str) -> Vec<String> {
     args
 }
 
-/// The thumbnail output's arguments, its output at `address` (a loopback `host:port`):
-/// the file's `thumb` with `$thumb_address` filled, to follow the picture's own output as a
-/// second output of the picture program. Empty when the file has no `thumb`.
-pub fn thumb_args(file: &AvFile, address: &str) -> Vec<String> {
-    // The file was checked at load: `$thumb_address` is its thumb's only placeholder.
-    file.thumb
+/// The thumbnail output's arguments for `row`, its output at `address` (a loopback
+/// `host:port`): the row's own `thumb`, else the file's, with `$thumb_address` filled, to
+/// follow the picture's own output as a second output of the picture program. Empty when
+/// neither has one.
+pub fn thumb_args(file: &AvFile, row: &AvRow, address: &str) -> Vec<String> {
+    let thumb = if row.thumb.is_empty() {
+        &file.thumb
+    } else {
+        &row.thumb
+    };
+    // The file was checked at load: `$thumb_address` is a thumb's only placeholder.
+    thumb
         .iter()
         .map(|a| a.replace("$thumb_address", address))
         .collect()
@@ -288,11 +294,54 @@ mod tests {
 
     #[test]
     fn the_thumb_follows_the_picture_at_its_address() {
-        let thumb = thumb_args(av_file::builtin(), "127.0.0.1:40124");
+        let av = av_file::builtin();
+        let thumb = thumb_args(av, &jpeg(), "127.0.0.1:40124");
         assert_eq!(&thumb[..2], ["-map", "0:v:0"]);
         assert_eq!(thumb.last().unwrap(), "tcp://127.0.0.1:40124");
         assert!(thumb.windows(2).any(|w| w == ["-f", "mpjpeg"]), "{thumb:?}");
         assert!(thumb.iter().all(|a| !a.contains('$')), "{thumb:?}");
+        // A row of its own thumb takes it: the card's pictures come down first.
+        let vaapi = thumb_args(av, av.row("vaapi").unwrap(), "127.0.0.1:40124");
+        assert_ne!(vaapi, thumb);
+        assert!(vaapi.iter().any(|a| a.contains("hwdownload")), "{vaapi:?}");
+        assert_eq!(vaapi.last().unwrap(), "tcp://127.0.0.1:40124");
+    }
+
+    #[test]
+    fn the_vaapi_row_opens_its_device_and_encodes_on_it() {
+        let av = av_file::builtin();
+        let row = av.row("vaapi").unwrap();
+        let device = "/dev/dri/renderD129";
+        for codec in ["h264", "mpeg2video", ""] {
+            let args = picture_args(row, codec, Some(device), &at(PictureRate::Full)).unwrap();
+            let after = |flag: &str| {
+                let i = args.iter().position(|a| a == flag).unwrap();
+                args[i + 1].as_str()
+            };
+            assert_eq!(after("-hwaccel"), "vaapi");
+            assert_eq!(after("-hwaccel_device"), device);
+            assert_eq!(after("-hwaccel_output_format"), "vaapi");
+            assert!(
+                args.iter().position(|a| a == "-hwaccel").unwrap()
+                    < args.iter().position(|a| a == "-i").unwrap()
+            );
+            assert_eq!(
+                after("-vf"),
+                "deinterlace_vaapi,scale_vaapi=w=640:h=trunc(ow/dar/2)*2,setsar=1"
+            );
+            assert_eq!(after("-c:v"), "h264_vaapi");
+            assert_eq!(after("-bf"), "0");
+            assert_eq!(after("-g"), "25");
+            assert_eq!(after("-b:v"), "800000");
+            assert_eq!(args.last().unwrap(), "pipe:1");
+        }
+        // Without a device it is refused, naming the row.
+        let e = picture_args(row, "h264", None, &at(PictureRate::Full)).unwrap_err();
+        assert!(e.contains("vaapi") && e.contains("device"), "{e}");
+        // The keys step skips on the decoder, before the transport.
+        let keys = picture_args(row, "h264", Some(device), &at(PictureRate::Keys)).unwrap();
+        assert!(keys.windows(2).any(|w| w == ["-skip_frame", "nokey"]));
+        assert!(keys.windows(2).any(|w| w == ["-g", "1"]));
     }
 
     #[test]

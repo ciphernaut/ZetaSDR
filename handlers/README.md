@@ -105,6 +105,9 @@ and from `--handlers-dir` alike.
   - `input`: by the source's codec (`h264`, `mpeg2video`, as the multiplex's service list names
     it), the arguments placed before the transport's `-i`; `"*"` for any codec not named;
   - `picture`: the arguments after it: the stream, filters, encoder and output;
+  - `thumb` (optional): the row's own thumbnail output, in place of the file's, for a row
+    whose decoded pictures stay on a card (the file's CPU filters cannot take them; the
+    `vaapi` row scales its thumbnails on the card and brings them down with `hwdownload`);
   - `proven`: `false` for a row written from the program's documentation and not yet run;
   - `notes` (optional): why its arguments are as they are.
 
@@ -132,8 +135,43 @@ Any other `$name` in a row (`$Width` and `$rate2` included: a name is letters, d
 and only these lower-case ones are placeholders) breaks the file at load, naming the row and
 the placeholder; so does one of `sound`'s or `thumb`'s other than its own address.
 
-The embedded rows are `jpeg`, `x264` (H.264 by `libx264`) and `vp9` (by `libvpx-vp9`), all on
-the CPU.
+The embedded rows are `jpeg`, `x264` (H.264 by `libx264`) and `vp9` (by `libvpx-vp9`) on
+the CPU, `vaapi` (decode, deinterlace, scale and H.264 encode on a render node's card: AMD and
+Intel alike), and `nvenc` and `qsv` (unproven: written from FFmpeg's documentation; their
+`notes` say what to check).
+
+### The trial and the order
+
+At start, `zeta serve` tries each row on each device of its class that the node may open, in
+the background, one run at a time under `nice`, and places a service whose picture names no
+row on the first row in the **order** that passed (until the trials finish, on `jpeg`). A
+device is a `/dev/dri/renderD*` node; its class is `nvidia` for the `nvidia` driver and
+`drm_render` for any other. A trial checks the row's `needs` against the program's listings,
+runs one picture through it on the device (a refusal is recorded in words, with the device's
+group), then generated interlaced sources (1920 by 1080 and 720 by 576, H.264 and MPEG-2, half
+a second to warm up and three seconds measured, made once by the program in the state
+directory's `av-trial/`) through its real arguments, thumbnails included, at 640 wide; and
+checks the output: an init naming the row's codec and a key picture among the first 26. A
+run has 20 s; a program that takes longer is killed and recorded so. A row passes when it
+runs faster than 1.5 times real time on a 1920 by 1080 source. The order is `--av-prefer`'s
+rows, then the rest by the CPU each took per service on the larger H.264 source, least first.
+The record is kept in the state directory's `av-trial.json` and used again while the
+program, the rows, the devices and the policy are the same.
+
+- `--av-reserve <device>` (repeatable: a render node's path, a PCI address or a driver name
+  such as `nvidia`) names devices the node never opens, not even to try or to read their
+  memory; they are recorded `reserved by the operator`. A row that cannot name its device
+  (no `$device`, as `nvenc`) is not run while a device of its class is reserved.
+- A device with less than a tenth of its memory free (where its driver says: `amdgpu`'s
+  sysfs figures, `nvidia-smi` for an NVIDIA card) is `busy`, and its rows are left out of the
+  order unless `--av-busy-ok`.
+- `--av-prefer <row>[,<row>]` puts those rows first.
+- `--av-no-trial`, for tests and constrained hosts, runs no trial: the order is `--av-prefer`
+  then `jpeg`, untried.
+
+A service's `picture.pipeline` names one row and holds it, tried or not. A placed picture
+whose device fails it within two seconds of its start marks that device full at the count
+running there (until the next trial) and moves to the next row in the order.
 
 An operator's `av` file in `--handlers-dir` needs `id`, `name`, `kind` and `pipelines`. Its
 rows replace the rows of the same name and are added after the others; `programs`, `sound` and
