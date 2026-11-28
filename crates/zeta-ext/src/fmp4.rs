@@ -157,7 +157,9 @@ fn fragment(bytes: Vec<u8>, moof_len: usize, timescale: u32) -> io::Result<Fragm
     if timescale == 0 {
         return Err(invalid("a fragment before the init segment"));
     }
-    let moof = &bytes[8..moof_len];
+    let moof = &bytes[box_header_len(&bytes)..moof_len];
+    // Where the mdat's data starts.
+    let data = moof_len + box_header_len(&bytes[moof_len..]);
     let traf = child(moof, b"traf")?.ok_or_else(|| invalid("no traf"))?;
     let mut tfhd = Fields(child(traf, b"tfhd")?.ok_or_else(|| invalid("no tfhd"))?);
     let flags = tfhd.u32()? & 0x00ff_ffff;
@@ -191,7 +193,7 @@ fn fragment(bytes: Vec<u8>, moof_len: usize, timescale: u32) -> io::Result<Fragm
     let offset = if flags & 0x01 != 0 {
         trun.u32()? as i32 as i64
     } else {
-        moof_len as i64 + 8
+        data as i64
     };
     let first_flags = if flags & 0x04 != 0 {
         Some(trun.u32()?)
@@ -199,9 +201,24 @@ fn fragment(bytes: Vec<u8>, moof_len: usize, timescale: u32) -> io::Result<Fragm
         None
     };
     let mut duration: u64 = 0;
-    let mut first_size = None;
-    let mut key_flags = default_flags;
-    for i in 0..count {
+    let mut first_size = default_size;
+    let mut key_flags = first_flags.unwrap_or(default_flags);
+    // Each sample's own fields, 4 bytes each: duration, size, flags, composition offset.
+    let fields = [0x100, 0x200, 0x400, 0x800]
+        .iter()
+        .filter(|&&f| flags & f != 0)
+        .count();
+    // Samples to read one by one: none when every sample takes the defaults, so a huge count
+    // costs nothing, and never more than the box holds.
+    let listed = if fields == 0 {
+        duration = u64::from(count) * u64::from(default_duration);
+        0
+    } else if (count as usize).saturating_mul(fields * 4) > trun.0.len() {
+        return Err(invalid("a trun with more samples than it holds"));
+    } else {
+        count
+    };
+    for i in 0..listed {
         let d = if flags & 0x100 != 0 {
             trun.u32()?
         } else {
@@ -229,7 +246,7 @@ fn fragment(bytes: Vec<u8>, moof_len: usize, timescale: u32) -> io::Result<Fragm
     let size = first_size.ok_or_else(|| invalid("no sample size"))? as usize;
     let start = usize::try_from(offset).map_err(|_| invalid("a negative data offset"))?;
     let sample = start..start + size;
-    if start < moof_len + 8 || sample.end > bytes.len() {
+    if start < data || sample.end > bytes.len() {
         return Err(invalid("a sample outside its mdat"));
     }
     let ns = |t: u64| (u128::from(t) * 1_000_000_000 / u128::from(timescale)) as u64;
@@ -302,7 +319,7 @@ pub fn mime(init: &[u8]) -> Option<String> {
         let size = u32::from_be_bytes(boxes[..4].try_into().ok()?) as usize;
         let head = box_header_len(boxes);
         let size = if size == 1 {
-            usize::try_from(u64::from_be_bytes(boxes[8..16].try_into().ok()?)).ok()?
+            usize::try_from(u64::from_be_bytes(boxes.get(8..16)?.try_into().ok()?)).ok()?
         } else {
             size
         };
@@ -350,6 +367,7 @@ pub fn mime(init: &[u8]) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
 
     fn fixture() -> String {
         format!(
@@ -564,6 +582,113 @@ mod tests {
             }
             let e = next_segment(&mut r, &mut timescale).await.unwrap_err();
             assert_eq!(e.kind(), io::ErrorKind::UnexpectedEof, "{cut}");
+        }
+    }
+
+    /// A box with a 64-bit size field.
+    fn large_box(kind: &[u8; 4], body: &[u8]) -> Vec<u8> {
+        let mut b = vec![0, 0, 0, 1];
+        b.extend_from_slice(kind);
+        b.extend_from_slice(&((body.len() + 16) as u64).to_be_bytes());
+        b.extend_from_slice(body);
+        b
+    }
+
+    /// An init segment of one track at `timescale`.
+    fn init_at(timescale: u32) -> Vec<u8> {
+        let mut mdhd = vec![0; 12];
+        mdhd.extend_from_slice(&timescale.to_be_bytes());
+        mdhd.extend_from_slice(&[0; 8]);
+        let mut moov = mp4_box(b"mdhd", &mdhd);
+        for kind in [b"mdia", b"trak", b"moov"] {
+            moov = mp4_box(kind, &moov);
+        }
+        let mut init = mp4_box(b"ftyp", b"isom\0\0\0\0");
+        init.extend_from_slice(&moov);
+        init
+    }
+
+    /// A `moof` + `mdat` of `count` samples of 3600 ticks and 4 bytes each by default, at
+    /// 2 s of 90 kHz, its sample data `[1, 2, 3, 4]`. `trun_flags` adds per-sample fields;
+    /// `offset` writes the data offset; `large` gives both boxes 64-bit headers.
+    fn pair(large: bool, offset: bool, count: u32, trun_flags: u32) -> Vec<u8> {
+        let make = if large { large_box } else { mp4_box };
+        let mdat_head = if large { 16 } else { 8 };
+        let build = |data_offset: u32| {
+            let mut tfhd = 0x38u32.to_be_bytes().to_vec();
+            for v in [1u32, 3600, 4, 0] {
+                tfhd.extend_from_slice(&v.to_be_bytes());
+            }
+            let mut tfdt = vec![1, 0, 0, 0];
+            tfdt.extend_from_slice(&180_000u64.to_be_bytes());
+            let flags = trun_flags | if offset { 0x01 } else { 0 };
+            let mut trun = flags.to_be_bytes().to_vec();
+            trun.extend_from_slice(&count.to_be_bytes());
+            if offset {
+                trun.extend_from_slice(&data_offset.to_be_bytes());
+            }
+            let mut traf = mp4_box(b"tfhd", &tfhd);
+            traf.extend_from_slice(&mp4_box(b"tfdt", &tfdt));
+            traf.extend_from_slice(&mp4_box(b"trun", &trun));
+            make(b"moof", &mp4_box(b"traf", &traf))
+        };
+        let moof_len = build(0).len();
+        let mut bytes = build((moof_len + mdat_head) as u32);
+        bytes.extend_from_slice(&make(b"mdat", &[1, 2, 3, 4]));
+        bytes
+    }
+
+    async fn read_pair(pair: &[u8]) -> io::Result<Fragment> {
+        let mut bytes = init_at(90_000);
+        bytes.extend_from_slice(pair);
+        let mut r = &bytes[..];
+        let mut timescale = 0;
+        next_segment(&mut r, &mut timescale).await?;
+        match next_segment(&mut r, &mut timescale).await? {
+            Some(Segment::Media(f)) => Ok(f),
+            s => panic!("expected a fragment, got {s:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_fragment_with_64_bit_headers_reads_as_with_32_bit_ones() {
+        for large in [false, true] {
+            for offset in [false, true] {
+                let f = read_pair(&pair(large, offset, 1, 0)).await.unwrap();
+                assert_eq!(
+                    (f.decode_ns, f.duration_ns, f.key),
+                    (2_000_000_000, 40_000_000, true),
+                    "large {large}, offset {offset}"
+                );
+                assert_eq!(&f.bytes[f.sample.clone()], &[1, 2, 3, 4]);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_huge_sample_count_is_quick() {
+        let started = std::time::Instant::now();
+        // No per-sample fields: every sample takes the defaults.
+        let f = read_pair(&pair(false, true, u32::MAX, 0)).await.unwrap();
+        assert_eq!(
+            f.duration_ns,
+            (u128::from(u32::MAX) * 3600 * 1_000_000_000 / 90_000) as u64
+        );
+        // Per-sample durations for more samples than the box holds.
+        let e = read_pair(&pair(false, true, u32::MAX, 0x100))
+            .await
+            .unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::InvalidData);
+        assert!(started.elapsed() < Duration::from_secs(1));
+    }
+
+    #[test]
+    fn mime_of_a_truncated_box_is_none() {
+        let mut short = vec![0, 0, 0, 1];
+        short.extend_from_slice(b"moov");
+        for len in 8..16 {
+            short.resize(len, 0);
+            assert_eq!(mime(&short), None, "{len} bytes");
         }
     }
 
