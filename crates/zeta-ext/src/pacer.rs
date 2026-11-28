@@ -6,6 +6,12 @@
 //! share it ([`SharedPacer`]), so they leave together. It is re-set when an item would be
 //! released outside `[now, now + hold + OVERFULL]`: a wrap or backward jump, a program that
 //! fell behind (dry), one that ran ahead after a stall (overfull), or a [`Pacer::jump`].
+//!
+//! When the service has sound, the sound owns the offset: only a sound item sets or re-sets
+//! it. A picture follows: one already past due is dropped (counted `late`), one too far
+//! ahead is dropped to the newest without a re-set, and before the sound has set the offset
+//! a picture waits, for at most [`SOUND_WAIT`], after which it sets the offset itself as in a
+//! service without sound, so pictures still show when the sound never starts.
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -13,9 +19,20 @@ use std::time::Duration;
 pub const HOLD: Duration = Duration::from_millis(300);
 /// How far past the hold an item may be due before the offset is re-set.
 pub const OVERFULL: Duration = Duration::from_secs(1);
-/// How late an item may be before the pacer counts as dry: ordinary scheduling jitter
-/// (a reader woken a few milliseconds late) releases at once rather than re-setting.
+/// How late an item may come out of its program before the pacer counts as dry: ordinary
+/// jitter releases it at once rather than re-setting. An item that came out in time is late
+/// only when its release is more than the hold behind (the pacer's own task woke late): see
+/// [`Pacer::due_read`].
 pub const LATE: Duration = Duration::from_millis(20);
+/// How long a picture of a service with sound waits for the sound to set the offset.
+pub const SOUND_WAIT: Duration = Duration::from_secs(2);
+
+/// Which of a service's outputs an item is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Role {
+    Sound,
+    Picture,
+}
 
 /// Why the offset was re-set.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -39,6 +56,13 @@ pub enum Due {
         at: u64,
         why: Why,
     },
+    /// A picture of a service with sound, before the sound has set the offset: ask again.
+    Wait,
+    /// A picture already past due on the sound's offset: drop it. Counted `late`.
+    Late,
+    /// A picture due more than `hold + OVERFULL` ahead on the sound's offset: drop to the
+    /// newest picture and ask again for that one. The offset is not re-set.
+    Ahead,
 }
 
 /// What a pacer has counted, for the job's context.
@@ -48,17 +72,27 @@ pub struct Counts {
     pub resets: u64,
     /// Those re-sets where the item was already late.
     pub dry: u64,
-    /// Restarts of the service's program (a backward clock step), counted by the stage.
+    /// Those re-sets where the item was too far ahead.
+    pub overfull: u64,
+    /// Restarts of the service's programs (a backward clock step), counted by the stage.
     pub restarts: u64,
     /// Items an overfull reader discarded on its way to the newest.
     pub dropped: u64,
+    /// Pictures dropped because they were past due on the sound's offset.
+    pub late: u64,
 }
 
 #[derive(Debug)]
 pub struct Pacer {
     hold: i128,
     offset_ns: Option<i128>,
+    /// Who set the offset.
+    owner: Role,
+    /// The service has sound, so the sound owns the offset.
+    sound: bool,
     jumped: bool,
+    /// When a picture first waited for the sound to set the offset.
+    waiting_since: Option<u64>,
     counts: Counts,
 }
 
@@ -66,41 +100,114 @@ pub struct Pacer {
 pub type SharedPacer = Arc<Mutex<Pacer>>;
 
 impl Pacer {
+    /// A pacer for a service without sound: its pictures set and re-set the offset.
     pub fn new(hold: Duration) -> Self {
         Self {
             hold: hold.as_nanos() as i128,
             offset_ns: None,
+            owner: Role::Picture,
+            sound: false,
             jumped: false,
+            waiting_since: None,
             counts: Counts::default(),
         }
     }
 
-    /// `media_ns` is the item's own time; `now_ns` the wall clock. Never returns a time more
-    /// than `hold + OVERFULL` after `now_ns`.
-    pub fn due(&mut self, media_ns: u64, now_ns: u64) -> Due {
+    /// A pacer for a service with sound: the sound owns the offset, the pictures follow it.
+    pub fn with_sound(hold: Duration) -> Self {
+        Self {
+            sound: true,
+            ..Self::new(hold)
+        }
+    }
+
+    /// `media_ns` is the item's own time; `now_ns` the wall clock, also taken as the time the
+    /// item came out of its program. Never returns a time more than `hold + OVERFULL` after
+    /// `now_ns`.
+    pub fn due(&mut self, role: Role, media_ns: u64, now_ns: u64) -> Due {
+        self.due_read(role, media_ns, now_ns, now_ns)
+    }
+
+    /// As [`Pacer::due`], for an item that came out of its program at `read_ns`. An item is
+    /// behind (dry for the owner of the offset, `Late` for a picture following the sound)
+    /// when it came out more than [`LATE`] after its time, or is released more than the hold
+    /// after it; one that came out in time and is released late by less is released at once
+    /// on its own span, so the sound stays whole when the reader's task, not the program,
+    /// was slow.
+    pub fn due_read(&mut self, role: Role, media_ns: u64, read_ns: u64, now_ns: u64) -> Due {
+        if role == Role::Picture && self.sound {
+            match self.offset_ns {
+                Some(_) if self.owner == Role::Sound => {
+                    return self.follow(media_ns, read_ns, now_ns);
+                }
+                Some(_) => {}
+                None => {
+                    let since = *self.waiting_since.get_or_insert(now_ns);
+                    if now_ns.saturating_sub(since) < SOUND_WAIT.as_nanos() as u64 {
+                        return Due::Wait;
+                    }
+                }
+            }
+        }
+        if role == Role::Sound && self.offset_ns.is_some() && self.owner != Role::Sound {
+            // A picture set the offset while the sound had not started: the first sound item
+            // sets it afresh, as a first item does.
+            self.owner = Role::Sound;
+            return Due::At(self.reset_on(media_ns, now_ns));
+        }
+        self.lead(role, media_ns, read_ns, now_ns)
+    }
+
+    /// Whether an item due at `due` that came out at `read_ns` is behind at `now_ns`.
+    fn behind(&self, due: i128, read_ns: u64, now_ns: u64) -> bool {
+        let read = i128::from(read_ns.min(now_ns));
+        due < read - LATE.as_nanos() as i128 || due < i128::from(now_ns) - self.hold
+    }
+
+    /// The offset's owner: sets it at the first item and re-sets it when out of bounds.
+    fn lead(&mut self, role: Role, media_ns: u64, read_ns: u64, now_ns: u64) -> Due {
         let (media, now) = (i128::from(media_ns), i128::from(now_ns));
         let why = match self.offset_ns {
             Some(offset) => {
                 let due = media + offset;
-                let late = LATE.as_nanos() as i128;
                 let over = OVERFULL.as_nanos() as i128;
-                if due >= now - late && due <= now + self.hold + over {
+                let behind = self.behind(due, read_ns, now_ns);
+                if !behind && due <= now + self.hold + over {
                     return Due::At(due.max(0) as u64);
                 }
-                if due < now - late {
+                if behind {
                     self.counts.dry += 1;
                     Why::Dry
                 } else {
+                    self.counts.overfull += 1;
                     Why::Overfull
                 }
             }
             None if self.jumped => Why::Jump,
-            None => return Due::At(self.reset_on(media_ns, now_ns)),
+            None => {
+                self.owner = role;
+                return Due::At(self.reset_on(media_ns, now_ns));
+            }
         };
         self.counts.resets += 1;
+        self.owner = role;
         Due::Reset {
             at: self.reset_on(media_ns, now_ns),
             why,
+        }
+    }
+
+    /// A picture on the sound's offset: released at its time, or dropped, never a re-set.
+    fn follow(&mut self, media_ns: u64, read_ns: u64, now_ns: u64) -> Due {
+        let (media, now) = (i128::from(media_ns), i128::from(now_ns));
+        let due = media + self.offset_ns.unwrap_or_default();
+        if self.behind(due, read_ns, now_ns) {
+            self.counts.late += 1;
+            Due::Late
+        } else if due > now + self.hold + OVERFULL.as_nanos() as i128 {
+            Due::Ahead
+        } else {
+            Due::At(due.max(0) as u64)
         }
     }
 
@@ -108,18 +215,21 @@ impl Pacer {
     /// An overfull reader calls it on the newest item it kept.
     pub fn reset_on(&mut self, media_ns: u64, now_ns: u64) -> u64 {
         self.jumped = false;
+        self.waiting_since = None;
         self.offset_ns = Some(i128::from(now_ns) + self.hold - i128::from(media_ns));
         now_ns.saturating_add(self.hold as u64)
     }
 
-    /// The timestamps jumped (a `gap` mark, a loss of lock): re-set at the next item.
+    /// The timestamps jumped (a `gap` mark, a loss of lock): re-set at the next item, which
+    /// is the sound's when the service has sound.
     pub fn jump(&mut self) {
+        self.waiting_since = None;
         if self.offset_ns.take().is_some() {
             self.jumped = true;
         }
     }
 
-    /// The service's program was restarted.
+    /// The service's programs were restarted.
     pub fn count_restart(&mut self) {
         self.counts.restarts += 1;
     }
@@ -139,6 +249,7 @@ impl Pacer {
         self.counts
     }
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -163,7 +274,10 @@ mod tests {
     #[test]
     fn the_first_item_is_held_for_the_hold() {
         let mut pacer = Pacer::new(HOLD);
-        assert_eq!(pacer.due(0, 1_000), Due::At(1_000 + 300 * MS));
+        assert_eq!(
+            pacer.due(Role::Picture, 0, 1_000),
+            Due::At(1_000 + 300 * MS)
+        );
         assert_eq!(pacer.counters(), (0, 0));
     }
 
@@ -172,7 +286,7 @@ mod tests {
         let mut pacer = Pacer::new(HOLD);
         let media = 5_000 * MS;
         let due: Vec<_> = (0..5)
-            .map(|i| at(pacer.due(media + i * 40 * MS, T0)))
+            .map(|i| at(pacer.due(Role::Picture, media + i * 40 * MS, T0)))
             .collect();
         assert_eq!(due[0], T0 + 300 * MS);
         assert!(due.windows(2).all(|w| w[1] - w[0] == 40 * MS), "{due:?}");
@@ -183,58 +297,67 @@ mod tests {
     fn a_timestamp_wrap_resets_and_does_not_stall() {
         let mut pacer = Pacer::new(HOLD);
         let wrap = (1u64 << 33) * 1_000_000_000 / 90_000;
-        at(pacer.due(wrap - 80 * MS, T0));
-        at(pacer.due(wrap - 40 * MS, T0 + 40 * MS));
+        at(pacer.due(Role::Picture, wrap - 80 * MS, T0));
+        at(pacer.due(Role::Picture, wrap - 40 * MS, T0 + 40 * MS));
         let now = T0 + 80 * MS;
-        let t = reset(pacer.due(0, now), Why::Dry);
+        let t = reset(pacer.due(Role::Picture, 0, now), Why::Dry);
         assert!(t >= now && t <= now + 300 * MS, "{t}");
         assert_eq!(pacer.counters().0, 1);
-        assert_eq!(at(pacer.due(40 * MS, now)), now + 340 * MS);
+        assert_eq!(at(pacer.due(Role::Picture, 40 * MS, now)), now + 340 * MS);
     }
 
     #[test]
     fn a_dry_pacer_resets_once() {
-        let mut pacer = Pacer::new(HOLD);
-        at(pacer.due(0, T0));
-        // The second item was due at T0 + 340 ms; it arrives 500 ms after that.
-        let now = T0 + 840 * MS;
-        let reset = reset(pacer.due(40 * MS, now), Why::Dry);
+        let mut pacer = Pacer::with_sound(HOLD);
+        at(pacer.due(Role::Sound, 0, T0));
+        // The second item was due at T0 + 320 ms; it arrives 500 ms after that.
+        let now = T0 + 820 * MS;
+        let reset = reset(pacer.due(Role::Sound, 20 * MS, now), Why::Dry);
         assert_eq!(reset, now + 300 * MS);
-        assert_eq!(at(pacer.due(80 * MS, now)), reset + 40 * MS);
+        assert_eq!(at(pacer.due(Role::Sound, 40 * MS, now)), reset + 20 * MS);
+        // The picture follows the new offset.
+        assert_eq!(at(pacer.due(Role::Picture, 60 * MS, now)), reset + 40 * MS);
         assert_eq!(pacer.counters(), (1, 1));
     }
 
     #[test]
     fn a_late_item_within_the_tolerance_is_not_dry() {
         let mut pacer = Pacer::new(HOLD);
-        at(pacer.due(0, T0));
-        assert_eq!(at(pacer.due(40 * MS, T0 + 350 * MS)), T0 + 340 * MS);
+        at(pacer.due(Role::Picture, 0, T0));
+        assert_eq!(
+            at(pacer.due(Role::Picture, 40 * MS, T0 + 350 * MS)),
+            T0 + 340 * MS
+        );
         assert_eq!(pacer.counters(), (0, 0));
     }
 
     #[test]
     fn an_overfull_pacer_resets() {
         let mut pacer = Pacer::new(HOLD);
-        at(pacer.due(0, T0));
+        at(pacer.due(Role::Picture, 0, T0));
         // Due at T0 + 300 ms + 1.1 s: past the hold and a second.
-        let t = reset(pacer.due(1_100 * MS, T0), Why::Overfull);
+        let t = reset(pacer.due(Role::Picture, 1_100 * MS, T0), Why::Overfull);
         assert_eq!(t, T0 + 300 * MS);
         assert_eq!(pacer.counters(), (1, 0));
+        assert_eq!(pacer.counts().overfull, 1);
         // The reader keeps a newer item and re-sets on it, counting nothing more.
         assert_eq!(pacer.reset_on(1_500 * MS, T0 + 5 * MS), T0 + 305 * MS);
-        assert_eq!(at(pacer.due(1_540 * MS, T0 + 5 * MS)), T0 + 345 * MS);
+        assert_eq!(
+            at(pacer.due(Role::Picture, 1_540 * MS, T0 + 5 * MS)),
+            T0 + 345 * MS
+        );
         assert_eq!(pacer.counters(), (1, 0));
         // Just inside the bound is not a reset.
         let mut pacer = Pacer::new(HOLD);
-        at(pacer.due(0, T0));
-        at(pacer.due(1_000 * MS, T0));
+        at(pacer.due(Role::Picture, 0, T0));
+        at(pacer.due(Role::Picture, 1_000 * MS, T0));
     }
 
     #[test]
     fn jump_resets_at_the_next_item() {
         let mut pacer = Pacer::new(HOLD);
         pacer.jump();
-        at(pacer.due(0, T0));
+        at(pacer.due(Role::Picture, 0, T0));
         assert_eq!(
             pacer.counters(),
             (0, 0),
@@ -242,26 +365,39 @@ mod tests {
         );
         pacer.jump();
         assert_eq!(
-            reset(pacer.due(40 * MS, T0 + 10 * MS), Why::Jump),
+            reset(pacer.due(Role::Picture, 40 * MS, T0 + 10 * MS), Why::Jump),
             T0 + 310 * MS
         );
-        assert_eq!(at(pacer.due(80 * MS, T0 + 10 * MS)), T0 + 350 * MS);
+        assert_eq!(
+            at(pacer.due(Role::Picture, 80 * MS, T0 + 10 * MS)),
+            T0 + 350 * MS
+        );
         assert_eq!(pacer.counters(), (1, 0));
     }
 
     #[test]
     fn the_due_time_is_never_past_the_bound() {
-        let mut pacer = Pacer::new(HOLD);
         let bound = (HOLD + OVERFULL).as_nanos() as u64;
-        for (media, now) in [
-            (0, T0),
-            (u64::MAX / 2, T0),
-            (5, T0 + 1),
-            (0, 0),
-            (u64::MAX, 7),
+        for (mut pacer, role) in [
+            (Pacer::new(HOLD), Role::Picture),
+            (Pacer::with_sound(HOLD), Role::Sound),
         ] {
-            let (Due::At(t) | Due::Reset { at: t, .. }) = pacer.due(media, now);
-            assert!(t <= now + bound, "{media} {now} {t}");
+            for (media, now) in [
+                (0, T0),
+                (u64::MAX / 2, T0),
+                (5, T0 + 1),
+                (0, 0),
+                (u64::MAX, 7),
+            ] {
+                let (Due::At(t) | Due::Reset { at: t, .. }) = pacer.due(role, media, now) else {
+                    panic!("an owner's item is always released");
+                };
+                assert!(t <= now + bound, "{media} {now} {t}");
+                // A picture following the sound is released inside the bound or dropped.
+                if let Due::At(t) = pacer.due(Role::Picture, media, now) {
+                    assert!(t <= now + bound, "{media} {now} {t}");
+                }
+            }
         }
     }
 
@@ -274,11 +410,137 @@ mod tests {
         assert_eq!(
             pacer.counts(),
             Counts {
-                resets: 0,
-                dry: 0,
                 restarts: 1,
-                dropped: 5
+                dropped: 5,
+                ..Counts::default()
             }
+        );
+    }
+
+    #[test]
+    fn a_late_picture_never_resets_the_sound() {
+        let mut pacer = Pacer::with_sound(HOLD);
+        assert_eq!(at(pacer.due(Role::Sound, 0, T0)), T0 + 300 * MS);
+        // A picture held back by its program: due at T0 + 340 ms, it comes at T0 + 1.5 s.
+        assert_eq!(
+            pacer.due(Role::Picture, 40 * MS, T0 + 1_500 * MS),
+            Due::Late
+        );
+        // Within the tolerance is not late.
+        assert_eq!(
+            at(pacer.due(Role::Picture, 80 * MS, T0 + 390 * MS)),
+            T0 + 380 * MS
+        );
+        // Far ahead of the sound is dropped, not a re-set either.
+        assert_eq!(pacer.due(Role::Picture, 5_000 * MS, T0), Due::Ahead);
+        // The sound keeps its own time.
+        assert_eq!(
+            at(pacer.due(Role::Sound, 20 * MS, T0 + 10 * MS)),
+            T0 + 320 * MS
+        );
+        let counts = pacer.counts();
+        assert_eq!((counts.resets, counts.dry, counts.late), (0, 0, 1));
+    }
+
+    #[test]
+    fn a_picture_waits_for_the_sound_to_set_the_offset() {
+        let mut pacer = Pacer::with_sound(HOLD);
+        assert_eq!(pacer.due(Role::Picture, 10 * MS, T0), Due::Wait);
+        assert_eq!(
+            pacer.due(Role::Picture, 10 * MS, T0 + 1_900 * MS),
+            Due::Wait
+        );
+        // The sound comes and sets it; the waiting picture then has its time on it.
+        let now = T0 + 1_950 * MS;
+        assert_eq!(at(pacer.due(Role::Sound, 0, now)), now + 300 * MS);
+        assert_eq!(at(pacer.due(Role::Picture, 10 * MS, now)), now + 310 * MS);
+        // After a jump the pictures wait for the sound again, which re-sets.
+        pacer.jump();
+        let now = T0 + 3_000 * MS;
+        assert_eq!(pacer.due(Role::Picture, 9_000 * MS, now), Due::Wait);
+        assert_eq!(
+            reset(pacer.due(Role::Sound, 8_990 * MS, now), Why::Jump),
+            now + 300 * MS
+        );
+        assert_eq!(
+            at(pacer.due(Role::Picture, 9_000 * MS, now)),
+            now + 310 * MS
+        );
+        assert_eq!(pacer.counters(), (1, 0));
+
+        // Sound that never starts: after two seconds the picture sets the offset itself and
+        // leads as in a service without sound.
+        let mut pacer = Pacer::with_sound(HOLD);
+        assert_eq!(pacer.due(Role::Picture, 0, T0), Due::Wait);
+        let now = T0 + SOUND_WAIT.as_nanos() as u64;
+        assert_eq!(at(pacer.due(Role::Picture, 0, now)), now + 300 * MS);
+        let late = now + 2_000 * MS;
+        assert_eq!(
+            reset(pacer.due(Role::Picture, 40 * MS, late), Why::Dry),
+            late + 300 * MS
+        );
+        // When the sound starts at last, it sets the offset afresh and owns it.
+        let now = late + 100 * MS;
+        assert_eq!(at(pacer.due(Role::Sound, 7_000 * MS, now)), now + 300 * MS);
+        assert_eq!(pacer.due(Role::Picture, 80 * MS, now), Due::Late);
+        assert_eq!(pacer.counters(), (1, 1));
+    }
+
+    #[test]
+    fn an_item_that_came_out_in_time_is_not_dry_when_released_late() {
+        let mut pacer = Pacer::with_sound(HOLD);
+        at(pacer.due(Role::Sound, 0, T0));
+        // Due at T0 + 320 ms; it came out at T0 + 100 ms, and the reader's task woke 80 ms
+        // late: it is released at once, on its own time.
+        assert_eq!(
+            at(pacer.due_read(Role::Sound, 20 * MS, T0 + 100 * MS, T0 + 400 * MS)),
+            T0 + 320 * MS
+        );
+        // So is a picture following it.
+        assert_eq!(
+            at(pacer.due_read(Role::Picture, 40 * MS, T0 + 100 * MS, T0 + 400 * MS)),
+            T0 + 340 * MS
+        );
+        assert_eq!(pacer.counts(), Counts::default());
+        // More than the hold behind is dry however early it came out.
+        let now = T0 + 700 * MS;
+        assert_eq!(
+            reset(
+                pacer.due_read(Role::Sound, 60 * MS, T0 + 100 * MS, now),
+                Why::Dry
+            ),
+            now + 300 * MS
+        );
+        // One that came out after its time is dry, or late for a picture, as before.
+        let mut pacer = Pacer::with_sound(HOLD);
+        at(pacer.due(Role::Sound, 0, T0));
+        let now = T0 + 350 * MS;
+        assert_eq!(
+            pacer.due_read(Role::Picture, 0, now, now),
+            Due::Late,
+            "due at T0 + 300 ms, out at T0 + 350 ms"
+        );
+        reset(pacer.due_read(Role::Sound, 20 * MS, now, now), Why::Dry);
+        assert_eq!(pacer.counters(), (1, 1));
+    }
+
+    #[test]
+    fn a_picture_only_service_sets_its_own_offset() {
+        let mut pacer = Pacer::new(HOLD);
+        assert_eq!(at(pacer.due(Role::Picture, 0, T0)), T0 + 300 * MS);
+        let now = T0 + 1_500 * MS;
+        assert_eq!(
+            reset(pacer.due(Role::Picture, 40 * MS, now), Why::Dry),
+            now + 300 * MS
+        );
+        assert_eq!(
+            reset(pacer.due(Role::Picture, 9_000 * MS, now), Why::Overfull),
+            now + 300 * MS
+        );
+        let counts = pacer.counts();
+        assert_eq!(
+            (counts.resets, counts.dry, counts.overfull, counts.late),
+            (2, 1, 1, 0)
         );
     }
 }

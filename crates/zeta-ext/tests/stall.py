@@ -4,8 +4,10 @@ Usage: stall.py PROGRAM [ARGS...]
 
 Starts PROGRAM with ARGS, stdin and stderr its own, and copies the program's stdout to its
 own as it comes, except in the second half of every 3 s from the start, when it is kept and
-then written at once (bytes unchanged, only their time). The program's stdout is read all the
-time, so the program itself is never held. Exits with the program's status (128 + the signal
+then written as fast as the reader takes it (bytes unchanged, only their time). It is written
+in small pieces, and the hold is checked before each, so a slow reader does not carry one
+write past the start of a hold. The program's stdout is read all the time, so the program
+itself is never held. Exits with the program's status (128 + the signal
 when it was killed); a SIGTERM or SIGINT is passed on to the program.
 """
 
@@ -17,6 +19,8 @@ import time
 
 PERIOD_S = 3.0
 HOLD_S = 1.5
+# The most written at once.
+PIECE = 4096
 
 
 def main():
@@ -58,8 +62,11 @@ def main():
                     break
                 else:
                     cond.wait()
-            chunk, finished = bytes(held), done
-            held.clear()
+            # A piece at a time, so a reader that takes it slowly (a pacer) does not keep
+            # this write going past the start of the next hold.
+            chunk = bytes(held[:PIECE])
+            del held[:PIECE]
+            finished = done and not held
         if chunk:
             try:
                 out.write(chunk)

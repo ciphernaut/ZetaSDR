@@ -1,18 +1,22 @@
-//! Decode one programme with an operator-installed FFmpeg process. Its outputs keep the
-//! broadcast's timestamps (fragmented MP4 pictures, fragmented QuickTime PCM), and the
-//! service's pictures and sound leave through one [`Pacer`](crate::pacer::Pacer) on the
-//! node's wall clock: a frame's span is its release time and its duration.
+//! Decode one programme with operator-installed FFmpeg processes: one for the sound and one
+//! for the picture, each fed from its own bounded inbox of transport, so a slow picture never
+//! costs the sound anything. Their outputs keep the broadcast's timestamps (fragmented MP4
+//! pictures, fragmented QuickTime PCM), and the service's pictures and sound leave through
+//! one [`Pacer`](crate::pacer::Pacer) on the node's wall clock, whose offset the sound owns:
+//! a frame's span is its release time and its duration.
 use crate::fmp4::{self, Segment};
-use crate::pacer::{Counts, Due, HOLD, Pacer, SharedPacer, Why};
+use crate::pacer::{Counts, Due, HOLD, Pacer, Role, SharedPacer, Why};
 use crate::proc;
 use async_trait::async_trait;
 use schemars::JsonSchema;
 use serde::Deserialize;
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncWriteExt, BufReader};
 use tokio::net::TcpListener;
-use tokio::sync::{broadcast, mpsc};
+use tokio::sync::{Notify, broadcast, mpsc};
 use tokio_util::sync::CancellationToken;
 use zeta_core::ops::{PictureRate, ServicePicture};
 use zeta_core::stage::{Backend, Stage, StageContext, StageError, StageSpec};
@@ -73,7 +77,11 @@ const SOUND_RATE: u64 = 48_000;
 const DRAIN_POLL: Duration = Duration::from_millis(5);
 /// Items read ahead of the pacer: few, so the program is still held back by its output.
 const READ_AHEAD: usize = 8;
-/// A PCR step back of more than this (100 ms at 90 kHz) restarts the program.
+/// How often a picture waiting for the sound to set the offset asks again.
+const WAIT_POLL: Duration = Duration::from_millis(10);
+/// Frames of transport a program's inbox holds.
+const INBOX: usize = 64;
+/// A PCR step back of more than this (100 ms at 90 kHz) restarts the programs.
 const BACK_STEP: u64 = 9_000;
 /// How long a program being restarted may take to release what it has.
 const RESTART_DRAIN: Duration = Duration::from_secs(3);
@@ -140,47 +148,77 @@ impl ClockWatch {
 /// An item a reader has read, waiting for the pacer.
 struct Item<P> {
     media_ns: u64,
+    /// The wall time it came out of the program.
+    read_ns: u64,
     duration_ns: u64,
     key: bool,
     payload: P,
 }
 
-/// Releases `rx`'s items through the pacer: each one at its due time, to `publish` with the
-/// release time. An overfull item (more than `HOLD + OVERFULL` ahead) makes the reader drop
-/// to the newest key item it can read at once, and the offset is re-set on that one.
+/// Takes `rx`'s items for as long as the next one comes within [`DRAIN_POLL`]: the newest key
+/// item (`item` itself when none is newer), how many were discarded on the way, and whether
+/// a newer one was kept.
+async fn newest<P>(rx: &mut mpsc::Receiver<Item<P>>, mut item: Item<P>) -> (Item<P>, u64, bool) {
+    let mut dropped = 0;
+    let mut newer = false;
+    while let Ok(Some(next)) = tokio::time::timeout(DRAIN_POLL, rx.recv()).await {
+        // Either the item kept so far or `next` is discarded.
+        dropped += 1;
+        if next.key {
+            item = next;
+            newer = true;
+        }
+    }
+    (item, dropped, newer)
+}
+
+/// Releases `rx`'s items through the pacer as `role`: each one at its due time, to `publish`
+/// with the release time. An item more than `HOLD + OVERFULL` ahead makes the reader drop to
+/// the newest key item it can read at once: the offset's owner re-sets on that one, and a
+/// picture following the sound releases it when it is due in bounds and drops it too when
+/// not. A picture past due on the sound's offset is dropped; one waiting for the sound to set
+/// the offset is held until it has (see [`Pacer::due`]).
 async fn pace<P>(
     mut rx: mpsc::Receiver<Item<P>>,
     pacer: &SharedPacer,
+    role: Role,
     mut publish: impl FnMut(Item<P>, u64),
 ) {
-    while let Some(mut item) = rx.recv().await {
-        let due = proc::lock(pacer).due(item.media_ns, wall_ns());
-        let at = match due {
-            Due::At(at)
-            | Due::Reset {
-                at,
-                why: Why::Jump | Why::Dry,
-            } => at,
-            Due::Reset {
-                at,
-                why: Why::Overfull,
-            } => {
-                let mut dropped = 0;
-                let mut newer = false;
-                while let Ok(Some(next)) = tokio::time::timeout(DRAIN_POLL, rx.recv()).await {
-                    // Either the item kept so far or `next` is discarded.
-                    dropped += 1;
-                    if next.key {
-                        item = next;
-                        newer = true;
-                    }
+    'items: while let Some(mut item) = rx.recv().await {
+        let mut drained = false;
+        let at = loop {
+            let due = proc::lock(pacer).due_read(role, item.media_ns, item.read_ns, wall_ns());
+            match due {
+                Due::At(at)
+                | Due::Reset {
+                    at,
+                    why: Why::Jump | Why::Dry,
+                } => break at,
+                Due::Reset {
+                    at,
+                    why: Why::Overfull,
+                } => {
+                    let (kept, dropped, newer) = newest(&mut rx, item).await;
+                    item = kept;
+                    let mut pacer = proc::lock(pacer);
+                    pacer.count_dropped(dropped);
+                    break if newer {
+                        pacer.reset_on(item.media_ns, wall_ns())
+                    } else {
+                        at
+                    };
                 }
-                let mut pacer = proc::lock(pacer);
-                pacer.count_dropped(dropped);
-                if newer {
-                    pacer.reset_on(item.media_ns, wall_ns())
-                } else {
-                    at
+                Due::Wait => tokio::time::sleep(WAIT_POLL).await,
+                Due::Late => continue 'items,
+                Due::Ahead if !drained => {
+                    let (kept, dropped, _) = newest(&mut rx, item).await;
+                    item = kept;
+                    drained = true;
+                    proc::lock(pacer).count_dropped(dropped);
+                }
+                Due::Ahead => {
+                    proc::lock(pacer).count_dropped(1);
+                    continue 'items;
                 }
             }
         };
@@ -222,6 +260,7 @@ async fn read_pictures(
         let (width, height) = jpeg_size(jpeg).ok_or("invalid JPEG dimensions")?;
         let item = Item {
             media_ns: fragment.decode_ns,
+            read_ns: wall_ns(),
             duration_ns: fragment.duration_ns,
             key: fragment.key,
             payload: (width, height, Arc::from(jpeg)),
@@ -257,7 +296,10 @@ async fn pictures(
             ));
         }
     };
-    let (read, ()) = tokio::join!(read_pictures(stdout, tx), pace(rx, &pacer, publish));
+    let (read, ()) = tokio::join!(
+        read_pictures(stdout, tx),
+        pace(rx, &pacer, Role::Picture, publish)
+    );
     read
 }
 
@@ -268,6 +310,7 @@ fn sound_span_ns(samples: usize) -> u64 {
 fn sound_item(samples: Vec<f32>, media_ns: u64) -> Item<Vec<f32>> {
     Item {
         media_ns,
+        read_ns: wall_ns(),
         duration_ns: sound_span_ns(samples.len()),
         key: true,
         payload: samples,
@@ -346,54 +389,202 @@ async fn sound(
             ));
         }
     };
-    let (read, ()) = tokio::join!(read_sound(listener, tx), pace(rx, &pacer, publish));
+    let (read, ()) = tokio::join!(
+        read_sound(listener, tx),
+        pace(rx, &pacer, Role::Sound, publish)
+    );
     read
 }
 
-fn pacer_note(counts: Counts) -> serde_json::Value {
-    serde_json::json!({"pacer": {
-        "resets": counts.resets,
-        "dry": counts.dry,
-        "restarts": counts.restarts,
-        "dropped": counts.dropped,
-    }})
+/// Transport frames a program's input lost because its inbox was full.
+#[derive(Default)]
+struct InputDrops {
+    picture: AtomicU64,
+    sound: AtomicU64,
 }
 
-/// Notes the pacer's counts in the job's context when they change, at most once a second.
-async fn note_pacer(pacer: SharedPacer, ctx: StageContext) {
-    let mut noted = Counts::default();
+/// What the stage notes in the job's context.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct Tally {
+    pacer: Counts,
+    picture_input_dropped: u64,
+    sound_input_dropped: u64,
+}
+
+impl Tally {
+    fn now(pacer: &SharedPacer, drops: &InputDrops) -> Self {
+        Self {
+            pacer: proc::lock(pacer).counts(),
+            picture_input_dropped: drops.picture.load(Ordering::Relaxed),
+            sound_input_dropped: drops.sound.load(Ordering::Relaxed),
+        }
+    }
+
+    /// The note for what changed since `before`: `{"pacer": {...}}`, `picture_input_dropped`
+    /// and `sound_input_dropped`, each only when it changed. `None` when nothing did.
+    fn note(&self, before: &Tally) -> Option<serde_json::Value> {
+        let mut note = serde_json::Map::new();
+        if self.pacer != before.pacer {
+            let c = self.pacer;
+            note.insert(
+                "pacer".into(),
+                serde_json::json!({
+                    "resets": c.resets,
+                    "dry": c.dry,
+                    "overfull": c.overfull,
+                    "restarts": c.restarts,
+                    "dropped": c.dropped,
+                    "late": c.late,
+                }),
+            );
+        }
+        if self.picture_input_dropped != before.picture_input_dropped {
+            note.insert(
+                "picture_input_dropped".into(),
+                self.picture_input_dropped.into(),
+            );
+        }
+        if self.sound_input_dropped != before.sound_input_dropped {
+            note.insert(
+                "sound_input_dropped".into(),
+                self.sound_input_dropped.into(),
+            );
+        }
+        (!note.is_empty()).then_some(serde_json::Value::Object(note))
+    }
+}
+
+/// Notes the pacer's counts and the inputs' losses in the job's context when they change, at
+/// most once a second.
+async fn note_tally(pacer: SharedPacer, drops: Arc<InputDrops>, ctx: StageContext) {
+    let mut noted = Tally::default();
     let mut tick = tokio::time::interval(Duration::from_secs(1));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         tick.tick().await;
-        let counts = proc::lock(&pacer).counts();
-        if counts != noted {
-            noted = counts;
-            ctx.note(pacer_note(counts));
+        let now = Tally::now(&pacer, &drops);
+        if let Some(note) = now.note(&noted) {
+            noted = now;
+            ctx.note(note);
         }
     }
 }
 
-/// What every run of the service's program shares.
+/// Which of a service's two programs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Part {
+    Picture,
+    Sound,
+}
+
+impl Part {
+    fn name(self) -> &'static str {
+        match self {
+            Part::Picture => "picture",
+            Part::Sound => "sound",
+        }
+    }
+}
+
+#[derive(Default)]
+struct Queue {
+    frames: VecDeque<Arc<[u8]>>,
+    closed: bool,
+}
+
+/// A program's input: at most [`INBOX`] frames of transport waiting for its stdin, so a
+/// program that stops reading costs only its own input.
+#[derive(Default)]
+struct Inbox {
+    queue: Mutex<Queue>,
+    ready: Notify,
+}
+
+impl Inbox {
+    /// Queues `data`; `false` when a frame was lost. When full, the picture's inbox refuses
+    /// it, and the sound's drops its oldest frame: a last resort, since the sound program
+    /// keeps up unless it has stopped reading.
+    fn offer(&self, data: Arc<[u8]>, part: Part) -> bool {
+        let mut queue = proc::lock(&self.queue);
+        let room = queue.frames.len() < INBOX;
+        if !room {
+            if part == Part::Picture {
+                return false;
+            }
+            queue.frames.pop_front();
+        }
+        queue.frames.push_back(data);
+        drop(queue);
+        self.ready.notify_one();
+        room
+    }
+
+    /// No more input: the writer ends, closing the program's stdin, once the queue is empty.
+    fn close(&self) {
+        proc::lock(&self.queue).closed = true;
+        self.ready.notify_one();
+    }
+
+    async fn next(&self) -> Option<Arc<[u8]>> {
+        loop {
+            {
+                let mut queue = proc::lock(&self.queue);
+                if let Some(data) = queue.frames.pop_front() {
+                    return Some(data);
+                }
+                if queue.closed {
+                    return None;
+                }
+            }
+            // A permit stored by an `offer` or `close` since the lock was let go is taken here.
+            self.ready.notified().await;
+        }
+    }
+}
+
+/// Copies the inbox to the program's stdin, and closes it when the inbox is closed and empty.
+async fn write_stdin(
+    inbox: Arc<Inbox>,
+    mut stdin: tokio::process::ChildStdin,
+) -> Result<(), String> {
+    while let Some(data) = inbox.next().await {
+        stdin.write_all(&data).await.map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+/// What every run of the service's programs shares.
 struct Service {
     executable: std::path::PathBuf,
-    args: Vec<String>,
-    /// Where in `args` the sound output's address goes, when there is sound.
-    sound_at: Option<usize>,
-    picture_out: Option<StreamId>,
-    sound_out: Option<StreamId>,
+    /// The picture program's arguments and output.
+    picture: Option<(Vec<String>, StreamId)>,
+    /// The sound program's arguments, the last of them its output address (set at each
+    /// start), and output.
+    sound: Option<(Vec<String>, StreamId)>,
     bus: Arc<StreamBus>,
     clock: Clock,
     pacer: SharedPacer,
+    drops: Arc<InputDrops>,
 }
 
-/// One run of the program, with its readers.
+/// One run of one of the service's programs: the process, the writer that feeds its stdin
+/// from its inbox, the reader that paces its output, and its stderr tail.
 struct Program {
+    part: Part,
     proc: proc::Proc,
-    stdin: Option<tokio::process::ChildStdin>,
-    tasks: Vec<proc::AbortOnDrop<Result<(), String>>>,
+    inbox: Arc<Inbox>,
+    writer: proc::AbortOnDrop<Result<(), String>>,
+    reader: proc::AbortOnDrop<Result<(), String>>,
     tail: proc::Tail,
     _stderr: proc::AbortOnDrop<()>,
+}
+
+/// The service's programs. Each is started, finished and stopped on its own: the picture's
+/// can be restarted without touching the sound's.
+#[derive(Default)]
+struct Programs {
+    picture: Option<Program>,
+    sound: Option<Program>,
 }
 
 fn failed(e: impl ToString) -> StageError {
@@ -401,106 +592,283 @@ fn failed(e: impl ToString) -> StageError {
 }
 
 impl Service {
-    async fn start(&self) -> Result<Program, StageError> {
-        let mut args = self.args.clone();
-        let listener = match self.sound_at {
-            Some(at) => {
-                let listener = TcpListener::bind("127.0.0.1:0").await.map_err(failed)?;
-                args[at] = format!("tcp://{}", listener.local_addr().map_err(failed)?);
-                Some(listener)
-            }
-            None => None,
-        };
+    fn spawn(
+        &self,
+        part: Part,
+        args: &[String],
+        reader: impl FnOnce(&mut proc::Proc) -> tokio::task::JoinHandle<Result<(), String>>,
+    ) -> Result<Program, StageError> {
         let mut proc = proc::spawn(
             &self.executable,
-            &args,
+            args,
             &[],
             proc::Pipes {
                 stdin: true,
-                stdout: self.picture_out.is_some(),
+                stdout: part == Part::Picture,
             },
         )
-        .map_err(failed)?;
+        .map_err(|e| failed(format!("ffmpeg {}: {e}", part.name())))?;
         let tail = proc::Tail::default();
         let stderr = proc::AbortOnDrop(tokio::spawn(proc::copy_stderr(
-            "av_decode".into(),
+            format!("av_decode {}", part.name()),
             proc.child.stderr.take().unwrap(),
             tail.clone(),
         )));
-        let mut tasks = Vec::new();
-        if let (Some(out), Some(stdout)) = (&self.picture_out, proc.child.stdout.take()) {
-            tasks.push(proc::AbortOnDrop(tokio::spawn(pictures(
-                stdout,
-                self.bus.clone(),
-                out.clone(),
-                self.clock.clone(),
-                self.pacer.clone(),
-            ))));
-        }
-        if let (Some(out), Some(listener)) = (&self.sound_out, listener) {
-            tasks.push(proc::AbortOnDrop(tokio::spawn(sound(
-                listener,
-                self.bus.clone(),
-                out.clone(),
-                self.clock.clone(),
-                self.pacer.clone(),
-            ))));
-        }
+        let inbox = Arc::<Inbox>::default();
+        let writer = proc::AbortOnDrop(tokio::spawn(write_stdin(
+            inbox.clone(),
+            proc.child.stdin.take().unwrap(),
+        )));
+        let reader = proc::AbortOnDrop(reader(&mut proc));
         Ok(Program {
-            stdin: proc.child.stdin.take(),
+            part,
             proc,
-            tasks,
+            inbox,
+            writer,
+            reader,
             tail,
             _stderr: stderr,
+        })
+    }
+
+    /// Starts the picture's program and its reader; `None` for a service without pictures.
+    fn spawn_picture(&self) -> Result<Option<Program>, StageError> {
+        let Some((args, out)) = &self.picture else {
+            return Ok(None);
+        };
+        let (bus, out, clock, pacer) = (
+            self.bus.clone(),
+            out.clone(),
+            self.clock.clone(),
+            self.pacer.clone(),
+        );
+        self.spawn(Part::Picture, args, move |proc| {
+            let stdout = proc.child.stdout.take().unwrap();
+            tokio::spawn(pictures(stdout, bus, out, clock, pacer))
+        })
+        .map(Some)
+    }
+
+    /// Starts the sound's program, with a fresh loopback listener for its output, and its
+    /// reader; `None` for a service without sound.
+    async fn spawn_sound(&self) -> Result<Option<Program>, StageError> {
+        let Some((args, out)) = &self.sound else {
+            return Ok(None);
+        };
+        let listener = TcpListener::bind("127.0.0.1:0").await.map_err(failed)?;
+        let mut args = args.clone();
+        if let Some(address) = args.last_mut() {
+            *address = format!("tcp://{}", listener.local_addr().map_err(failed)?);
+        }
+        let (bus, out, clock, pacer) = (
+            self.bus.clone(),
+            out.clone(),
+            self.clock.clone(),
+            self.pacer.clone(),
+        );
+        self.spawn(Part::Sound, &args, move |_| {
+            tokio::spawn(sound(listener, bus, out, clock, pacer))
+        })
+        .map(Some)
+    }
+
+    async fn start(&self) -> Result<Programs, StageError> {
+        Ok(Programs {
+            picture: self.spawn_picture()?,
+            sound: self.spawn_sound().await?,
         })
     }
 }
 
 impl Program {
-    async fn write(&mut self, data: &[u8], cancel: &CancellationToken) -> Result<(), StageError> {
-        let Program { stdin, tail, .. } = self;
-        let (Some(stdin), false) = (stdin.as_mut(), data.is_empty()) else {
-            return Ok(());
-        };
-        tokio::select! {
-            _ = cancel.cancelled() => Err(StageError::Cancelled),
-            r = stdin.write_all(data) => r.map_err(|e| failed(format!(
-                "ffmpeg input: {e}: {}",
-                proc::tail_text(tail)
-            ))),
-        }
+    /// Resolves when the process exits; while it is still being fed, that is a failure.
+    async fn exited(&mut self) -> StageError {
+        let status = self.proc.child.wait().await;
+        failed(format!(
+            "ffmpeg {} exited ({status:?}): {}",
+            self.part.name(),
+            proc::tail_text(&self.tail)
+        ))
     }
 
-    /// Closes the input and waits, at most `within`, for the program to exit and its readers
-    /// to release what it wrote; then reaps it.
+    /// Closes the input and waits, at most `within`, for the program to take what is queued,
+    /// exit, and its reader to release what it wrote; then reaps it.
     async fn finish(
         &mut self,
         within: Duration,
         cancel: &CancellationToken,
     ) -> Result<(), StageError> {
-        drop(self.stdin.take());
+        self.inbox.close();
+        let name = self.part.name();
         let Program {
-            proc, tasks, tail, ..
+            proc,
+            writer,
+            reader,
+            tail,
+            ..
         } = self;
         let drain = async {
+            let wrote = (&mut writer.0).await.map_err(failed)?;
             let status = proc.child.wait().await.map_err(failed)?;
             if !status.success() {
-                return Err(failed(proc::tail_text(tail)));
+                return Err(failed(format!("ffmpeg {name}: {}", proc::tail_text(tail))));
             }
-            for task in tasks.iter_mut() {
-                (&mut task.0)
-                    .await
-                    .map_err(failed)?
-                    .map_err(StageError::Failed)?;
-            }
-            Ok(())
+            wrote.map_err(|e| {
+                failed(format!(
+                    "ffmpeg {name} input: {e}: {}",
+                    proc::tail_text(tail)
+                ))
+            })?;
+            (&mut reader.0)
+                .await
+                .map_err(failed)?
+                .map_err(|e| failed(format!("ffmpeg {name}: {e}")))
         };
         let result = tokio::select! {
             _ = cancel.cancelled() => Err(StageError::Cancelled),
-            r = tokio::time::timeout(within, drain) => r.unwrap_or_else(|_| Err(failed("ffmpeg timed out draining outputs"))),
+            r = tokio::time::timeout(within, drain) => r.unwrap_or_else(|_| Err(failed(format!("ffmpeg {name} timed out draining its output")))),
         };
-        proc::reap(&mut self.proc, "av_decode").await;
+        proc::reap(&mut self.proc, &format!("av_decode {name}")).await;
         result
+    }
+
+    /// Stops the writer and the reader, waiting until they have stopped, and reaps the
+    /// process: nothing of this run touches the pacer afterwards.
+    async fn stop(mut self) {
+        for task in [&mut self.writer, &mut self.reader] {
+            task.0.abort();
+            // A finished task may have been awaited already, by `finish`.
+            if !task.0.is_finished() {
+                let _ = (&mut task.0).await;
+            }
+        }
+        proc::reap(&mut self.proc, &format!("av_decode {}", self.part.name())).await;
+    }
+}
+
+/// [`Program::finish`] for a program that may not be there.
+async fn finish_one(
+    program: Option<&mut Program>,
+    within: Duration,
+    cancel: &CancellationToken,
+) -> Result<(), StageError> {
+    match program {
+        Some(p) => p.finish(within, cancel).await,
+        None => Ok(()),
+    }
+}
+
+/// Waits for `program` to exit; never, when there is none.
+async fn exited(program: &mut Option<Program>) -> StageError {
+    match program {
+        Some(p) => p.exited().await,
+        None => std::future::pending().await,
+    }
+}
+
+impl Programs {
+    /// Queues `data` for each program, counting what a full inbox lost. The two inboxes are
+    /// apart: a full picture inbox never holds the sound back.
+    fn offer(&self, data: &Arc<[u8]>, drops: &InputDrops) {
+        for (program, lost) in [(&self.picture, &drops.picture), (&self.sound, &drops.sound)] {
+            if let Some(p) = program
+                && !p.inbox.offer(data.clone(), p.part)
+            {
+                lost.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    }
+
+    /// Either program's exit.
+    async fn exited(&mut self) -> StageError {
+        let Programs { picture, sound } = self;
+        tokio::select! {
+            e = exited(picture) => e,
+            e = exited(sound) => e,
+        }
+    }
+
+    /// Finishes both at once ([`Program::finish`]). A cancel wins; else the first error is
+    /// returned and the other's is logged.
+    async fn finish(
+        &mut self,
+        within: Duration,
+        cancel: &CancellationToken,
+    ) -> Result<(), StageError> {
+        let (picture, sound) = tokio::join!(
+            finish_one(self.picture.as_mut(), within, cancel),
+            finish_one(self.sound.as_mut(), within, cancel)
+        );
+        match (picture, sound) {
+            (Err(StageError::Cancelled), _) | (_, Err(StageError::Cancelled)) => {
+                Err(StageError::Cancelled)
+            }
+            (Err(e), Err(other)) => {
+                eprintln!("[av_decode] {other}");
+                Err(e)
+            }
+            (Err(e), Ok(())) | (Ok(()), Err(e)) => Err(e),
+            (Ok(()), Ok(())) => Ok(()),
+        }
+    }
+
+    /// Stops both ([`Program::stop`]).
+    async fn stop(&mut self) {
+        for program in [self.picture.take(), self.sound.take()]
+            .into_iter()
+            .flatten()
+        {
+            program.stop().await;
+        }
+    }
+
+    /// Restarts both after a step back in the clock. Each first releases what it has, for at
+    /// most [`RESTART_DRAIN`]; the picture of a service with sound only for as long as the
+    /// sound does, since once the sound has re-set the offset the picture's old items could
+    /// only be dropped, and a slow picture must not hold the sound's restart. The old readers
+    /// are stopped before the jump, so no item of theirs takes the re-set meant for the new
+    /// programs' first. `Err` on a cancel or when a new program cannot start; a drain's
+    /// failure is only logged.
+    async fn restart(
+        &mut self,
+        service: &Service,
+        cancel: &CancellationToken,
+    ) -> Result<(), StageError> {
+        let drained = {
+            let Programs { picture, sound } = self;
+            let has_sound = sound.is_some();
+            let mut picture = std::pin::pin!(finish_one(picture.as_mut(), RESTART_DRAIN, cancel));
+            let mut sound = std::pin::pin!(finish_one(sound.as_mut(), RESTART_DRAIN, cancel));
+            let mut pictured = None;
+            let sounded = loop {
+                tokio::select! {
+                    r = &mut picture, if pictured.is_none() => {
+                        pictured = Some(r);
+                        if !has_sound {
+                            break Ok(());
+                        }
+                    }
+                    r = &mut sound, if has_sound => break r,
+                }
+            };
+            // A picture still draining when the sound is done is stopped below.
+            [pictured.unwrap_or(Ok(())), sounded]
+        };
+        for r in drained {
+            match r {
+                Err(StageError::Cancelled) => return Err(StageError::Cancelled),
+                Err(e) => eprintln!("[av_decode] restarting after a clock step back: {e}"),
+                Ok(()) => {}
+            }
+        }
+        self.stop().await;
+        {
+            let mut pacer = proc::lock(&service.pacer);
+            pacer.jump();
+            pacer.count_restart();
+        }
+        *self = service.start().await?;
+        Ok(())
     }
 }
 
@@ -537,118 +905,127 @@ impl Stage for AvDecodeStage {
         if kinds.len() != outputs.len() {
             return Err(failed("av_decode: outputs differ from parameters"));
         }
+        if !p.video && p.audio_pid.is_none() {
+            return Err(failed("av_decode: neither a picture nor sound to decode"));
+        }
         let Some(mut input) = inputs.pop() else {
             return Err(failed("av_decode needs transport input"));
         };
         let executable = proc::find_handler(&["ffmpeg".into()])
             .ok_or_else(|| failed("ffmpeg is not installed"))?;
-        let width = p.picture.as_ref().map_or(640, |s| s.width);
-        let mut args = vec![
+        let strings = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let common = strings(&[
             "-nostdin",
             "-hide_banner",
             "-loglevel",
             "warning",
             "-threads",
             "1",
-        ]
-        .into_iter()
-        .map(String::from)
-        .collect::<Vec<_>>();
-        if matches!(p.picture.as_ref().map(|s| &s.rate), Some(PictureRate::Keys)) {
-            args.extend(["-skip_frame".into(), "nokey".into()]);
-        }
+        ]);
         // The input's own timestamps, kept to the outputs: with `-avoid_negative_ts disabled`
-        // and `frag_discont`, each fragment's `tfdt` is the broadcast's time, so sound and
-        // picture are on one clock. ffmpeg does not mend a step back under `-copyts`, so the
-        // stage restarts it on one (`ClockWatch`).
-        args.extend(
-            [
-                "-copyts",
-                "-f",
-                "mpegts",
-                "-analyzeduration",
-                "1000000",
-                "-i",
-                "pipe:0",
-            ]
-            .map(String::from),
-        );
-        if p.video {
+        // and `frag_discont`, each fragment's `tfdt` is the broadcast's time, so the two
+        // programs, reading the same packets, are on one clock. ffmpeg does not mend a step
+        // back under `-copyts`, so the stage restarts both on one (`ClockWatch`).
+        // `-use_editlist 0`: with `empty_moov` no edit list can be meaningful; the output is
+        // the same bytes without ffmpeg's warning about it.
+        let input_args = strings(&[
+            "-copyts",
+            "-f",
+            "mpegts",
+            "-analyzeduration",
+            "1000000",
+            "-i",
+            "pipe:0",
+        ]);
+        let picture = p.video.then(|| {
+            let width = p.picture.as_ref().map_or(640, |s| s.width);
+            let mut args = common.clone();
+            if matches!(p.picture.as_ref().map(|s| &s.rate), Some(PictureRate::Keys)) {
+                args.extend(strings(&["-skip_frame", "nokey"]));
+            }
+            args.extend(input_args.iter().cloned());
             let mut filter = format!("yadif,scale={width}:trunc(ow/dar/2)*2,setsar=1");
             if matches!(p.picture.as_ref().map(|s| &s.rate), Some(PictureRate::Half)) {
                 filter.push_str(",select=not(mod(n\\,2))");
             }
             args.extend(["-map".into(), "0:v:0".into(), "-vf".into(), filter]);
-            args.extend(
-                [
-                    "-fps_mode",
-                    "vfr",
-                    "-c:v",
-                    "mjpeg",
-                    "-threads",
-                    "1",
-                    "-q:v",
-                    "5",
-                    "-avoid_negative_ts",
-                    "disabled",
-                    "-f",
-                    "mp4",
-                    "-movflags",
-                    "frag_every_frame+empty_moov+default_base_moof+frag_discont",
-                    "pipe:1",
-                ]
-                .map(String::from),
-            );
-        }
-        let sound_at = p.audio_pid.map(|pid| {
+            args.extend(strings(&[
+                "-fps_mode",
+                "vfr",
+                "-c:v",
+                "mjpeg",
+                "-threads",
+                "1",
+                "-q:v",
+                "5",
+                "-avoid_negative_ts",
+                "disabled",
+                "-use_editlist",
+                "0",
+                "-f",
+                "mp4",
+                "-movflags",
+                "frag_every_frame+empty_moov+default_base_moof+frag_discont",
+                "pipe:1",
+            ]));
+            (args, outputs[0].clone())
+        });
+        let sound = p.audio_pid.map(|pid| {
+            let mut args = common.clone();
+            args.extend(input_args.iter().cloned());
             args.extend(["-map".into(), format!("0:i:{pid}")]);
-            args.extend(
-                [
-                    "-ac",
-                    "1",
-                    "-ar",
-                    "48000",
-                    "-c:a",
-                    "pcm_s16le",
-                    "-avoid_negative_ts",
-                    "disabled",
-                    "-f",
-                    "mov",
-                    "-movflags",
-                    "empty_moov+default_base_moof+frag_discont",
-                    "-frag_duration",
-                    "20000",
-                ]
-                .map(String::from),
-            );
+            args.extend(strings(&[
+                "-ac",
+                "1",
+                "-ar",
+                "48000",
+                "-c:a",
+                "pcm_s16le",
+                "-avoid_negative_ts",
+                "disabled",
+                "-use_editlist",
+                "0",
+                "-f",
+                "mov",
+                "-movflags",
+                "empty_moov+default_base_moof+frag_discont",
+                "-frag_duration",
+                "20000",
+            ]));
             // The loopback address, set at each start.
             args.push(String::new());
-            args.len() - 1
+            (args, outputs[usize::from(p.video)].clone())
         });
-        let pacer: SharedPacer = Arc::new(Mutex::new(Pacer::new(HOLD)));
+        // The sound, when there is any, owns the offset.
+        let pacer: SharedPacer = Arc::new(Mutex::new(if sound.is_some() {
+            Pacer::with_sound(HOLD)
+        } else {
+            Pacer::new(HOLD)
+        }));
+        let drops = Arc::<InputDrops>::default();
         let service = Service {
             executable,
-            args,
-            sound_at,
-            picture_out: p.video.then(|| outputs[0].clone()),
-            sound_out: sound_at.map(|_| outputs[usize::from(p.video)].clone()),
+            picture,
+            sound,
             bus,
             clock: Arc::default(),
             pacer: pacer.clone(),
+            drops: drops.clone(),
         };
-        let mut program = service.start().await?;
+        let mut programs = service.start().await?;
         ctx.note(
             serde_json::json!({"service":{"id":p.service,"name":p.name},"content":"broadcast"}),
         );
-        let _notes = proc::AbortOnDrop(tokio::spawn(note_pacer(pacer.clone(), ctx.clone())));
+        let _notes = proc::AbortOnDrop(tokio::spawn(note_tally(
+            pacer.clone(),
+            drops.clone(),
+            ctx.clone(),
+        )));
         let mut watch = ClockWatch::default();
         let mut result = 'feed: loop {
             let frame = tokio::select! {
                 _ = cancel.cancelled() => break Err(StageError::Cancelled),
-                status = program.proc.child.wait() => break Err(failed(format!(
-                    "ffmpeg exited ({status:?}): {}",
-                    proc::tail_text(&program.tail)
-                ))),
+                e = programs.exited() => break Err(e),
                 f = input.recv() => f,
             };
             let (data, gap) = match frame {
@@ -672,42 +1049,37 @@ impl Stage for AvDecodeStage {
                 proc::lock(&pacer).jump();
             }
             let mut rest: &[u8] = &data;
+            let mut stepped = false;
             while let Some(i) = watch.back_step(rest) {
-                // The clock stepped back: the packets before the step go to this program, which
-                // then releases what it has and ends; a new one takes the rest from the step.
+                // The clock stepped back: the packets before the step go to these programs,
+                // which then release what they have and end; new ones take the rest from the
+                // step.
                 let (before, after) = rest.split_at(i * PACKET);
-                if let Err(e) = program.write(before, &cancel).await {
+                if !before.is_empty() {
+                    programs.offer(&Arc::from(before), &service.drops);
+                }
+                if let Err(e) = programs.restart(&service, &cancel).await {
                     break 'feed Err(e);
                 }
-                match program.finish(RESTART_DRAIN, &cancel).await {
-                    Err(StageError::Cancelled) => break 'feed Err(StageError::Cancelled),
-                    Err(e) => eprintln!("[av_decode] restarting after a clock step back: {e}"),
-                    Ok(()) => {}
-                }
-                {
-                    let mut pacer = proc::lock(&pacer);
-                    pacer.jump();
-                    pacer.count_restart();
-                }
-                program = match service.start().await {
-                    Ok(program) => program,
-                    Err(e) => break 'feed Err(e),
-                };
                 rest = after;
+                stepped = true;
             }
-            if let Err(e) = program.write(rest, &cancel).await {
-                break Err(e);
+            if !rest.is_empty() {
+                let rest = if stepped {
+                    Arc::from(rest)
+                } else {
+                    data.clone()
+                };
+                programs.offer(&rest, &service.drops);
             }
         };
         if result.is_ok() {
-            result = program.finish(Duration::from_secs(5), &cancel).await;
-        } else {
-            proc::reap(&mut program.proc, "av_decode").await;
+            result = programs.finish(Duration::from_secs(5), &cancel).await;
         }
+        programs.stop().await;
         // What changed since the last tick.
-        let counts = proc::lock(&pacer).counts();
-        if counts != Counts::default() {
-            ctx.note(pacer_note(counts));
+        if let Some(note) = Tally::now(&pacer, &drops).note(&Tally::default()) {
+            ctx.note(note);
         }
         result
     }
@@ -811,33 +1183,57 @@ mod tests {
     fn item(n: u32, media_ms: u64) -> Item<u32> {
         Item {
             media_ns: media_ms * 1_000_000,
+            read_ns: wall_ns(),
             duration_ns: 40_000_000,
             key: true,
             payload: n,
         }
     }
 
-    #[tokio::test]
-    async fn an_overfull_reader_drops_to_the_newest_item() {
-        let pacer: SharedPacer = Arc::new(Mutex::new(Pacer::new(HOLD)));
+    type Released = Arc<Mutex<Vec<(u32, u64)>>>;
+
+    /// A pacing task for `role` on `pacer`: its sender, what it released (id, at) and the task.
+    fn pacing(
+        pacer: &SharedPacer,
+        role: Role,
+    ) -> (
+        mpsc::Sender<Item<u32>>,
+        Released,
+        tokio::task::JoinHandle<()>,
+    ) {
         let (tx, rx) = mpsc::channel(256);
-        let released = Arc::new(Mutex::new(Vec::new()));
-        let paced = {
+        let released = Released::default();
+        let task = {
             let (pacer, released) = (pacer.clone(), released.clone());
             tokio::spawn(async move {
-                pace(rx, &pacer, |item, at| {
+                pace(rx, &pacer, role, |item, at| {
                     released.lock().unwrap().push((item.payload, at))
                 })
                 .await
             })
         };
-        // The first item sets the offset and is released after the hold.
-        tx.send(item(0, 0)).await.unwrap();
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
-        while released.lock().unwrap().is_empty() {
-            assert!(tokio::time::Instant::now() < deadline);
+        (tx, released, task)
+    }
+
+    async fn until_released(released: &Released, n: usize) {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+        while released.lock().unwrap().len() < n {
+            assert!(tokio::time::Instant::now() < deadline, "not released");
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
+    }
+
+    const HOLD_NS: u64 = HOLD.as_nanos() as u64;
+    /// Room for a loaded two-CPU runner's late wake-ups.
+    const SLACK_NS: u64 = 100_000_000;
+
+    #[tokio::test]
+    async fn an_overfull_reader_drops_to_the_newest_item() {
+        let pacer: SharedPacer = Arc::new(Mutex::new(Pacer::new(HOLD)));
+        let (tx, released, paced) = pacing(&pacer, Role::Picture);
+        // The first item sets the offset and is released after the hold.
+        tx.send(item(0, 0)).await.unwrap();
+        until_released(&released, 1).await;
         // Then two seconds of pictures at once, from two seconds on.
         let sent = wall_ns();
         for n in 1..=50 {
@@ -851,17 +1247,138 @@ mod tests {
         let ids: Vec<_> = released.iter().map(|r| r.0).collect();
         assert_eq!(ids, [0, 50], "only the newest of the backlog leaves");
         let at = released[1].1;
-        let hold = HOLD.as_nanos() as u64;
         assert!(
-            at >= sent && at <= sent + hold + 20_000_000,
+            at >= sent && at <= sent + HOLD_NS + SLACK_NS,
             "{}",
             at - sent
         );
-        let counts = proc::lock(&pacer).counts();
-        assert_eq!((counts.resets, counts.dropped), (1, 49));
+        let tally = Tally::now(&pacer, &InputDrops::default());
         assert_eq!(
-            pacer_note(counts),
-            serde_json::json!({"pacer": {"resets": 1, "dry": 0, "restarts": 0, "dropped": 49}})
+            (
+                tally.pacer.resets,
+                tally.pacer.overfull,
+                tally.pacer.dropped
+            ),
+            (1, 1, 49)
+        );
+        assert_eq!(
+            tally.note(&Tally::default()),
+            Some(serde_json::json!({"pacer": {
+                "resets": 1, "dry": 0, "overfull": 1, "restarts": 0, "dropped": 49, "late": 0
+            }}))
+        );
+    }
+
+    #[tokio::test]
+    async fn a_picture_is_held_until_the_sound_sets_the_offset() {
+        let pacer: SharedPacer = Arc::new(Mutex::new(Pacer::with_sound(HOLD)));
+        let (tx, released, paced) = pacing(&pacer, Role::Picture);
+        tx.send(item(0, 1_010)).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(
+            released.lock().unwrap().is_empty(),
+            "it waits for the sound"
+        );
+        // The sound's first item, 10 ms of media before the picture.
+        let set = proc::lock(&pacer).due(Role::Sound, 1_000_000_000, wall_ns());
+        let Due::At(sound_at) = set else {
+            panic!("{set:?}")
+        };
+        until_released(&released, 1).await;
+        assert_eq!(released.lock().unwrap()[0], (0, sound_at + 10_000_000));
+        drop(tx);
+        paced.await.unwrap();
+        assert_eq!(proc::lock(&pacer).counts(), Counts::default());
+    }
+
+    #[tokio::test]
+    async fn a_picture_behind_or_ahead_of_the_sound_is_dropped_without_a_reset() {
+        let pacer: SharedPacer = Arc::new(Mutex::new(Pacer::with_sound(HOLD)));
+        let start = wall_ns();
+        let Due::At(_) = proc::lock(&pacer).due(Role::Sound, 0, start) else {
+            panic!("the sound sets the offset")
+        };
+        let (tx, released, paced) = pacing(&pacer, Role::Picture);
+        tx.send(item(0, 0)).await.unwrap();
+        until_released(&released, 1).await;
+        // A picture whose time passed while it was held back: dropped as late.
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        tx.send(item(1, 40)).await.unwrap();
+        // A backlog far ahead of the sound: dropped to the newest, which is dropped too.
+        for n in 2..=20 {
+            tx.send(item(n, 5_000 + u64::from(n) * 40)).await.unwrap();
+        }
+        // Then pictures on time again.
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let now_ms = (wall_ns() - start) / 1_000_000;
+        tx.send(item(21, now_ms)).await.unwrap();
+        drop(tx);
+        paced.await.unwrap();
+        let ids: Vec<_> = released.lock().unwrap().iter().map(|r| r.0).collect();
+        assert_eq!(ids, [0, 21]);
+        let counts = proc::lock(&pacer).counts();
+        assert_eq!(
+            (counts.resets, counts.late, counts.dropped),
+            (0, 1, 19),
+            "{counts:?}"
+        );
+    }
+
+    #[test]
+    fn a_full_picture_inbox_refuses_and_a_full_sound_inbox_drops_its_oldest() {
+        let frame = |n: u8| -> Arc<[u8]> { Arc::from([n].as_slice()) };
+        let picture = Inbox::default();
+        let sound = Inbox::default();
+        for n in 0..INBOX as u8 {
+            assert!(picture.offer(frame(n), Part::Picture));
+            assert!(sound.offer(frame(n), Part::Sound));
+        }
+        assert!(!picture.offer(frame(255), Part::Picture));
+        assert!(!sound.offer(frame(255), Part::Sound));
+        let first = |inbox: &Inbox| proc::lock(&inbox.queue).frames.front().unwrap()[0];
+        let last = |inbox: &Inbox| proc::lock(&inbox.queue).frames.back().unwrap()[0];
+        assert_eq!((first(&picture), last(&picture)), (0, INBOX as u8 - 1));
+        assert_eq!((first(&sound), last(&sound)), (1, 255));
+    }
+
+    #[tokio::test]
+    async fn a_closed_inbox_ends_after_what_it_holds() {
+        let inbox = Arc::new(Inbox::default());
+        let reader = {
+            let inbox = inbox.clone();
+            tokio::spawn(async move {
+                let mut got = Vec::new();
+                while let Some(data) = inbox.next().await {
+                    got.push(data[0]);
+                }
+                got
+            })
+        };
+        inbox.offer(Arc::from([1u8].as_slice()), Part::Sound);
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        inbox.offer(Arc::from([2u8].as_slice()), Part::Sound);
+        inbox.close();
+        let got = tokio::time::timeout(Duration::from_secs(2), reader)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(got, [1, 2]);
+    }
+
+    #[test]
+    fn the_note_names_only_what_changed() {
+        let mut now = Tally::default();
+        assert_eq!(now.note(&Tally::default()), None);
+        now.picture_input_dropped = 3;
+        assert_eq!(
+            now.note(&Tally::default()),
+            Some(serde_json::json!({"picture_input_dropped": 3}))
+        );
+        let before = now;
+        now.sound_input_dropped = 1;
+        assert_eq!(
+            now.note(&before),
+            Some(serde_json::json!({"sound_input_dropped": 1}))
         );
     }
 }
