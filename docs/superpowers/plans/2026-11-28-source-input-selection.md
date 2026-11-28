@@ -4,7 +4,15 @@
 
 ## RESUME HERE
 
-- **State:** Tasks 1 to 7 are built and reviewed, and the records are written (UAT.md plan 52, TODO.md "Left from plan 52", CHANGELOG.md). Left: the whole-branch review, the gates (Task 8 Step 4) and live acceptance (UAT.md, plan 52), which waits for the operator's word to deploy.
+- **State:** built 2026-11-28 on branch `worktree-source-input-selection`, not yet on `main`.
+  Every task is done and reviewed; the whole-branch review's one fix wave is in and re-reviewed.
+- **Gates at the end:** fmt, clippy, the workspace tests, the `zeta-source-soapy` suite, both
+  `agents-md --check` runs, `public-check.sh`, `check-doc-links.sh`, and the whole UI suite in
+  three shards (287 scenarios; green on its third run, the first two lost a shard to host load).
+- **Not run on a device:** the driver crate was built against the library and read, never
+  opened on a radio. Live acceptance is UAT.md, plan 52 (52.1 to 52.6); run 52.2 first. It
+  waits for the operator's word to land and deploy.
+- **What it left:** TODO.md, "Left from plan 52".
 
 ---
 
@@ -380,9 +388,9 @@ fails, the reader faults the port as a failed `reopen` does. For the same channe
   for two channels at once.
 - [x] **Step 3: CHANGELOG.md**: the op, the `channel=` key, worker protocol 4, and that an older
   node ignores a record's `input`.
-- [ ] **Step 4: Run the gates** from `CLAUDE.md`, all of them: fmt per crate, clippy on the
+- [x] **Step 4: Run the gates** from `CLAUDE.md`, all of them: fmt per crate, clippy on the
   workspace, the workspace tests, the whole UI suite (`ZETA_UI_SHARDS=3` on a loaded host), both
   `agents-md --check` forms, `scripts/public-check.sh`, `scripts/check-doc-links.sh`. Expect
   every one clean; report the UI suite's scenario count.
-- [ ] **Step 5: Commit** `Plan 52: UAT checks, what it left, and the changelog`, then delete the
+- [x] **Step 5: Commit** `Plan 52: UAT checks, what it left, and the changelog`, then delete the
   private target directory.
