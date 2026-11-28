@@ -21,7 +21,7 @@ mod programs;
 
 use crate::av_rows::{Step, picture_args};
 use crate::av_trial::{Choice, TrialsHandle};
-use crate::pacer::{Counts, HOLD, Pacer, SharedPacer};
+use crate::pacer::{Counts, HOLD, PICTURE_AHEAD, Pacer, SharedPacer};
 use crate::proc;
 use async_trait::async_trait;
 use clock::{ClockWatch, PACKET};
@@ -81,6 +81,9 @@ pub struct AvDecodeStage {
 /// A picture program that fails this soon after it starts, on a device, did not start: the
 /// device is full at the count running, and the service takes the next row.
 const START_FAIL: Duration = Duration::from_secs(2);
+/// How long the programs may take to end once the input has, besides the pictures still
+/// held for their time.
+const FINISH: Duration = Duration::from_secs(5);
 
 impl AvDecodeStage {
     fn with(rows: Rows) -> Self {
@@ -222,6 +225,7 @@ impl Tally {
                     "restarts": c.restarts,
                     "dropped": c.dropped,
                     "late": c.late,
+                    "ahead": c.ahead,
                 }),
             );
         }
@@ -516,8 +520,9 @@ impl Stage for AvDecodeStage {
                 break Ok(());
             }
         };
+        // A picture's reader may hold up to PICTURE_AHEAD of pictures still to release.
         if result.is_ok() {
-            result = programs.finish(Duration::from_secs(5), &cancel).await;
+            result = programs.finish(FINISH + PICTURE_AHEAD, &cancel).await;
         }
         programs.stop().await;
         // What changed since the last tick.

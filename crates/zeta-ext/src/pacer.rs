@@ -8,10 +8,13 @@
 //! fell behind (dry), one that ran ahead after a stall (overfull), or a [`Pacer::jump`].
 //!
 //! When the service has sound, the sound owns the offset: only a sound item sets or re-sets
-//! it. A picture follows: one already past due is dropped (counted `late`), one too far
-//! ahead is dropped to the newest without a re-set, and before the sound has set the offset
-//! a picture waits, for at most [`SOUND_WAIT`], after which it sets the offset itself as in a
-//! service without sound, so pictures still show when the sound never starts.
+//! it. A picture follows: one already past due is dropped (counted `late`); one due later is
+//! held until its time, for as long as [`PICTURE_AHEAD`], since a broadcast's picture comes
+//! ahead of its sound by the picture decoder's buffer (often about a second), and one due
+//! later still is dropped (counted `ahead`), never re-setting the offset. Before the sound
+//! has set the offset a picture waits, for at most [`SOUND_WAIT`], after which it sets the
+//! offset itself as in a service without sound, so pictures still show when the sound never
+//! starts.
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -29,6 +32,9 @@ pub const LATE: Duration = Duration::from_millis(20);
 pub const PACE_LATE: Duration = Duration::from_millis(100);
 /// How long a picture of a service with sound waits for the sound to set the offset.
 pub const SOUND_WAIT: Duration = Duration::from_secs(2);
+/// How far ahead of now a picture following the sound may be due and still be held: well
+/// past a broadcaster's buffer delay. The reader's queue holds as long.
+pub const PICTURE_AHEAD: Duration = Duration::from_secs(4);
 
 /// Which of a service's outputs an item is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -63,8 +69,8 @@ pub enum Due {
     Wait,
     /// A picture already past due on the sound's offset: drop it. Counted `late`.
     Late,
-    /// A picture due more than `hold + OVERFULL` ahead on the sound's offset: drop to the
-    /// newest picture and ask again for that one. The offset is not re-set.
+    /// A picture due more than [`PICTURE_AHEAD`] ahead on the sound's offset: drop it.
+    /// Counted `ahead`; the offset is not re-set.
     Ahead,
 }
 
@@ -79,10 +85,13 @@ pub struct Counts {
     pub overfull: u64,
     /// Restarts of the service's programs (a backward clock step), counted by the stage.
     pub restarts: u64,
-    /// Items an overfull reader discarded on its way to the newest.
+    /// Items an overfull reader (the offset's owner's) discarded on its way to the newest.
     pub dropped: u64,
     /// Pictures dropped because they were past due on the sound's offset.
     pub late: u64,
+    /// Pictures dropped because they were due more than [`PICTURE_AHEAD`] ahead, or came
+    /// when the reader's queue was full.
+    pub ahead: u64,
 }
 
 #[derive(Debug)]
@@ -129,7 +138,8 @@ impl Pacer {
 
     /// `media_ns` is the item's own time; `now_ns` the wall clock, also taken as the time the
     /// item came out of its program. Never returns a time more than `hold + OVERFULL` after
-    /// `now_ns`.
+    /// `now_ns` for the offset's owner, nor more than [`PICTURE_AHEAD`] for a picture
+    /// following the sound.
     pub fn due(&mut self, role: Role, media_ns: u64, now_ns: u64) -> Due {
         self.due_read(role, media_ns, now_ns, now_ns)
     }
@@ -204,14 +214,17 @@ impl Pacer {
         }
     }
 
-    /// A picture on the sound's offset: released at its time, or dropped, never a re-set.
+    /// A picture on the sound's offset: released at its time, held for as long as
+    /// [`PICTURE_AHEAD`] (a broadcast's picture leads its sound by its decoder's buffer), or
+    /// dropped, never a re-set.
     fn follow(&mut self, media_ns: u64, read_ns: u64, now_ns: u64) -> Due {
         let (media, now) = (i128::from(media_ns), i128::from(now_ns));
         let due = media + self.offset_ns.unwrap_or_default();
         if self.behind(due, read_ns, now_ns) {
             self.counts.late += 1;
             Due::Late
-        } else if due > now + self.hold + OVERFULL.as_nanos() as i128 {
+        } else if due > now + PICTURE_AHEAD.as_nanos() as i128 {
+            self.counts.ahead += 1;
             Due::Ahead
         } else {
             Due::At(due.max(0) as u64)
@@ -253,6 +266,11 @@ impl Pacer {
     /// An overfull reader discarded `n` items.
     pub fn count_dropped(&mut self, n: u64) {
         self.counts.dropped += n;
+    }
+
+    /// A reader dropped `n` pictures it had no room to hold (counted `ahead`).
+    pub fn count_ahead(&mut self, n: u64) {
+        self.counts.ahead += n;
     }
 
     /// `(resets, dry)`: every re-set after the first item, and those of them where the item
@@ -407,6 +425,7 @@ mod tests {
     #[test]
     fn the_due_time_is_never_past_the_bound() {
         let bound = (HOLD + OVERFULL).as_nanos() as u64;
+        let ahead = PICTURE_AHEAD.as_nanos() as u64;
         for (mut pacer, role) in [
             (Pacer::new(HOLD), Role::Picture),
             (Pacer::with_sound(HOLD), Role::Sound),
@@ -422,9 +441,9 @@ mod tests {
                     panic!("an owner's item is always released");
                 };
                 assert!(t <= now + bound, "{media} {now} {t}");
-                // A picture following the sound is released inside the bound or dropped.
+                // A picture following the sound is released within PICTURE_AHEAD or dropped.
                 if let Due::At(t) = pacer.due(Role::Picture, media, now) {
-                    assert!(t <= now + bound, "{media} {now} {t}");
+                    assert!(t <= now + ahead, "{media} {now} {t}");
                 }
             }
         }
@@ -460,7 +479,7 @@ mod tests {
             at(pacer.due(Role::Picture, 80 * MS, T0 + 390 * MS)),
             T0 + 380 * MS
         );
-        // Far ahead of the sound is dropped, not a re-set either.
+        // Past the bound ahead of the sound is dropped, not a re-set either.
         assert_eq!(pacer.due(Role::Picture, 5_000 * MS, T0), Due::Ahead);
         // The sound keeps its own time.
         assert_eq!(
@@ -565,6 +584,79 @@ mod tests {
         );
         reset(pacer.due_read(Role::Sound, 20 * MS, now, now), Why::Dry);
         assert_eq!(pacer.counters(), (1, 1));
+    }
+
+    #[test]
+    fn a_picture_a_second_ahead_of_the_sound_is_held_not_dropped() {
+        let mut pacer = Pacer::with_sound(HOLD);
+        // The sound sets the offset: media 0 is released at T0 + 300 ms.
+        assert_eq!(at(pacer.due(Role::Sound, 0, T0)), T0 + 300 * MS);
+        // A broadcast's picture leads the sound that arrives with it: one of media 950 ms,
+        // read now, is due 1.25 s from now, past the sound's hold and a second.
+        assert_eq!(at(pacer.due(Role::Picture, 950 * MS, T0)), T0 + 1_250 * MS);
+        // And the next, read a picture later, 40 ms after it.
+        assert_eq!(
+            at(pacer.due(Role::Picture, 990 * MS, T0 + 40 * MS)),
+            T0 + 1_290 * MS
+        );
+        // A lead of 1.2 s at arrival, as the live multiplex had: due 1.5 s from now.
+        assert_eq!(
+            at(pacer.due(Role::Picture, 1_240 * MS, T0 + 40 * MS)),
+            T0 + 1_540 * MS
+        );
+        let counts = pacer.counts();
+        assert_eq!((counts.dropped, counts.ahead, counts.resets), (0, 0, 0));
+    }
+
+    #[test]
+    fn a_picture_three_seconds_ahead_is_still_held() {
+        let mut pacer = Pacer::with_sound(HOLD);
+        at(pacer.due(Role::Sound, 0, T0));
+        assert_eq!(
+            at(pacer.due(Role::Picture, 2_700 * MS, T0)),
+            T0 + 3_000 * MS
+        );
+        // Just inside the bound is held too.
+        let bound = PICTURE_AHEAD.as_nanos() as u64;
+        assert_eq!(
+            at(pacer.due(Role::Picture, bound - 300 * MS, T0)),
+            T0 + bound
+        );
+        assert_eq!(pacer.counts(), Counts::default());
+    }
+
+    #[test]
+    fn a_picture_past_the_bound_is_dropped_as_ahead() {
+        let mut pacer = Pacer::with_sound(HOLD);
+        at(pacer.due(Role::Sound, 0, T0));
+        // Due 5 s from now: dropped, counted as ahead, and the sound's offset stays.
+        assert_eq!(pacer.due(Role::Picture, 4_700 * MS, T0), Due::Ahead);
+        let counts = pacer.counts();
+        assert_eq!(
+            (counts.ahead, counts.dropped, counts.resets, counts.late),
+            (1, 0, 0, 0)
+        );
+        assert_eq!(
+            at(pacer.due(Role::Sound, 20 * MS, T0 + 10 * MS)),
+            T0 + 320 * MS
+        );
+        assert_eq!(pacer.epoch(), 1);
+    }
+
+    #[test]
+    fn sound_too_far_ahead_resets_as_overfull() {
+        let mut pacer = Pacer::with_sound(HOLD);
+        at(pacer.due(Role::Sound, 0, T0));
+        // A picture as far ahead is held; sound is not: its hold and a second is the bound.
+        at(pacer.due(Role::Picture, 1_100 * MS, T0));
+        let t = reset(pacer.due(Role::Sound, 1_100 * MS, T0), Why::Overfull);
+        assert_eq!(t, T0 + 300 * MS);
+        let counts = pacer.counts();
+        assert_eq!((counts.resets, counts.overfull, counts.ahead), (1, 1, 0));
+        // Just inside the bound is not a reset.
+        let mut pacer = Pacer::with_sound(HOLD);
+        at(pacer.due(Role::Sound, 0, T0));
+        at(pacer.due(Role::Sound, 1_000 * MS, T0));
     }
 
     #[test]

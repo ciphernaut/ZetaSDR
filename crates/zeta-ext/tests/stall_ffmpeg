@@ -2,7 +2,7 @@
 # Test stand-in for ffmpeg, set through ZETA_HANDLER_FFMPEG: runs the first ffmpeg on PATH
 # with the same arguments. When the arguments encode a picture (`-c:v`):
 # - while the file named by $STALL_FILE exists, its stdout goes through stall.py, which holds
-#   it back for 1.5 s in every 3 s (the program runs on);
+#   it back for 3 s in every 4 s (the program runs on);
 # - while the file named by $STALL_INPUT_FILE exists, stall.py --stop stops the program
 #   itself (SIGSTOP, then SIGCONT) for 3 s in every 4 s, so it stops reading its input.
 # Otherwise the real program replaces this one. The node passes these variables to its

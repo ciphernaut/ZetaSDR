@@ -5,7 +5,7 @@ Usage: stall.py --hold|--stop PROGRAM [ARGS...]
 Starts PROGRAM with ARGS, stdin and stderr its own. The stall runs to the end of each period
 from the start:
 
---hold  1.5 s in every 3 s. Copies the program's stdout to its own as it comes, except in the stall, when it is
+--hold  3 s in every 4 s. Copies the program's stdout to its own as it comes, except in the stall, when it is
         kept and then written as fast as the reader takes it (bytes unchanged, only their
         time). It is written in small pieces, and the hold is checked before each, so a slow
         reader does not carry one write past the start of a hold. The program's stdout is
@@ -27,8 +27,8 @@ import sys
 import threading
 import time
 
-PERIOD_S = 3.0
-HOLD_S = 1.5
+PERIOD_S = 4.0
+HOLD_S = 3.0
 STOP_PERIOD_S = 4.0
 STOP_S = 3.0
 # The most written at once.

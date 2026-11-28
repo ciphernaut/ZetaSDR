@@ -78,10 +78,10 @@ fn pcr(packet: &[u8]) -> Option<u64> {
 }
 
 /// The multiplex's packets grouped by the second of PCR they follow.
-fn seconds_of_multiplex() -> Vec<Vec<&'static [u8]>> {
+fn seconds_of_multiplex(mux: &[u8]) -> Vec<Vec<&[u8]>> {
     let mut groups: Vec<Vec<&[u8]>> = vec![vec![]];
     let mut first = None;
-    for packet in FIXTURE.chunks(188) {
+    for packet in mux.chunks(188) {
         if let Some(base) = pcr(packet) {
             let first = *first.get_or_insert(base);
             let second = ((base - first) / 90_000) as usize;
@@ -97,8 +97,8 @@ fn seconds_of_multiplex() -> Vec<Vec<&'static [u8]>> {
 /// The multiplex's packets in groups of `slot` each at the file's own byte rate (the bytes
 /// between its first and last PCR over the time between them), as `fake_ts` sends it. PCRs
 /// are tens of ms apart, so grouping by the PCR alone would make clumps, not an even stream.
-fn slots_of_multiplex(slot: Duration) -> Vec<Vec<&'static [u8]>> {
-    let packets: Vec<&[u8]> = FIXTURE.chunks(188).collect();
+fn slots_of_multiplex(mux: &[u8], slot: Duration) -> Vec<Vec<&[u8]>> {
+    let packets: Vec<&[u8]> = mux.chunks(188).collect();
     let pcrs: Vec<(usize, u64)> = packets
         .iter()
         .enumerate()
@@ -174,6 +174,24 @@ async fn run_at(
 /// As [`run_at`], on `stage`.
 async fn run_stage(
     stage: AvDecodeStage,
+    service: u16,
+    video: bool,
+    audio_pid: Option<u16>,
+    pipeline: Option<&str>,
+    rate: &str,
+    feed: Feed,
+) -> Run {
+    run_on(
+        stage, FIXTURE, service, video, audio_pid, pipeline, rate, feed,
+    )
+    .await
+}
+
+/// As [`run_stage`], over the multiplex `mux_bytes`.
+#[allow(clippy::too_many_arguments)]
+async fn run_on(
+    stage: AvDecodeStage,
+    mux_bytes: &[u8],
     service: u16,
     video: bool,
     audio_pid: Option<u16>,
@@ -259,7 +277,7 @@ async fn run_stage(
     let second = Duration::from_secs(1);
     let (gap_at, passes, slot) = match feed {
         Feed::AllAtOnce => {
-            publish(&FIXTURE.chunks(188).collect::<Vec<_>>(), false);
+            publish(&mux_bytes.chunks(188).collect::<Vec<_>>(), false);
             (None, 0, second)
         }
         Feed::SecondBursts => (Some(usize::MAX), 1, second),
@@ -270,9 +288,9 @@ async fn run_stage(
     if let Some(gap_at) = gap_at {
         let start = tokio::time::Instant::now();
         let slots = if slot == second {
-            seconds_of_multiplex()
+            seconds_of_multiplex(mux_bytes)
         } else {
-            slots_of_multiplex(slot)
+            slots_of_multiplex(mux_bytes, slot)
         };
         let all = slots.iter().cycle().take(slots.len() * passes);
         for (k, packets) in all.enumerate() {
@@ -624,7 +642,8 @@ fn pacer_count(run: &Run, key: &str) -> u64 {
         .unwrap_or(0)
 }
 
-/// A picture held back 1.5 s in every 3 s (`stall_ffmpeg`) costs pictures, never sound: over
+/// A picture held back 3 s in every 4 s (`stall_ffmpeg`; longer than the pacer holds a
+/// picture for the sound, about 1.5 s here, so that it costs some) costs pictures, never sound: over
 /// three passes of the fixture (12 s), each sound frame follows the one before within 1 ms,
 /// except once at each of the two restarts the clock's steps back make; the pictures shown
 /// are fewer than an unstalled run's; the late ones were dropped, and only the restarts
@@ -1137,4 +1156,345 @@ async fn the_vaapi_row_on_a_card_publishes_an_init_then_keyed_fragments() {
         "{} thumbnails",
         run.thumbs.len()
     );
+}
+
+/// A packet's PID.
+fn pid_of(packet: &[u8]) -> u16 {
+    u16::from_be_bytes([packet[1] & 0x1f, packet[2]])
+}
+
+/// The 90 kHz PTS of a packet that starts a PES packet with one.
+fn pes_pts(packet: &[u8]) -> Option<u64> {
+    if packet[1] & 0x40 == 0 || packet[3] & 0x10 == 0 {
+        return None;
+    }
+    let at = if packet[3] & 0x20 != 0 {
+        5 + usize::from(packet[4])
+    } else {
+        4
+    };
+    let pes = packet.get(at..)?;
+    if pes.len() < 14 || pes[..3] != [0, 0, 1] || pes[7] & 0x80 == 0 {
+        return None;
+    }
+    let p = &pes[9..14];
+    Some(
+        (u64::from(p[0] >> 1 & 7) << 30)
+            | (u64::from(p[1]) << 22)
+            | (u64::from(p[2] >> 1) << 15)
+            | (u64::from(p[3]) << 7)
+            | u64::from(p[4] >> 1),
+    )
+}
+
+/// Packets a second of `mux`, at its own byte rate from its first PCR to its last: the rate
+/// an even feed ([`Feed::Even`]) sends it at.
+fn packet_rate(mux: &[u8]) -> f64 {
+    let pcrs: Vec<(usize, u64)> = mux
+        .chunks(188)
+        .enumerate()
+        .filter_map(|(i, p)| Some((i, pcr(p)?)))
+        .collect();
+    let ((i0, t0), (i1, t1)) = (pcrs[0], *pcrs.last().unwrap());
+    (i1 - i0) as f64 * 90_000. / (t1 - t0) as f64
+}
+
+/// The PES starts of `pid` in `mux`: (PTS, packet index).
+fn pes_starts(mux: &[u8], pid: u16) -> Vec<(u64, usize)> {
+    mux.chunks(188)
+        .enumerate()
+        .filter(|(_, p)| pid_of(p) == pid)
+        .filter_map(|(i, p)| Some((pes_pts(p)?, i)))
+        .collect()
+}
+
+/// Service 1's picture and sound PIDs in a multiplex the tests make (as in the fixture).
+const PICTURE_PID: u16 = 256;
+const SOUND_PID: u16 = 257;
+const NULL_PID: u16 = 0x1fff;
+
+/// How long after the picture packets of each PTS the sound packets of the nearest PTS come
+/// in `mux` fed evenly, in seconds: their median, least and most.
+fn sound_after_picture(mux: &[u8]) -> (f64, f64, f64) {
+    let rate = packet_rate(mux);
+    let sound = pes_starts(mux, SOUND_PID);
+    let mut after: Vec<f64> = pes_starts(mux, PICTURE_PID)
+        .into_iter()
+        .map(|(pts, i)| {
+            let (_, j) = sound.iter().min_by_key(|(p, _)| p.abs_diff(pts)).unwrap();
+            (*j as f64 - i as f64) / rate
+        })
+        .collect();
+    after.sort_by(f64::total_cmp);
+    (after[after.len() / 2], after[0], *after.last().unwrap())
+}
+
+/// A service made at test time as the fixture's service 1 is (a flash and a beep at the start
+/// of each second; H.264 picture on PID 256, MP2 sound on 257, one sound frame to a PES), but
+/// at a broadcast's rate (8 Mbit/s of 576-line picture in a constant 10 Mbit/s padded with
+/// null packets), with each sound PES moved later in the stream to `lead` after the picture
+/// of the same PTS, as a broadcast multiplexer sends them: the picture of a moment comes
+/// ahead of its sound by the picture decoder's buffer. The timestamps are the encoder's (lip
+/// sync holds by construction); only the packets' order changes. A sound packet takes the
+/// place of the first null packet at or after its time, and a moved one leaves a null
+/// packet; nulls are added at the end for the last of the sound. The multiplex's clock (PCR,
+/// on the picture's PID) is made `lead + 0.5 s` behind the timestamps (`-muxdelay`), so even
+/// the moved sound comes before its time.
+///
+/// It starts as a live multiplex does when a service is attached, in the middle: at a key
+/// picture's packets, with the sound of `lead` before it in the packets around them (a
+/// stream made from its first second would hold no sound for the first `lead`, and the
+/// programs' probe would wait for it with the picture's packets in hand, which hides the
+/// lead). `seconds` of picture follow; it gives them and how many pictures they are. The
+/// result is checked here, and kept in the target's temporary directory.
+fn leading_multiplex(lead: Duration, seconds: u32) -> (Vec<u8>, usize) {
+    let ffmpeg = zeta_ext::proc::find_handler(&["ffmpeg".into()]).unwrap();
+    let delay = format!("{:.3}", lead.as_secs_f64() + 0.5);
+    // Whole seconds made before the cut, so that it falls on a key picture.
+    let skip = (lead.as_secs_f64() + 0.5).ceil() as u32;
+    let made_s = seconds + skip;
+    let picture = format!(
+        "testsrc2=size=720x576:rate=50:duration={made_s},\
+         drawbox=w=iw:h=ih:color=white:t=fill:enable='lt(mod(t,1),0.08)',\
+         tinterlace=mode=interleave_top"
+    );
+    let sound = format!("aevalsrc='0.4*sin(2*PI*1000*t)*lt(mod(t,1),0.08)':s=48000:d={made_s}");
+    let made = std::process::Command::new(ffmpeg)
+        .args(["-v", "error", "-f", "lavfi", "-i", &picture])
+        .args(["-f", "lavfi", "-i", &sound])
+        .args([
+            "-map",
+            "0:v",
+            "-map",
+            "1:a",
+            "-c:v",
+            "libx264",
+            "-threads:v",
+            "1",
+        ])
+        .args(["-preset", "veryfast", "-flags:v", "+ilme+ildct"])
+        .args(["-x264-params", "tff=1:scenecut=0:weightp=0:nal-hrd=cbr"])
+        .args(["-g", "25", "-b:v", "8M", "-minrate", "8M", "-maxrate", "8M"])
+        .args(["-bufsize", "8M", "-c:a", "mp2", "-b:a", "96k"])
+        .args(["-program", "program_num=1:title=ZETA TEST 1:st=0:st=1"])
+        .args(["-muxdelay", &delay, "-muxpreload", &delay])
+        .args(["-muxrate", "10000000", "-pes_payload_size", "0"])
+        .args(["-f", "mpegts", "pipe:1"])
+        .output()
+        .unwrap();
+    assert!(
+        made.status.success(),
+        "{}",
+        String::from_utf8_lossy(&made.stderr)
+    );
+    let made = made.stdout;
+    let shift = (lead.as_secs_f64() * packet_rate(&made)).round() as usize;
+    let pictures = pes_starts(&made, PICTURE_PID);
+    let mut null = [0xffu8; 188];
+    null[..4].copy_from_slice(&[0x47, 0x1f, 0xff, 0x10]);
+    // The sound packets with where each should go; the rest in place, a null in each sound
+    // packet's.
+    let mut out: Vec<[u8; 188]> = Vec::new();
+    let mut sound: Vec<([u8; 188], usize)> = Vec::new();
+    let mut target = 0;
+    for p in made.chunks(188) {
+        let packet: [u8; 188] = p.try_into().unwrap();
+        if pid_of(p) != SOUND_PID {
+            out.push(packet);
+            continue;
+        }
+        if let Some(pts) = pes_pts(p) {
+            let (_, at) = pictures
+                .iter()
+                .min_by_key(|(v, _)| v.abs_diff(pts))
+                .unwrap();
+            target = at + shift;
+        }
+        // In order, after the one before.
+        target = target.max(sound.last().map_or(0, |s| s.1 + 1));
+        sound.push((packet, target));
+        out.push(null);
+    }
+    let mut at = 0;
+    for (packet, target) in sound {
+        at = at.max(target);
+        while at < out.len() && pid_of(&out[at]) != NULL_PID {
+            at += 1;
+        }
+        while out.len() <= at {
+            out.push(null);
+        }
+        out[at] = packet;
+        at += 1;
+    }
+    // The cut: at the programme table (PID 0, every 100 ms) before the picture's PES of the
+    // key picture `skip` seconds in (`-g 25` and no scene cuts: a key picture each second),
+    // so the tables come before it; the pictures are those from that key on.
+    let key_pts = pictures[0].0 + u64::from(skip) * 90_000;
+    let &(_, key) = pictures
+        .iter()
+        .find(|(pts, _)| *pts == key_pts)
+        .expect("a key picture at a whole second");
+    let cut = out[..key]
+        .iter()
+        .rposition(|p| pid_of(p) == 0)
+        .expect("a table before the key");
+    let mux = out[cut..].concat();
+    let shown = pes_starts(&mux, PICTURE_PID)
+        .iter()
+        .filter(|(pts, _)| *pts >= key_pts)
+        .count();
+    let (median, least, most) = sound_after_picture(&mux);
+    let name = format!("leading-{}ms-{seconds}s.ts", lead.as_millis());
+    let _ = std::fs::write(
+        std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(&name),
+        &mux,
+    );
+    eprintln!(
+        "{name}: {} packets, {shown} pictures; the sound of a PTS comes {:.0} ms after its \
+         picture (median; least {:.0}, most {:.0}), {:.0} ms before the move",
+        mux.len() / 188,
+        median * 1e3,
+        least * 1e3,
+        most * 1e3,
+        sound_after_picture(&made).0 * 1e3
+    );
+    assert!(
+        (median - lead.as_secs_f64()).abs() < 0.04,
+        "the sound comes {median} s after the picture, not {lead:?}"
+    );
+    (mux, shown)
+}
+
+/// What a run with the picture leading the sound showed: pictures published of those made,
+/// the pacer's counts, the picture input's losses, and the skew of each flash to its beep.
+struct Led {
+    pictures: usize,
+    made: usize,
+    dropped: u64,
+    ahead: u64,
+    input_dropped: u64,
+    skews_ms: Vec<f64>,
+}
+
+/// Runs service 1 of [`leading_multiplex`] (`lead`, `seconds`) through the stage with its
+/// sound, on the `jpeg` row, fed evenly at real time.
+async fn led_by(lead: Duration, seconds: u32) -> Led {
+    led_on(lead, leading_multiplex(lead, seconds)).await
+}
+
+/// As [`led_by`], on a multiplex already made: made first, since making one holds its
+/// thread, which would hold another run's feed in the same task.
+async fn led_on(lead: Duration, (mux, made): (Vec<u8>, usize)) -> Led {
+    let run = run_on(
+        AvDecodeStage::default(),
+        &mux,
+        1,
+        true,
+        Some(SOUND_PID),
+        None,
+        "full",
+        Feed::Even(1),
+    )
+    .await;
+    let flashes = onsets(&run.pictures, |p| mean_luma(jpeg(p)) > 200.);
+    let beeps = onsets(&run.sound, |s| samples(s).iter().any(|s| s.abs() > 0.1));
+    // Each flash against the beep nearest it.
+    let skews_ms: Vec<f64> = flashes
+        .iter()
+        .filter_map(|f| beeps.iter().map(|b| f - b).min_by_key(|d| d.abs()))
+        .map(|d| d as f64 / MS as f64)
+        .collect();
+    let led = Led {
+        pictures: run.pictures.len(),
+        made,
+        dropped: pacer_count(&run, "dropped"),
+        ahead: pacer_count(&run, "ahead"),
+        input_dropped: noted(&run, "picture_input_dropped"),
+        skews_ms,
+    };
+    eprintln!(
+        "lead {lead:?}: {} of {} pictures, {} flashes and {} beeps, skews (ms) {:.1?}; \
+         picture_input_dropped {}; pacer {:?}",
+        led.pictures,
+        led.made,
+        flashes.len(),
+        beeps.len(),
+        led.skews_ms,
+        led.input_dropped,
+        run.notes.iter().rev().find_map(|n| n.get("pacer"))
+    );
+    led
+}
+
+/// Every picture arrives, in step with its sound: at least 90 % of those made, none dropped
+/// as ahead or for a full inbox, a flash each second, each within 80 ms of its beep.
+fn assert_all_arrive(lead: Duration, led: &Led) {
+    assert!(
+        led.pictures * 10 >= led.made * 9,
+        "lead {lead:?}: {} of {} pictures",
+        led.pictures,
+        led.made
+    );
+    assert_eq!(
+        (led.dropped, led.ahead),
+        (0, 0),
+        "lead {lead:?}: dropped, ahead"
+    );
+    assert_eq!(led.input_dropped, 0, "lead {lead:?}: picture_input_dropped");
+    assert!(
+        led.skews_ms.len() + 1 >= led.made / 25,
+        "lead {lead:?}: {} flashes matched",
+        led.skews_ms.len()
+    );
+    for skew in &led.skews_ms {
+        assert!(
+            skew.abs() < 80.,
+            "lead {lead:?}: a flash {skew} ms from its beep"
+        );
+    }
+}
+
+/// A broadcast's picture leads its sound at arrival by its decoder's buffer, often about a
+/// second: on the sound's offset each picture is then due about 1.5 s after it is read. It
+/// is held and released with its sound, never dropped as ahead.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn pictures_that_lead_the_sound_by_a_second_all_arrive() {
+    if no_ffmpeg() {
+        return;
+    }
+    let lead = Duration::from_millis(1_200);
+    assert_all_arrive(lead, &led_by(lead, 8).await);
+}
+
+/// As [`pictures_that_lead_the_sound_by_a_second_all_arrive`], at a short lead and a long one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn pictures_that_lead_the_sound_by_less_or_more_all_arrive() {
+    if no_ffmpeg() {
+        return;
+    }
+    let (short, long) = (Duration::from_millis(300), Duration::from_millis(2_500));
+    let (a, b) = (leading_multiplex(short, 8), leading_multiplex(long, 8));
+    let (a, b) = tokio::join!(led_on(short, a), led_on(long, b));
+    assert_all_arrive(short, &a);
+    assert_all_arrive(long, &b);
+}
+
+/// The picture's reader takes what its program writes as it comes, whatever the pacer still
+/// holds, so the program never stops reading: ten seconds of a clean stream fed evenly at
+/// real time, the picture 1.2 s ahead of the sound, lose nothing at the picture's inbox; nor
+/// do they at 0.3 s, where a reader that waited for the pacer held its program back the
+/// longest (its pictures were held, not dropped as ahead).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_clean_stream_never_overflows_the_picture_inbox() {
+    if no_ffmpeg() {
+        return;
+    }
+    let leads = [Duration::from_millis(1_200), Duration::from_millis(300)];
+    let made = leads.map(|lead| leading_multiplex(lead, 10));
+    let [a, b] = made;
+    let (a, b) = tokio::join!(led_on(leads[0], a), led_on(leads[1], b));
+    for (lead, led) in leads.iter().zip([a, b]) {
+        assert_eq!(led.input_dropped, 0, "lead {lead:?}: picture_input_dropped");
+    }
 }
