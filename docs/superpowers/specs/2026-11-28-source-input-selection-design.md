@@ -105,7 +105,10 @@ The reader applies it between reads:
   in-place retune.
 - **Another channel:** close the stream, `select_input`, set the sample rate, the frequency and
   the gain setting in force on the new channel, open and activate, then carry on as after a
-  reopening retune (clock re-anchored, settle dropped, a restart counted).
+  reopening retune (clock re-anchored, settle dropped, a restart counted). Since the live run
+  (UAT 52.2) the driver opens the device again inside `select_input` for another channel: a
+  rate left on the channel it leaves otherwise pins the driver's one clock. The sequence here
+  is unchanged, and it is why the rate, the frequency and the gain are set after the select.
 - **A step fails:** go back to the old input by the same sequence and report the error (`Io`). If
   the way back fails too, the reader faults the port as a failed reopen does today.
 
