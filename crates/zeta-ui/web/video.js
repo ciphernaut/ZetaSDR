@@ -30,7 +30,11 @@
 // row at most), `lastNote` (the last words put over the tile). Test hooks: `hold = true`
 // pauses the `<video>` and its player's tick in its place (as a hidden tab's would stand
 // still); `testRefuse = "<codec prefix>"` makes such codecs unplayable (a browser without
-// them); `testCorrupt = n` turns the next n fragments into garbage (a decode failure).
+// them); `testCorrupt = n` turns the next n fragments into garbage (a decode failure), and
+// `testCorruptAt = n` the n-th after each init; `testKeep = true` (before the picture opens)
+// keeps its init and recent fragments, and `testReplay(seconds)` gives them again (an init
+// whose first key is older than what was shown). `mseFailedAt`: performance.now() of the
+// recent failures, `mseInitAt` of the recent inits; `lastShownNs`: the span of the last picture the `<video>` presented.
 // `PIECE_CREDITS`, `PIECE_TOPUP`: the credit a service's main socket grants. And
 //   mountVideo(api, {panes, view, el, jobs, shownSource, play, playingJob}) -> Video   jobs():
 //       every source's job_list; shownSource(): the waterfall's (overlays.js hands over its
@@ -174,16 +178,24 @@ export const PIECE_TOPUP = 25;
 // a row without a picture shown it stops, leaving the words on the tile until the next init.
 export const RECOVER_MS = 500;
 export const MSE_RECOVERIES = 3;
+// The failures in a row are forgotten only after this much playback since the latest init: at
+// least SUSTAINED_PICTURES shown over at least SUSTAINED_MS (a stream that plays a moment and
+// fails again keeps backing off, and stops).
+export const SUSTAINED_PICTURES = 25;
+export const SUSTAINED_MS = 1000;
 
 export const stats = { drawn: 0, sockets: 0, sockets_main: 0, sockets_thumb: 0, sockets_events: 0 };
 Object.assign(stats, { shown: 0, maxGapMs: 0, skewMs: null, clock: null });
 Object.assign(stats, { player: null, videoTime: null, bufferedS: null, shownBy: null });
 Object.assign(stats, { mseOps: 0, mseFailures: 0, mseRecoveries: 0, lastNote: null });
+Object.assign(stats, { mseFailedAt: [], mseInitAt: [], lastShownNs: null });
 window.zetaVideo = stats;
 // When the main picture last showed one (performance.now()); null after a new main picture.
 let shownAt = null;
 // The strip's cell of a compressed picture is drawn from the tile's `<video>` this far apart.
 export const STRIP_COPY_MS = 250;
+// The fragments the test hook testKeep keeps for testReplay (about 8 s at 25 a second).
+const KEPT_MAX = 200;
 // Whether this page plays a compressed picture's MIME string: canMse, less the codecs whose
 // names start with the test hook zetaVideo.testRefuse (a browser without them, for the suite).
 const playable = (mime) => {
@@ -325,15 +337,21 @@ class Picture {
     // failures: the player's failures in a row (none since a picture was shown); retry: the
     // timer that opens the socket again after one.
     Object.assign(this, { failures: 0, retry: null });
+    // played: pictures shown since the latest init that plays, and since when; sinceInit:
+    // fragments since it (the test hook testCorruptAt); kept: the test hook testKeep's init
+    // and recent fragments, for testReplay.
+    Object.assign(this, { played: { count: 0, since: null }, sinceInit: 0, kept: null, replaying: false });
+    if (this.main) stats.testReplay = (seconds) => this.replay(seconds);
     this.mode = null;
     this.arrival = arrivalClock();
     this.chooser = clockChooser();
     this.open();
   }
 
-  // Looks the stream up and subscribes; a no-op while subscribed or looking.
+  // Looks the stream up and subscribes; a no-op while subscribed or looking, and while a
+  // failed player waits out its back-off (sync() calls this at every jobs poll).
   async open() {
-    if (this.closed || this.sub || this.looking || !this.alive()) return;
+    if (this.closed || this.sub || this.looking || this.retry !== null || !this.alive()) return;
     this.looking = true;
     let id = null;
     for (let i = 0; i < STREAM_LOOKUPS && id === null && !this.closed; i++) {
@@ -385,7 +403,8 @@ class Picture {
     } catch {}
     if (!env) return;
     const payload = env.header.payload || {};
-    if (payload.format === "fmp4") return this.piece(env, payload);
+    // (The socket's own pieces are let go while the test hook testReplay plays its own.)
+    if (payload.format === "fmp4") return this.replaying ? undefined : this.piece(env, payload);
     // A whole picture: the canvas shows it (after pieces, the stream moved to whole pictures).
     if (this.player) this.toCanvas();
     if (this.main && this.mode !== "canvas") this.setMode("canvas");
@@ -460,6 +479,10 @@ class Picture {
   piece(env, payload) {
     if (!this.main || !this.video) return;
     const startNs = env.header.start_ns;
+    if (stats.testKeep && !this.replaying) {
+      if (payload.part === "init") this.kept = { init: { env, payload }, frags: [] };
+      else if (this.kept) this.kept.frags.splice(0, this.kept.frags.push({ env, payload }) - KEPT_MAX);
+    }
     if (payload.part === "init") {
       // Whole pictures still waiting from before the stream moved to pieces go.
       this.drop();
@@ -470,12 +493,14 @@ class Picture {
         canPlay: playable,
       });
       this.playable = this.player.init(payload.mime, env.body);
+      stats.mseInitAt = [...stats.mseInitAt.slice(-19), performance.now()];
       [this.spans, this.lastNs, this.lastClock] = [[], null, null];
       this.arrival.reset();
       this.chooser.reset();
       if (this.playable) {
         this.setMode("mse");
         stats.shownBy = this.player.shownBy;
+        [this.played, this.sinceInit] = [{ count: 0, since: null }, 0];
       }
       return;
     }
@@ -489,10 +514,12 @@ class Picture {
     }
     this.lastNs = startNs;
     let body = env.body;
-    // The test hook zetaVideo.testCorrupt = n: the next n fragments are garbage (a decode
-    // failure the player must recover from).
-    if (stats.testCorrupt > 0) {
-      stats.testCorrupt--;
+    // The test hooks zetaVideo.testCorrupt = n (the next n fragments are garbage) and
+    // testCorruptAt = n (the n-th fragment after each init is): a decode failure the player
+    // must recover from.
+    this.sinceInit++;
+    if (stats.testCorrupt > 0 || this.sinceInit === stats.testCorruptAt) {
+      if (stats.testCorrupt > 0) stats.testCorrupt--;
       body = new Uint8Array(body.length).fill(0xff);
     }
     this.player.append(body, startNs);
@@ -519,6 +546,32 @@ class Picture {
     this.raf = requestAnimationFrame(() => this.tick());
   }
 
+  // The test hook zetaVideo.testReplay(seconds) (with testKeep set before the picture
+  // opened): the last init is given again, then the kept fragments of the newest `seconds`
+  // (0: the init alone), each as far after the one before as their spans are, while the
+  // socket's own pieces are let go: a re-sent init whose first key is older than what was
+  // shown, and pictures that keep the clock on those older spans.
+  replay(seconds) {
+    if (!this.kept) return false;
+    const { init, frags } = this.kept;
+    const newest = frags.length ? frags[frags.length - 1].env.header.start_ns : 0;
+    const again = seconds > 0 ? frags.filter((f) => f.env.header.start_ns >= newest - seconds * 1e9) : [];
+    this.replaying = true;
+    this.piece(init.env, init.payload);
+    const t0 = performance.now();
+    const first = again.length ? again[0].env.header.start_ns : 0;
+    const next = (i) => {
+      if (this.closed || i >= again.length) return void (this.replaying = false);
+      const due = t0 + (again[i].env.header.start_ns - first) / 1e6;
+      setTimeout(() => {
+        if (!this.closed) this.piece(again[i].env, again[i].payload);
+        next(i + 1);
+      }, Math.max(0, due - performance.now()));
+    };
+    next(0);
+    return true;
+  }
+
   // Words over the tile (the main picture's; the last kept in zetaVideo.lastNote).
   note(text) {
     if (text) stats.lastNote = text;
@@ -530,6 +583,7 @@ class Picture {
   // until an init comes on the open socket).
   recover() {
     stats.mseFailures++;
+    stats.mseFailedAt = [...stats.mseFailedAt.slice(-19), performance.now()];
     this.failures++;
     if (this.closed || this.failures > MSE_RECOVERIES || this.retry !== null) return;
     stats.mseRecoveries++;
@@ -544,7 +598,12 @@ class Picture {
   // as the canvas counts its shown ones; skewMs against the sound clock as at the last tick,
   // carried on to `nowMs`; the strip's copy drawn from the element STRIP_COPY_MS apart.
   shownMse(ns, nowMs, count) {
-    this.failures = 0;
+    // Sustained playback since the latest init forgets the failures in a row.
+    const p = this.played;
+    p.count += count;
+    p.since ??= nowMs;
+    if (p.count >= SUSTAINED_PICTURES && nowMs - p.since >= SUSTAINED_MS) this.failures = 0;
+    if (ns !== null) stats.lastShownNs = ns;
     stats.drawn += count;
     if (shownAt !== null) stats.maxGapMs = Math.max(stats.maxGapMs, nowMs - shownAt);
     shownAt = nowMs;

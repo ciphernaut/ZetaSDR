@@ -45,8 +45,12 @@
 //         the newest (a hidden tab's position stands), is removed.
 //     hold()   pauses the element (the test hook zetaVideo.hold, in place of tick).
 //     videoTime   the element's position (s, media time) or null; bufferedS: buffered ahead
-//         of it (s) or null; waiting: operations queued for the SourceBuffer; failed; shownBy:
-//         "frame-callback" or "playback-quality".
+//         of it (s) or null; waiting: operations queued for the SourceBuffer; failed; shownNs:
+//         the span of the newest picture shown (the never-older rule is judged by it: no seek
+//         lands on an older span, the first after an init included); shownBy:
+//         "frame-callback" or "playback-quality". onShown is not called while failed (a
+//         picture decoded before a failure may still be presented after it). A refusal's
+//         words stay until an init plays; a failure's go once a picture plays.
 //     close()   lets the element go (no source) and stops listening to it.
 
 export const RATE_MIN = 0.95;
@@ -69,6 +73,8 @@ const EDGE_S = 0.05;
 export const JUMP_S = 0.15;
 // The most operations waiting for the SourceBuffer (about 2.5 s of pictures at 25 a second).
 export const OPS_MAX = 64;
+// A seek pending this long (ms) is taken as stuck and given a new target.
+export const SEEK_STUCK_MS = 500;
 
 export function canMse(mime) {
   return typeof MediaSource !== "undefined" && typeof mime === "string" && MediaSource.isTypeSupported(mime);
@@ -169,6 +175,9 @@ export class MsePlayer {
     // since the init, before its first seek (the one seek that may go back: a new timeline);
     // waitingFirst: since the init, before the clock reached the first buffered picture.
     Object.assign(this, { failed: false, noted: false, newTimeline: true, waitingFirst: true });
+    // shownNs: the span of the newest picture shown (never-older is judged by it); sticky: the
+    // words are a refusal, which pictures of the stream before it do not clear.
+    Object.assign(this, { shownNs: null, sticky: false, seekAt: -Infinity });
     this.listening = new AbortController();
     const signal = this.listening.signal;
     document.addEventListener(
@@ -203,14 +212,21 @@ export class MsePlayer {
     });
   }
 
-  // Pictures play: words a failure left on the tile go.
+  // Pictures play: words a failure left on the tile go (a refusal's stay until an init plays).
+  // Nothing counts while the player has failed: a picture decoded before the failure may
+  // still reach the screen after it.
   shown(ns, nowMs, count) {
-    if (this.noted && !this.failed) this.status(null);
+    if (this.failed) return;
+    if (ns !== null && (this.shownNs === null || ns > this.shownNs)) this.shownNs = ns;
+    if (this.noted && !this.sticky) this.status(null);
     this.onShown(ns, nowMs, count);
   }
 
-  status(text) {
+  // Words for the tile; `sticky` ones (a refusal) are cleared by an init that plays, not by
+  // a picture.
+  status(text, sticky = false) {
     this.noted = !!text;
+    this.sticky = !!text && sticky;
     this.onStatus(text);
   }
 
@@ -247,7 +263,7 @@ export class MsePlayer {
   init(mime, bytes) {
     if (this.closed) return false;
     if (!this.canPlay(mime)) {
-      this.status(`this browser cannot play ${codecOf(mime)}`);
+      this.status(`this browser cannot play ${codecOf(mime)}`, true);
       return false;
     }
     if (this.noted) this.status(null);
@@ -283,6 +299,9 @@ export class MsePlayer {
     }
     const t = fragmentTime(bytes, this.timescale);
     if (t !== null && Number.isFinite(startNs)) this.offsetNs = startNs - t * 1e9;
+    // Spans more than KEEP_S older than the newest shown: the node's clock stepped back, and
+    // never-older starts again from what comes.
+    if (this.shownNs !== null && startNs < this.shownNs - KEEP_S * 1e9) this.shownNs = null;
     this.ops.push({ append: bytes });
     this.run();
     this.trim();
@@ -365,21 +384,31 @@ export class MsePlayer {
     if (this.closed || !this.ms || this.failed || !Number.isFinite(clockNs) || this.offsetNs === null) return;
     if (this.shownBy === "playback-quality") this.countFrames();
     const b = v.buffered;
-    if (!b.length || v.seeking) return;
+    // A seek still pending after SEEK_STUCK_MS is given a new target: one to media the
+    // browser then let go (deltas after a gap, before their key) never completes.
+    if (!b.length || (v.seeking && performance.now() - this.seekAt < SEEK_STUCK_MS)) return;
     const target = (clockNs - this.offsetNs) / 1e9;
     const pos = v.currentTime;
     const [first, last] = [b.start(0), b.end(b.length - 1)];
     const here = rangeOf(b, pos);
     const there = rangeOf(b, target);
     const error = pos - target;
-    const to = clamp(target, first, Math.max(first, last - EDGE_S));
+    // Never older than shown, by span: a seek lands no earlier than the newest picture shown
+    // (on the timeline of the init in force), and none goes to an older span.
+    const floor = this.shownNs === null ? -Infinity : (this.shownNs - this.offsetNs) / 1e9;
+    const to = clamp(Math.max(target, floor), first, Math.max(first, last - EDGE_S));
+    const toNs = this.nsAt(to);
+    const older = this.shownNs !== null && toNs !== null && toNs < this.shownNs - 1e6;
     const seek = this.reseek || here < 0 || (there >= 0 && there !== here) || Math.abs(error) > SEEK_S || to - pos > JUMP_S;
-    // A seek goes forward only (no picture older than one shown), but for the first after an
-    // init (a new timeline). Ahead of the clock, the element slows to the band's floor
-    // instead; a clock standing behind long enough leaves the sound (clockChooser) for the
-    // arrival clock.
-    if (seek && (to - pos > 1e-3 || this.newTimeline)) {
-      if (Math.abs(to - pos) > 1e-3) v.currentTime = to;
+    // A seek goes forward only, but for the first after an init (a new timeline, whose media
+    // positions may be earlier), and never to a span older than one shown. Ahead of the
+    // clock, the element slows to the band's floor instead; a clock standing behind long
+    // enough leaves the sound (clockChooser) for the arrival clock.
+    if (seek && !older && (to - pos > 1e-3 || this.newTimeline)) {
+      if (Math.abs(to - pos) > 1e-3) {
+        v.currentTime = to;
+        this.seekAt = performance.now();
+      }
       [this.reseek, this.newTimeline] = [false, false];
       this.rate(clockRate);
     } else {

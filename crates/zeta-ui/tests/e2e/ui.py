@@ -14747,7 +14747,9 @@ def scenario_a_broken_fragment_recovers_the_picture(page, url, secret):
 def scenario_a_picture_that_keeps_failing_stops_trying_and_says_so(page, url, secret):
     # Every fragment garbage: the player fails each time, its queue for the closed Media
     # Source stays bounded (nothing is queued while it is not open), it opens its socket again
-    # MSE_RECOVERIES (3) times, backing off, then stops and leaves the words on the tile.
+    # exactly MSE_RECOVERIES (3) times, backing off, then stops and leaves the words on the
+    # tile: four failures, three tries, and nothing more (a picture decoded before a failure
+    # and shown after it does not count as playback).
     if not need_ffmpeg():
         return
     errors = page_errors(page)
@@ -14756,18 +14758,20 @@ def scenario_a_picture_that_keeps_failing_stops_trying_and_says_so(page, url, se
     try:
         service = open_compressed(page, url, secret, mux)
         page.evaluate("() => { window.zetaVideo.testCorrupt = 1e9; }")
-        most, deadline = 0, time.monotonic() + 12
-        while page.evaluate("window.zetaVideo.mseRecoveries") < 3:
+        state_js = ("({r: zetaVideo.mseRecoveries, f: zetaVideo.mseFailures,"
+                    " s: zetaVideo.sockets_main})")
+        most, deadline = 0, time.monotonic() + 15
+        while page.evaluate("window.zetaVideo.mseFailures") < 4:
             most = max(most, page.evaluate("window.zetaVideo.mseOps"))
-            assert time.monotonic() < deadline, page.evaluate(
-                "({r: zetaVideo.mseRecoveries, f: zetaVideo.mseFailures})")
+            assert time.monotonic() < deadline, page.evaluate(state_js)
             time.sleep(0.1)
         for _ in range(40):
             most = max(most, page.evaluate("window.zetaVideo.mseOps"))
+            state = page.evaluate(state_js)
+            assert state["r"] <= 3 and state["f"] <= 4, f"stopped trying: {state}"
             time.sleep(0.1)
-        state = page.evaluate("({r: zetaVideo.mseRecoveries, f: zetaVideo.mseFailures,"
-                              " s: zetaVideo.sockets_main})")
-        assert state["r"] == 3 and state["f"] >= 4 and state["s"] == 1, f"stopped trying: {state}"
+        state = page.evaluate(state_js)
+        assert state == {"r": 3, "f": 4, "s": 1}, f"stopped trying: {state}"
         assert most <= 64, f"the queue stayed bounded: {most}"
         note = page.locator("#video .video-stage .video-note")
         expect(note).to_be_visible()
@@ -14776,6 +14780,136 @@ def scenario_a_picture_that_keeps_failing_stops_trying_and_says_so(page, url, se
         assert not errors, f"page errors {errors}"
     finally:
         page.evaluate("() => { window.zetaVideo.testCorrupt = 0; }")
+        if service:
+            stop_job(url, secret, service)
+        stop_job(url, secret, mux)
+
+
+def scenario_a_picture_that_plays_a_moment_then_fails_backs_off_and_stops(page, url, secret):
+    # A stream that plays a moment after each init and then fails (the test hook
+    # testCorruptAt: the 20th fragment after each init is garbage, about 0.8 s of pictures,
+    # less than the sustained playback that forgets failures): the wait from each failure to
+    # the init its try brings grows (RECOVER_MS doubled: 0.5, 1, 2 s), pictures play between,
+    # and after three tries in a row the player stops, the words on the tile.
+    if not need_ffmpeg():
+        return
+    errors = page_errors(page)
+    mux = start_multiplex(page, url, secret)
+    service = None
+    state_js = ("({r: zetaVideo.mseRecoveries, f: zetaVideo.mseFailures,"
+                " at: zetaVideo.mseFailedAt, inits: zetaVideo.mseInitAt, shown: zetaVideo.shown})")
+    try:
+        service = open_compressed(page, url, secret, mux)
+        page.evaluate("() => { window.zetaVideo.testCorruptAt = 20;"
+                      " window.zetaVideo.testCorrupt = 1; }")
+        deadline, shown_at = time.monotonic() + 25, []
+        while page.evaluate("window.zetaVideo.mseFailures") < 4:
+            assert time.monotonic() < deadline, page.evaluate(state_js)
+            time.sleep(0.1)
+        for _ in range(40):
+            state = page.evaluate(state_js)
+            assert state["r"] <= 3 and state["f"] <= 4, f"stopped trying: {state}"
+            time.sleep(0.1)
+        state = page.evaluate(state_js)
+        assert state["r"] == 3 and state["f"] == 4, f"stopped trying: {state}"
+        fails = state["at"][-4:]
+        waits = [(min(i for i in state["inits"] if i > f) - f) / 1000 for f in fails[:3]]
+        for wait, backoff in zip(waits, (0.5, 1.0, 2.0)):
+            assert backoff - 0.05 <= wait <= backoff + 1.5, f"the waits grow: {waits}"
+        assert waits[0] < waits[1] < waits[2], f"the waits grow: {waits}"
+        gaps = [(b - a) / 1000 for a, b in zip(fails, fails[1:])]
+        note = page.locator("#video .video-stage .video-note")
+        expect(note).to_be_visible()
+        expect(note).to_contain_text("could not be")
+        print(f"  backs off: waits {[round(w, 2) for w in waits]} s, failures"
+              f" {[round(g, 2) for g in gaps]} s apart, {state['r']} tries,"
+              f" {state['f']} failures", flush=True)
+        assert not errors, f"page errors {errors}"
+    finally:
+        page.evaluate("() => { window.zetaVideo.testCorrupt = 0;"
+                      " delete window.zetaVideo.testCorruptAt; }")
+        if service:
+            stop_job(url, secret, service)
+        stop_job(url, secret, mux)
+
+
+# Counts, in the page, every presented picture whose span is older than the newest one before
+# it (zetaVideo.lastShownNs, polled every few ms), into window.__older.
+WATCH_OLDER_JS = """() => {
+  window.__older = 0; window.__olderBy = 0;
+  let newest = window.zetaVideo.lastShownNs;
+  window.__olderWatch = setInterval(() => {
+    const n = window.zetaVideo.lastShownNs;
+    if (n === null) return;
+    if (newest !== null && n < newest - 1e6) {
+      window.__older++;
+      window.__olderBy = Math.max(window.__olderBy, (newest - n) / 1e6);
+    }
+    newest = newest === null ? n : Math.max(newest, n);
+  }, 4);
+}"""
+
+
+def scenario_a_reinit_with_an_older_key_shows_nothing_older(page, url, secret):
+    # An init given again with the fragments of the last 3 s after it, at their own pace, the
+    # socket's own pieces let go meanwhile (the test hooks testKeep and testReplay): its first
+    # key is older than the newest picture shown, and so is the clock after it. Never-older is
+    # judged by span, so no seek lands on those older pictures and none is presented; the
+    # pictures go on once the stream's own come again.
+    if not need_ffmpeg():
+        return
+    errors = page_errors(page)
+    mux = start_multiplex(page, url, secret)
+    service = None
+    try:
+        page.evaluate("() => { window.zetaVideo.testKeep = true; }")
+        service = open_compressed(page, url, secret, mux)
+        page.wait_for_timeout(3_000)
+        page.evaluate(WATCH_OLDER_JS)
+        assert page.evaluate("window.zetaVideo.testReplay(3)") is True
+        page.wait_for_timeout(3_500)
+        first = page.evaluate("window.zetaVideo.shown")
+        page.wait_for_function("(n) => window.zetaVideo.shown >= n", arg=first + 25,
+                               timeout=6_000)
+        older = page.evaluate("({n: window.__older, by: window.__olderBy})")
+        assert older["n"] == 0, f"older pictures shown after the init: {older}"
+        print(f"  reinit: {page.evaluate(VIDEO_MSE_JS)}", flush=True)
+        assert not errors, f"page errors {errors}"
+    finally:
+        page.evaluate("() => { clearInterval(window.__olderWatch);"
+                      " window.zetaVideo.testKeep = false; }")
+        if service:
+            stop_job(url, secret, service)
+        stop_job(url, secret, mux)
+
+
+def scenario_a_refusal_keeps_its_words_over_the_old_pictures(page, url, secret):
+    # An init the browser refuses arriving on a playing tile (testRefuse, then the init given
+    # again by testReplay(0)): the element goes on presenting what it had buffered, and those
+    # pictures of the stream before the refusal do not clear its words.
+    if not need_ffmpeg():
+        return
+    errors = page_errors(page)
+    mux = start_multiplex(page, url, secret)
+    service = None
+    try:
+        page.evaluate("() => { window.zetaVideo.testKeep = true; }")
+        service = open_compressed(page, url, secret, mux)
+        page.evaluate("() => { window.zetaVideo.testRefuse = 'vp09'; }")
+        first = page.evaluate("window.zetaVideo.shown")
+        assert page.evaluate("window.zetaVideo.testReplay(0)") is True
+        note = page.locator("#video .video-stage .video-note")
+        for _ in range(40):
+            assert note.is_visible() and "cannot play vp09." in note.inner_text(), \
+                f"the refusal's words stay: {page.evaluate(VIDEO_MSE_JS)}"
+            page.wait_for_timeout(50)
+        shown = page.evaluate("window.zetaVideo.shown")
+        assert shown > first, f"the old pictures went on: {first} -> {shown}"
+        print(f"  refusal: {shown - first} old pictures under the words", flush=True)
+        assert not errors, f"page errors {errors}"
+    finally:
+        page.evaluate("() => { delete window.zetaVideo.testRefuse;"
+                      " window.zetaVideo.testKeep = false; }")
         if service:
             stop_job(url, secret, service)
         stop_job(url, secret, mux)
