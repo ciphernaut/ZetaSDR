@@ -45,7 +45,7 @@
       "type": "object",
       "properties": {
         "protocol": { "type": "string" },
-        "type": { "type": "string", "enum": ["call", "channel"] },
+        "type": { "type": "string", "enum": ["call", "channel", "packet"] },
         "nac": { "type": "integer" },
         "src": { "type": "integer" },
         "dst": { "type": "integer" },
@@ -63,7 +63,14 @@
         "algid": { "type": ["integer", "null"] },
         "kid": { "type": ["integer", "null"] },
         "control": { "type": "boolean" },
-        "network": { "type": ["string", "null"] }
+        "network": { "type": ["string", "null"] },
+        "llid": { "type": "integer" },
+        "outbound": { "type": "boolean" },
+        "confirm": { "type": "boolean" },
+        "format": { "type": "integer" },
+        "sap": { "type": "integer" },
+        "service": { "type": ["string", "null"] },
+        "blocks": { "type": "integer" }
       }
     },
     "summary": "{network?src} > {dst?}: {call?} {silent?}"
@@ -93,7 +100,7 @@
     "heading": null,
     "label": null
   },
-  "notes": "P25 phase 1 digital voice (C4FM, 4800 baud, IMBE) on any 12500 Hz channel; start it on the measured centre. Each call gives two events, one when its link control is in hand (at the first link control after its header, or within a superframe when the job joins mid-call) and one at its end (`eot`), naming the calling radio (`src`), the talkgroup or called radio (`dst`), the network access code (`nac`) and the call type; a control channel gives one `type: channel` event instead. Its audio is ordinary job audio: listen to it or attach transcribe. The speech needs zeta-mbe, which the operator builds with `bash tools/install-vocoders.sh` from a source checkout; without it the calls are still reported with `audio: false` and `silent: no_vocoder`, and `job_context.p25.vocoder` says how to install it. Encrypted calls are reported (`silent: encrypted`), never decoded.",
+  "notes": "P25 phase 1 digital voice (C4FM, 4800 baud, IMBE) on any 12500 Hz channel; start it on the measured centre. Each call gives two events, one when its link control is in hand (at the first link control after its header, or within a superframe when the job joins mid-call) and one at its end (`eot`), naming the calling radio (`src`), the talkgroup or called radio (`dst`), the network access code (`nac`) and the call type; a control channel gives one `type: channel` event instead. A packet data unit gives a `type: packet` event from its header: the radio (`llid`), the direction (`outbound`) and what it carries (`sap`, `service`); the packet's data is not read. Its audio is ordinary job audio: listen to it or attach transcribe. The speech needs zeta-mbe, which the operator builds with `bash tools/install-vocoders.sh` from a source checkout; without it the calls are still reported with `audio: false` and `silent: no_vocoder`, and `job_context.p25.vocoder` says how to install it. Encrypted calls are reported (`silent: encrypted`), never decoded.",
   "test": {
     "kind": "synth",
     "family": "p25",

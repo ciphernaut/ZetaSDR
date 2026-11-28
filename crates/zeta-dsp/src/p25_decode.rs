@@ -52,8 +52,16 @@
 //! **A channel with no call.** A unit decoded with no call open (a trunking signalling unit,
 //! a packet data unit, a stray terminator) gives one `type: channel` event, and another only
 //! when its NAC changes or trunking signalling is first seen on it (`control`). Trunking and
-//! packet units are counted in `job_context.p25` (`trunking_units`, `packet_units`), not
-//! parsed.
+//! packet units are counted in `job_context.p25` (`trunking_units`, `packet_units`);
+//! trunking units are not parsed.
+//!
+//! **Packets.** A packet data unit whose header block passes its check gives one
+//! `type: packet` event, call open or not: `llid` (the radio it is for when `outbound`,
+//! else the radio it is from), `sap` and `service` (what it carries, null for a service
+//! access point with no name here), `format`, `confirm`, `mfid` and `blocks` (data blocks
+//! after the header, which are not read: nothing of a packet's payload is decoded, and
+//! whether it is encrypted shows only where the service's name says so). A header that
+//! fails its check is counted and gives no event.
 //!
 //! **The receiver.** The front end's counters over the job are in `job_context.p25.receiver`
 //! (`locks`, `false_locks`, `losses`, `off_deviation`), updated when they change: a
@@ -74,7 +82,8 @@ use zeta_core::types::{Provenance, Span, StreamId, StreamKind, Timestamp};
 use crate::fsk4::{Fsk4Demod, Fsk4Params, Fsk4Tally, Shape};
 use crate::p25::{
     EncSync, IMBE_FEED_BYTES, LDU_DIBITS, LinkControl, P25_ALGID_CLEAR, P25_BAUD,
-    P25_COAST_SEARCHES, P25_DEVIATION_HZ, P25_SUPERFRAME_MS, P25Framer, P25Unit,
+    P25_COAST_SEARCHES, P25_DEVIATION_HZ, P25_SUPERFRAME_MS, P25Framer, P25Unit, PacketHeader,
+    packet_service,
 };
 use crate::util::time_of;
 use crate::vocoder::{Vocoder, VocoderEnv, VocoderSpec};
@@ -501,9 +510,12 @@ impl Calls {
                 self.control_nac = Some(nac);
                 self.no_call(t, nac, events);
             }
-            P25Unit::Packet => {
+            P25Unit::Packet(header) => {
                 self.packet_units += 1;
                 self.no_call(t, nac, events);
+                if let Some(h) = header {
+                    events.push((t, packet_fields(nac, &h)));
+                }
             }
         }
     }
@@ -628,6 +640,30 @@ fn channel_fields(nac: u16, control: bool) -> serde_json::Value {
     };
     m.insert("network".into(), format!("{kind}, NAC {nac}").into());
     serde_json::Value::Object(m)
+}
+
+/// A packet event's fields (`"type": "packet"`): the header block's, `service` (the
+/// service access point's name, null for one with no name here) and `network`, the line
+/// the row's summary shows (`packet from radio 9990001: packet data, NAC 291`). The radio
+/// is `llid`, not `src` or `dst`: a packet is no call, and the row's subjects are callers.
+fn packet_fields(nac: u16, h: &PacketHeader) -> serde_json::Value {
+    let service = packet_service(h.sap);
+    let way = if h.outbound { "to" } else { "from" };
+    let what = service.map_or_else(|| format!("service {}", h.sap), str::to_owned);
+    serde_json::json!({
+        "type": "packet",
+        "protocol": PROTOCOL,
+        "nac": nac,
+        "llid": h.llid,
+        "outbound": h.outbound,
+        "confirm": h.confirm,
+        "format": h.format,
+        "sap": h.sap,
+        "service": service,
+        "mfid": h.mfid,
+        "blocks": h.blocks,
+        "network": format!("packet {way} radio {}: {what}, NAC {nac}", h.llid),
+    })
 }
 
 /// Decodes P25 phase 1 from a channel's IQ: two events per call, its speech, and a
@@ -795,8 +831,9 @@ mod tests {
 
     use super::*;
     use crate::p25::{
-        Call, LcMark, coded_sync, damaged_sync, encode_call, encode_call_header, encode_call_lc,
-        encode_call_syncs, encode_control, level_blocks,
+        Call, LcMark, PDU_FORMAT_UNCONFIRMED, coded_sync, damaged_sync, encode_call,
+        encode_call_header, encode_call_lc, encode_call_syncs, encode_control, encode_packet,
+        level_blocks,
     };
     use crate::synth::{awgn, c4fm_modulate, parse_params, synthesise};
     use crate::voice_call::fake_mbe;
@@ -1281,6 +1318,48 @@ mod tests {
         assert_eq!(e["summary"], "control channel, NAC 291", "{e}");
         assert_eq!(h.trunking_units(), Some(40));
         assert!(h.vocoder_notes().is_empty(), "{:?}", h.vocoder_notes());
+    }
+
+    #[tokio::test]
+    async fn a_packet_unit_gives_a_packet_event_naming_its_service() {
+        let mbe = Mbe::absent();
+        let mut h = Harness::start(&mbe, 4096);
+        let header = |outbound, sap| PacketHeader {
+            format: PDU_FORMAT_UNCONFIRMED,
+            sap,
+            mfid: 0,
+            llid: SRC,
+            outbound,
+            confirm: false,
+            blocks: 1,
+        };
+        let mut dibits = encode_packet(NAC, header(false, 0x20));
+        dibits.extend(encode_packet(NAC, header(true, 0x2A)));
+        h.send(&on_air(&dibits, RATE), RATE);
+        let r = h.end(|h| h.events.len() >= 3).await;
+        assert!(r.is_ok(), "{r:?}");
+        // The channel's event, then one per packet.
+        assert_eq!(h.events.len(), 3, "{:?}", h.events);
+        has(&h.events[0], json!({"type": "channel", "control": false}));
+        has(
+            &h.events[1],
+            json!({
+                "type": "packet", "protocol": "p25", "nac": 291, "llid": 9990001,
+                "outbound": false, "confirm": false, "format": 0x15, "sap": 0x20,
+                "service": "registration and authorisation", "mfid": 0, "blocks": 1,
+                "summary": "packet from radio 9990001: registration and authorisation, NAC 291",
+            }),
+        );
+        has(
+            &h.events[2],
+            json!({
+                "type": "packet", "outbound": true, "sap": 0x2A, "service": null,
+                "summary": "packet to radio 9990001: service 42, NAC 291",
+            }),
+        );
+        for e in &h.events {
+            assert!(e.get("src").is_none() && e.get("dst").is_none(), "{e}");
+        }
     }
 
     #[tokio::test]
