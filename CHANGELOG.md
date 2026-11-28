@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- P25 packet data units are read as far as their header block: `p25_decode` gives a
+  `type: packet` event for each, naming the radio (`llid`), the direction (`outbound`) and
+  what the packet carries (`sap`, `service`) or, for a response, its answer (`response`,
+  `status`), with `format`, `confirm`, `mfid` and `blocks`. The data blocks are not read. The
+  header's coding was compared with OnAir's and passes its check on packets received on the
+  air. A confirmed packet's data blocks (rate 3/4 trellis, a block check) and an unconfirmed
+  one's (rate 1/2) are reassembled and checked against the packet CRC-32; on a pass the event
+  carries the payload (`bytes`, `payload` as hex, and `message`, an IPv4 reading where the
+  packet carries IP), and marks an encryption-sync header (`encrypted`). The data-block coding
+  and the two checks were taken from sdrangel's `dvp25`; the node holds no keys and decodes no
+  encrypted payload.
 - Choice follow-through (plan 49). Layer 1 labels a window over the samples where its carrier
   is up, and its gate finds an off part of noise at any duty, so a keyed FM over reads `fm` (or
   `fsk`), a pause `carrier`, and `duty` is the on share (a 100 ms hole in 2 s reads 0.95); the

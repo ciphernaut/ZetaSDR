@@ -52,8 +52,22 @@
 //! **A channel with no call.** A unit decoded with no call open (a trunking signalling unit,
 //! a packet data unit, a stray terminator) gives one `type: channel` event, and another only
 //! when its NAC changes or trunking signalling is first seen on it (`control`). Trunking and
-//! packet units are counted in `job_context.p25` (`trunking_units`, `packet_units`), not
-//! parsed.
+//! packet units are counted in `job_context.p25` (`trunking_units`, `packet_units`);
+//! trunking units are not parsed.
+//!
+//! **Packets.** A packet data unit whose header block passes its check gives one
+//! `type: packet` event, call open or not: `llid` (the radio it is for when `outbound`,
+//! else the radio it is from), `sap` and `service` (what it carries, null for a service
+//! access point with no name here; both null in a response, which has `response`, `ack`,
+//! `nack` or `selective retry`, and `status`, an acknowledgement's packet number, instead),
+//! `format`, `confirm`, `mfid` and `blocks` (the data blocks after the header). When those
+//! data blocks decode and the packet's CRC-32 checks, the payload is read too: `bytes` (its
+//! length), `payload` (the octets as hex, past any secondary headers and the pad), `message`
+//! (a one-line reading of the IPv4 datagram a `packet data` or `user data` packet carries)
+//! and `encrypted` (an encryption-sync secondary header, SAP 1; the node holds no keys and
+//! decodes no encrypted payload). A header that fails its check is counted and gives no
+//! event; a packet whose data blocks or CRC-32 fail still gives the header event, without
+//! the payload fields.
 //!
 //! **The receiver.** The front end's counters over the job are in `job_context.p25.receiver`
 //! (`locks`, `false_locks`, `losses`, `off_deviation`), updated when they change: a
@@ -74,7 +88,8 @@ use zeta_core::types::{Provenance, Span, StreamId, StreamKind, Timestamp};
 use crate::fsk4::{Fsk4Demod, Fsk4Params, Fsk4Tally, Shape};
 use crate::p25::{
     EncSync, IMBE_FEED_BYTES, LDU_DIBITS, LinkControl, P25_ALGID_CLEAR, P25_BAUD,
-    P25_COAST_SEARCHES, P25_DEVIATION_HZ, P25_SUPERFRAME_MS, P25Framer, P25Unit,
+    P25_COAST_SEARCHES, P25_DEVIATION_HZ, P25_SUPERFRAME_MS, P25Framer, P25Unit, PacketHeader,
+    packet_service,
 };
 use crate::util::time_of;
 use crate::vocoder::{Vocoder, VocoderEnv, VocoderSpec};
@@ -501,9 +516,12 @@ impl Calls {
                 self.control_nac = Some(nac);
                 self.no_call(t, nac, events);
             }
-            P25Unit::Packet => {
+            P25Unit::Packet { header, data } => {
                 self.packet_units += 1;
                 self.no_call(t, nac, events);
+                if let Some(h) = header {
+                    events.push((t, packet_fields(nac, &h, data.as_deref())));
+                }
             }
         }
     }
@@ -628,6 +646,133 @@ fn channel_fields(nac: u16, control: bool) -> serde_json::Value {
     };
     m.insert("network".into(), format!("{kind}, NAC {nac}").into());
     serde_json::Value::Object(m)
+}
+
+/// The application payload a packet carries, past the pad and any secondary headers: the
+/// effective service access point (an extended-address header carries its own), whether the
+/// payload is encrypted (an encryption-sync header, SAP 1), and the payload octets. `data`
+/// is the reassembled payload the framer checked (the packet CRC-32 already dropped).
+struct PacketView<'a> {
+    sap: u8,
+    encrypted: bool,
+    bytes: &'a [u8],
+}
+
+fn application_payload<'a>(h: &PacketHeader, data: &'a [u8]) -> PacketView<'a> {
+    // The pad octets sit at the end, before where the packet check was.
+    let end = data.len().saturating_sub(usize::from(h.pad));
+    let body = &data[..end];
+    let mut sap = h.sap;
+    let mut start = 0usize;
+    if h.offset > 0 {
+        // An extended-address header (SAP 31): a reserved octet, the SAP of what follows,
+        // and the other radio's logical link ID, four octets in all.
+        if sap == 0x1F && body.len() >= 5 {
+            sap = body[1] & 0x3F;
+        }
+        if sap == 0x01 {
+            return PacketView {
+                sap,
+                encrypted: true,
+                bytes: &[],
+            };
+        }
+        // The data header offset counts the secondary-header blocks to skip.
+        let block = if h.confirmed() { 16 } else { 12 };
+        start = (usize::from(h.offset) * block).min(body.len());
+    }
+    PacketView {
+        sap,
+        encrypted: false,
+        bytes: &body[start..],
+    }
+}
+
+/// A one-line reading of an IPv4 datagram (with its UDP or TCP ports), or `None` when the
+/// octets are not one. For the `message` field, when a packet carries IP (SAP 0 or 4).
+fn ipv4_summary(p: &[u8]) -> Option<String> {
+    if p.len() < 20 || p[0] >> 4 != 4 {
+        return None;
+    }
+    let ihl = usize::from(p[0] & 0x0F) * 4;
+    let addr = |o: usize| format!("{}.{}.{}.{}", p[o], p[o + 1], p[o + 2], p[o + 3]);
+    let proto = p[9];
+    let name = match proto {
+        1 => "ICMP".into(),
+        6 => "TCP".into(),
+        17 => "UDP".into(),
+        n => format!("protocol {n}"),
+    };
+    let mut s = format!(
+        "IPv4 {} > {}, {name}, {} octets",
+        addr(12),
+        addr(16),
+        p.len()
+    );
+    if (proto == 6 || proto == 17) && p.len() >= ihl + 4 {
+        let port = |o: usize| u16::from(p[o]) << 8 | u16::from(p[o + 1]);
+        s += &format!(", ports {} > {}", port(ihl), port(ihl + 2));
+    }
+    Some(s)
+}
+
+/// At most `n` octets of `p` as hex, with an ellipsis when it is longer.
+fn hex_octets(p: &[u8], n: usize) -> String {
+    let mut s: String = p.iter().take(n).map(|b| format!("{b:02x}")).collect();
+    if p.len() > n {
+        s.push('…');
+    }
+    s
+}
+
+/// A packet event's fields (`"type": "packet"`): the header block's, `service` (the
+/// service access point's name, null for one with no name here), for a response `response`
+/// and `status` in place of `sap` and `service`, and `network`, the line
+/// the row's summary shows (`packet from radio 9990001: packet data, NAC 291`). The radio
+/// is `llid`, not `src` or `dst`: a packet is no call, and the row's subjects are callers.
+/// When the data blocks decoded and checked (`data`), the payload fields: `bytes` (octets
+/// in the payload), `payload` (its octets as hex), `message` (an IPv4 reading when it is
+/// one) and `encrypted` (an encryption-sync secondary header).
+fn packet_fields(nac: u16, h: &PacketHeader, data: Option<&[u8]>) -> serde_json::Value {
+    let response = h.response();
+    let header_sap = response.is_none().then_some(h.sap);
+    let way = if h.outbound { "to" } else { "from" };
+    let view = data.map(|d| application_payload(h, d));
+    // An extended-address secondary header carries the SAP of what it wraps; name that.
+    let eff_sap = view.as_ref().map_or(header_sap, |v| Some(v.sap));
+    let service = eff_sap.and_then(packet_service);
+    let encrypted = view.as_ref().is_some_and(|v| v.encrypted);
+    let payload = view.as_ref().filter(|v| !v.encrypted).map(|v| v.bytes);
+    let message = payload
+        .filter(|_| matches!(eff_sap, Some(0x00 | 0x04)))
+        .and_then(ipv4_summary);
+    let what = match (response, service, &message, encrypted) {
+        (Some((answer, status)), ..) => format!("{answer} {status}"),
+        (_, _, _, true) => "encrypted".to_owned(),
+        (_, _, Some(m), _) => m.clone(),
+        (_, Some(name), None, _) => name.to_owned(),
+        (_, None, None, _) => format!("service {}", eff_sap.unwrap_or(h.sap)),
+    };
+    serde_json::json!({
+        "type": "packet",
+        "protocol": PROTOCOL,
+        "nac": nac,
+        "llid": h.llid,
+        "outbound": h.outbound,
+        "confirm": h.confirm,
+        "format": h.format,
+        "sap": eff_sap,
+        "service": service,
+        "response": response.map(|r| r.0),
+        "status": response.map(|r| r.1),
+        "mfid": h.mfid,
+        "blocks": h.blocks,
+        "encrypted": encrypted,
+        "bytes": payload.map(<[u8]>::len),
+        "payload": payload.map(|p| hex_octets(p, 256)),
+        "message": message,
+        "network": format!("packet {way} radio {}: {what}, NAC {nac}", h.llid),
+    })
 }
 
 /// Decodes P25 phase 1 from a channel's IQ: two events per call, its speech, and a
@@ -795,8 +940,9 @@ mod tests {
 
     use super::*;
     use crate::p25::{
-        Call, LcMark, coded_sync, damaged_sync, encode_call, encode_call_header, encode_call_lc,
-        encode_call_syncs, encode_control, level_blocks,
+        Call, LcMark, PDU_FORMAT_CONFIRMED, PDU_FORMAT_RESPONSE, PDU_FORMAT_UNCONFIRMED,
+        coded_sync, damaged_sync, encode_call, encode_call_header, encode_call_lc,
+        encode_call_syncs, encode_control, encode_packet, encode_packet_data, level_blocks,
     };
     use crate::synth::{awgn, c4fm_modulate, parse_params, synthesise};
     use crate::voice_call::fake_mbe;
@@ -1281,6 +1427,128 @@ mod tests {
         assert_eq!(e["summary"], "control channel, NAC 291", "{e}");
         assert_eq!(h.trunking_units(), Some(40));
         assert!(h.vocoder_notes().is_empty(), "{:?}", h.vocoder_notes());
+    }
+
+    #[tokio::test]
+    async fn a_packet_unit_gives_a_packet_event_naming_its_service() {
+        let mbe = Mbe::absent();
+        let mut h = Harness::start(&mbe, 4096);
+        let header = |outbound, sap| PacketHeader {
+            format: PDU_FORMAT_UNCONFIRMED,
+            class: 3,
+            sap,
+            mfid: 0,
+            llid: SRC,
+            outbound,
+            confirm: false,
+            blocks: 1,
+            pad: 0,
+            offset: 0,
+        };
+        let mut dibits = encode_packet(NAC, header(false, 0x20));
+        dibits.extend(encode_packet(NAC, header(true, 0x2A)));
+        // An acknowledgement of packet 4 (class 0, type 1, status 4).
+        dibits.extend(encode_packet(
+            NAC,
+            PacketHeader {
+                format: PDU_FORMAT_RESPONSE,
+                class: 0,
+                blocks: 0,
+                ..header(true, 0b001_100)
+            },
+        ));
+        h.send(&on_air(&dibits, RATE), RATE);
+        let r = h.end(|h| h.events.len() >= 4).await;
+        assert!(r.is_ok(), "{r:?}");
+        // The channel's event, then one per packet.
+        assert_eq!(h.events.len(), 4, "{:?}", h.events);
+        has(&h.events[0], json!({"type": "channel", "control": false}));
+        has(
+            &h.events[1],
+            json!({
+                "type": "packet", "protocol": "p25", "nac": 291, "llid": 9990001,
+                "outbound": false, "confirm": false, "format": 0x15, "sap": 0x20,
+                "service": "registration and authorisation", "mfid": 0, "blocks": 1,
+                "summary": "packet from radio 9990001: registration and authorisation, NAC 291",
+            }),
+        );
+        has(
+            &h.events[2],
+            json!({
+                "type": "packet", "outbound": true, "sap": 0x2A, "service": null,
+                "response": null, "status": null,
+                "summary": "packet to radio 9990001: service 42, NAC 291",
+            }),
+        );
+        has(
+            &h.events[3],
+            json!({
+                "type": "packet", "format": 0x03, "response": "ack", "status": 4,
+                "sap": null, "service": null,
+                "summary": "packet to radio 9990001: ack 4, NAC 291",
+            }),
+        );
+        for e in &h.events {
+            assert!(e.get("src").is_none() && e.get("dst").is_none(), "{e}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_confirmed_packet_event_carries_its_decoded_payload() {
+        let mbe = Mbe::absent();
+        let mut h = Harness::start(&mbe, 4096);
+        // A confirmed outbound packet on SAP 4 (packet data) carrying a UDP/IPv4 datagram
+        // from 10.0.0.1:5000 to 10.0.0.2:5060, with four octets of application data. The
+        // bytes are invented for the test.
+        let mut ip = vec![
+            0x45, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x40, 0x11, 0x00, 0x00, 10, 0, 0, 1,
+            10, 0, 0, 2, // IPv4 header
+            0x13, 0x88, 0x13, 0xC4, 0x00, 0x0C, 0x00, 0x00, // UDP header: ports 5000 > 5060
+            0xDE, 0xAD, 0xBE, 0xEF, // payload
+        ];
+        let total = ip.len() as u16;
+        ip[2..4].copy_from_slice(&total.to_be_bytes());
+        let base = PacketHeader {
+            format: PDU_FORMAT_CONFIRMED,
+            class: 3,
+            sap: 0x04,
+            mfid: 0,
+            llid: SRC,
+            outbound: true,
+            confirm: true,
+            blocks: 0,
+            pad: 0,
+            offset: 0,
+        };
+        h.send(&on_air(&encode_packet_data(NAC, base, &ip), RATE), RATE);
+        let r = h
+            .end(|h| h.events.iter().any(|e| e["type"] == "packet"))
+            .await;
+        assert!(r.is_ok(), "{r:?}");
+        let e = h
+            .events
+            .iter()
+            .find(|e| e["type"] == "packet")
+            .expect("a packet event");
+        has(
+            e,
+            json!({
+                "type": "packet", "nac": 291, "llid": 9990001, "outbound": true,
+                "sap": 0x04, "service": "packet data", "encrypted": false,
+                "bytes": ip.len(),
+                "message": "IPv4 10.0.0.1 > 10.0.0.2, UDP, 32 octets, ports 5000 > 5060",
+            }),
+        );
+        // The payload hex begins with the IPv4 version/IHL octet.
+        assert!(
+            e["payload"].as_str().unwrap().starts_with("4500"),
+            "payload: {}",
+            e["payload"]
+        );
+        assert_eq!(
+            e["summary"],
+            "packet to radio 9990001: IPv4 10.0.0.1 > 10.0.0.2, UDP, 32 octets, ports 5000 > 5060, NAC 291"
+        );
     }
 
     #[tokio::test]
