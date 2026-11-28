@@ -1226,3 +1226,15 @@ The first slice of `docs/superpowers/plans/2026-11-26-dvb-picture-and-sound.md` 
 ## Smooth pictures, many at once (2026-11-28)
 
 From the operator, 2026-11-28: a service's picture and its sound through the mix stutter, and many services at once are wanted. Spec `docs/superpowers/specs/2026-11-28-smooth-pictures-design.md`, plan 50 `docs/superpowers/plans/2026-11-28-smooth-pictures.md` (a pacer and one playout clock, sound in its own process, a compressed picture by Media Source or WebCodecs, encoder pipelines as rows chosen by trial with reserved devices, a `host` op as the first slice of "Node: a baseline of the host's capabilities", optional HTTPS). It takes over "Decoder definition", "Timing" and "Part F" of "Left from the DVB-T first slice".
+
+## Left from plan 52 (2026-11-28)
+
+From the plan's run (spec `docs/superpowers/specs/2026-11-28-source-input-selection-design.md`), one line each:
+- **A policy for the input:** an optional rule in the source's record (beside `capture_policy`) that picks the input, by band or as the better of two antennas for a job; the op stays the one writer, and nothing is built.
+- **Inputs of a source relayed from another node:** its `input` is `null` and `source_set_input` is refused; the owning node's operator switches it there.
+- **A second stream for two channels at once:** a switch moves the one stream; receiving on both channels (coherent pairs) is not built.
+- **The switch has no timeout of its own:** a switch that takes longer than the reader's 2 s reply timeout is reported as timed out although it then takes effect, and no record is written; the input command wants its own, longer timeout.
+- **A flaky test:** `crates/zeta-core/tests/recover.rs`, `an_attached_job_comes_back_with_its_input`, failed once in a run under load, on its single read of `job_outputs`, and passed on every rerun; it wants a poll for the end state (the class `CLAUDE.md` names under "Flaky in CI only").
+- **`crates/zeta-source-soapy-driver/Cargo.lock` is tracked and stale:** it pins the workspace's path crates at an older version, so every build rewrites it.
+- **Two transcript lines for one click:** a click in the box writes the page's own result line and the ops stream's generic line on a live node, as `source_measure` does today.
+- **Older settle and timeout tests in `crates/zeta-source-soapy/tests/soapy.rs`** fail under host load at the same rate with and without this plan.

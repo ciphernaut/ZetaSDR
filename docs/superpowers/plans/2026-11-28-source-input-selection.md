@@ -4,7 +4,7 @@
 
 ## RESUME HERE
 
-- **State:** plan written 2026-11-28, nothing built. Next: Task 1.
+- **State:** Tasks 1 to 7 are built and reviewed, and the records are written (UAT.md plan 52, TODO.md "Left from plan 52", CHANGELOG.md). Left: the whole-branch review, the gates (Task 8 Step 4) and live acceptance (UAT.md, plan 52), which waits for the operator's word to deploy.
 
 ---
 
@@ -97,15 +97,15 @@ the page's plain JavaScript in `crates/zeta-ui/web`, Playwright scenarios in
   (`calls() -> Vec<String>`, entries `set_input(1,RX2)` and `set_gain(40)`), and refuses a pair
   that is not an option through `InputInfo::check`.
 
-- [ ] **Step 1: Write the failing tests** in `port.rs`: `input_info_needs_two_options`
+- [x] **Step 1: Write the failing tests** in `port.rs`: `input_info_needs_two_options`
   (`InputInfo::of` with one option is `None`, with two is `Some`);
   `check_names_the_options` (the error text for `ch 2 RX2` on a two-channel list is exactly
   `input ch 2 RX2: not one of ch 0 RX2, ch 0 TX/RX, ch 1 RX2, ch 1 TX/RX`);
   `input_rejects_unknown_fields` (JSON `{"channel":0,"antenna":"RX2","x":1}` fails).
-- [ ] **Step 2: Run** `cargo test -p zeta-core --lib port::` — expect the three to fail to compile.
-- [ ] **Step 3: Implement** the types, the two trait methods and the fixture's inputs.
-- [ ] **Step 4: Run** the same command — expect PASS; `cargo clippy -p zeta-core --all-targets --all-features -- -D warnings`.
-- [ ] **Step 5: Commit** `Input: a source's receive channel and antenna port as a Port seam`.
+- [x] **Step 2: Run** `cargo test -p zeta-core --lib port::` — expect the three to fail to compile.
+- [x] **Step 3: Implement** the types, the two trait methods and the fixture's inputs.
+- [x] **Step 4: Run** the same command — expect PASS; `cargo clippy -p zeta-core --all-targets --all-features -- -D warnings`.
+- [x] **Step 5: Commit** `Input: a source's receive channel and antenna port as a Port seam`.
 
 ### Task 2: The operation, the record and the restore
 
@@ -137,7 +137,7 @@ the page's plain JavaScript in `crates/zeta-ui/web`, Playwright scenarios in
   hears the new input after a short gap; none is restarted. Persisted and re-applied when the
   node opens."
 
-- [ ] **Step 1: Write the failing tests** in `tests/input.rs`, modelled on `tests/gain.rs`:
+- [x] **Step 1: Write the failing tests** in `tests/input.rs`, modelled on `tests/gain.rs`:
   - `source_set_input_switches_and_lists`: a fixture with options `0/RX2, 0/TX-RX, 1/RX2,
     1/TX-RX`; the op with `channel 1, antenna "RX2"` answers `current == 1/RX2`; `source_list`
     shows the same under `input`.
@@ -156,14 +156,14 @@ the page's plain JavaScript in `crates/zeta-ui/web`, Playwright scenarios in
   - In `tests/ops.rs`: the op round-trips its JSON
     `{"op":"source_set_input","source":"b","channel":1,"antenna":"RX2"}`, and a missing
     `antenna` is refused.
-- [ ] **Step 2: Run** `cargo test -p zeta-core --features test-fixtures --test input` — expect compile failures.
-- [ ] **Step 3: Implement.** `restore_inputs` mirrors `restore_gains` (sorted by id, refusal into
+- [x] **Step 2: Run** `cargo test -p zeta-core --features test-fixtures --test input` — expect compile failures.
+- [x] **Step 3: Implement.** `restore_inputs` mirrors `restore_gains` (sorted by id, refusal into
   `load_errors` as `source {id}: input: {text}`). In `recover.rs` the input goes first and its
   refusal is logged `zeta: source {id}: input: {text}`. `source_set_input` writes the record
   after the port's `Ok`.
-- [ ] **Step 4: Run** the three test files (`--test input`, `--test recover`, `--test ops`, and
+- [x] **Step 4: Run** the three test files (`--test input`, `--test recover`, `--test ops`, and
   `--test gain` as the neighbour) — expect PASS. Clippy on `zeta-core`.
-- [ ] **Step 5: Commit** `source_set_input: the op, its record, and the restore at open and after a heal`.
+- [x] **Step 5: Commit** `source_set_input: the op, its record, and the restore at open and after a heal`.
 
 ### Task 3: The SoapySDR source switches in its reader
 
@@ -209,7 +209,7 @@ here is dropped: Review Focus 4); `open_rx`; `activate`; then as after a reopeni
 fails, the reader faults the port as a failed `reopen` does. For the same channel:
 `select_input` only, then `Window::after(Tuned::InPlace { .. })`.
 
-- [ ] **Step 1: Write the failing tests** in `tests/soapy.rs`, on a mock with
+- [x] **Step 1: Write the failing tests** in `tests/soapy.rs`, on a mock with
   `with_inputs(vec![vec!["TX/RX", "RX2"], vec!["TX/RX", "RX2"]])` and a subscriber so a reader runs:
   - `the_options_are_every_channel_and_antenna`: `input().options` is `0/TX-RX, 0/RX2, 1/TX-RX,
     1/RX2` and `current` is what the device reports.
@@ -232,14 +232,14 @@ fails, the reader faults the port as a failed `reopen` does. For the same channe
     `Unsupported("source has one input")`.
   - In `lib.rs`: `channel_is_taken_out_of_the_device_args` (`driver=uhd,channel=1,antenna=RX2`
     leaves `driver=uhd`; `channel=x` is the error above).
-- [ ] **Step 2: Run** `cargo test -p zeta-source-soapy --test soapy input` — expect compile failures.
-- [ ] **Step 3: Implement.** `Status` gains `input: Option<InputInfo>`, read at open from
+- [x] **Step 2: Run** `cargo test -p zeta-source-soapy --test soapy input` — expect compile failures.
+- [x] **Step 3: Implement.** `Status` gains `input: Option<InputInfo>`, read at open from
   `rx_channels`, `rx_antennas` and `input`. `Cmd::Input { input, ack }` is handled in the reader
   loop beside `Cmd::Gain` (a closed ack is skipped). `Port::set_input` follows `set_gain`: check,
   `lost_error`, the gate, the live reader, else `reader_ended` and the device.
-- [ ] **Step 4: Run** `cargo test -p zeta-source-soapy` (the crate's whole suite: the reader is
+- [x] **Step 4: Run** `cargo test -p zeta-source-soapy` (the crate's whole suite: the reader is
   shared with every retune test) — expect PASS. Clippy and fmt on the crate.
-- [ ] **Step 5: Commit** `Soapy: the reader switches the antenna in place and the channel by a reopen`.
+- [x] **Step 5: Commit** `Soapy: the reader switches the antenna in place and the channel by a reopen`.
 
 ### Task 4: The real driver
 
@@ -255,14 +255,14 @@ fails, the reader faults the port as a failed `reopen` does. For the same channe
   is given: the channel defaults to 0, the antenna to the one the device reports on that
   channel. A name the channel does not list is refused naming them, as today.
 
-- [ ] **Step 1: Implement** (no mock stands for this crate; it is excluded from the workspace).
-- [ ] **Step 2: Verify it builds** against the installed library:
+- [x] **Step 1: Implement** (no mock stands for this crate; it is excluded from the workspace).
+- [x] **Step 2: Verify it builds** against the installed library:
   `RUSTFLAGS="--cfg soapy" cargo build -p zeta --release` with the private target directory —
   expect success. If `libsoapysdr-dev` is absent, say so in the report and name the package.
-- [ ] **Step 3: No device run here.** The field host's radios are held by its node, which this
+- [x] **Step 3: No device run here.** The field host's radios are held by its node, which this
   plan does not stop; the driver's behaviour on a device is UAT 52.1 to 52.5. Say in the report
   that it was built and not run on a device.
-- [ ] **Step 4: Commit** `Soapy driver: the channel is a setting, and channel= joins antenna=`.
+- [x] **Step 4: Commit** `Soapy driver: the channel is a setting, and channel= joins antenna=`.
 
 ### Task 5: The worker protocol
 
@@ -283,14 +283,14 @@ fails, the reader faults the port as a failed `reopen` does. For the same channe
   hello's input and replaces it with each `Reply::Input`. `ZETA_FAKE_INPUTS="0:TX/RX,0:RX2,1:TX/RX,1:RX2"`
   gives the fake worker's port those options (the first current).
 
-- [ ] **Step 1: Write the failing tests:** `set_input_round_trips` and
+- [x] **Step 1: Write the failing tests:** `set_input_round_trips` and
   `a_hello_without_input_still_parses` in `tests/wire.rs`; `the_worker_port_switches_its_input`
   beside the fake worker's gain test (the hello's input is listed; `set_input(1, "RX2")` answers
   it as current; the fake's record file shows the call).
-- [ ] **Step 2: Run** `cargo test -p zeta-source-worker` — expect the new ones to fail to compile.
-- [ ] **Step 3: Implement.**
-- [ ] **Step 4: Run** `cargo test -p zeta-source-worker` — expect PASS. Clippy and fmt.
-- [ ] **Step 5: Commit** `Worker: set_input on the wire (protocol 4), the hello names the input`.
+- [x] **Step 2: Run** `cargo test -p zeta-source-worker` — expect the new ones to fail to compile.
+- [x] **Step 3: Implement.**
+- [x] **Step 4: Run** `cargo test -p zeta-source-worker` — expect PASS. Clippy and fmt.
+- [x] **Step 5: Commit** `Worker: set_input on the wire (protocol 4), the hello names the input`.
 
 ### Task 6: The CLI, the agent and the generated prose
 
@@ -313,16 +313,16 @@ fails, the reader faults the port as a failed `reopen` does. For the same channe
   expected and absent on a radio with a second input, or when the operator names a port. Every
   job on the source hears the new input after a short gap; none restarts. Persisted."
 
-- [ ] **Step 1: Write the failing test** in `tests/cli.rs`:
+- [x] **Step 1: Write the failing test** in `tests/cli.rs`:
   `source_input_maps_to_the_op` (the parsed command is
   `Op::SourceSetInput { source: "b210", channel: 1, antenna: "RX2" }`), following the test of
   `source gain`.
-- [ ] **Step 2: Run** `cargo test -p zeta --test cli -- source_input` — expect FAIL.
-- [ ] **Step 3: Implement**, then regenerate both files with the two `agents-md` commands in
+- [x] **Step 2: Run** `cargo test -p zeta --test cli -- source_input` — expect FAIL.
+- [x] **Step 3: Implement**, then regenerate both files with the two `agents-md` commands in
   `CLAUDE.md`.
-- [ ] **Step 4: Run** the test, `cargo test -p zeta-agent radio`, and both
+- [x] **Step 4: Run** the test, `cargo test -p zeta-agent radio`, and both
   `cargo run -q -p zeta -- agents-md --check` forms — expect PASS and no drift.
-- [ ] **Step 5: Commit** `source input: the CLI form, the agent's tool and the regenerated reference`.
+- [x] **Step 5: Commit** `source input: the CLI form, the agent's tool and the regenerated reference`.
 
 ### Task 7: The page
 
@@ -347,7 +347,7 @@ fails, the reader faults the port as a failed `reopen` does. For the same channe
     `source input: expected <channel> <antenna>`.
   - Result line `input <source>: ch <n> <antenna>`.
 
-- [ ] **Step 1: Write the failing scenarios**, modelled on `scenario_run_link_diagnostics`
+- [x] **Step 1: Write the failing scenarios**, modelled on `scenario_run_link_diagnostics`
   (the e2e nodes run file sources, so the route gives `tone` an `input` and answers the op):
   - `scenario_source_input_switches`: the box lists four options, `ch 0 · RX2` current; a click
     on `ch 1 · RX2` sends exactly `{"op":"source_set_input","source":"tone","channel":1,
@@ -357,11 +357,11 @@ fails, the reader faults the port as a failed `reopen` does. For the same channe
     shows the box without `.inputs`; a source with neither shows no box.
   - `scenario_source_input_command`: `source input 1 RX2` sends the same op; `source input 1`
     answers the usage line.
-- [ ] **Step 2: Run** them: `ZETA_UI_ONLY=source_input_switches,source_without_input_has_no_group,source_input_command cargo test -p zeta --test ui -- --nocapture`
+- [x] **Step 2: Run** them: `ZETA_UI_ONLY=source_input_switches,source_without_input_has_no_group,source_input_command cargo test -p zeta --test ui -- --nocapture`
   — expect three failures (and no `ui e2e skipped` line).
-- [ ] **Step 3: Implement.**
-- [ ] **Step 4: Run** the same three plus `run_link_diagnostics` (the box's neighbour) — expect PASS.
-- [ ] **Step 5: Commit** `Page: a radio's inputs in the box under its tab`.
+- [x] **Step 3: Implement.**
+- [x] **Step 4: Run** the same three plus `run_link_diagnostics` (the box's neighbour) — expect PASS.
+- [x] **Step 5: Commit** `Page: a radio's inputs in the box under its tab`.
 
 ### Task 8: The records and the gates
 
@@ -369,16 +369,16 @@ fails, the reader faults the port as a failed `reopen` does. For the same channe
 - Modify: `UAT.md` (a section "Plan 52: source input selection"), `TODO.md`, `CHANGELOG.md`,
   this plan's RESUME HERE
 
-- [ ] **Step 1: UAT.md**, checks 52.1 to 52.5: (1) a two-channel radio lists four options and a
+- [x] **Step 1: UAT.md**, checks 52.1 to 52.5: (1) a two-channel radio lists four options and a
   one-input radio none; (2) with a job running, a switch from the page keeps the job running and
   changes the level of a steady signal; (3) the choice holds after a node restart; (4) it holds
   after the device is unplugged and plugged back; (5) on a radio with named low-noise paths, each
   path is listed under the driver's name and can be chosen.
-- [ ] **Step 2: TODO.md**, a section "Left from plan 52": the policy gist (an optional rule in
+- [x] **Step 2: TODO.md**, a section "Left from plan 52": the policy gist (an optional rule in
   the source's record that picks the input: by band, or the better of two antennas for a job;
   the op stays the one writer); inputs of a source relayed from another node; a second stream
   for two channels at once.
-- [ ] **Step 3: CHANGELOG.md**: the op, the `channel=` key, worker protocol 4, and that an older
+- [x] **Step 3: CHANGELOG.md**: the op, the `channel=` key, worker protocol 4, and that an older
   node ignores a record's `input`.
 - [ ] **Step 4: Run the gates** from `CLAUDE.md`, all of them: fmt per crate, clippy on the
   workspace, the workspace tests, the whole UI suite (`ZETA_UI_SHARDS=3` on a loaded host), both
