@@ -1,6 +1,7 @@
 //! The lifecycle of a service's two programs: start, feed, finish, stop and restart.
 use super::inbox::{Inbox, Part, write_stdin};
-use super::pace::{pictures, pieces, sound, thumbs};
+use super::meter::Meter;
+use super::pace::{Out, pictures, pieces, sound, thumbs};
 use super::{Clock, InputDrops};
 use crate::av_rows::{sound_args, thumb_args};
 use crate::av_trial::device_guard;
@@ -59,6 +60,10 @@ pub(super) struct Service {
     pub(super) drops: Arc<InputDrops>,
     /// Compressed pieces held back until a key one.
     pub(super) held: Arc<AtomicU64>,
+    /// What the picture published, for its load to be followed.
+    pub(super) meter: Arc<Meter>,
+    /// Runs of the picture's program so far: each new one is the next.
+    pub(super) runs: AtomicU64,
 }
 
 /// One run of one of the service's programs: the process, the writer that feeds its stdin
@@ -162,6 +167,7 @@ impl Service {
             args.extend(thumb_args(&self.av, &picture.row, &address));
             Some((listener, picture.thumb.clone()))
         };
+        let run = self.runs.fetch_add(1, Ordering::Relaxed) + 1;
         let (bus, out, clock, pacer, held, fmp4) = (
             self.bus.clone(),
             picture.out.clone(),
@@ -170,6 +176,7 @@ impl Service {
             self.held.clone(),
             picture.fmp4,
         );
+        let meter = self.meter.clone();
         // The last check, whatever the row says: the program names the device it was placed
         // on and no other, while anything is reserved.
         if let Some(policy) = &self.policy {
@@ -187,10 +194,17 @@ impl Service {
                         clock.clone(),
                     )))
                 });
+                let o = Out {
+                    bus,
+                    to: out,
+                    clock,
+                    meter,
+                    run,
+                };
                 let read = if fmp4 {
-                    pieces(stdout, bus, out, clock, pacer, held).await
+                    pieces(stdout, o, pacer, held).await
                 } else {
-                    pictures(stdout, bus, out, clock, pacer).await
+                    pictures(stdout, o, pacer).await
                 };
                 if let Some(mut thumbs) = thumbs {
                     match tokio::time::timeout(THUMB_END, &mut thumbs.0).await {
@@ -382,6 +396,11 @@ impl Programs {
         self.picture.is_some()
     }
 
+    /// The picture program's process id, while it runs.
+    pub(super) fn picture_pid(&self) -> Option<u32> {
+        self.picture.as_ref().and_then(|p| p.proc.child.id())
+    }
+
     /// Finishes both at once ([`Program::finish`]). A cancel wins; else the sound's error is
     /// returned, and the picture's only logged: a picture never fails the job.
     pub(super) async fn finish(
@@ -561,6 +580,8 @@ pub(super) fn test_service(
         ))),
         drops: drops.clone(),
         held: drops.held.clone(),
+        meter: Arc::default(),
+        runs: AtomicU64::new(0),
     };
     (service, outputs)
 }

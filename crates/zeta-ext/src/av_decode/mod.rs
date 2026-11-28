@@ -18,22 +18,35 @@
 //! sound plays on. A named row is never moved: it is started again for as long as the
 //! service runs. Only the sound's program exiting fails the job.
 //!
+//! A picture also follows its load (spec 5.6, [`Follower`]): once a second the stage
+//! measures the media time of the pictures it published (after the pacer: a picture held
+//! because it leads the sound is on time) and its program's CPU; a picture under real time
+//! for three seconds steps down its row's steps, then moves to a row the trials measured at
+//! least [`CHEAPER_BY`](crate::av_trial::CHEAPER_BY) cheaper, and tries back up after a
+//! minute with room. A second whose input was damaged is not judged. When the trials finish
+//! (at start, or after a reload), a picture placed while they ran moves once to a row they
+//! measured cheaper. The context's `picture` says where the picture is and why, whenever it
+//! is not on its first row at the full rate.
+//!
 //! The picture leaves as the row's output says: whole JPEG pictures, or compressed video
 //! (`fmp4`: an init, then one fragment per picture, `key` or `delta`, from a key one after
 //! any let go). Its program has a second, small output, the file's `thumb`: JPEG
 //! thumbnails, unpaced, on the job's second video stream (role `thumb`).
 mod clock;
 mod inbox;
+mod meter;
 mod pace;
 mod programs;
 
 use crate::av_rows::{Step, picture_args};
 use crate::av_trial::{AvTrials, Choice, Running, TrialsHandle, device_lost};
+use crate::follow::{BEHIND, Follower, Move, REAL_TIME};
 use crate::pacer::{Counts, HOLD, PICTURE_AHEAD, Pacer, SharedPacer};
 use crate::proc;
 use async_trait::async_trait;
 use clock::{ClockWatch, PACKET};
 use inbox::Part;
+use meter::{Damage, Meter};
 use programs::{PictureRun, Programs, Service, failed, restart_taking};
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -115,6 +128,14 @@ const START_FAIL: Duration = Duration::from_secs(2);
 /// How long the programs may take to end once the input has, besides the pictures still
 /// held for their time.
 const FINISH: Duration = Duration::from_secs(5);
+/// How often the picture's load is measured and followed.
+const TICK: Duration = Duration::from_secs(1);
+/// A picture of which none has been published for this long is missing
+/// (`picture_missing`).
+const MISSING_AFTER: Duration = Duration::from_secs(4);
+/// How long after its input last showed damage a service's reception counts as damaged: a
+/// decoder that lost part of a picture waits for the next key one.
+const RECEPTION_HOLD: Duration = Duration::from_secs(3);
 
 impl AvDecodeStage {
     fn with(rows: Rows) -> Self {
@@ -209,10 +230,30 @@ fn picture_run(
     })
 }
 
-/// The job's note of where its picture runs: `{"pipeline": {"row", "device"}}`, the
-/// device `null` on the CPU.
-fn pipeline_note(choice: &Choice) -> serde_json::Value {
-    serde_json::json!({"pipeline": {"row": choice.row, "device": choice.device}})
+/// The job's note of where its picture runs: `{"pipeline": {"row", "device", "rate"}}`,
+/// the device `null` on the CPU.
+fn pipeline_note(choice: &Choice, rate: &PictureRate) -> serde_json::Value {
+    serde_json::json!({"pipeline": {"row": choice.row, "device": choice.device, "rate": rate_name(rate)}})
+}
+
+/// A rate's name on the wire: `full`, `half`, `keys`, `off`.
+fn rate_name(rate: &PictureRate) -> &'static str {
+    match rate {
+        PictureRate::Full => "full",
+        PictureRate::Half => "half",
+        PictureRate::Keys => "keys",
+        PictureRate::Off => "off",
+    }
+}
+
+/// A rate in words: `full rate`, `half rate`, `key pictures only`.
+fn rate_words(rate: &PictureRate) -> &'static str {
+    match rate {
+        PictureRate::Full => "full rate",
+        PictureRate::Half => "half rate",
+        PictureRate::Keys => "key pictures only",
+        PictureRate::Off => "no picture",
+    }
 }
 
 /// The latest input frame's provenance: the source, job and channel a release keeps.
@@ -233,6 +274,22 @@ enum Wake {
     PictureDied(String, Vec<String>),
     /// The picture, down, is due to start again.
     Restart,
+    /// A second has passed: the picture's load is measured and followed.
+    Tick,
+}
+
+/// What the picture's load was measured from at the last tick.
+struct Gauge {
+    at: Instant,
+    /// The media nanoseconds published so far.
+    media_ns: u64,
+    /// The picture program's pid and its CPU ticks.
+    ticks: Option<(u32, u64)>,
+    /// The input's damage so far, and when it last grew.
+    damage: u64,
+    damaged_at: Option<Instant>,
+    /// When the picture was first expected (the service's start).
+    expected_since: Instant,
 }
 
 /// Where a service's picture runs, and what is done when its program exits.
@@ -261,9 +318,98 @@ struct Life {
     step: Step,
     outputs: Vec<StreamId>,
     ctx: StageContext,
+    /// The service holds its rate (`picture.rate`).
+    held_rate: bool,
+    /// Where a fresh placement puts the picture: its first row (the named one, or the trials'
+    /// first with room). Anywhere else, or below the full rate, the `picture` note says where
+    /// and why.
+    home: String,
+    /// Why the picture is where it is: the last move's reason.
+    why: Option<String>,
+    /// What it cannot keep there: held, or no cheaper row.
+    trouble: Option<String>,
+    /// The `picture` note last written; `None` once removed.
+    noted: Option<String>,
+    /// Follows the picture's load; `None` without a picture.
+    follower: Option<Follower>,
+    gauge: Gauge,
+    /// The places it left for its load, the newest last: an Up comes back to them.
+    load_left: Vec<Choice>,
+    /// The place an Up to another row came from, while it is on trial.
+    up_from: Option<Choice>,
+    /// The trials' finished count it was placed under.
+    trials_seen: u64,
+    /// How long it has kept real time without a break.
+    on_time: Duration,
+    /// The `picture_missing` and `reception` notes, as last written.
+    missing: bool,
+    reception: bool,
 }
 
 impl Life {
+    /// The life of a picture placed on `choice` at `step` (`held_rate`: the service names
+    /// the rate; `named`: the row), with or without a picture to follow.
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        choice: Choice,
+        step: Step,
+        named: bool,
+        held_rate: bool,
+        video: bool,
+        trials: Option<Arc<AvTrials>>,
+        retry: PictureRetry,
+        codec: String,
+        outputs: Vec<StreamId>,
+        ctx: StageContext,
+    ) -> Self {
+        let now = Instant::now();
+        let follower = (video && step.rate != PictureRate::Off)
+            .then(|| Follower::new(&choice.row, step.rate.clone(), held_rate, named));
+        Self {
+            home: choice.row.clone(),
+            trials_seen: trials.as_ref().map_or(0, |t| t.finished_count()),
+            choice,
+            running: None,
+            left: Vec::new(),
+            began: now,
+            tries: 0,
+            restart_at: None,
+            waiting: false,
+            #[cfg(test)]
+            before_check: None,
+            trials,
+            named,
+            retry,
+            codec,
+            step,
+            outputs,
+            ctx,
+            held_rate,
+            why: None,
+            trouble: None,
+            noted: None,
+            follower,
+            gauge: Gauge {
+                at: now,
+                media_ns: 0,
+                ticks: None,
+                damage: 0,
+                damaged_at: None,
+                expected_since: now,
+            },
+            load_left: Vec::new(),
+            up_from: None,
+            on_time: Duration::ZERO,
+            missing: false,
+            reception: false,
+        }
+    }
+
+    /// The picture's place in words: `vaapi on /dev/dri/renderD129`, `x264 on the CPU`.
+    fn place(&self) -> String {
+        let device = self.choice.device.as_deref().unwrap_or("the CPU");
+        format!("{} on {device}", self.choice.row)
+    }
     /// Publishes `{"type": "picture", "row", "device", "state", "why"}` on the job's event
     /// stream.
     fn event(&self, service: &Service, state: &str, why: Option<&str>) {
@@ -291,15 +437,41 @@ impl Life {
                 "type": "picture",
                 "row": self.choice.row,
                 "device": self.choice.device,
+                "rate": rate_name(&self.step.rate),
                 "state": state,
                 "why": why,
             })),
         ));
     }
 
-    fn note_picture(&self, words: String) {
+    fn note_picture(&mut self, words: String) {
         eprintln!("[av_decode] picture: {words}");
         self.ctx.note(serde_json::json!({ "picture": words }));
+        self.noted = Some(words);
+    }
+
+    /// The `picture` note for where the picture runs now, while it runs: none on its first
+    /// row at the full rate; else its row and step, with what it cannot keep or why it is
+    /// there (`x264 at half rate (vaapi on /dev/dri/renderD129 kept 0.70 of real time)`).
+    /// While it is down, the words of its death stand.
+    fn compose(&mut self, service: &Service) {
+        if service.picture.is_none() || self.restart_at.is_some() || self.waiting {
+            return;
+        }
+        let (row, rate) = (&self.choice.row, rate_words(&self.step.rate));
+        let text = match (&self.trouble, &self.why) {
+            (Some(t), _) => Some(format!("{row} at {rate}, {t}")),
+            _ if *row == self.home && self.step.rate == PictureRate::Full => None,
+            (None, Some(w)) => Some(format!("{row} at {rate} ({w})")),
+            (None, None) => Some(format!("{row} at {rate}")),
+        };
+        if text != self.noted {
+            if let Some(t) = &text {
+                eprintln!("[av_decode] picture: {t}");
+            }
+            self.ctx.note(serde_json::json!({ "picture": text }));
+            self.noted = text;
+        }
     }
 
     /// The picture's program has started on `choice`.
@@ -308,8 +480,12 @@ impl Life {
         self.began = Instant::now();
         self.restart_at = None;
         self.waiting = false;
-        self.ctx.note(pipeline_note(&self.choice));
+        self.ctx.note(pipeline_note(&self.choice, &self.step.rate));
         self.event(service, "started", None);
+        if let Some(f) = self.follower.as_mut() {
+            f.restarted(Instant::now());
+        }
+        self.compose(service);
     }
 
     /// A clock step's restart started the picture's program again: a start (the note and the
@@ -322,8 +498,12 @@ impl Life {
             return;
         }
         self.restart_at = None;
-        self.ctx.note(pipeline_note(&self.choice));
+        self.ctx.note(pipeline_note(&self.choice, &self.step.rate));
         self.event(service, "started", None);
+        if let Some(f) = self.follower.as_mut() {
+            f.restarted(Instant::now());
+        }
+        self.compose(service);
     }
 
     /// Why the device the picture is placed on is lost now ([`AvTrials::is_lost`]), if it is.
@@ -464,15 +644,23 @@ impl Life {
             .unwrap_or_else(|| "the CPU".into());
         drop(self.running.take());
         self.left.push(self.choice.clone());
-        let next = self.trials.as_ref().map_or_else(Choice::jpeg, |t| {
-            t.next_after(&service.av, &self.codec, &self.left)
-        });
-        let run = if self.left.contains(&next) {
-            None
-        } else {
-            picture_run(&service.av, &next, &self.codec, &self.step, &self.outputs).ok()
+        // A row whose arguments cannot be made is passed over for the one after it.
+        let moved = loop {
+            let next = self.trials.as_ref().map_or_else(Choice::jpeg, |t| {
+                t.next_after(&service.av, &self.codec, &self.left)
+            });
+            if self.left.contains(&next) {
+                break None;
+            }
+            match picture_run(&service.av, &next, &self.codec, &self.step, &self.outputs) {
+                Ok(run) => break Some((next, run)),
+                Err(e) => {
+                    eprintln!("[av_decode] picture: {} passed over: {e}", next.row);
+                    self.left.push(next);
+                }
+            }
         };
-        let Some(run) = run else {
+        let Some((next, run)) = moved else {
             let how = if exited { "exited" } else { "not started" };
             self.note_picture(format!("none ({row} {how}: {words})"));
             self.event(service, "none", Some(words));
@@ -484,10 +672,353 @@ impl Life {
             "{row} on {place} {why}; the picture moves to {}",
             next.row
         ));
+        self.why = Some(format!("{row} on {place} {why}"));
+        self.trouble = None;
+        if let Some(f) = self.follower.as_mut() {
+            f.placed(Instant::now(), &next.row);
+        }
+        self.load_left.clear();
+        self.up_from = None;
         service.picture = Some(run);
         self.choice = next;
         self.tries = 0;
         self.restart_at = Some(Instant::now());
+    }
+
+    /// Notes `picture_missing` (no picture published for [`MISSING_AFTER`] while one is to be)
+    /// and `reception` (`damaged`: the input showed damage within [`RECEPTION_HOLD`]) when
+    /// either changes.
+    fn note_flags(&mut self, missing: bool, damaged: bool) {
+        if missing != self.missing {
+            self.missing = missing;
+            self.ctx
+                .note(serde_json::json!({"picture_missing": missing.then_some(true)}));
+        }
+        if damaged != self.reception {
+            self.reception = damaged;
+            self.ctx
+                .note(serde_json::json!({"reception": damaged.then_some("damaged")}));
+        }
+    }
+
+    /// Stops the picture's program and starts it again at once on what `service.picture`
+    /// says now (the Restart wake starts it, through [`Life::may_start`]): the sound is not
+    /// touched, and the feed goes on.
+    async fn restart_now(&mut self, programs: &mut Programs) {
+        programs.drop_picture().await;
+        drop(self.running.take());
+        self.tries = 0;
+        self.restart_at = Some(Instant::now());
+    }
+
+    /// The picture to `to` with `run` at `step`, for `why` (published as `state`).
+    async fn relocate(
+        &mut self,
+        service: &mut Service,
+        programs: &mut Programs,
+        (to, run, step): (Choice, PictureRun, Step),
+        why: String,
+        state: &str,
+    ) {
+        drop(self.running.take());
+        self.choice = to;
+        self.step = step;
+        service.picture = Some(run);
+        self.event(service, state, Some(&why));
+        self.why = Some(why);
+        self.trouble = None;
+        self.restart_now(programs).await;
+    }
+
+    /// Measures the last second and follows the picture's load (see the module): `damage`
+    /// is the input's damage so far.
+    async fn tick(&mut self, service: &mut Service, programs: &mut Programs, damage: u64) {
+        let now = Instant::now();
+        let wall = now
+            .saturating_duration_since(self.gauge.at)
+            .as_secs_f64()
+            .max(1e-3);
+        let (media, last_out) = service.meter.read();
+        let ratio = media.saturating_sub(self.gauge.media_ns) as f64 / 1e9 / wall;
+        self.gauge.media_ns = media;
+        self.gauge.at = now;
+        let pid = programs.picture_pid();
+        let ticks = pid.and_then(proc::tree_cpu_ticks);
+        let load = match (self.gauge.ticks, pid.zip(ticks)) {
+            (Some((p0, t0)), Some((p, t))) if p0 == p && t >= t0 => {
+                (t - t0) as f64 / proc::USER_HZ as f64 / wall
+            }
+            _ => 0.0,
+        };
+        self.gauge.ticks = pid.zip(ticks);
+        if damage != self.gauge.damage {
+            self.gauge.damage = damage;
+            self.gauge.damaged_at = Some(now);
+        }
+        let damaged = self
+            .gauge
+            .damaged_at
+            .is_some_and(|t| now.saturating_duration_since(t) < RECEPTION_HOLD);
+        let since = last_out.map_or(self.gauge.expected_since, |t| {
+            t.max(self.gauge.expected_since)
+        });
+        let missing =
+            self.follower.is_some() && now.saturating_duration_since(since) >= MISSING_AFTER;
+        self.note_flags(missing, damaged);
+        self.better(service, programs).await;
+        let running = programs.has_picture() && self.restart_at.is_none() && !self.waiting;
+        let kept = format!("{} kept {ratio:.2} of real time", self.place());
+        let Some(f) = self.follower.as_mut() else {
+            return;
+        };
+        if !running || damaged {
+            f.unjudged(now);
+            return;
+        }
+        let mv = f.observe(now, ratio, load);
+        if ratio >= REAL_TIME {
+            self.on_time += TICK;
+        } else {
+            self.on_time = Duration::ZERO;
+        }
+        match mv {
+            Move::Stay => {
+                // A held picture that caught up says so no more.
+                if self.on_time >= BEHIND
+                    && self
+                        .trouble
+                        .as_deref()
+                        .is_some_and(|t| t.starts_with("held"))
+                {
+                    self.trouble = None;
+                }
+            }
+            Move::Held => {
+                let words = format!("held, dropping pictures ({ratio:.2} of real time)");
+                self.event(service, "held", Some(&words));
+                self.trouble = Some(words);
+            }
+            Move::Step(rate) => {
+                let mut step = self.step.clone();
+                step.rate = rate;
+                let run = picture_run(&service.av, &self.choice, &self.codec, &step, &self.outputs);
+                let made = run.is_ok();
+                if let Some(f) = self.follower.as_mut() {
+                    f.moved(now, false, made);
+                }
+                match run {
+                    Ok(run) => {
+                        let to = (self.choice.clone(), run, step);
+                        self.relocate(service, programs, to, kept, "stepped").await;
+                    }
+                    Err(e) => eprintln!("[av_decode] picture: no step down: {e}"),
+                }
+            }
+            Move::Row { .. } => self.cheaper(service, programs, now, kept).await,
+            Move::Up { row, rate } => self.upward(service, programs, now, row, rate).await,
+            Move::Back { row, rate } => {
+                let why = format!("{kept} when it tried upward");
+                self.back(service, programs, now, row, rate, why).await;
+            }
+        }
+        self.compose(service);
+    }
+
+    /// Behind at its lowest step: to the first row in the order the trials measured cheaper
+    /// (a row whose arguments cannot be made is passed over); none, and it stays, saying so.
+    async fn cheaper(
+        &mut self,
+        service: &mut Service,
+        programs: &mut Programs,
+        now: Instant,
+        kept: String,
+    ) {
+        let mut except = vec![self.choice.clone()];
+        let mut step = self.step.clone();
+        if !self.held_rate {
+            step.rate = PictureRate::Full;
+        }
+        let found = loop {
+            let Some(next) = self
+                .trials
+                .as_ref()
+                .and_then(|t| t.cheaper(&service.av, &self.codec, &self.choice.row, &except))
+            else {
+                break None;
+            };
+            match picture_run(&service.av, &next, &self.codec, &step, &self.outputs) {
+                Ok(run) => break Some((next, run)),
+                Err(e) => {
+                    eprintln!("[av_decode] picture: {} passed over: {e}", next.row);
+                    except.push(next);
+                }
+            }
+        };
+        let Some(f) = self.follower.as_mut() else {
+            return;
+        };
+        let Some((next, run)) = found else {
+            f.moved(now, false, false);
+            let words = format!("no cheaper row, dropping pictures ({kept})");
+            self.trouble = Some(words.clone());
+            self.event(service, "held", Some(&words));
+            return;
+        };
+        f.now_on(&next.row);
+        f.moved(now, false, true);
+        // A device row it leaves is full at the services on it when another started there
+        // shortly before (the count is of the others: this one's guard goes first).
+        let from = self.choice.clone();
+        let mine = self.running.take().map(|r| r.at());
+        if let (Some(t), Some(device), Some(mine)) =
+            (self.trials.as_ref(), from.device.as_deref(), mine)
+            && t.another_started_on(device, mine)
+        {
+            t.filled(&from);
+        }
+        self.load_left.push(from);
+        // The step it left, when the new row starts at another.
+        let why = if step.rate == self.step.rate {
+            kept
+        } else {
+            format!("{kept} at {}", rate_words(&self.step.rate))
+        };
+        self.relocate(service, programs, (next, run, step), why, "moved")
+            .await;
+    }
+
+    /// On time with room for a minute: back to the place before its last move down (`row`,
+    /// when another), at `rate`; never onto a device lost meanwhile.
+    async fn upward(
+        &mut self,
+        service: &mut Service,
+        programs: &mut Programs,
+        now: Instant,
+        row: Option<String>,
+        rate: PictureRate,
+    ) {
+        let to = match &row {
+            Some(_) => self.load_left.last().cloned(),
+            None => Some(self.choice.clone()),
+        };
+        let lost = to
+            .as_ref()
+            .and_then(|c| c.device.as_deref())
+            .is_some_and(|d| self.trials.as_ref().is_some_and(|t| t.is_lost(d).is_some()));
+        let mut step = self.step.clone();
+        step.rate = rate;
+        let run = to
+            .as_ref()
+            .filter(|_| !lost)
+            .and_then(|c| picture_run(&service.av, c, &self.codec, &step, &self.outputs).ok());
+        let (Some(to), Some(run)) = (to, run) else {
+            if let Some(f) = self.follower.as_mut() {
+                f.moved(now, true, false);
+            }
+            return;
+        };
+        if let Some(f) = self.follower.as_mut() {
+            f.moved(now, true, true);
+        }
+        let other = row.is_some();
+        if other {
+            self.load_left.pop();
+            self.up_from = Some(self.choice.clone());
+        }
+        let home = to.row == self.home && step.rate == PictureRate::Full;
+        // It is where it is for the reason it moved down: the Up changes no reason.
+        let why = self.why.clone();
+        let state = if other { "moved" } else { "stepped" };
+        let tried = "tried upward after a minute with room".to_string();
+        self.relocate(service, programs, (to, run, step), tried, state)
+            .await;
+        self.why = if home { None } else { why };
+    }
+
+    /// An Up that fell behind on its trial, undone: back to `row` (when another) at `rate`.
+    async fn back(
+        &mut self,
+        service: &mut Service,
+        programs: &mut Programs,
+        now: Instant,
+        row: Option<String>,
+        rate: PictureRate,
+        why: String,
+    ) {
+        let to = match row {
+            Some(_) => self.up_from.take(),
+            None => Some(self.choice.clone()),
+        };
+        let mut step = self.step.clone();
+        step.rate = rate;
+        let run = to
+            .as_ref()
+            .and_then(|c| picture_run(&service.av, c, &self.codec, &step, &self.outputs).ok());
+        let Some(f) = self.follower.as_mut() else {
+            return;
+        };
+        let (Some(to), Some(run)) = (to, run) else {
+            f.moved(now, false, false);
+            return;
+        };
+        f.moved(now, false, true);
+        let state = if to.row == self.choice.row {
+            "stepped"
+        } else {
+            "moved"
+        };
+        if state == "moved" {
+            self.load_left.push(self.choice.clone());
+        }
+        self.relocate(service, programs, (to, run, step), why, state)
+            .await;
+    }
+
+    /// The trials finished (at start, or after a reload) since the picture was placed: one
+    /// placed while they ran (`jpeg`), unnamed, at the full rate and not moved down, moves
+    /// once to the first row they measured cheaper than its own.
+    async fn better(&mut self, service: &mut Service, programs: &mut Programs) {
+        let Some(t) = self.trials.clone() else {
+            return;
+        };
+        let finished = t.finished_count();
+        if finished == self.trials_seen {
+            return;
+        }
+        self.trials_seen = finished;
+        let full = self
+            .follower
+            .as_ref()
+            .is_some_and(|f| *f.rate() == PictureRate::Full && !f.moved_down() && !f.at_floor());
+        if self.named
+            || !full
+            || service.picture.is_none()
+            || self.restart_at.is_some()
+            || self.waiting
+        {
+            return;
+        }
+        let from = self.choice.clone();
+        let Some(next) = t.cheaper(
+            &service.av,
+            &self.codec,
+            &from.row,
+            std::slice::from_ref(&from),
+        ) else {
+            return;
+        };
+        let Ok(run) = picture_run(&service.av, &next, &self.codec, &self.step, &self.outputs)
+        else {
+            return;
+        };
+        let why = format!("the trials measured {} cheaper than {}", next.row, from.row);
+        self.home = next.row.clone();
+        if let Some(f) = self.follower.as_mut() {
+            f.placed(Instant::now(), &next.row);
+        }
+        let step = self.step.clone();
+        self.relocate(service, programs, (next, run, step), why, "moved")
+            .await;
     }
 
     /// Starts the picture if it is down and due: `Restart` came.
@@ -652,12 +1183,10 @@ impl Stage for AvDecodeStage {
         let unset = self.trials.is_some() && trials.is_none();
         let named = p.picture.as_ref().and_then(|s| s.pipeline.clone());
         let codec = p.video_codec.clone().unwrap_or_default();
+        let held_rate = p.picture.as_ref().and_then(|s| s.rate.clone());
         let step = Step {
             width: p.picture.as_ref().map_or(640, |s| s.width),
-            rate: p
-                .picture
-                .as_ref()
-                .map_or(PictureRate::Full, |s| s.rate.clone()),
+            rate: held_rate.clone().unwrap_or(PictureRate::Full),
         };
         // A named row the node may not run (its devices reserved) is refused here, before
         // any program starts.
@@ -719,28 +1248,24 @@ impl Stage for AvDecodeStage {
             pacer: pacer.clone(),
             drops: drops.clone(),
             held: drops.held.clone(),
+            meter: Arc::<Meter>::default(),
+            runs: AtomicU64::new(0),
         };
         ctx.note(
             serde_json::json!({"service":{"id":p.service,"name":p.name},"content":"broadcast"}),
         );
-        let mut life = Life {
+        let mut life = Life::new(
             choice,
-            running: None,
-            left: Vec::new(),
-            began: Instant::now(),
-            tries: 0,
-            restart_at: None,
-            waiting: false,
-            #[cfg(test)]
-            before_check: None,
-            trials: trials.clone(),
-            named: named.is_some(),
-            retry: self.retry.clone(),
-            codec,
             step,
+            named.is_some(),
+            held_rate.is_some(),
+            p.video,
+            trials.clone(),
+            self.retry.clone(),
+            codec,
             outputs,
-            ctx: ctx.clone(),
-        };
+            ctx.clone(),
+        );
         // The first start too never opens a lost device: an unnamed picture moves first, and
         // a named one waits (the sound, if any, starts alone) until a trial clears it.
         let parked = if p.video && !life.may_start(&mut service) {
@@ -763,6 +1288,9 @@ impl Stage for AvDecodeStage {
             ctx.clone(),
         )));
         let mut watch = ClockWatch::default();
+        let mut damage = Damage::default();
+        let mut ticker = tokio::time::interval_at(Instant::now() + TICK, TICK);
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let mut result = 'feed: loop {
             let restart_at = life.restart_at;
             let wake = tokio::select! {
@@ -774,6 +1302,7 @@ impl Stage for AvDecodeStage {
                 },
                 _ = tokio::time::sleep_until(restart_at.unwrap_or_else(Instant::now)),
                     if restart_at.is_some() => Wake::Restart,
+                _ = ticker.tick(), if p.video => Wake::Tick,
                 f = input.recv() => Wake::Input(f),
             };
             let frame = match wake {
@@ -795,6 +1324,10 @@ impl Stage for AvDecodeStage {
                     }
                     continue;
                 }
+                Wake::Tick => {
+                    life.tick(&mut service, &mut programs, damage.count).await;
+                    continue;
+                }
             };
             let (data, gap) = match frame {
                 Ok(Frame {
@@ -809,13 +1342,16 @@ impl Stage for AvDecodeStage {
                 // Transport lost here is a gap like one marked upstream.
                 Err(broadcast::error::RecvError::Lagged(_)) => {
                     proc::lock(&pacer).jump();
+                    damage.broken();
                     continue;
                 }
                 Err(broadcast::error::RecvError::Closed) => break Ok(()),
             };
             if gap {
                 proc::lock(&pacer).jump();
+                damage.broken();
             }
+            damage.scan(&data);
             let mut rest = data;
             let mut closed = false;
             while let Some(i) = watch.back_step(&rest) {
@@ -846,7 +1382,9 @@ impl Stage for AvDecodeStage {
                 }
                 if held.gap {
                     proc::lock(&pacer).jump();
+                    damage.broken();
                 }
+                damage.scan(&held.data);
                 // The picture's new program, or its failure to start, which costs the sound
                 // nothing: it is handled as any picture's.
                 if let Some(e) = held.picture_failed {
@@ -902,25 +1440,21 @@ mod tests {
         };
         service.picture = Some(picture_run(&service.av, &x264, "h264", &step, &outputs).unwrap());
         let retry = PictureRetry::default();
-        let life = Life {
-            choice: x264,
-            running: None,
-            left: Vec::new(),
-            began: Instant::now()
-                .checked_sub(retry.recovered_after + Duration::from_secs(10))
-                .unwrap(),
-            tries: 0,
-            restart_at: None,
-            waiting: false,
-            before_check: None,
-            trials: None,
-            named: false,
-            retry,
-            codec: "h264".into(),
+        let mut life = Life::new(
+            x264,
             step,
+            false,
+            false,
+            true,
+            None,
+            retry.clone(),
+            "h264".into(),
             outputs,
-            ctx: StageContext::new(zeta_core::types::SourceId("t".into())),
-        };
+            StageContext::new(zeta_core::types::SourceId("t".into())),
+        );
+        life.began = Instant::now()
+            .checked_sub(retry.recovered_after + Duration::from_secs(10))
+            .unwrap();
         (service, life)
     }
 
@@ -1020,6 +1554,32 @@ mod tests {
         life.start_failed(&mut service, "it would not start");
         assert_eq!(life.choice, Choice::jpeg());
         assert_eq!(life.left.len(), 1);
+        assert!(life.restart_at.is_some());
+    }
+
+    #[tokio::test]
+    async fn a_move_passes_over_a_row_whose_arguments_cannot_be_made() {
+        // `odd` is next in the order, but it has no input for the service's codec.
+        let mut av = av_file::builtin().clone();
+        let mut odd = av.row("x264").unwrap().clone();
+        odd.name = "odd".into();
+        odd.input = [("mpeg2video".to_string(), vec!["$skip".to_string()])]
+            .into_iter()
+            .collect();
+        av.pipelines.push(odd);
+        let av = Arc::new(av);
+        let policy = crate::av_trial::AvPolicy {
+            no_trial: true,
+            prefer: vec!["x264".into(), "odd".into()],
+            ..Default::default()
+        };
+        let trials = AvTrials::with_devices(av.clone(), policy, None, Arc::new(NoDevices));
+        let (mut service, mut life) = long_run();
+        service.av = av;
+        life.trials = Some(trials);
+        life.move_on(&mut service, "it died", "exited after three restarts", true);
+        assert_eq!(life.choice, Choice::jpeg(), "{:?}", life.left);
+        assert!(service.picture.is_some(), "given up instead of moved on");
         assert!(life.restart_at.is_some());
     }
 

@@ -233,9 +233,90 @@ fn version_line(text: &str) -> Option<String> {
     Some(tidy.chars().take(VERSION_MAX).collect())
 }
 
+/// `/proc/<pid>/stat`'s clock ticks a second (`USER_HZ`, 100 on Linux whatever the
+/// kernel's own tick).
+pub const USER_HZ: u64 = 100;
+/// The most processes [`tree_cpu_ticks`] counts under one: a wrapper and its program are a
+/// few.
+const TREE_MAX: usize = 64;
+
+/// One process's user and system time, its own and that of the children it has reaped, in
+/// clock ticks, from `/proc/<pid>/stat`.
+fn own_ticks(pid: u32) -> Option<u64> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let mut f = stat.get(stat.rfind(')')? + 1..)?.split_whitespace();
+    // After the name: state is field 3; utime, stime, cutime and cstime 14 to 17.
+    let mut sum = 0u64;
+    for n in [11, 0, 0, 0] {
+        sum += f.nth(n)?.parse::<u64>().unwrap_or(0);
+    }
+    Some(sum)
+}
+
+/// The children of `pid`, from `/proc/<pid>/task/*/children`.
+fn children(pid: u32) -> Vec<u32> {
+    let Ok(tasks) = std::fs::read_dir(format!("/proc/{pid}/task")) else {
+        return Vec::new();
+    };
+    tasks
+        .flatten()
+        .filter_map(|t| std::fs::read_to_string(t.path().join("children")).ok())
+        .flat_map(|text| {
+            text.split_whitespace()
+                .filter_map(|n| n.parse().ok())
+                .collect::<Vec<u32>>()
+        })
+        .collect()
+}
+
+/// The CPU time of `pid` and every process under it, in clock ticks ([`USER_HZ`] a
+/// second): a program run through a wrapper (`nice`, a shell, a stand-in) is counted whole.
+/// Each process's own time and its reaped children's, so the sum does not fall when one
+/// under it ends. `None` when `pid` is gone. Where the kernel lists no children
+/// (`CONFIG_PROC_CHILDREN` off), the process's own time alone.
+pub fn tree_cpu_ticks(pid: u32) -> Option<u64> {
+    let mut total = own_ticks(pid)?;
+    let mut todo = children(pid);
+    let mut seen = 1;
+    while let Some(child) = todo.pop() {
+        if seen >= TREE_MAX {
+            break;
+        }
+        seen += 1;
+        if let Some(t) = own_ticks(child) {
+            total += t;
+            todo.extend(children(child));
+        }
+    }
+    Some(total)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_tree_counts_the_cpu_of_what_runs_under_it() {
+        // A shell that keeps a busy child: the shell itself burns nothing.
+        let mut child = std::process::Command::new("sh")
+            .args(["-c", "sh -c 'while :; do :; done' & wait"])
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        std::thread::sleep(Duration::from_millis(1500));
+        let tree = tree_cpu_ticks(pid).unwrap();
+        let own = own_ticks(pid).unwrap();
+        for busy in children(pid) {
+            let _ = std::process::Command::new("kill")
+                .arg(busy.to_string())
+                .status();
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(tree >= 50, "the busy child's time is counted: {tree} ticks");
+        assert!(own < tree / 4, "the shell's own: {own}, the tree's: {tree}");
+        assert_eq!(tree_cpu_ticks(u32::MAX), None);
+    }
 
     #[test]
     fn version_line_skips_borders() {

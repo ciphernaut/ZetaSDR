@@ -30,6 +30,29 @@ impl Default for TsServiceStage {
     }
 }
 
+/// The mark of a null packet ([`flagged_mark`]) that stands, in the stage's output, for the
+/// flagged packets of the programme it dropped from one input frame: a programme's picture
+/// goes missing however fast the host is when its input is damaged, and the decoder after
+/// this stage tells that from its own load by these. A program reading the output ignores a
+/// null packet.
+pub const FLAGGED_MARK: &[u8; 8] = b"ZETAFLAG";
+
+/// A null packet (PID 0x1fff) marked [`FLAGGED_MARK`], then the count of flagged packets
+/// dropped (32 bits, big-endian).
+pub fn flagged_mark(count: u32) -> [u8; PACKET] {
+    let mut packet = [0xff; PACKET];
+    packet[..4].copy_from_slice(&[0x47, 0x1f, 0xff, 0x10]);
+    packet[4..12].copy_from_slice(FLAGGED_MARK);
+    packet[12..16].copy_from_slice(&count.to_be_bytes());
+    packet
+}
+
+/// The count a [`flagged_mark`] packet carries; `None` for any other packet.
+pub fn flagged_in(packet: &[u8]) -> Option<u32> {
+    (packet.len() >= 16 && packet[..3] == [0x47, 0x1f, 0xff] && &packet[4..12] == FLAGGED_MARK)
+        .then(|| u32::from_be_bytes(packet[12..16].try_into().unwrap()))
+}
+
 /// How often at most the flagged count is noted: a note persists the job record under the
 /// node's jobs lock, and a weak multiplex flags packets in most frames.
 const NOTE_EVERY: Duration = Duration::from_secs(1);
@@ -134,6 +157,7 @@ impl Stage for TsServiceStage {
                 gap = true;
             }
             let mut bytes = Vec::new();
+            let mut dropped = 0u32;
             for packet in data.chunks_exact(PACKET) {
                 let packet: &[u8; PACKET] = packet.try_into().unwrap();
                 tables.feed(packet);
@@ -151,6 +175,7 @@ impl Stage for TsServiceStage {
                 {
                     if packet[1] & 0x80 != 0 {
                         flagged += 1;
+                        dropped += 1;
                         continue;
                     }
                     if s.scrambled || tables.scrambled(p.service) {
@@ -158,6 +183,9 @@ impl Stage for TsServiceStage {
                     }
                     bytes.extend_from_slice(packet);
                 }
+            }
+            if dropped > 0 {
+                bytes.extend_from_slice(&flagged_mark(dropped));
             }
             if pacer.due(flagged, Instant::now()) {
                 note(flagged);
@@ -181,6 +209,117 @@ impl Stage for TsServiceStage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A transport packet of `pid` with `payload` bytes after its header (the rest 0xff).
+    fn packet(pid: u16, flagged: bool, payload: &[u8]) -> [u8; PACKET] {
+        let mut p = [0xff; PACKET];
+        p[..4].copy_from_slice(&[
+            0x47,
+            (pid >> 8) as u8 | if flagged { 0x80 } else { 0 },
+            pid as u8,
+            0x10,
+        ]);
+        p[4..4 + payload.len()].copy_from_slice(payload);
+        p
+    }
+
+    /// The PAT (programme 1 on PMT PID 0x100) and the PMT (video on PID 0x101) of one
+    /// programme.
+    fn tables() -> Vec<u8> {
+        let mut pat = vec![0, 0x00, 0xb0, 13, 0, 1, 0xc1, 0, 0, 0, 1, 0xe1, 0x00];
+        let crc = crc32(&pat[1..]);
+        pat.extend_from_slice(&crc.to_be_bytes());
+        let mut pmt = vec![
+            0, 0x02, 0xb0, 18, 0, 1, 0xc1, 0, 0, 0xe1, 0x01, 0xf0, 0, 0x1b, 0xe1, 0x01, 0xf0, 0,
+        ];
+        let crc = crc32(&pmt[1..]);
+        pmt.extend_from_slice(&crc.to_be_bytes());
+        let mut pat_packet = packet(0, false, &pat);
+        pat_packet[1] |= 0x40;
+        let mut pmt_packet = packet(0x100, false, &pmt);
+        pmt_packet[1] |= 0x40;
+        [pat_packet, pmt_packet].concat()
+    }
+
+    #[tokio::test]
+    async fn the_flagged_packets_dropped_leave_a_mark_that_counts_them() {
+        let bus = Arc::new(StreamBus::new(64));
+        let prov = crate::types::Provenance {
+            source: crate::types::SourceId("t".into()),
+            job: None,
+            channel: None,
+            span: crate::types::Span {
+                start_ns: crate::types::Timestamp(0),
+                end_ns: crate::types::Timestamp(0),
+            },
+        };
+        let input = bus.register(StreamKind::Ts, prov.clone());
+        let output = bus.register(StreamKind::Ts, prov.clone());
+        let mut out = bus.subscribe(&output).unwrap();
+        let (rx, to, sender, cancel) = (
+            bus.subscribe(&input).unwrap(),
+            output.clone(),
+            bus.clone(),
+            CancellationToken::new(),
+        );
+        let stage = tokio::spawn(async move {
+            TsServiceStage::default()
+                .run(
+                    serde_json::json!({"service": 1}),
+                    vec![rx],
+                    vec![to],
+                    sender,
+                    cancel,
+                    StageContext::new(crate::types::SourceId("t".into())),
+                )
+                .await
+        });
+        let ts = |data: Vec<u8>| {
+            Frame::new(
+                input.clone(),
+                prov.clone(),
+                Payload::Ts {
+                    container: crate::stream::TransportContainer::Mpegts,
+                    gap: false,
+                    data: Arc::from(data),
+                },
+            )
+        };
+        bus.publish(ts(tables()));
+        // Two of the picture's packets flagged, one whole, and one flagged of another PID.
+        let frame = [
+            packet(0x101, true, b"a"),
+            packet(0x101, false, b"b"),
+            packet(0x101, true, b"c"),
+            packet(0x200, true, b"d"),
+        ]
+        .concat();
+        bus.publish(ts(frame));
+        bus.unregister(&input);
+        stage.await.unwrap().unwrap();
+        let mut packets = Vec::new();
+        while let Ok(f) = out.try_recv() {
+            if let Payload::Ts { data, .. } = f.payload {
+                packets.extend(data.chunks(PACKET).map(<[u8]>::to_vec));
+            }
+        }
+        let marks: Vec<u32> = packets.iter().filter_map(|p| flagged_in(p)).collect();
+        assert_eq!(
+            marks,
+            [2],
+            "only the programme's flagged packets are counted"
+        );
+        assert!(
+            packets.iter().any(|p| p[4] == b'b'),
+            "the whole packet passes"
+        );
+        assert!(
+            !packets
+                .iter()
+                .any(|p| pid(p.as_slice().try_into().unwrap()) == 0x101 && p[1] & 0x80 != 0)
+        );
+        assert_eq!(flagged_in(&packet(0x101, false, b"ZETAFLAG")), None);
+    }
 
     #[test]
     fn the_flagged_count_is_noted_once_a_second_at_most_and_only_when_it_changed() {

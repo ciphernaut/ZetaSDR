@@ -11,10 +11,12 @@ Usage: fake_ffmpeg.py ME [ARGS...], ME being the path the shell script was run a
   fragments at real time, their decode times on the wall clock ([`EPOCH`] on), until its
   stdin ends, and exits 0. Its arguments are appended to ME.sound-runs.
 - Any other run is a picture run, its arguments appended to ME.runs as one line. Every
-  argument naming /dev/dri/ is appended to ME.opened, one device path a line. Its behaviour is the first line of ME.behaviour
+  argument naming /dev/dri/ is appended to   ME.opened, one device path a line. Its behaviour is the first line of ME.behaviour
   whose first word is `<encoder>@<n>` for this, the n-th, run of the encoder (counted in
-  ME.count-<encoder>), else the first whose first word is `*` or the encoder (the argument
-  after the first -c:v):
+  ME.count-<encoder>), else, for a service's run (one not run at a lower priority than the
+  program that started it, as the trial's are, under `nice`), the first whose first word is
+  `<encoder>:service`, else the first whose first word is `*` or the encoder (the
+  argument after the first -c:v):
     ok SPEED [CPU]   reads its stdin away, writes the canned fragments of its encoder
                      (data/fake-<h264|vp9|mjpeg>.mp4) paced at SPEED times their 25 a
                      second, burning CPU seconds of its own for each second of picture
@@ -29,6 +31,9 @@ Usage: fake_ffmpeg.py ME [ARGS...], ME being the path the shell script was run a
     clock            reads its stdin away and writes the canned fragments over and over at
                      25 a second, each with its decode time on the wall clock (as the
                      sound's, so they keep time with it), until its stdin ends; exits 0.
+    crawl SPEED [CPU]  as clock, but SPEED times as fast as real time (0.5: a picture every
+                     80 ms, each for 40 ms of media), as a program the host cannot keep up
+                     with; burning CPU seconds of its own for each second written (default 0).
     die-after MS WORDS  as clock, then MS ms after it began writes 1500 lines (40 kB) of chatter
                      and WORDS on stderr and exits 134 at once, as a program whose device
                      failed it.
@@ -102,7 +107,7 @@ def burn_until(cpu_s):
         pass
 
 
-def behaviour(me, encoder, any_line=True, run=None):
+def behaviour(me, encoder, any_line=True, run=None, service=False):
     try:
         with open(me + ".behaviour") as f:
             lines = [l.split() for l in f if l.strip()]
@@ -110,6 +115,9 @@ def behaviour(me, encoder, any_line=True, run=None):
         return ["ok", "8"]
     for words in lines:
         if run is not None and words[0] == f"{encoder}@{run}":
+            return words[1:]
+    for words in lines:
+        if service and words[0] == f"{encoder}:service":
             return words[1:]
     for words in lines:
         if words[0] == encoder or (any_line and words[0] == "*"):
@@ -202,11 +210,13 @@ def sound(args):
     os._exit(0)
 
 
-def clock(init, frags, die_after=None, words="", late=None):
+def clock(init, frags, die_after=None, words="", late=None, speed=1.0, cpu=0.0):
     """The canned fragments over and over at 25 a second, their decode times on the wall
     clock, until stdin ends, or until `die_after` seconds when given; with `late` (seconds),
-    the words come from a child left holding stderr that long after this program exited."""
+    the words come from a child left holding stderr that long after this program exited.
+    `speed` times as fast as that (under 1: falling behind), burning `cpu` seconds a second."""
     ended = stdin_ends()
+    cpu0 = time.process_time()
     out = sys.stdout.buffer
     out.write(init)
     out.flush()
@@ -234,7 +244,8 @@ def clock(init, frags, die_after=None, words="", late=None):
         except BrokenPipeError:
             os._exit(1)
         i += 1
-        wait = start + i / RATE - time.time()
+        burn_until(cpu0 + cpu * i / (RATE * speed))
+        wait = start + i / (RATE * speed) - time.time()
         if wait > 0:
             time.sleep(wait)
     os._exit(0)
@@ -279,7 +290,9 @@ def main():
         with open(me + ".opened", "a") as f:
             f.write("".join(d + "\n" for d in opened))
     encoder = args[args.index("-c:v") + 1] if "-c:v" in args else ""
-    what = behaviour(me, encoder, run=run_number(me, encoder))
+    # The trial runs its programs under `nice`; a service's run keeps its parent's priority.
+    service = os.nice(0) <= os.getpriority(os.PRIO_PROCESS, os.getppid())
+    what = behaviour(me, encoder, run=run_number(me, encoder), service=service)
     if what[0] == "hang":
         while True:
             time.sleep(3600)
@@ -291,7 +304,7 @@ def main():
     if what[0] == "fail":
         sys.stderr.write(" ".join(what[1:]) + "\n")
         return 1
-    timed = ("slow", "clock", "die-after", "die-then-say", "die-holding")
+    timed = ("slow", "clock", "crawl", "die-after", "die-then-say", "die-holding")
     speed = 1.0 if what[0] in timed else float(what[1])
     cpu = float(what[2]) if len(what) > 2 and what[0] not in timed else 0.01
     ended = threading.Event()
@@ -306,6 +319,8 @@ def main():
     init, frags = segments(os.path.join(here, "data", f"fake-{kind}.mp4"))
     if what[0] == "clock":
         clock(init, frags)
+    if what[0] == "crawl":
+        clock(init, frags, speed=float(what[1]), cpu=float(what[2]) if len(what) > 2 else 0.0)
     if what[0] == "die-after":
         clock(init, frags, int(what[1]) / 1000, " ".join(what[2:]))
     if what[0] == "die-then-say":

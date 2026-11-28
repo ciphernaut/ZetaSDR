@@ -485,9 +485,11 @@ pub enum Op {
         #[schemars(schema_with = "nullable_service")]
         service: Option<ServiceSelector>,
         /// `kind: service` only: `{width, rate, pipeline}` of its picture; `null` is 640
-        /// pixels wide at the full rate, as `jpeg`. `pipeline` names a row of the
-        /// decoder's `av` file (`handlers/ffmpeg.json`, or an operator's); one that is not
-        /// a row is refused, `unknown picture.pipeline "<name>"; known: jpeg, ...`.
+        /// pixels wide, its rate and row the node's. A `rate` given is held; `null` is the
+        /// full rate, stepped down when the host cannot keep it. `pipeline` names a row of
+        /// the decoder's `av` file (`handlers/ffmpeg.json`, or an operator's), held to it;
+        /// one that is not a row is refused, `unknown picture.pipeline "<name>"; known:
+        /// jpeg, ...`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[schemars(schema_with = "nullable_picture")]
         picture: Option<ServicePicture>,
@@ -1593,11 +1595,11 @@ fn nullable_picture(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
         "additionalProperties": false,
         "properties": {
             "width": { "type": "integer", "minimum": 2, "maximum": 4096 },
-            "rate": { "type": "string", "enum": ["full", "half", "keys", "off"] },
+            "rate": { "type": ["string", "null"], "enum": ["full", "half", "keys", "off", null] },
             "pipeline": { "type": ["string", "null"] }
         },
         "required": ["width", "rate", "pipeline"],
-        "description": "`kind: service` only: its picture's width in pixels, rate (`half`: every second frame, `keys`: key frames only, `off`: no picture) and pipeline (a row of the decoder's `av` file, `null` for `jpeg`); `null` is 640 pixels wide at the full rate as `jpeg`."
+        "description": "`kind: service` only: its picture's width in pixels, rate (`full`, `half`: every second frame, `keys`: key frames only, `off`: no picture; held at that, or `null`: the full rate, stepped down when the host cannot keep it) and pipeline (a row of the decoder's `av` file, held to it, or `null`: placed by the node); `null` is 640 pixels wide, its rate and pipeline the node's."
     })
 }
 
@@ -2003,7 +2005,10 @@ pub enum ServiceSelector {
 #[serde(deny_unknown_fields)]
 pub struct ServicePicture {
     pub width: u16,
-    pub rate: PictureRate,
+    /// The rate it is held at; `None` is the full rate, stepped down when the host cannot
+    /// keep it (spec 5.6).
+    #[serde(default)]
+    pub rate: Option<PictureRate>,
     /// The decoder's picture pipeline to run, a row of `handlers/ffmpeg.json` or of an
     /// operator's `av` file; `None` is `jpeg`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -7252,7 +7257,9 @@ async fn service_attach(
         None => audio.first().map(|a| a["pid"].clone()),
     };
     let has_video = service["video"].is_object()
-        && !picture.as_ref().is_some_and(|p| p.rate == PictureRate::Off);
+        && !picture
+            .as_ref()
+            .is_some_and(|p| p.rate == Some(PictureRate::Off));
     if !has_video && audio_pid.is_none() {
         return Err(other("service selection has no picture or sound"));
     }

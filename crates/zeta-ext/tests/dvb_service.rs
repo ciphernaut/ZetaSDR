@@ -1021,8 +1021,8 @@ async fn a_placed_picture_whose_device_fails_moves_to_the_next_row() {
     assert_eq!(
         pipelines(&run),
         [
-            serde_json::json!({"row": "vaapi", "device": "/dev/dri/renderD250"}),
-            serde_json::json!({"row": "jpeg", "device": null}),
+            serde_json::json!({"row": "vaapi", "device": "/dev/dri/renderD250", "rate": "full"}),
+            serde_json::json!({"row": "jpeg", "device": null, "rate": "full"}),
         ],
         "{:?}",
         run.notes
@@ -1497,4 +1497,83 @@ async fn a_clean_stream_never_overflows_the_picture_inbox() {
     for (lead, led) in leads.iter().zip([a, b]) {
         assert_eq!(led.input_dropped, 0, "lead {lead:?}: picture_input_dropped");
     }
+}
+
+/// A damaged multiplex makes pictures go missing however fast the host is: ten seconds of
+/// the picture's packets all flagged (dropped by the service's filter, each frame's loss
+/// marked) with the picture program idle step nothing down. The context says the reception
+/// is damaged and the pictures missing; the picture stays on its row at the full rate.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn damaged_reception_steps_nothing_down() {
+    if no_ffmpeg() {
+        return;
+    }
+    let (mut mux, _) = leading_multiplex(Duration::from_millis(300), 20);
+    let packets = mux.len() / 188;
+    // Seconds 5 to 15 of the 20: every picture packet flagged.
+    for (i, p) in mux.chunks_mut(188).enumerate() {
+        if (packets / 4..packets * 3 / 4).contains(&i) && pid_of(p) == PICTURE_PID {
+            p[1] |= 0x80;
+        }
+    }
+    let run = run_on(
+        AvDecodeStage::default(),
+        &mux,
+        1,
+        true,
+        Some(SOUND_PID),
+        None,
+        "full",
+        Feed::Even(1),
+    )
+    .await;
+    let placed: Vec<_> = run
+        .notes
+        .iter()
+        .filter_map(|n| n.get("pipeline"))
+        .map(|p| {
+            (
+                p["row"].as_str().unwrap_or("").to_string(),
+                p["rate"].as_str().unwrap_or("").to_string(),
+            )
+        })
+        .collect();
+    let seen =
+        |key: &str, value: serde_json::Value| run.notes.iter().any(|n| n.get(key) == Some(&value));
+    eprintln!(
+        "damaged: {} pictures; placed {placed:?}; reception damaged {}, pictures missing {}; picture notes {:?}",
+        run.pictures.len(),
+        seen("reception", "damaged".into()),
+        seen("picture_missing", true.into()),
+        run.notes
+            .iter()
+            .filter_map(|n| n.get("picture"))
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(
+        placed,
+        [("jpeg".to_string(), "full".to_string())],
+        "{:?}",
+        run.notes
+    );
+    assert!(seen("reception", "damaged".into()), "{:?}", run.notes);
+    assert!(
+        seen("picture_missing", true.into()),
+        "the pictures went missing: {:?}",
+        run.notes
+    );
+    // And both clear once the multiplex is whole again.
+    let last = |key: &str| run.notes.iter().rev().find_map(|n| n.get(key)).cloned();
+    assert_eq!(
+        last("reception"),
+        Some(serde_json::Value::Null),
+        "{:?}",
+        run.notes
+    );
+    assert_eq!(
+        last("picture_missing"),
+        Some(serde_json::Value::Null),
+        "{:?}",
+        run.notes
+    );
 }

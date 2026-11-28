@@ -9,6 +9,7 @@
 //! overflows. The sound's reader reads a few items ahead of the pacer and waits
 //! ([`Queue::send`]), so the sound program is held back by its output.
 use super::Clock;
+use super::meter::Meter;
 use crate::fmp4::{self, Segment};
 use crate::pacer::{Due, PICTURE_AHEAD, Role, SharedPacer, Why};
 use crate::proc;
@@ -65,6 +66,8 @@ pub(super) fn wall_ns() -> u64 {
 
 /// An item a reader has read, waiting for the pacer.
 struct Item<P> {
+    /// Its place in its program's output (pictures only; 0 for sound).
+    seq: u64,
     media_ns: u64,
     /// The wall time it came out of the program.
     read_ns: u64,
@@ -258,6 +261,7 @@ async fn read_pictures(
 ) -> Result<(), String> {
     let mut reader = BufReader::new(stdout);
     let mut timescale = 0;
+    let mut seq = 0;
     while let Some(segment) = fmp4::next_segment(&mut reader, &mut timescale)
         .await
         .map_err(|e| e.to_string())?
@@ -267,7 +271,9 @@ async fn read_pictures(
         };
         let jpeg = &fragment.bytes[fragment.sample.clone()];
         let (width, height) = jpeg_size(jpeg).ok_or("invalid JPEG dimensions")?;
+        seq += 1;
         let item = Item {
+            seq,
             media_ns: fragment.decode_ns,
             read_ns: wall_ns(),
             duration_ns: fragment.duration_ns,
@@ -281,18 +287,35 @@ async fn read_pictures(
     Ok(())
 }
 
+/// What a picture's reader publishes to: the bus, the picture's stream and the latest
+/// input's provenance, the meter that counts what it published, and which run of its
+/// program it reads (a new run's pictures do not follow the old one's).
+pub(super) struct Out {
+    pub(super) bus: Arc<StreamBus>,
+    pub(super) to: StreamId,
+    pub(super) clock: Clock,
+    pub(super) meter: Arc<Meter>,
+    pub(super) run: u64,
+}
+
 /// The picture output: an MP4 fragment per JPEG picture, each released at its own time.
 pub(super) async fn pictures(
     stdout: tokio::process::ChildStdout,
-    bus: Arc<StreamBus>,
-    out: StreamId,
-    clock: Clock,
+    o: Out,
     pacer: SharedPacer,
 ) -> Result<(), String> {
     let queue = Queue::default();
+    let Out {
+        bus,
+        to: out,
+        clock,
+        meter,
+        run,
+    } = o;
     let publish = |item: Item<Picture>, at| {
         let (width, height, frame) = item.payload;
         if let Some(prov) = stamped(&clock, at, item.duration_ns) {
+            meter.published(run, item.seq, item.media_ns, item.duration_ns);
             bus.publish(Frame::new(
                 out.clone(),
                 prov,
@@ -419,6 +442,7 @@ async fn read_pieces(
         };
         let bytes = fragment.bytes.len();
         let item = Item {
+            seq,
             media_ns: fragment.decode_ns,
             read_ns: wall_ns(),
             duration_ns: fragment.duration_ns,
@@ -442,13 +466,18 @@ async fn read_pieces(
 /// the gate held back is counted in `held`.
 pub(super) async fn pieces(
     stdout: tokio::process::ChildStdout,
-    bus: Arc<StreamBus>,
-    out: StreamId,
-    clock: Clock,
+    o: Out,
     pacer: SharedPacer,
     held: Arc<AtomicU64>,
 ) -> Result<(), String> {
     let queue = Queue::default();
+    let Out {
+        bus,
+        to: out,
+        clock,
+        meter,
+        run,
+    } = o;
     let init: Arc<Mutex<Option<Init>>> = Arc::default();
     let mut gate = KeyGate::default();
     let publish = |item: Item<Piece>, at| {
@@ -479,6 +508,7 @@ pub(super) async fn pieces(
             ));
         }
         if let Some(prov) = stamped(&clock, at, item.duration_ns) {
+            meter.published(run, item.seq, item.media_ns, item.duration_ns);
             let part = if item.key {
                 VideoPart::Key
             } else {
@@ -594,6 +624,7 @@ fn sound_span_ns(samples: usize) -> u64 {
 
 fn sound_item(samples: Vec<f32>, media_ns: u64) -> Item<Vec<f32>> {
     Item {
+        seq: 0,
         media_ns,
         read_ns: wall_ns(),
         duration_ns: sound_span_ns(samples.len()),
@@ -688,6 +719,7 @@ mod tests {
 
     fn item(n: u32, media_ms: u64) -> Item<u32> {
         Item {
+            seq: u64::from(n),
             media_ns: media_ms * 1_000_000,
             read_ns: wall_ns(),
             duration_ns: 40_000_000,

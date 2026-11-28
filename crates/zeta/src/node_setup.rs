@@ -1063,7 +1063,7 @@ mod tests {
                     let service = serde_json::json!({"id": 1, "name": "Test service"});
                     let picture = zeta_core::ops::ServicePicture {
                         width: 320,
-                        rate: zeta_core::ops::PictureRate::Half,
+                        rate: Some(zeta_core::ops::PictureRate::Half),
                         pipeline: None,
                     };
                     for (video, audio) in [(true, Some(101)), (true, None), (false, Some(101))] {

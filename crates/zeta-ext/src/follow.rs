@@ -274,7 +274,13 @@ impl Follower {
                 self.downs.push(from);
                 self.rate = below(&self.rate).unwrap_or(PictureRate::Keys);
             }
-            (Pending::Row, true) => {}
+            // A cheaper row starts at the full rate (unless the rate is held): its own steps
+            // are tried before anything else.
+            (Pending::Row, true) => {
+                if !self.held_rate {
+                    self.rate = PictureRate::Full;
+                }
+            }
             (Pending::Row, false) => self.floor = true,
             (Pending::Up(to), true) => {
                 // Kept while it is on trial, so that an Up that falls behind goes back there.
@@ -306,15 +312,17 @@ impl Follower {
         }
     }
 
-    /// A [`Move::Row`] is being made to `row`, at the rate it runs at: from the stage, before
-    /// [`Follower::moved`]. The place it leaves is the one an Up comes back to.
+    /// A [`Move::Row`] is being made to `row`: from the stage, before [`Follower::moved`].
+    /// The place it leaves is the one an Up comes back to. Nothing for another move (an Up
+    /// or a Back names its row itself).
     pub fn now_on(&mut self, row: &str) {
-        if self.pending == Some(Pending::Row) {
-            self.downs.push(Place {
-                row: self.row.clone(),
-                rate: self.rate.clone(),
-            });
+        if self.pending != Some(Pending::Row) {
+            return;
         }
+        self.downs.push(Place {
+            row: self.row.clone(),
+            rate: self.rate.clone(),
+        });
         self.row = row.into();
         self.floor = false;
     }
@@ -456,7 +464,41 @@ mod tests {
         );
         f.now_on("jpeg");
         f.moved(c.now(), false, true);
-        assert_eq!((f.row(), f.rate()), ("jpeg", &PictureRate::Keys));
+        // The cheaper row from its full rate; the way back up is to x264 at key pictures.
+        assert_eq!((f.row(), f.rate()), ("jpeg", &PictureRate::Full));
+        c.settled(&mut f);
+        assert_eq!(c.run(&mut f, 3, 0.6, 0.9), [Move::Step(PictureRate::Half)]);
+        f.moved(c.now(), false, true);
+        c.settled(&mut f);
+        let ups: Vec<Move> = (0..2)
+            .flat_map(|_| {
+                let m = c.run(&mut f, 60, 1.0, 0.1);
+                if let Some(Move::Up { row, .. }) = m.first() {
+                    if let Some(row) = row {
+                        f.now_on(row);
+                    }
+                    f.moved(c.now(), true, true);
+                    c.settled(&mut f);
+                    // Past its trial.
+                    c.run(&mut f, 10, 1.0, 0.1);
+                }
+                m
+            })
+            .collect();
+        assert_eq!(
+            ups,
+            [
+                Move::Up {
+                    row: None,
+                    rate: PictureRate::Full
+                },
+                Move::Up {
+                    row: Some("x264".into()),
+                    rate: PictureRate::Keys
+                }
+            ]
+        );
+        assert_eq!((f.row(), f.rate()), ("x264", &PictureRate::Keys));
     }
 
     #[test]

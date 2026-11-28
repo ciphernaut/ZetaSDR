@@ -62,6 +62,14 @@ pub const RUN_DEADLINE: Duration = Duration::from_secs(20);
 const MAKE_DEADLINE: Duration = Duration::from_secs(60);
 /// A row passes when it runs faster than this many times real time on a larger source.
 pub const PASS_SPEED: f64 = 1.5;
+/// How much cheaper, for the service's codec, the trial must have measured a row than the one
+/// a picture leaves for it to count as cheaper: a quarter. The CPU rows' figures lie within a
+/// few per cent of each other and change places from one trial to the next, so a smaller
+/// difference is no reason to move.
+pub const CHEAPER_BY: f64 = 0.25;
+/// A row's device is full at the services on it when one of them falls behind within this
+/// long after another started there.
+pub const FILLED_WITHIN: Duration = Duration::from_secs(10);
 /// A device with less than this share of its memory free is `busy`.
 pub const BUSY_FREE: f64 = 0.1;
 /// Seconds of picture before the measured ones, so the encoder is warm.
@@ -300,6 +308,8 @@ type Key = (String, Option<String>);
 struct Load {
     running: u32,
     full_at: Option<u32>,
+    /// When services started here, within [`FILLED_WITHIN`] (the older are let go).
+    starts: VecDeque<Instant>,
 }
 
 /// Words of a program whose device was lost or reset under it, as the AMD card's driver
@@ -338,6 +348,14 @@ type Loads = Arc<Mutex<BTreeMap<Key, Load>>>;
 pub struct Running {
     loads: Loads,
     key: Key,
+    at: Instant,
+}
+
+impl Running {
+    /// When the service was counted.
+    pub fn at(&self) -> Instant {
+        self.at
+    }
 }
 
 impl Drop for Running {
@@ -737,8 +755,8 @@ impl AvTrials {
     ///   the order is `--av-prefer`, then `jpeg`, untried.
     /// - `jpeg` on the CPU when nothing else is: while the first trials run, and as the
     ///   floor.
-    /// - With `cheaper_than`, only a row measured cheaper than that one, and `Ok(None)` when
-    ///   none with room is: stay where you are.
+    /// - With `cheaper_than`, only a row measured at least [`CHEAPER_BY`] cheaper than that
+    ///   one, and `Ok(None)` when none with room is: stay where you are.
     pub fn choose(
         &self,
         rows: &AvFile,
@@ -842,7 +860,7 @@ impl AvTrials {
                 }
                 if cheaper_than.is_some() {
                     match (cost(p, source_codec), leaving) {
-                        (Some(a), Some(b)) if a < b => {}
+                        (Some(a), Some(b)) if a <= b * (1.0 - CHEAPER_BY) => {}
                         _ => continue,
                     }
                 }
@@ -891,11 +909,55 @@ impl AvTrials {
     /// Count a service on `c` until the guard is dropped.
     pub fn started(&self, c: &Choice) -> Running {
         let key = c.key();
-        lock(&self.loads).entry(key.clone()).or_default().running += 1;
+        let at = Instant::now();
+        {
+            let mut loads = lock(&self.loads);
+            let load = loads.entry(key.clone()).or_default();
+            load.running += 1;
+            while load
+                .starts
+                .front()
+                .is_some_and(|s| at.duration_since(*s) > FILLED_WITHIN)
+            {
+                load.starts.pop_front();
+            }
+            load.starts.push_back(at);
+        }
         Running {
             loads: self.loads.clone(),
             key,
+            at,
         }
+    }
+
+    /// Whether a service other than the one counted from `mine` started on `device` (any
+    /// row) within [`FILLED_WITHIN`] of now.
+    pub fn another_started_on(&self, device: &str, mine: Instant) -> bool {
+        let now = Instant::now();
+        lock(&self.loads)
+            .iter()
+            .filter(|((_, d), _)| d.as_deref() == Some(device))
+            .flat_map(|(_, l)| l.starts.iter())
+            .any(|s| *s != mine && now.duration_since(*s) <= FILLED_WITHIN)
+    }
+
+    /// The first place in the order for `source_codec` the trial measured at least
+    /// [`CHEAPER_BY`] cheaper than the row `than`, with room, on no lost or reserved device,
+    /// and none of `except`; `None` when there is none (or nothing is measured yet).
+    pub fn cheaper(
+        &self,
+        rows: &AvFile,
+        source_codec: &str,
+        than: &str,
+        except: &[Choice],
+    ) -> Option<Choice> {
+        self.place(rows, source_codec, Some(than), except)
+    }
+
+    /// How many trials have finished here (a cached record counts as none): a service that
+    /// saw it change may be placed better now.
+    pub fn finished_count(&self) -> u64 {
+        *self.finished.borrow()
     }
 
     /// `c` is full at the count running now: one more would not start, or made a service

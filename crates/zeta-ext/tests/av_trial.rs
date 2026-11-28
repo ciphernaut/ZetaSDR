@@ -1365,7 +1365,7 @@ async fn a_placed_service_starts_on_the_free_card_while_another_is_reserved() {
     let placed: Vec<_> = run.notes.iter().filter_map(|n| n.get("pipeline")).collect();
     assert_eq!(
         placed,
-        [&serde_json::json!({"row": "vaapi", "device": AMD})],
+        [&serde_json::json!({"row": "vaapi", "device": AMD, "rate": "full"})],
         "{:?}",
         run.notes
     );
@@ -1436,6 +1436,30 @@ impl Served {
             .collect()
     }
 
+    /// The `picture` events of `state`: (row, rate, why).
+    fn picture_events_of(&self, state: &str) -> Vec<(String, String, String)> {
+        let text = |v: &serde_json::Value| v.as_str().unwrap_or_default().to_string();
+        self.events
+            .iter()
+            .filter(|e| e["type"] == "picture" && e["state"] == state)
+            .map(|e| (text(&e["row"]), text(&e["rate"]), text(&e["why"])))
+            .collect()
+    }
+
+    /// The `pipeline` notes, in order: (row, rate).
+    fn placed(&self) -> Vec<(String, String)> {
+        self.notes
+            .iter()
+            .filter_map(|n| n.get("pipeline"))
+            .map(|p| {
+                (
+                    p["row"].as_str().unwrap_or_default().to_string(),
+                    p["rate"].as_str().unwrap_or_default().to_string(),
+                )
+            })
+            .collect()
+    }
+
     /// The rows of the `pipeline` notes, in order.
     fn pipelines(&self) -> Vec<String> {
         self.notes
@@ -1495,6 +1519,19 @@ async fn served_with(
     passes: usize,
     with_sound: bool,
 ) -> Served {
+    let picture =
+        pipeline.map(|row| serde_json::json!({"width": 640, "rate": "full", "pipeline": row}));
+    served_as(stage, picture, seconds, passes, with_sound).await
+}
+
+/// As [`served_with`], the service's `picture` as given (`None`: `null`, the node's choice).
+async fn served_as(
+    stage: AvDecodeStage,
+    asked: Option<serde_json::Value>,
+    seconds: u32,
+    passes: usize,
+    with_sound: bool,
+) -> Served {
     let bus = Arc::new(StreamBus::new(4096));
     let source = SourceId("tv-test".into());
     let prov = Provenance {
@@ -1550,8 +1587,7 @@ async fn served_with(
             .await
     });
     let params = serde_json::json!({"service": 1, "name": "T", "video": true,
-        "video_codec": "h264", "audio_pid": with_sound.then_some(257),
-        "picture": pipeline.map(|row| serde_json::json!({"width": 640, "rate": "full", "pipeline": row}))});
+        "video_codec": "h264", "audio_pid": with_sound.then_some(257), "picture": asked});
     let notes = Arc::new(Mutex::new(Vec::new()));
     let mut ctx = StageContext::new(source);
     let noted = notes.clone();
@@ -2331,4 +2367,240 @@ async fn a_refusal_says_when_the_process_predates_the_accounts_group() {
         pipeline(&r, "vaapi", Some(AMD2)).reason.as_deref(),
         Some(words(AMD2, late).as_str())
     );
+}
+
+/// A picture the host cannot keep up with (the stand-in at half of real time) steps down to
+/// half rate within the first fifteen seconds: its program alone starts again, at half
+/// rate (its arguments say so), the context's `picture` says where and why, a `stepped`
+/// event is published, and the sound never breaks.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_slow_picture_steps_down_and_says_why() {
+    let fake = Fake::new();
+    fake.behave("libx264@1 crawl 0.5\nlibx264 clock\nmjpeg clock\n");
+    let stage = untried_stage(&fake, &["jpeg", "x264"], &["x264"], PictureRetry::default());
+    let run = served(stage, None, 15).await;
+    assert_eq!(run.ended, Ok(()), "{:?}", run.notes);
+    let notes = run.picture_notes();
+    eprintln!(
+        "picture notes {notes:?}; events {:?}",
+        run.picture_events_of("stepped")
+    );
+    assert!(
+        notes.iter().any(
+            |n| n.starts_with("x264 at half rate (x264 on the CPU kept 0.")
+                && n.ends_with(" of real time)")
+        ),
+        "{notes:?}"
+    );
+    let stepped = run.picture_events_of("stepped");
+    assert_eq!(stepped.len(), 1, "{:?}", run.events);
+    assert_eq!(
+        (stepped[0].0.as_str(), stepped[0].1.as_str()),
+        ("x264", "half")
+    );
+    assert!(stepped[0].2.contains("of real time"), "{stepped:?}");
+    let placed = run.placed();
+    assert_eq!(
+        placed,
+        [
+            ("x264".to_string(), "full".to_string()),
+            ("x264".into(), "half".into())
+        ],
+        "{:?}",
+        run.notes
+    );
+    // The program alone ran again, at half rate.
+    let runs = fake.runs();
+    assert_eq!(runs.len(), 2, "{runs:#?}");
+    assert!(!runs[0].contains("select=not(mod(n"), "{}", runs[0]);
+    assert!(runs[1].contains("select=not(mod(n"), "{}", runs[1]);
+    assert_eq!(fake.lines("sound-runs").len(), 1);
+    assert!(run.sound.len() > 500, "{} sound frames", run.sound.len());
+    assert_eq!(run.sound_breaks(), 0, "{:?}", run.notes);
+}
+
+/// A picture whose row and rate the service names cannot step or move: it drops pictures
+/// there, and the context's `picture` says so; nothing starts again, and the sound plays on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_held_rate_drops_pictures_and_says_so() {
+    let fake = Fake::new();
+    fake.behave("libx264 crawl 0.5\nmjpeg clock\n");
+    let stage = untried_stage(&fake, &["jpeg", "x264"], &[], PictureRetry::default());
+    let run = served(stage, Some("x264"), 12).await;
+    assert_eq!(run.ended, Ok(()), "{:?}", run.notes);
+    let notes = run.picture_notes();
+    assert!(
+        notes.iter().any(
+            |n| n.starts_with("x264 at full rate, held, dropping pictures (0.")
+                && n.ends_with(" of real time)")
+        ),
+        "{notes:?}"
+    );
+    assert!(
+        !run.picture_events_of("held").is_empty(),
+        "{:?}",
+        run.events
+    );
+    assert!(run.picture_events_of("stepped").is_empty());
+    assert!(run.picture_events_of("moved").is_empty());
+    assert_eq!(fake.runs().len(), 1, "{:#?}", fake.runs());
+    assert_eq!(run.sound_breaks(), 0, "{:?}", run.notes);
+}
+
+/// Trials as the stand-in measures them, the service's own runs behaving as `service`
+/// says: x264 first (`prefer`), then vp9 (5 % cheaper), then jpeg (far cheaper).
+async fn measured(fake: &Fake, prefer: &[&str], service: &str) -> (Arc<AvTrials>, Arc<AvFile>) {
+    fake.behave(&format!(
+        "libx264 ok 2 0.40\nlibvpx-vp9 ok 2 0.38\nmjpeg ok 2 0.05\n{service}"
+    ));
+    let rows = fake.rows(&["jpeg", "x264", "vp9"], &["h264"]);
+    let policy = AvPolicy {
+        prefer: prefer.iter().map(|s| s.to_string()).collect(),
+        ..policy()
+    };
+    let (t, r) = tried(rows.clone(), policy, None, Arc::new(Devices::default())).await;
+    eprintln!(
+        "order {:?}; costs {:?}",
+        r.order,
+        r.pipelines
+            .iter()
+            .map(|p| (p.row.clone(), p.sources.get("h264").map(|s| s.cpu)))
+            .collect::<Vec<_>>()
+    );
+    (t, rows)
+}
+
+/// A picture held at key pictures only that keeps under real time moves to a row the trial
+/// measured at least a quarter cheaper (jpeg), passing over one measured only a little
+/// cheaper (vp9, earlier in the order); at the rate it holds, its sound unbroken.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_picture_at_its_lowest_step_moves_only_to_a_row_a_quarter_cheaper() {
+    let fake = Fake::new();
+    let (t, rows) = measured(
+        &fake,
+        &["x264", "vp9"],
+        "libx264:service crawl 0.4\nlibvpx-vp9:service clock\nmjpeg:service clock\n",
+    )
+    .await;
+    let r = t.record();
+    assert_eq!(r.order, ["x264", "vp9", "jpeg"], "{r:#?}");
+    let handle = TrialsHandle::default();
+    handle.set(t.clone());
+    let stage = AvDecodeStage::new(rows).with_trials(handle);
+    let keys = serde_json::json!({"width": 640, "rate": "keys", "pipeline": null});
+    let run = served_as(stage, Some(keys), 14, 1, true).await;
+    assert_eq!(run.ended, Ok(()), "{:?}", run.notes);
+    assert_eq!(
+        run.placed(),
+        [
+            ("x264".to_string(), "keys".to_string()),
+            ("jpeg".into(), "keys".into())
+        ],
+        "{:?}",
+        run.notes
+    );
+    let moved = run.picture_events_of("moved");
+    assert_eq!(moved.len(), 1, "{:?}", run.events);
+    assert_eq!(moved[0].0, "jpeg");
+    let notes = run.picture_notes();
+    assert!(
+        notes
+            .iter()
+            .any(|n| n.starts_with("jpeg at key pictures only (x264 on the CPU kept 0.")),
+        "{notes:?}"
+    );
+    assert_eq!(run.sound_breaks(), 0, "{:?}", run.notes);
+}
+
+/// A service placed while the first trials ran is on jpeg; once they finish it moves, once,
+/// to the row they measured cheaper (x264), its sound unbroken.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_service_placed_while_the_trials_ran_moves_once_they_finish() {
+    let fake = Fake::new();
+    // The trial finds x264 far cheaper than jpeg; the service's runs keep real time.
+    fake.behave("libx264 ok 2 0.05\nmjpeg ok 2 0.40\nlibx264:service clock\nmjpeg:service clock\n");
+    let rows = fake.rows(&["jpeg", "x264"], &["h264"]);
+    let t = AvTrials::with_devices(rows.clone(), policy(), None, Arc::new(Devices::default()));
+    let handle = TrialsHandle::default();
+    handle.set(t.clone());
+    let stage = AvDecodeStage::new(rows).with_trials(handle);
+    let service = tokio::spawn(served(stage, None, 14));
+    // The service starts first, while nothing is measured; then the trials run.
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    t.start();
+    let r = finished(&t, Duration::from_secs(60)).await;
+    assert_eq!(r.order.first().map(String::as_str), Some("x264"), "{r:#?}");
+    let run = service.await.unwrap();
+    assert_eq!(run.ended, Ok(()), "{:?}", run.notes);
+    assert_eq!(run.pipelines(), ["jpeg", "x264"], "{:?}", run.notes);
+    let moved = run.picture_events_of("moved");
+    assert_eq!(moved.len(), 1, "{:?}", run.events);
+    assert_eq!(moved[0].0, "x264");
+    assert!(
+        moved[0]
+            .2
+            .contains("the trials measured x264 cheaper than jpeg"),
+        "{moved:?}"
+    );
+    // On its first row now: no `picture` words left.
+    assert!(
+        run.notes
+            .iter()
+            .rev()
+            .find_map(|n| n.get("picture"))
+            .is_none_or(|p| p.is_null()),
+        "{:?}",
+        run.notes
+    );
+    assert_eq!(run.sound_breaks(), 0, "{:?}", run.notes);
+}
+
+/// A picture that falls behind on a card another service joined a few seconds before, and
+/// moves off it, finds the card full at the services left on it: none more is placed there
+/// until the next trial.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_move_off_a_card_another_service_just_joined_finds_the_card_full() {
+    let fake = Fake::new();
+    // The trial: the card dearer than jpeg (so jpeg is the cheaper row), placed first by
+    // `prefer`. The first service's run on the card crawls; the second's keeps time.
+    fake.behave(
+        "h264_vaapi@4 crawl 0.4\nh264_vaapi:service clock\nmjpeg:service clock\n\
+         h264_vaapi ok 2 0.40\nmjpeg ok 2 0.05\n",
+    );
+    let rows = rows_with(&fake, &["jpeg", "vaapi"], vec![]);
+    let devices = Arc::new(Devices {
+        list: vec![card(201, "amdgpu")],
+        ..Devices::default()
+    });
+    let policy = AvPolicy {
+        prefer: vec!["vaapi".into()],
+        ..policy()
+    };
+    let (t, r) = tried(rows.clone(), policy, None, devices).await;
+    assert_eq!(r.order.first().map(String::as_str), Some("vaapi"), "{r:#?}");
+    assert_eq!(fake.lines("count-h264_vaapi"), ["3"], "the trial's runs");
+    let stage = || {
+        let handle = TrialsHandle::default();
+        handle.set(t.clone());
+        AvDecodeStage::new(rows.clone()).with_trials(handle)
+    };
+    let keys = serde_json::json!({"width": 640, "rate": "keys", "pipeline": null});
+    let first = tokio::spawn(served_as(stage(), Some(keys), 14, 1, true));
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    let second = served_as(stage(), None, 9, 1, true).await;
+    let first = first.await.unwrap();
+    assert_eq!(first.ended, Ok(()), "{:?}", first.notes);
+    assert_eq!(
+        first.placed(),
+        [
+            ("vaapi".to_string(), "keys".to_string()),
+            ("jpeg".into(), "keys".into())
+        ],
+        "{:?}",
+        first.notes
+    );
+    assert_eq!(second.pipelines(), ["vaapi"], "{:?}", second.notes);
+    let card = pipeline(&t.record(), "vaapi", Some(AMD)).full_at;
+    assert_eq!(card, Some(1), "full at the one service left on it");
+    assert_eq!(first.sound_breaks(), 0);
 }
