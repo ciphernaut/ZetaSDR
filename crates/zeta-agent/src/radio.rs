@@ -31,6 +31,7 @@ pub const RADIO_OPS: &[&str] = &[
     "source_ensure",
     "source_pin",
     "source_set_gain",
+    "source_set_input",
     "source_set_capture",
     "source_fit",
     "source_measure",
@@ -801,7 +802,7 @@ mod tests {
             &sources,
             Caller::page(),
         );
-        for tool in ["source_set_gain", "source_measure"] {
+        for tool in ["source_set_gain", "source_set_input", "source_measure"] {
             let refused = s.admit(tool, &json!({"source": "tone", "replace": []}));
             assert_eq!(
                 refused.map(|r| r["error"].clone()),
