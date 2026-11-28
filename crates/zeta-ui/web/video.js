@@ -55,7 +55,8 @@
 //         feed), stops (play on the job that plays). A service watched from the picker
 //         (`button.video-service`, replacing or added) is followed the same way.
 //     paintSound()   the sound button against playingJob() (app.js, whenever the sound changes)
-// The pane's DOM: `.video-status` (`span.text` `<source> · <centre MHz> · <system> <lock> ·
+// The pane's DOM: `.video-status` (hovered: `div#host-box`, see hostSentence) (`span.text`
+// `<source> · <centre MHz> · <system> <lock> ·
 // <n> f/s · <snr> dB · <profile>`, a service's `<source> · <name> · <n> f/s`; for a service, a
 // `button.video-sound` (`aria-pressed` while the page plays the service's own sound, titled
 // `Sound` / `Stop sound`, calling play(job); disabled, titled `this service has no sound`, for
@@ -697,6 +698,54 @@ class Picture {
   }
 }
 
+// The host box (plan 50, spec 5.8): the node's `host` record in words, one sentence. Before a
+// measured record: `pictures: measuring…` while the trials run, or the order with the reason
+// it was never measured (`pictures: jpeg (not tried: the node runs with --av-no-trial)`).
+// Measured: the first two rows of the order, each with the devices it passed on and the
+// services running on it (`pictures: vaapi on /dev/dri/renderD129 (3 running), then x264`),
+// then each device's news: reserved (`/dev/dri/renderD128 is reserved by the operator`),
+// busy, the words of a device the node may not open (`…, so pictures use x264` when the
+// first row is on the CPU), a device lost under a service, and the record's notes (an
+// `--av-reserve` entry that matches no device), as the node words them.
+const LOST = "its device was lost under a service";
+export function hostSentence(host) {
+  const av = host?.av;
+  if (!av) return "pictures: the node has no trial record";
+  const pipes = av.pipelines || [];
+  const order = av.order || [];
+  if (av.probed == null) {
+    const off = pipes.find((p) => (p.reason || "").startsWith("not tried: "));
+    return off ? `pictures: ${order.join(", then ")} (${off.reason})` : "pictures: measuring…";
+  }
+  const where = (row) => {
+    const on = pipes.filter((p) => p.row === row && p.ok);
+    const devices = on.map((p) => p.device).filter(Boolean);
+    const running = on.reduce((n, p) => n + (p.running || 0), 0);
+    return row + (devices.length ? ` on ${devices.join(" and ")}` : "") + (running ? ` (${running} running)` : "");
+  };
+  const first = order[0];
+  const onCpu = first && !pipes.some((p) => p.row === first && p.ok && p.device);
+  const news = [];
+  for (const d of av.devices || []) {
+    if (d.state === "free" || d.state === "not tried") continue;
+    if (d.state === "reserved by the operator" || d.state === "busy") news.push(`${d.device} is ${d.state}`);
+    else news.push(onCpu ? `${d.state}, so pictures use ${first}` : d.state);
+  }
+  const lost = new Set();
+  for (const p of pipes) {
+    if (!p.device || lost.has(p.device) || !(p.reason || "").startsWith(LOST)) continue;
+    lost.add(p.device);
+    news.push(p.device + p.reason.slice("its device".length));
+  }
+  // A note's own `; found: …` would read as the next item.
+  news.push(...(av.notes || []).map((n) => n.replace(/; found: (.*)$/, " (found: $1)")));
+  const rows = order.slice(0, 2).map(where).join(", then ") || "none";
+  return [`pictures: ${rows}`, ...news].join("; ");
+}
+
+// How long the host box stays after the pointer left the status line and the box.
+const HOST_BOX_HIDE_MS = 300;
+
 export function mountVideo(api, opts) {
   return new Video(api, opts);
 }
@@ -750,6 +799,8 @@ class Video {
     });
     const status = make("div", "video-status");
     status.append(this.statusText, this.soundBtn, this.profileBtn);
+    status.addEventListener("mouseenter", () => this.enterHost(status));
+    status.addEventListener("mouseleave", () => this.leaveHost("line"));
     this.stage = make("div", "video-stage");
     this.canvas = make("canvas", "video-main");
     // A compressed picture's element, in the canvas's box; exactly one of the two is shown.
@@ -891,6 +942,7 @@ class Video {
 
   onHide() {
     this.shown = false;
+    this.hideHost();
     clearInterval(this.timer);
     this.timer = null;
     this.main?.close();
@@ -1098,6 +1150,52 @@ class Video {
     }
   }
 
+  // The host box: `div#host-box` under the status line while the pointer is on the line or on
+  // the box, hidden HOST_BOX_HIDE_MS after it left both; `host` is asked each time it opens
+  // (not on the polls), the box saying `pictures: …` until the answer comes.
+  enterHost(line) {
+    this.hostOver = "line";
+    clearTimeout(this.hostHide);
+    if (!this.hostBox) {
+      this.hostBox = make("div", "");
+      this.hostBox.id = "host-box";
+      this.hostBox.hidden = true;
+      this.hostBox.addEventListener("mouseenter", () => {
+        this.hostOver = "box";
+        clearTimeout(this.hostHide);
+      });
+      this.hostBox.addEventListener("mouseleave", () => this.leaveHost("box"));
+      document.body.append(this.hostBox);
+    }
+    if (!this.hostBox.hidden) return;
+    const r = line.getBoundingClientRect();
+    Object.assign(this.hostBox.style, { left: `${Math.max(0, Math.round(r.left))}px`, top: `${Math.round(r.bottom)}px` });
+    this.hostBox.textContent = "pictures: …";
+    this.hostBox.hidden = false;
+    const asked = (this.hostAsked = (this.hostAsked || 0) + 1);
+    this.api
+      .op({ op: "host", probe: false })
+      .then((r) => (r.result === "host" ? hostSentence(r.value) : `pictures: not known (${r.message || r.error})`))
+      .catch((e) => `pictures: not known (${e.message || e})`)
+      .then((text) => {
+        if (asked === this.hostAsked && this.hostBox && !this.hostBox.hidden) this.hostBox.textContent = text;
+      });
+  }
+
+  leaveHost(what) {
+    if (this.hostOver === what) this.hostOver = null;
+    clearTimeout(this.hostHide);
+    this.hostHide = setTimeout(() => {
+      if (!this.hostOver) this.hideHost();
+    }, HOST_BOX_HIDE_MS);
+  }
+
+  hideHost() {
+    clearTimeout(this.hostHide);
+    this.hostOver = null;
+    if (this.hostBox) this.hostBox.hidden = true;
+  }
+
   dropFeed(src) {
     this.feeds.get(src)?.close();
     this.feeds.delete(src);
@@ -1106,6 +1204,8 @@ class Video {
   destroy() {
     for (const id of [...this.thumbs.keys()]) this.closeThumb(id);
     this.onHide();
+    this.hostBox?.remove();
+    this.hostBox = null;
     this.el.replaceChildren();
   }
 }

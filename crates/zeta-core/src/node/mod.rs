@@ -585,6 +585,9 @@ struct Inner {
     set_gate: tokio::sync::Mutex<()>,
     /// The page themes: the built-in ones until the caller sets its own with `set_themes`.
     themes: RwLock<Arc<crate::themes::ThemeRegistry>>,
+    /// What `host` asks for the video record: none until the caller sets one with
+    /// `set_host_probe`.
+    host_probe: RwLock<Option<Arc<dyn crate::host::HostProbe>>>,
     /// The `capture` jobs' windows, opened (and expired) at `open`.
     bursts: Arc<crate::bursts::BurstStore>,
     /// The packet captures `packet_capture` jobs wrote, opened (and expired) at `open`.
@@ -1812,6 +1815,7 @@ impl Node {
                 set_instances: Mutex::new(set_instances),
                 set_gate: tokio::sync::Mutex::new(()),
                 themes: RwLock::new(Arc::new(crate::themes::ThemeRegistry::load(None))),
+                host_probe: RwLock::new(None),
                 bursts,
                 packets,
                 signatures,
@@ -2069,6 +2073,25 @@ impl Node {
         *self.inner.themes.write().unwrap() = themes;
     }
 
+    /// Ask `probe` for `host`'s video record from now on, and tell it of each
+    /// [`Node::reload_modes`].
+    pub fn set_host_probe(&self, probe: Arc<dyn crate::host::HostProbe>) {
+        *self
+            .inner
+            .host_probe
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = Some(probe);
+    }
+
+    /// The probe `host` asks, when one is set.
+    pub fn host_probe(&self) -> Option<Arc<dyn crate::host::HostProbe>> {
+        self.inner
+            .host_probe
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
     /// The named sets (`set_list`): the embedded ones and the operator's `sets_dir`, as
     /// its files stand now. A file added, removed or written since the last read is
     /// loaded before this answers, so a set op never needs a restart to see an edit;
@@ -2209,9 +2232,10 @@ impl Node {
     /// each program row with a least version not carried
     /// ([`crate::modes::handlers::probe_row_versions`]), read the checked times, and put
     /// the new registry in force. Jobs already running keep the graphs they were
-    /// expanded to. The broken rows' and handler files' startup lines
-    /// ([`ModeRegistry::startup_lines`]), then those probes' report lines, for the caller
-    /// to show.
+    /// expanded to. The host probe ([`Node::set_host_probe`]) is told, so trials of
+    /// picture rows that changed run again in the background. The broken rows' and handler
+    /// files' startup lines ([`ModeRegistry::startup_lines`]), then those probes' report
+    /// lines, for the caller to show.
     pub fn reload_modes(&self) -> Result<Vec<String>, NodeError> {
         let inner = &self.inner;
         // One reload at a time: a later one reads every file an earlier one saw.
@@ -2230,6 +2254,9 @@ impl Node {
         let mut lines = modes.startup_lines();
         lines.extend(probed);
         inner.modes.set(Arc::new(modes));
+        if let Some(probe) = self.host_probe() {
+            probe.rows_reloaded();
+        }
         Ok(lines)
     }
 

@@ -95,6 +95,8 @@ struct Devices {
     read: Mutex<Vec<String>>,
     /// Every line the trials said to the operator, in place of the node's stderr.
     said: Mutex<Vec<String>>,
+    /// Devices whose group the account joined after the process started.
+    joined: Vec<String>,
 }
 
 impl Devices {
@@ -122,6 +124,9 @@ impl DeviceSource for Devices {
     }
     fn say(&self, line: &str) {
         self.said.lock().unwrap().push(line.into());
+    }
+    fn joined_after_start(&self, d: &Device) -> bool {
+        self.joined.contains(&d.path)
     }
 }
 
@@ -2201,5 +2206,129 @@ async fn a_picture_whose_cards_are_all_lost_goes_to_the_cpu() {
                 && n.ends_with("moves to jpeg")
                 && !n.contains("exited")),
         "{notes:?}"
+    );
+}
+
+/// The record holds a row `row` on the CPU.
+fn has_row(r: &AvRecord, row: &str) -> bool {
+    r.pipelines.iter().any(|p| p.row == row)
+}
+
+/// Poll `t`'s record until `done` holds of it, for at most `within`.
+async fn until_record(
+    t: &AvTrials,
+    within: Duration,
+    done: impl Fn(&AvRecord) -> bool,
+) -> AvRecord {
+    let until = Instant::now() + within;
+    loop {
+        let r = t.record();
+        if done(&r) {
+            return r;
+        }
+        assert!(Instant::now() < until, "not in {within:?}: {r:#?}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_trials_follow_a_reload_that_changes_the_picture_rows() {
+    let fake = Fake::new();
+    fake.behave("libx264 ok 8 0.01\nmjpeg ok 8 0.05\n* fail nope\n");
+    let devices = Arc::new(Devices::default());
+    let modes = ModesHandle::default();
+    let file = |rows: serde_json::Value| registry_with(&operator_file(&fake, rows));
+    modes.set(file(serde_json::json!([])));
+    let t = AvTrials::following(modes.clone(), policy(), None, devices);
+    t.start();
+    let first = finished(&t, Duration::from_secs(120)).await;
+    assert_eq!(pick(&t, "h264", None), on("x264", None));
+    let runs = fake.runs().len();
+    // A reload that leaves the picture rows as they were tries nothing.
+    modes.set(file(serde_json::json!([])));
+    t.rows_reloaded();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(t.record(), first);
+    assert_eq!(fake.runs().len(), runs);
+    // A reload that adds a row: measured again in the background. Meanwhile the record
+    // says so (`probed` null) and services are still placed by the last measured one.
+    modes.set(file(serde_json::json!([row_json("x264", "x264b")])));
+    t.rows_reloaded();
+    assert_eq!(t.record().probed, None);
+    assert_eq!(pick(&t, "h264", None), on("x264", None));
+    // A second change while that runs is tried once it ends.
+    modes.set(file(serde_json::json!([
+        row_json("x264", "x264b"),
+        row_json("x264", "x264c")
+    ])));
+    t.rows_reloaded();
+    let again = until_record(&t, Duration::from_secs(120), |r| {
+        r.probed.is_some() && has_row(r, "x264c")
+    })
+    .await;
+    assert!(pipeline(&again, "x264b", None).ok, "{:#?}", again.pipelines);
+    assert!(pipeline(&again, "x264c", None).ok, "{:#?}", again.pipelines);
+    // Once: nothing more runs after the record that holds the rows as they are.
+    let runs = fake.runs().len();
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert_eq!(fake.runs().len(), runs, "{:#?}", fake.runs());
+    assert_eq!(t.record().probed, again.probed);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reload_tries_nothing_where_no_trial_was_started() {
+    let fake = Fake::new();
+    let modes = ModesHandle::default();
+    let file = |rows: serde_json::Value| registry_with(&operator_file(&fake, rows));
+    modes.set(file(serde_json::json!([])));
+    // A one-shot command's trials (never started), and a node's with --av-no-trial.
+    let one_shot = AvTrials::following(modes.clone(), policy(), None, Arc::new(Devices::default()));
+    let off = AvTrials::following(
+        modes.clone(),
+        AvPolicy {
+            no_trial: true,
+            ..policy()
+        },
+        None,
+        Arc::new(Devices::default()),
+    );
+    off.start();
+    modes.set(file(serde_json::json!([row_json("x264", "x264b")])));
+    one_shot.rows_reloaded();
+    off.rows_reloaded();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(fake.runs().is_empty(), "{:#?}", fake.runs());
+    for t in [&one_shot, &off] {
+        let r = t.record();
+        assert_eq!(r.probed, None);
+        assert!(r.pipelines.iter().all(|p| !p.ok), "{:#?}", r.pipelines);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refusal_says_when_the_process_predates_the_accounts_group() {
+    let fake = Fake::new();
+    let devices = Arc::new(Devices {
+        list: vec![card(201, "amdgpu"), card(202, "amdgpu")],
+        refuse: vec![AMD.into(), AMD2.into()],
+        joined: vec![AMD2.into()],
+        ..Devices::default()
+    });
+    let (_t, r) = tried(fake.rows(&["vaapi"], &["h264"]), policy(), None, devices).await;
+    let words = |d: &str, late: &str| {
+        format!(
+            "the node's account may not open {d} (permission denied; the device belongs to \
+             group render{late})"
+        )
+    };
+    // Not in the group: only the refusal.
+    assert_eq!(state(&r, AMD), words(AMD, ""));
+    // In it by the group database, not by this process: restart.
+    let late = "; the account is in that group but this process was started before it joined; \
+                restart the node's service manager or log in again";
+    assert_eq!(state(&r, AMD2), words(AMD2, late));
+    assert_eq!(
+        pipeline(&r, "vaapi", Some(AMD2)).reason.as_deref(),
+        Some(words(AMD2, late).as_str())
     );
 }

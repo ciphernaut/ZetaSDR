@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use zeta_core::bursts::BurstPolicy;
 use zeta_core::classify::StubClassifier;
-use zeta_core::host::AvPolicy;
+use zeta_core::host::{AvPolicy, AvRecord, HostProbe};
 use zeta_core::knowledge::StaticKnowledge;
 use zeta_core::modes::{Install, ModeRegistry, ModeState};
 use zeta_core::node::{Node, NodeConfig};
@@ -488,7 +488,8 @@ pub async fn open(
         &trials,
     )
     .await?;
-    trials.set(open_trials(&modes, av, &state_dir, resume));
+    let av_trials = open_trials(&modes, av, &state_dir, resume);
+    trials.set(av_trials.clone());
     let themes = load_themes(themes_dir);
     let (node, remotes) = open_with(
         state_dir,
@@ -506,6 +507,9 @@ pub async fn open(
     )
     .await?;
     node.set_themes(themes);
+    if let Some(probe) = host_probe(av_trials, resume) {
+        node.set_host_probe(probe);
+    }
     // Each broken set, one line each; none fails the node.
     for line in node.sets().startup_lines() {
         eprintln!("{line}");
@@ -537,6 +541,38 @@ fn open_trials(modes: &ModesHandle, av: AvPolicy, state_dir: &Path, resume: bool
         trials.start();
     }
     trials
+}
+
+/// What the node's `host` asks for its video record: `serve`'s (`resume`) own trials, the
+/// ones its services are placed by; a one-shot command's record read from the cache
+/// ([`CachedRecord`]) when it holds there, else none (`av: null`). A one-shot never runs
+/// trials: they would measure its own process, not the serving node's.
+fn host_probe(trials: Arc<AvTrials>, resume: bool) -> Option<Arc<dyn HostProbe>> {
+    if resume {
+        return Some(trials);
+    }
+    let record = trials.record();
+    record
+        .probed
+        .is_some()
+        .then(|| Arc::new(CachedRecord(record)) as Arc<dyn HostProbe>)
+}
+
+/// A one-shot command's video record: the serving node's last trial, as cached in the
+/// state directory, said to be so.
+struct CachedRecord(AvRecord);
+
+/// The note a [`CachedRecord`] carries.
+pub const CACHED_NOTE: &str = "read from the state directory's av-trial.json by a one-shot \
+     command: the services running and any device lost are the serving node's to say (use --node)";
+
+#[async_trait::async_trait]
+impl HostProbe for CachedRecord {
+    async fn av(&self, _again: bool) -> AvRecord {
+        let mut record = self.0.clone();
+        record.notes.push(CACHED_NOTE.into());
+        record
+    }
 }
 
 /// The themes (`--themes-dir`, else [`zeta_core::themes::default_operator_dir`]) over the
@@ -1306,5 +1342,48 @@ mod tests {
             a.assumptions.k_factor,
             zeta_core::propagation::Propagation::default().k_factor
         );
+    }
+
+    /// `serve`'s `host` asks its own trials; a one-shot's gives a measured record (the
+    /// cache's) with a note saying so, and none while nothing is measured.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_one_shot_answers_host_from_a_measured_record_or_not_at_all() {
+        use zeta_ext::av_trial::{Device, DeviceSource};
+        struct NoDevices;
+        impl DeviceSource for NoDevices {
+            fn devices(&self) -> Vec<Device> {
+                Vec::new()
+            }
+            fn memory(&self, _: &Device) -> Option<(u64, u64)> {
+                None
+            }
+            fn open(&self, _: &Device) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let mut av = zeta_core::modes::av_file::builtin().clone();
+        av.programs = vec!["/nonexistent/zeta-test/ffmpeg".into()];
+        let trials = AvTrials::with_devices(
+            Arc::new(av),
+            AvPolicy::default(),
+            Some(dir.path().to_path_buf()),
+            Arc::new(NoDevices),
+        );
+        assert!(host_probe(trials.clone(), false).is_none());
+        let serve = host_probe(trials.clone(), true).expect("serve's own trials");
+        assert_eq!(serve.av(false).await, trials.record());
+        // Measured (here: found no program, at once), a one-shot gives the record.
+        trials.start();
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while trials.record().probed.is_none() {
+            assert!(std::time::Instant::now() < until, "{:?}", trials.record());
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        let one_shot = host_probe(trials.clone(), false).expect("a measured record");
+        let r = one_shot.av(true).await;
+        assert_eq!(r.notes.last().map(String::as_str), Some(CACHED_NOTE));
+        assert_eq!(r.probed, trials.record().probed);
+        assert_eq!(r.pipelines, trials.record().pipelines);
     }
 }

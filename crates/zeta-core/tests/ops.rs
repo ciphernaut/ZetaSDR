@@ -567,7 +567,7 @@ fn variants(op: &Value) -> &Vec<Value> {
 fn every_op_variant_denies_unknown_fields_and_requires_all() {
     let s = schema();
     let vs = variants(&s["op"]);
-    assert_eq!(vs.len(), 59, "one schema per Op variant");
+    assert_eq!(vs.len(), 60, "one schema per Op variant");
     for v in vs {
         assert_eq!(v["additionalProperties"], Value::Bool(false), "{v}");
         let mut props: Vec<&String> = v["properties"]
@@ -594,11 +594,19 @@ fn every_op_variant_denies_unknown_fields_and_requires_all() {
 /// when they say something. A replay's record names its capture in `replay`; every other
 /// record has none, so a node from before replays still reads it. `transient` is
 /// written only on a transient job's record, and `held` only on a held job's, for the
-/// same reason.
-const OPTIONAL_MEMBERS: [(&str, &str); 3] = [
+/// same reason. The host record's pipelines and notes leave out what they have not (a
+/// CPU row's `device`, an `ok` row's `reason`), so the record reads as spec 5.7's.
+const OPTIONAL_MEMBERS: [(&str, &str); 9] = [
     (".$defs.JobRecord", "replay"),
     (".$defs.JobRecord", "transient"),
     (".$defs.JobRecord", "held"),
+    (".$defs.PipelineRecord", "device"),
+    (".$defs.PipelineRecord", "reason"),
+    (".$defs.PipelineRecord", "output"),
+    (".$defs.PipelineRecord", "sources"),
+    (".$defs.PipelineRecord", "full_at"),
+    // `host`'s `av` holds the record inline (a nullable object).
+    (".$defs.HostRecord.properties.av", "notes"),
 ];
 
 /// Every object schema with properties, anywhere under `v` (including `$defs`),
@@ -4869,4 +4877,144 @@ async fn bits_beside_method_source_or_bin_hz_is_refused() {
         }
     }
     assert!(node.job_list().is_empty());
+}
+
+/// A host probe answering a fixed video record, noting each `again` it was asked with and
+/// each reload it was told of.
+#[derive(Default)]
+struct StubProbe {
+    asked: Mutex<Vec<bool>>,
+    reloads: std::sync::atomic::AtomicUsize,
+    /// A re-run never ends: `av(true)` never answers.
+    hangs: bool,
+}
+
+#[async_trait]
+impl zeta_core::host::HostProbe for StubProbe {
+    async fn av(&self, again: bool) -> zeta_core::host::AvRecord {
+        self.asked.lock().unwrap().push(again);
+        if again && self.hangs {
+            std::future::pending::<()>().await;
+        }
+        zeta_core::host::AvRecord {
+            program: "ffmpeg 6.1.1".into(),
+            probed: Some("2026-11-28T03:10:00Z".into()),
+            order: vec!["x264".into(), "jpeg".into()],
+            notes: vec!["--av-reserve nvidia matches no device".into()],
+            ..Default::default()
+        }
+    }
+
+    fn rows_reloaded(&self) {
+        self.reloads
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+async fn host_of(node: &Node, probe: bool) -> zeta_core::host::HostRecord {
+    match node.apply(Op::Host { probe }).await {
+        Ok(OpResult::Host(record)) => record,
+        other => panic!("expected Host, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn host_returns_the_cpu_and_the_probes_record() {
+    let dir = tempfile::tempdir().unwrap();
+    let node = Node::open(cfg(dir.path()), registry(), vec![])
+        .await
+        .unwrap();
+    let probe = Arc::new(StubProbe::default());
+    node.set_host_probe(probe.clone());
+    let host = host_of(&node, false).await;
+    assert!(host.cpu.threads >= 1, "{:?}", host.cpu);
+    assert!(host.cpu.cores >= 1 && host.cpu.cores <= host.cpu.threads);
+    let known = ["sse4_2", "avx", "avx2", "fma", "avx512f", "neon"];
+    assert!(
+        host.cpu
+            .features
+            .iter()
+            .all(|f| known.contains(&f.as_str()))
+    );
+    let av = host.av.expect("the probe's record");
+    assert_eq!(av.order, ["x264", "jpeg"]);
+    assert_eq!(av.notes, ["--av-reserve nvidia matches no device"]);
+    assert_eq!(*probe.asked.lock().unwrap(), [false]);
+    // On the wire: the cpu and av sections, the record as the probe gave it.
+    let answer = node.apply(Op::Host { probe: false }).await.unwrap();
+    let json = serde_json::to_value(answer).unwrap();
+    assert_eq!(json["result"], "host");
+    assert_eq!(json["value"]["av"]["program"], "ffmpeg 6.1.1");
+    assert!(json["value"]["cpu"]["model"].is_string(), "{json}");
+    let op: Op = serde_json::from_value(serde_json::json!({"op": "host"})).unwrap();
+    assert_eq!(op, Op::Host { probe: false });
+    assert_eq!(op.name(), "host");
+}
+
+#[tokio::test]
+async fn host_without_a_probe_has_no_av() {
+    let dir = tempfile::tempdir().unwrap();
+    let node = Node::open(cfg(dir.path()), registry(), vec![])
+        .await
+        .unwrap();
+    let host = host_of(&node, false).await;
+    assert!(host.cpu.threads >= 1);
+    assert_eq!(host.av, None);
+    assert_eq!(host_of(&node, true).await.av, None);
+    let json = serde_json::to_value(OpResult::Host(host)).unwrap();
+    assert_eq!(json["value"]["av"], Value::Null, "{json}");
+}
+
+#[test]
+fn host_is_read_only_unless_it_probes() {
+    assert!(Op::Host { probe: false }.read_only());
+    assert!(!Op::Host { probe: true }.read_only());
+}
+
+#[tokio::test]
+async fn host_probe_asks_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let node = Node::open(cfg(dir.path()), registry(), vec![])
+        .await
+        .unwrap();
+    let probe = Arc::new(StubProbe::default());
+    node.set_host_probe(probe.clone());
+    host_of(&node, true).await;
+    host_of(&node, false).await;
+    assert_eq!(*probe.asked.lock().unwrap(), [true, false]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn host_probe_answers_as_it_stands_when_the_trials_run_long() {
+    let dir = tempfile::tempdir().unwrap();
+    let node = Node::open(cfg(dir.path()), registry(), vec![])
+        .await
+        .unwrap();
+    let probe = Arc::new(StubProbe {
+        hangs: true,
+        ..StubProbe::default()
+    });
+    node.set_host_probe(probe.clone());
+    let began = tokio::time::Instant::now();
+    let host = host_of(&node, true).await;
+    assert_eq!(
+        began.elapsed(),
+        Duration::from_secs(zeta_core::ops::HOST_PROBE_WAIT_S)
+    );
+    assert!(host.av.is_some());
+    assert_eq!(*probe.asked.lock().unwrap(), [true, false]);
+}
+
+#[tokio::test]
+async fn a_reload_of_the_rows_is_told_to_the_host_probe() {
+    let dir = tempfile::tempdir().unwrap();
+    let node = Node::open(cfg(dir.path()), registry(), vec![])
+        .await
+        .unwrap();
+    // No probe: nothing to tell.
+    node.reload_modes().unwrap();
+    let probe = Arc::new(StubProbe::default());
+    node.set_host_probe(probe.clone());
+    node.reload_modes().unwrap();
+    assert_eq!(probe.reloads.load(std::sync::atomic::Ordering::SeqCst), 1);
 }

@@ -1223,6 +1223,28 @@ pub enum Op {
     Classify {
         selection: Selection,
     },
+    /// The node's measured view of its host. `cpu`: `model`, `cores`, `threads` and
+    /// `features` (of `sse4_2`, `avx`, `avx2`, `fma`, `avx512f`, `neon`, those present).
+    /// `av`: what the trials found of the picture pipelines a service's picture runs on
+    /// (`null` on a node with no trials): `program` and its version, `probed` (when the
+    /// trials last finished; `null` while they run again, or with `--av-no-trial`),
+    /// `devices` (each render node's `device` path, `driver` and `state`: `free`, `busy`,
+    /// `reserved by the operator`, or why the node may not open it), `pipelines` (each row
+    /// on each device it may use, or on the CPU: `ok`, `reason`, `output`, `sources` with
+    /// `speed` and `cpu` per generated source, `proven`, `running`, `full_at`), `order`
+    /// (the rows a service is placed on, best first) and `notes` (an `--av-reserve` entry
+    /// that matches no device; that the record was read from the cache, on a one-shot
+    /// command). The record names devices by path and driver; it holds nothing about the
+    /// network or the station.
+    #[schemars(transform = require_probe)]
+    Host {
+        /// Run the trials again first and wait for them, at most `HOST_PROBE_WAIT_S` (25)
+        /// seconds: a trial still running then is answered as it stands (`probed: null`)
+        /// and goes on; `false` reads the record as it stands. `false` when a request
+        /// leaves it out.
+        #[serde(default)]
+        probe: bool,
+    },
     Schema {},
 }
 
@@ -1921,34 +1943,36 @@ fn require_the_look(schema: &mut schemars::Schema) {
     }
 }
 
-/// `source_ensure` requires `widen` and shows no default for it, so a tool call
-/// always states it; a request from before the field leaves it out and reads `false`.
-fn require_widen(schema: &mut schemars::Schema) {
+/// An op's schema requires its flag `name` and shows no default for it, so a tool call
+/// always states it; a request that leaves it out reads `false`.
+fn require_flag(schema: &mut schemars::Schema, name: &str) {
     if let Some(serde_json::Value::Array(req)) = schema.get_mut("required")
-        && !req.iter().any(|f| f == "widen")
+        && !req.iter().any(|f| f == name)
     {
-        req.push("widen".into());
+        req.push(name.into());
     }
     if let Some(serde_json::Value::Object(props)) = schema.get_mut("properties")
-        && let Some(serde_json::Value::Object(p)) = props.get_mut("widen")
+        && let Some(serde_json::Value::Object(p)) = props.get_mut(name)
     {
         p.remove("default");
     }
 }
 
-/// `job_list` requires `all` and shows no default for it, so a tool call always states
-/// it; a request from before the field leaves it out and reads `false`.
+/// `source_ensure` requires `widen` ([`require_flag`]); a request from before the field
+/// leaves it out and reads `false`.
+fn require_widen(schema: &mut schemars::Schema) {
+    require_flag(schema, "widen");
+}
+
+/// `host` requires `probe` ([`require_flag`]).
+fn require_probe(schema: &mut schemars::Schema) {
+    require_flag(schema, "probe");
+}
+
+/// `job_list` requires `all` ([`require_flag`]); a request from before the field leaves
+/// it out and reads `false`.
 fn require_all_flag(schema: &mut schemars::Schema) {
-    if let Some(serde_json::Value::Array(req)) = schema.get_mut("required")
-        && !req.iter().any(|f| f == "all")
-    {
-        req.push("all".into());
-    }
-    if let Some(serde_json::Value::Object(props)) = schema.get_mut("properties")
-        && let Some(serde_json::Value::Object(p)) = props.get_mut("all")
-    {
-        p.remove("default");
-    }
+    require_flag(schema, "all");
 }
 
 /// Schema of a required `Option<String>`: `["string","null"]`.
@@ -4546,6 +4570,8 @@ pub enum OpResult {
     Origins(crate::node::OriginAnswer),
     /// `register_site`: the site's channels.
     RegisterSite(crate::register::SiteAnswer),
+    /// `host`: the CPU and the picture pipelines' record.
+    Host(crate::host::HostRecord),
     Schema(serde_json::Value),
 }
 
@@ -4611,6 +4637,7 @@ impl Op {
             Op::ChoicePolicySet { .. } => "choice_policy_set",
             Op::ChoicePolicyGet {} => "choice_policy_get",
             Op::Classify { .. } => "classify",
+            Op::Host { .. } => "host",
             Op::Schema {} => "schema",
         }
     }
@@ -4645,6 +4672,8 @@ impl Op {
                 | Op::SignatureShow { .. }
                 // The band form only: the job form writes the job's context.
                 | Op::OriginLookup { job: None, .. }
+                // Without `probe`: a probe runs the trials, programs on the host.
+                | Op::Host { probe: false }
         )
     }
 
@@ -4714,6 +4743,7 @@ impl OpResult {
             OpResult::Signature(_) => "signature",
             OpResult::Origins(_) => "origins",
             OpResult::RegisterSite(_) => "register_site",
+            OpResult::Host(_) => "host",
         }
     }
 
@@ -6872,8 +6902,34 @@ pub(crate) async fn apply(node: &Node, op: Op, transport: &str) -> Result<OpResu
         }
         Op::ChoicePolicyGet {} => Ok(OpResult::ChoicePolicy(node.choice_policy())),
         Op::Classify { selection } => classify(node, selection).await,
+        Op::Host { probe } => Ok(OpResult::Host(host(node, probe).await)),
         Op::Schema {} => Ok(OpResult::Schema(node.schema())),
     }
+}
+
+/// How long `host` with `probe` waits for the trials: under the HTTP transport's 30 s
+/// bound on one operation, so a long trial answers `probed: null` instead of timing out.
+pub const HOST_PROBE_WAIT_S: u64 = 25;
+
+/// `host`: the CPU as `/proc/cpuinfo` gives it, and the node's probe's video record (with
+/// `probe`, after the trials have run again, or as it stands after [`HOST_PROBE_WAIT_S`]
+/// while they still run), `None` when the node has no probe.
+async fn host(node: &Node, probe: bool) -> crate::host::HostRecord {
+    let cpu = tokio::task::spawn_blocking(crate::host::CpuRecord::now)
+        .await
+        .unwrap_or_default();
+    let av = match node.host_probe() {
+        Some(p) if probe => {
+            let wait = std::time::Duration::from_secs(HOST_PROBE_WAIT_S);
+            match tokio::time::timeout(wait, p.av(true)).await {
+                Ok(record) => Some(record),
+                Err(_) => Some(p.av(false).await),
+            }
+        }
+        Some(p) => Some(p.av(false).await),
+        None => None,
+    };
+    crate::host::HostRecord { cpu, av }
 }
 
 /// `handler_policy_set`: check `mode` and every id of `order` against the registry in

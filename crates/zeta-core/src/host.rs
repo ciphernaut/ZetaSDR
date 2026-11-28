@@ -46,6 +46,8 @@ pub const RESERVED: &str = "reserved by the operator";
 
 /// One video device of the host.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(deny_unknown_fields)]
 pub struct DeviceRecord {
     /// Its render node, `/dev/dri/renderD129`.
     pub device: String,
@@ -57,6 +59,8 @@ pub struct DeviceRecord {
 
 /// What a row did on one generated source.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(deny_unknown_fields)]
 pub struct SourceRecord {
     /// Media seconds over wall seconds.
     pub speed: f64,
@@ -66,6 +70,8 @@ pub struct SourceRecord {
 
 /// What a row did on one device (or on the CPU, `device` none).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(deny_unknown_fields)]
 pub struct PipelineRecord {
     pub row: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -94,12 +100,16 @@ pub struct PipelineRecord {
 
 /// The video section of the host record.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(deny_unknown_fields)]
 pub struct AvRecord {
     /// The program and its version, `ffmpeg 6.1.1`; empty when none is installed.
     pub program: String,
     /// When the trials finished (RFC 3339); `None` while they run, and when they never
     /// do (`--av-no-trial`).
-    #[serde(default)]
+    // Required in the schema and always written; a record that leaves it out still reads
+    // (as `None`: serde's way with a missing `Option`).
+    #[schemars(required, schema_with = "crate::types::nullable::<String>")]
     pub probed: Option<String>,
     pub devices: Vec<DeviceRecord>,
     pub pipelines: Vec<PipelineRecord>,
@@ -117,6 +127,114 @@ pub trait HostProbe: Send + Sync {
     /// The video section: as it stands, or with `again` after the trials have run again
     /// (when they run at all).
     async fn av(&self, again: bool) -> AvRecord;
+
+    /// The node has read its rows again (a modes reload): a probe whose record depends on
+    /// them measures again when they changed. It returns at once.
+    fn rows_reloaded(&self) {}
+}
+
+/// What `host` answers (spec 5.7): the node's measured view of its host.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(deny_unknown_fields)]
+pub struct HostRecord {
+    pub cpu: CpuRecord,
+    /// The picture pipelines the trials found; `null` on a node that has no trials (a
+    /// one-shot command with no record cached).
+    #[schemars(required)]
+    pub av: Option<AvRecord>,
+}
+
+/// The processor, from `/proc/cpuinfo`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(deny_unknown_fields)]
+pub struct CpuRecord {
+    /// Its model name as the system gives it; empty when it gives none.
+    pub model: String,
+    /// Physical cores, over every package.
+    pub cores: u32,
+    /// Hardware threads (logical processors).
+    pub threads: u32,
+    /// Of [`CPU_FEATURES`], those it has, in that order.
+    pub features: Vec<String>,
+}
+
+/// The processor features the host record names, when present: those a picture
+/// pipeline's encoders and filters take faster paths on.
+pub const CPU_FEATURES: [&str; 6] = ["sse4_2", "avx", "avx2", "fma", "avx512f", "neon"];
+
+impl CpuRecord {
+    /// This host's processor: `/proc/cpuinfo`, else the threads the process may use.
+    pub fn now() -> CpuRecord {
+        let mut cpu = std::fs::read_to_string("/proc/cpuinfo")
+            .map(|text| CpuRecord::from_cpuinfo(&text))
+            .unwrap_or_default();
+        if cpu.threads == 0 {
+            let n = std::thread::available_parallelism().map_or(1, |n| n.get() as u32);
+            cpu.threads = n;
+            cpu.cores = n;
+        }
+        cpu
+    }
+
+    /// The record `/proc/cpuinfo`'s `text` gives: one block per logical processor; cores
+    /// counted by distinct `physical id` and `core id` (every thread a core where those are
+    /// not given); features from `flags` (x86) or `Features` (ARM, whose `asimd` is
+    /// `neon`).
+    pub fn from_cpuinfo(text: &str) -> CpuRecord {
+        let mut model = String::new();
+        let mut threads = 0u32;
+        let mut cores = std::collections::BTreeSet::new();
+        let mut unplaced = 0u32;
+        let mut flags = std::collections::BTreeSet::new();
+        for block in text.split("\n\n") {
+            let field = |key: &str| {
+                block.lines().find_map(|l| {
+                    let (k, v) = l.split_once(':')?;
+                    (k.trim() == key).then(|| v.trim().to_owned())
+                })
+            };
+            if field("processor").is_none() {
+                // An ARM file's trailing block (`Hardware`, `Revision`) names the board.
+                if model.is_empty()
+                    && let Some(m) = field("Hardware").or_else(|| field("Model"))
+                {
+                    model = m;
+                }
+                continue;
+            }
+            threads += 1;
+            if model.is_empty()
+                && let Some(m) = field("model name").or_else(|| field("Model"))
+            {
+                model = m;
+            }
+            match (field("physical id"), field("core id")) {
+                (Some(p), Some(c)) => {
+                    cores.insert((p, c));
+                }
+                _ => unplaced += 1,
+            }
+            for f in field("flags")
+                .or_else(|| field("Features"))
+                .unwrap_or_default()
+                .split_whitespace()
+            {
+                flags.insert(if f == "asimd" { "neon" } else { f }.to_owned());
+            }
+        }
+        CpuRecord {
+            model,
+            cores: cores.len() as u32 + unplaced,
+            threads,
+            features: CPU_FEATURES
+                .iter()
+                .filter(|f| flags.contains(**f))
+                .map(|f| f.to_string())
+                .collect(),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -160,5 +278,46 @@ mod tests {
         );
         let back: PipelineRecord = serde_json::from_value(json).unwrap();
         assert_eq!(back, record);
+    }
+
+    #[test]
+    fn an_x86_cpuinfo_gives_cores_threads_and_the_named_features() {
+        let block = |n: u32, core: u32| {
+            format!(
+                "processor\t: {n}\nvendor_id\t: Example\nmodel name\t: Example CPU 6-Core\n\
+                 physical id\t: 0\ncore id\t\t: {core}\n\
+                 flags\t\t: fpu sse4_1 sse4_2 avx fma avx2 sha_ni\n"
+            )
+        };
+        // Two threads on each of two cores.
+        let text = [block(0, 0), block(1, 1), block(2, 0), block(3, 1)].join("\n");
+        let cpu = CpuRecord::from_cpuinfo(&text);
+        assert_eq!(
+            cpu,
+            CpuRecord {
+                model: "Example CPU 6-Core".into(),
+                cores: 2,
+                threads: 4,
+                features: vec!["sse4_2".into(), "avx".into(), "avx2".into(), "fma".into()],
+            }
+        );
+    }
+
+    #[test]
+    fn an_arm_cpuinfo_counts_every_thread_a_core_and_names_neon() {
+        let text = "processor\t: 0\nBogoMIPS\t: 108.00\nFeatures\t: fp asimd evtstrm crc32\n\n\
+                    processor\t: 1\nBogoMIPS\t: 108.00\nFeatures\t: fp asimd evtstrm crc32\n\n\
+                    Hardware\t: Example board\nRevision\t: 0001\n";
+        let cpu = CpuRecord::from_cpuinfo(text);
+        assert_eq!(
+            cpu,
+            CpuRecord {
+                model: "Example board".into(),
+                cores: 2,
+                threads: 2,
+                features: vec!["neon".into()],
+            }
+        );
+        assert_eq!(CpuRecord::from_cpuinfo(""), CpuRecord::default());
     }
 }

@@ -14021,6 +14021,68 @@ def scenario_a_service_shows_a_moving_picture(page, url, secret):
         stop_job(url, secret, mux)
 
 
+# hostSentence (video.js) on three records: a card in use, a card the node may not open, and a
+# reserved card with the pictures on the CPU.
+HOST_SENTENCES_JS = """async () => {
+  const v = await import('./video.js');
+  const p = (row, device, ok, extra = {}) => ({row, device, ok, running: 0, proven: true, ...extra});
+  const refusal = "the node's account may not open /dev/dri/renderD129 (permission denied; the device belongs to group render)";
+  const reserved = {device: "/dev/dri/renderD128", driver: "nvidia", state: "reserved by the operator"};
+  return [
+    {av: {probed: "t", order: ["vaapi", "x264", "jpeg"],
+          devices: [reserved, {device: "/dev/dri/renderD129", driver: "amdgpu", state: "free"}],
+          pipelines: [p("vaapi", "/dev/dri/renderD129", true, {running: 3}), p("x264", null, true), p("jpeg", null, true)]}},
+    {av: {probed: "t", order: ["x264", "jpeg"],
+          devices: [{device: "/dev/dri/renderD129", driver: "amdgpu", state: refusal}],
+          pipelines: [p("vaapi", "/dev/dri/renderD129", false, {reason: refusal}), p("x264", null, true), p("jpeg", null, true)]}},
+    {av: {probed: "t", order: ["x264", "jpeg"], devices: [reserved],
+          pipelines: [p("x264", null, true, {running: 1}), p("jpeg", null, true)],
+          notes: ["--av-reserve i915 matches no device; found: /dev/dri/renderD128 (nvidia)"]}},
+    {av: {probed: null, order: ["jpeg"], devices: [], pipelines: [p("jpeg", null, false, {reason: "not tried yet"})]}},
+  ].map(v.hostSentence);
+}"""
+
+
+def scenario_the_video_tab_says_which_pipeline_draws(page, url, secret):
+    # Hovering the Video pane's status line shows the host box: the node's `host` record in
+    # words, asked when it opens. The test node runs with --av-no-trial --av-prefer jpeg, so it
+    # names jpeg and why nothing was measured; leaving the line hides it.
+    if not need_ffmpeg():
+        return
+    errors = page_errors(page)
+    mux = start_multiplex(page, url, secret)
+    service = None
+    try:
+        service = attach_service(url, secret, mux)
+        open_video_pane(page)
+        box = page.locator("#host-box")
+        status = page.locator("#video .video-status")
+        status.hover()
+        expect(box).to_be_visible(timeout=5_000)
+        expect(box).to_contain_text("pictures:", timeout=5_000)
+        expect(box).to_contain_text("jpeg", timeout=5_000)
+        expect(box).to_have_text("pictures: jpeg (not tried: the node runs with --av-no-trial)",
+                                 timeout=5_000)
+        page.mouse.move(5, 5)
+        expect(box).to_be_hidden(timeout=5_000)
+        status.hover()
+        expect(box).to_be_visible(timeout=5_000)
+        assert page.evaluate(HOST_SENTENCES_JS) == [
+            "pictures: vaapi on /dev/dri/renderD129 (3 running), then x264; "
+            "/dev/dri/renderD128 is reserved by the operator",
+            "pictures: x264, then jpeg; the node's account may not open /dev/dri/renderD129 "
+            "(permission denied; the device belongs to group render), so pictures use x264",
+            "pictures: x264 (1 running), then jpeg; /dev/dri/renderD128 is reserved by the "
+            "operator; --av-reserve i915 matches no device (found: /dev/dri/renderD128 (nvidia))",
+            "pictures: measuring…",
+        ]
+        assert not errors, f"page errors {errors}"
+    finally:
+        if service:
+            stop_job(url, secret, service)
+        stop_job(url, secret, mux)
+
+
 # The Video pane's picture statistics (video.js): shown pictures, the longest interval between
 # two since the reset, the clock's lead over the last one (null without a sound clock) and the
 # clock in use.

@@ -5043,3 +5043,31 @@ fn a_local_capture_decode_prints_the_finished_replay_with_its_note() {
     assert!(note.starts_with("replayed "), "{v}");
     assert_eq!(note, "replayed 1 capture(s) from tone: 1 event(s)", "{v}");
 }
+
+/// `zeta host` with no node running: the CPU, and no video record (none is cached in a new
+/// state directory); `--probe` is refused, and runs nothing.
+#[test]
+fn zeta_host_reads_the_cpu_and_refuses_to_probe_without_a_node() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = zeta(dir.path(), &["host"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let v = json(&out);
+    assert_eq!(v["result"], "host", "{v}");
+    assert!(v["value"]["cpu"]["threads"].as_u64().unwrap() >= 1, "{v}");
+    assert!(v["value"]["cpu"]["features"].is_array(), "{v}");
+    assert_eq!(v["value"]["av"], Value::Null, "{v}");
+    zeta(dir.path(), &["host", "--probe"])
+        .assert()
+        .failure()
+        .stderr(contains(
+            "host --probe runs the trials in the serving node's own process",
+        ))
+        .stderr(contains("use --node"));
+    let state = dir.path().join("state");
+    assert!(!state.join("av-trial.json").exists());
+    assert!(!state.join("av-trial").exists());
+}

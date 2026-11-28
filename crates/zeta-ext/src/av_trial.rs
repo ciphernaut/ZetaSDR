@@ -129,6 +129,11 @@ pub trait DeviceSource: Send + Sync {
     fn say(&self, line: &str) {
         eprintln!("{line}");
     }
+    /// Whether the node's account is in `device`'s group while this process is not: it
+    /// joined after the process started. Asked of a device it may not open.
+    fn joined_after_start(&self, _device: &Device) -> bool {
+        false
+    }
 }
 
 /// The host's render nodes: `/dev/dri/renderD*`, each with its driver and PCI address
@@ -203,6 +208,21 @@ impl DeviceSource for HostDevices {
             .write(true)
             .open(&device.path)
             .map(drop)
+    }
+
+    /// By the process's own groups against the account's in `/etc/passwd` and
+    /// `/etc/group` ([`joined_after_start`]).
+    fn joined_after_start(&self, device: &Device) -> bool {
+        let Some(group) = device.group.as_deref() else {
+            return false;
+        };
+        let account = Account::now();
+        let mut gids = account.groups.clone();
+        gids.extend(account.gid);
+        let read = |path: &str| std::fs::read_to_string(path).unwrap_or_default();
+        account.uid.is_some_and(|uid| {
+            joined_after_start(group, uid, &gids, &read("/etc/passwd"), &read("/etc/group"))
+        })
     }
 }
 
@@ -345,6 +365,14 @@ struct State {
     record: AvRecord,
     /// The devices as last listed (at start, then by each trial).
     devices: Vec<Device>,
+    /// This node runs its trials ([`AvTrials::start`], or a re-run asked for): a reload
+    /// that changes the rows is then tried. A one-shot command's never are.
+    started: bool,
+    /// The rows ([`rows_print`]) the record held was measured on: the cache's, or the
+    /// last run's.
+    tried: Option<String>,
+    /// The rows the run going on now tries.
+    trying: Option<String>,
 }
 
 /// What a cached record depends on.
@@ -523,6 +551,9 @@ impl AvTrials {
                     measured: false,
                     record: AvRecord::default(),
                     devices: Vec::new(),
+                    started: false,
+                    tried: None,
+                    trying: None,
                 }),
                 loads: Loads::default(),
                 lost: Mutex::default(),
@@ -539,6 +570,9 @@ impl AvTrials {
                     measured: false,
                     record: trials.untried(&listed, "not tried: the node runs with --av-no-trial"),
                     devices: listed.clone(),
+                    started: false,
+                    tried: None,
+                    trying: None,
                 }
             } else if let Some(record) = trials.cached(&listed) {
                 // Said at every start, not only the one that tried.
@@ -550,6 +584,10 @@ impl AvTrials {
                     measured: true,
                     record,
                     devices: listed.clone(),
+                    started: false,
+                    // The cache holds only for the rows as they are now.
+                    tried: Some(rows_print(&trials.rows())),
+                    trying: None,
                 }
             } else {
                 State {
@@ -557,6 +595,9 @@ impl AvTrials {
                     measured: false,
                     record: trials.untried(&listed, "not tried yet"),
                     devices: listed.clone(),
+                    started: false,
+                    tried: None,
+                    trying: None,
                 }
             };
             *lock(&trials.state) = state;
@@ -566,22 +607,46 @@ impl AvTrials {
 
     /// Run the trials in the background, one at a time at low priority, unless a cached
     /// record holds, they are running, or the node runs with `--av-no-trial`. Returns at
-    /// once.
+    /// once. From now on a reload that changes the rows tries them again
+    /// ([`HostProbe::rows_reloaded`]).
     pub fn start(self: &Arc<Self>) {
-        let phase = lock(&self.state).phase;
+        let phase = {
+            let mut s = lock(&self.state);
+            s.started = true;
+            s.phase
+        };
         if phase == Phase::Untried {
+            self.begin();
+        }
+    }
+
+    /// Run the trials again when the rows they read are not those the record held was
+    /// measured on: in the background, once for each change. Nothing on trials never
+    /// started (a one-shot command's) or off (`--av-no-trial`); while a run goes on, its
+    /// end looks again.
+    fn follow(&self) {
+        let now = rows_print(&self.rows());
+        let stale = {
+            let s = lock(&self.state);
+            s.started && s.phase == Phase::Done && s.tried.as_deref() != Some(now.as_str())
+        };
+        if stale {
             self.begin();
         }
     }
 
     /// Start a run of the trials now unless one is running or they are off.
     fn begin(&self) {
+        // The rows as they are now, tried and kept as one.
+        let rows = self.rows();
         {
             let mut s = lock(&self.state);
             if matches!(s.phase, Phase::Running | Phase::Off) {
                 return;
             }
             s.phase = Phase::Running;
+            s.started = true;
+            s.trying = Some(rows_print(&rows));
             s.record.probed = None;
         }
         let Some(me) = self.me.upgrade() else {
@@ -589,8 +654,6 @@ impl AvTrials {
         };
         tokio::spawn(async move {
             let unfinished = Unfinished(Some(me.clone()));
-            // The rows as they are now, tried and kept as one.
-            let rows = me.rows();
             let tried = match me.sources_dir() {
                 Ok(dir) => trial(&rows, &me.policy, me.devices.clone(), &dir).await,
                 Err(e) => {
@@ -613,6 +676,8 @@ impl AvTrials {
             }
             me.conclude(tried.record, tried.devices);
             unfinished.done();
+            // Rows reloaded while this ran are tried now.
+            me.follow();
         });
     }
 
@@ -625,6 +690,7 @@ impl AvTrials {
             s.devices = devices;
             s.phase = Phase::Done;
             s.measured = true;
+            s.tried = s.trying.take();
         }
         // A count found full, and a device lost, hold until the next trial.
         for load in lock(&self.loads).values_mut() {
@@ -894,7 +960,7 @@ impl AvTrials {
         });
         CacheKey {
             program,
-            rows: fnv(serde_json::to_string(rows).unwrap_or_default().as_bytes()),
+            rows: rows_print(rows),
             devices: devices.to_vec(),
             policy: self.policy.clone(),
             account,
@@ -1019,6 +1085,15 @@ impl HostProbe for AvTrials {
             let _ = done.changed().await;
         }
         self.record()
+    }
+
+    /// The rows changed: tried again in the background ([`AvTrials::follow`]), the record
+    /// meanwhile `probed: null` and services placed by the last one measured.
+    fn rows_reloaded(&self) {
+        // A run is spawned on the node's runtime; a reload outside one starts none.
+        if tokio::runtime::Handle::try_current().is_ok() {
+            self.follow();
+        }
     }
 }
 
@@ -1301,6 +1376,12 @@ fn harmless(path: &str) -> bool {
         || path
             .strip_prefix("/dev/fd/")
             .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// What a record's rows are known by (in the cache's key, and to tell a reload that changed
+/// them): [`fnv`] of their JSON.
+fn rows_print(rows: &AvFile) -> String {
+    fnv(serde_json::to_string(rows).unwrap_or_default().as_bytes())
 }
 
 /// 64-bit FNV-1a, in hex: a hash of the rows that is the same from one build to the next.
@@ -1639,17 +1720,58 @@ fn unlisted(row: &AvRow, listings: &Listings) -> Option<String> {
     (!lacks.is_empty()).then(|| format!("this program lacks {}", lacks.join(", ")))
 }
 
-/// The words for a device the node's account may not open.
-fn refused(device: &Device) -> String {
+/// The words for a device the node's account may not open: with its group, and when the
+/// account is in that group but this process is not
+/// ([`DeviceSource::joined_after_start`]), that it must be started again.
+fn refused(device: &Device, devices: &dyn DeviceSource) -> String {
+    refusal_words(device, devices.joined_after_start(device))
+}
+
+/// [`refused`]'s words, `joined` saying the account joined the device's group after this
+/// process started.
+fn refusal_words(device: &Device, joined: bool) -> String {
     let group = device
         .group
         .as_ref()
         .map(|g| format!("; the device belongs to group {g}"))
         .unwrap_or_default();
+    let joined = if joined {
+        "; the account is in that group but this process was started before it joined; \
+         restart the node's service manager or log in again"
+    } else {
+        ""
+    };
     format!(
-        "the node's account may not open {} (permission denied{group})",
+        "the node's account may not open {} (permission denied{group}{joined})",
         device.path
     )
+}
+
+/// Whether the account `uid` is in the group named `group` by the system's databases
+/// (`passwd` and `groups`, the text of `/etc/passwd` and `/etc/group`: listed as a member,
+/// or the group is the account's own) while `gids`, the process's own groups, lack it: the
+/// account joined the group after the process, or the session or service manager it was
+/// started from, began. An account or group the databases do not name is not claimed.
+pub fn joined_after_start(group: &str, uid: u32, gids: &[u32], passwd: &str, groups: &str) -> bool {
+    fn fields(line: &str) -> Vec<&str> {
+        line.split(':').map(str::trim).collect()
+    }
+    let Some((user, own)) = passwd.lines().map(fields).find_map(|f| {
+        (f.len() > 3 && f[2].parse() == Ok(uid))
+            .then(|| (f[0].to_owned(), f[3].parse::<u32>().ok()))
+    }) else {
+        return false;
+    };
+    let Some((gid, members)) = groups.lines().map(fields).find_map(|f| {
+        (f.len() > 3 && f[0] == group).then(|| (f[2].parse::<u32>().ok(), f[3].to_owned()))
+    }) else {
+        return false;
+    };
+    let Some(gid) = gid else {
+        return false;
+    };
+    let member = members.split(',').any(|m| m.trim() == user) || own == Some(gid);
+    member && !gids.contains(&gid)
 }
 
 /// What one run on `source` measured, or why it did not pass: the output is checked to be
@@ -1735,6 +1857,7 @@ async fn try_row(
     device: Option<&Device>,
     sources: &[Source],
     policy: &AvPolicy,
+    devices: &dyn DeviceSource,
 ) -> PipelineRecord {
     let mut record = PipelineRecord {
         row: row.name.clone(),
@@ -1774,7 +1897,7 @@ async fn try_row(
     }
     if let Err(e) = run(program, args, &small.path, RUN_DEADLINE, false).await {
         record.reason = Some(match device {
-            Some(d) if e.to_lowercase().contains("permission denied") => refused(d),
+            Some(d) if e.to_lowercase().contains("permission denied") => refused(d, devices),
             Some(d) => format!("it would not open on {}: {e}", d.path),
             None => format!("it would not run: {e}"),
         });
@@ -1938,7 +2061,9 @@ async fn trial(
                             _ => devices.memory(&d),
                         };
                         match devices.open(&d) {
-                            Err(e) if e.kind() == io::ErrorKind::PermissionDenied => refused(&d),
+                            Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
+                                refused(&d, &*devices)
+                            }
                             Err(e) => format!("the node's account may not open {} ({e})", d.path),
                             Ok(()) => match memory() {
                                 Some((used, total))
@@ -2033,13 +2158,16 @@ async fn trial(
                     continue;
                 }
                 if devices_of_row.is_empty() {
-                    pipelines.push(try_row(&program, av, row, None, &made, policy).await);
+                    pipelines
+                        .push(try_row(&program, av, row, None, &made, policy, &*devices).await);
                     continue;
                 }
                 for d in devices_of_row {
                     let state = state_of(d);
                     if state == FREE || state == BUSY {
-                        pipelines.push(try_row(&program, av, row, Some(d), &made, policy).await);
+                        pipelines.push(
+                            try_row(&program, av, row, Some(d), &made, policy, &*devices).await,
+                        );
                     } else {
                         pipelines.push(blank(row, Some(d), state.to_string()));
                     }
@@ -2372,6 +2500,50 @@ mod tests {
             Ok(())
         );
         assert_eq!(device_guard(jpeg, &bare, None, &held), Ok(()));
+    }
+
+    const PASSWD: &str = "root:x:0:0:root:/root:/bin/sh\nsvc:x:1001:1001::/home/svc:/bin/sh\n";
+    const GROUPS: &str = "root:x:0:\nvideo:x:44:\nrender:x:110:other,svc\nsvc:x:1001:\n";
+
+    #[test]
+    fn an_account_that_joined_a_group_after_the_process_started_is_told_apart() {
+        let joined = |group: &str, uid: u32, gids: &[u32]| {
+            joined_after_start(group, uid, gids, PASSWD, GROUPS)
+        };
+        // A member in the group database whose process lacks the group.
+        assert!(joined("render", 1001, &[1001]));
+        // The process has it: nothing to say.
+        assert!(!joined("render", 1001, &[1001, 110]));
+        // Not a member: the account must be added, not the process restarted.
+        assert!(!joined("video", 1001, &[1001]));
+        assert!(!joined("render", 0, &[0]));
+        // The account's own group counts as one it is in.
+        assert!(joined("svc", 1001, &[]));
+        // Unknown to the databases: nothing is claimed.
+        assert!(!joined("render", 4242, &[4242]));
+        assert!(!joined("nogroup", 1001, &[1001]));
+        assert!(!joined_after_start("render", 1001, &[1001], "", ""));
+    }
+
+    #[test]
+    fn a_refusal_says_the_process_predates_the_group_when_it_does() {
+        let device = Device {
+            path: "/dev/dri/renderD129".into(),
+            driver: "amdgpu".into(),
+            pci: None,
+            group: Some("render".into()),
+        };
+        assert_eq!(
+            refusal_words(&device, false),
+            "the node's account may not open /dev/dri/renderD129 (permission denied; the \
+             device belongs to group render)"
+        );
+        assert_eq!(
+            refusal_words(&device, true),
+            "the node's account may not open /dev/dri/renderD129 (permission denied; the \
+             device belongs to group render; the account is in that group but this process \
+             was started before it joined; restart the node's service manager or log in again)"
+        );
     }
 
     #[test]

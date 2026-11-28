@@ -67,6 +67,9 @@ async fn main() -> ExitCode {
     ) {
         return fail(cli::STREAM_SAVE_NEEDS_NODE);
     }
+    if matches!(cli.command, cli::Command::Host { probe: true }) {
+        return fail(cli::HOST_PROBE_NEEDS_NODE);
+    }
     let (sources, plugins) = (cli.sources(), cli.plugins.clone());
     let source_positions = cli.source_positions();
     let mut burst_policy = cli.burst_policy();

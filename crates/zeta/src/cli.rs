@@ -462,6 +462,13 @@ pub enum Command {
     Set(SetCmd),
     /// Run every classifier over a selection of a source ring
     Classify(SelectionArgs),
+    /// The node's measured view of its host: the CPU, and the picture pipelines the trials
+    /// found
+    Host {
+        /// Run the trials again first and wait for them (tens of seconds; needs --node)
+        #[arg(long)]
+        probe: bool,
+    },
     /// JSON schemas of operations, results and errors
     Schema,
     /// Print AGENTS.md rendered from the operation schema; --check compares it to the committed file
@@ -1635,6 +1642,11 @@ pub enum StreamCmd {
 /// The usage error for `stream save` without `--node`.
 pub const STREAM_SAVE_NEEDS_NODE: &str = "stream save reads the node's websocket: use --node";
 
+/// A one-shot `host --probe`: the trials measure the process that runs them (its account
+/// and groups decide which cards it may open), so only the serving node's are its own.
+pub const HOST_PROBE_NEEDS_NODE: &str = "host --probe runs the trials in the serving node's own \
+     process, whose account and groups decide which cards it may open: use --node";
+
 /// `--then-tail MAX_FRAMES,TIMEOUT_MS` on `job start`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ThenTail {
@@ -2459,6 +2471,7 @@ impl Command {
             Command::Classify(s) => Op::Classify {
                 selection: s.into(),
             },
+            Command::Host { probe } => Op::Host { probe },
             Command::Schema => Op::Schema {},
             Command::AgentsMd { .. }
             | Command::Serve(_)

@@ -524,3 +524,35 @@ async fn stream_save_writes_the_first_video_frame() {
     assert_eq!(saved["bytes"].as_u64(), Some(png.len() as u64));
     ts.stop().await;
 }
+
+/// `host` through `--node`: the serving node's own trials answer (here off, as every test
+/// node runs with `--av-no-trial`), and `--probe` is passed to it.
+#[test]
+fn remote_host_answers_with_the_serving_nodes_trials() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = ServeProc::start(dir.path(), SECRET);
+    for args in [&["host"][..], &["host", "--probe"][..]] {
+        let out = zeta_remote(&p.url, SECRET, args)
+            .assert()
+            .success()
+            .get_output()
+            .stdout
+            .clone();
+        let v = json(&out);
+        assert_eq!(v["result"], "host", "{args:?}: {v}");
+        assert!(v["value"]["cpu"]["threads"].as_u64().unwrap() >= 1, "{v}");
+        let av = &v["value"]["av"];
+        assert_eq!(av["probed"], Value::Null, "{v}");
+        assert_eq!(av["order"], serde_json::json!(["jpeg"]), "{v}");
+        let jpeg = av["pipelines"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["row"] == "jpeg")
+            .unwrap_or_else(|| panic!("no jpeg row: {v}"));
+        assert_eq!(
+            jpeg["reason"], "not tried: the node runs with --av-no-trial",
+            "{v}"
+        );
+    }
+}
