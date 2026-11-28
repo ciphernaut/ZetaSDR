@@ -196,6 +196,10 @@ let shownAt = null;
 export const STRIP_COPY_MS = 250;
 // The fragments the test hook testKeep keeps for testReplay (about 8 s at 25 a second).
 const KEPT_MAX = 200;
+// The open main Picture, for the test hook testReplay (null once it closes): the hook holds
+// no Picture of its own.
+let mainPicture = null;
+stats.testReplay = (seconds) => mainPicture?.replay(seconds) ?? false;
 // Whether this page plays a compressed picture's MIME string: canMse, less the codecs whose
 // names start with the test hook zetaVideo.testRefuse (a browser without them, for the suite).
 const playable = (mime) => {
@@ -341,7 +345,7 @@ class Picture {
     // fragments since it (the test hook testCorruptAt); kept: the test hook testKeep's init
     // and recent fragments, for testReplay.
     Object.assign(this, { played: { count: 0, since: null }, sinceInit: 0, kept: null, replaying: false });
-    if (this.main) stats.testReplay = (seconds) => this.replay(seconds);
+    if (this.main) mainPicture = this;
     this.mode = null;
     this.arrival = arrivalClock();
     this.chooser = clockChooser();
@@ -479,7 +483,8 @@ class Picture {
   piece(env, payload) {
     if (!this.main || !this.video) return;
     const startNs = env.header.start_ns;
-    if (stats.testKeep && !this.replaying) {
+    if (!stats.testKeep) this.kept = null;
+    else if (!this.replaying) {
       if (payload.part === "init") this.kept = { init: { env, payload }, frags: [] };
       else if (this.kept) this.kept.frags.splice(0, this.kept.frags.push({ env, payload }) - KEPT_MAX);
     }
@@ -552,7 +557,7 @@ class Picture {
   // socket's own pieces are let go: a re-sent init whose first key is older than what was
   // shown, and pictures that keep the clock on those older spans.
   replay(seconds) {
-    if (!this.kept) return false;
+    if (this.closed || !stats.testKeep || !this.kept) return false;
     const { init, frags } = this.kept;
     const newest = frags.length ? frags[frags.length - 1].env.header.start_ns : 0;
     const again = seconds > 0 ? frags.filter((f) => f.env.header.start_ns >= newest - seconds * 1e9) : [];
@@ -684,6 +689,8 @@ class Picture {
     this.player = null;
     clearTimeout(this.retry);
     this.retry = null;
+    this.kept = null;
+    if (mainPicture === this) mainPicture = null;
     if (this.raf !== null) cancelAnimationFrame(this.raf);
     this.raf = null;
     return this.letGo();

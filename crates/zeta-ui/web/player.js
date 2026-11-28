@@ -299,8 +299,9 @@ export class MsePlayer {
     }
     const t = fragmentTime(bytes, this.timescale);
     if (t !== null && Number.isFinite(startNs)) this.offsetNs = startNs - t * 1e9;
-    // Spans more than KEEP_S older than the newest shown: the node's clock stepped back, and
-    // never-older starts again from what comes.
+    // Spans more than KEEP_S older than the newest shown: never-older starts again from what
+    // comes. A span is the node's wall-clock release time, which only moves forward (media
+    // time is what steps back), so such a step means the host's clock was set back.
     if (this.shownNs !== null && startNs < this.shownNs - KEEP_S * 1e9) this.shownNs = null;
     this.ops.push({ append: bytes });
     this.run();

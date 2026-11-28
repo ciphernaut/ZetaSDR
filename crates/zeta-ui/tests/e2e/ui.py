@@ -14748,8 +14748,9 @@ def scenario_a_picture_that_keeps_failing_stops_trying_and_says_so(page, url, se
     # Every fragment garbage: the player fails each time, its queue for the closed Media
     # Source stays bounded (nothing is queued while it is not open), it opens its socket again
     # exactly MSE_RECOVERIES (3) times, backing off, then stops and leaves the words on the
-    # tile: four failures, three tries, and nothing more (a picture decoded before a failure
-    # and shown after it does not count as playback).
+    # tile: three tries and no more (a picture decoded before a failure and shown after it does
+    # not count as playback). At least four failures: an init the node itself sends on the
+    # open socket later (a lag, a pacer reset) is tried once more, and fails again here.
     if not need_ffmpeg():
         return
     errors = page_errors(page)
@@ -14768,10 +14769,10 @@ def scenario_a_picture_that_keeps_failing_stops_trying_and_says_so(page, url, se
         for _ in range(40):
             most = max(most, page.evaluate("window.zetaVideo.mseOps"))
             state = page.evaluate(state_js)
-            assert state["r"] <= 3 and state["f"] <= 4, f"stopped trying: {state}"
+            assert state["r"] == 3, f"stopped trying: {state}"
             time.sleep(0.1)
         state = page.evaluate(state_js)
-        assert state == {"r": 3, "f": 4, "s": 1}, f"stopped trying: {state}"
+        assert state["r"] == 3 and state["f"] >= 4 and state["s"] == 1, f"stopped trying: {state}"
         assert most <= 64, f"the queue stayed bounded: {most}"
         note = page.locator("#video .video-stage .video-note")
         expect(note).to_be_visible()
@@ -14808,11 +14809,11 @@ def scenario_a_picture_that_plays_a_moment_then_fails_backs_off_and_stops(page, 
             time.sleep(0.1)
         for _ in range(40):
             state = page.evaluate(state_js)
-            assert state["r"] <= 3 and state["f"] <= 4, f"stopped trying: {state}"
+            assert state["r"] == 3, f"stopped trying: {state}"
             time.sleep(0.1)
         state = page.evaluate(state_js)
-        assert state["r"] == 3 and state["f"] == 4, f"stopped trying: {state}"
-        fails = state["at"][-4:]
+        assert state["r"] == 3 and state["f"] >= 4, f"stopped trying: {state}"
+        fails = state["at"][:4]  # the first four (the page has had no other)
         waits = [(min(i for i in state["inits"] if i > f) - f) / 1000 for f in fails[:3]]
         for wait, backoff in zip(waits, (0.5, 1.0, 2.0)):
             assert backoff - 0.05 <= wait <= backoff + 1.5, f"the waits grow: {waits}"
