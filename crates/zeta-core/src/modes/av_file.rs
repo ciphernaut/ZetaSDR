@@ -42,6 +42,9 @@ pub const SOUND_PLACEHOLDERS: [&str; 1] = ["sound_address"];
 pub const THUMB_PLACEHOLDERS: [&str; 1] = ["thumb_address"];
 /// The placeholders that stand for none or several arguments: each is a whole argument.
 const LIST_PLACEHOLDERS: [&str; 1] = ["skip"];
+/// The placeholders that stand for text that may be empty: each is part of an argument,
+/// never a whole one, which would be an empty argument.
+const PART_PLACEHOLDERS: [&str; 1] = ["select"];
 
 /// The `kind` of an `av` file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -206,9 +209,11 @@ pub fn is_av_file(text: &str) -> bool {
 
 /// Parse and check an `av` file: an id and row names of `^[a-z0-9][a-z0-9_-]*$`, no
 /// two rows of one name, a row serving some codec, only each place's own placeholders
-/// ([`ROW_PLACEHOLDERS`], [`SOUND_PLACEHOLDERS`], [`THUMB_PLACEHOLDERS`]), `$skip` a whole
-/// argument, `$device` only in a row that opens a device, and `sound` and `thumb`, when
-/// given, naming their address.
+/// ([`ROW_PLACEHOLDERS`], [`SOUND_PLACEHOLDERS`], [`THUMB_PLACEHOLDERS`]; a `$` name with
+/// capitals or digits is one of none), `$skip` a whole argument and `$select` part of
+/// one, `$device` only in a row that opens a device, the row named [`DEFAULT_ROW`] giving
+/// `jpeg` (it is the floor every host has, so an operator's row of that name cannot take
+/// it away), and `sound` and `thumb`, when given, naming their address.
 pub fn parse_av_file(text: &str) -> Result<AvFile, String> {
     let file: AvFile = serde_json::from_str(text).map_err(|e| e.to_string())?;
     if !is_id(&file.id) {
@@ -251,6 +256,12 @@ pub fn parse_av_file(text: &str) -> Result<AvFile, String> {
         if row.device == DeviceClass::None && uses_device {
             return Err(format!("{at}: $device in a row of device none"));
         }
+        if row.name == DEFAULT_ROW && row.output != AvOutput::Jpeg {
+            return Err(format!(
+                "{at}: the {DEFAULT_ROW} row gives jpeg, the pictures every host can make; \
+                 name a row of another output otherwise"
+            ));
+        }
         if let AvOutput::Fmp4 { codec } = &row.output
             && codec.is_empty()
         {
@@ -268,7 +279,9 @@ fn is_id(s: &str) -> bool {
         && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-')
 }
 
-/// The placeholders of `arg`: each `$name` (`name` of `a-z` and `_`) and its byte range.
+/// The placeholders of `arg`: each `$name` (`name` of ASCII letters, digits and `_`) and
+/// its byte range. Only lower-case names are placeholders a place takes, so `$Width` is
+/// found here to be refused as unknown, never passed on as it is.
 fn scan(arg: &str) -> Vec<(Range<usize>, &str)> {
     let bytes = arg.as_bytes();
     let mut found = Vec::new();
@@ -280,7 +293,7 @@ fn scan(arg: &str) -> Vec<(Range<usize>, &str)> {
         }
         let end = bytes[i + 1..]
             .iter()
-            .position(|b| !(b.is_ascii_lowercase() || *b == b'_'))
+            .position(|b| !(b.is_ascii_alphanumeric() || *b == b'_'))
             .map_or(bytes.len(), |n| i + 1 + n);
         if end > i + 1 {
             found.push((i..end, &arg[i + 1..end]));
@@ -305,6 +318,12 @@ fn check_args(at: &str, args: &[String], allowed: &[&str]) -> Result<(), String>
             if LIST_PLACEHOLDERS.contains(&name) && range.len() != arg.len() {
                 return Err(format!(
                     "{at}: ${name} stands for none or two arguments, so it is a whole argument"
+                ));
+            }
+            if PART_PLACEHOLDERS.contains(&name) && range.len() == arg.len() {
+                return Err(format!(
+                    "{at}: ${name} may stand for nothing, so it is part of an argument \
+                     (a filter's), never one of its own"
                 ));
             }
         }
@@ -419,13 +438,18 @@ mod tests {
 
     #[test]
     fn an_operators_row_replaces_one_by_name_and_adds_another() {
+        let mut jpeg = row("jpeg", &["-map", "0:v:0", "-c:v", "mjpeg", "pipe:1"]);
+        jpeg["output"] = "jpeg".into();
         let mine = operator_file(serde_json::json!([
-            row("jpeg", &["-map", "0:v:0", "-c:v", "mjpeg", "pipe:1"]),
-            row("x264", &["-c:v", "libx264", "-b:v", "$bitrate", "pipe:1"]),
+            jpeg,
+            row(
+                "h264_mine",
+                &["-c:v", "libx264", "-b:v", "$bitrate", "pipe:1"]
+            ),
         ]));
         let (_d, reg) = load(&[("mine.json", &mine)]);
         let av = reg.av();
-        assert_eq!(names(av), ["jpeg", "x264"]);
+        assert_eq!(names(av), ["jpeg", "x264", "vp9", "h264_mine"]);
         assert_eq!(
             av.row("jpeg").unwrap().picture,
             ["-map", "0:v:0", "-c:v", "mjpeg", "pipe:1"]
@@ -501,5 +525,65 @@ mod tests {
         let text = operator_file(serde_json::json!([row("x", &["-x$skip"])]));
         let e = parse_av_file(&text).unwrap_err();
         assert!(e.contains("row x") && e.contains("$skip"), "{e}");
+    }
+
+    #[test]
+    fn a_select_alone_is_refused_since_it_may_be_empty() {
+        let text = operator_file(serde_json::json!([row("x", &["-vf", "$select", "pipe:1"])]));
+        let e = parse_av_file(&text).unwrap_err();
+        assert!(e.contains("row x") && e.contains("$select"), "{e}");
+        // As part of a filter it is taken.
+        let text = operator_file(serde_json::json!([row(
+            "x",
+            &["-vf", "scale=$width:-2$select", "pipe:1"]
+        )]));
+        parse_av_file(&text).unwrap();
+    }
+
+    #[test]
+    fn a_placeholder_with_capitals_or_digits_is_unknown() {
+        for arg in ["scale=$Width:-2", "$WIDTH", "-g $key_interval2", "$1"] {
+            let text = operator_file(serde_json::json!([row("x", &[arg, "pipe:1"])]));
+            let e = parse_av_file(&text).unwrap_err();
+            assert!(e.contains("unknown placeholder"), "{arg}: {e}");
+        }
+        // A `$` that starts no name is no placeholder.
+        let text = operator_file(serde_json::json!([row(
+            "x",
+            &["-metadata", "price=$", "pipe:1"]
+        )]));
+        parse_av_file(&text).unwrap();
+    }
+
+    #[test]
+    fn the_jpeg_row_must_give_jpeg() {
+        // An operator's `jpeg` row of another output would take the floor away.
+        let text = operator_file(serde_json::json!([row(
+            "jpeg",
+            &["-c:v", "libx264", "pipe:1"]
+        )]));
+        let e = parse_av_file(&text).unwrap_err();
+        assert!(e.contains("row jpeg") && e.contains("gives jpeg"), "{e}");
+        // Loaded, it is listed broken and the built-in rows stay.
+        let (_d, reg) = load(&[("mine.json", &text)]);
+        assert_eq!(reg.av().row("jpeg").unwrap().output, AvOutput::Jpeg);
+        let mine = reg.handler_files().iter().find(|f| f.id == "mine").unwrap();
+        assert_eq!(mine.state, ModeState::Broken);
+    }
+
+    #[test]
+    fn the_built_in_compressed_rows_are_there() {
+        let av = builtin();
+        assert_eq!(av.row_names(), ["jpeg", "x264", "vp9"]);
+        for (name, codec) in [("x264", "h264"), ("vp9", "vp9")] {
+            let row = av.row(name).unwrap();
+            assert_eq!(
+                row.output,
+                AvOutput::Fmp4 {
+                    codec: codec.into()
+                }
+            );
+            assert!(row.proven && row.device == DeviceClass::None, "{name}");
+        }
     }
 }

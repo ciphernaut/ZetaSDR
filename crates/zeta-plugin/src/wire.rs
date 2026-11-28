@@ -71,6 +71,8 @@ pub const MAX_BODY: usize = 16_777_216;
 pub const CONTROL_START: u8 = 0x7B;
 /// First byte of a data frame.
 pub const FRAME_START: u8 = 0x00;
+/// Why a compressed video frame is refused: the wire carries whole pictures only.
+const FMP4_NOT_CARRIED: &str = "fmp4 video (compressed pieces) is not carried to or from a plugin";
 
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum WireError {
@@ -309,9 +311,13 @@ pub fn encode_frame(f: &Frame, protocol: u32) -> Result<Vec<u8>, WireError> {
             height,
             format,
             frame,
+            part,
         } => {
             if protocol < 2 {
                 return Err(WireError::KindNotCarried(kind));
+            }
+            if part.is_some() || *format == VideoFormat::Fmp4 {
+                return Err(WireError::VideoMismatch(FMP4_NOT_CARRIED.into()));
             }
             format
                 .check_body(*width, *height, frame.len())
@@ -329,6 +335,7 @@ pub fn encode_frame(f: &Frame, protocol: u32) -> Result<Vec<u8>, WireError> {
         height,
         format,
         frame,
+        ..
     } = &f.payload
     {
         // The wire's video payload names the body length `frame`; the summary's is `bytes`.
@@ -529,6 +536,9 @@ async fn read_frame<R: AsyncRead + Unpin>(r: &mut R, protocol: u32) -> Result<Fr
         });
     }
     if let Shape::Video(p) = &shape {
+        if p.format == VideoFormat::Fmp4 {
+            return Err(WireError::VideoMismatch(FMP4_NOT_CARRIED.into()));
+        }
         p.format
             .check_body(p.width, p.height, b)
             .map_err(WireError::VideoMismatch)?;
@@ -566,6 +576,7 @@ async fn read_frame<R: AsyncRead + Unpin>(r: &mut R, protocol: u32) -> Result<Fr
             height: p.height,
             format: p.format,
             frame: body.into(),
+            part: None,
         },
     };
     Ok(Frame::new(
@@ -1014,7 +1025,8 @@ mod tests {
                     width: 1,
                     height: 1,
                     format: VideoFormat::Gray8,
-                    frame: Arc::from(vec![0u8])
+                    frame: Arc::from(vec![0u8]),
+                    part: None,
                 }),
                 PROTOCOL_MIN
             )
@@ -1061,6 +1073,7 @@ mod tests {
             height,
             format,
             frame: bytes.into(),
+            part: None,
         })
     }
 
@@ -1103,6 +1116,7 @@ mod tests {
                 height,
                 format,
                 frame: got,
+                ..
             } = &back.payload
             else {
                 panic!("expected a video payload");
@@ -1150,10 +1164,15 @@ mod tests {
     #[tokio::test]
     async fn video_body_that_does_not_fit_its_format_is_refused() {
         // Encoding.
+        let mut fmp4 = video(4, 2, VideoFormat::Fmp4, vec![0; 8]);
+        if let Payload::Video { part, .. } = &mut fmp4.payload {
+            *part = Some(zeta_core::stream::VideoPart::Key);
+        }
         for f in [
             video(4, 2, VideoFormat::Rgb8, vec![0; 8]),
             video(4, 2, VideoFormat::Gray8, vec![0; 24]),
             video(4, 2, VideoFormat::Png, vec![]),
+            fmp4,
         ] {
             assert!(matches!(
                 encode_frame(&f, PROTOCOL_MAX).unwrap_err(),
@@ -1170,6 +1189,14 @@ mod tests {
         let mut h = iq_header(0);
         h["kind"] = json!("video");
         h["payload"] = json!({"width":4,"height":2,"format":"rgb8","frame":8});
+        assert!(matches!(
+            read_v(&raw_frame(&h, 8, &[0; 8]), PROTOCOL_MAX)
+                .await
+                .unwrap_err(),
+            WireError::VideoMismatch(_)
+        ));
+        // Compressed video is not carried.
+        h["payload"] = json!({"width":4,"height":2,"format":"fmp4","frame":8});
         assert!(matches!(
             read_v(&raw_frame(&h, 8, &[0; 8]), PROTOCOL_MAX)
                 .await

@@ -60,6 +60,12 @@ fn png_of_a_gray8_field_decodes_back() {
 }
 
 #[test]
+fn an_fmp4_piece_is_never_re_encoded() {
+    let e = encode_frame(640, 360, VideoFormat::Fmp4, &[0; 16], &SMOOTH).unwrap_err();
+    assert!(e.contains("fmp4"), "{e}");
+}
+
+#[test]
 fn a_png_body_passes_through_unscaled() {
     let png_bytes = encode_png(&gradient(64, 32), 64, 32, 1).unwrap();
     let (out, w, h) = encode_frame(64, 32, VideoFormat::Png, &png_bytes, &SMOOTH).unwrap();

@@ -22,6 +22,7 @@ pub fn envelope(f: &Frame) -> Result<Vec<u8>, String> {
             height,
             format,
             frame,
+            ..
         } => {
             format.check_body(*width, *height, frame.len())?;
             frame.to_vec()

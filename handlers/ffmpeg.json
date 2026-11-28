@@ -29,6 +29,43 @@
         "pipe:1"
       ],
       "proven": true
+    },
+    {
+      "name": "x264",
+      "device": "none",
+      "needs": { "encoders": ["libx264"], "filters": ["yadif", "scale", "setsar", "select"] },
+      "output": { "fmp4": "h264" },
+      "input": { "*": ["$skip"] },
+      "picture": [
+        "-map", "0:v:0", "-vf", "yadif,scale=$width:trunc(ow/dar/2)*2,setsar=1$select",
+        "-fps_mode", "vfr", "-pix_fmt", "yuv420p",
+        "-c:v", "libx264", "-preset", "veryfast", "-tune", "zerolatency", "-threads", "1",
+        "-bf", "0", "-g", "$key_interval", "-b:v", "$bitrate",
+        "-avoid_negative_ts", "disabled", "-use_editlist", "0",
+        "-f", "mp4", "-movflags", "frag_every_frame+empty_moov+default_base_moof+frag_discont",
+        "pipe:1"
+      ],
+      "proven": true,
+      "notes": "H.264 on the CPU: no reordered pictures (-bf 0, zerolatency), a key picture each second, one fragment per picture; 4:2:0 so that every browser plays it."
+    },
+    {
+      "name": "vp9",
+      "device": "none",
+      "needs": { "encoders": ["libvpx-vp9"], "filters": ["yadif", "scale", "setsar", "select"] },
+      "output": { "fmp4": "vp9" },
+      "input": { "*": ["$skip"] },
+      "picture": [
+        "-map", "0:v:0", "-vf", "yadif,scale=$width:trunc(ow/dar/2)*2,setsar=1$select",
+        "-fps_mode", "vfr", "-pix_fmt", "yuv420p",
+        "-c:v", "libvpx-vp9", "-deadline", "realtime", "-cpu-used", "8",
+        "-lag-in-frames", "0", "-threads", "1",
+        "-g", "$key_interval", "-b:v", "$bitrate",
+        "-avoid_negative_ts", "disabled", "-use_editlist", "0",
+        "-f", "mp4", "-movflags", "frag_every_frame+empty_moov+default_base_moof+frag_discont",
+        "pipe:1"
+      ],
+      "proven": true,
+      "notes": "VP9 on the CPU: realtime, no look-ahead (-lag-in-frames 0, else libvpx holds about a second), a key picture each second, one fragment per picture."
     }
   ]
 }

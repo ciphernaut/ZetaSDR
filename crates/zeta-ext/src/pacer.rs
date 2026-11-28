@@ -96,6 +96,8 @@ pub struct Pacer {
     jumped: bool,
     /// When a picture first waited for the sound to set the offset.
     waiting_since: Option<u64>,
+    /// How many times the offset has been set ([`Pacer::epoch`]).
+    epoch: u64,
     counts: Counts,
 }
 
@@ -112,6 +114,7 @@ impl Pacer {
             sound: false,
             jumped: false,
             waiting_since: None,
+            epoch: 0,
             counts: Counts::default(),
         }
     }
@@ -220,8 +223,17 @@ impl Pacer {
     pub fn reset_on(&mut self, media_ns: u64, now_ns: u64) -> u64 {
         self.jumped = false;
         self.waiting_since = None;
+        self.epoch += 1;
         self.offset_ns = Some(i128::from(now_ns) + self.hold - i128::from(media_ns));
         now_ns.saturating_add(self.hold as u64)
+    }
+
+    /// How many times the offset has been set: the first item's, and each re-set, the
+    /// sound's included. A picture released under a newer epoch than the one before it is
+    /// on a new mapping of media time to the wall clock (a compressed stream starts afresh
+    /// there, from an init and a key piece).
+    pub fn epoch(&self) -> u64 {
+        self.epoch
     }
 
     /// The timestamps jumped (a `gap` mark, a loss of lock): re-set at the next item, which
@@ -273,6 +285,19 @@ mod tests {
             Due::Reset { at, why } if why == expected => at,
             d => panic!("expected Reset for {expected:?}, got {d:?}"),
         }
+    }
+
+    #[test]
+    fn the_epoch_counts_each_setting_of_the_offset() {
+        let mut pacer = Pacer::with_sound(HOLD);
+        assert_eq!(pacer.epoch(), 0);
+        at(pacer.due(Role::Sound, 0, T0));
+        at(pacer.due(Role::Picture, 40 * MS, T0));
+        assert_eq!(pacer.epoch(), 1, "a picture following the offset sets none");
+        pacer.jump();
+        assert_eq!(pacer.epoch(), 1, "a jump only clears it");
+        reset(pacer.due(Role::Sound, 5_000 * MS, T0 + 100 * MS), Why::Jump);
+        assert_eq!(pacer.epoch(), 2);
     }
 
     #[test]

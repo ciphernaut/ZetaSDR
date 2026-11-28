@@ -4,7 +4,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::broadcast;
 use tokio_util::sync::CancellationToken;
 use zeta_core::stage::{Stage, StageContext};
-use zeta_core::stream::{Frame, Payload, StreamBus, TransportContainer, VideoFormat};
+use zeta_core::stream::{Frame, Payload, StreamBus, TransportContainer, VideoFormat, VideoPart};
 use zeta_core::ts_service::TsServiceStage;
 use zeta_core::types::{Provenance, SourceId, Span, StreamKind, Timestamp};
 use zeta_ext::av_decode::AvDecodeStage;
@@ -132,13 +132,27 @@ enum Feed {
 
 struct Run {
     pictures: Vec<Got>,
+    /// The thumbnail stream's frames.
+    thumbs: Vec<Got>,
     sound: Vec<Got>,
     /// What the decoder noted in its context.
     notes: Vec<serde_json::Value>,
 }
 
-/// Runs `ts_service` and `av_decode` over the fixture for `service`, fed as `feed` says.
+/// Runs `ts_service` and `av_decode` over the fixture for `service`, fed as `feed` says,
+/// its sound on PID 257 and its picture on the `jpeg` row.
 async fn run(service: u16, video: bool, feed: Feed) -> Run {
+    run_with(service, video, Some(257), None, feed).await
+}
+
+/// As [`run`], with the sound's PID (`None`: a service without sound) and the picture's row.
+async fn run_with(
+    service: u16,
+    video: bool,
+    audio_pid: Option<u16>,
+    pipeline: Option<&str>,
+    feed: Feed,
+) -> Run {
     let bus = Arc::new(StreamBus::new(512));
     let source = SourceId("tv-test".into());
     let prov = Provenance {
@@ -154,9 +168,11 @@ async fn run(service: u16, video: bool, feed: Feed) -> Run {
     let mux = register(StreamKind::Ts);
     let single = register(StreamKind::Ts);
     let picture = video.then(|| register(StreamKind::Video));
-    let sound = register(StreamKind::Audio);
+    let thumb = video.then(|| register(StreamKind::Video));
+    let sound = audio_pid.map(|_| register(StreamKind::Audio));
     let pictures = picture.as_ref().map(|p| collect(bus.subscribe(p).unwrap()));
-    let sounds = collect(bus.subscribe(&sound).unwrap());
+    let thumbs = thumb.as_ref().map(|p| collect(bus.subscribe(p).unwrap()));
+    let sounds = sound.as_ref().map(|s| collect(bus.subscribe(s).unwrap()));
     let filter_rx = bus.subscribe(&mux).unwrap();
     let decoder_rx = bus.subscribe(&single).unwrap();
     let stop = CancellationToken::new();
@@ -178,14 +194,22 @@ async fn run(service: u16, video: bool, feed: Feed) -> Run {
             )
             .await
     });
-    let args = serde_json::json!({"service":service,"name":"ZETA TEST","video":video,"audio_pid":257,"picture":null});
+    let picture_params =
+        pipeline.map(|row| serde_json::json!({"width": 640, "rate": "full", "pipeline": row}));
+    let args = serde_json::json!({"service":service,"name":"ZETA TEST","video":video,
+        "audio_pid":audio_pid,"picture":picture_params});
     let notes = Arc::new(Mutex::new(Vec::new()));
     let mut ctx = StageContext::new(source);
     let noted = notes.clone();
     ctx.note = Some(Arc::new(move |v| noted.lock().unwrap().push(v)));
     let (sender, cancel) = (bus.clone(), stop.clone());
-    let mut outputs: Vec<_> = picture.iter().cloned().collect();
-    outputs.extend([sound.clone(), register(StreamKind::Event)]);
+    let mut outputs: Vec<_> = picture
+        .iter()
+        .chain(&thumb)
+        .chain(&sound)
+        .cloned()
+        .collect();
+    outputs.push(register(StreamKind::Event));
     let decoder = tokio::spawn(async move {
         AvDecodeStage::default()
             .run(args, vec![decoder_rx], outputs, sender, cancel, ctx)
@@ -242,18 +266,20 @@ async fn run(service: u16, video: bool, feed: Feed) -> Run {
         .unwrap()
         .unwrap()
         .unwrap();
-    if let Some(p) = &picture {
-        bus.unregister(p);
+    for s in picture.iter().chain(&thumb).chain(&sound) {
+        bus.unregister(s);
     }
-    bus.unregister(&sound);
-    let pictures = match pictures {
-        Some(p) => p.await.unwrap(),
-        None => vec![],
+    let got = |c: Option<tokio::task::JoinHandle<Vec<Got>>>| async move {
+        match c {
+            Some(c) => c.await.unwrap(),
+            None => vec![],
+        }
     };
     let notes = notes.lock().unwrap().clone();
     Run {
-        pictures,
-        sound: sounds.await.unwrap(),
+        pictures: got(pictures).await,
+        thumbs: got(thumbs).await,
+        sound: got(sounds).await,
         notes,
     }
 }
@@ -674,4 +700,173 @@ async fn a_picture_that_stops_reading_leaves_the_sound_whole() {
     assert!(run.sound.len() >= 540, "{} sound frames", run.sound.len());
     // The picture goes on between the stops (about 3 s of it in the 12 s).
     assert!(run.pictures.len() > 50, "{} pictures", run.pictures.len());
+}
+
+/// A compressed stream's piece: its part, and its size.
+fn piece(got: &Got) -> (VideoPart, u32, u32, usize) {
+    match &got.frame.payload {
+        Payload::Video {
+            width,
+            height,
+            format,
+            frame,
+            part,
+        } => {
+            assert_eq!(*format, VideoFormat::Fmp4);
+            (part.clone().expect("a part"), *width, *height, frame.len())
+        }
+        p => panic!("expected a piece, got {p:?}"),
+    }
+}
+
+/// Checks a compressed run: an init first naming `codecs`, then pieces 40 ms apart, a key
+/// at least every 25; prints their sizes and bit rate.
+fn assert_compressed(name: &str, run: &Run, codecs: &str) {
+    let first = piece(&run.pictures[0]);
+    let VideoPart::Init { mime } = &first.0 else {
+        panic!("{name}: the first frame is {:?}", first.0)
+    };
+    assert!(
+        mime.starts_with(&format!("video/mp4; codecs=\"{codecs}")),
+        "{name}: {mime}"
+    );
+    assert_eq!((first.1, first.2 % 2), (640, 0), "{name}: {first:?}");
+    let pieces: Vec<_> = run.pictures[1..].iter().collect();
+    let parts: Vec<_> = pieces.iter().map(|g| piece(g)).collect();
+    assert!(
+        parts.iter().all(|p| !matches!(p.0, VideoPart::Init { .. })),
+        "{name}: one init"
+    );
+    assert_eq!(parts[0].0, VideoPart::Key, "{name}: a key piece first");
+    let mut since = 0;
+    for p in &parts {
+        since = if p.0 == VideoPart::Key { 0 } else { since + 1 };
+        assert!(since < 25, "{name}: 25 deltas in a row");
+    }
+    let frames: Vec<Got> = run.pictures[1..]
+        .iter()
+        .map(|g| Got {
+            at_ns: g.at_ns,
+            frame: g.frame.clone(),
+        })
+        .collect();
+    assert_even(name, &frames, 40 * MS, 5 * MS);
+    let keys: Vec<usize> = parts
+        .iter()
+        .filter(|p| p.0 == VideoPart::Key)
+        .map(|p| p.3)
+        .collect();
+    let deltas: Vec<usize> = parts
+        .iter()
+        .filter(|p| p.0 == VideoPart::Delta)
+        .map(|p| p.3)
+        .collect();
+    let mean = |v: &[usize]| v.iter().sum::<usize>() / v.len().max(1);
+    let span_s = (frames.last().unwrap().end() - frames[0].start()) as f64 / 1e9;
+    let bytes: usize = parts.iter().map(|p| p.3).sum();
+    eprintln!(
+        "{name}: init {} B, {} keys of mean {} B, {} deltas of mean {} B (largest {} B), {:.0} kbit/s",
+        first.3,
+        keys.len(),
+        mean(&keys),
+        deltas.len(),
+        mean(&deltas),
+        deltas.iter().max().unwrap_or(&0),
+        bytes as f64 * 8. / span_s / 1000.
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_x264_row_publishes_an_init_then_keyed_fragments() {
+    if no_ffmpeg() {
+        return;
+    }
+    let run = run_with(1, true, Some(257), Some("x264"), Feed::SecondBursts).await;
+    assert_compressed("x264", &run, "avc1.");
+    // The sound is as on the jpeg row, and the pieces on its clock.
+    assert_even(
+        "sound",
+        &run.sound[..run.sound.len() - 1],
+        20 * MS,
+        MS / 1000,
+    );
+    let first = (run.pictures[1].start() - run.sound[0].start()).abs();
+    assert!(first < 80 * MS, "first piece and sound {first} ns apart");
+    assert_eq!(noted(&run, "picture_held_to_key"), 0, "{:?}", run.notes);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_vp9_row_publishes_an_init_then_keyed_fragments() {
+    if no_ffmpeg() {
+        return;
+    }
+    let run = run_with(1, true, Some(257), Some("vp9"), Feed::SecondBursts).await;
+    assert_compressed("vp9", &run, "vp09.");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_thumb_stream_carries_small_jpegs() {
+    if no_ffmpeg() {
+        return;
+    }
+    for row in [None, Some("x264")] {
+        let run = run_with(1, true, Some(257), row, Feed::SecondBursts).await;
+        let thumbs = &run.thumbs;
+        // The fixture is four seconds: about two thumbnails a second.
+        assert!(
+            (6..=10).contains(&thumbs.len()),
+            "{row:?}: {} thumbnails",
+            thumbs.len()
+        );
+        let mut sizes = Vec::new();
+        for t in thumbs {
+            let Payload::Video {
+                width,
+                height,
+                format,
+                frame,
+                part,
+            } = &t.frame.payload
+            else {
+                panic!("expected a picture")
+            };
+            assert_eq!((*width, *format, part), (120, VideoFormat::Jpeg, &None));
+            assert!(*height > 0 && *height < 120, "{height}");
+            assert!(frame.starts_with(&[0xff, 0xd8]));
+            sizes.push(frame.len());
+        }
+        eprintln!(
+            "{row:?}: {} thumbnails of mean {} B",
+            thumbs.len(),
+            sizes.iter().sum::<usize>() / sizes.len()
+        );
+        // Unpaced: each is published as it comes, never waiting for the pictures' hold, so
+        // the first comes before the first picture is released.
+        assert!(
+            thumbs[0].at_ns < run.pictures[0].at_ns,
+            "{row:?}: the first thumbnail waited for the pictures"
+        );
+        assert_eq!(pacer_noted(&run), None, "{row:?}: {:?}", run.notes);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_picture_only_service_runs() {
+    if no_ffmpeg() {
+        return;
+    }
+    for row in [None, Some("x264")] {
+        let run = run_with(1, true, None, row, Feed::SecondBursts).await;
+        assert!(run.sound.is_empty());
+        assert!(!run.thumbs.is_empty(), "{row:?}: no thumbnails");
+        match row {
+            None => {
+                run.pictures.iter().for_each(|p| {
+                    jpeg(p);
+                });
+                assert_even("picture only", &run.pictures, 40 * MS, 5 * MS);
+            }
+            Some(name) => assert_compressed(name, &run, "avc1."),
+        }
+    }
 }

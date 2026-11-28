@@ -10,7 +10,7 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::{Error as WsError, Message};
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
 use zeta_core::ops::Op;
-use zeta_core::stream::{Frame, Payload, VideoFormat};
+use zeta_core::stream::{Frame, Payload, VideoFormat, VideoPart};
 use zeta_core::types::{
     ChannelId, Hz, Provenance, SourceId, Span, StreamId, StreamKind, Timestamp,
 };
@@ -309,6 +309,7 @@ fn gray_frame(id: &StreamId, width: u32, height: u32, fill: u8) -> Frame {
             height,
             format: VideoFormat::Gray8,
             frame: Arc::from(vec![fill; (width * height) as usize]),
+            part: None,
         },
     )
 }
@@ -520,6 +521,7 @@ async fn an_unencodable_frame_counts_as_missed() {
             height: 64,
             format: VideoFormat::Png,
             frame: Arc::from(vec![0u8; zeta_vrt::envelope::MAX_BODY + 1]),
+            part: None,
         },
     ));
     tokio::time::sleep(Duration::from_millis(300)).await;
@@ -529,6 +531,254 @@ async fn an_unencodable_frame_counts_as_missed() {
     assert_eq!(png_envelope(&bytes), (16, 8, 9));
     assert_eq!(ts.stats.get().video_frames_sent, 1);
     assert_eq!(ts.stats.get().video_frames_skipped, 1);
+    drop(ws);
+    ts.stop().await;
+}
+
+/// One piece of a compressed stream: its body is `n` (4 bytes, little-endian), its span
+/// 40 ms from `n × 40` ms.
+fn piece(id: &StreamId, part: VideoPart, n: u32) -> Frame {
+    let start = u64::from(n) * 40_000_000;
+    Frame::new(
+        id.clone(),
+        Provenance {
+            span: Span {
+                start_ns: Timestamp(start),
+                end_ns: Timestamp(start + 40_000_000),
+            },
+            ..video_prov()
+        },
+        Payload::Video {
+            width: 640,
+            height: 360,
+            format: VideoFormat::Fmp4,
+            frame: Arc::from(n.to_le_bytes().to_vec()),
+            part: Some(part),
+        },
+    )
+}
+
+fn init_part() -> VideoPart {
+    VideoPart::Init {
+        mime: "video/mp4; codecs=\"avc1.64001f\"".to_string(),
+    }
+}
+
+/// A key every 25 pieces, from piece 1.
+fn nth_part(n: u32) -> VideoPart {
+    if n % 25 == 1 {
+        VideoPart::Key
+    } else {
+        VideoPart::Delta
+    }
+}
+
+/// A piece's part (`init`, `key`, `delta`) and number, after checking its header.
+fn piece_of(bytes: &[u8]) -> (String, u32) {
+    let (header, body) = parse_envelope(bytes).unwrap();
+    assert_eq!(header.payload["format"], "fmp4");
+    let part = header.payload["part"].as_str().unwrap().to_string();
+    if part == "init" {
+        assert_eq!(header.payload["mime"], "video/mp4; codecs=\"avc1.64001f\"");
+    }
+    (part, u32::from_le_bytes(body[..4].try_into().unwrap()))
+}
+
+/// The next message as `("lagged", missed)` or a piece's `(part, n)`.
+async fn next_piece(ws: &mut Ws) -> (String, u64) {
+    match next(ws, Duration::from_secs(5)).await {
+        Some(Message::Binary(b)) => {
+            let (part, n) = piece_of(&b);
+            (part, u64::from(n))
+        }
+        Some(Message::Text(t)) => match serde_json::from_str(&t).unwrap() {
+            WsMessage::Lagged { missed } => ("lagged".to_string(), missed),
+            other => panic!("expected lagged, got {other:?}"),
+        },
+        other => panic!("expected a message, got {other:?}"),
+    }
+}
+
+fn pieces(names: &[(&str, u64)]) -> Vec<(String, u64)> {
+    names.iter().map(|(p, n)| (p.to_string(), *n)).collect()
+}
+
+#[tokio::test]
+async fn a_late_client_gets_the_init_then_starts_at_a_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let ts = spawn(dir.path()).await;
+    let id = video_stream(&ts);
+    let bus = ts.node.bus();
+    bus.publish(piece(&id, init_part(), 0));
+    bus.publish(piece(&id, VideoPart::Key, 1));
+    bus.publish(piece(&id, VideoPart::Delta, 2));
+    let mut ws = connect(&ts, &id.0, "?format=binary").await.unwrap();
+    credit(&mut ws, 10).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    // A delta needs what came before it: the client starts at the next key.
+    bus.publish(piece(&id, VideoPart::Delta, 3));
+    bus.publish(piece(&id, VideoPart::Key, 4));
+    bus.publish(piece(&id, VideoPart::Delta, 5));
+    let mut got = Vec::new();
+    for _ in 0..3 {
+        got.push(next_piece(&mut ws).await);
+    }
+    assert_eq!(got, pieces(&[("init", 0), ("key", 4), ("delta", 5)]));
+    assert!(next(&mut ws, Duration::from_millis(300)).await.is_none());
+    drop(ws);
+    ts.stop().await;
+}
+
+#[tokio::test]
+async fn fragments_arrive_in_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let ts = spawn(dir.path()).await;
+    let id = video_stream(&ts);
+    let mut ws = connect(&ts, &id.0, "?format=binary&video=smooth")
+        .await
+        .unwrap();
+    credit(&mut ws, 200).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let bus = ts.node.bus();
+    bus.publish(piece(&id, init_part(), 0));
+    // 100 pieces published faster than a picture rate: none is dropped, as a whole
+    // picture would be when a newer one came.
+    for n in 1..=100u32 {
+        bus.publish(piece(&id, nth_part(n), n));
+        if n % 10 == 0 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+    assert_eq!(next_piece(&mut ws).await, ("init".to_string(), 0));
+    for n in 1..=100u64 {
+        let (part, got) = next_piece(&mut ws).await;
+        assert_eq!(got, n, "{part}");
+        assert_eq!(part, if n % 25 == 1 { "key" } else { "delta" });
+    }
+    assert!(next(&mut ws, Duration::from_millis(300)).await.is_none());
+    assert_eq!(ts.stats.get().video_frames_sent, 101);
+    drop(ws);
+    ts.stop().await;
+}
+
+#[tokio::test]
+async fn a_stalled_client_is_skipped_to_a_key_and_told() {
+    let dir = tempfile::tempdir().unwrap();
+    let ts = spawn(dir.path()).await;
+    let id = video_stream(&ts);
+    let mut ws = connect(&ts, &id.0, "?format=binary").await.unwrap();
+    credit(&mut ws, 2).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let bus = ts.node.bus();
+    bus.publish(piece(&id, init_part(), 0));
+    bus.publish(piece(&id, VideoPart::Key, 1));
+    assert_eq!(next_piece(&mut ws).await, ("init".to_string(), 0));
+    assert_eq!(next_piece(&mut ws).await, ("key".to_string(), 1));
+    // No credit for three seconds of pictures (40 ms each): the queue is let go past two
+    // seconds and taken up again at a key.
+    for n in 2..=76u32 {
+        bus.publish(piece(&id, nth_part(n), n));
+    }
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    credit(&mut ws, 100).await;
+    let (lagged, missed) = next_piece(&mut ws).await;
+    assert_eq!(lagged, "lagged");
+    let (init, _) = next_piece(&mut ws).await;
+    assert_eq!(init, "init");
+    let (key, from) = next_piece(&mut ws).await;
+    assert_eq!(key, "key");
+    assert!(from % 25 == 1 && from > 1, "went on from {from}");
+    // What was skipped is told: every piece before the key it went on from.
+    assert_eq!(missed, from - 2, "missed {missed}, went on from {from}");
+    let mut last = from;
+    while let Some(Message::Binary(b)) = next(&mut ws, Duration::from_millis(300)).await {
+        let (_, n) = piece_of(&b);
+        assert_eq!(u64::from(n), last + 1);
+        last = u64::from(n);
+    }
+    assert_eq!(last, 76);
+    drop(ws);
+    ts.stop().await;
+}
+
+#[tokio::test]
+async fn a_stream_that_changes_to_jpeg_goes_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let ts = spawn(dir.path()).await;
+    let id = video_stream(&ts);
+    let mut ws = connect(&ts, &id.0, "?format=binary").await.unwrap();
+    credit(&mut ws, 10).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let bus = ts.node.bus();
+    bus.publish(piece(&id, init_part(), 0));
+    bus.publish(piece(&id, VideoPart::Key, 1));
+    assert_eq!(next_piece(&mut ws).await, ("init".to_string(), 0));
+    assert_eq!(next_piece(&mut ws).await, ("key".to_string(), 1));
+    // The same stream goes on as whole pictures.
+    bus.publish(gray_frame(&id, 16, 8, 9));
+    assert_eq!(png_envelope(&binary(&mut ws).await), (16, 8, 9));
+    drop(ws);
+    ts.stop().await;
+}
+
+#[tokio::test]
+async fn a_text_socket_and_a_tail_start_with_the_kept_init() {
+    let dir = tempfile::tempdir().unwrap();
+    let ts = spawn(dir.path()).await;
+    let id = video_stream(&ts);
+    ts.node.bus().publish(piece(&id, init_part(), 0));
+    let mut ws = connect(&ts, &id.0, "?format=text").await.unwrap();
+    match next(&mut ws, Duration::from_secs(5)).await {
+        Some(Message::Text(t)) => match serde_json::from_str(&t).unwrap() {
+            WsMessage::Frame(f) => {
+                assert_eq!(f.payload["part"], "init");
+                assert_eq!(f.payload["mime"], "video/mp4; codecs=\"avc1.64001f\"");
+            }
+            other => panic!("expected a frame, got {other:?}"),
+        },
+        other => panic!("expected a text frame, got {other:?}"),
+    }
+    drop(ws);
+    let op = Op::StreamTail {
+        stream: id.clone(),
+        max_frames: 2,
+        timeout_ms: 200,
+    };
+    let tail = serde_json::to_value(ts.node.apply(op).await.unwrap()).unwrap();
+    let frames = tail["value"]["frames"].as_array().unwrap();
+    assert_eq!(frames.len(), 1, "{tail}");
+    assert_eq!(frames[0]["payload"]["part"], "init");
+    ts.stop().await;
+}
+
+#[tokio::test]
+async fn thumb_on_a_compressed_stream_is_closed_with_the_reason() {
+    let dir = tempfile::tempdir().unwrap();
+    let ts = spawn(dir.path()).await;
+    let reason = "this stream is compressed video; open the job's thumb stream";
+    let closed = |m: Option<Message>| match m {
+        Some(Message::Text(t)) => match serde_json::from_str(&t).unwrap() {
+            WsMessage::Closed { reason } => reason,
+            other => panic!("expected closed, got {other:?}"),
+        },
+        other => panic!("expected closed, got {other:?}"),
+    };
+    // A stream that has carried an init: closed at once.
+    let id = video_stream(&ts);
+    ts.node.bus().publish(piece(&id, init_part(), 0));
+    let mut ws = connect(&ts, &id.0, "?format=binary&video=thumb")
+        .await
+        .unwrap();
+    assert_eq!(closed(next(&mut ws, Duration::from_secs(5)).await), reason);
+    // One that turns compressed while the thumb socket is open: closed then.
+    let id = video_stream(&ts);
+    let mut ws = connect(&ts, &id.0, "?format=binary&video=thumb")
+        .await
+        .unwrap();
+    credit(&mut ws, 10).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    ts.node.bus().publish(piece(&id, init_part(), 0));
+    assert_eq!(closed(next(&mut ws, Duration::from_secs(5)).await), reason);
     drop(ws);
     ts.stop().await;
 }

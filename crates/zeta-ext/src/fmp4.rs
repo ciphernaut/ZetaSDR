@@ -310,9 +310,9 @@ fn box_header_len(b: &[u8]) -> usize {
     }
 }
 
-/// The MIME type a browser's player takes for the init segment's track: `avc1`/`avc3` from
-/// `avcC`, `vp09` from `vpcC`. `None` for anything else (MJPEG, PCM).
-pub fn mime(init: &[u8]) -> Option<String> {
+/// The first sample entry of the init segment's track: its kind (`avc1`, `vp09`, `mp4a`
+/// …) and its body.
+fn sample_entry(init: &[u8]) -> Option<([u8; 4], &[u8])> {
     let mut boxes = init;
     let mut moov = None;
     while boxes.len() >= 8 {
@@ -333,17 +333,37 @@ pub fn mime(init: &[u8]) -> Option<String> {
     }
     let stsd = path(moov?, &[b"trak", b"mdia", b"minf", b"stbl", b"stsd"]).ok()??;
     // A full box header and an entry count, then the first sample entry.
-    let entries = children(stsd.get(8..)?).ok()?;
-    let (kind, entry) = entries.first()?;
+    children(stsd.get(8..)?).ok()?.into_iter().next()
+}
+
+/// The width and height of the init segment's pictures, from its visual sample entry.
+pub fn size(init: &[u8]) -> Option<(u32, u32)> {
+    let (_, entry) = sample_entry(init)?;
+    // Six reserved bytes, the data reference, then 16 of pre-defined and reserved.
+    let field = |at: usize| {
+        Some(u32::from(u16::from_be_bytes(
+            entry.get(at..at + 2)?.try_into().ok()?,
+        )))
+    };
+    match (field(24)?, field(26)?) {
+        (0, _) | (_, 0) => None,
+        size => Some(size),
+    }
+}
+
+/// The MIME type a browser's player takes for the init segment's track: `avc1`/`avc3` from
+/// `avcC`, `vp09` from `vpcC`. `None` for anything else (MJPEG, PCM).
+pub fn mime(init: &[u8]) -> Option<String> {
+    let (kind, entry) = sample_entry(init)?;
     // A visual sample entry's own fields come before its child boxes.
     let boxes = children(entry.get(78..)?).ok()?;
     let config = |k: &[u8; 4]| boxes.iter().find(|(c, _)| c == k).map(|(_, b)| *b);
-    let codecs = match kind {
+    let codecs = match &kind {
         b"avc1" | b"avc3" => {
             let c = config(b"avcC")?;
             format!(
                 "{}.{:02x}{:02x}{:02x}",
-                std::str::from_utf8(kind).ok()?,
+                std::str::from_utf8(&kind).ok()?,
                 c.get(1)?,
                 c.get(2)?,
                 c.get(3)?
@@ -526,6 +546,8 @@ mod tests {
             mime.starts_with("video/mp4; codecs=\"avc1.") && mime.len() == 31,
             "{mime}"
         );
+        // The fixture's pictures, copied as they are.
+        assert_eq!(size(init(&segments)), Some((320, 192)));
         let fragments = fragments(&segments);
         assert!(fragments.iter().all(|f| f.key) && fragments.len() >= 4);
     }
@@ -541,6 +563,7 @@ mod tests {
     fn mime_names_a_vp9_track() {
         let vpcc = mp4_box(b"vpcC", &[1, 0, 0, 0, 0, 30, 0x80, 1, 1, 1, 0, 0]);
         let mut entry = vec![0; 78];
+        entry[24..28].copy_from_slice(&[2, 128, 1, 104]);
         entry.extend_from_slice(&vpcc);
         let mut stsd = vec![0, 0, 0, 0, 0, 0, 0, 1];
         stsd.extend_from_slice(&mp4_box(b"vp09", &entry));
@@ -554,6 +577,9 @@ mod tests {
             mime(&init).as_deref(),
             Some("video/mp4; codecs=\"vp09.00.30.08\"")
         );
+        assert_eq!(size(&init), Some((640, 360)));
+        // An entry too short for its size fields has none.
+        assert_eq!(size(&init[..init.len() - 70]), None);
     }
 
     #[tokio::test]

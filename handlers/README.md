@@ -86,14 +86,22 @@ and from `--handlers-dir` alike.
   `ZETA_HANDLER_FFMPEG` overrides it as for a handler.
 - `sound`: the sound program's arguments after its track is chosen, ending in its output, which
   names `$sound_address` (the loopback `host:port` the stage reads it from, new at each start).
-- `thumb`: a thumbnail output's arguments, naming `$thumb_address` (not yet run).
+- `thumb`: the thumbnail output's arguments, naming `$thumb_address` (the loopback
+  `host:port` the stage reads it from). They follow the row's `picture` as a second output of
+  the picture program, so they start with their own `-map`; the output is multipart JPEG
+  (`-f mpjpeg`), published unpaced on the job's video stream whose role is `thumb`.
 - `pipelines`: the **picture pipelines**, one row each:
   - `name`: `^[a-z0-9][a-z0-9_-]*$`, unique in the file; a service's `picture.pipeline` names
     it, and `jpeg` is what one naming none runs;
   - `device`: what it opens, `none` (the CPU), `drm_render` (a `/dev/dri/renderD*` node) or
     `nvidia`;
   - `needs`: the program's `hwaccels`, `encoders` and `filters` it uses, each a list;
-  - `output`: `"jpeg"`, or `{"fmp4": "<codec>"}`;
+  - `output`: `"jpeg"` (whole JPEG pictures in MP4 fragments, published one by one), or
+    `{"fmp4": "<codec>"}` (compressed video, published as an init and then one fragment
+    per picture, so the row asks for one fragment per picture, `frag_every_frame`, no
+    reordered pictures and a key picture every `$key_interval`); the row named `jpeg` gives
+    `jpeg`, the pictures every host can make, and an operator's `jpeg` row of another output
+    breaks its file;
   - `input`: by the source's codec (`h264`, `mpeg2video`, as the multiplex's service list names
     it), the arguments placed before the transport's `-i`; `"*"` for any codec not named;
   - `picture`: the arguments after it: the stream, filters, encoder and output;
@@ -112,14 +120,19 @@ A row's arguments take these placeholders:
 
 - `$device`: the device the row opens (only in a row whose `device` is not `none`);
 - `$width`: the picture's width in pixels;
-- `$select`: empty, or `,select=not(mod(n\,2))` at the half rate (inside a filter);
+- `$select`: empty, or `,select=not(mod(n\,2))` at the half rate (inside a filter, never an
+  argument of its own, which would be empty);
 - `$skip`: no argument, or `-skip_frame nokey` at key pictures only (a whole argument, in
   `input`);
 - `$bitrate`: 1250 bits a second for each pixel of width (800000 at 640);
 - `$key_interval`: `25`, a key picture each second.
 
-Any other `$name` in a row breaks the file at load, naming the row and the placeholder; so does
-one of `sound`'s or `thumb`'s other than its own address.
+Any other `$name` in a row (`$Width` and `$rate2` included: a name is letters, digits and `_`,
+and only these lower-case ones are placeholders) breaks the file at load, naming the row and
+the placeholder; so does one of `sound`'s or `thumb`'s other than its own address.
+
+The embedded rows are `jpeg`, `x264` (H.264 by `libx264`) and `vp9` (by `libvpx-vp9`), all on
+the CPU.
 
 An operator's `av` file in `--handlers-dir` needs `id`, `name`, `kind` and `pipelines`. Its
 rows replace the rows of the same name and are added after the others; `programs`, `sound` and

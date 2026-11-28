@@ -1,15 +1,17 @@
 //! The readers of the programs' outputs, and the loop that releases what they read through
-//! the pacer.
+//! the pacer: whole JPEG pictures, compressed pieces (fragmented MP4, an init and then one
+//! fragment per picture), the thumbnails (multipart JPEG, unpaced) and the sound.
 use super::Clock;
 use crate::fmp4::{self, Segment};
 use crate::pacer::{Due, Role, SharedPacer, Why};
 use crate::proc;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use tokio::io::BufReader;
+use tokio::io::{AsyncReadExt, BufReader};
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
-use zeta_core::stream::{Frame, Payload, StreamBus, VideoFormat};
+use zeta_core::stream::{Frame, Payload, StreamBus, VideoFormat, VideoPart};
 use zeta_core::types::{Hz, Provenance, Span, StreamId, Timestamp};
 
 /// A sound frame: 20 ms at 48 kHz, one channel.
@@ -196,6 +198,7 @@ pub(super) async fn pictures(
                     height,
                     format: VideoFormat::Jpeg,
                     frame,
+                    part: None,
                 },
             ));
         }
@@ -205,6 +208,248 @@ pub(super) async fn pictures(
         pace(rx, &pacer, Role::Picture, publish)
     );
     read
+}
+
+/// One piece the reader read: a fragment (`moof` + `mdat`) whole, and its place in the
+/// program's output.
+struct Piece {
+    seq: u64,
+    bytes: Arc<[u8]>,
+}
+
+/// The picture program's init segment.
+#[derive(Clone)]
+struct Init {
+    width: u32,
+    height: u32,
+    mime: String,
+    bytes: Arc<[u8]>,
+}
+
+/// Which pieces the pacer releases go out. A compressed piece needs every one before it
+/// back to a key piece, so after one is let go (late, ahead, or drained by an overfull
+/// reader) the pieces are held back until a key one. When the pacer's offset is set anew
+/// ([`Pacer::epoch`]) the pieces are on a new mapping to the wall clock, and a player
+/// starts afresh: the init goes out again, before the next key piece ([`KeyGate::afresh`]).
+/// A new program (a restart, or a change of row) starts a new gate, so its first piece out
+/// is a key one after its own init.
+///
+/// [`Pacer::epoch`]: crate::pacer::Pacer::epoch
+pub(super) struct KeyGate {
+    /// The piece expected next.
+    next: u64,
+    /// The pacer's epoch when the last piece came.
+    epoch: Option<u64>,
+    /// Pieces are held back until a key one.
+    want_key: bool,
+    /// The init goes out before the next piece out.
+    want_init: bool,
+}
+
+impl Default for KeyGate {
+    fn default() -> Self {
+        Self {
+            next: 0,
+            epoch: None,
+            want_key: true,
+            want_init: true,
+        }
+    }
+}
+
+impl KeyGate {
+    /// Starts afresh: the next piece out is a key one, the init before it.
+    pub(super) fn afresh(&mut self) {
+        self.want_key = true;
+        self.want_init = true;
+    }
+
+    /// Whether piece `seq` (`key` or not), released under the pacer's `epoch`, goes out:
+    /// `Some(true)` with the init before it, `Some(false)` alone, `None` held back.
+    fn pass(&mut self, seq: u64, key: bool, epoch: u64) -> Option<bool> {
+        if self.epoch.is_some_and(|e| e != epoch) {
+            self.afresh();
+        }
+        if seq != self.next {
+            self.want_key = true;
+        }
+        self.next = seq + 1;
+        self.epoch = Some(epoch);
+        if self.want_key && !key {
+            return None;
+        }
+        self.want_key = false;
+        Some(std::mem::take(&mut self.want_init))
+    }
+}
+
+async fn read_pieces(
+    stdout: tokio::process::ChildStdout,
+    tx: mpsc::Sender<Item<Piece>>,
+    init: Arc<Mutex<Option<Init>>>,
+) -> Result<(), String> {
+    let mut reader = BufReader::new(stdout);
+    let mut timescale = 0;
+    let mut seq = 0;
+    while let Some(segment) = fmp4::next_segment(&mut reader, &mut timescale)
+        .await
+        .map_err(|e| e.to_string())?
+    {
+        let fragment = match segment {
+            Segment::Init(bytes) => {
+                let mime = fmp4::mime(&bytes)
+                    .ok_or("the picture's init segment names no codec a browser plays")?;
+                let (width, height) =
+                    fmp4::size(&bytes).ok_or("the picture's init segment gives no size")?;
+                *proc::lock(&init) = Some(Init {
+                    width,
+                    height,
+                    mime,
+                    bytes: Arc::from(bytes),
+                });
+                continue;
+            }
+            Segment::Media(fragment) => fragment,
+        };
+        let item = Item {
+            media_ns: fragment.decode_ns,
+            read_ns: wall_ns(),
+            duration_ns: fragment.duration_ns,
+            key: fragment.key,
+            payload: Piece {
+                seq,
+                bytes: Arc::from(fragment.bytes),
+            },
+        };
+        seq += 1;
+        if tx.send(item).await.is_err() {
+            break;
+        }
+    }
+    Ok(())
+}
+
+/// The compressed picture output: an init, then a fragment per picture, each released at
+/// its own time, as `key` or `delta`, from a key one after any let go ([`KeyGate`]). What
+/// the gate held back is counted in `held`.
+pub(super) async fn pieces(
+    stdout: tokio::process::ChildStdout,
+    bus: Arc<StreamBus>,
+    out: StreamId,
+    clock: Clock,
+    pacer: SharedPacer,
+    held: Arc<AtomicU64>,
+) -> Result<(), String> {
+    let (tx, rx) = mpsc::channel(READ_AHEAD);
+    let init: Arc<Mutex<Option<Init>>> = Arc::default();
+    let mut gate = KeyGate::default();
+    let publish = |item: Item<Piece>, at| {
+        let epoch = proc::lock(&pacer).epoch();
+        let Some(init_first) = gate.pass(item.payload.seq, item.key, epoch) else {
+            held.fetch_add(1, Ordering::Relaxed);
+            return;
+        };
+        // The reader keeps the init before it sends any fragment after it.
+        let Some(init) = proc::lock(&init).clone() else {
+            gate.afresh();
+            held.fetch_add(1, Ordering::Relaxed);
+            return;
+        };
+        let video = |frame, part| Payload::Video {
+            width: init.width,
+            height: init.height,
+            format: VideoFormat::Fmp4,
+            frame,
+            part: Some(part),
+        };
+        if init_first && let Some(prov) = stamped(&clock, at, 0) {
+            let mime = init.mime.clone();
+            bus.publish(Frame::new(
+                out.clone(),
+                prov,
+                video(init.bytes.clone(), VideoPart::Init { mime }),
+            ));
+        }
+        if let Some(prov) = stamped(&clock, at, item.duration_ns) {
+            let part = if item.key {
+                VideoPart::Key
+            } else {
+                VideoPart::Delta
+            };
+            bus.publish(Frame::new(
+                out.clone(),
+                prov,
+                video(item.payload.bytes, part),
+            ));
+        }
+    };
+    let (read, ()) = tokio::join!(
+        read_pieces(stdout, tx, init.clone()),
+        pace(rx, &pacer, Role::Picture, publish)
+    );
+    read
+}
+
+/// The longest thumbnail taken.
+const THUMB_MAX: usize = 4 * 1024 * 1024;
+
+/// The thumbnail output: multipart JPEG (`-f mpjpeg`) from the picture program's second
+/// output, each picture published as it comes, unpaced, with a span of the moment it came.
+/// A thumbnail is a glance at the service, not a picture to keep time with, so it never
+/// touches the pacer.
+pub(super) async fn thumbs(
+    listener: TcpListener,
+    bus: Arc<StreamBus>,
+    out: StreamId,
+    clock: Clock,
+) -> Result<(), String> {
+    let (socket, _) = listener.accept().await.map_err(|e| e.to_string())?;
+    let mut reader = BufReader::new(socket);
+    let mut line = Vec::new();
+    let mut length = None;
+    loop {
+        line.clear();
+        if !proc::read_line(&mut reader, &mut line, 1024)
+            .await
+            .map_err(|e| e.to_string())?
+        {
+            return Ok(());
+        }
+        let header = std::str::from_utf8(&line)
+            .map_err(|e| e.to_string())?
+            .trim();
+        if let Some((field, n)) = header.split_once(':')
+            && field.eq_ignore_ascii_case("content-length")
+        {
+            length = Some(n.trim().parse::<usize>().map_err(|e| e.to_string())?);
+        } else if header.is_empty()
+            && let Some(n) = length.take()
+        {
+            if !(1..=THUMB_MAX).contains(&n) {
+                return Err(format!("a thumbnail of {n} bytes"));
+            }
+            let mut bytes = vec![0; n];
+            reader
+                .read_exact(&mut bytes)
+                .await
+                .map_err(|e| e.to_string())?;
+            let (width, height) = jpeg_size(&bytes).ok_or("invalid JPEG dimensions")?;
+            let now = wall_ns();
+            if let Some(prov) = stamped(&clock, now, 0) {
+                bus.publish(Frame::new(
+                    out.clone(),
+                    prov,
+                    Payload::Video {
+                        width,
+                        height,
+                        format: VideoFormat::Jpeg,
+                        frame: Arc::from(bytes),
+                        part: None,
+                    },
+                ));
+            }
+        }
+    }
 }
 
 fn sound_span_ns(samples: usize) -> u64 {
@@ -353,6 +598,40 @@ mod tests {
     const HOLD_NS: u64 = HOLD.as_nanos() as u64;
     /// Room for a loaded two-CPU runner's late wake-ups.
     const SLACK_NS: u64 = 100_000_000;
+
+    #[test]
+    fn the_gate_passes_pieces_in_order_from_a_key_with_the_init_first() {
+        let mut gate = KeyGate::default();
+        // A program's first piece is a key one, after the init.
+        assert_eq!(gate.pass(0, true, 1), Some(true));
+        assert_eq!(gate.pass(1, false, 1), Some(false));
+        assert_eq!(gate.pass(2, false, 1), Some(false));
+        // Piece 3 was let go: 4 needs it, and so does every delta to the next key, which
+        // goes on the same init.
+        assert_eq!(gate.pass(4, false, 1), None);
+        assert_eq!(gate.pass(5, false, 1), None);
+        assert_eq!(gate.pass(6, true, 1), Some(false));
+        assert_eq!(gate.pass(7, false, 1), Some(false));
+        // The offset set anew: afresh from the next key.
+        assert_eq!(gate.pass(8, false, 2), None);
+        assert_eq!(gate.pass(9, true, 2), Some(true));
+        // Asked to start afresh (a row's new init): the same.
+        gate.afresh();
+        assert_eq!(gate.pass(10, false, 2), None);
+        assert_eq!(gate.pass(11, true, 2), Some(true));
+        assert_eq!(gate.pass(12, false, 2), Some(false));
+    }
+
+    #[test]
+    fn a_key_after_a_let_go_piece_goes_at_once() {
+        let mut gate = KeyGate::default();
+        assert_eq!(gate.pass(0, true, 1), Some(true));
+        // An overfull reader drained 1..=24 and kept the key 25.
+        assert_eq!(gate.pass(25, true, 1), Some(false));
+        assert_eq!(gate.pass(26, false, 1), Some(false));
+        // An overfull re-set: the init again, before that same key.
+        assert_eq!(gate.pass(50, true, 2), Some(true));
+    }
 
     #[tokio::test]
     async fn an_overfull_reader_drops_to_the_newest_item() {

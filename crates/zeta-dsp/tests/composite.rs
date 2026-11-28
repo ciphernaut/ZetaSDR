@@ -409,6 +409,7 @@ async fn the_stage_emits_a_lock_event_and_fields() {
             height,
             format,
             frame,
+            ..
         } = f.payload
         else {
             panic!("expected video")

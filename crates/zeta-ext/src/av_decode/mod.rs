@@ -6,6 +6,11 @@
 //! a frame's span is its release time and its duration. The programs' arguments come from
 //! the decoder's `av` file ([`crate::av_rows`]): the picture's from the row its
 //! `picture.pipeline` names (`jpeg` when none), the sound's from the file's `sound`.
+//!
+//! The picture leaves as the row's output says: whole JPEG pictures, or compressed video
+//! (`fmp4`: an init, then one fragment per picture, `key` or `delta`, from a key one after
+//! any let go). Its program has a second, small output, the file's `thumb`: JPEG
+//! thumbnails, unpaced, on the job's second video stream (role `thumb`).
 mod clock;
 mod inbox;
 mod pace;
@@ -16,7 +21,7 @@ use crate::pacer::{Counts, HOLD, Pacer, SharedPacer};
 use crate::proc;
 use async_trait::async_trait;
 use clock::{ClockWatch, PACKET};
-use programs::{Service, failed, restart_taking};
+use programs::{PictureRun, Service, failed, restart_taking};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -25,7 +30,7 @@ use std::time::Duration;
 use tokio::sync::broadcast;
 use tokio_util::sync::CancellationToken;
 use zeta_core::modes::ModesHandle;
-use zeta_core::modes::av_file::{self, AvFile, DEFAULT_ROW};
+use zeta_core::modes::av_file::{self, AvFile, AvOutput, DEFAULT_ROW};
 use zeta_core::ops::{PictureRate, ServicePicture};
 use zeta_core::stage::{Backend, Stage, StageContext, StageError, StageSpec};
 use zeta_core::stream::{Frame, Payload, StreamBus};
@@ -44,6 +49,9 @@ struct Params {
     audio_pid: Option<u16>,
     picture: Option<ServicePicture>,
 }
+
+/// The role of a service's thumbnail stream.
+pub const THUMB_ROLE: &str = "thumb";
 
 /// Where the stage reads the decoder's `av` file.
 enum Rows {
@@ -64,7 +72,12 @@ impl AvDecodeStage {
             spec: StageSpec {
                 kind: "av_decode",
                 inputs: vec![StreamKind::Ts],
-                outputs: vec![StreamKind::Video, StreamKind::Audio, StreamKind::Event],
+                outputs: vec![
+                    StreamKind::Video,
+                    StreamKind::Video,
+                    StreamKind::Audio,
+                    StreamKind::Event,
+                ],
                 params_schema: schemars::schema_for!(Params),
             },
             rows,
@@ -105,11 +118,13 @@ impl Default for AvDecodeStage {
 /// The latest input frame's provenance: the source, job and channel a release keeps.
 type Clock = Arc<Mutex<Option<Provenance>>>;
 
-/// Transport frames a program's input lost because its inbox was full.
+/// Transport frames a program's input lost because its inbox was full, and compressed
+/// pieces held back until a key one.
 #[derive(Default)]
 struct InputDrops {
     picture: AtomicU64,
     sound: AtomicU64,
+    held: Arc<AtomicU64>,
 }
 
 /// What the stage notes in the job's context.
@@ -118,6 +133,7 @@ struct Tally {
     pacer: Counts,
     picture_input_dropped: u64,
     sound_input_dropped: u64,
+    picture_held_to_key: u64,
 }
 
 impl Tally {
@@ -126,11 +142,14 @@ impl Tally {
             pacer: proc::lock(pacer).counts(),
             picture_input_dropped: drops.picture.load(Ordering::Relaxed),
             sound_input_dropped: drops.sound.load(Ordering::Relaxed),
+            picture_held_to_key: drops.held.load(Ordering::Relaxed),
         }
     }
 
-    /// The note for what changed since `before`: `{"pacer": {...}}`, `picture_input_dropped`
-    /// and `sound_input_dropped`, each only when it changed. `None` when nothing did.
+    /// The note for what changed since `before`: `{"pacer": {...}}`, `picture_input_dropped`,
+    /// `sound_input_dropped` and `picture_held_to_key` (compressed pieces held back after
+    /// one was let go, until a key one), each only when it changed. `None` when nothing
+    /// did.
     fn note(&self, before: &Tally) -> Option<serde_json::Value> {
         let mut note = serde_json::Map::new();
         if self.pacer != before.pacer {
@@ -157,6 +176,12 @@ impl Tally {
             note.insert(
                 "sound_input_dropped".into(),
                 self.sound_input_dropped.into(),
+            );
+        }
+        if self.picture_held_to_key != before.picture_held_to_key {
+            note.insert(
+                "picture_held_to_key".into(),
+                self.picture_held_to_key.into(),
             );
         }
         (!note.is_empty()).then_some(serde_json::Value::Object(note))
@@ -187,16 +212,27 @@ impl Stage for AvDecodeStage {
     fn backend(&self) -> Backend {
         Backend::Cpu
     }
+    /// The picture and its thumbnails when the service has video, the sound when it has a
+    /// sound track, and the events.
     fn outputs_for(&self, params: &serde_json::Value) -> Vec<StreamKind> {
         let mut outputs = vec![];
         if params["video"] == true {
-            outputs.push(StreamKind::Video);
+            outputs.extend([StreamKind::Video, StreamKind::Video]);
         }
         if params["audio_pid"].is_number() {
             outputs.push(StreamKind::Audio);
         }
         outputs.push(StreamKind::Event);
         outputs
+    }
+    /// The second video output is the thumbnails' (`thumb`); the picture's has no role, so
+    /// what reads a job's video stream reads the picture.
+    fn output_roles(&self, params: &serde_json::Value) -> Vec<Option<&'static str>> {
+        let mut roles = vec![None; self.outputs_for(params).len()];
+        if params["video"] == true {
+            roles[1] = Some(THUMB_ROLE);
+        }
+        roles
     }
     async fn run(
         &self,
@@ -219,14 +255,11 @@ impl Stage for AvDecodeStage {
             return Err(failed("av_decode needs transport input"));
         };
         let av = self.av();
-        let executable = proc::find_handler(&av.programs).ok_or_else(|| {
-            let program = av.programs.first().map_or("ffmpeg", String::as_str);
-            failed(format!("{program} is not installed"))
-        })?;
         // The arguments are the `av` file's (`handlers/ffmpeg.json`, see `av_rows`): the
         // input's own timestamps are kept to the outputs, so the two programs, reading the
         // same packets, are on one clock. ffmpeg does not mend a step back under `-copyts`,
-        // so the stage restarts both on one (`ClockWatch`).
+        // so the stage restarts both on one (`ClockWatch`). The row is found before the
+        // program, so a row the file lacks is named whatever is installed.
         let picture = if p.video {
             let name = p
                 .picture
@@ -249,13 +282,22 @@ impl Stage for AvDecodeStage {
             let codec = p.video_codec.as_deref().unwrap_or_default();
             let args = picture_args(row, codec, None, &step)
                 .map_err(|e| failed(format!("av_decode: {e}")))?;
-            Some((args, outputs[0].clone()))
+            Some(PictureRun {
+                args,
+                fmp4: matches!(row.output, AvOutput::Fmp4 { .. }),
+                out: outputs[0].clone(),
+                thumb: outputs[1].clone(),
+            })
         } else {
             None
         };
+        let executable = proc::find_handler(&av.programs).ok_or_else(|| {
+            let program = av.programs.first().map_or("ffmpeg", String::as_str);
+            failed(format!("{program} is not installed"))
+        })?;
         let sound = p
             .audio_pid
-            .map(|pid| (pid, outputs[usize::from(p.video)].clone()));
+            .map(|pid| (pid, outputs[if p.video { 2 } else { 0 }].clone()));
         // The sound, when there is any, owns the offset.
         let pacer: SharedPacer = Arc::new(Mutex::new(if sound.is_some() {
             Pacer::with_sound(HOLD)
@@ -272,6 +314,7 @@ impl Stage for AvDecodeStage {
             clock: Arc::default(),
             pacer: pacer.clone(),
             drops: drops.clone(),
+            held: drops.held.clone(),
         };
         let mut programs = service.start().await?;
         ctx.note(
@@ -354,6 +397,29 @@ impl Stage for AvDecodeStage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_picture_comes_with_a_thumb_stream_after_it() {
+        let stage = AvDecodeStage::default();
+        let tv = serde_json::json!({"video": true, "audio_pid": 257});
+        assert_eq!(
+            stage.outputs_for(&tv),
+            [
+                StreamKind::Video,
+                StreamKind::Video,
+                StreamKind::Audio,
+                StreamKind::Event
+            ]
+        );
+        assert_eq!(
+            stage.output_roles(&tv),
+            [None, Some(THUMB_ROLE), None, None]
+        );
+        let radio = serde_json::json!({"video": false, "audio_pid": 257});
+        assert_eq!(stage.output_roles(&radio), [None, None]);
+        let picture = serde_json::json!({"video": true, "audio_pid": null});
+        assert_eq!(stage.output_roles(&picture), [None, Some(THUMB_ROLE), None]);
+    }
 
     #[test]
     fn the_note_names_only_what_changed() {

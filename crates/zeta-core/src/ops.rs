@@ -3736,8 +3736,9 @@ pub struct BankInfo {
 /// absent). `payload` by kind: event, the event value; text, the string;
 /// audio, `{"sample_rate_hz", "samples", "peak"}` (count and largest absolute
 /// sample); iq and sink, `{"sample_rate_hz", "center_hz", "samples"}`;
-/// video, `{"width", "height", "format", "bytes"}` (`format` `rgb8`, `gray8` or `png`;
-/// `bytes` the frame's byte count).
+/// video, `{"width", "height", "format", "bytes"}` (`format` `rgb8`, `gray8`, `png`, `jpeg`
+/// or `fmp4`; `bytes` the frame's byte count), and for `fmp4` also `"part"` (`init`, `key`
+/// or `delta`) with `"mime"` on `init` (`video/mp4; codecs="avc1.64001f"`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 #[schemars(deny_unknown_fields)]
@@ -3779,12 +3780,22 @@ impl FrameSummary {
                 height,
                 format,
                 frame,
-            } => serde_json::json!({
-                "width": width,
-                "height": height,
-                "format": format.name(),
-                "bytes": frame.len(),
-            }),
+                part,
+            } => {
+                let mut v = serde_json::json!({
+                    "width": width,
+                    "height": height,
+                    "format": format.name(),
+                    "bytes": frame.len(),
+                });
+                // `"part"`, and `"mime"` beside it on an init.
+                if let Some(part) = part
+                    && let Ok(serde_json::Value::Object(fields)) = serde_json::to_value(part)
+                {
+                    v.as_object_mut().expect("an object").extend(fields);
+                }
+                v
+            }
             Payload::Ts {
                 container,
                 gap,
@@ -9498,7 +9509,7 @@ async fn stream_tail(
     limit("max_frames", max, TAIL_MAX_FRAMES)?;
     limit("timeout_ms", timeout_ms, TAIL_MAX_TIMEOUT_MS)?;
     let bus = node.bus();
-    let Some(mut rx) = bus.subscribe(&stream) else {
+    let Some((init, mut rx)) = bus.subscribe_with_init(&stream) else {
         let mut known: Vec<String> = bus.list().into_iter().map(|s| s.id.0).collect();
         known.sort();
         return Err(OpError::Unknown {
@@ -9507,7 +9518,8 @@ async fn stream_tail(
             known,
         });
     };
-    let mut out = Vec::new();
+    // A compressed video stream's kept init comes first.
+    let mut out: Vec<FrameSummary> = init.iter().map(FrameSummary::from_frame).collect();
     let mut missed = 0u64;
     let deadline =
         tokio::time::Instant::now() + std::time::Duration::from_millis(timeout_ms as u64);

@@ -32,12 +32,15 @@ pub enum Payload {
     },
     /// One image. `frame` holds `width × height × 3` bytes for `rgb8`, `width × height` for
     /// `gray8`, or a PNG file (any non-zero length) for `png`; the bus refuses a frame whose
-    /// body does not fit (see [`VideoFormat::check_body`]).
+    /// body does not fit (see [`VideoFormat::check_body`]). `part` is which piece of a
+    /// compressed stream the frame is (see [`VideoPart`]); `None` for a picture whole in
+    /// itself.
     Video {
         width: u32,
         height: u32,
         format: VideoFormat,
         frame: Arc<[u8]>,
+        part: Option<VideoPart>,
     },
     Ts {
         container: TransportContainer,
@@ -132,6 +135,20 @@ impl LinkType {
     }
 }
 
+/// Which piece of a compressed video stream a [`Payload::Video`] frame is: written into
+/// the frame's summary as `"part"` (with `"mime"` beside it on `init`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case", tag = "part")]
+pub enum VideoPart {
+    /// The initialisation segment, which a player needs before any fragment; `mime` is
+    /// the type with codecs a browser's player takes (`video/mp4; codecs="avc1.64001f"`).
+    Init { mime: String },
+    /// A fragment that starts with a key picture: a player can begin here.
+    Key,
+    /// A fragment that needs the ones before it, back to a key one.
+    Delta,
+}
+
 /// How a [`Payload::Video`] frame's bytes are laid out.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -142,28 +159,34 @@ pub enum VideoFormat {
     Gray8,
     /// A PNG file; the header's dimensions are the frame's.
     Png,
+    /// A JPEG file; the header's dimensions are the frame's.
     Jpeg,
+    /// A piece of fragmented MP4 (see [`VideoPart`]): an initialisation segment or one
+    /// fragment of compressed pictures, `width × height` being the pictures' size.
+    Fmp4,
 }
 
 impl VideoFormat {
-    /// The wire name: `rgb8`, `gray8` or `png`.
+    /// The wire name: `rgb8`, `gray8`, `png`, `jpeg` or `fmp4`.
     pub fn name(self) -> &'static str {
         match self {
             VideoFormat::Rgb8 => "rgb8",
             VideoFormat::Gray8 => "gray8",
             VideoFormat::Png => "png",
             VideoFormat::Jpeg => "jpeg",
+            VideoFormat::Fmp4 => "fmp4",
         }
     }
 
     /// Check that a body of `len` bytes fits `width × height` in this format: exactly
-    /// `width × height × 3` (rgb8) or `width × height` (gray8), any non-zero length for png.
+    /// `width × height × 3` (rgb8) or `width × height` (gray8), any non-zero length for png,
+    /// jpeg and fmp4.
     pub fn check_body(self, width: u32, height: u32, len: usize) -> Result<(), String> {
         let pixels = u64::from(width) * u64::from(height);
         let want = match self {
             VideoFormat::Rgb8 => pixels * 3,
             VideoFormat::Gray8 => pixels,
-            VideoFormat::Png | VideoFormat::Jpeg => {
+            VideoFormat::Png | VideoFormat::Jpeg | VideoFormat::Fmp4 => {
                 return if len > 0 {
                     Ok(())
                 } else {
@@ -252,6 +275,9 @@ pub struct StreamBus {
     streams: RwLock<HashMap<StreamId, (StreamInfo, broadcast::Sender<Frame>)>>,
     feeds: RwLock<HashMap<SourceId, StreamId>>,
     unfed: RwLock<HashSet<StreamId>>,
+    /// Each compressed video stream's newest `init` frame, given first to a new subscriber
+    /// ([`StreamBus::subscribe_with_init`]); nothing else is kept.
+    inits: RwLock<HashMap<StreamId, Frame>>,
 }
 
 impl StreamBus {
@@ -262,6 +288,7 @@ impl StreamBus {
             streams: RwLock::new(HashMap::new()),
             feeds: RwLock::new(HashMap::new()),
             unfed: RwLock::new(HashSet::new()),
+            inits: RwLock::new(HashMap::new()),
         }
     }
 
@@ -323,7 +350,10 @@ impl StreamBus {
 
     /// Publish to subscribers. Frames for unregistered streams and sends with
     /// no subscribers are dropped silently; frames whose kind differs from the
-    /// registered stream's are dropped and counted in [`StreamBus::dropped`].
+    /// registered stream's are dropped and counted in [`StreamBus::dropped`], as is a video
+    /// frame whose `part` does not go with its format (an `fmp4` frame has one, no other
+    /// does). An `init` frame is kept as the stream's newest, and a video frame of another
+    /// format forgets the kept one: the stream has moved to whole pictures.
     pub fn publish(&self, frame: Frame) {
         // Lock order is feeds, then streams (as in `register_feed`).
         let feeds = self.feeds.read().unwrap();
@@ -351,10 +381,28 @@ impl StreamBus {
                 height,
                 format,
                 frame: body,
+                part,
             } = &frame.payload
-                && format.check_body(*width, *height, body.len()).is_err()
             {
-                self.dropped.fetch_add(1, Ordering::Relaxed);
+                if format.check_body(*width, *height, body.len()).is_err()
+                    || (*format == VideoFormat::Fmp4) != part.is_some()
+                {
+                    self.dropped.fetch_add(1, Ordering::Relaxed);
+                    return;
+                }
+                // Kept and sent under one lock, which `subscribe_with_init` takes too: a
+                // subscriber either finds this init kept or receives it, never neither.
+                let mut inits = self.inits.write().unwrap();
+                match part {
+                    Some(VideoPart::Init { .. }) => {
+                        inits.insert(frame.stream.clone(), frame.clone());
+                    }
+                    Some(_) => {}
+                    None => {
+                        inits.remove(&frame.stream);
+                    }
+                }
+                let _ = tx.send(frame);
                 return;
             }
             if frame.kind == StreamKind::Event {
@@ -391,6 +439,7 @@ impl StreamBus {
         self.streams.write().unwrap().remove(id);
         self.unfed.write().unwrap().remove(id);
         self.feeds.write().unwrap().retain(|_, f| f != id);
+        self.inits.write().unwrap().remove(id);
     }
 
     pub fn subscribe(&self, id: &StreamId) -> Option<broadcast::Receiver<Frame>> {
@@ -399,6 +448,20 @@ impl StreamBus {
             .unwrap()
             .get(id)
             .map(|(_, tx)| tx.subscribe())
+    }
+
+    /// The stream's newest `init` frame, if it has had one (and has not moved to whole
+    /// pictures since), and a receiver of what is published after it; `None` if the stream
+    /// is not registered. A compressed video stream's subscriber starts on the init without
+    /// asking the job for one.
+    pub fn subscribe_with_init(
+        &self,
+        id: &StreamId,
+    ) -> Option<(Option<Frame>, broadcast::Receiver<Frame>)> {
+        let streams = self.streams.read().unwrap();
+        let (_, tx) = streams.get(id)?;
+        let inits = self.inits.read().unwrap();
+        Some((inits.get(id).cloned(), tx.subscribe()))
     }
 
     /// Live subscribers of a registered stream; `None` if it is not registered.
@@ -620,6 +683,7 @@ mod tests {
                     height: 2,
                     format,
                     frame: Arc::from(vec![0u8; len]),
+                    part: None,
                 },
             )
         };
@@ -638,6 +702,116 @@ mod tests {
         for _ in 0..3 {
             assert!(rx.recv().await.is_ok());
         }
+    }
+
+    /// A 4 x 2 video frame on `id` of `format` with `part`, its body 8 bytes of `fill`.
+    fn part_frame(id: &StreamId, format: VideoFormat, part: Option<VideoPart>, fill: u8) -> Frame {
+        Frame::new(
+            id.clone(),
+            prov("s"),
+            Payload::Video {
+                width: 4,
+                height: 2,
+                format,
+                frame: Arc::from(vec![fill; 8]),
+                part,
+            },
+        )
+    }
+
+    fn init() -> VideoPart {
+        VideoPart::Init {
+            mime: "video/mp4; codecs=\"avc1.64001f\"".into(),
+        }
+    }
+
+    fn body_of(f: &Frame) -> (u8, Option<VideoPart>) {
+        let Payload::Video { frame, part, .. } = &f.payload else {
+            panic!("not video")
+        };
+        (frame[0], part.clone())
+    }
+
+    #[tokio::test]
+    async fn the_bus_keeps_the_newest_init_for_a_late_subscriber() {
+        let bus = StreamBus::new(8);
+        let id = bus.register(StreamKind::Video, prov("s"));
+        // Nothing kept before the stream has had an init.
+        let (kept, _rx) = bus.subscribe_with_init(&id).unwrap();
+        assert!(kept.is_none());
+        bus.publish(part_frame(&id, VideoFormat::Fmp4, Some(init()), 1));
+        bus.publish(part_frame(&id, VideoFormat::Fmp4, Some(VideoPart::Key), 2));
+        bus.publish(part_frame(&id, VideoFormat::Fmp4, Some(init()), 3));
+        bus.publish(part_frame(
+            &id,
+            VideoFormat::Fmp4,
+            Some(VideoPart::Delta),
+            4,
+        ));
+        let (kept, mut rx) = bus.subscribe_with_init(&id).unwrap();
+        assert_eq!(body_of(&kept.expect("the newest init")).0, 3);
+        // Only what comes after is in the receiver: the init is not sent twice.
+        assert!(rx.try_recv().is_err());
+        bus.publish(part_frame(&id, VideoFormat::Fmp4, Some(VideoPart::Key), 5));
+        assert_eq!(body_of(&rx.recv().await.unwrap()).0, 5);
+        // A stream that moves to whole pictures forgets its init: a late subscriber
+        // starts on those.
+        bus.publish(part_frame(&id, VideoFormat::Jpeg, None, 6));
+        assert!(bus.subscribe_with_init(&id).unwrap().0.is_none());
+        assert!(bus.subscribe_with_init(&StreamId::new()).is_none());
+        assert_eq!(bus.dropped(), 0);
+    }
+
+    #[tokio::test]
+    async fn an_fmp4_frame_without_a_part_is_refused() {
+        let bus = StreamBus::new(8);
+        let id = bus.register(StreamKind::Video, prov("s"));
+        let mut rx = bus.subscribe(&id).unwrap();
+        bus.publish(part_frame(&id, VideoFormat::Fmp4, None, 1));
+        // And an empty fragment.
+        bus.publish(Frame::new(
+            id.clone(),
+            prov("s"),
+            Payload::Video {
+                width: 4,
+                height: 2,
+                format: VideoFormat::Fmp4,
+                frame: Arc::from(Vec::new()),
+                part: Some(VideoPart::Key),
+            },
+        ));
+        assert_eq!(bus.dropped(), 2);
+        assert!(rx.try_recv().is_err());
+        bus.publish(part_frame(&id, VideoFormat::Fmp4, Some(VideoPart::Key), 2));
+        assert_eq!(
+            body_of(&rx.recv().await.unwrap()),
+            (2, Some(VideoPart::Key))
+        );
+        assert_eq!(VideoFormat::Fmp4.name(), "fmp4");
+    }
+
+    #[tokio::test]
+    async fn a_part_on_a_jpeg_frame_is_refused() {
+        let bus = StreamBus::new(8);
+        let id = bus.register(StreamKind::Video, prov("s"));
+        let mut rx = bus.subscribe(&id).unwrap();
+        bus.publish(part_frame(&id, VideoFormat::Jpeg, Some(VideoPart::Key), 1));
+        bus.publish(part_frame(&id, VideoFormat::Gray8, Some(init()), 2));
+        assert_eq!(bus.dropped(), 2);
+        assert!(rx.try_recv().is_err());
+        // Nor is an init kept from a frame the bus refused.
+        assert!(bus.subscribe_with_init(&id).unwrap().0.is_none());
+    }
+
+    #[tokio::test]
+    async fn unregister_forgets_the_init() {
+        let bus = StreamBus::new(8);
+        let id = bus.register(StreamKind::Video, prov("s"));
+        bus.publish(part_frame(&id, VideoFormat::Fmp4, Some(init()), 1));
+        assert!(bus.subscribe_with_init(&id).unwrap().0.is_some());
+        bus.unregister(&id);
+        assert!(bus.subscribe_with_init(&id).is_none());
+        assert!(bus.inits.read().unwrap().is_empty());
     }
 
     #[test]

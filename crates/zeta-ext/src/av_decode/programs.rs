@@ -1,12 +1,12 @@
 //! The lifecycle of a service's two programs: start, feed, finish, stop and restart.
 use super::inbox::{Inbox, Part, write_stdin};
-use super::pace::{pictures, sound};
+use super::pace::{pictures, pieces, sound, thumbs};
 use super::{Clock, InputDrops};
-use crate::av_rows::sound_args;
+use crate::av_rows::{sound_args, thumb_args};
 use crate::pacer::SharedPacer;
 use crate::proc;
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 use tokio::net::TcpListener;
 use tokio::sync::broadcast;
@@ -18,14 +18,27 @@ use zeta_core::types::StreamId;
 
 /// How long a program being restarted may take to release what it has.
 const RESTART_DRAIN: Duration = Duration::from_secs(3);
+/// How long the thumbnails may go on after the picture's own output has ended.
+const THUMB_END: Duration = Duration::from_secs(1);
+
+/// The picture program of a service: its arguments (the row's, without the thumbnail's),
+/// whether its output is compressed (`fmp4`) or whole JPEG pictures, and its two streams.
+pub(super) struct PictureRun {
+    pub(super) args: Vec<String>,
+    pub(super) fmp4: bool,
+    pub(super) out: StreamId,
+    pub(super) thumb: StreamId,
+}
 
 /// What every run of the service's programs shares.
 pub(super) struct Service {
     pub(super) executable: std::path::PathBuf,
     /// The decoder's `av` file, whose `sound` arguments the sound program runs.
     pub(super) av: Arc<AvFile>,
-    /// The picture program's arguments and output.
-    pub(super) picture: Option<(Vec<String>, StreamId)>,
+    /// The picture program. A later change of row or step replaces it and restarts the
+    /// picture's program alone: the new program's reader publishes its own init, then goes
+    /// on from a key piece, on the same streams.
+    pub(super) picture: Option<PictureRun>,
     /// The sound's track (its PID) and output; its program's arguments are made at each
     /// start, with that start's output address.
     pub(super) sound: Option<(u16, StreamId)>,
@@ -33,6 +46,8 @@ pub(super) struct Service {
     pub(super) clock: Clock,
     pub(super) pacer: SharedPacer,
     pub(super) drops: Arc<InputDrops>,
+    /// Compressed pieces held back until a key one.
+    pub(super) held: Arc<AtomicU64>,
 }
 
 /// One run of one of the service's programs: the process, the writer that feeds its stdin
@@ -100,19 +115,55 @@ impl Service {
     }
 
     /// Starts the picture's program and its reader; `None` for a service without pictures.
-    fn spawn_picture(&self) -> Result<Option<Program>, StageError> {
-        let Some((args, out)) = &self.picture else {
+    /// The file's `thumb` arguments follow the row's as a second output, read from a fresh
+    /// loopback listener; the thumbnails end with the picture's output, or within
+    /// [`THUMB_END`] of it, and their failure is logged, never the picture's.
+    async fn spawn_picture(&self) -> Result<Option<Program>, StageError> {
+        let Some(picture) = &self.picture else {
             return Ok(None);
         };
-        let (bus, out, clock, pacer) = (
+        let mut args = picture.args.clone();
+        let thumb = if self.av.thumb.is_empty() {
+            None
+        } else {
+            let listener = TcpListener::bind("127.0.0.1:0").await.map_err(failed)?;
+            let address = listener.local_addr().map_err(failed)?.to_string();
+            args.extend(thumb_args(&self.av, &address));
+            Some((listener, picture.thumb.clone()))
+        };
+        let (bus, out, clock, pacer, held, fmp4) = (
             self.bus.clone(),
-            out.clone(),
+            picture.out.clone(),
             self.clock.clone(),
             self.pacer.clone(),
+            self.held.clone(),
+            picture.fmp4,
         );
-        self.spawn(Part::Picture, args, move |proc| {
+        self.spawn(Part::Picture, &args, move |proc| {
             let stdout = proc.child.stdout.take().unwrap();
-            tokio::spawn(pictures(stdout, bus, out, clock, pacer))
+            tokio::spawn(async move {
+                let thumbs = thumb.map(|(listener, to)| {
+                    proc::AbortOnDrop(tokio::spawn(thumbs(
+                        listener,
+                        bus.clone(),
+                        to,
+                        clock.clone(),
+                    )))
+                });
+                let read = if fmp4 {
+                    pieces(stdout, bus, out, clock, pacer, held).await
+                } else {
+                    pictures(stdout, bus, out, clock, pacer).await
+                };
+                if let Some(mut thumbs) = thumbs {
+                    match tokio::time::timeout(THUMB_END, &mut thumbs.0).await {
+                        Ok(Ok(Err(e))) => eprintln!("[av_decode] thumbnails: {e}"),
+                        Err(_) => eprintln!("[av_decode] thumbnails went on past the picture"),
+                        Ok(_) => {}
+                    }
+                }
+                read
+            })
         })
         .map(Some)
     }
@@ -140,7 +191,7 @@ impl Service {
 
     pub(super) async fn start(&self) -> Result<Programs, StageError> {
         Ok(Programs {
-            picture: self.spawn_picture()?,
+            picture: self.spawn_picture().await?,
             sound: self.spawn_sound().await?,
         })
     }

@@ -927,3 +927,171 @@ fn graph_put_naming_adsb_decode_loads() {
     assert_eq!(ev["summary"], "ABCDEF ZETA1", "{ev}");
     assert_eq!(adsb_status(&serve, &id)["status"], "running");
 }
+
+const MUX_SECRET: &str = "resume-service-row-secret-0123";
+const MUX_HZ: u64 = 100_000_000;
+/// The picture width of the operator's row, whatever the service asks for.
+const NARROW: u64 = 200;
+
+/// `zeta serve` on `dir` with source `mux` (8 MHz of nothing: the stand-in multiplex drops
+/// its IQ), a handler `ts_fake` running zeta-ext's `fake_ts` as a `dvbt_decode` (as ui.rs's
+/// `fake_handlers` does), and an operator's `av` file adding the row `narrow`: the `jpeg`
+/// row at a fixed 200 pixels wide.
+fn mux_serve(dir: &Path) -> common::ServeProc {
+    let iq = vec![num_complex::Complex::new(0.0f32, 0.0); 800_000];
+    let meta = zeta_dsp::fixtures::write_fixture(dir, "mux", &iq, 8_000_000, MUX_HZ);
+    let handlers = dir.join("handlers");
+    std::fs::create_dir_all(&handlers).unwrap();
+    let onair: serde_json::Value =
+        serde_json::from_str(include_str!("../../../handlers/onair.json")).unwrap();
+    let mut dvbt = onair["modes"]["dvbt_decode"].clone();
+    dvbt["args"] = serde_json::json!(["--ts-port", "$ts_port"]);
+    dvbt["input"]["rate_hz"] = serde_json::json!(8_000_000);
+    let ts_fake = serde_json::json!({
+        "id": "ts_fake", "name": "Stand-in multiplex", "programs": ["fake_ts"],
+        "install": {"url": "https://example.invalid/ts_fake"},
+        "modes": {"dvbt_decode": dvbt}
+    });
+    std::fs::write(handlers.join("ts_fake.json"), ts_fake.to_string()).unwrap();
+    let mut narrow = zeta_core::modes::av_file::builtin()
+        .row("jpeg")
+        .unwrap()
+        .clone();
+    narrow.name = "narrow".into();
+    narrow.proven = false;
+    for arg in &mut narrow.picture {
+        *arg = arg.replace("scale=$width:", &format!("scale={NARROW}:"));
+    }
+    let mine = serde_json::json!({
+        "id": "mine", "name": "Mine", "kind": "av", "pipelines": [narrow]
+    });
+    std::fs::write(handlers.join("mine.json"), mine.to_string()).unwrap();
+    let fake_ts = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../zeta-ext/tests/fake_ts")
+        .canonicalize()
+        .unwrap();
+    let src = format!("mux={}", meta.display());
+    common::ServeProc::start_env(
+        dir,
+        MUX_SECRET,
+        &[
+            "--source-file",
+            &src,
+            "--handlers-dir",
+            handlers.to_str().unwrap(),
+        ],
+        &[
+            ("ZETA_HANDLER_FAKE_TS", fake_ts.to_str().unwrap()),
+            ("ZETA_HANDLER_ONAIR_RX", "/nonexistent/zeta-test/onair-rx"),
+        ],
+    )
+}
+
+async fn mux_op(c: &zeta_client::NodeClient, v: serde_json::Value) -> serde_json::Value {
+    match c.apply_value(v.clone()).await.expect("the node answers") {
+        Ok(r) => r["value"].clone(),
+        Err(e) => panic!("{v} refused: {e}"),
+    }
+}
+
+/// Polls `check` every 200 ms for up to `secs` seconds; its first `Some`.
+async fn until<T, F: std::future::Future<Output = Option<T>>>(
+    secs: u64,
+    what: &str,
+    mut check: impl FnMut() -> F,
+) -> T {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(secs);
+    loop {
+        if let Some(t) = check().await {
+            return t;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "{what}");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+}
+
+/// The width of a picture on `job`'s picture stream (its video stream with no role), once
+/// one comes.
+async fn picture_width(c: &zeta_client::NodeClient, job: &str) -> Option<u64> {
+    let streams = mux_op(c, serde_json::json!({"op": "stream_list"})).await;
+    let stream =
+        streams.as_array()?.iter().find(|s| {
+            s["kind"] == "video" && s["role"].is_null() && s["provenance"]["job"] == job
+        })?["id"]
+            .clone();
+    let tail = mux_op(
+        c,
+        serde_json::json!({"op": "stream_tail", "stream": stream, "max_frames": 1,
+                           "timeout_ms": 2000}),
+    )
+    .await;
+    tail["frames"].as_array()?.first()?["payload"]["width"].as_u64()
+}
+
+/// Plan 50: the node fills the decoder's rows, the operator's among them, before it resumes
+/// the jobs it saved (`node_setup::load_modes` sets the modes handle the `av_decode` stage
+/// reads before `open_with` resumes), so a saved service job naming an operator's row
+/// starts on that row again: before the rows were there it would fail, its row unknown.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_resumed_service_job_starts_on_an_operators_row() {
+    if zeta_ext::proc::find_handler(&["ffmpeg".into()]).is_none() {
+        eprintln!("skipped: ffmpeg is not installed");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let mut serve = mux_serve(dir.path());
+    let c = zeta_client::NodeClient::new(&serve.url, MUX_SECRET).unwrap();
+    let mux = mux_op(
+        &c,
+        serde_json::json!({"op": "job_start", "kind": "dvbt_decode", "source": "mux",
+            "center_hz": MUX_HZ, "bandwidth_hz": 7_680_000, "deviation_hz": null,
+            "sideband": null, "elastic": false, "replace": [], "handler": "ts_fake"}),
+    )
+    .await;
+    let mux = mux.as_str().unwrap().to_string();
+    until(20, "the multiplex lists its services", || async {
+        let jobs = mux_op(&c, serde_json::json!({"op": "job_list"})).await;
+        let job = jobs
+            .as_array()?
+            .iter()
+            .find(|j| j["id"] == mux.as_str())?
+            .clone();
+        job["context"]["ts"]["services"]
+            .as_array()?
+            .first()
+            .map(|_| ())
+    })
+    .await;
+    let service = mux_op(
+        &c,
+        serde_json::json!({"op": "job_attach", "kind": "service", "job": mux,
+            "service": "ZETA TEST 1", "sound": null, "language": null, "stream": null,
+            "picture": {"width": 640, "rate": "full", "pipeline": "narrow"}}),
+    )
+    .await;
+    let service = service.as_str().unwrap().to_string();
+    let width = until(20, "a picture before the restart", || {
+        picture_width(&c, &service)
+    })
+    .await;
+    assert_eq!(width, NARROW);
+    assert!(serve.terminate(Duration::from_secs(15)).is_some());
+    drop(serve);
+
+    let serve = mux_serve(dir.path());
+    let c = zeta_client::NodeClient::new(&serve.url, MUX_SECRET).unwrap();
+    let width = until(30, "a picture after the restart", || {
+        picture_width(&c, &service)
+    })
+    .await;
+    assert_eq!(width, NARROW, "the resumed job runs the operator's row");
+    let jobs = mux_op(&c, serde_json::json!({"op": "job_list"})).await;
+    let record = jobs
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|j| j["id"] == service.as_str())
+        .unwrap()
+        .clone();
+    assert_eq!(record["state"]["status"], "running", "{record}");
+}

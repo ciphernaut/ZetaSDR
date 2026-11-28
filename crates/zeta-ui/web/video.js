@@ -225,10 +225,11 @@ const make = (tag, cls) => Object.assign(document.createElement(tag), { classNam
 const mhz = (job) => (job.tuning ? `${(job.tuning.center_hz / 1e6).toFixed(3)} MHz` : "?");
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-// The id of the first GET /streams entry of `kind` whose provenance passes `match`, or null.
+// The id of the first GET /streams entry of `kind` with no role whose provenance passes
+// `match`, or null: a stream with a role (a service's `thumb`) is not the job's own.
 async function streamWhere(api, kind, match) {
   const list = await api.streams();
-  const s = list.find((x) => x.kind === kind && x.provenance && match(x.provenance));
+  const s = list.find((x) => x.kind === kind && (x.role ?? null) === null && x.provenance && match(x.provenance));
   return s ? s.id : null;
 }
 const videoOf = (api, jobId) => streamWhere(api, "video", (p) => p.job === jobId);

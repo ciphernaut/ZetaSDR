@@ -1,5 +1,6 @@
 //! Video frames for the websocket: a box-filter downscaler, a PNG encoder and the three
-//! delivery profiles. No raw frame goes over the wire; every video body is a PNG.
+//! delivery profiles. No raw frame goes over the wire; every video body is a PNG, or a JPEG
+//! or a piece of fragmented MP4 as the stream carries it.
 
 use zeta_core::stream::VideoFormat;
 
@@ -125,10 +126,9 @@ pub fn encode_png(bytes: &[u8], width: u32, height: u32, channels: u8) -> Result
     Ok(out)
 }
 
-/// A frame as a PNG body for `profile`: a png input passes through unscaled; gray8 and
-/// rgb8 wider than the profile's width are scaled to it (the height divided by its
-/// `height_div`) and encoded. Returns the body and
-/// its dimensions.
+/// A frame as a PNG body for `profile`: a png input passes through unscaled; gray8, rgb8
+/// and jpeg wider than the profile's width are scaled to it (the height divided by its
+/// `height_div`) and encoded; fmp4 is refused. Returns the body and its dimensions.
 pub fn encode_frame(
     width: u32,
     height: u32,
@@ -138,6 +138,9 @@ pub fn encode_frame(
 ) -> Result<(Vec<u8>, u32, u32), String> {
     format.check_body(width, height, body.len())?;
     let channels = match format {
+        VideoFormat::Fmp4 => {
+            return Err("fmp4 is compressed video, sent as it is: no still is made of it".into());
+        }
         VideoFormat::Png => return Ok((body.to_vec(), width, height)),
         VideoFormat::Jpeg => {
             let mut decoder = jpeg_decoder::Decoder::new(body);

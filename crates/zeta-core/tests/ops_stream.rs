@@ -94,6 +94,7 @@ fn frame_summary_for_video_carries_dimensions() {
             height: 2,
             format: VideoFormat::Rgb8,
             frame: Arc::from(vec![0u8; 24]),
+            part: None,
         },
     );
     let s = FrameSummary::from_frame(&frame);
@@ -102,6 +103,28 @@ fn frame_summary_for_video_carries_dimensions() {
         s.payload,
         serde_json::json!({"width": 4, "height": 2, "format": "rgb8", "bytes": 24})
     );
+    // A compressed stream's pieces name their part, and an init its MIME type.
+    use zeta_core::stream::VideoPart;
+    let piece = |part| {
+        let mut f = frame.clone();
+        f.payload = Payload::Video {
+            width: 640,
+            height: 360,
+            format: VideoFormat::Fmp4,
+            frame: Arc::from(vec![0u8; 9]),
+            part: Some(part),
+        };
+        FrameSummary::from_frame(&f).payload
+    };
+    let mime = "video/mp4; codecs=\"avc1.64001f\"";
+    assert_eq!(
+        piece(VideoPart::Init { mime: mime.into() }),
+        serde_json::json!({"width": 640, "height": 360, "format": "fmp4", "bytes": 9,
+                           "part": "init", "mime": mime})
+    );
+    assert_eq!(piece(VideoPart::Key)["part"], "key");
+    assert_eq!(piece(VideoPart::Delta)["part"], "delta");
+    assert!(piece(VideoPart::Delta).get("mime").is_none());
 }
 
 #[test]

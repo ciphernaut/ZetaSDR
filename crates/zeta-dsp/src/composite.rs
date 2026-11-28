@@ -1343,6 +1343,7 @@ impl Stage for CompositeDecodeStage {
                         height: field.height,
                         format: VideoFormat::Gray8,
                         frame: field.luma.into(),
+                        part: None,
                     },
                 ));
             }

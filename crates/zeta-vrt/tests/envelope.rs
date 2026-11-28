@@ -75,6 +75,7 @@ fn video(width: u32, height: u32, format: zeta_core::stream::VideoFormat, body: 
         height,
         format,
         frame: Arc::from(body),
+        part: None,
     })
 }
 
@@ -89,6 +90,25 @@ fn a_video_frame_roundtrips_with_its_body() {
         json!({"width":4,"height":2,"format":"gray8","bytes":8})
     );
     assert_eq!(body, px);
+}
+
+#[test]
+fn an_fmp4_piece_goes_whole_with_its_part() {
+    use zeta_core::stream::{VideoFormat, VideoPart};
+    let body = vec![7u8; 12];
+    let f = frame(Payload::Video {
+        width: 640,
+        height: 360,
+        format: VideoFormat::Fmp4,
+        frame: Arc::from(body.clone()),
+        part: Some(VideoPart::Key),
+    });
+    let (h, got) = parse_envelope(&envelope(&f).unwrap()).unwrap();
+    assert_eq!(
+        h.payload,
+        json!({"width":640,"height":360,"format":"fmp4","bytes":12,"part":"key"})
+    );
+    assert_eq!(got, body);
 }
 
 #[test]

@@ -109,6 +109,17 @@ pub fn sound_args(file: &AvFile, pid: u16, address: &str) -> Vec<String> {
     args
 }
 
+/// The thumbnail output's arguments, its output at `address` (a loopback `host:port`):
+/// the file's `thumb` with `$thumb_address` filled, to follow the picture's own output as a
+/// second output of the picture program. Empty when the file has no `thumb`.
+pub fn thumb_args(file: &AvFile, address: &str) -> Vec<String> {
+    // The file was checked at load: `$thumb_address` is its thumb's only placeholder.
+    file.thumb
+        .iter()
+        .map(|a| a.replace("$thumb_address", address))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -261,5 +272,50 @@ mod tests {
         row.input.remove("*");
         let e = picture_args(&row, "mpeg2video", None, &step).unwrap_err();
         assert!(e.contains("mpeg2video"), "{e}");
+    }
+
+    #[test]
+    fn the_thumb_follows_the_picture_at_its_address() {
+        let thumb = thumb_args(av_file::builtin(), "127.0.0.1:40124");
+        assert_eq!(&thumb[..2], ["-map", "0:v:0"]);
+        assert_eq!(thumb.last().unwrap(), "tcp://127.0.0.1:40124");
+        assert!(thumb.windows(2).any(|w| w == ["-f", "mpjpeg"]), "{thumb:?}");
+        assert!(thumb.iter().all(|a| !a.contains('$')), "{thumb:?}");
+    }
+
+    #[test]
+    fn the_compressed_rows_ask_for_a_key_each_second_and_no_reordering() {
+        let av = av_file::builtin();
+        for (name, encoder) in [("x264", "libx264"), ("vp9", "libvpx-vp9")] {
+            let row = av.row(name).unwrap();
+            assert!(
+                matches!(&row.output, av_file::AvOutput::Fmp4 { .. }),
+                "{name}"
+            );
+            let args = picture_args(row, "h264", None, &at(PictureRate::Half)).unwrap();
+            let after = |flag: &str| {
+                let at = args.iter().position(|a| a == flag).unwrap_or_else(|| {
+                    panic!("{name}: no {flag} in {args:?}");
+                });
+                args[at + 1].as_str()
+            };
+            assert_eq!(after("-c:v"), encoder);
+            assert_eq!(after("-g"), "25");
+            assert_eq!(after("-b:v"), "800000");
+            assert!(after("-vf").ends_with(",select=not(mod(n\\,2))"), "{name}");
+            assert!(
+                after("-movflags").starts_with("frag_every_frame+"),
+                "{name}"
+            );
+            assert_eq!(args.last().unwrap(), "pipe:1");
+        }
+        let x264 = picture_args(av.row("x264").unwrap(), "", None, &at(PictureRate::Full));
+        assert!(x264.unwrap().windows(2).any(|w| w == ["-bf", "0"]));
+        let vp9 = picture_args(av.row("vp9").unwrap(), "", None, &at(PictureRate::Full));
+        assert!(
+            vp9.unwrap()
+                .windows(2)
+                .any(|w| w == ["-lag-in-frames", "0"])
+        );
     }
 }

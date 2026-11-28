@@ -482,6 +482,7 @@ async fn stream_save_writes_the_first_video_frame() {
                         height: 8,
                         format: VideoFormat::Gray8,
                         frame: Arc::from(pixels.clone()),
+                        part: None,
                     },
                 ));
                 tokio::time::sleep(Duration::from_millis(50)).await;
