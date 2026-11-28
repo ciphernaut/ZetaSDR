@@ -792,9 +792,10 @@ async fn a_client_on_a_slow_link_is_skipped_to_a_key() {
     );
     // What the client is behind by is what the node holds for it (at most two seconds of
     // pieces) and what the two kernels' socket buffers hold, which the node cannot see: the
-    // send buffer grows to `net.ipv4.tcp_wmem`'s largest (16 MiB on the field host, about
-    // 1.5 s of these pieces). Before the fix nothing let go until the bus lagged (256
-    // pieces, ten seconds), and the client was never told within the run.
+    // send buffer grows to `net.ipv4.tcp_wmem`'s largest (this host's setting; 16 MiB, about
+    // 1.5 s of these pieces, where this bound was set), so the bound below depends on it.
+    // Before the fix nothing let go until the bus lagged (256 pieces, ten seconds), and the
+    // client was never told within the run.
     assert!(told < Duration::from_secs(6), "told only after {told:?}");
     assert_eq!(after_lag, ["init", "key"]);
     assert!(
@@ -914,4 +915,117 @@ async fn thumb_on_a_compressed_stream_is_closed_with_the_reason() {
     assert_eq!(closed(next(&mut ws, Duration::from_secs(5)).await), reason);
     drop(ws);
     ts.stop().await;
+}
+
+/// The next message as a piece's `(part, n)`, `("lagged", missed)` or `("closed: <reason>",
+/// 0)`.
+async fn next_piece_or_closed(ws: &mut Ws) -> (String, u64) {
+    match next(ws, Duration::from_secs(5)).await {
+        Some(Message::Text(t)) => match serde_json::from_str(&t).unwrap() {
+            WsMessage::Closed { reason } => (format!("closed: {reason}"), 0),
+            WsMessage::Lagged { missed } => ("lagged".to_string(), missed),
+            other => panic!("expected lagged or closed, got {other:?}"),
+        },
+        Some(Message::Binary(b)) => {
+            let (part, n) = piece_of(&b);
+            (part, u64::from(n))
+        }
+        other => panic!("expected a message, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn a_stream_that_ends_sends_what_it_holds_first() {
+    let dir = tempfile::tempdir().unwrap();
+    let ts = spawn(dir.path()).await;
+    let id = video_stream(&ts);
+    let mut ws = connect(&ts, &id.0, "?format=binary").await.unwrap();
+    credit(&mut ws, 100).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    // The last pieces and the stream's end, all while the socket's task cannot run: its
+    // receiver holds them, the end after them.
+    let bus = ts.node.bus();
+    bus.publish(piece(&id, init_part(), 0));
+    bus.publish(piece(&id, VideoPart::Key, 1));
+    for n in 2..=10u32 {
+        bus.publish(piece(&id, VideoPart::Delta, n));
+    }
+    bus.unregister(&id);
+    let mut got = Vec::new();
+    for _ in 0..12 {
+        got.push(next_piece_or_closed(&mut ws).await);
+    }
+    let mut want = vec![("init", 0), ("key", 1)];
+    want.extend((2..=10).map(|n| ("delta", n)));
+    want.push(("closed: stream ended", 0));
+    assert_eq!(got, pieces(&want));
+    drop(ws);
+    ts.stop().await;
+}
+
+#[tokio::test]
+async fn a_stream_that_ends_sends_what_it_holds_while_credit_lasts() {
+    let dir = tempfile::tempdir().unwrap();
+    let ts = spawn(dir.path()).await;
+    let id = video_stream(&ts);
+    let mut ws = connect(&ts, &id.0, "?format=binary").await.unwrap();
+    credit(&mut ws, 4).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let bus = ts.node.bus();
+    bus.publish(piece(&id, init_part(), 0));
+    bus.publish(piece(&id, VideoPart::Key, 1));
+    for n in 2..=10u32 {
+        bus.publish(piece(&id, VideoPart::Delta, n));
+    }
+    bus.unregister(&id);
+    let mut got = Vec::new();
+    for _ in 0..5 {
+        got.push(next_piece_or_closed(&mut ws).await);
+    }
+    // Four credits, four pieces; the rest would wait for credit the stream no longer earns.
+    let want = [("init", 0), ("key", 1), ("delta", 2), ("delta", 3)];
+    let mut want = pieces(&want);
+    want.push(("closed: stream ended".to_string(), 0));
+    assert_eq!(got, want);
+    drop(ws);
+    ts.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_shutdown_is_not_held_by_a_client_taking_pieces() {
+    let dir = tempfile::tempdir().unwrap();
+    let ts = spawn(dir.path()).await;
+    let id = video_stream(&ts);
+    let mut ws = connect_small(&ts, &id.0, "?format=binary").await;
+    credit(&mut ws, 4000).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    // As a_client_on_a_slow_link_is_skipped_to_a_key: the client takes the pieces, but
+    // slower than they come, so the socket always has one to send.
+    let feeder = tokio::spawn({
+        let (node, id) = (ts.node.clone(), id.clone());
+        async move {
+            let mut tick = tokio::time::interval(Duration::from_millis(40));
+            node.bus().publish(big_piece(&id, init_part(), 0, 1000));
+            for n in 1..=1000u32 {
+                tick.tick().await;
+                node.bus()
+                    .publish(big_piece(&id, nth_part(n), n, 256 * 1024));
+            }
+        }
+    });
+    let reader = tokio::spawn(async move {
+        while let Ok(Some(Ok(_))) = tokio::time::timeout(Duration::from_secs(20), ws.next()).await {
+            tokio::time::sleep(Duration::from_millis(150)).await;
+        }
+    });
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    // The server waits for its stream sockets at most twice the send timeout (10 s); a
+    // socket that sees the shutdown is closed in about one send.
+    let start = std::time::Instant::now();
+    ts.stop().await;
+    let took = start.elapsed();
+    feeder.abort();
+    reader.abort();
+    eprintln!("the shutdown took {took:?}");
+    assert!(took < Duration::from_secs(4), "the shutdown took {took:?}");
 }

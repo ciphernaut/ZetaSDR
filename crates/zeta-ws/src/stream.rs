@@ -398,6 +398,8 @@ fn video_message(f: &Frame, profile: &VideoProfile) -> Result<Vec<u8>, String> {
 const BEHIND_NS: u64 = 2_000_000_000;
 /// The most pieces a compressed video socket holds, whatever their spans say.
 const MAX_PIECES: usize = 1024;
+/// The most pieces sent between two looks at the client's messages and the bus.
+const PIECES_PER_PASS: usize = 16;
 
 /// Why a `thumb` socket on a compressed stream is closed.
 pub(crate) const THUMB_ON_FMP4: &str =
@@ -557,6 +559,8 @@ struct Held<'a> {
     latest: Option<Frame>,
     missed: u64,
     thumb: bool,
+    /// The stream has ended: what is held is still sent, while credit lasts.
+    ended: bool,
     bus: &'a StreamBus,
     id: &'a StreamId,
     stats: &'a StatsHandle,
@@ -571,7 +575,8 @@ impl Held<'_> {
         self.stats.video_frames_skipped(n);
     }
 
-    /// Takes what the bus gave the socket; `Some` when the socket must close.
+    /// Takes what the bus gave the socket; `Some` when the socket must close at once. The
+    /// stream's end only marks [`Held::ended`].
     fn take(&mut self, next: Result<Frame, RecvError>) -> Option<Closing> {
         match next {
             Ok(frame) if is_piece(&frame) => {
@@ -602,7 +607,7 @@ impl Held<'_> {
                 };
                 self.skipped(gone);
             }
-            Err(RecvError::Closed) => return Some(("stream ended", close_code::NORMAL)),
+            Err(RecvError::Closed) => self.ended = true,
         }
         None
     }
@@ -610,7 +615,7 @@ impl Held<'_> {
     /// Takes everything the bus has for the socket now, so that what waits is all in
     /// [`Pieces`], where the two-second rule sees it, and not in the receiver.
     fn drain(&mut self, rx: &mut broadcast::Receiver<Frame>) -> Option<Closing> {
-        loop {
+        while !self.ended {
             let next = match rx.try_recv() {
                 Ok(frame) => Ok(frame),
                 Err(TryRecvError::Empty) => return None,
@@ -621,6 +626,15 @@ impl Held<'_> {
                 return Some(closing);
             }
         }
+        None
+    }
+
+    /// Whether the socket has nothing left to send: its stream ended, and what it held is
+    /// sent or there is no credit to send it with.
+    fn done(&self, credit: u32, encoding: bool) -> bool {
+        self.ended
+            && !encoding
+            && (credit == 0 || (self.pieces.queue.is_empty() && self.latest.is_none()))
     }
 }
 
@@ -643,6 +657,11 @@ impl Held<'_> {
 /// `thumb` socket is closed on such a stream, naming the job's thumb stream instead.
 ///
 /// The count goes out as `{"type":"lagged","missed":K}` just before the next frame sent.
+///
+/// The socket looks at the node's shutdown before each piece, and at the client's messages
+/// and the bus after [`PIECES_PER_PASS`] of them, so a client that takes pieces as fast as
+/// they come is still closed at a shutdown, and its credit and Close are still read. When
+/// the stream ends, what is held is still sent while credit lasts; then `stream ended`.
 #[allow(clippy::too_many_arguments)]
 async fn connection_video(
     mut socket: WebSocket,
@@ -669,6 +688,7 @@ async fn connection_video(
         latest: None,
         missed: 0,
         thumb,
+        ended: false,
         bus: &bus,
         id: &id,
         stats: &st.stats,
@@ -677,7 +697,12 @@ async fn connection_video(
     let mut encoding: Option<JoinHandle<Result<Vec<u8>, String>>> = None;
     loop {
         // Pieces go first, in order, and never wait for an encode or an interval.
-        while encoding.is_none() && credit > 0 {
+        let mut sent = 0;
+        while encoding.is_none() && credit > 0 && sent < PIECES_PER_PASS {
+            if st.ws_shutdown.is_cancelled() {
+                close(&mut socket, "node shutting down", close_code::AWAY, limit).await;
+                return;
+            }
             if let Some((reason, code)) = held.drain(&mut rx) {
                 close(&mut socket, reason, code, limit).await;
                 return;
@@ -706,6 +731,7 @@ async fn connection_video(
                 return;
             }
             credit -= 1;
+            sent += 1;
             st.stats.video_frame_sent();
         }
         if encoding.is_none()
@@ -718,8 +744,14 @@ async fn connection_video(
                 video_message(&frame, profile)
             }));
         }
+        if held.done(credit, encoding.is_some()) {
+            close(&mut socket, "stream ended", close_code::NORMAL, limit).await;
+            return;
+        }
         // A frame waits only for the interval: sleep until it is due.
         let waiting = encoding.is_none() && credit > 0 && held.latest.is_some();
+        // Pieces still held after a full pass: back to sending them once the rest is seen.
+        let more = encoding.is_none() && credit > 0 && !held.pieces.queue.is_empty();
         tokio::select! {
             biased;
             () = st.ws_shutdown.cancelled() => {
@@ -754,13 +786,14 @@ async fn connection_video(
                 due_at = Instant::now() + interval;
                 st.stats.video_frame_sent();
             }
-            next = rx.recv() => {
+            next = rx.recv(), if !held.ended => {
                 if let Some((reason, code)) = held.take(next).or_else(|| held.drain(&mut rx)) {
                     close(&mut socket, reason, code, limit).await;
                     return;
                 }
             }
             () = sleep_until(due_at), if waiting => {}
+            () = std::future::ready(()), if more => {}
         }
     }
 }

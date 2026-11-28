@@ -889,10 +889,12 @@ async fn the_compressed_rows_at_half_rate_key_each_second() {
         return;
     }
     // Both encoders also put a key on the fixture's flash each second (a scene cut), so on
-    // this fixture the gaps hold at a two-second interval too (measured: 4 keys at `-g 25`,
-    // 8 at `-g 13` from x264); the interval itself is pinned by `av_rows`' unit test. On a
-    // broadcast without such cuts, these are the gaps the interval alone makes.
-    for row in ["x264", "vp9"] {
+    // this fixture the gaps hold at a two-second interval too; the interval itself is pinned
+    // by `av_rows`' unit test. On a broadcast without such cuts, these are the gaps the
+    // interval alone makes. x264 keys the half-rate interval as well as the cuts (measured:
+    // 8 keys at `-g 13`, 4 at `-g 25`), so at least 6 shows the interval is the halved one;
+    // VP9 keys the cuts alone here (4 either way), so it is held to the gaps.
+    for (row, least) in [("x264", 6), ("vp9", 3)] {
         let run = run_at(1, true, Some(257), Some(row), "half", Feed::SecondBursts).await;
         let keys: Vec<i64> = run
             .pictures
@@ -906,7 +908,7 @@ async fn the_compressed_rows_at_half_rate_key_each_second() {
             (40..=60).contains(&pieces),
             "{row}: {pieces} pieces at half rate"
         );
-        assert!(keys.len() >= 3, "{row}: {} keys", keys.len());
+        assert!(keys.len() >= least, "{row}: {} keys", keys.len());
         for w in keys.windows(2) {
             let apart = w[1] - w[0];
             assert!(
