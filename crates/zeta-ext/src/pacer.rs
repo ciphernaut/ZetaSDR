@@ -17,12 +17,41 @@ pub const OVERFULL: Duration = Duration::from_secs(1);
 /// (a reader woken a few milliseconds late) releases at once rather than re-setting.
 pub const LATE: Duration = Duration::from_millis(20);
 
+/// Why the offset was re-set.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Why {
+    /// A [`Pacer::jump`] before this item.
+    Jump,
+    /// The item was already late: the program fell behind, or its time went back.
+    Dry,
+    /// The item was due more than `hold + OVERFULL` ahead: the program ran ahead. The reader
+    /// drops to the newest key item it can read at once and re-sets on that
+    /// ([`Pacer::reset_on`]).
+    Overfull,
+}
+
 /// When to release an item, in wall nanoseconds since the epoch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Due {
     At(u64),
     /// The offset was re-set first; the item is released at `now + hold`.
-    Reset(u64),
+    Reset {
+        at: u64,
+        why: Why,
+    },
+}
+
+/// What a pacer has counted, for the job's context.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Counts {
+    /// Every re-set after the first item.
+    pub resets: u64,
+    /// Those re-sets where the item was already late.
+    pub dry: u64,
+    /// Restarts of the service's program (a backward clock step), counted by the stage.
+    pub restarts: u64,
+    /// Items an overfull reader discarded on its way to the newest.
+    pub dropped: u64,
 }
 
 #[derive(Debug)]
@@ -30,8 +59,7 @@ pub struct Pacer {
     hold: i128,
     offset_ns: Option<i128>,
     jumped: bool,
-    resets: u64,
-    dry: u64,
+    counts: Counts,
 }
 
 /// One per service, shared by its sound and its picture.
@@ -43,8 +71,7 @@ impl Pacer {
             hold: hold.as_nanos() as i128,
             offset_ns: None,
             jumped: false,
-            resets: 0,
-            dry: 0,
+            counts: Counts::default(),
         }
     }
 
@@ -52,7 +79,7 @@ impl Pacer {
     /// than `hold + OVERFULL` after `now_ns`.
     pub fn due(&mut self, media_ns: u64, now_ns: u64) -> Due {
         let (media, now) = (i128::from(media_ns), i128::from(now_ns));
-        match self.offset_ns {
+        let why = match self.offset_ns {
             Some(offset) => {
                 let due = media + offset;
                 let late = LATE.as_nanos() as i128;
@@ -60,20 +87,29 @@ impl Pacer {
                 if due >= now - late && due <= now + self.hold + over {
                     return Due::At(due.max(0) as u64);
                 }
-                self.resets += 1;
                 if due < now - late {
-                    self.dry += 1;
+                    self.counts.dry += 1;
+                    Why::Dry
+                } else {
+                    Why::Overfull
                 }
             }
-            None if self.jumped => self.resets += 1,
-            None => {
-                self.offset_ns = Some(now + self.hold - media);
-                return Due::At(now_ns.saturating_add(self.hold as u64));
-            }
+            None if self.jumped => Why::Jump,
+            None => return Due::At(self.reset_on(media_ns, now_ns)),
+        };
+        self.counts.resets += 1;
+        Due::Reset {
+            at: self.reset_on(media_ns, now_ns),
+            why,
         }
+    }
+
+    /// Re-sets the offset on this item, counting nothing: it is released at `now + hold`.
+    /// An overfull reader calls it on the newest item it kept.
+    pub fn reset_on(&mut self, media_ns: u64, now_ns: u64) -> u64 {
         self.jumped = false;
-        self.offset_ns = Some(now + self.hold - media);
-        Due::Reset(now_ns.saturating_add(self.hold as u64))
+        self.offset_ns = Some(i128::from(now_ns) + self.hold - i128::from(media_ns));
+        now_ns.saturating_add(self.hold as u64)
     }
 
     /// The timestamps jumped (a `gap` mark, a loss of lock): re-set at the next item.
@@ -83,13 +119,26 @@ impl Pacer {
         }
     }
 
+    /// The service's program was restarted.
+    pub fn count_restart(&mut self) {
+        self.counts.restarts += 1;
+    }
+
+    /// An overfull reader discarded `n` items.
+    pub fn count_dropped(&mut self, n: u64) {
+        self.counts.dropped += n;
+    }
+
     /// `(resets, dry)`: every re-set after the first item, and those of them where the item
     /// was already late (a backward jump counts as late too).
     pub fn counters(&self) -> (u64, u64) {
-        (self.resets, self.dry)
+        (self.counts.resets, self.counts.dry)
+    }
+
+    pub fn counts(&self) -> Counts {
+        self.counts
     }
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -100,7 +149,14 @@ mod tests {
     fn at(due: Due) -> u64 {
         match due {
             Due::At(t) => t,
-            Due::Reset(t) => panic!("expected At, got Reset({t})"),
+            r => panic!("expected At, got {r:?}"),
+        }
+    }
+
+    fn reset(due: Due, expected: Why) -> u64 {
+        match due {
+            Due::Reset { at, why } if why == expected => at,
+            d => panic!("expected Reset for {expected:?}, got {d:?}"),
         }
     }
 
@@ -130,10 +186,8 @@ mod tests {
         at(pacer.due(wrap - 80 * MS, T0));
         at(pacer.due(wrap - 40 * MS, T0 + 40 * MS));
         let now = T0 + 80 * MS;
-        match pacer.due(0, now) {
-            Due::Reset(t) => assert!(t >= now && t <= now + 300 * MS, "{t}"),
-            Due::At(t) => panic!("expected Reset, got At({t})"),
-        }
+        let t = reset(pacer.due(0, now), Why::Dry);
+        assert!(t >= now && t <= now + 300 * MS, "{t}");
         assert_eq!(pacer.counters().0, 1);
         assert_eq!(at(pacer.due(40 * MS, now)), now + 340 * MS);
     }
@@ -144,10 +198,7 @@ mod tests {
         at(pacer.due(0, T0));
         // The second item was due at T0 + 340 ms; it arrives 500 ms after that.
         let now = T0 + 840 * MS;
-        let reset = match pacer.due(40 * MS, now) {
-            Due::Reset(t) => t,
-            Due::At(t) => panic!("expected Reset, got At({t})"),
-        };
+        let reset = reset(pacer.due(40 * MS, now), Why::Dry);
         assert_eq!(reset, now + 300 * MS);
         assert_eq!(at(pacer.due(80 * MS, now)), reset + 40 * MS);
         assert_eq!(pacer.counters(), (1, 1));
@@ -166,10 +217,12 @@ mod tests {
         let mut pacer = Pacer::new(HOLD);
         at(pacer.due(0, T0));
         // Due at T0 + 300 ms + 1.1 s: past the hold and a second.
-        match pacer.due(1_100 * MS, T0) {
-            Due::Reset(t) => assert_eq!(t, T0 + 300 * MS),
-            Due::At(t) => panic!("expected Reset, got At({t})"),
-        }
+        let t = reset(pacer.due(1_100 * MS, T0), Why::Overfull);
+        assert_eq!(t, T0 + 300 * MS);
+        assert_eq!(pacer.counters(), (1, 0));
+        // The reader keeps a newer item and re-sets on it, counting nothing more.
+        assert_eq!(pacer.reset_on(1_500 * MS, T0 + 5 * MS), T0 + 305 * MS);
+        assert_eq!(at(pacer.due(1_540 * MS, T0 + 5 * MS)), T0 + 345 * MS);
         assert_eq!(pacer.counters(), (1, 0));
         // Just inside the bound is not a reset.
         let mut pacer = Pacer::new(HOLD);
@@ -188,10 +241,10 @@ mod tests {
             "a jump before any item is no reset"
         );
         pacer.jump();
-        match pacer.due(40 * MS, T0 + 10 * MS) {
-            Due::Reset(t) => assert_eq!(t, T0 + 310 * MS),
-            Due::At(t) => panic!("expected Reset, got At({t})"),
-        }
+        assert_eq!(
+            reset(pacer.due(40 * MS, T0 + 10 * MS), Why::Jump),
+            T0 + 310 * MS
+        );
         assert_eq!(at(pacer.due(80 * MS, T0 + 10 * MS)), T0 + 350 * MS);
         assert_eq!(pacer.counters(), (1, 0));
     }
@@ -207,8 +260,25 @@ mod tests {
             (0, 0),
             (u64::MAX, 7),
         ] {
-            let (Due::At(t) | Due::Reset(t)) = pacer.due(media, now);
+            let (Due::At(t) | Due::Reset { at: t, .. }) = pacer.due(media, now);
             assert!(t <= now + bound, "{media} {now} {t}");
         }
+    }
+
+    #[test]
+    fn restarts_and_drops_are_counted() {
+        let mut pacer = Pacer::new(HOLD);
+        pacer.count_restart();
+        pacer.count_dropped(3);
+        pacer.count_dropped(2);
+        assert_eq!(
+            pacer.counts(),
+            Counts {
+                resets: 0,
+                dry: 0,
+                restarts: 1,
+                dropped: 5
+            }
+        );
     }
 }

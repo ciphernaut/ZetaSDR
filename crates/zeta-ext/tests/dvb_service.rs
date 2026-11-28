@@ -91,6 +91,9 @@ enum Feed {
     SecondBursts,
     /// As `SecondBursts`, with the first frame of the given second marked `gap`.
     GapAt(usize),
+    /// As `SecondBursts`, the fixture twice end to end: its clock steps back between them, as
+    /// a looping source's does.
+    Twice,
 }
 
 struct Run {
@@ -167,17 +170,20 @@ async fn run(service: u16, video: bool, feed: Feed) -> Run {
             ));
         }
     };
-    let gap_at = match feed {
+    let (gap_at, passes) = match feed {
         Feed::AllAtOnce => {
             publish(&FIXTURE.chunks(188).collect::<Vec<_>>(), false);
-            None
+            (None, 0)
         }
-        Feed::SecondBursts => Some(usize::MAX),
-        Feed::GapAt(k) => Some(k),
+        Feed::SecondBursts => (Some(usize::MAX), 1),
+        Feed::GapAt(k) => (Some(k), 1),
+        Feed::Twice => (Some(usize::MAX), 2),
     };
     if let Some(gap_at) = gap_at {
         let start = tokio::time::Instant::now();
-        for (k, second) in seconds_of_multiplex().iter().enumerate() {
+        let seconds = seconds_of_multiplex();
+        let all = seconds.iter().cycle().take(seconds.len() * passes);
+        for (k, second) in all.enumerate() {
             tokio::time::sleep_until(start + Duration::from_secs(k as u64)).await;
             publish(second, k == gap_at);
         }
@@ -393,6 +399,51 @@ async fn a_radio_service_paces_sound_alone() {
     assert_even("radio sound", &run.sound, 20 * MS, MS / 1000);
     assert!(
         run.sound
+            .iter()
+            .any(|f| samples(f).iter().any(|s| s.abs() > 0.1))
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_looping_source_keeps_its_pictures_and_sound() {
+    if no_ffmpeg() {
+        return;
+    }
+    let run = run(1, true, Feed::Twice).await;
+    let pacer = run
+        .notes
+        .iter()
+        .rev()
+        .find_map(|n| n.get("pacer"))
+        .expect("a pacer note")
+        .clone();
+    eprintln!(
+        "twice: {} pictures, {} sound frames, {pacer}",
+        run.pictures.len(),
+        run.sound.len()
+    );
+    assert_eq!(pacer["restarts"], 1, "{pacer}");
+    assert!(pacer["dry"].as_u64().unwrap() <= 1, "{pacer}");
+    // One pass of the fixture gives 100 pictures and 201 sound frames: the second pass gives
+    // at least 80 % of that again.
+    assert!(run.pictures.len() >= 180, "{} pictures", run.pictures.len());
+    assert!(run.sound.len() >= 361, "{} sound frames", run.sound.len());
+    for (what, frames) in [("pictures", &run.pictures), ("sound", &run.sound)] {
+        for w in frames.windows(2) {
+            assert!(
+                w[1].start() >= w[0].end(),
+                "{what}: spans overlap or go back"
+            );
+        }
+    }
+    let half = run.pictures.len() / 2;
+    assert!(
+        run.pictures[half..]
+            .windows(2)
+            .any(|p| jpeg(&p[0]) != jpeg(&p[1]))
+    );
+    assert!(
+        run.sound[run.sound.len() / 2..]
             .iter()
             .any(|f| samples(f).iter().any(|s| s.abs() > 0.1))
     );
