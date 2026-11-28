@@ -54,6 +54,10 @@
 //! asserted cap, `Asserted` (a probe that found no rung clean); the source
 //! runs its own depth (`own_depth`), whose cap is then the record's.
 //!
+//! `ZETA_FAKE_INPUTS=CH:ANT,...` (`0:TX/RX,0:RX2,1:TX/RX,1:RX2`) gives the port
+//! those receive inputs, the first current, in the hello; `set_input` switches
+//! among them and the record shows `input <channel> <antenna>`.
+//!
 //! `ZETA_FAKE_ATTACHMENT=A` is where the mock source says its device is attached
 //! (`usb:1-2@480`; none without it), which the hello carries. Passed figures hold
 //! as the real worker's do (`cached_figures_hold` of `--measured-at-speed` and
@@ -98,8 +102,8 @@ use tokio::sync::broadcast::error::TryRecvError;
 
 use async_trait::async_trait;
 use zeta_core::port::{
-    GainInfo, IqReceiver, Port, PortError, PortStats, Sc16Receiver, Tuning, cached_figures_hold,
-    link_speed, speed_changed_prefix,
+    GainInfo, Input, InputInfo, IqReceiver, Port, PortError, PortStats, Sc16Receiver, Tuning,
+    cached_figures_hold, link_speed, speed_changed_prefix,
 };
 use zeta_core::types::{Capabilities, Claim, Depth, Hz, SourceId};
 use zeta_source_file::{FileOpts, FileSource, read_meta};
@@ -315,10 +319,35 @@ impl Record {
     }
 }
 
-/// A port that records every `tune` and `set_gain` before handing it on.
+/// `ZETA_FAKE_INPUTS`: the receive inputs the port offers, the first current;
+/// `None` without it or with fewer than two.
+fn fake_inputs() -> Result<Option<InputInfo>, String> {
+    let Ok(v) = std::env::var("ZETA_FAKE_INPUTS") else {
+        return Ok(None);
+    };
+    let options = v
+        .split(',')
+        .map(|o| {
+            let bad = || format!("ZETA_FAKE_INPUTS: {o:?}: not CHANNEL:ANTENNA");
+            let (c, a) = o.split_once(':').ok_or_else(bad)?;
+            Ok(Input {
+                channel: c.parse().map_err(|_| bad())?,
+                antenna: a.to_string(),
+            })
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    Ok(options
+        .first()
+        .cloned()
+        .and_then(|first| InputInfo::of(first, options)))
+}
+
+/// A port that records every `tune` and `set_gain` before handing it on, and
+/// holds the receive inputs `ZETA_FAKE_INPUTS` names.
 struct Recorded {
     inner: Arc<dyn Port>,
     record: Record,
+    inputs: Mutex<Option<InputInfo>>,
 }
 
 #[async_trait]
@@ -356,6 +385,28 @@ impl Port for Recorded {
         let v = db.map_or("auto".to_string(), |d| d.to_string());
         self.record.line(&format!("gain {v}"));
         self.inner.set_gain(db).await
+    }
+    fn input(&self) -> Option<InputInfo> {
+        match &*self.inputs.lock().unwrap() {
+            Some(i) => Some(i.clone()),
+            None => self.inner.input(),
+        }
+    }
+    async fn set_input(&self, input: Input) -> Result<InputInfo, PortError> {
+        let switched = {
+            let mut held = self.inputs.lock().unwrap();
+            held.as_mut().map(|info| {
+                info.check(&input)?;
+                self.record
+                    .line(&format!("input {} {}", input.channel, input.antenna));
+                info.current = input.clone();
+                Ok(info.clone())
+            })
+        };
+        match switched {
+            Some(r) => r,
+            None => self.inner.set_input(input).await,
+        }
     }
     fn depth(&self) -> Option<Depth> {
         self.inner.depth()
@@ -707,6 +758,7 @@ fn wrong_hello(port: &dyn Port, protocol: u32, mut frames: File) -> ExitCode {
         transport: None,
         depth: port.depth(),
         attachment: port.attachment(),
+        input: port.input(),
     }));
     if let Err(e) = write_frame(&mut frames, &hello).and_then(|()| frames.flush()) {
         eprintln!("zeta-fake-worker: hello: {e}");
@@ -901,9 +953,17 @@ fn main() -> ExitCode {
         if let Some(p) = protocol.filter(|p| *p != 1) {
             return wrong_hello(port.as_ref(), p, frames);
         }
+        let inputs = match fake_inputs() {
+            Ok(i) => i,
+            Err(e) => {
+                eprintln!("zeta-fake-worker: {e}");
+                return ExitCode::from(EXIT_OPEN_FAILED);
+            }
+        };
         let port: Arc<dyn Port> = Arc::new(Recorded {
             inner: port,
             record: record.clone(),
+            inputs: Mutex::new(inputs),
         });
         // A protocol-1 worker knows nothing of rings.
         let ring = if bend.protocol_1 {

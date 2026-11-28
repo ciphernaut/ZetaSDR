@@ -13,7 +13,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use tempfile::TempDir;
-use zeta_core::port::{IqBlock, IqReceiver, Port, PortError, Starting, TransportPath, Tuning};
+use zeta_core::port::{
+    Input, IqBlock, IqReceiver, Port, PortError, Starting, TransportPath, Tuning,
+};
 use zeta_core::types::{Capabilities, Claim, Depth, Hz, SampleFormat, SourceId};
 use zeta_source_worker::port::{
     Attach, HELLO_TIMEOUT, STATUS_SILENCE, Timings, WorkerConfig, WorkerPort, worker_args,
@@ -709,7 +711,7 @@ async fn a_hello_of_protocol_2_is_refused_naming_both() {
         .await
         .err()
         .expect("refused");
-    assert_eq!(err, "soapy worker for f: protocol 2, expected 1 or 3");
+    assert_eq!(err, "soapy worker for f: protocol 2, expected 1 or 4");
     assert!(t0.elapsed() < Duration::from_secs(2), "{:?}", t0.elapsed());
     let pid: u32 = std::fs::read_to_string(&pidfile)
         .unwrap()
@@ -1384,6 +1386,55 @@ async fn set_depth_crosses_the_pipe_and_the_port_reports_it() {
         r => panic!("expected unsupported, got {r:?}"),
     }
     assert_eq!(port.depth().map(|d| d.bits), Some(8));
+}
+
+#[tokio::test]
+async fn the_worker_port_switches_its_input() {
+    let dir = tempdir();
+    let (cfg, rec) = cfg_wrapped(
+        dir.path(),
+        "ZETA_FAKE_INPUTS=0:TX/RX,0:RX2,1:TX/RX,1:RX2 exec \"$FAKE\" --script stream \"$@\"",
+    );
+    let (port, _) = open(cfg, None).await;
+    let input = |channel, antenna: &str| Input {
+        channel,
+        antenna: antenna.into(),
+    };
+    // The hello lists every input, the first current.
+    let info = port.input().expect("the hello names the inputs");
+    assert_eq!(info.current, input(0, "TX/RX"));
+    assert_eq!(
+        info.options,
+        [
+            input(0, "TX/RX"),
+            input(0, "RX2"),
+            input(1, "TX/RX"),
+            input(1, "RX2")
+        ]
+    );
+    // The reply names the new current and the port keeps it.
+    let after = port.set_input(input(1, "RX2")).await.unwrap();
+    assert_eq!(after.current, input(1, "RX2"));
+    assert_eq!(after.options, info.options);
+    assert_eq!(port.input(), Some(after));
+    // An input the device does not offer is refused by the worker.
+    match port.set_input(input(2, "RX2")).await {
+        Err(PortError::Unsupported(m)) => assert!(m.contains("ch 2 RX2"), "{m}"),
+        r => panic!("expected unsupported, got {r:?}"),
+    }
+    assert_eq!(port.input().map(|i| i.current), Some(input(1, "RX2")));
+    let record = std::fs::read_to_string(&rec).unwrap();
+    assert!(
+        record.lines().any(|l| l == "input 1 RX2"),
+        "record: {record}"
+    );
+    assert!(!record.contains("input 2"), "record: {record}");
+}
+
+#[tokio::test]
+async fn a_worker_with_one_input_has_none_to_switch() {
+    let (port, _) = open(cfg("stream"), None).await;
+    assert_eq!(port.input(), None);
 }
 
 #[tokio::test]
