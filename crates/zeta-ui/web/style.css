@@ -812,7 +812,7 @@ html[data-footprint="narrow"][data-drawer="open"] #side {
   overflow-wrap: anywhere;
 }
 /* A source's own actions, in the hover box under its tab (app.js srcMenu): "Run link
-   diagnostics" while the source has a worker. */
+   diagnostics" while the source has a worker, and the "Input" group while it has inputs. */
 #src-menu {
   position: fixed;
   z-index: 20;
@@ -838,6 +838,38 @@ html[data-footprint="narrow"][data-drawer="open"] #side {
   border-color: var(--accent);
   color: var(--accent);
   outline: none;
+}
+/* The radio's inputs (app.js paintInputs): the current one is marked and cannot be clicked. */
+#src-menu .inputs { display: flex; flex-direction: column; }
+/* Set off from the entries above it, when one shows. */
+#src-menu button:not([hidden]) ~ .inputs {
+  margin-top: 4px;
+  padding-top: 4px;
+  border-top: 1px solid var(--border);
+}
+#src-menu .inputs-head {
+  color: var(--dim);
+  font-size: 11px;
+  padding: 2px 8px;
+}
+#src-menu .input-option {
+  text-align: start;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text);
+  padding: 4px 8px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+#src-menu .input-option:not(:disabled):hover, #src-menu .input-option:focus-visible {
+  border-color: var(--accent);
+  color: var(--accent);
+  outline: none;
+}
+#src-menu .input-option[aria-current="true"] {
+  color: var(--accent);
+  border-left-color: var(--accent);
+  cursor: default;
 }
 
 /* "Start set…"'s role → source picker (menu.js #ctx-set). */

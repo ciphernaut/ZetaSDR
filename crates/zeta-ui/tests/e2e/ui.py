@@ -14760,6 +14760,140 @@ def scenario_run_link_diagnostics(page, url, secret):
             stop_job(url, secret, job)
 
 
+INPUT_OPTIONS = [{"channel": c, "antenna": a} for c in (0, 1) for a in ("TX/RX", "RX2")]
+INPUT_TITLE = "every job on this radio hears the new input after a short gap"
+
+
+def input_route(st):
+    """An `**/op` route for the scenarios below: as above, the e2e nodes run file sources
+    only, so `tone`'s `source_list` record gets `st["worker"]` and `st["input"]`, and
+    `source_set_input` is answered here as zeta-ws answers it (the record then reports the
+    new input); each one sent is kept in `st["sent"]`."""
+    def route(r):
+        body = r.request.post_data or ""
+        if '"source_set_input"' in body:
+            op = json.loads(body)
+            st["sent"].append(op)
+            current = {"channel": op["channel"], "antenna": op["antenna"]}
+            st["input"] = {"current": current, "options": INPUT_OPTIONS}
+            return r.fulfill(status=200, content_type="application/json",
+                             body=json.dumps({"result": "source_input", "value": st["input"]}))
+        if '"source_list"' not in body:
+            return r.continue_()
+        resp = r.fetch()
+        data = resp.json()
+        for src in data.get("value") or []:
+            if src.get("id") == "tone":
+                src["worker"] = st["worker"]
+                src["input"] = st["input"]
+        return r.fulfill(response=resp, body=json.dumps(data))
+    return route
+
+
+def input_sent(page, st, n):
+    # Route handlers run while Playwright waits, so wait in the page.
+    for _ in range(100):
+        if len(st["sent"]) >= n:
+            return st["sent"][n - 1]
+        page.wait_for_timeout(100)
+    raise AssertionError(f"source_set_input #{n} never sent: {st['sent']}")
+
+
+def scenario_source_input_switches(page, url, secret):
+    st = {"worker": None, "sent": [],
+          "input": {"current": {"channel": 0, "antenna": "RX2"}, "options": INPUT_OPTIONS}}
+    tab = '.src-tab[data-id="tone"]'
+    options = page.locator("#src-menu .inputs .input-option")
+    page.route("**/op", input_route(st))
+    try:
+        select_source(page, url, secret, "tone")
+        # The box shows under the tab of a source with an input, with no worker record.
+        page.hover(tab)
+        page.evaluate("window.zetaTest.poll()")
+        expect(options).to_have_count(4, timeout=5_000)
+        expect(page.locator("#src-menu .inputs")).to_contain_text("Input")
+        expect(options).to_have_text(["ch 0 · TX/RX", "ch 0 · RX2", "ch 1 · TX/RX", "ch 1 · RX2"])
+        for i in range(4):
+            expect(options.nth(i)).to_have_attribute("title", INPUT_TITLE)
+        current = page.locator('#src-menu .input-option[aria-current="true"]')
+        expect(current).to_have_count(1)
+        expect(current).to_have_text("ch 0 · RX2")
+        expect(current).to_be_disabled()
+        expect(page.locator(f'{tab} .health .v[data-field="in"]')).to_have_text("0·RX2")
+        pick = page.locator('#src-menu .input-option[data-channel="1"][data-antenna="RX2"]')
+        expect(pick).to_be_enabled()
+        pick.click()
+        op = input_sent(page, st, 1)
+        assert op == {"op": "source_set_input", "source": "tone", "channel": 1,
+                      "antenna": "RX2"}, op
+        expect(page.locator("#src-menu")).to_be_hidden(timeout=5_000)
+        expect(page.locator("#transcript .line", has_text="input tone: ch 1 RX2")).to_have_count(
+            1, timeout=5_000)
+        # The next poll reports the new input: the mark moves, and the health follows.
+        page.evaluate("window.zetaTest.poll()")
+        expect(page.locator(f'{tab} .health .v[data-field="in"]')).to_have_text(
+            "1·RX2", timeout=10_000)
+        assert "in 1·RX2" in page.get_attribute(tab, "title"), page.get_attribute(tab, "title")
+        page.hover('.src-tab[data-id="aprs"]')
+        page.hover(tab)
+        expect(current).to_have_text("ch 1 · RX2", timeout=5_000)
+        expect(current).to_be_disabled()
+        expect(options.nth(1)).to_be_enabled()
+        assert len(st["sent"]) == 1, st["sent"]
+    finally:
+        page.unroute("**/op")
+
+
+def scenario_source_without_input_has_no_group(page, url, secret):
+    worker = {"pid": 1, "restarts": 0, "since_ns": 1_000_000, "transport": None,
+              "transport_dropped": 0, "starting": None, "attachment": None,
+              "link_measure": None}
+    st = {"worker": worker, "sent": [],
+          "input": {"current": {"channel": 0, "antenna": "RX2"}, "options": INPUT_OPTIONS}}
+    menu = page.locator("#src-menu")
+    page.route("**/op", input_route(st))
+    try:
+        select_source(page, url, secret, "tone")
+        page.hover('.src-tab[data-id="tone"]')
+        page.evaluate("window.zetaTest.poll()")
+        expect(menu.locator(".inputs")).to_have_count(1, timeout=5_000)
+        # The record loses its input (`null`): the box stays for the worker, without the group.
+        st["input"] = None
+        page.evaluate("window.zetaTest.poll()")
+        expect(menu.locator(".inputs")).to_have_count(0, timeout=5_000)
+        expect(menu.locator(".link-diag")).to_be_visible()
+        expect(page.locator('.src-tab[data-id="tone"] .health .v[data-field="in"]')
+               ).to_have_count(0)
+        # A source with neither a worker nor an input shows no box.
+        page.hover('.src-tab[data-id="aprs"]')
+        expect(menu).to_be_hidden(timeout=5_000)
+        page.wait_for_timeout(500)
+        expect(menu).to_be_hidden()
+    finally:
+        page.unroute("**/op")
+
+
+def scenario_source_input_command(page, url, secret):
+    st = {"worker": None, "sent": [],
+          "input": {"current": {"channel": 0, "antenna": "RX2"}, "options": INPUT_OPTIONS}}
+    page.route("**/op", input_route(st))
+    try:
+        select_source(page, url, secret, "tone")
+        run_cmd(page, "source input 1 RX2")
+        op = input_sent(page, st, 1)
+        assert op == {"op": "source_set_input", "source": "tone", "channel": 1,
+                      "antenna": "RX2"}, op
+        expect(page.locator("#transcript .line.note:not(.error)",
+                            has_text="input tone: ch 1 RX2")).to_have_count(1, timeout=5_000)
+        run_cmd(page, "source input 1")
+        expect(page.locator("#transcript .line.note.error",
+                            has_text="source input: expected <channel> <antenna>")
+               ).to_have_count(1, timeout=5_000)
+        assert len(st["sent"]) == 1, st["sent"]
+    finally:
+        page.unroute("**/op")
+
+
 def scenarios():
     return [(name[len("scenario_"):], fn) for name, fn in globals().items()
             if name.startswith("scenario_") and callable(fn)]
