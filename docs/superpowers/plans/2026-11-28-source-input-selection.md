@@ -9,9 +9,8 @@
   `public-check.sh`, `check-doc-links.sh`, and the whole UI suite in three shards (300
   scenarios after the rebase onto plan 50's commits; the loaded host needed a second run for
   seven of them).
-- **Live acceptance:** UAT.md, plan 52, run 2026-11-28: 52.1, 52.2, 52.3 and 52.6 passed, 52.4
-  passed for a killed worker (the pulled cable is open), 52.5 is open (its radio was not
-  attached). 52.2 found a defect the same day, fixed in the driver: a change of channel now
+- **Live acceptance:** UAT.md, plan 52, run 2026-11-28: 52.1, 52.2, 52.3, 52.5 and 52.6 passed, 52.4
+  passed for a killed worker (the pulled cable is open). 52.2 found a defect the same day, fixed in the driver: a change of channel now
   opens the device again.
 - **What it left:** TODO.md, "Left from plan 52".
 
