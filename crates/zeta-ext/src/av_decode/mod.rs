@@ -7,8 +7,16 @@
 //! the decoder's `av` file ([`crate::av_rows`]): the picture's from the row its
 //! `picture.pipeline` names, else the one the node's trials place it on
 //! ([`crate::av_trial::AvTrials::choose`]; `jpeg` without them), on that row's device; the
-//! sound's from the file's `sound`. A placed picture whose device fails it within
-//! [`START_FAIL`] moves to the next row in the order.
+//! sound's from the file's `sound`.
+//!
+//! A picture program that exits while the service runs never costs the sound (spec 5.2): it
+//! is noted (`pipeline_failed`) and an event says so, and it is started again after
+//! [`PictureRetry::backoff`], on a fresh init and from a key piece on the same streams. A
+//! placed picture whose device fails it within [`START_FAIL`], or whose device was lost
+//! under it ([`device_lost`]), or that died through three restarts, moves to the next row in
+//! the order, down to `jpeg`; when `jpeg` itself cannot run, the picture is given up and the
+//! sound plays on. A named row is never moved: it is started again for as long as the
+//! service runs. Only the sound's program exiting fails the job.
 //!
 //! The picture leaves as the row's output says: whole JPEG pictures, or compressed video
 //! (`fmp4`: an init, then one fragment per picture, `key` or `delta`, from a key one after
@@ -20,26 +28,27 @@ mod pace;
 mod programs;
 
 use crate::av_rows::{Step, picture_args};
-use crate::av_trial::{Choice, TrialsHandle};
+use crate::av_trial::{AvTrials, Choice, Running, TrialsHandle, device_lost};
 use crate::pacer::{Counts, HOLD, PICTURE_AHEAD, Pacer, SharedPacer};
 use crate::proc;
 use async_trait::async_trait;
 use clock::{ClockWatch, PACKET};
 use inbox::Part;
-use programs::{PictureRun, Service, failed, restart_taking};
+use programs::{PictureRun, Programs, Service, failed, restart_taking};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::broadcast;
+use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 use zeta_core::modes::ModesHandle;
 use zeta_core::modes::av_file::{self, AvFile, AvOutput, DEFAULT_ROW};
 use zeta_core::ops::{PictureRate, ServicePicture};
 use zeta_core::stage::{Backend, Stage, StageContext, StageError, StageSpec};
 use zeta_core::stream::{Frame, Payload, StreamBus};
-use zeta_core::types::{Provenance, StreamId, StreamKind};
+use zeta_core::types::{Provenance, Span, StreamId, StreamKind, Timestamp};
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -76,6 +85,28 @@ pub struct AvDecodeStage {
     /// (`None`: tests, a stage of its own) has no policy at all and runs a named row, else
     /// `jpeg`, on no device, unchecked.
     trials: Option<TrialsHandle>,
+    retry: PictureRetry,
+}
+
+/// How a picture program that exits while its service runs is started again: never at its
+/// sound's cost (spec 5.2).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PictureRetry {
+    /// The waits before the first, second and third restart of one row. A row placed by the
+    /// trials moves to the next in the order when the third restart dies too; a row the
+    /// service names (`picture.pipeline`) is started again after the last wait for ever.
+    pub backoff: [Duration; 3],
+    /// A run this long counts as recovered: its row's tries start again.
+    pub recovered_after: Duration,
+}
+
+impl Default for PictureRetry {
+    fn default() -> Self {
+        Self {
+            backoff: [1, 2, 4].map(Duration::from_secs),
+            recovered_after: Duration::from_secs(30),
+        }
+    }
 }
 
 /// A picture program that fails this soon after it starts, on a device, did not start: the
@@ -101,7 +132,14 @@ impl AvDecodeStage {
             },
             rows,
             trials: None,
+            retry: PictureRetry::default(),
         }
+    }
+
+    /// This stage restarting a picture that exits by `retry` (tests shorten it).
+    pub fn with_retry(mut self, retry: PictureRetry) -> Self {
+        self.retry = retry;
+        self
     }
 
     /// This stage placing pictures by the trials `trials` holds when a service starts (the
@@ -179,6 +217,194 @@ fn pipeline_note(choice: &Choice) -> serde_json::Value {
 
 /// The latest input frame's provenance: the source, job and channel a release keeps.
 type Clock = Arc<Mutex<Option<Provenance>>>;
+
+/// A stage error's own words, without the `stage failed: ` it is shown with.
+fn words(e: StageError) -> String {
+    match e {
+        StageError::Failed(words) => words,
+        other => other.to_string(),
+    }
+}
+
+/// What wakes the feed loop.
+enum Wake {
+    Input(Result<Frame, broadcast::error::RecvError>),
+    /// The picture's program exited, in these words.
+    PictureDied(String),
+    /// The picture, down, is due to start again.
+    Restart,
+}
+
+/// Where a service's picture runs, and what is done when its program exits.
+struct Life {
+    choice: Choice,
+    /// The service counted on its row and device while it runs there.
+    running: Option<Running>,
+    /// The places it moved from after it failed there.
+    left: Vec<Choice>,
+    /// When the program running now started.
+    began: Instant,
+    /// Restarts of this row since it last ran for `retry.recovered_after`.
+    tries: usize,
+    /// When the picture, down, starts again.
+    restart_at: Option<Instant>,
+    trials: Option<Arc<AvTrials>>,
+    /// The service names its row (`picture.pipeline`): it is never moved.
+    named: bool,
+    retry: PictureRetry,
+    codec: String,
+    step: Step,
+    outputs: Vec<StreamId>,
+    ctx: StageContext,
+}
+
+impl Life {
+    /// Publishes `{"type": "picture", "row", "device", "state", "why"}` on the job's event
+    /// stream.
+    fn event(&self, service: &Service, state: &str, why: Option<&str>) {
+        let Some(out) = self.outputs.last() else {
+            return;
+        };
+        let now = pace::wall_ns();
+        let mut prov = proc::lock(&service.clock).clone().unwrap_or(Provenance {
+            source: self.ctx.source.clone(),
+            job: None,
+            channel: None,
+            span: Span {
+                start_ns: Timestamp(0),
+                end_ns: Timestamp(0),
+            },
+        });
+        prov.span = Span {
+            start_ns: Timestamp(now),
+            end_ns: Timestamp(now),
+        };
+        service.bus.publish(Frame::new(
+            out.clone(),
+            prov,
+            Payload::Event(serde_json::json!({
+                "type": "picture",
+                "row": self.choice.row,
+                "device": self.choice.device,
+                "state": state,
+                "why": why,
+            })),
+        ));
+    }
+
+    fn note_picture(&self, words: String) {
+        eprintln!("[av_decode] picture: {words}");
+        self.ctx.note(serde_json::json!({ "picture": words }));
+    }
+
+    /// The picture's program has started on `choice`.
+    fn started(&mut self, service: &Service) {
+        self.running = self.trials.as_ref().map(|t| t.started(&self.choice));
+        self.began = Instant::now();
+        self.restart_at = None;
+        self.ctx.note(pipeline_note(&self.choice));
+        self.event(service, "started", None);
+    }
+
+    /// The picture's program exited, or would not start, in `words`: noted, and the picture
+    /// started again here after a wait, moved to the next row, or given up.
+    fn died(&mut self, service: &mut Service, words: &str) {
+        let ran = self.began.elapsed();
+        let row = self.choice.row.clone();
+        let place = self
+            .choice
+            .device
+            .clone()
+            .unwrap_or_else(|| "the CPU".into());
+        drop(self.running.take());
+        self.event(service, "failed", Some(words));
+        let on_device = self.choice.device.is_some();
+        // A placed picture whose device would not take it: with others running there the
+        // device is full at them; alone, it is this start's failure, noted in its words.
+        let early = !self.named && on_device && ran < START_FAIL;
+        let lost = on_device && device_lost(words);
+        if let Some(t) = self.trials.as_ref().filter(|_| lost) {
+            t.lost(&self.choice, words);
+        }
+        match self.trials.as_ref() {
+            Some(t) if early && t.running_on(&self.choice) > 0 => t.filled(&self.choice),
+            _ => self.ctx.note(serde_json::json!({"pipeline_failed": {
+                "row": row,
+                "device": self.choice.device,
+                "reason": words,
+            }})),
+        }
+        if ran >= self.retry.recovered_after {
+            self.tries = 0;
+        }
+        let waits = self.retry.backoff.len();
+        if self.named {
+            let wait = self.retry.backoff[self.tries.min(waits - 1)];
+            self.tries += 1;
+            self.note_picture(format!(
+                "{row} on {place} exited; picture.pipeline names it, so it starts again in \
+                 {:.1} s and is never moved",
+                wait.as_secs_f64()
+            ));
+            self.restart_at = Some(Instant::now() + wait);
+            return;
+        }
+        if !(early || lost || self.tries >= waits) {
+            let wait = self.retry.backoff[self.tries];
+            self.tries += 1;
+            self.note_picture(format!(
+                "{row} on {place} exited; it starts again in {:.1} s (try {} of {waits})",
+                wait.as_secs_f64(),
+                self.tries
+            ));
+            self.restart_at = Some(Instant::now() + wait);
+            return;
+        }
+        self.left.push(self.choice.clone());
+        let next = self.trials.as_ref().map_or_else(Choice::jpeg, |t| {
+            t.next_after(&service.av, &self.codec, &self.left)
+        });
+        let run = if self.left.contains(&next) {
+            None
+        } else {
+            picture_run(&service.av, &next, &self.codec, &self.step, &self.outputs).ok()
+        };
+        let Some(run) = run else {
+            self.note_picture(format!("none ({row} exited: {words})"));
+            self.event(service, "none", Some(words));
+            service.picture = None;
+            self.restart_at = None;
+            return;
+        };
+        let why = if lost {
+            "exited, its device lost"
+        } else if early {
+            "did not start"
+        } else {
+            "exited after three restarts"
+        };
+        self.note_picture(format!(
+            "{row} on {place} {why}; the picture moves to {}",
+            next.row
+        ));
+        service.picture = Some(run);
+        self.choice = next;
+        self.tries = 0;
+        self.restart_at = Some(Instant::now());
+    }
+
+    /// Starts the picture if it is down and due: `Restart` came.
+    async fn restart(&mut self, service: &mut Service, programs: &mut Programs) {
+        self.restart_at = None;
+        if programs.has_picture() || service.picture.is_none() {
+            return;
+        }
+        match programs.start_picture(service).await {
+            Ok(()) => self.started(service),
+            Err(e) => self.died(service, &words(e)),
+        }
+    }
+}
 
 /// Transport frames a program's input lost because its inbox was full, and compressed
 /// pieces held back until a key one.
@@ -339,7 +565,7 @@ impl Stage for AvDecodeStage {
         // A named row the node may not run (its devices reserved) is refused here, before
         // any program starts.
         // The rows judged are the ones this start runs (`av`), never another copy.
-        let mut choice = match &trials {
+        let choice = match &trials {
             Some(t) if p.video => t
                 .choose(&av, &codec, named.as_deref(), None)
                 .map_err(|e| failed(format!("av_decode: {e}")))?
@@ -366,18 +592,11 @@ impl Stage for AvDecodeStage {
                 device: None,
             },
         };
-        // The places this service's picture failed to start on.
-        let mut failed_on: Vec<Choice> = Vec::new();
         let picture = if p.video {
             Some(picture_run(&av, &choice, &codec, &step, &outputs)?)
         } else {
             None
         };
-        // The service counts on its row and device while it runs there.
-        let mut running = trials
-            .as_ref()
-            .filter(|_| p.video)
-            .map(|t| t.started(&choice));
         let executable = proc::find_handler(&av.programs).ok_or_else(|| {
             let program = av.programs.first().map_or("ffmpeg", String::as_str);
             failed(format!("{program} is not installed"))
@@ -405,12 +624,26 @@ impl Stage for AvDecodeStage {
             held: drops.held.clone(),
         };
         let mut programs = service.start().await?;
-        let mut picture_began = tokio::time::Instant::now();
         ctx.note(
             serde_json::json!({"service":{"id":p.service,"name":p.name},"content":"broadcast"}),
         );
+        let mut life = Life {
+            choice,
+            running: None,
+            left: Vec::new(),
+            began: Instant::now(),
+            tries: 0,
+            restart_at: None,
+            trials: trials.clone(),
+            named: named.is_some(),
+            retry: self.retry.clone(),
+            codec,
+            step,
+            outputs,
+            ctx: ctx.clone(),
+        };
         if p.video {
-            ctx.note(pipeline_note(&choice));
+            life.started(&service);
         }
         let _notes = proc::AbortOnDrop(tokio::spawn(note_tally(
             pacer.clone(),
@@ -419,56 +652,37 @@ impl Stage for AvDecodeStage {
         )));
         let mut watch = ClockWatch::default();
         let mut result = 'feed: loop {
-            let frame = tokio::select! {
+            let restart_at = life.restart_at;
+            let wake = tokio::select! {
                 _ = cancel.cancelled() => break Err(StageError::Cancelled),
-                (part, e) = programs.exited() => {
-                    // A placed picture whose device would not take it moves on to the next
-                    // row in the order. With others running there the device is full at
-                    // them; alone, it is this start's failure, noted in its words, and the
-                    // device is left as it was.
-                    let early = part == Part::Picture
-                        && named.is_none()
-                        && choice.device.is_some()
-                        && picture_began.elapsed() < START_FAIL;
-                    let Some(t) = trials.as_ref().filter(|_| early) else {
-                        break Err(e);
-                    };
-                    drop(running.take());
-                    if t.running_on(&choice) > 0 {
-                        t.filled(&choice);
-                    } else {
-                        ctx.note(serde_json::json!({"pipeline_failed": {
-                            "row": choice.row,
-                            "device": choice.device,
-                            "reason": e.to_string(),
-                        }}));
+                (part, e) = programs.exited() => match part {
+                    // Only the sound's program exiting fails the job.
+                    Part::Sound => break Err(e),
+                    Part::Picture => Wake::PictureDied(words(e)),
+                },
+                _ = tokio::time::sleep_until(restart_at.unwrap_or_else(Instant::now)),
+                    if restart_at.is_some() => Wake::Restart,
+                f = input.recv() => Wake::Input(f),
+            };
+            let frame = match wake {
+                Wake::Input(f) => f,
+                // The feed goes on meanwhile: the old program is stopped, not drained.
+                Wake::PictureDied(words) => {
+                    programs.drop_picture().await;
+                    life.died(&mut service, &words);
+                    // A service with no sound has nothing left once its picture is given up.
+                    if service.picture.is_none() && service.sound.is_none() {
+                        break Err(failed(format!("av_decode: no picture ({words})")));
                     }
-                    failed_on.push(choice.clone());
-                    let next = t.next_after(&service.av, &codec, &failed_on);
-                    if failed_on.contains(&next) {
-                        break Err(e);
-                    }
-                    eprintln!(
-                        "[av_decode] {} on {}: {e}; the picture moves to {}",
-                        choice.row,
-                        choice.device.as_deref().unwrap_or("the CPU"),
-                        next.row
-                    );
-                    let run = picture_run(&service.av, &next, &codec, &step, &outputs);
-                    service.picture = match run {
-                        Ok(run) => Some(run),
-                        Err(e) => break Err(e),
-                    };
-                    if let Err(e) = programs.restart_picture(&service).await {
-                        break Err(e);
-                    }
-                    choice = next;
-                    running = Some(t.started(&choice));
-                    picture_began = tokio::time::Instant::now();
-                    ctx.note(pipeline_note(&choice));
                     continue;
                 }
-                f = input.recv() => f,
+                Wake::Restart => {
+                    life.restart(&mut service, &mut programs).await;
+                    if service.picture.is_none() && service.sound.is_none() {
+                        break Err(failed("av_decode: no picture (it would not start again)"));
+                    }
+                    continue;
+                }
             };
             let (data, gap) = match frame {
                 Ok(Frame {
@@ -507,6 +721,10 @@ impl Stage for AvDecodeStage {
                 };
                 if held.gap {
                     proc::lock(&pacer).jump();
+                }
+                // A picture that was down started again with the others.
+                if life.restart_at.is_some() && programs.has_picture() {
+                    life.started(&service);
                 }
                 closed |= held.closed;
                 let mut next = after.to_vec();

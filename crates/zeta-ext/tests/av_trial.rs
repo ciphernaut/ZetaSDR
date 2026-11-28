@@ -12,7 +12,7 @@ use zeta_core::stage::{Stage, StageContext, StageRegistry};
 use zeta_core::stream::{Frame, Payload, StreamBus, TransportContainer, VideoPart};
 use zeta_core::ts_service::TsServiceStage;
 use zeta_core::types::{Provenance, SourceId, Span, StreamKind, Timestamp};
-use zeta_ext::av_decode::AvDecodeStage;
+use zeta_ext::av_decode::{AvDecodeStage, PictureRetry};
 use zeta_ext::av_trial::{
     AvPolicy, AvRecord, AvTrials, BUSY, Choice, Device, DeviceSource, FREE, HostProbe,
     PipelineRecord, RESERVED, TrialsHandle,
@@ -1396,4 +1396,441 @@ async fn a_placed_service_starts_on_the_free_card_while_another_is_reserved() {
     // The service is over: nothing is left running on the card.
     let vaapi = t.record();
     assert_eq!(pipeline(&vaapi, "vaapi", Some(AMD)).running, 0);
+}
+
+/// What a service with sound did on `stage` ([`served`]).
+struct Served {
+    notes: Vec<serde_json::Value>,
+    /// The picture stream's parts, in order (an init, a key, a delta), with the stream each
+    /// came on.
+    parts: Vec<(VideoPart, zeta_core::types::StreamId)>,
+    /// The sound frames' spans, in nanoseconds.
+    sound: Vec<(u64, u64)>,
+    /// The events of the job's event stream.
+    events: Vec<serde_json::Value>,
+    ended: Result<(), String>,
+}
+
+impl Served {
+    /// The `picture` events: (state, row).
+    fn picture_events(&self) -> Vec<(String, String)> {
+        self.events
+            .iter()
+            .filter(|e| e["type"] == "picture")
+            .map(|e| {
+                (
+                    e["state"].as_str().unwrap_or_default().to_string(),
+                    e["row"].as_str().unwrap_or_default().to_string(),
+                )
+            })
+            .collect()
+    }
+
+    /// The rows of the `pipeline` notes, in order.
+    fn pipelines(&self) -> Vec<String> {
+        self.notes
+            .iter()
+            .filter_map(|n| n.get("pipeline"))
+            .map(|p| p["row"].as_str().unwrap_or_default().to_string())
+            .collect()
+    }
+
+    fn failed(&self) -> Vec<&serde_json::Value> {
+        self.notes
+            .iter()
+            .filter_map(|n| n.get("pipeline_failed"))
+            .collect()
+    }
+
+    /// The `picture` notes, in order.
+    fn picture_notes(&self) -> Vec<String> {
+        self.notes
+            .iter()
+            .filter_map(|n| n.get("picture")?.as_str().map(String::from))
+            .collect()
+    }
+
+    /// Breaks in the sound: consecutive frames more than 1 ms apart.
+    fn sound_breaks(&self) -> usize {
+        self.sound
+            .windows(2)
+            .filter(|w| w[1].0.abs_diff(w[0].1) > 1_000_000)
+            .count()
+    }
+}
+
+/// Runs `ts_service` and `av_decode` over the test multiplex for service 1 with its sound
+/// (PID 257), fed evenly over `seconds`, its picture on the row `pipeline` names or else the
+/// one `stage` places it on. The stand-in makes the sound (see fake_ffmpeg.py).
+async fn served(stage: AvDecodeStage, pipeline: Option<&str>, seconds: u32) -> Served {
+    let bus = Arc::new(StreamBus::new(4096));
+    let source = SourceId("tv-test".into());
+    let prov = Provenance {
+        source: source.clone(),
+        job: None,
+        channel: None,
+        span: Span {
+            start_ns: Timestamp(0),
+            end_ns: Timestamp(0),
+        },
+    };
+    let mux = bus.register(StreamKind::Ts, prov.clone());
+    let single = bus.register(StreamKind::Ts, prov.clone());
+    let picture = bus.register(StreamKind::Video, prov.clone());
+    let thumb = bus.register(StreamKind::Video, prov.clone());
+    let sound = bus.register(StreamKind::Audio, prov.clone());
+    let event = bus.register(StreamKind::Event, prov.clone());
+    let collect = |mut rx: tokio::sync::broadcast::Receiver<Frame>| {
+        tokio::spawn(async move {
+            let mut got = Vec::new();
+            loop {
+                match rx.recv().await {
+                    Ok(frame) => got.push(frame),
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
+                        panic!("lagged {n}")
+                    }
+                    Err(_) => return got,
+                }
+            }
+        })
+    };
+    let pictures = collect(bus.subscribe(&picture).unwrap());
+    let sounds = collect(bus.subscribe(&sound).unwrap());
+    let events = collect(bus.subscribe(&event).unwrap());
+    let stop = CancellationToken::new();
+    let (filter_rx, out, sender, cancel) = (
+        bus.subscribe(&mux).unwrap(),
+        single.clone(),
+        bus.clone(),
+        stop.clone(),
+    );
+    let ctx = StageContext::new(source.clone());
+    let filter = tokio::spawn(async move {
+        TsServiceStage::default()
+            .run(
+                serde_json::json!({"service": 1}),
+                vec![filter_rx],
+                vec![out],
+                sender,
+                cancel,
+                ctx,
+            )
+            .await
+    });
+    let params = serde_json::json!({"service": 1, "name": "T", "video": true,
+        "video_codec": "h264", "audio_pid": 257,
+        "picture": pipeline.map(|row| serde_json::json!({"width": 640, "rate": "full", "pipeline": row}))});
+    let notes = Arc::new(Mutex::new(Vec::new()));
+    let mut ctx = StageContext::new(source);
+    let noted = notes.clone();
+    ctx.note = Some(Arc::new(move |v| noted.lock().unwrap().push(v)));
+    let (decoder_rx, sender, cancel) = (bus.subscribe(&single).unwrap(), bus.clone(), stop.clone());
+    let outputs = vec![picture.clone(), thumb.clone(), sound.clone(), event.clone()];
+    let decoder = tokio::spawn(async move {
+        stage
+            .run(params, vec![decoder_rx], outputs, sender, cancel, ctx)
+            .await
+    });
+    // The multiplex once, spread evenly over the time: the stand-ins read their input away
+    // and keep their own time, until it ends.
+    let packets: Vec<&[u8]> = MULTIPLEX.chunks(188).collect();
+    let slots = seconds as usize * 10;
+    let start = tokio::time::Instant::now();
+    for (k, slot) in packets.chunks(packets.len().div_ceil(slots)).enumerate() {
+        tokio::time::sleep_until(start + Duration::from_millis(100) * k as u32).await;
+        bus.publish(Frame::new(
+            mux.clone(),
+            prov.clone(),
+            Payload::Ts {
+                container: TransportContainer::Mpegts,
+                gap: false,
+                data: Arc::from(slot.concat()),
+            },
+        ));
+    }
+    tokio::time::sleep_until(start + Duration::from_secs(seconds.into())).await;
+    bus.unregister(&mux);
+    tokio::time::timeout(Duration::from_secs(10), filter)
+        .await
+        .expect("the filter ends with its input")
+        .unwrap()
+        .unwrap();
+    bus.unregister(&single);
+    let ended = tokio::time::timeout(Duration::from_secs(30), decoder)
+        .await
+        .expect("the decoder ends with its input")
+        .unwrap()
+        .map_err(|e| format!("{e:?}"));
+    for s in [&picture, &thumb, &sound, &event] {
+        bus.unregister(s);
+    }
+    let parts = pictures
+        .await
+        .unwrap()
+        .into_iter()
+        .filter_map(|f| match f.payload {
+            Payload::Video { part: Some(p), .. } => Some((p, f.stream.clone())),
+            _ => None,
+        })
+        .collect();
+    let sound = sounds
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|f| (f.provenance.span.start_ns.0, f.provenance.span.end_ns.0))
+        .collect();
+    let events = events
+        .await
+        .unwrap()
+        .into_iter()
+        .filter_map(|f| match f.payload {
+            Payload::Event(v) => Some(v),
+            _ => None,
+        })
+        .collect();
+    let notes = notes.lock().unwrap().clone();
+    Served {
+        notes,
+        parts,
+        sound,
+        events,
+        ended,
+    }
+}
+
+/// Short waits, so a test sees several restarts.
+fn quick() -> PictureRetry {
+    PictureRetry {
+        backoff: [100, 200, 400].map(Duration::from_millis),
+        recovered_after: Duration::from_secs(30),
+    }
+}
+
+/// A stage on `fake`'s rows `names` (H.264 only), placing by trials of `policy` that never
+/// run (`--av-no-trial`: the order is `prefer`, then `jpeg`), with `retry`.
+fn untried_stage(
+    fake: &Fake,
+    names: &[&str],
+    prefer: &[&str],
+    retry: PictureRetry,
+) -> AvDecodeStage {
+    let rows = fake.rows(names, &["h264"]);
+    let policy = AvPolicy {
+        prefer: prefer.iter().map(|s| s.to_string()).collect(),
+        no_trial: true,
+        ..policy()
+    };
+    let handle = TrialsHandle::default();
+    handle.set(AvTrials::with_devices(
+        rows.clone(),
+        policy,
+        None,
+        Arc::new(Devices::default()),
+    ));
+    AvDecodeStage::new(rows)
+        .with_trials(handle)
+        .with_retry(retry)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_picture_program_that_dies_is_restarted_and_the_sound_never_stops() {
+    let fake = Fake::new();
+    // The first run dies a second and a half in; the next lives.
+    fake.behave("libx264@1 die-after 1500 the fake encoder died\nlibx264 clock\nmjpeg clock\n");
+    let stage = untried_stage(&fake, &["jpeg", "x264"], &["x264"], PictureRetry::default());
+    let run = served(stage, None, 6).await;
+    assert_eq!(run.ended, Ok(()), "{:?}", run.notes);
+    // Noted once, in the program's words; the job went on.
+    let failed = run.failed();
+    assert_eq!(failed.len(), 1, "{:?}", run.notes);
+    assert_eq!(failed[0]["row"], "x264");
+    assert!(
+        failed[0]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("the fake encoder died"),
+        "{:?}",
+        failed[0]
+    );
+    assert_eq!(run.pipelines(), ["x264", "x264"], "{:?}", run.notes);
+    assert_eq!(
+        run.picture_events(),
+        [
+            ("started".into(), "x264".into()),
+            ("failed".into(), "x264".into()),
+            ("started".into(), "x264".into()),
+        ]
+    );
+    // A new init, then a key, on the same stream.
+    let parts: Vec<&VideoPart> = run.parts.iter().map(|(p, _)| p).collect();
+    let inits: Vec<usize> = parts
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| matches!(p, VideoPart::Init { .. }))
+        .map(|(i, _)| i)
+        .collect();
+    assert_eq!(inits.len(), 2, "{parts:?}");
+    assert_eq!(parts[inits[1] + 1], &VideoPart::Key);
+    assert!(run.parts.iter().all(|(_, s)| *s == run.parts[0].1));
+    // The sound never stopped: one run of contiguous spans through it all.
+    assert!(run.sound.len() > 200, "{} sound frames", run.sound.len());
+    assert_eq!(run.sound_breaks(), 0, "{:?}", run.notes);
+    // Only the picture's program ran again.
+    assert_eq!(fake.lines("sound-runs").len(), 1);
+    assert_eq!(fake.runs().len(), 2, "{:#?}", fake.runs());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn three_deaths_in_a_row_move_the_picture_to_the_next_row() {
+    let fake = Fake::new();
+    fake.behave("libx264 die-after 300 the fake encoder died\nmjpeg clock\n");
+    let stage = untried_stage(&fake, &["jpeg", "x264"], &["x264"], quick());
+    let run = served(stage, None, 6).await;
+    assert_eq!(run.ended, Ok(()), "{:?}", run.notes);
+    let started = |row: &str| ("started".to_string(), row.to_string());
+    let failed = |row: &str| ("failed".to_string(), row.to_string());
+    // The first run and three restarts, each dying; then the next row, which lives.
+    assert_eq!(
+        run.picture_events(),
+        [
+            started("x264"),
+            failed("x264"),
+            started("x264"),
+            failed("x264"),
+            started("x264"),
+            failed("x264"),
+            started("x264"),
+            failed("x264"),
+            started("jpeg"),
+        ]
+    );
+    assert_eq!(run.pipelines(), ["x264", "x264", "x264", "x264", "jpeg"]);
+    assert_eq!(run.failed().len(), 4);
+    assert!(
+        run.picture_notes().iter().any(|n| n.contains("jpeg")),
+        "{:?}",
+        run.picture_notes()
+    );
+    assert_eq!(run.sound_breaks(), 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_lost_device_is_not_used_again_until_a_trial() {
+    let fake = Fake::new();
+    let trial_behaviour = "h264_vaapi ok 8 0.01\nmjpeg ok 8 0.05\n";
+    fake.behave(trial_behaviour);
+    let rows = fake.rows(&["jpeg", "vaapi"], &["h264"]);
+    let devices = Arc::new(Devices {
+        list: vec![card(201, "amdgpu")],
+        ..Devices::default()
+    });
+    let (t, r) = tried(rows.clone(), policy(), None, devices).await;
+    assert_eq!(r.order.first().map(String::as_str), Some("vaapi"));
+    let trial_runs = fake.runs().len();
+    // On the service, the card's context is lost two and a half seconds in (past the start).
+    fake.behave(
+        "h264_vaapi die-after 2500 amdgpu: The CS has cancelled because the context is lost. This context is innocent.\nmjpeg clock\n",
+    );
+    let handle = TrialsHandle::default();
+    handle.set(t.clone());
+    let stage = AvDecodeStage::new(rows)
+        .with_trials(handle)
+        .with_retry(quick());
+    let run = served(stage, None, 6).await;
+    assert_eq!(run.ended, Ok(()), "{:?}", run.notes);
+    // Straight to the next row, not back to the card.
+    assert_eq!(run.pipelines(), ["vaapi", "jpeg"], "{:?}", run.notes);
+    let on_card = fake.runs()[trial_runs..]
+        .iter()
+        .filter(|r| r.contains(AMD))
+        .count();
+    assert_eq!(on_card, 1, "{:#?}", fake.runs());
+    // The record says so, and another service is not placed there.
+    let record = t.record();
+    let vaapi = pipeline(&record, "vaapi", Some(AMD));
+    assert!(!vaapi.ok);
+    assert!(
+        vaapi
+            .reason
+            .as_deref()
+            .is_some_and(|r| r.contains("context is lost")),
+        "{:?}",
+        vaapi.reason
+    );
+    assert_eq!(pick(&t, "h264", None), Choice::jpeg());
+    // A trial tries it again, and it is placed on once more.
+    fake.behave(trial_behaviour);
+    t.av(true).await;
+    assert!(pipeline(&t.record(), "vaapi", Some(AMD)).ok);
+    assert_eq!(pick(&t, "h264", None), on("vaapi", Some(AMD)));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_named_pipeline_is_retried_not_moved() {
+    let fake = Fake::new();
+    fake.behave("libx264 die-after 300 the fake encoder died\nmjpeg clock\n");
+    let stage = untried_stage(&fake, &["jpeg", "x264"], &[], quick());
+    let run = served(stage, Some("x264"), 6).await;
+    assert_eq!(run.ended, Ok(()), "{:?}", run.notes);
+    let rows = run.pipelines();
+    // Past the three tries, still on its row, at the last wait.
+    assert!(rows.len() >= 6, "{rows:?}");
+    assert!(rows.iter().all(|r| r == "x264"), "{rows:?}");
+    assert!(run.failed().len() >= 6);
+    let notes = run.picture_notes();
+    assert!(
+        notes.iter().any(|n| n.contains("picture.pipeline")),
+        "{notes:?}"
+    );
+    assert_eq!(run.sound_breaks(), 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_picture_that_cannot_be_made_at_all_leaves_the_sound_playing() {
+    let fake = Fake::new();
+    fake.behave("* die-after 200 the fake encoder died\n");
+    let stage = untried_stage(&fake, &["jpeg", "x264"], &["x264"], quick());
+    let run = served(stage, None, 7).await;
+    assert_eq!(run.ended, Ok(()), "{:?}", run.notes);
+    assert_eq!(
+        run.pipelines(),
+        [
+            "x264", "x264", "x264", "x264", "jpeg", "jpeg", "jpeg", "jpeg"
+        ]
+    );
+    let notes = run.picture_notes();
+    assert!(
+        notes.last().is_some_and(
+            |n| n.starts_with("none (jpeg exited: ") && n.contains("the fake encoder died")
+        ),
+        "{notes:?}"
+    );
+    assert_eq!(
+        run.picture_events().last(),
+        Some(&("none".to_string(), "jpeg".to_string()))
+    );
+    // The sound played on to the end.
+    assert!(run.sound.len() > 300, "{} sound frames", run.sound.len());
+    assert_eq!(run.sound_breaks(), 0);
+}
+
+#[test]
+fn the_words_of_a_lost_device_are_known() {
+    use zeta_ext::av_trial::device_lost;
+    for words in [
+        "amdgpu: The CS has cancelled because the context is lost. This context is innocent.",
+        "amdgpu: VRAM is lost due to GPU reset!",
+        "[h264_vaapi @ 0x1] Failed to end picture encode issue: 23 (internal encoding error).",
+        "vk: device lost",
+        "ring vcn_dec_0 timeout, signaled seq=1",
+    ] {
+        assert!(device_lost(words), "{words}");
+    }
+    for words in [
+        "the fake encoder died",
+        "Packet corrupt (stream = 0, dts = 1)",
+        "timeout before the ring",
+    ] {
+        assert!(!device_lost(words), "{words}");
+    }
 }

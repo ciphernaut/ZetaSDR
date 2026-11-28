@@ -319,19 +319,30 @@ impl Programs {
         }
     }
 
-    /// Stops the picture's program and starts it again from `service`'s picture (another
-    /// row, or another device): its reader publishes its own init, then goes on from a key
-    /// piece, on the same streams. The sound's is not touched.
-    pub(super) async fn restart_picture(&mut self, service: &Service) -> Result<(), StageError> {
+    /// Stops the picture's program (one that exited is reaped), at once: nothing of it
+    /// touches the pacer afterwards, and the sound's is not touched.
+    pub(super) async fn drop_picture(&mut self) {
         if let Some(old) = self.picture.take() {
             old.stop().await;
         }
+    }
+
+    /// Starts the picture's program from `service`'s picture (the same row again, another
+    /// row, or another device): its reader publishes its own init, then goes on from a key
+    /// piece, on the same streams. The sound's is not touched.
+    pub(super) async fn start_picture(&mut self, service: &Service) -> Result<(), StageError> {
+        self.drop_picture().await;
         self.picture = service.spawn_picture().await?;
         Ok(())
     }
 
-    /// Finishes both at once ([`Program::finish`]). A cancel wins; else the first error is
-    /// returned and the other's is logged.
+    /// Whether the picture's program is running (or has exited and not yet been dropped).
+    pub(super) fn has_picture(&self) -> bool {
+        self.picture.is_some()
+    }
+
+    /// Finishes both at once ([`Program::finish`]). A cancel wins; else the sound's error is
+    /// returned, and the picture's only logged: a picture never fails the job.
     pub(super) async fn finish(
         &mut self,
         within: Duration,
@@ -345,12 +356,12 @@ impl Programs {
             (Err(StageError::Cancelled), _) | (_, Err(StageError::Cancelled)) => {
                 Err(StageError::Cancelled)
             }
-            (Err(e), Err(other)) => {
-                eprintln!("[av_decode] {other}");
-                Err(e)
+            (picture, sound) => {
+                if let Err(e) = picture {
+                    eprintln!("[av_decode] {e}");
+                }
+                sound
             }
-            (Err(e), Ok(())) | (Ok(()), Err(e)) => Err(e),
-            (Ok(()), Ok(())) => Ok(()),
         }
     }
 

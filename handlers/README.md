@@ -209,6 +209,13 @@ program, the rows, the devices and the policy are the same.
     not stop it. Such a row is the operator's own doing.
   - Relative paths, and links to a device from outside `/dev/` (including
     `/proc/self/root/dev/...`), are not seen by the node.
+- **A device lost under a service.** A device row's program whose last words say its device
+  was lost or reset (`context is lost`, `VRAM is lost`, `device lost`, `Failed to end picture
+  encode`, or `ring` and then `timeout` on one line, without case) marks that row on that
+  device not `ok` in the record, with the words, and nothing is placed there again until the
+  next trial, which tries it again on its own clean sources. The list is
+  kept short on purpose: a program that dies in other words is started again on the same
+  device.
 - A device with less than a tenth of its memory free (where its driver says: `amdgpu`'s
   sysfs figures, `nvidia-smi` for an NVIDIA card, but not while any NVIDIA card is reserved,
   since it attaches every one) is `busy`, and its rows are left out of the order unless
@@ -225,10 +232,25 @@ device's group is enough for the next start to try it again.
 A service is placed on a device only for a source codec the trial measured passing there.
 A service's `picture.pipeline` names one row and holds it, tried or not; a named device row
 whose devices are all reserved (or, for a row that cannot name its device, any of its class)
-fails at start saying so, and opens nothing. A placed picture whose device fails it within
-two seconds of its start moves to the next row in the order: with other services running
-there the device is full at their count (until the next trial); alone, the failure is that
-start's, in the job's context `pipeline_failed` with the program's words.
+fails at start saying so, and opens nothing.
+
+A picture program that exits while its service runs never ends the service or touches its
+sound: only the sound's program exiting fails the job. Each exit is in the job's context as
+`pipeline_failed` (`row`, `device`, `reason`: the program's words) and on its event stream as
+`{"type": "picture", "row", "device", "state": "failed", "why"}` (each start is `"state":
+"started"`), and the context's `picture` says what follows:
+- the same row starts again after 1 s, then 2 s, then 4 s; a run that lasts 30 s starts the
+  count again;
+- a placed picture moves to the next row in the order (excluding those it left) when its
+  third restart dies too, at once when its device fails it within two seconds of its start
+  (with other services running there the device is full at their count, until the next
+  trial, and no `pipeline_failed` is noted), and at once when its device was lost (above);
+- when `jpeg` itself dies through its three restarts, the picture is given up
+  (`picture: none (jpeg exited: ...)`, `"state": "none"`) and the sound plays on;
+- a named row (`picture.pipeline`) is never moved: it starts again every 4 s for as long as
+  the service runs, and the context says so.
+
+Each start is a fresh init, then pictures from a key one, on the same streams.
 
 An operator's `av` file in `--handlers-dir` needs `id`, `name`, `kind` and `pipelines`. Its
 rows replace the rows of the same name and are added after the others; `programs`, `sound` and

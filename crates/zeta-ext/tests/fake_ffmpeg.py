@@ -6,9 +6,15 @@ Usage: fake_ffmpeg.py ME [ARGS...], ME being the path the shell script was run a
   answer from fixed lists, in ffmpeg's own shapes; a line `<flag> fail` in ME.behaviour
   (`-encoders fail`) makes that listing fail instead.
 - A run with `-f lavfi` makes a source: it writes a few bytes to its last argument.
+- A run with `-c:a` and a `tcp://` output is a sound run (a service's sound program): it
+  connects there and writes fragmented QuickTime PCM, 48 kHz, one channel, a tone in 20 ms
+  fragments at real time, their decode times on the wall clock ([`EPOCH`] on), until its
+  stdin ends, and exits 0. Its arguments are appended to ME.sound-runs.
 - Any other run is a picture run, its arguments appended to ME.runs as one line. Every
   argument naming /dev/dri/ is appended to ME.opened, one device path a line. Its behaviour is the first line of ME.behaviour
-  whose first word is `*` or the encoder (the argument after the first -c:v):
+  whose first word is `<encoder>@<n>` for this, the n-th, run of the encoder (counted in
+  ME.count-<encoder>), else the first whose first word is `*` or the encoder (the argument
+  after the first -c:v):
     ok SPEED [CPU]   reads its stdin away, writes the canned fragments of its encoder
                      (data/fake-<h264|vp9|mjpeg>.mp4) paced at SPEED times their 25 a
                      second, burning CPU seconds of its own for each second of picture
@@ -20,14 +26,24 @@ Usage: fake_ffmpeg.py ME [ARGS...], ME being the path the shell script was run a
     refuse-device    says its device's node may not be opened, and exits 1.
     hang             reads nothing, writes nothing, never exits.
     fail WORDS       says WORDS on stderr, and exits 1.
+    clock            reads its stdin away and writes the canned fragments over and over at
+                     25 a second, each with its decode time on the wall clock (as the
+                     sound's, so they keep time with it), until its stdin ends; exits 0.
+    die-after MS WORDS  as clock, then MS ms after it began says WORDS on stderr and exits
+                     134, as a program whose device failed it.
   No behaviour file is `ok 8`.
 """
 
+import math
 import os
+import socket
 import struct
 import sys
 import threading
 import time
+
+# The wall time the stand-ins' decode times count from, so a picture's and a sound's agree.
+EPOCH = 1_700_000_000.0
 
 ENCODERS = ["mjpeg", "pcm_s16le", "libx264", "libvpx-vp9", "mpeg2video", "h264_vaapi",
             "h264_nvenc", "h264_qsv"]
@@ -77,16 +93,132 @@ def burn_until(cpu_s):
         pass
 
 
-def behaviour(me, encoder, any_line=True):
+def behaviour(me, encoder, any_line=True, run=None):
     try:
         with open(me + ".behaviour") as f:
             lines = [l.split() for l in f if l.strip()]
     except FileNotFoundError:
         return ["ok", "8"]
     for words in lines:
+        if run is not None and words[0] == f"{encoder}@{run}":
+            return words[1:]
+    for words in lines:
         if words[0] == encoder or (any_line and words[0] == "*"):
             return words[1:]
     return ["ok", "8"]
+
+
+def run_number(me, encoder):
+    """This run's number among the encoder's runs, from 1."""
+    path = f"{me}.count-{encoder or 'none'}"
+    try:
+        with open(path) as f:
+            n = int(f.read() or 0) + 1
+    except FileNotFoundError:
+        n = 1
+    with open(path, "w") as f:
+        f.write(str(n))
+    return n
+
+
+def mov_box(kind, payload):
+    return struct.pack(">I", 8 + len(payload)) + kind + payload
+
+
+def full_box(kind, version, payload):
+    return mov_box(kind, struct.pack(">I", version << 24) + payload)
+
+
+def with_decode_time(frag, ticks):
+    """`frag` (a moof + mdat) with its tfdt (version 1) set to `ticks`."""
+    at = frag.index(b"tfdt")
+    assert frag[at + 4] == 1, "a version 1 tfdt"
+    return frag[:at + 8] + struct.pack(">Q", ticks) + frag[at + 16:]
+
+
+def timescale_of(init):
+    at = init.index(b"mdhd")
+    version = init[at + 4]
+    field = at + 8 + (16 if version == 1 else 8)
+    return struct.unpack(">I", init[field:field + 4])[0]
+
+
+def stdin_ends():
+    ended = threading.Event()
+
+    def read_away():
+        sys.stdin.buffer.read()
+        ended.set()
+
+    threading.Thread(target=read_away, daemon=True).start()
+    return ended
+
+
+def sound(args):
+    """A service's sound program: see the module's text."""
+    host, port = args[-1][len("tcp://"):].rsplit(":", 1)
+    ended = stdin_ends()
+    out = socket.create_connection((host, int(port)))
+    rate, block = 48000, 960
+    mdhd = full_box(b"mdhd", 0, struct.pack(">IIIIHH", 0, 0, rate, 0, 0, 0))
+    init = mov_box(b"ftyp", b"qt  \0\0\0\0qt  ") + mov_box(
+        b"moov", mov_box(b"trak", mov_box(b"mdia", mdhd)))
+    out.sendall(init)
+    start = time.time()
+    base = round((start - EPOCH) * rate)
+    n = 0
+    while not ended.is_set():
+        pcm = b"".join(
+            struct.pack("<h", int(8000 * math.sin(2 * math.pi * 440 * (n * block + i) / rate)))
+            for i in range(block))
+        tfhd = full_box(b"tfhd", 0, struct.pack(">I", 1))
+        tfdt = full_box(b"tfdt", 1, struct.pack(">Q", base + n * block))
+        # Data offset, then one sample's duration and size.
+        trun_len = 8 + 4 + 4 + 4 + 8
+        traf_len = 8 + len(tfhd) + len(tfdt) + trun_len
+        moof_len = 8 + traf_len
+        trun = mov_box(b"trun", struct.pack(">I", 0x000301) + struct.pack(">I", 1)
+                       + struct.pack(">i", moof_len + 8) + struct.pack(">II", block, len(pcm)))
+        moof = mov_box(b"moof", mov_box(b"traf", tfhd + tfdt + trun))
+        assert len(moof) == moof_len
+        try:
+            out.sendall(moof + mov_box(b"mdat", pcm))
+        except OSError:
+            break
+        n += 1
+        wait = start + n * block / rate - time.time()
+        if wait > 0:
+            time.sleep(wait)
+    out.close()
+    os._exit(0)
+
+
+def clock(init, frags, die_after=None, words=""):
+    """The canned fragments over and over at 25 a second, their decode times on the wall
+    clock, until stdin ends, or until `die_after` seconds when given."""
+    ended = stdin_ends()
+    out = sys.stdout.buffer
+    out.write(init)
+    out.flush()
+    ticks = timescale_of(init) // 25
+    start = time.time()
+    base = round((start - EPOCH) * timescale_of(init))
+    i = 0
+    while not ended.is_set():
+        if die_after is not None and time.time() - start >= die_after:
+            sys.stderr.write(words + "\n")
+            sys.stderr.flush()
+            os._exit(134)
+        try:
+            out.write(with_decode_time(frags[i % len(frags)], base + i * ticks))
+            out.flush()
+        except BrokenPipeError:
+            os._exit(1)
+        i += 1
+        wait = start + i / RATE - time.time()
+        if wait > 0:
+            time.sleep(wait)
+    os._exit(0)
 
 
 def device_in(args):
@@ -117,6 +249,10 @@ def main():
         with open(args[-1], "wb") as f:
             f.write(b"G" * 188 * 4)
         return 0
+    if "-c:a" in args and args[-1].startswith("tcp://"):
+        with open(me + ".sound-runs", "a") as f:
+            f.write(" ".join(args) + "\n")
+        sound(args)
     with open(me + ".runs", "a") as f:
         f.write(" ".join(args) + "\n")
     opened = [a[a.index("/dev/"):] for a in args if "/dev/dri/" in a]
@@ -124,7 +260,7 @@ def main():
         with open(me + ".opened", "a") as f:
             f.write("".join(d + "\n" for d in opened))
     encoder = args[args.index("-c:v") + 1] if "-c:v" in args else ""
-    what = behaviour(me, encoder)
+    what = behaviour(me, encoder, run=run_number(me, encoder))
     if what[0] == "hang":
         while True:
             time.sleep(3600)
@@ -136,8 +272,8 @@ def main():
     if what[0] == "fail":
         sys.stderr.write(" ".join(what[1:]) + "\n")
         return 1
-    speed = 1.0 if what[0] == "slow" else float(what[1])
-    cpu = float(what[2]) if len(what) > 2 else 0.01
+    speed = 1.0 if what[0] in ("slow", "clock", "die-after") else float(what[1])
+    cpu = float(what[2]) if len(what) > 2 and what[0] not in ("die-after",) else 0.01
     ended = threading.Event()
 
     def read_away():
@@ -148,6 +284,10 @@ def main():
     kind = {"libvpx-vp9": "vp9", "mjpeg": "mjpeg"}.get(encoder, "h264")
     here = os.path.dirname(os.path.abspath(__file__))
     init, frags = segments(os.path.join(here, "data", f"fake-{kind}.mp4"))
+    if what[0] == "clock":
+        clock(init, frags)
+    if what[0] == "die-after":
+        clock(init, frags, int(what[1]) / 1000, " ".join(what[2:]))
     if "-frames:v" in args:
         frags = frags[:1]
     out = sys.stdout.buffer

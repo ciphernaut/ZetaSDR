@@ -57,7 +57,7 @@ fn jpeg_size(jpeg: &[u8]) -> Option<(u32, u32)> {
     None
 }
 
-fn wall_ns() -> u64 {
+pub(super) fn wall_ns() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos() as u64)
