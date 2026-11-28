@@ -1411,6 +1411,8 @@ struct Served {
     sound: Vec<(u64, u64)>,
     /// The events of the job's event stream.
     events: Vec<serde_json::Value>,
+    /// When each event was published, wall nanoseconds.
+    event_at: Vec<u64>,
     ended: Result<(), String>,
 }
 
@@ -1552,10 +1554,11 @@ async fn served_passes(
         .cycle()
         .take(MULTIPLEX.len() / 188 * passes)
         .collect();
-    let slots = seconds as usize * 10;
+    // In 5 ms slots, as a live source feeds: input wins the feed loop's wait every few ms.
+    let slots = seconds as usize * 200;
     let start = tokio::time::Instant::now();
     for (k, slot) in packets.chunks(packets.len().div_ceil(slots)).enumerate() {
-        tokio::time::sleep_until(start + Duration::from_millis(100) * k as u32).await;
+        tokio::time::sleep_until(start + Duration::from_millis(5) * k as u32).await;
         bus.publish(Frame::new(
             mux.clone(),
             prov.clone(),
@@ -1597,21 +1600,22 @@ async fn served_passes(
         .into_iter()
         .map(|f| (f.provenance.span.start_ns.0, f.provenance.span.end_ns.0))
         .collect();
-    let events = events
+    let (events, event_at) = events
         .await
         .unwrap()
         .into_iter()
         .filter_map(|f| match f.payload {
-            Payload::Event(v) => Some(v),
+            Payload::Event(v) => Some((v, f.provenance.span.start_ns.0)),
             _ => None,
         })
-        .collect();
+        .unzip();
     let notes = notes.lock().unwrap().clone();
     Served {
         notes,
         parts,
         sound,
         events,
+        event_at,
         ended,
     }
 }
@@ -1953,4 +1957,130 @@ async fn the_last_words_of_a_program_are_read_after_it_exits() {
         run.failed()
     );
     assert!(!pipeline(&t.record(), "vaapi", Some(AMD)).ok);
+}
+
+/// A picture's death is reported within the stderr wait's bound (half a second) of its exit,
+/// even while a child of the program holds its stderr open for two seconds and input comes
+/// every 5 ms (each of which begins the stage's wait for an exit again).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_death_is_reported_at_its_bound_whatever_holds_stderr() {
+    let fake = Fake::new();
+    fake.behave(
+        "libx264@1 die-holding 1500 2000 the fake encoder died\nlibx264 clock\nmjpeg clock\n",
+    );
+    let stage = untried_stage(&fake, &["jpeg", "x264"], &["x264"], PictureRetry::default());
+    let run = served(stage, None, 6).await;
+    assert_eq!(run.ended, Ok(()), "{:?}", run.notes);
+    let at = |state: &str| {
+        run.events
+            .iter()
+            .zip(&run.event_at)
+            .find(|(e, _)| e["type"] == "picture" && e["state"] == state)
+            .map(|(_, at)| *at)
+            .unwrap_or_else(|| panic!("no {state} event: {:?}", run.events))
+    };
+    let after = (at("failed") - at("started")) as f64 / 1e9;
+    eprintln!("the death was reported {after:.2} s after the start (it died 1.5 s in)");
+    // It died 1.5 s after it began (plus its own start); the child held stderr 2 s more.
+    assert!(after < 2.8, "reported {after:.2} s after the start");
+    assert_eq!(run.failed().len(), 1);
+}
+
+/// The trials of `fake`'s rows jpeg and vaapi on one AMD card, run (vaapi first).
+async fn on_the_card(fake: &Fake) -> (Arc<AvTrials>, Arc<AvFile>) {
+    fake.behave("h264_vaapi ok 8 0.01\nmjpeg ok 8 0.05\n");
+    let rows = fake.rows(&["jpeg", "vaapi"], &["h264"]);
+    let devices = Arc::new(Devices {
+        list: vec![card(201, "amdgpu")],
+        ..Devices::default()
+    });
+    let (t, r) = tried(rows.clone(), policy(), None, devices).await;
+    assert_eq!(r.order.first().map(String::as_str), Some("vaapi"));
+    (t, rows)
+}
+
+/// The runs since `from` that name the card.
+fn on_card_since(fake: &Fake, from: usize) -> usize {
+    fake.runs()[from..]
+        .iter()
+        .filter(|r| r.contains(AMD))
+        .count()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_picture_on_a_device_another_lost_moves_without_reopening_it() {
+    let fake = Fake::new();
+    let (t, rows) = on_the_card(&fake).await;
+    // This service's program dies in words of its own, after another service lost the card.
+    fake.behave("h264_vaapi die-after 2500 the fake encoder died\nmjpeg clock\n");
+    let handle = TrialsHandle::default();
+    handle.set(t.clone());
+    let stage = AvDecodeStage::new(rows)
+        .with_trials(handle)
+        .with_retry(quick());
+    let run = tokio::spawn(served(stage, None, 6));
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let marked = fake.runs().len();
+    t.lost(&on("vaapi", Some(AMD)), "amdgpu: the context is lost");
+    let run = run.await.unwrap();
+    assert_eq!(run.ended, Ok(()), "{:?}", run.notes);
+    assert_eq!(on_card_since(&fake, marked), 0, "{:#?}", fake.runs());
+    assert_eq!(run.pipelines(), ["vaapi", "jpeg"], "{:?}", run.notes);
+    assert!(
+        run.picture_notes()
+            .iter()
+            .any(|n| n.contains("its device lost") && n.ends_with("moves to jpeg")),
+        "{:?}",
+        run.picture_notes()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_named_row_waits_for_its_lost_device_and_runs_again_after_a_trial() {
+    let fake = Fake::new();
+    let (t, rows) = on_the_card(&fake).await;
+    fake.behave("h264_vaapi die-after 2500 the fake encoder died\nmjpeg clock\n");
+    let handle = TrialsHandle::default();
+    handle.set(t.clone());
+    let stage = AvDecodeStage::new(rows)
+        .with_trials(handle)
+        .with_retry(quick());
+    let run = tokio::spawn(served(stage, Some("vaapi"), 10));
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let marked = fake.runs().len();
+    t.lost(&on("vaapi", Some(AMD)), "amdgpu: the context is lost");
+    // It dies 2.5 s in, and then waits: nothing opens the card, though it asks every 0.4 s.
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    assert_eq!(on_card_since(&fake, marked), 0, "{:#?}", fake.runs());
+    // A trial clears the card, and the named row starts on it again by itself.
+    fake.behave("h264_vaapi ok 8 0.01\nmjpeg ok 8 0.05\n");
+    t.av(true).await;
+    let tried = fake.runs().len();
+    fake.behave("h264_vaapi clock\n");
+    let until = Instant::now() + Duration::from_secs(3);
+    while on_card_since(&fake, tried) == 0 {
+        assert!(
+            Instant::now() < until,
+            "not started again: {:#?}",
+            fake.runs()
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let run = run.await.unwrap();
+    assert_eq!(run.ended, Ok(()), "{:?}", run.notes);
+    let notes = run.picture_notes();
+    assert!(
+        notes.iter().any(|n| n
+            == "vaapi waits for /dev/dri/renderD201 (lost: amdgpu: the context is lost; a new trial clears it)"),
+        "{notes:?}"
+    );
+    let rows = run.pipelines();
+    assert!(
+        rows.len() >= 2 && rows.iter().all(|r| r == "vaapi"),
+        "{rows:?}"
+    );
+    assert!(
+        run.picture_events()
+            .contains(&("waiting".to_string(), "vaapi".to_string()))
+    );
 }

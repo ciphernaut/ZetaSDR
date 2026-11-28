@@ -34,6 +34,8 @@ Usage: fake_ffmpeg.py ME [ARGS...], ME being the path the shell script was run a
                      failed it.
     die-then-say MS WORDS  as die-after, but WORDS reach stderr 100 ms after it exits,
                      from a child left holding stderr: its reader is behind its exit.
+    die-holding MS HOLD WORDS  as die-then-say, the child holding stderr HOLD ms before it
+                     writes WORDS and ends.
   No behaviour file is `ok 8`.
 """
 
@@ -200,10 +202,10 @@ def sound(args):
     os._exit(0)
 
 
-def clock(init, frags, die_after=None, words="", late=False):
+def clock(init, frags, die_after=None, words="", late=None):
     """The canned fragments over and over at 25 a second, their decode times on the wall
-    clock, until stdin ends, or until `die_after` seconds when given; with `late`, the words
-    come from a child left holding stderr, 100 ms after this program has exited."""
+    clock, until stdin ends, or until `die_after` seconds when given; with `late` (seconds),
+    the words come from a child left holding stderr that long after this program exited."""
     ended = stdin_ends()
     out = sys.stdout.buffer
     out.write(init)
@@ -218,11 +220,11 @@ def clock(init, frags, die_after=None, words="", late=False):
             # same instant, so its reader has the most still to read when it exits.
             sys.stderr.write("".join(f"[fake] frame {n} queued\n" for n in range(1500)))
             sys.stderr.flush()
-            if late and os.fork() == 0:
-                time.sleep(0.1)
+            if late is not None and os.fork() == 0:
+                time.sleep(late)
                 os.write(2, (words + "\n").encode())
                 os._exit(0)
-            if not late:
+            if late is None:
                 sys.stderr.write(words + "\n")
                 sys.stderr.flush()
             os._exit(134)
@@ -289,7 +291,7 @@ def main():
     if what[0] == "fail":
         sys.stderr.write(" ".join(what[1:]) + "\n")
         return 1
-    timed = ("slow", "clock", "die-after", "die-then-say")
+    timed = ("slow", "clock", "die-after", "die-then-say", "die-holding")
     speed = 1.0 if what[0] in timed else float(what[1])
     cpu = float(what[2]) if len(what) > 2 and what[0] not in timed else 0.01
     ended = threading.Event()
@@ -304,8 +306,12 @@ def main():
     init, frags = segments(os.path.join(here, "data", f"fake-{kind}.mp4"))
     if what[0] == "clock":
         clock(init, frags)
-    if what[0] in ("die-after", "die-then-say"):
-        clock(init, frags, int(what[1]) / 1000, " ".join(what[2:]), what[0] == "die-then-say")
+    if what[0] == "die-after":
+        clock(init, frags, int(what[1]) / 1000, " ".join(what[2:]))
+    if what[0] == "die-then-say":
+        clock(init, frags, int(what[1]) / 1000, " ".join(what[2:]), 0.1)
+    if what[0] == "die-holding":
+        clock(init, frags, int(what[1]) / 1000, " ".join(what[3:]), int(what[2]) / 1000)
     if "-frames:v" in args:
         frags = frags[:1]
     out = sys.stdout.buffer

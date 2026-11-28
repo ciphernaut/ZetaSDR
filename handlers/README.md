@@ -214,10 +214,15 @@ program, the rows, the devices and the policy are the same.
   encode`, or the word `ring` and then `timeout` on one of its last stderr lines, without
   case) loses that device until the next trial: every row's record on it shows not `ok`,
   with the words, and no row is placed there, while the picture moves at once to the next
-  row off it. The next trial tries them all again on its own clean sources. The words are
-  read once the program's stderr has been read to its end (or for half a second), so a
-  program that says them and aborts at once is not missed. The list is kept short on
-  purpose: a program that dies in other words is started again on the same device.
+  row off it. Nothing starts on a lost device again before that trial, whichever service
+  lost it: another service's picture there that exits (in any words) moves at once too, and
+  a named row (`picture.pipeline`) waits, its context saying `picture: <row> waits for
+  <device> (lost: <words>; a new trial clears it)` (event `"state": "waiting"`), and starts
+  again by itself once a trial has cleared it. The next trial tries them all again on its
+  own clean sources. The words are read once the program's stderr has been read to its end
+  (or for half a second from its exit, whatever else holds stderr open), so a program that
+  says them and aborts at once is not missed. The list is kept short on purpose: a program
+  that dies in other words is started again on the same device, unless it is lost.
 - A device with less than a tenth of its memory free (where its driver says: `amdgpu`'s
   sysfs figures, `nvidia-smi` for an NVIDIA card, but not while any NVIDIA card is reserved,
   since it attaches every one) is `busy`, and its rows are left out of the order unless

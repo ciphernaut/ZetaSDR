@@ -72,12 +72,15 @@ struct Program {
     tail: proc::Tail,
     /// The task copying its stderr to the tail; `None` once it has read to the end.
     stderr: Option<proc::AbortOnDrop<()>>,
+    /// When its exit was first seen: the wait for its stderr ends [`STDERR_END`] after it,
+    /// however often the wait is begun again (the feed loop drops it whenever input comes).
+    exited_at: Option<tokio::time::Instant>,
 }
 
-/// Waits, at most [`STDERR_END`], for the copy of a program's stderr to reach its end.
-async fn stderr_end(stderr: &mut Option<proc::AbortOnDrop<()>>) {
+/// Waits until `deadline` at most for the copy of a program's stderr to reach its end.
+async fn stderr_end(stderr: &mut Option<proc::AbortOnDrop<()>>, deadline: tokio::time::Instant) {
     if let Some(copy) = stderr
-        && tokio::time::timeout(STDERR_END, &mut copy.0).await.is_ok()
+        && tokio::time::timeout_at(deadline, &mut copy.0).await.is_ok()
     {
         *stderr = None;
     }
@@ -138,6 +141,7 @@ impl Service {
             reader,
             tail,
             stderr: Some(stderr),
+            exited_at: None,
         })
     }
 
@@ -235,9 +239,15 @@ impl Program {
     /// Its words are read once its stderr has been read to the end (or for
     /// [`STDERR_END`]): a program that says its last and aborts at once would otherwise
     /// lose that line.
+    ///
+    /// Cancel-safe: the process's status is kept by `Child` once it is had, and the stderr
+    /// wait's deadline is kept here from the first time the exit is seen.
     async fn exited(&mut self) -> Exit {
         let status = self.proc.child.wait().await;
-        stderr_end(&mut self.stderr).await;
+        let deadline = *self
+            .exited_at
+            .get_or_insert_with(|| tokio::time::Instant::now() + STDERR_END);
+        stderr_end(&mut self.stderr, deadline).await;
         Exit {
             error: failed(format!(
                 "ffmpeg {} exited ({status:?}): {}",
@@ -263,12 +273,15 @@ impl Program {
             reader,
             tail,
             stderr,
+            exited_at,
             ..
         } = self;
         let drain = async {
             let wrote = (&mut writer.0).await.map_err(failed)?;
             let status = proc.child.wait().await.map_err(failed)?;
-            stderr_end(stderr).await;
+            let deadline =
+                *exited_at.get_or_insert_with(|| tokio::time::Instant::now() + STDERR_END);
+            stderr_end(stderr, deadline).await;
             if !status.success() {
                 return Err(failed(format!("ffmpeg {name}: {}", proc::tail_text(tail))));
             }

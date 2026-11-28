@@ -248,6 +248,8 @@ struct Life {
     tries: usize,
     /// When the picture, down, starts again.
     restart_at: Option<Instant>,
+    /// A named row waits for its lost device (and has said so).
+    waiting: bool,
     trials: Option<Arc<AvTrials>>,
     /// The service names its row (`picture.pipeline`): it is never moved.
     named: bool,
@@ -302,8 +304,61 @@ impl Life {
         self.running = self.trials.as_ref().map(|t| t.started(&self.choice));
         self.began = Instant::now();
         self.restart_at = None;
+        self.waiting = false;
         self.ctx.note(pipeline_note(&self.choice));
         self.event(service, "started", None);
+    }
+
+    /// A clock step's restart started the picture's program again: a start (the note and the
+    /// event), which is a fresh run when the picture was down or moved (`fresh`), and
+    /// otherwise the same run going on, so a source that loops often never stops its row's
+    /// tries from starting again after `recovered_after`.
+    fn clock_restarted(&mut self, service: &Service, fresh: bool) {
+        if fresh {
+            self.started(service);
+            return;
+        }
+        self.restart_at = None;
+        self.ctx.note(pipeline_note(&self.choice));
+        self.event(service, "started", None);
+    }
+
+    /// Why the device the picture is placed on is lost now ([`AvTrials::is_lost`]), if it is.
+    fn lost_now(&self) -> Option<String> {
+        let device = self.choice.device.as_deref()?;
+        self.trials.as_ref()?.is_lost(device)
+    }
+
+    /// Whether the picture may start where it is placed: never on a lost device, which
+    /// outranks everything else. An unnamed picture there moves to the next row at once (and
+    /// may start there); a named one waits, asking again after the last of
+    /// [`PictureRetry::backoff`], until a trial clears the device.
+    fn may_start(&mut self, service: &mut Service) -> bool {
+        let Some(why) = self.lost_now() else {
+            return true;
+        };
+        let (row, device) = (
+            self.choice.row.clone(),
+            self.choice.device.clone().unwrap_or_default(),
+        );
+        if self.named {
+            if !self.waiting {
+                self.waiting = true;
+                self.note_picture(format!(
+                    "{row} waits for {device} (lost: {why}; a new trial clears it)"
+                ));
+                self.event(service, "waiting", Some(&why));
+            }
+            self.restart_at =
+                Some(Instant::now() + self.retry.backoff[self.retry.backoff.len() - 1]);
+            return false;
+        }
+        self.move_on(
+            service,
+            &format!("its device was lost ({why})"),
+            "is on a lost device",
+        );
+        service.picture.is_some()
     }
 
     /// A picture's program would not start, in `words`: as [`Life::died`], a run of no
@@ -330,10 +385,12 @@ impl Life {
         // A placed picture whose device would not take it: with others running there the
         // device is full at them; alone, it is this start's failure, noted in its words.
         let early = !self.named && on_device && ran < START_FAIL;
-        let lost = on_device && lines.iter().any(|line| device_lost(line));
-        if let Some(t) = self.trials.as_ref().filter(|_| lost) {
+        let said_lost = on_device && lines.iter().any(|line| device_lost(line));
+        if let Some(t) = self.trials.as_ref().filter(|_| said_lost) {
             t.lost(&self.choice, words);
         }
+        // Lost in its own words, or by another service's on the same device.
+        let lost = said_lost || self.lost_now().is_some();
         match self.trials.as_ref() {
             Some(t) if early && t.running_on(&self.choice) > 0 => t.filled(&self.choice),
             _ => self.ctx.note(serde_json::json!({"pipeline_failed": {
@@ -346,6 +403,11 @@ impl Life {
             self.tries = 0;
         }
         let waits = self.retry.backoff.len();
+        if self.named && lost {
+            // It waits for the device, never reopening it before a trial has cleared it.
+            self.may_start(service);
+            return;
+        }
         if self.named {
             let wait = self.retry.backoff[self.tries.min(waits - 1)];
             self.tries += 1;
@@ -368,6 +430,26 @@ impl Life {
             self.restart_at = Some(Instant::now() + wait);
             return;
         }
+        let why = if lost {
+            "exited, its device lost"
+        } else if early {
+            "did not start"
+        } else {
+            "exited after three restarts"
+        };
+        self.move_on(service, words, why);
+    }
+
+    /// Moves the picture to the next row in the order off the places it left (it `why` there,
+    /// in `words`), to start at once; or gives it up when there is none.
+    fn move_on(&mut self, service: &mut Service, words: &str, why: &str) {
+        let row = self.choice.row.clone();
+        let place = self
+            .choice
+            .device
+            .clone()
+            .unwrap_or_else(|| "the CPU".into());
+        drop(self.running.take());
         self.left.push(self.choice.clone());
         let next = self.trials.as_ref().map_or_else(Choice::jpeg, |t| {
             t.next_after(&service.av, &self.codec, &self.left)
@@ -384,13 +466,6 @@ impl Life {
             self.restart_at = None;
             return;
         };
-        let why = if lost {
-            "exited, its device lost"
-        } else if early {
-            "did not start"
-        } else {
-            "exited after three restarts"
-        };
         self.note_picture(format!(
             "{row} on {place} {why}; the picture moves to {}",
             next.row
@@ -404,7 +479,7 @@ impl Life {
     /// Starts the picture if it is down and due: `Restart` came.
     async fn restart(&mut self, service: &mut Service, programs: &mut Programs) {
         self.restart_at = None;
-        if programs.has_picture() || service.picture.is_none() {
+        if programs.has_picture() || service.picture.is_none() || !self.may_start(service) {
             return;
         }
         match programs.start_picture(service).await {
@@ -642,6 +717,7 @@ impl Stage for AvDecodeStage {
             began: Instant::now(),
             tries: 0,
             restart_at: None,
+            waiting: false,
             trials: trials.clone(),
             named: named.is_some(),
             retry: self.retry.clone(),
@@ -722,11 +798,24 @@ impl Stage for AvDecodeStage {
                 if !before.is_empty() {
                     programs.offer(&Arc::from(before), &service.drops);
                 }
+                // The picture restarts with the sound, but never on a lost device: an unnamed
+                // one moves first, a named one is kept out of this start and waits.
+                let was_down = !programs.has_picture();
+                let placed = life.choice.clone();
+                let parked = if service.picture.is_some() && !life.may_start(&mut service) {
+                    service.picture.take()
+                } else {
+                    None
+                };
                 let held = match restart_taking(&mut programs, &service, &cancel, &mut input).await
                 {
                     Ok(held) => held,
                     Err(e) => break 'feed Err(e),
                 };
+                if parked.is_some() {
+                    service.picture = parked;
+                    drop(life.running.take());
+                }
                 if held.gap {
                     proc::lock(&pacer).jump();
                 }
@@ -740,7 +829,7 @@ impl Stage for AvDecodeStage {
                         ));
                     }
                 } else if programs.has_picture() {
-                    life.started(&service);
+                    life.clock_restarted(&service, was_down || life.choice != placed);
                 }
                 closed |= held.closed;
                 let mut next = after.to_vec();
@@ -771,8 +860,9 @@ impl Stage for AvDecodeStage {
 mod tests {
     use super::*;
 
-    #[tokio::test]
-    async fn a_start_that_fails_after_a_long_run_still_counts_its_tries() {
+    /// A service with sound whose picture is on x264, and its `Life`, the program running now
+    /// having begun past `recovered_after` ago.
+    fn long_run() -> (Service, Life) {
         let (mut service, outputs) = programs::test_service("/bin/cat", true, None, None);
         let step = Step {
             width: 640,
@@ -784,16 +874,16 @@ mod tests {
         };
         service.picture = Some(picture_run(&service.av, &x264, "h264", &step, &outputs).unwrap());
         let retry = PictureRetry::default();
-        let mut life = Life {
+        let life = Life {
             choice: x264,
             running: None,
             left: Vec::new(),
-            // The last program ran past `recovered_after` before it died.
             began: Instant::now()
                 .checked_sub(retry.recovered_after + Duration::from_secs(10))
                 .unwrap(),
             tries: 0,
             restart_at: None,
+            waiting: false,
             trials: None,
             named: false,
             retry,
@@ -802,6 +892,26 @@ mod tests {
             outputs,
             ctx: StageContext::new(zeta_core::types::SourceId("t".into())),
         };
+        (service, life)
+    }
+
+    #[tokio::test]
+    async fn a_clock_step_does_not_start_a_running_pictures_run_again() {
+        let (service, mut life) = long_run();
+        let began = life.began;
+        // The picture was running when the clock stepped back: the same run goes on.
+        life.clock_restarted(&service, false);
+        assert_eq!(life.began, began);
+        assert!(life.began.elapsed() >= life.retry.recovered_after);
+        // It was down (or moved): this is a fresh run.
+        life.clock_restarted(&service, true);
+        assert!(life.began.elapsed() < Duration::from_secs(1));
+    }
+
+    #[tokio::test]
+    async fn a_start_that_fails_after_a_long_run_still_counts_its_tries() {
+        // The last program ran past `recovered_after` before it died.
+        let (mut service, mut life) = long_run();
         life.died(&mut service, "the program died", &[]);
         assert_eq!(life.tries, 1, "a long run starts the count again");
         // Then each start fails: a run of no length, so the count goes on and the row moves.

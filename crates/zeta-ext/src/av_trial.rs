@@ -852,6 +852,11 @@ impl AvTrials {
         }
     }
 
+    /// Why `device` is lost ([`AvTrials::lost`]), until the next trial; `None` when it is not.
+    pub fn is_lost(&self, device: &str) -> Option<String> {
+        lock(&self.lost).get(device).cloned()
+    }
+
     /// The policy the trials run under.
     pub fn policy(&self) -> &AvPolicy {
         &self.policy
