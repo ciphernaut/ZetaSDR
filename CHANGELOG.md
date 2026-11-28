@@ -16,7 +16,11 @@
   that record. `--source-soapy` items take `channel=N` beside `antenna=NAME`, and the recorded
   input wins over them at open. The worker protocol is version 4 (`set_input`, and the hello and
   each status name the input); a node and its `soapy-worker` child are the same binary, so this
-  matters only to someone running a worker of another build.
+  matters only to someone running a worker of another build. A change of channel opens the
+  device again inside the worker, so the gap is a second or two where an antenna change on the
+  same channel takes milliseconds: a B210's driver derives its one clock from every channel
+  whose rate was ever set, and a rate left on the channel no longer listened to stopped wide
+  captures on the other.
 - P25 packet data units are read as far as their header block: `p25_decode` gives a
   `type: packet` event for each, naming the radio (`llid`), the direction (`outbound`) and
   what the packet carries (`sap`, `service`) or, for a response, its answer (`response`,

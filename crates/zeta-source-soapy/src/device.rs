@@ -53,7 +53,9 @@ pub trait SoapyDevice: Send + Sync {
         Ok((0, String::new()))
     }
     /// Address `channel` from now on and set its antenna. With another channel than the
-    /// current one: only while no stream is open.
+    /// current one: only while no stream is open, and every other setting (sample rate,
+    /// frequency, gain) may be back at the driver's default afterwards, because a device
+    /// may be opened again for it; the caller sets them again.
     fn select_input(&self, _channel: usize, _antenna: &str) -> Result<(), String> {
         Err("device has one input".into())
     }

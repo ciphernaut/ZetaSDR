@@ -8,8 +8,9 @@
 //! [`zeta_source_soapy::split_zeta_args`]) or `source_set_gain` sets it.
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, RwLock};
+use std::time::{Duration, Instant};
 
 use num_complex::Complex;
 use soapysdr::{Args, Device, Direction, ErrorCode, Format, RxStream, StreamSample};
@@ -19,11 +20,17 @@ use zeta_source_soapy::SoapySource;
 use zeta_source_soapy::convert::{cs8_to_cf32, cs16_to_cf32};
 use zeta_source_soapy::device::{RangeHz, ReadError, SoapyDevice, SoapyRx, WireFormat};
 
+/// How long a channel change keeps trying to open the device again, and how often.
+const REOPEN_FOR: Duration = Duration::from_secs(3);
+const REOPEN_STEP: Duration = Duration::from_millis(250);
+
 /// An opened SoapySDR device.
 pub struct Driver {
-    dev: Device,
-    /// The device arguments it was found with, for a `serial=` the driver's
-    /// hardware information lacks.
+    /// The device; `None` only while a channel change has closed it and not yet
+    /// opened it again, or after that reopen failed.
+    dev: RwLock<Option<Device>>,
+    /// The device arguments it was found with: for a `serial=` the driver's
+    /// hardware information lacks, and to open it again.
     args: String,
     /// The receive channel every per-channel call addresses
     /// ([`SoapyDevice::select_input`]).
@@ -35,7 +42,7 @@ impl Driver {
     pub fn new(args: &str) -> Result<Self, String> {
         Device::new(args)
             .map(|dev| Self {
-                dev,
+                dev: RwLock::new(Some(dev)),
                 args: args.to_string(),
                 ch: AtomicUsize::new(0),
             })
@@ -44,6 +51,45 @@ impl Driver {
 
     fn ch(&self) -> usize {
         self.ch.load(Ordering::SeqCst)
+    }
+
+    /// One call on the open device. The handle is borrowed, never cloned, so
+    /// [`Driver::reopen`] can be sure it dropped the last one.
+    fn with<T>(&self, f: impl FnOnce(&Device) -> Result<T, soapysdr::Error>) -> Result<T, String> {
+        match self.dev.read().unwrap().as_ref() {
+            Some(dev) => f(dev).map_err(s),
+            None => Err("the device is closed".into()),
+        }
+    }
+
+    /// Close the device and open it again from its arguments, with every setting
+    /// back at the driver's default. Called for a change of channel, with no
+    /// stream open: a driver may tie its channels together (SoapyUHD derives a
+    /// B210's one master clock from every channel whose sample rate was ever
+    /// set, so a rate left on the channel no longer listened to pins the rates
+    /// the other can have), and on a fresh device only the channel in use is
+    /// ever configured.
+    ///
+    /// The old handle is dropped before the new one is asked for: SoapySDR
+    /// hands out one shared instance per argument string while a handle lives.
+    /// A device that is not back at once (a USB device takes a moment to be
+    /// released) is asked for again until [`REOPEN_FOR`] has passed.
+    fn reopen(&self) -> Result<(), String> {
+        let mut dev = self.dev.write().unwrap();
+        *dev = None;
+        let deadline = Instant::now() + REOPEN_FOR;
+        loop {
+            match Device::new(self.args.as_str()) {
+                Ok(d) => {
+                    *dev = Some(d);
+                    return Ok(());
+                }
+                Err(e) if Instant::now() >= deadline => {
+                    return Err(format!("soapy reopen {:?}: {e}", self.args));
+                }
+                Err(_) => std::thread::sleep(REOPEN_STEP),
+            }
+        }
     }
 }
 
@@ -122,8 +168,7 @@ fn open_input(
         // An antenna the device cannot report (on a channel it lacks) is left
         // empty, which the check below refuses, naming the inputs it has.
         None => d
-            .dev
-            .antenna(Direction::Rx, usize::from(channel))
+            .with(|dev| dev.antenna(Direction::Rx, usize::from(channel)))
             .unwrap_or_default(),
     };
     let want = Input { channel, antenna };
@@ -201,18 +246,17 @@ fn wire(f: Format) -> Option<WireFormat> {
 
 impl SoapyDevice for Driver {
     fn driver_key(&self) -> String {
-        self.dev.driver_key().unwrap_or_default()
+        self.with(|d| d.driver_key()).unwrap_or_default()
     }
     fn hardware_key(&self) -> String {
-        self.dev.hardware_key().unwrap_or_default()
+        self.with(|d| d.hardware_key()).unwrap_or_default()
     }
     /// The hardware information's `serial`, else its `mboard_serial` (SoapyUHD's
     /// name for a B210's), else the device arguments' `serial=`
     /// ([`zeta_source_soapy::attach::device_serial`]).
     fn serial(&self) -> Option<String> {
         let info: Vec<(String, String)> = self
-            .dev
-            .hardware_info()
+            .with(|d| d.hardware_info())
             .map(|a| {
                 a.iter()
                     .map(|(k, v)| (k.to_string(), v.to_string()))
@@ -222,97 +266,83 @@ impl SoapyDevice for Driver {
         zeta_source_soapy::attach::device_serial(&info, &self.args)
     }
     fn frequency_ranges(&self) -> Result<Vec<RangeHz>, String> {
-        self.dev
-            .frequency_range(Direction::Rx, self.ch())
+        self.with(|d| d.frequency_range(Direction::Rx, self.ch()))
             .map(ranges)
-            .map_err(s)
     }
     fn sample_rate_ranges(&self) -> Result<Vec<RangeHz>, String> {
-        self.dev
-            .get_sample_rate_range(Direction::Rx, self.ch())
+        self.with(|d| d.get_sample_rate_range(Direction::Rx, self.ch()))
             .map(ranges)
-            .map_err(s)
     }
     fn formats(&self) -> Result<(Option<WireFormat>, Vec<WireFormat>), String> {
         let native = self
-            .dev
-            .native_stream_format(Direction::Rx, self.ch())
+            .with(|d| d.native_stream_format(Direction::Rx, self.ch()))
             .ok()
             .and_then(|(f, _fullscale)| wire(f));
         let supported = self
-            .dev
-            .stream_formats(Direction::Rx, self.ch())
-            .map_err(s)?
+            .with(|d| d.stream_formats(Direction::Rx, self.ch()))?
             .into_iter()
             .filter_map(wire)
             .collect();
         Ok((native, supported))
     }
     fn rx_channels(&self) -> Result<usize, String> {
-        self.dev.num_channels(Direction::Rx).map_err(s)
+        self.with(|d| d.num_channels(Direction::Rx))
     }
     fn rx_antennas(&self, channel: usize) -> Result<Vec<String>, String> {
-        self.dev.antennas(Direction::Rx, channel).map_err(s)
+        self.with(|d| d.antennas(Direction::Rx, channel))
     }
     fn input(&self) -> Result<(usize, String), String> {
         let ch = self.ch();
-        let antenna = self.dev.antenna(Direction::Rx, ch).map_err(s)?;
+        let antenna = self.with(|d| d.antenna(Direction::Rx, ch))?;
         Ok((ch, antenna))
     }
-    /// Address `channel` from now on and set its antenna; an antenna the driver
-    /// refuses leaves the channel addressed before.
+    /// Address `channel` from now on and set its antenna. Another channel than
+    /// the one addressed is selected on a device opened again ([`Driver::reopen`]),
+    /// so the caller sets the rate, the frequency and the gain afterwards, as it
+    /// does after any channel change. An antenna the driver refuses leaves the
+    /// channel addressed before, on the reopened device when it was another.
     fn select_input(&self, channel: usize, antenna: &str) -> Result<(), String> {
-        let was = self.ch.swap(channel, Ordering::SeqCst);
-        self.dev
-            .set_antenna(Direction::Rx, channel, antenna)
-            .map_err(|e| {
-                self.ch.store(was, Ordering::SeqCst);
-                s(e)
-            })
+        let was = self.ch();
+        if channel != was || self.dev.read().unwrap().is_none() {
+            self.reopen()?;
+        }
+        self.ch.store(channel, Ordering::SeqCst);
+        self.with(|d| d.set_antenna(Direction::Rx, channel, antenna))
+            .inspect_err(|_| self.ch.store(was, Ordering::SeqCst))
     }
     fn set_frequency(&self, hz: f64) -> Result<(), String> {
-        self.dev
-            .set_frequency(Direction::Rx, self.ch(), hz, ())
-            .map_err(s)
+        self.with(|d| d.set_frequency(Direction::Rx, self.ch(), hz, ()))
     }
     fn set_sample_rate(&self, hz: f64) -> Result<(), String> {
-        self.dev
-            .set_sample_rate(Direction::Rx, self.ch(), hz)
-            .map_err(s)
+        self.with(|d| d.set_sample_rate(Direction::Rx, self.ch(), hz))
     }
     fn sample_rate(&self) -> Result<f64, String> {
-        self.dev.sample_rate(Direction::Rx, self.ch()).map_err(s)
+        self.with(|d| d.sample_rate(Direction::Rx, self.ch()))
     }
     fn gain_range(&self) -> Result<(f64, f64), String> {
-        self.dev
-            .gain_range(Direction::Rx, self.ch())
+        self.with(|d| d.gain_range(Direction::Rx, self.ch()))
             .map(|r| (r.minimum, r.maximum))
-            .map_err(s)
     }
     fn gain(&self) -> Result<f64, String> {
-        self.dev.gain(Direction::Rx, self.ch()).map_err(s)
+        self.with(|d| d.gain(Direction::Rx, self.ch()))
     }
     fn set_gain(&self, db: f64) -> Result<(), String> {
-        self.dev.set_gain(Direction::Rx, self.ch(), db).map_err(s)
+        self.with(|d| d.set_gain(Direction::Rx, self.ch(), db))
     }
     fn has_gain_mode(&self) -> Result<bool, String> {
-        self.dev.has_gain_mode(Direction::Rx, self.ch()).map_err(s)
+        self.with(|d| d.has_gain_mode(Direction::Rx, self.ch()))
     }
     fn gain_mode(&self) -> Result<bool, String> {
-        self.dev.gain_mode(Direction::Rx, self.ch()).map_err(s)
+        self.with(|d| d.gain_mode(Direction::Rx, self.ch()))
     }
     fn set_gain_mode(&self, automatic: bool) -> Result<(), String> {
-        self.dev
-            .set_gain_mode(Direction::Rx, self.ch(), automatic)
-            .map_err(s)
+        self.with(|d| d.set_gain_mode(Direction::Rx, self.ch(), automatic))
     }
     /// The options of the receive stream's argument `key`
     /// (`getStreamArgsInfo`; SoapyUHD names the link formats under `WIRE`).
     fn stream_arg_options(&self, key: &str) -> Result<Vec<String>, String> {
         Ok(self
-            .dev
-            .stream_args_info(Direction::Rx, self.ch())
-            .map_err(s)?
+            .with(|d| d.stream_args_info(Direction::Rx, self.ch()))?
             .into_iter()
             .find(|a| a.key == key)
             .map(|a| a.options.into_iter().map(|(v, _name)| v).collect())
@@ -327,7 +357,11 @@ impl SoapyDevice for Driver {
         for (k, v) in args {
             a.set(k.as_str(), v.as_str());
         }
-        let (dev, ch) = (&self.dev, self.ch());
+        let ch = self.ch();
+        let guard = self.dev.read().unwrap();
+        let Some(dev) = guard.as_ref() else {
+            return Err("the device is closed".into());
+        };
         Ok(match format {
             WireFormat::Cs8 => Box::new(Rx::<Complex<i8>>::new(dev, ch, a, cs8_to_cf32)?),
             WireFormat::Cs16 => Box::new(Rx16(Rx::<Complex<i16>>::new(dev, ch, a, cs16_to_cf32)?)),
