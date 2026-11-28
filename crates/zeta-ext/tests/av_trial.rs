@@ -9,7 +9,8 @@ use tokio_util::sync::CancellationToken;
 use zeta_core::modes::av_file::{self, AvFile};
 use zeta_core::modes::{ModeRegistry, ModesHandle};
 use zeta_core::stage::{Stage, StageContext, StageRegistry};
-use zeta_core::stream::StreamBus;
+use zeta_core::stream::{Frame, Payload, StreamBus, TransportContainer, VideoPart};
+use zeta_core::ts_service::TsServiceStage;
 use zeta_core::types::{Provenance, SourceId, Span, StreamKind, Timestamp};
 use zeta_ext::av_decode::AvDecodeStage;
 use zeta_ext::av_trial::{
@@ -92,6 +93,8 @@ struct Devices {
     asked: Mutex<Vec<String>>,
     /// Every device the trial read the memory of.
     read: Mutex<Vec<String>>,
+    /// Every line the trials said to the operator, in place of the node's stderr.
+    said: Mutex<Vec<String>>,
 }
 
 impl Devices {
@@ -116,6 +119,9 @@ impl DeviceSource for Devices {
             return Err(std::io::ErrorKind::PermissionDenied.into());
         }
         Ok(())
+    }
+    fn say(&self, line: &str) {
+        self.said.lock().unwrap().push(line.into());
     }
 }
 
@@ -209,6 +215,126 @@ async fn refused(stage: AvDecodeStage, pipeline: &str) -> String {
     .await
     .expect("refused at once");
     format!("{:?}", ran.expect_err("refused"))
+}
+
+/// The test multiplex: its service 1 has an H.264 picture.
+const MULTIPLEX: &[u8] = include_bytes!("../../../modes/fixtures/tv-test.ts");
+
+/// What a service's H.264 picture did on `stage`.
+struct Shown {
+    /// What the decoder noted in its context.
+    notes: Vec<serde_json::Value>,
+    /// The parts of the picture stream's frames, in order.
+    parts: Vec<VideoPart>,
+    /// How the decoder ended.
+    ended: Result<(), String>,
+}
+
+/// Runs `ts_service` and `av_decode` over the test multiplex for the picture of its service
+/// 1 (no sound), on the row `pipeline` names or else the one `stage` places it on, to the
+/// end of the multiplex.
+async fn shown(stage: AvDecodeStage, pipeline: Option<&str>) -> Shown {
+    let bus = Arc::new(StreamBus::new(512));
+    let source = SourceId("tv-test".into());
+    let prov = Provenance {
+        source: source.clone(),
+        job: None,
+        channel: None,
+        span: Span {
+            start_ns: Timestamp(0),
+            end_ns: Timestamp(0),
+        },
+    };
+    let mux = bus.register(StreamKind::Ts, prov.clone());
+    let single = bus.register(StreamKind::Ts, prov.clone());
+    let picture = bus.register(StreamKind::Video, prov.clone());
+    let thumb = bus.register(StreamKind::Video, prov.clone());
+    let event = bus.register(StreamKind::Event, prov.clone());
+    let mut pictures = bus.subscribe(&picture).unwrap();
+    let parts = tokio::spawn(async move {
+        let mut parts = Vec::new();
+        loop {
+            match pictures.recv().await {
+                Ok(frame) => {
+                    if let Payload::Video { part, .. } = &frame.payload {
+                        parts.extend(part.clone());
+                    }
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                Err(_) => return parts,
+            }
+        }
+    });
+    let stop = CancellationToken::new();
+    let (filter_rx, out, sender, cancel) = (
+        bus.subscribe(&mux).unwrap(),
+        single.clone(),
+        bus.clone(),
+        stop.clone(),
+    );
+    let ctx = StageContext::new(source.clone());
+    let filter = tokio::spawn(async move {
+        TsServiceStage::default()
+            .run(
+                serde_json::json!({"service": 1}),
+                vec![filter_rx],
+                vec![out],
+                sender,
+                cancel,
+                ctx,
+            )
+            .await
+    });
+    let params = serde_json::json!({"service": 1, "name": "T", "video": true, "video_codec": "h264", "audio_pid": null,
+        "picture": pipeline.map(|row| serde_json::json!({"width": 640, "rate": "full", "pipeline": row}))});
+    let notes = Arc::new(Mutex::new(Vec::new()));
+    let mut ctx = StageContext::new(source);
+    let noted = notes.clone();
+    ctx.note = Some(Arc::new(move |v| noted.lock().unwrap().push(v)));
+    let (decoder_rx, sender, cancel) = (bus.subscribe(&single).unwrap(), bus.clone(), stop.clone());
+    let outputs = vec![picture.clone(), thumb.clone(), event];
+    let decoder = tokio::spawn(async move {
+        stage
+            .run(params, vec![decoder_rx], outputs, sender, cancel, ctx)
+            .await
+    });
+    // In four parts over two seconds. The stand-in must be one that goes on to the end of
+    // its input (`live`), since a program that ends before its input has failed.
+    let packets: Vec<&[u8]> = MULTIPLEX.chunks(188).collect();
+    for second in packets.chunks(packets.len().div_ceil(4)) {
+        for chunk in second.chunks(50) {
+            bus.publish(Frame::new(
+                mux.clone(),
+                prov.clone(),
+                Payload::Ts {
+                    container: TransportContainer::Mpegts,
+                    gap: false,
+                    data: Arc::from(chunk.concat()),
+                },
+            ));
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    bus.unregister(&mux);
+    tokio::time::timeout(Duration::from_secs(10), filter)
+        .await
+        .expect("the filter ends with its input")
+        .unwrap()
+        .unwrap();
+    bus.unregister(&single);
+    let ended = tokio::time::timeout(Duration::from_secs(20), decoder)
+        .await
+        .expect("the decoder ends with its input")
+        .unwrap()
+        .map_err(|e| format!("{e:?}"));
+    bus.unregister(&picture);
+    bus.unregister(&thumb);
+    let notes = notes.lock().unwrap().clone();
+    Shown {
+        notes,
+        parts: parts.await.unwrap(),
+        ended,
+    }
 }
 
 /// An operator's `av` file of `rows` (JSON), run by `fake`.
@@ -1115,11 +1241,45 @@ async fn a_reservation_that_matches_nothing_is_said_and_still_holds() {
         list: vec![card(201, "amdgpu")],
         ..Devices::default()
     });
-    let (t, r) = tried(rows, typo, None, devices).await;
-    assert_eq!(
-        r.notes,
-        ["--av-reserve nvida matches no device; found: /dev/dri/renderD201 (amdgpu, 0000:0b:00.0)"]
-    );
+    let state = tempfile::tempdir().unwrap();
+    let dir = Some(state.path().to_path_buf());
+    let (t, r) = tried(rows.clone(), typo.clone(), dir.clone(), devices.clone()).await;
+    const NOTE: &str =
+        "--av-reserve nvida matches no device; found: /dev/dri/renderD201 (amdgpu, 0000:0b:00.0)";
+    assert_eq!(r.notes, [NOTE]);
+    // Said to the operator on stderr when the trial runs, once.
+    let said = |d: &Devices| d.said.lock().unwrap().clone();
+    assert_eq!(said(&devices), [format!("zeta: av trial: {NOTE}")]);
+    // Said again at a start that takes the cache, and at one that runs no trial.
+    let again = Arc::new(Devices {
+        list: vec![card(201, "amdgpu")],
+        ..Devices::default()
+    });
+    let cached = AvTrials::with_devices(rows.clone(), typo.clone(), dir.clone(), again.clone());
+    assert!(cached.record().probed.is_some(), "the cache was not taken");
+    assert_eq!(said(&again), [format!("zeta: av: {NOTE}")]);
+    let off = Arc::new(Devices {
+        list: vec![card(201, "amdgpu")],
+        ..Devices::default()
+    });
+    let no_trial = AvPolicy {
+        no_trial: true,
+        ..typo.clone()
+    };
+    AvTrials::with_devices(rows.clone(), no_trial, None, off.clone());
+    assert_eq!(said(&off), [format!("zeta: av: {NOTE}")]);
+    // A reservation that matches says nothing.
+    let quiet = Arc::new(Devices {
+        list: vec![card(201, "amdgpu")],
+        ..Devices::default()
+    });
+    let matching = AvPolicy {
+        reserve: vec!["amdgpu".into()],
+        no_trial: true,
+        ..policy()
+    };
+    AvTrials::with_devices(rows, matching, None, quiet.clone());
+    assert!(said(&quiet).is_empty(), "{:?}", said(&quiet));
     // The rows that cannot name their device are still held back.
     let myva = pipeline(&r, "myva", None);
     let reason = myva.reason.as_deref().unwrap();
@@ -1165,4 +1325,75 @@ async fn a_reloaded_class_is_never_placed_on_the_old_device() {
         .choose(&t.rows(), "h264", Some("vaapi"), None)
         .unwrap_err();
     assert!(e.contains("no device of class nvidia"), "{e}");
+}
+
+/// The guard lets a placed service start: the last check passes the arguments a device row
+/// really runs, and its program opens the free card alone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_placed_service_starts_on_the_free_card_while_another_is_reserved() {
+    let fake = Fake::new();
+    fake.behave("h264_vaapi ok 8 0.01\nmjpeg ok 8 0.05\n");
+    let rows = fake.rows(&["jpeg", "vaapi"], &["h264"]);
+    let held = AvPolicy {
+        reserve: vec!["nvidia".into()],
+        ..policy()
+    };
+    let devices = Arc::new(Devices {
+        list: vec![card(200, "nvidia"), card(201, "amdgpu")],
+        ..Devices::default()
+    });
+    let (t, r) = tried(rows.clone(), held, None, devices.clone()).await;
+    assert_eq!(state(&r, NVIDIA), RESERVED);
+    assert!(pipeline(&r, "vaapi", Some(AMD)).ok, "{:#?}", r.pipelines);
+    assert_eq!(r.order.first().map(String::as_str), Some("vaapi"));
+    let trial_runs = fake.runs().len();
+    // The service's own program: the canned picture, then on until its input ends.
+    fake.behave("h264_vaapi live 2 0.01\n");
+    let handle = TrialsHandle::default();
+    handle.set(t.clone());
+    let stage = AvDecodeStage::new(rows).with_trials(handle);
+    // Unnamed: the trials place it.
+    let run = shown(stage, None).await;
+    assert_eq!(run.ended, Ok(()), "{:?}", run.notes);
+    let placed: Vec<_> = run.notes.iter().filter_map(|n| n.get("pipeline")).collect();
+    assert_eq!(
+        placed,
+        [&serde_json::json!({"row": "vaapi", "device": AMD})],
+        "{:?}",
+        run.notes
+    );
+    assert!(
+        run.notes.iter().all(|n| n.get("pipeline_failed").is_none()),
+        "{:?}",
+        run.notes
+    );
+    // Its program was started, once, on the arguments the guard passed: the vaapi row's,
+    // from the service's own input, naming the free card.
+    let runs = fake.runs();
+    assert_eq!(runs.len(), trial_runs + 1, "{runs:#?}");
+    let service = runs.last().unwrap();
+    assert!(
+        service.contains("-c:v h264_vaapi")
+            && service.contains(&format!("-hwaccel_device {AMD} "))
+            && service.contains("pipe:0")
+            && service.contains("tcp://127.0.0.1:"),
+        "{service}"
+    );
+    // And it gave pictures: an init, then pieces from a key one.
+    assert!(
+        matches!(run.parts.first(), Some(VideoPart::Init { mime }) if mime.contains("avc1.")),
+        "{:?}",
+        run.parts.first()
+    );
+    assert_eq!(run.parts.get(1), Some(&VideoPart::Key));
+    assert!(run.parts.len() > 25, "{} parts", run.parts.len());
+    // Nothing, in the trial or the service, was given or asked of the reserved card.
+    let opened = fake.opened();
+    assert!(opened.len() > 1, "{opened:?}");
+    assert!(opened.iter().all(|d| d == AMD), "{opened:?}");
+    assert!(runs.iter().all(|r| !r.contains(NVIDIA)), "{runs:#?}");
+    assert!(!devices.touched().contains(&NVIDIA.to_string()));
+    // The service is over: nothing is left running on the card.
+    let vaapi = t.record();
+    assert_eq!(pipeline(&vaapi, "vaapi", Some(AMD)).running, 0);
 }

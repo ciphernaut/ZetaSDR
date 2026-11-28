@@ -15,6 +15,8 @@ Usage: fake_ffmpeg.py ME [ARGS...], ME being the path the shell script was run a
                      (default 0.01), and exits 0; with -frames:v 1, the init and one
                      fragment only.
     slow             ok at 1.0.
+    live SPEED [CPU] as ok, then goes on until its stdin ends, as a program fed a
+                     broadcast does, and exits 0.
     refuse-device    says its device's node may not be opened, and exits 1.
     hang             reads nothing, writes nothing, never exits.
     fail WORDS       says WORDS on stderr, and exits 1.
@@ -136,7 +138,13 @@ def main():
         return 1
     speed = 1.0 if what[0] == "slow" else float(what[1])
     cpu = float(what[2]) if len(what) > 2 else 0.01
-    threading.Thread(target=lambda: sys.stdin.buffer.read(), daemon=True).start()
+    ended = threading.Event()
+
+    def read_away():
+        sys.stdin.buffer.read()
+        ended.set()
+
+    threading.Thread(target=read_away, daemon=True).start()
     kind = {"libvpx-vp9": "vp9", "mjpeg": "mjpeg"}.get(encoder, "h264")
     here = os.path.dirname(os.path.abspath(__file__))
     init, frags = segments(os.path.join(here, "data", f"fake-{kind}.mp4"))
@@ -154,6 +162,8 @@ def main():
             time.sleep(wait)
         out.write(frag)
         out.flush()
+    if what[0] == "live":
+        ended.wait()
     # At once: the thread still reading stdin would trouble the interpreter's shutdown.
     os._exit(0)
 

@@ -173,18 +173,29 @@ program, the rows, the devices and the policy are the same.
   reserved nvidia (/dev/dri/renderD128)`. In a trial a row is judged on every input it has.
   And as a last check, whatever the row says, a device row's program is not started while
   anything is reserved unless its arguments name the device it was placed on and no other
-  device node.
+  path under `/dev/` (but `/dev/null`, `/dev/zero`, `/dev/stdin`, `/dev/stdout`,
+  `/dev/stderr` and `/dev/fd/<n>`, which open no device). The paths are compared whole, as
+  they are written: a longer path, or another spelling of the same node, is another device.
 - An `--av-reserve` entry that matches no device found (a misspelt driver, say) is said at
   start on stderr and in the record's `notes`, with the devices found; it still holds back
   the rows that cannot name their device.
 - A device the node's account can never open is tried again at every start (some seconds to
   tens of seconds of low-priority work) until the operator reserves it.
 - **What the node can police.** It judges what a row declares (its `device` class) and the
-  arguments it can see. A row of device `none` (or the file's `sound` and `thumb`) whose
-  arguments hold `-hwaccel`, `-init_hw_device` or `-vaapi_device`, or a name with `_vaapi`,
-  `_nvenc` or `_qsv` (a device encoder or filter), is refused at load: it must declare its
-  device class, so that reservations apply to it. A row that opens a device through
-  arguments this short list does not know is the operator's own doing.
+  arguments it can see. A row of device `none` (or the file's `sound` and `thumb`) is refused
+  at load when its arguments hold any of these, since it must declare its device class for
+  reservations to apply to it:
+  - a device option: `-hwaccel` (and `-hwaccel_device`, `-hwaccel_output_format`,
+    `-hwaccel_flags`), `-init_hw_device`, `-filter_hw_device`, `-vaapi_device`, `-qsv_device`.
+    `-hwaccel none` is taken, since it asks for no device; `-hwaccel auto` is not;
+  - a device codec, by the end of its name: `_vaapi`, `_nvenc`, `_cuvid` (NVIDIA's decoders,
+    which open a card with no device option at all), `_qsv`, `_amf`, `_v4l2m2m`, `_omx`,
+    `_mmal`, `_rkmpp`, `_videotoolbox`, `_mediacodec`;
+  - a device filter or input: a name with `_vaapi`, `_qsv`, `_cuda`, `_npp`, `_vulkan`,
+    `_opencl` or `_vdpau`, and `libplacebo`, `hwupload`, `hwmap`, `hwdownload`, `kmsgrab`.
+
+  A row that opens a device through arguments this list does not know is the operator's own
+  doing.
 - A device with less than a tenth of its memory free (where its driver says: `amdgpu`'s
   sysfs figures, `nvidia-smi` for an NVIDIA card, but not while any NVIDIA card is reserved,
   since it attaches every one) is `busy`, and its rows are left out of the order unless

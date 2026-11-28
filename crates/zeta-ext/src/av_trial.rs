@@ -125,6 +125,10 @@ pub trait DeviceSource: Send + Sync {
     /// Open its node for reading and writing, as the program will, and close it again.
     /// Never asked of a reserved device.
     fn open(&self, device: &Device) -> io::Result<()>;
+    /// Says a line to the operator: on the node's stderr, unless a test keeps it.
+    fn say(&self, line: &str) {
+        eprintln!("{line}");
+    }
 }
 
 /// The host's render nodes: `/dev/dri/renderD*`, each with its driver and PCI address
@@ -495,7 +499,7 @@ impl AvTrials {
             let listed = trials.devices.devices();
             let state = if trials.policy.no_trial {
                 for line in unmatched(&trials.policy, &listed) {
-                    eprintln!("zeta: av: {line}");
+                    trials.devices.say(&format!("zeta: av: {line}"));
                 }
                 State {
                     phase: Phase::Off,
@@ -506,7 +510,7 @@ impl AvTrials {
             } else if let Some(record) = trials.cached(&listed) {
                 // Said at every start, not only the one that tried.
                 for line in &record.notes {
-                    eprintln!("zeta: av: {line}");
+                    trials.devices.say(&format!("zeta: av: {line}"));
                 }
                 State {
                     phase: Phase::Done,
@@ -1133,7 +1137,12 @@ fn usable<'a>(
 
 /// The last check before a program of a device row starts (a trial's or a service's),
 /// whatever the row says: while the operator has reserved anything, its arguments must name
-/// the device it was placed on, and no other device node. Else it is refused in words.
+/// the device it was placed on, and no other path under `/dev/` ([`device_paths`]) but
+/// those that open no device ([`harmless`]). Else it is refused in words.
+///
+/// Paths are compared whole and as written: `/dev/dri/renderD12` does not name
+/// `/dev/dri/renderD128`, and another spelling of the placed device (`/dev//dri/...`) is
+/// another device.
 pub fn device_guard(
     row: &AvRow,
     args: &[String],
@@ -1151,7 +1160,21 @@ pub fn device_guard(
             row.name
         ));
     };
-    if !args.iter().any(|a| a.contains(device)) {
+    let mut named = false;
+    for arg in args {
+        for path in device_paths(arg) {
+            if path == device {
+                named = true;
+            } else if !harmless(path) {
+                return Err(format!(
+                    "row {}'s arguments name another device ({path}, in {arg}) beside \
+                     {device}, while the operator has reserved {held}: not started",
+                    row.name
+                ));
+            }
+        }
+    }
+    if !named {
         return Err(format!(
             "row {}'s arguments do not name {device}, the device it was placed on, so its \
              program would pick one itself, while the operator has reserved {held}: not \
@@ -1159,17 +1182,38 @@ pub fn device_guard(
             row.name
         ));
     }
-    if let Some(other) = args
-        .iter()
-        .find(|a| a.replace(device, "").contains("/dev/"))
-    {
-        return Err(format!(
-            "row {}'s arguments name another device ({other}) beside {device}, while the \
-             operator has reserved {held}: not started",
-            row.name
-        ));
-    }
     Ok(())
+}
+
+/// The characters that end a path inside an argument: the program's own separators
+/// (`vaapi=va:/dev/dri/renderD129,driver=x`, a filter's `a=b:c`, a URL's `file:`), quotes,
+/// brackets and white space. Every other character is taken as part of the path, so a
+/// path this cannot read whole is a longer one, never the placed device.
+const PATH_ENDS: &[char] = &[
+    ',', ':', '=', ';', '@', '|', '\'', '"', '(', ')', '[', ']', '{', '}', '<', '>',
+];
+
+/// Every path under `/dev/` that `arg` names: each run of characters between
+/// [`PATH_ENDS`] that starts with `/dev/`.
+fn device_paths(arg: &str) -> impl Iterator<Item = &str> {
+    arg.split(|c: char| c.is_whitespace() || PATH_ENDS.contains(&c))
+        .filter(|t| t.starts_with("/dev/"))
+}
+
+/// A path under `/dev/` that opens no device: the null and zero devices, and the program's
+/// own standard streams and open descriptors.
+fn harmless(path: &str) -> bool {
+    const PLAIN: [&str; 5] = [
+        "/dev/null",
+        "/dev/zero",
+        "/dev/stdin",
+        "/dev/stdout",
+        "/dev/stderr",
+    ];
+    PLAIN.contains(&path)
+        || path
+            .strip_prefix("/dev/fd/")
+            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
 }
 
 /// 64-bit FNV-1a, in hex: a hash of the rows that is the same from one build to the next.
@@ -1926,7 +1970,7 @@ async fn trial(
     let order = order_of(&pipelines, &device_records, policy);
     let notes = unmatched(policy, &all);
     for line in &notes {
-        eprintln!("zeta: av trial: {line}");
+        devices.say(&format!("zeta: av trial: {line}"));
     }
     eprintln!(
         "zeta: av trial: {} pipelines on {} devices in {:.1} s ({:.1} s making or finding the sources); order {}",
@@ -2092,6 +2136,79 @@ mod tests {
             e.contains("another device") && e.contains("renderD128"),
             "{e}"
         );
+        // A device whose path the placed one starts, or that starts the placed one's: not
+        // named, and another device.
+        let longer = args(&["-hwaccel_device", "/dev/dri/renderD1290", "pipe:1"]);
+        let e = device_guard(vaapi, &longer, Some(amd), &held).unwrap_err();
+        assert!(e.contains("another device (/dev/dri/renderD1290"), "{e}");
+        let short = "/dev/dri/renderD12";
+        let e = device_guard(vaapi, &good, Some(short), &held).unwrap_err();
+        assert!(
+            e.contains("another device (/dev/dri/renderD129,")
+                && e.contains("beside /dev/dri/renderD12,"),
+            "{e}"
+        );
+        // Not even beside the placed one, which would have hidden it in a substring.
+        let both = args(&["-hwaccel_device", short, "-vaapi_device", amd]);
+        let e = device_guard(vaapi, &both, Some(short), &held).unwrap_err();
+        assert!(e.contains("another device (/dev/dri/renderD129,"), "{e}");
+        // The device inside a longer argument is named.
+        let embedded = args(&["-init_hw_device", "vaapi=va:/dev/dri/renderD129", "pipe:1"]);
+        assert_eq!(device_guard(vaapi, &embedded, Some(amd), &held), Ok(()));
+        let with_options = args(&["-init_hw_device", "vaapi=va:/dev/dri/renderD129,driver=x"]);
+        assert_eq!(device_guard(vaapi, &with_options, Some(amd), &held), Ok(()));
+        // A second device after a comma, or after a space, is another device.
+        for second in [
+            "vaapi=va:/dev/dri/renderD129,vaapi=vb:/dev/dri/renderD128",
+            "vaapi=va:/dev/dri/renderD129 /dev/dri/renderD128",
+            "/dev/dri/renderD129:/dev/dri/card0",
+        ] {
+            let e = device_guard(vaapi, &args(&["-x", second]), Some(amd), &held).unwrap_err();
+            assert!(e.contains("another device (/dev/dri/"), "{second}: {e}");
+            assert!(e.contains("renderD128") || e.contains("card0"), "{e}");
+        }
+        // Another spelling of a node is not the placed device.
+        for spelt in [
+            "/dev//dri/renderD129",
+            "/dev/dri/../dri/renderD129",
+            "/dev/dri/renderD129/",
+            "/dev/fd/../dri/renderD128",
+            "/dev/fd/",
+            "/dev/nullx",
+            "/dev/video0",
+            "/dev/nvidia0",
+        ] {
+            let e = device_guard(vaapi, &args(&[amd, "-i", spelt]), Some(amd), &held).unwrap_err();
+            assert!(e.contains(&format!("another device ({spelt},")), "{e}");
+        }
+        // The paths that open no device may be named beside it, alone or inside an argument.
+        for plain in [
+            "/dev/null",
+            "/dev/zero",
+            "/dev/stdin",
+            "/dev/stdout",
+            "/dev/stderr",
+            "/dev/fd/0",
+            "/dev/fd/17",
+            "file:/dev/null",
+            "movie=/dev/stdin:f=mpegts",
+        ] {
+            let with = args(&["-hwaccel_device", amd, "-y", plain]);
+            assert_eq!(
+                device_guard(vaapi, &with, Some(amd), &held),
+                Ok(()),
+                "{plain}"
+            );
+            // But they do not name the placed device.
+            let e = device_guard(vaapi, &args(&["-y", plain]), Some(amd), &held).unwrap_err();
+            assert!(
+                e.contains("do not name /dev/dri/renderD129"),
+                "{plain}: {e}"
+            );
+        }
+        // A path that only holds `/dev/` further in is no device node.
+        let home = args(&["-hwaccel_device", amd, "-i", "/home/dev/av-trial/h264.ts"]);
+        assert_eq!(device_guard(vaapi, &home, Some(amd), &held), Ok(()));
         // Nothing reserved, or a CPU row: nothing to check.
         assert_eq!(
             device_guard(vaapi, &bare, None, &AvPolicy::default()),

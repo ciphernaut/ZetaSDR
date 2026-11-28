@@ -230,7 +230,7 @@ pub fn parse_av_file(text: &str) -> Result<AvFile, String> {
     ] {
         check_address(at, args, allowed)?;
         // They run under no device class: no reservation could judge them.
-        if let Some(found) = hardware_arg(args.iter()) {
+        if let Some(found) = hardware_arg(args) {
             return Err(format!(
                 "{at}: its arguments use a device ({found}); the file's {at} runs on the CPU"
             ));
@@ -263,8 +263,8 @@ pub fn parse_av_file(text: &str) -> Result<AvFile, String> {
             return Err(format!("{at}: $device in a row of device none"));
         }
         if row.device == DeviceClass::None {
-            let args = row.input.values().chain([&row.picture, &row.thumb]);
-            if let Some(found) = hardware_arg(args.flatten()) {
+            let mut vectors = row.input.values().chain([&row.picture, &row.thumb]);
+            if let Some(found) = vectors.find_map(|args| hardware_arg(args)) {
                 return Err(format!(
                     "{at}: device none, but its arguments use a device ({found}): declare its \
                      device class (drm_render or nvidia), so the operator's reservations apply"
@@ -286,23 +286,70 @@ pub fn parse_av_file(text: &str) -> Result<AvFile, String> {
     Ok(file)
 }
 
-/// Argument text that opens a video device ([`hardware_arg`]): the program's device
-/// options, and the name parts of its device codecs and filters. Argument text, not a table
+/// Argument text that uses a video device ([`hardware_arg`]), as families: the program's
+/// device options, the name parts of its device codecs, and the name parts of its device
+/// filters. A place that declares no device class may hold none of it, because nothing
+/// could then hold its program to the operator's reservations. Argument text, not a table
 /// of makes or models: a row that opens a device by arguments not listed here is the
-/// operator's own doing.
-pub const HARDWARE_ARGS: [&str; 6] = [
+/// operator's own doing. `handlers/README.md` names the same families.
+pub const HARDWARE_ARGS: [&str; 26] = [
+    // Options. `-hwaccel` also covers `-hwaccel_device`, `-hwaccel_output_format` and
+    // `-hwaccel_flags`; alone it lets the program pick a device (`-hwaccel none` is the
+    // one harmless form, see `hardware_arg`).
     "-hwaccel",
+    // Opens the device it names, or the default one of its kind.
     "-init_hw_device",
+    // Chooses the device the filters run on.
+    "-filter_hw_device",
+    // Short forms of `-init_hw_device` for one kind of device.
     "-vaapi_device",
+    "-qsv_device",
+    // Codecs. VAAPI's encoders run on a render node.
     "_vaapi",
+    // NVIDIA's encoders open a card themselves, with no device option.
     "_nvenc",
+    // NVIDIA's decoders (`h264_cuvid`, `mpeg2_cuvid`, ...) open a card the same way.
+    "_cuvid",
+    // Intel's codecs and filters open a session on a device themselves.
     "_qsv",
+    // AMD's encoders open their own device.
+    "_amf",
+    // The kernel's codec devices (`/dev/video*`), found and opened by the codec.
+    "_v4l2m2m",
+    // Codecs of other hosts' hardware, each opening its device unasked.
+    "_omx",
+    "_mmal",
+    "_rkmpp",
+    "_videotoolbox",
+    "_mediacodec",
+    // Filters. `hwupload_cuda` opens an NVIDIA card itself; the other `_cuda` filters and
+    // the `_npp` ones run on one.
+    "_cuda",
+    "_npp",
+    // They run on a device's frames.
+    "_vulkan",
+    "_opencl",
+    "_vdpau",
+    // It opens a Vulkan device of its own when given none.
+    "libplacebo",
+    // They move frames to, between and from devices.
+    "hwupload",
+    "hwmap",
+    "hwdownload",
+    // It reads a display's planes from a card node.
+    "kmsgrab",
 ];
 
-/// The first of `args` holding [`HARDWARE_ARGS`] text, for a place that declares no
-/// device (a row of device `none`, the file's `sound` and `thumb`).
-fn hardware_arg<'a>(mut args: impl Iterator<Item = &'a String>) -> Option<&'a String> {
-    args.find(|a| HARDWARE_ARGS.iter().any(|h| a.contains(h)))
+/// The first of `args` (one argument vector) holding [`HARDWARE_ARGS`] text, for a place
+/// that declares no device (a row of device `none`, the file's `sound` and `thumb`).
+/// `-hwaccel none` (and its per-stream forms, `-hwaccel:v none`) asks for no device and is
+/// passed; `-hwaccel auto` opens whichever device the program finds, and is not.
+fn hardware_arg(args: &[String]) -> Option<&String> {
+    args.iter().enumerate().find_map(|(i, a)| {
+        let off = (a == "-hwaccel" || a.starts_with("-hwaccel:"))
+            && args.get(i + 1).is_some_and(|v| v == "none");
+        (!off && HARDWARE_ARGS.iter().any(|h| a.contains(h))).then_some(a)
+    })
 }
 
 /// `args` name only the placeholders of `allowed` ([`check_args`]) and, when given, the
@@ -656,35 +703,118 @@ mod tests {
 
     #[test]
     fn a_row_of_device_none_that_uses_a_device_is_refused() {
-        // The built-in file loads, its CPU rows using none of it.
-        parse_av_file(EMBEDDED.1).unwrap();
         for (place, arg) in [
             ("input", "-hwaccel"),
+            ("input", "-hwaccel:v"),
             ("input", "-init_hw_device"),
+            ("input", "-filter_hw_device"),
             ("input", "-vaapi_device"),
-            ("picture", "h264_vaapi"),
-            ("picture", "h264_nvenc"),
-            ("picture", "h264_qsv"),
+            ("input", "-qsv_device"),
+            ("codec", "h264_cuvid"),
+            ("codec", "mpeg2_cuvid"),
+            ("codec", "hevc_cuvid"),
+            ("codec", "h264_qsv"),
+            ("codec", "h264_v4l2m2m"),
+            ("codec", "h264_mmal"),
+            ("codec", "h264_rkmpp"),
+            ("codec", "h264_mediacodec"),
+            ("encoder", "h264_vaapi"),
+            ("encoder", "h264_nvenc"),
+            ("encoder", "h264_qsv"),
+            ("encoder", "h264_amf"),
+            ("encoder", "h264_v4l2m2m"),
+            ("encoder", "h264_omx"),
+            ("encoder", "h264_videotoolbox"),
             ("picture", "scale_vaapi=w=640:h=-2"),
+            ("picture", "hwupload_cuda,scale_cuda=640:-2"),
+            ("picture", "scale_npp=640:-2"),
+            ("picture", "hwupload,scale_vulkan=640:-2"),
+            ("picture", "hwupload,unsharp_opencl"),
+            ("picture", "format=nv12,hwmap"),
+            ("picture", "hwdownload,format=nv12"),
+            ("picture", "libplacebo=w=640:h=-2"),
+            ("picture", "vpp_qsv=w=640"),
+            ("picture", "deinterlace_vdpau"),
+            ("grab", "kmsgrab"),
             ("thumb", "-hwaccel_output_format"),
         ] {
             let mut r = row("x", &["-c:v", "libx264", "pipe:1"]);
             match place {
                 "input" => r["input"]["*"] = serde_json::json!([arg, "vaapi"]),
+                "codec" => r["input"]["*"] = serde_json::json!(["-c:v", arg]),
+                "grab" => r["input"]["*"] = serde_json::json!(["-f", arg]),
+                "encoder" => r["picture"] = serde_json::json!(["-c:v", arg, "pipe:1"]),
                 "picture" => r["picture"] = serde_json::json!(["-vf", arg, "pipe:1"]),
                 _ => r["thumb"] = serde_json::json!([arg, "vaapi", "tcp://$thumb_address"]),
             }
             let e = parse_av_file(&operator_file(serde_json::json!([r]))).unwrap_err();
             assert!(
-                e.contains("row x") && e.contains("declare its device class"),
+                e.contains("row x") && e.contains("declare its device class") && e.contains(arg),
                 "{arg}: {e}"
             );
         }
+        // Every family of the list is refused by its own text, in an input and in a picture.
+        for family in HARDWARE_ARGS {
+            let mut r = row("x", &["-c:v", "libx264", "pipe:1"]);
+            r["input"]["*"] = serde_json::json!([format!("a{family}"), "b"]);
+            let e = parse_av_file(&operator_file(serde_json::json!([r]))).unwrap_err();
+            assert!(e.contains("declare its device class"), "{family}: {e}");
+            let mut r = row("x", &["-vf", &format!("a{family}=1"), "pipe:1"]);
+            let e = parse_av_file(&operator_file(serde_json::json!([r.clone()]))).unwrap_err();
+            assert!(e.contains("declare its device class"), "{family}: {e}");
+            // The same text in a row that declares its device is taken.
+            r["device"] = "nvidia".into();
+            parse_av_file(&operator_file(serde_json::json!([r])))
+                .unwrap_or_else(|e| panic!("{family}: {e}"));
+        }
+        // Asking for no device is not using one; `auto` picks whichever it finds.
+        for flag in ["-hwaccel", "-hwaccel:v", "-hwaccel:v:0"] {
+            let mut r = row("x", &["-c:v", "libx264", "pipe:1"]);
+            r["input"]["*"] = serde_json::json!([flag, "none"]);
+            r["thumb"] = serde_json::json!([flag, "none", "tcp://$thumb_address"]);
+            parse_av_file(&operator_file(serde_json::json!([r.clone()])))
+                .unwrap_or_else(|e| panic!("{flag} none: {e}"));
+            for value in ["auto", "vaapi", "cuda", "none,"] {
+                r["input"]["*"] = serde_json::json!([flag, value]);
+                let e = parse_av_file(&operator_file(serde_json::json!([r.clone()]))).unwrap_err();
+                assert!(
+                    e.contains("declare its device class"),
+                    "{flag} {value}: {e}"
+                );
+            }
+            // Last, with no value after it: refused.
+            r["input"]["*"] = serde_json::json!(["-an", flag]);
+            parse_av_file(&operator_file(serde_json::json!([r]))).unwrap_err();
+        }
+        // `none` after another device option is that option's value, not a pass.
+        let mut r = row("x", &["-c:v", "libx264", "pipe:1"]);
+        r["input"]["*"] = serde_json::json!(["-hwaccel_device", "none"]);
+        parse_av_file(&operator_file(serde_json::json!([r]))).unwrap_err();
         // The same arguments in a row that declares its device are taken.
         let mut r = row("x", &["-c:v", "h264_vaapi", "pipe:1"]);
         r["device"] = "drm_render".into();
         r["input"]["*"] = serde_json::json!(["-hwaccel", "vaapi", "-hwaccel_device", "$device"]);
         parse_av_file(&operator_file(serde_json::json!([r]))).unwrap();
+        // So is a decoder that opens a card unasked, on the class the reservations judge.
+        let mut r = row(
+            "x",
+            &["-vf", "scale_cuda=640:-2", "-c:v", "h264_nvenc", "pipe:1"],
+        );
+        r["device"] = "nvidia".into();
+        r["input"]["*"] = serde_json::json!(["-c:v", "h264_cuvid"]);
+        r["input"]["mpeg2video"] = serde_json::json!(["-c:v", "mpeg2_cuvid"]);
+        parse_av_file(&operator_file(serde_json::json!([r]))).unwrap();
+        // The built-in file loads: its device rows use the list, its CPU rows none of it.
+        let built_in = parse_av_file(EMBEDDED.1).unwrap();
+        assert!(hardware_arg(&built_in.sound).is_none() && hardware_arg(&built_in.thumb).is_none());
+        for r in &built_in.pipelines {
+            let uses = r
+                .input
+                .values()
+                .chain([&r.picture, &r.thumb])
+                .any(|args| hardware_arg(args).is_some());
+            assert_eq!(uses, r.device != DeviceClass::None, "row {}", r.name);
+        }
         // The file's thumb runs on the CPU.
         let mut file: serde_json::Value = serde_json::from_str(EMBEDDED.1).unwrap();
         file["thumb"] = serde_json::json!(["-vf", "scale_vaapi=w=120", "tcp://$thumb_address"]);
