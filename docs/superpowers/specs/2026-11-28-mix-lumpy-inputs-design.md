@@ -1,9 +1,10 @@
 # The mix and inputs that arrive in lumps
 
-Design doc. **Status: written 2026-11-28 for the operator's ruling; not planned, not built.**
-From the digital voice spike of the same day (`TODO.md`, "Spike: digital voice is quiet"): with
-the level right, DMR speech heard through the mix still cut out. It would be plan 51. The calls
-made while writing are marked *(my call)*; the questions for the operator are in section 7.
+Design doc. **Status: the operator ruled on its questions and asked for the plan on 2026-11-28;
+not built.** From the digital voice spike of the same day (`TODO.md`, "Spike: digital voice is
+quiet"): with the level right, DMR speech heard through the mix still cut out. It is plan 51
+(`docs/superpowers/plans/2026-11-28-mix-lumpy-inputs.md`). The calls made while writing are
+marked *(my call)*; the operator's rulings are in section 7.
 
 Parents: `2026-11-14-digital-voice-design.md` (the vocoder seat, the main stream of a stage with
 two voices) and the mix's own design (plan 22). Beside it: `2026-11-28-smooth-pictures-design.md`
@@ -52,21 +53,26 @@ Every audio frame carries the span of the signal it was made from, and the mix a
 wall clock that its spans share. Today the mix ignores an input's spans and plays samples as they
 come. Instead:
 
-- **A playout delay per input.** Each input has a delay `d`, and a frame is due at `span.start +
-  d` on the mix's clock. A tick takes from an input only the samples that are due. A lump is then
-  played out over its own length instead of being cut, and the gap before the next lump is
-  covered by what the last one still holds.
-- **The delay follows the input.** `d` starts at today's 40 ms. When a frame arrives later than
-  it is due (the input ran dry while its speech went on), `d` grows to cover it, to a ceiling of
-  **600 ms** *(my call: a superframe and a half; the longest lump seen was 360 ms)*. While an
-  input has kept more than it needed for 10 s, `d` shrinks toward 40 ms, and only in a silence,
-  so speech is never squeezed. An even input never grows it and plays as today.
-- **The cap becomes a bound on drift, not on a lump.** An input may hold `d` plus 200 ms. Beyond
-  that the input's clock is running ahead of the node's: the oldest samples are dropped and
-  counted, as today.
-- **Spans that cannot be trusted.** A frame whose span is more than 2 s from the mix's clock, or
-  runs backwards, is played as it comes (today's behaviour) and the input is noted as `unclocked`
-  in the job's context, so a stage with wrong spans is seen and not silently delayed.
+- **A playout delay per input.** For each frame the mix notes how long after its span's start
+  it arrived (its *offset*). The smallest offset of the last 10 s is the input's *base*: the
+  least time its audio takes to reach the mix. A sample of signal time `t` is due at `t + base +
+  d`, where `d` is the input's delay. A tick takes from an input only the samples that are due.
+  A lump is then played out over its own length instead of being cut, and the gap before the
+  next lump is covered by what the last one still holds. Only the differences between offsets
+  matter, so a source whose spans are on another clock (a recording) is served the same.
+- **The delay follows the input.** `d` is the spread of the offsets of the last 10 s (largest
+  less smallest) plus 20 ms, at least today's 40 ms and at most **600 ms** *(my call: a
+  superframe and a half; the longest lump seen was 360 ms)*. It grows as soon as a frame shows a
+  wider spread, and falls back only while the input is silent, so speech is never squeezed. An
+  even input keeps 40 ms and plays as today.
+- **The cap becomes a bound on drift, not on a lump.** Samples more than 200 ms overdue (an
+  input whose clock runs ahead of the node's makes more than a tick can play) are dropped,
+  oldest first, and counted, as today; so is what an input queues more than `d` plus 200 ms
+  ahead.
+- **Spans that cannot be trusted.** A frame with no span (zero, or ending where it starts) or one
+  that starts before the frame ahead of it is played as it comes: straight after the last frame
+  if that one ended under 100 ms ago, as a new burst otherwise. The input is then listed as
+  `unclocked` in the job's context, so a stage with wrong spans is seen.
 - **What the context says.** `job_context.mix` gains `delay_ms` by job beside `dropped_ms` and
   `underruns`, so the operator and a test can read what an input was given.
 
@@ -83,8 +89,9 @@ not before either, since the vocoder's speech was already late and cut.
 
 - Unit, in `mix.rs`'s bed: an input fed 360 ms lumps every 360 ms comes out whole, in order and
   without a hole, `dropped_ms` 0, `delay_ms` settled under the ceiling; an even 20 ms input keeps
-  `delay_ms` 40; an input 1 % fast drops and counts; a span 10 s off plays as it comes and is
-  noted; `d` falls back after 10 s of even arrival.
+  `delay_ms` 40; an input 1 % fast drops and counts; spans on another clock (a day old) play
+  the same; a frame with no span plays as it comes and is noted; `d` falls back after 10 s of
+  even arrival, in a silence.
 - The existing `mix` tests (`crates/zeta/tests/mix.rs`, the two-tone and 100 ms block cases)
   hold with their thresholds unchanged.
 - Live acceptance: the set of the measurement, one busy talkgroup through the mix for ten
@@ -101,10 +108,10 @@ not need it; and the mix would still cut the next lumpy input nobody paced. One 
 many inputs meet covers them all. The two do not conflict: a paced input simply never grows its
 delay.
 
-## 7. For the operator
+## 7. The operator's rulings (2026-11-28)
 
-1. The mix or the source (sections 3 and 6)?
-2. The 600 ms ceiling: is up to about half a second of delay on a lumpy input in the mix
-   acceptable for following live traffic?
+1. The mix or the source (sections 3 and 6)? **The mix.**
+2. Is up to about half a second of delay on a lumpy input in the mix acceptable for following
+   live traffic? **Yes.**
 3. Should the page's direct play of a job get the same care in this plan, or wait until it is
-   heard to cut? (The page has its own buffer, to 500 ms; nothing was measured there.)
+   heard to cut? **Wait.** (The page has its own buffer, to 500 ms; nothing was measured there.)
