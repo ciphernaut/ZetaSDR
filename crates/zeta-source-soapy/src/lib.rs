@@ -57,6 +57,9 @@ pub struct ZetaArgs {
     /// device lists for its receive channel (a LimeSDR's `LNAW`, a B2xx's
     /// `RX2`), in place of the driver's choice.
     pub antenna: Option<String>,
+    /// `channel=N`: the receive channel to listen on, counted from 0, in place
+    /// of channel 0 (see [`SoapySource::set_input_now`]).
+    pub channel: Option<u16>,
 }
 
 /// The longest `settle_ms=` accepted (10 s): far past any radio's settle, and
@@ -67,13 +70,14 @@ pub const SETTLE_MS_MAX: f64 = 10_000.0;
 pub const BITS_MAX: u8 = 32;
 
 /// Take zeta's own `gain=DB`, `ppm=N`, `max_rate_hz=N`, `settle_ms=N`,
-/// `usable=F`, `bits=N` and `antenna=NAME` keys out of SoapySDR device `args`: the args to
-/// hand the driver, and the values to apply after opening. A gain or ppm that
-/// is not a finite number, a rate that is not a positive whole number of Hz,
-/// a settle that is not a number of ms from 0 to [`SETTLE_MS_MAX`], a usable
-/// fraction that is not a number from 0.5 to 1, or a depth that is not a
-/// whole number of bits from 1 to [`BITS_MAX`], or an empty antenna name, is
-/// an error (whether the device has that antenna is checked at open).
+/// `usable=F`, `bits=N`, `channel=N` and `antenna=NAME` keys out of SoapySDR device
+/// `args`: the args to hand the driver, and the values to apply after opening. A
+/// gain or ppm that is not a finite number, a rate that is not a positive whole
+/// number of Hz, a settle that is not a number of ms from 0 to [`SETTLE_MS_MAX`], a
+/// usable fraction that is not a number from 0.5 to 1, a depth that is not a whole
+/// number of bits from 1 to [`BITS_MAX`], a channel that is not a whole number from 0
+/// to 65535, or an empty antenna name, is an error (whether the device has that
+/// channel and antenna is checked at open).
 pub fn split_zeta_args(args: &str) -> Result<(String, ZetaArgs), String> {
     let mut z = ZetaArgs::default();
     let mut rest = Vec::new();
@@ -104,6 +108,10 @@ pub fn split_zeta_args(args: &str) -> Result<(String, ZetaArgs), String> {
                     return Err("antenna=: no antenna named".into());
                 }
                 z.antenna = Some(name.to_string());
+            }
+            Some((k, v)) if k.trim() == "channel" => {
+                let ch = v.trim().parse().ok();
+                z.channel = Some(ch.ok_or_else(|| format!("channel={v}: not a channel number"))?);
             }
             Some((k, v)) if k.trim() == "usable" => {
                 let u = v.trim().parse().ok();
@@ -163,6 +171,7 @@ mod tests {
                     usable: None,
                     bits: None,
                     antenna: None,
+                    channel: None,
                 }
             )
         );
@@ -211,6 +220,23 @@ mod tests {
             split_zeta_args("driver=lime,antenna=").unwrap_err(),
             "antenna=: no antenna named"
         );
+    }
+
+    #[test]
+    fn channel_is_taken_out_of_the_device_args() {
+        let (rest, z) = split_zeta_args("driver=uhd,channel=1,antenna=RX2").unwrap();
+        assert_eq!(rest, "driver=uhd");
+        assert_eq!(z.channel, Some(1));
+        assert_eq!(z.antenna.as_deref(), Some("RX2"));
+        assert_eq!(split_zeta_args("channel=0").unwrap().1.channel, Some(0));
+        assert_eq!(split_zeta_args("driver=uhd").unwrap().1.channel, None);
+        assert_eq!(
+            split_zeta_args("driver=uhd,channel=x").unwrap_err(),
+            "channel=x: not a channel number"
+        );
+        assert!(split_zeta_args("channel=-1").is_err());
+        assert!(split_zeta_args("channel=65536").is_err());
+        assert!(split_zeta_args("channel=1.5").is_err());
     }
 
     #[test]
