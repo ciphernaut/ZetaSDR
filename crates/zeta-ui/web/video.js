@@ -11,8 +11,10 @@
 // sockets_events (the pane's per-radio feeds; `sockets` counts the pictures'), and of the main
 // picture (the pane's, not a thumbnail's): `shown` (pictures drawn), `maxGapMs` (the longest
 // interval between two shown pictures since the reset: a new main picture, or a test setting
-// shown and maxGapMs to 0) and `skewMs` (the last shown picture's start_ns less the sound
-// clock when it was shown, ms; null when it was not shown by the sound clock), and
+// shown and maxGapMs to 0), `skewMs` (the last shown picture's start_ns less the sound
+// clock when it was shown, ms; null when it was not shown by the sound clock) and `clock`
+// (the clock its queue went by at the last animation frame, "sound" or "arrival"; null for a
+// new main picture or an analogue one), and
 //   mountVideo(api, {panes, view, el, jobs, shownSource}) -> Video   jobs(): every source's
 //       job_list; shownSource(): the waterfall's (overlays.js hands over its lock events;
 //       while shown, each other source with a video job has its event feed subscribed)
@@ -34,15 +36,26 @@
 // and it has no paced sound. A service's picture (a job whose graph has an `av_decode` node:
 // `paced()`, given where the Picture is made) is paced: its frame's span (`start_ns`) is on
 // the node's wall clock, and a decoded picture whose span advances on the last one's waits in
-// a queue (at most QUEUE_MAX, the oldest dropped) and is drawn on requestAnimationFrame once
-// the clock reaches it (dueIndex; older ones due by then are dropped unseen). The clock is the
-// sound this page plays (audio.js soundingNs) when that is the mix or the picture's own job
-// and the newest queued span is within SOUND_NEAR_NS of it; else the picture's arrivalClock:
-// its first picture is due ARRIVAL_HOLD_MS after it came, the rest by their spans. A paced
-// frame whose span does not advance (none, or the same as the last) is drawn on arrival too; a
-// span that steps back drops what waits and anchors the arrival clock again.
+// a queue (trimCount: at most QUEUE_MAX pictures and SOUND_TRAIL_MAX_NS of spans, the oldest
+// dropped) and is drawn on requestAnimationFrame once the clock reaches it (dueIndex; older
+// ones due by then are dropped unseen). The clock (pickClock) is the sound this page plays
+// (audio.js soundingNs) when that is the mix or the picture's own job and it trails the
+// newest picture by no more than the queue holds (nor leads it by more than SOUND_NEAR_NS);
+// else the picture's arrivalClock: its first picture is due ARRIVAL_HOLD_MS after it came, the
+// rest by their spans. So a picture never stops while pictures come: a sound clock that trails
+// further than the queue holds is left until it is back in range, and the queue only ever
+// drops a picture the sound clock has passed. A paced frame whose span does not advance (none,
+// or the same as the last) is drawn on arrival too; a span that steps back drops what waits
+// and anchors the arrival clock again.
 //   dueIndex(queue, nowNs) -> the index of the newest queued picture ({startNs}) whose startNs
 //       is at most nowNs, or -1.
+//   trimCount(queue) -> how many of the queue's oldest to drop: those over QUEUE_MAX, and
+//       those more than SOUND_TRAIL_MAX_NS before the newest.
+//   pickClock(queue, soundNs, arrivalNs, newestNs = the newest queued span) -> {ns, clock}
+//       `clock` "sound" (ns = soundNs) when soundNs is not null, trails newestNs by no more
+//       than the queue holds (SOUND_TRAIL_MAX_NS, or QUEUE_MAX pictures at the queue's own
+//       rate when that is less) and leads it by no more than SOUND_NEAR_NS; else "arrival"
+//       (ns = arrivalNs, which may be null).
 //   arrivalClock(holdMs = ARRIVAL_HOLD_MS) -> {see(startNs, nowMs) -> bool, nowNs(nowMs),
 //       reset()}   see(): a picture of that span came at `nowMs` (performance.now()); the
 //       first anchors the clock (its span due holdMs later), and so does one that would be due
@@ -51,7 +64,7 @@
 // `.video-services` (hidden without one) between stage and strip: a `fieldset.multiplex-services`
 // per running multiplex whose transport stream lists services, a `button.video-service` per
 // service (watch it, replacing the multiplex's last one) and a `+` (add it beside).
-import { parseEnvelopeRaw, soundingJob, soundingNs } from "./audio.js";
+import { MAX_AHEAD_S, MAX_LEAD_S, MIX_LAG_NS, parseEnvelopeRaw, soundingJob, soundingNs } from "./audio.js";
 
 export const STRIP_W = 120;
 export const STRIP_H = 90;
@@ -60,20 +73,32 @@ export const STRIP_H = 90;
 export const STREAM_LOOKUPS = 20;
 export const STREAM_LOOKUP_MS = 250;
 
-// The most decoded pictures waiting to be shown, and the most frames waiting to be decoded.
-export const QUEUE_MAX = 50;
+// How far the sound clock may legitimately trail a picture that has just come: the sound queued
+// ahead of the speaker (audio.js MAX_AHEAD_S, the most before it is cut, and MAX_LEAD_S, the
+// most a starved page leads by), the mix's lag (MIX_LAG_NS) and an allowance for the output's
+// own latency (OUTPUT_LATENCY_ALLOWANCE_S: a Bluetooth sink adds a few hundred ms): 2.06 s.
+export const OUTPUT_LATENCY_ALLOWANCE_S = 0.5;
+export const SOUND_TRAIL_MAX_NS =
+  (MAX_AHEAD_S + MAX_LEAD_S + OUTPUT_LATENCY_ALLOWANCE_S) * 1e9 + MIX_LAG_NS;
+// The queue holds that trail at up to MAX_PICTURE_RATE pictures a second (a faster stream holds
+// less, and pickClock leaves the sound clock sooner). The most decoded pictures waiting to be
+// shown, and the most frames waiting to be decoded: 104. The memory bound: at 640 wide, a 4:3
+// picture's bitmap is 640 x 480 x 4 B = 1.2 MB, so a full queue is about 128 MB (96 MB at 16:9),
+// per paced picture shown (the pane's main one; a thumbnail's pictures come 2 a second).
+export const MAX_PICTURE_RATE = 50;
+export const QUEUE_MAX = Math.ceil((SOUND_TRAIL_MAX_NS / 1e9) * MAX_PICTURE_RATE) + 1;
 // Without a sound clock, how long after it came the first picture is shown.
 export const ARRIVAL_HOLD_MS = 400;
 // A picture that would be due this long ago, or this long beyond the hold, anchors the arrival
 // clock again (a stall, or spans that run off the wall clock).
 export const ARRIVAL_LATE_MS = 1000;
 export const ARRIVAL_EARLY_MS = 2000;
-// The sound clock is the pictures' only while their spans are within this of it (an analogue
-// picture's spans and a demodulator's sound need not be on one clock).
+// The sound clock is the pictures' only while it leads the newest of them by no more than this
+// (late pictures; further, it is not their clock). How far it may trail is SOUND_TRAIL_MAX_NS.
 export const SOUND_NEAR_NS = 2e9;
 
 export const stats = { drawn: 0, sockets: 0, sockets_main: 0, sockets_thumb: 0, sockets_events: 0 };
-Object.assign(stats, { shown: 0, maxGapMs: 0, skewMs: null });
+Object.assign(stats, { shown: 0, maxGapMs: 0, skewMs: null, clock: null });
 window.zetaVideo = stats;
 // When the main picture last showed one (performance.now()); null after a new main picture.
 let shownAt = null;
@@ -81,6 +106,28 @@ let shownAt = null;
 export function dueIndex(queue, nowNs) {
   for (let i = queue.length - 1; i >= 0; i--) if (queue[i].startNs <= nowNs) return i;
   return -1;
+}
+
+export function trimCount(queue) {
+  const n = queue.length;
+  if (!n) return 0;
+  const newest = queue[n - 1].startNs;
+  let k = Math.max(0, n - QUEUE_MAX);
+  while (k < n - 1 && newest - queue[k].startNs > SOUND_TRAIL_MAX_NS) k++;
+  return k;
+}
+
+export function pickClock(queue, soundNs, arrivalNs, newestNs = queue.length ? queue[queue.length - 1].startNs : null) {
+  if (soundNs !== null && newestNs !== null) {
+    // What the queue holds: the trail, or QUEUE_MAX pictures at its own rate when less. While
+    // the sound clock trails by no more, the queue drops only pictures that clock has passed.
+    const n = queue.length;
+    const interval = n >= 2 ? (queue[n - 1].startNs - queue[0].startNs) / (n - 1) : 0;
+    const held = interval > 0 ? Math.min(SOUND_TRAIL_MAX_NS, QUEUE_MAX * interval) : SOUND_TRAIL_MAX_NS;
+    const trail = newestNs - soundNs;
+    if (trail <= held && -trail <= SOUND_NEAR_NS) return { ns: soundNs, clock: "sound" };
+  }
+  return { ns: arrivalNs, clock: "arrival" };
 }
 
 export function arrivalClock(holdMs = ARRIVAL_HOLD_MS) {
@@ -126,7 +173,7 @@ class Picture {
     Object.assign(this, { api, jobId, profile, canvases, onFrame, alive, paced });
     this.kind = profile === "thumb" ? "sockets_thumb" : "sockets_main";
     this.main = profile !== "thumb";
-    if (this.main) [shownAt, stats.skewMs] = [null, null];
+    if (this.main) [shownAt, stats.skewMs, stats.clock] = [null, null, null];
     Object.assign(this, { sub: null, id: null, ended: new Set(), looking: false, closed: false });
     // pending: frames to decode, {body, startNs, queued}; queue: decoded pictures waiting to be
     // shown, {bmp, startNs}; lastNs: the newest span received; epoch: counts drop()s, so a
@@ -204,7 +251,7 @@ class Picture {
     // page that decodes slower than the pictures come keeps to the newest, as before).
     const p = this.pending;
     while (p.length > 1 && p[0].queued && p[1].queued) {
-      const clock = this.clock(performance.now(), p[1].startNs);
+      const clock = this.clock(performance.now(), Math.max(p[1].startNs, this.queue.at(-1)?.startNs ?? -Infinity));
       if (clock.ns === null || p[1].startNs > clock.ns) break;
       p.shift();
     }
@@ -223,7 +270,7 @@ class Picture {
           return bmp.close();
         }
         this.queue.push({ bmp, startNs });
-        if (this.queue.length > QUEUE_MAX) this.queue.shift().bmp.close();
+        for (const old of this.queue.splice(0, trimCount(this.queue))) old.bmp.close();
         this.raf ??= requestAnimationFrame(() => this.tick());
       })
       .catch(() => {})
@@ -233,16 +280,13 @@ class Picture {
       });
   }
 
-  // The clock the queue is shown by, {ns, sound}: the sound's while this page plays the mix or
-  // this job and the span `near` (by default the newest queued) is near it, else the arrival
-  // clock (ns null before the first picture).
-  clock(nowMs, near = this.queue.length ? this.queue[this.queue.length - 1].startNs : null) {
+  // The clock the queue is shown by (pickClock's {ns, clock}): the sound's while this page plays
+  // the mix or this job and it is in range of the newest span (`newestNs`, by default the
+  // newest queued), else the arrival clock (ns null before the first picture).
+  clock(nowMs, newestNs) {
     const playing = soundingJob();
     const sound = playing && (playing.mix || playing.job === this.jobId) ? soundingNs() : null;
-    if (sound !== null && near !== null && Math.abs(near - sound) <= SOUND_NEAR_NS) {
-      return { ns: sound, sound: true };
-    }
-    return { ns: this.arrival.nowNs(nowMs), sound: false };
+    return pickClock(this.queue, sound, this.arrival.nowNs(nowMs), newestNs);
   }
 
   // One animation frame: the newest due picture is drawn, the older due ones are dropped.
@@ -250,6 +294,7 @@ class Picture {
     this.raf = null;
     if (this.closed || !this.queue.length) return;
     const clock = this.clock(performance.now());
+    if (this.main) stats.clock = clock.clock;
     const i = clock.ns === null ? -1 : dueIndex(this.queue, clock.ns);
     if (i >= 0) {
       const due = this.queue.splice(0, i + 1);
@@ -272,7 +317,7 @@ class Picture {
     if (shownAt !== null) stats.maxGapMs = Math.max(stats.maxGapMs, now - shownAt);
     shownAt = now;
     stats.shown++;
-    stats.skewMs = clock && clock.sound ? (startNs - clock.ns) / 1e6 : null;
+    stats.skewMs = clock && clock.clock === "sound" ? (startNs - clock.ns) / 1e6 : null;
   }
 
   // Drops what waits to be decoded and shown, and the decode under way.

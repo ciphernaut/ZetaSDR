@@ -67,6 +67,8 @@
 //       newest frame ended more than SOUNDING_STALE_S ago. The JSON number of a span is already
 //       a double (about 256 ns apart at today's epoch), so the result is good to well under a
 //       microsecond; compare it only by differences, as video.js does.
+//       window.zetaAudio.testTrailNs (a test hook, ns, absent: 0) is taken off it too: the
+//       e2e scenarios make the sound clock trail with it.
 //   soundingJob() -> {job, mix} | null
 //       Whose sound soundingNs() follows: the job id being played and whether it is a mix;
 //       null when nothing plays.
@@ -109,7 +111,8 @@ export function soundingNs() {
   if (!s || s.ctx.state !== "running") return null;
   const now = s.ctx.currentTime - (s.ctx.outputLatency || 0);
   if (now - s.end > SOUNDING_STALE_S) return null;
-  return s.startNs + (now - s.at) * 1e9 - (s.mix ? MIX_LAG_NS : 0);
+  const trail = window.zetaAudio?.testTrailNs || 0;
+  return s.startNs + (now - s.at) * 1e9 - (s.mix ? MIX_LAG_NS : 0) - trail;
 }
 
 export function soundingJob() {

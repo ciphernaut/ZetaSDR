@@ -14022,8 +14022,10 @@ def scenario_a_service_shows_a_moving_picture(page, url, secret):
 
 
 # The Video pane's picture statistics (video.js): shown pictures, the longest interval between
-# two since the reset, and the clock's lead over the last one (null without a sound clock).
-VIDEO_SHOWN_JS = "({shown: zetaVideo.shown, maxGapMs: zetaVideo.maxGapMs, skewMs: zetaVideo.skewMs})"
+# two since the reset, the clock's lead over the last one (null without a sound clock) and the
+# clock in use.
+VIDEO_SHOWN_JS = ("({shown: zetaVideo.shown, maxGapMs: zetaVideo.maxGapMs,"
+                  " skewMs: zetaVideo.skewMs, clock: zetaVideo.clock})")
 
 
 def scenario_a_bursty_service_is_shown_evenly(page, url, secret):
@@ -14078,15 +14080,19 @@ def scenario_a_service_picture_follows_its_sound(page, url, secret):
         mixes = mix_jobs(url, secret)
         assert len(mixes) == 1 and page.evaluate("window.zetaAudio.playing") == mixes[0]["id"], \
             f"the mix plays: {mixes}"
-        since, seen, deadline = None, None, time.monotonic() + 20
+        # skewMs keeps its last value, so the hold also needs the pictures to keep coming: at
+        # least 50 of the 75 in its 3 s, all by the sound clock.
+        since, first, seen, deadline = None, None, None, time.monotonic() + 20
         while True:
             seen = page.evaluate(VIDEO_SHOWN_JS)
             now = time.monotonic()
-            if seen["skewMs"] is None or abs(seen["skewMs"]) > 80:
+            if (seen["skewMs"] is None or abs(seen["skewMs"]) > 80
+                    or seen["clock"] != "sound"):
                 since = None
             elif since is None:
-                since = now
+                since, first = now, seen["shown"]
             if since is not None and now - since >= 3.0:
+                assert seen["shown"] - first >= 50, f"pictures kept coming: {first} -> {seen}"
                 break
             assert now < deadline, f"the picture within 80 ms of the sound for 3 s: last {seen}"
             time.sleep(0.1)
@@ -14098,6 +14104,104 @@ def scenario_a_service_picture_follows_its_sound(page, url, secret):
             stop_job(url, secret, mux)
         finally:
             stop_mixes(url, secret)
+
+
+def scenario_a_picture_keeps_moving_when_the_sound_trails(page, url, secret):
+    # The sound clock trailing the pictures by more than their queue holds (a test offset puts
+    # soundingNs() 3 s behind, as a long output latency could): the picture goes by the arrival
+    # clock meanwhile and keeps moving, and by the sound again once the offset is cleared.
+    if not need_ffmpeg():
+        return
+    errors = page_errors(page)
+    stop_mixes(url, secret)
+    mux = start_multiplex(page, url, secret)
+    service = None
+    try:
+        service = attach_service(url, secret, mux)
+        open_video_pane(page)
+        expect(page.locator("#video canvas.video-main")).to_have_attribute(
+            "data-job", service, timeout=10_000)
+        page.wait_for_function("() => window.zetaVideo.drawn > 0", timeout=15_000)
+        page.locator("#listen-all").click()
+        page.wait_for_function("() => window.zetaVideo.clock === 'sound'", timeout=10_000)
+        page.evaluate("() => { window.zetaAudio.testTrailNs = 3e9; }")
+        page.wait_for_function("() => window.zetaVideo.clock === 'arrival'", timeout=5_000)
+        first = page.evaluate("window.zetaVideo.shown")
+        page.wait_for_timeout(3_000)
+        seen = page.evaluate(VIDEO_SHOWN_JS)
+        assert seen["clock"] == "arrival" and seen["shown"] - first >= 50, \
+            f"moving by the arrival clock: {first} -> {seen}"
+        page.evaluate("() => { window.zetaAudio.testTrailNs = 0; }")
+        page.wait_for_function("() => window.zetaVideo.clock === 'sound'", timeout=5_000)
+        first = page.evaluate("window.zetaVideo.shown")
+        page.wait_for_function("(n) => window.zetaVideo.shown >= n", arg=first + 25,
+                               timeout=5_000)
+        assert not errors, f"page errors {errors}"
+    finally:
+        try:
+            if service:
+                stop_job(url, secret, service)
+            stop_job(url, secret, mux)
+        finally:
+            stop_mixes(url, secret)
+
+
+def scenario_the_picture_clock_never_freezes_the_queue(page, url, secret):
+    # video.js's choice of clock and its queue's bounds, simulated (no sockets): pictures come
+    # at 25 or 50 a second and are drawn by pickClock and dueIndex on a 4 ms frame clock while
+    # the sound clock trails them by 0.1 to 3 s. Within what the queue holds the sound clock is
+    # followed; beyond it the arrival clock; either way every picture's turn comes (nothing
+    # frozen, no interval over three pictures' time).
+    login(page, url, secret)
+    r = page.evaluate("""async () => {
+      const v = await import('./video.js');
+      const NS = 1e9, BASE = 1.8e18;
+      const run = (fps, trailS, sound = true) => {
+        let queue = [], next = 0, shown = 0, last = null, gap = 0, evicted = 0;
+        const clocks = new Set();
+        for (let t = 0; t < 6; t += 0.004) {
+          while (next <= t) {
+            queue.push({startNs: BASE + next * NS});
+            next += 1 / fps;
+            const k = v.trimCount(queue);
+            evicted += k;
+            queue.splice(0, k);
+          }
+          const soundNs = sound ? BASE + (t - trailS) * NS : null;
+          const arrivalNs = BASE + (t - v.ARRIVAL_HOLD_MS / 1000) * NS;
+          const c = v.pickClock(queue, soundNs, arrivalNs);
+          const i = v.dueIndex(queue, c.ns);
+          if (i < 0) continue;
+          queue.splice(0, i + 1);
+          if (t < 3.5) continue;  // past every trail's start
+          clocks.add(c.clock);
+          shown++;
+          if (last !== null) gap = Math.max(gap, t - last);
+          last = t;
+        }
+        return {fps, trailS, shown, gapMs: Math.round(gap * 1000), clocks: [...clocks].sort(),
+                evicted, max: queue.length};
+      };
+      const out = [];
+      for (const fps of [25, 50]) for (const trail of [0.1, 0.5, 1.0, 1.5, 1.95, 2.5, 3.0]) {
+        out.push(run(fps, trail));
+      }
+      out.push(run(50, 0, false));
+      const limit = {queueMax: v.QUEUE_MAX, trailS: v.SOUND_TRAIL_MAX_NS / NS};
+      return {out, limit};
+    }""")
+    limit = r["limit"]
+    assert limit["queueMax"] >= 50 * limit["trailS"], f"the queue holds the trail at 50/s: {limit}"
+    for run in r["out"]:
+        want = "sound" if run["trailS"] > 0 and run["trailS"] < limit["trailS"] - 0.01 else \
+            "arrival"
+        if abs(run["trailS"] - limit["trailS"]) < 0.1:
+            want = None  # at the edge either clock will do
+        frame = 1000 / run["fps"]
+        assert run["shown"] >= 0.9 * 2.5 * run["fps"], f"pictures kept coming: {run}"
+        assert run["gapMs"] <= 3 * frame, f"no interval over three pictures: {run}"
+        if want:
+            assert run["clocks"] == [want], f"the {want} clock: {run}"
 
 
 def scenario_decode_video_greys_when_the_box_is_too_wide(page, url, secret):
