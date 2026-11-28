@@ -103,7 +103,7 @@ use crate::dmr::{
 use crate::fsk4::{Fsk4Demod, Fsk4Params, Fsk4Tally, Shape};
 use crate::main_stream::MainStream;
 use crate::util::time_of;
-use crate::vocoder::{Vocoder, VocoderEnv, VocoderSpec};
+use crate::vocoder::{SpeechLevel, Vocoder, VocoderEnv, VocoderSpec};
 use crate::voice_call::{
     CallFields, Events, MBE_FRAME_SAMPLES, MBE_RATE_HZ, ProgramLookup, Silent, ZETA_MBE,
     channel_event, publish,
@@ -926,6 +926,7 @@ impl Stage for DmrDecodeStage {
             out: out.clone(),
             ctx: ctx.clone(),
             drains: drains.clone(),
+            level: SpeechLevel::default(),
         };
         let envs = [env(slot1), env(slot2)];
         let seat = envs[0].clone();

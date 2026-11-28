@@ -1,8 +1,9 @@
 #!/bin/sh
 # A stand-in for `zeta-mbe` in the voice stages' tests: for every frame on stdin (184 bytes
 # for P25's `imbe7200x4400`, 96 for DMR's `ambe3600x2450`) it writes 160 16-bit samples
-# (320 bytes) to stdout, every sample the same level, n * 257 for the n-th run beside the
-# link (each byte n), so a test can tell which run a stream's speech came from. The tests
+# (320 bytes) to stdout, every sample the same level, n for the n-th run beside the link
+# (the low byte n, the high byte 0: far under the level the seat's leveller measures, so
+# it comes through as it is), so a test can tell which run a stream's speech came from. The tests
 # run it through a link in a temporary directory, so "$0" is that link: each run takes its
 # number by making "$0.run<n>" (made at once, so two runs started together differ), appends
 # `start` to "$0.log", and `eof` when its input ends (it then exits 0). When "$0.die"
@@ -19,6 +20,7 @@ until mkdir "$0.run$n" 2>/dev/null; do
 done
 echo start >> "$0.log"
 level=$(printf '\\%03o' "$n")
+each=$(seq 160)
 left=-1
 if [ -e "$0.die" ]; then
     rm -f "$0.die"
@@ -30,7 +32,8 @@ while [ "$left" -ne 0 ]; do
         echo eof >> "$0.log"
         exit 0
     fi
-    head -c 320 /dev/zero | tr '\000' "$level"
+    # shellcheck disable=SC2086,SC2059
+    printf "$level\\000%.0s" $each
     left=$((left - 1))
 done
 exit 1

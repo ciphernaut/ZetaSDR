@@ -6,6 +6,11 @@
 //! output, one frame of audio per feed with that feed's span. What the program takes and
 //! gives is the stage's [`VocoderSpec`]; the seat assumes none of it.
 //!
+//! Level: the programs do not agree on how loud speech is (a codec library's float speech
+//! scaled by a fixed factor sits far under an FM channel), so the seat levels what comes
+//! back ([`Leveller`]) and keeps the level between the calls of one output
+//! ([`SpeechLevel`]).
+//!
 //! Its exit fails nothing but that call's audio: the job's context says why once, under
 //! the spec's context key (`{<context>: {"vocoder": <why>}}`), and the stage spawns it
 //! again at its next call. A program that has taken feeds and given nothing back for
@@ -35,6 +40,79 @@ pub const AUDIO_RATE_HZ: u64 = 48_000;
 /// How long the vocoders of a finished input may take to hand back their speech.
 pub const VOCODER_DRAIN: Duration = Duration::from_secs(2);
 
+/// The frame RMS the leveller steers a call's loud frames to: where the AM and SSB
+/// demodulators' AGC puts speech, so a vocoder's call sits beside an analogue channel.
+pub const LEVEL_TARGET_RMS: f32 = 0.2;
+/// The most the leveller amplifies (30 dB).
+pub const LEVEL_MAX_GAIN: f32 = 31.6;
+/// The most the leveller attenuates (20 dB).
+pub const LEVEL_MIN_GAIN: f32 = 0.1;
+/// A frame under this mean square (-55 dBFS) is a pause: it is scaled, not measured, so
+/// the gain does not climb through the silence between words.
+pub const LEVEL_GATE_MS: f32 = 3.2e-6;
+/// How long the measured level takes to fall after a loud frame, seconds.
+pub const LEVEL_RELEASE_S: f64 = 3.0;
+
+/// The speech level of one audio output, kept between its calls so a call starts at the
+/// last one's gain: the mean square of the loud frames, 0 before any speech was heard.
+#[derive(Clone, Debug, Default)]
+pub struct SpeechLevel(Arc<Mutex<f32>>);
+
+/// Levels one call's speech, a feed's frame at a time. The level is the mean square of
+/// the loudest recent frame: a louder frame sets it at once (the frame is in hand before
+/// it is scaled, so nothing overshoots), a quieter one lets it fall over
+/// [`LEVEL_RELEASE_S`]. Each frame's gain is ramped from the last frame's, and the output
+/// is clamped to ±1.
+struct Leveller {
+    level: SpeechLevel,
+    ms: f32,
+    gain: f32,
+    release: f32,
+}
+
+impl Leveller {
+    fn new(level: SpeechLevel, frame_s: f64) -> Self {
+        let ms = *level.0.lock().unwrap();
+        Self {
+            level,
+            ms,
+            gain: Self::gain_for(ms),
+            release: (1.0 - (-frame_s / LEVEL_RELEASE_S).exp()) as f32,
+        }
+    }
+
+    /// Unity before any speech was measured.
+    fn gain_for(ms: f32) -> f32 {
+        if ms > 0.0 {
+            (LEVEL_TARGET_RMS / ms.sqrt()).clamp(LEVEL_MIN_GAIN, LEVEL_MAX_GAIN)
+        } else {
+            1.0
+        }
+    }
+
+    fn process(&mut self, frame: &mut [f32]) {
+        if frame.is_empty() {
+            return;
+        }
+        let p = frame.iter().map(|s| s * s).sum::<f32>() / frame.len() as f32;
+        if p.is_finite() && p > LEVEL_GATE_MS {
+            self.ms = if p > self.ms {
+                p
+            } else {
+                self.ms + self.release * (p - self.ms)
+            };
+            *self.level.0.lock().unwrap() = self.ms;
+        }
+        let to = Self::gain_for(self.ms);
+        let step = (to - self.gain) / frame.len() as f32;
+        for s in frame.iter_mut() {
+            self.gain += step;
+            *s = (*s * self.gain).clamp(-1.0, 1.0);
+        }
+        self.gain = to;
+    }
+}
+
 /// What a stage states about the vocoder for one call.
 #[derive(Clone, Debug)]
 pub struct VocoderSpec {
@@ -61,6 +139,8 @@ pub struct VocoderEnv {
     pub ctx: StageContext,
     /// The reader tasks of finished vocoders, awaited when the input ends.
     pub drains: Arc<Mutex<Vec<JoinHandle<()>>>>,
+    /// The output's speech level, carried from call to call.
+    pub level: SpeechLevel,
 }
 
 impl VocoderEnv {
@@ -140,6 +220,8 @@ impl Vocoder {
         );
         let (feed_samples, context) = (spec.feed_samples, spec.context);
         let feed_ns = feed_samples as u64 * 1_000_000_000 / spec.rate_hz;
+        let mut leveller =
+            Leveller::new(env.level.clone(), feed_samples as f64 / spec.rate_hz as f64);
         let watchdog = Duration::from_millis(VOCODER_WATCHDOG_MS);
         let reader = tokio::spawn(async move {
             let mut raw = Vec::new();
@@ -169,7 +251,8 @@ impl Vocoder {
                                 .map(|b| f32::from(i16::from_le_bytes([b[0], b[1]])) / 32_768.0),
                         );
                         while speech.len() >= feed_samples {
-                            let chunk: Vec<f32> = speech.drain(..feed_samples).collect();
+                            let mut chunk: Vec<f32> = speech.drain(..feed_samples).collect();
+                            leveller.process(&mut chunk);
                             let span = outstanding.pop_front().unwrap_or(Span {
                                 start_ns: Timestamp(last_end),
                                 end_ns: Timestamp(last_end + feed_ns),
@@ -386,6 +469,7 @@ done"#;
                 out,
                 ctx,
                 drains: Arc::new(Mutex::new(Vec::new())),
+                level: SpeechLevel::default(),
             },
             audio,
             notes,
@@ -421,6 +505,59 @@ done"#;
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         f()
+    }
+
+    /// `n` 20 ms frames of a 400 Hz tone of RMS `rms` at 8 kHz, through `l`; the RMS of
+    /// each frame out.
+    fn levelled(l: &mut Leveller, rms: f32, n: usize) -> Vec<f32> {
+        (0..n)
+            .map(|k| {
+                let mut f: Vec<f32> = (0..160)
+                    .map(|i| {
+                        let t = (k * 160 + i) as f32 / 8000.0;
+                        rms * 2f32.sqrt() * (2.0 * std::f32::consts::PI * 400.0 * t).sin()
+                    })
+                    .collect();
+                l.process(&mut f);
+                (f.iter().map(|s| s * s).sum::<f32>() / 160.0).sqrt()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn quiet_speech_is_brought_to_the_target_and_the_next_call_starts_there() {
+        let level = SpeechLevel::default();
+        let mut l = Leveller::new(level.clone(), 0.02);
+        // A vocoder 20 dB under the target: at the target from the second frame (the
+        // first ramps up from unity).
+        let out = levelled(&mut l, 0.02, 10);
+        assert!(out[0] < LEVEL_TARGET_RMS, "{out:?}");
+        for r in &out[1..] {
+            assert!((r - LEVEL_TARGET_RMS).abs() < 0.01, "{out:?}");
+        }
+        // A pause is not measured: the word after it is as loud as the one before.
+        let quiet = levelled(&mut l, 0.0001, 100);
+        assert!(quiet.iter().all(|r| *r < 0.002), "{quiet:?}");
+        let out = levelled(&mut l, 0.02, 3);
+        assert!((out[2] - LEVEL_TARGET_RMS).abs() < 0.01, "{out:?}");
+        // The next call on the output starts at this call's gain.
+        let mut next = Leveller::new(level, 0.02);
+        let out = levelled(&mut next, 0.02, 2);
+        assert!((out[0] - LEVEL_TARGET_RMS).abs() < 0.01, "{out:?}");
+    }
+
+    #[test]
+    fn loud_speech_is_turned_down_at_once_and_the_gain_is_capped() {
+        let mut l = Leveller::new(SpeechLevel::default(), 0.02);
+        // Louder than the target: the first frame ramps down from unity, the rest sit on it.
+        let out = levelled(&mut l, 0.6, 5);
+        for r in &out[1..] {
+            assert!((r - LEVEL_TARGET_RMS).abs() < 0.01, "{out:?}");
+        }
+        // Speech just over the gate gets the most gain and no more.
+        let mut l = Leveller::new(SpeechLevel::default(), 0.02);
+        let out = levelled(&mut l, 0.002, 5);
+        assert!((out[4] - 0.002 * LEVEL_MAX_GAIN).abs() < 0.002, "{out:?}");
     }
 
     #[tokio::test]
