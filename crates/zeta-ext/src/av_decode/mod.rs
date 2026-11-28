@@ -69,9 +69,11 @@ enum Rows {
 pub struct AvDecodeStage {
     spec: StageSpec,
     rows: Rows,
-    /// The node's trials, which place a picture that names no row; without them (until
-    /// set, and for a stage of its own) a picture runs its named row, else `jpeg`, on no
-    /// device.
+    /// The node's trials, which place a picture that names no row and refuse a named row
+    /// whose devices are all reserved; without them (until set, and for a stage of its own)
+    /// a picture runs its named row, else `jpeg`, on no device, unchecked: no operator's
+    /// policy is known there, so a named device row that does not name its device (as
+    /// `nvenc`) would open whichever card its program picks.
     trials: TrialsHandle,
 }
 
@@ -326,13 +328,20 @@ impl Stage for AvDecodeStage {
                 .as_ref()
                 .map_or(PictureRate::Full, |s| s.rate.clone()),
         };
+        // A named row the node may not run (its devices reserved) is refused here, before
+        // any program starts.
         let mut choice = match &trials {
-            Some(t) => t.choose(&codec, named.as_deref(), None),
-            None => Choice {
+            Some(t) if p.video => t
+                .choose(&codec, named.as_deref(), None)
+                .map_err(|e| failed(format!("av_decode: {e}")))?
+                .unwrap_or_else(Choice::jpeg),
+            _ => Choice {
                 row: named.clone().unwrap_or_else(|| DEFAULT_ROW.into()),
                 device: None,
             },
         };
+        // The places this service's picture failed to start on.
+        let mut failed_on: Vec<Choice> = Vec::new();
         let picture = if p.video {
             Some(picture_run(&av, &choice, &codec, &step, &outputs)?)
         } else {
@@ -386,8 +395,10 @@ impl Stage for AvDecodeStage {
             let frame = tokio::select! {
                 _ = cancel.cancelled() => break Err(StageError::Cancelled),
                 (part, e) = programs.exited() => {
-                    // A placed picture whose device would not take it moves on: the device
-                    // is full at the others, and the next row in the order is tried.
+                    // A placed picture whose device would not take it moves on to the next
+                    // row in the order. With others running there the device is full at
+                    // them; alone, it is this start's failure, noted in its words, and the
+                    // device is left as it was.
                     let early = part == Part::Picture
                         && named.is_none()
                         && choice.device.is_some()
@@ -396,9 +407,18 @@ impl Stage for AvDecodeStage {
                         break Err(e);
                     };
                     drop(running.take());
-                    t.filled(&choice);
-                    let next = t.choose(&codec, None, None);
-                    if next == choice {
+                    if t.running_on(&choice) > 0 {
+                        t.filled(&choice);
+                    } else {
+                        ctx.note(serde_json::json!({"pipeline_failed": {
+                            "row": choice.row,
+                            "device": choice.device,
+                            "reason": e.to_string(),
+                        }}));
+                    }
+                    failed_on.push(choice.clone());
+                    let next = t.next_after(&codec, &failed_on);
+                    if failed_on.contains(&next) {
                         break Err(e);
                     }
                     eprintln!(

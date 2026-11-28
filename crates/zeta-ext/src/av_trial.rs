@@ -9,7 +9,9 @@
 //! a tool that reads its memory. Of the others, the node opens the node file as the
 //! program will (a refusal is recorded in words, with the device's group), then reads the
 //! memory its driver reports (sysfs `mem_info_vram_*`, or `nvidia-smi` for an NVIDIA
-//! device): under a tenth free is `busy`.
+//! device, but not while any NVIDIA device is reserved: it attaches every card): under a
+//! tenth free is `busy`. A named row is refused when no device of its class is one the node
+//! may use.
 //!
 //! **A trial** of a row on a device (or on the CPU): its `needs` against the program's
 //! listings; one picture through the row's arguments (it opens); then each generated
@@ -25,8 +27,10 @@
 //!
 //! **The order**: `--av-prefer` first, then by `cpu` on the larger `h264` source; a row
 //! only on `busy` devices is left out unless `--av-busy-ok`. The record is cached in the
-//! state directory's [`CACHE_FILE`], used while the program's stamp, the rows, the devices
-//! and the policy are the same.
+//! state directory's [`CACHE_FILE`], used while the program's stamp, the rows, the devices,
+//! the policy and the node's account (its user and groups) are the same; a record holding a
+//! failure that may clear (a listing, a deadline, a source not made, a device refused) is
+//! not kept.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::io;
@@ -252,7 +256,8 @@ pub struct Choice {
 }
 
 impl Choice {
-    fn jpeg() -> Self {
+    /// The floor: `jpeg` on the CPU.
+    pub fn jpeg() -> Self {
         Choice {
             row: DEFAULT_ROW.into(),
             device: None,
@@ -303,6 +308,8 @@ struct State {
     /// A finished trial's (or the cache's) record is held: a re-run keeps placing by it.
     measured: bool,
     record: AvRecord,
+    /// The devices as last listed (at start, then by each trial).
+    devices: Vec<Device>,
 }
 
 /// What a cached record depends on.
@@ -312,6 +319,76 @@ struct CacheKey {
     rows: String,
     devices: Vec<Device>,
     policy: AvPolicy,
+    /// Who the node runs as: a device refused today may open once the account joins its
+    /// group.
+    account: Account,
+}
+
+/// The node process's effective user and groups, from `/proc/self/status`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+struct Account {
+    uid: Option<u32>,
+    gid: Option<u32>,
+    groups: Vec<u32>,
+}
+
+impl Account {
+    fn now() -> Account {
+        let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+        let field = |key: &str| {
+            status
+                .lines()
+                .find_map(|l| l.strip_prefix(key))
+                .map(|rest| {
+                    rest.split_whitespace()
+                        .filter_map(|n| n.parse().ok())
+                        .collect::<Vec<u32>>()
+                })
+                .unwrap_or_default()
+        };
+        let mut groups = field("Groups:");
+        groups.sort_unstable();
+        Account {
+            // Real, effective, saved, file system: the effective one opens files.
+            uid: field("Uid:").get(1).copied(),
+            gid: field("Gid:").get(1).copied(),
+            groups,
+        }
+    }
+}
+
+/// What a trial run gave: the record, the devices it listed, and whether the record may be
+/// cached (none of its failures could clear by themselves or by the operator's hand: a
+/// listing that failed, a run killed at its deadline, a source not made in time, a device
+/// the account may not open).
+struct Tried {
+    record: AvRecord,
+    devices: Vec<Device>,
+    keep: bool,
+}
+
+/// Ends a trial run that did not end itself (its task panicked, or was dropped): the
+/// trials are done, every row failed in words, so nothing waits on them for ever.
+struct Unfinished(Option<Arc<AvTrials>>);
+
+impl Unfinished {
+    /// The run ended as it should: nothing to do.
+    fn done(mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for Unfinished {
+    fn drop(&mut self) {
+        if let Some(me) = self.0.take() {
+            let devices = lock(&me.state).devices.clone();
+            let record = me.failed_all(
+                "the trial stopped before it finished (its task ended)",
+                &devices,
+            );
+            me.conclude(record, devices);
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -363,6 +440,7 @@ impl AvTrials {
                     phase: Phase::Untried,
                     measured: false,
                     record: AvRecord::default(),
+                    devices: Vec::new(),
                 }),
                 loads: Loads::default(),
                 finished,
@@ -374,18 +452,21 @@ impl AvTrials {
                     phase: Phase::Off,
                     measured: false,
                     record: trials.untried(&listed, "not tried: the node runs with --av-no-trial"),
+                    devices: listed.clone(),
                 }
             } else if let Some(record) = trials.cached(&listed) {
                 State {
                     phase: Phase::Done,
                     measured: true,
                     record,
+                    devices: listed.clone(),
                 }
             } else {
                 State {
                     phase: Phase::Untried,
                     measured: false,
                     record: trials.untried(&listed, "not tried yet"),
+                    devices: listed.clone(),
                 }
             };
             *lock(&trials.state) = state;
@@ -417,24 +498,47 @@ impl AvTrials {
             return;
         };
         tokio::spawn(async move {
-            let dir = me.sources_dir();
-            let record = match dir {
+            let unfinished = Unfinished(Some(me.clone()));
+            let tried = match me.sources_dir() {
                 Ok(dir) => trial(&me.av, &me.policy, me.devices.clone(), &dir).await,
-                Err(e) => me.failed_all(&format!("the trial has nowhere to keep its sources: {e}")),
+                Err(e) => {
+                    let devices = lock(&me.state).devices.clone();
+                    Tried {
+                        record: me.failed_all(
+                            &format!("the trial has nowhere to keep its sources: {e}"),
+                            &devices,
+                        ),
+                        devices,
+                        keep: false,
+                    }
+                }
             };
-            me.write_cache(&record);
-            {
-                let mut s = lock(&me.state);
-                s.record = record;
-                s.phase = Phase::Done;
-                s.measured = true;
+            if tried.keep {
+                me.write_cache(&tried.record, &tried.devices);
+            } else {
+                // A record that could clear is tried again at the next start.
+                me.forget_cache();
             }
-            // A count found full holds until the next trial.
-            for load in lock(&me.loads).values_mut() {
-                load.full_at = None;
-            }
-            me.finished.send_modify(|n| *n += 1);
+            me.conclude(tried.record, tried.devices);
+            unfinished.done();
         });
+    }
+
+    /// The trials are done with `record`: it places services from now on, the counts found
+    /// full are forgotten, and whoever waits is told.
+    fn conclude(&self, record: AvRecord, devices: Vec<Device>) {
+        {
+            let mut s = lock(&self.state);
+            s.record = record;
+            s.devices = devices;
+            s.phase = Phase::Done;
+            s.measured = true;
+        }
+        // A count found full holds until the next trial.
+        for load in lock(&self.loads).values_mut() {
+            load.full_at = None;
+        }
+        self.finished.send_modify(|n| *n += 1);
     }
 
     /// The record now: the trials' (or the cache's), with the services running on each row.
@@ -453,29 +557,64 @@ impl AvTrials {
     /// Where a service's picture runs.
     ///
     /// - `named` (its `picture.pipeline`) is held: that row, on the device its trial
-    ///   passed on, else on the first of its class the node may open, whatever its trial
+    ///   passed on, else on the first of its class the node may use, whatever its trial
     ///   found or before it has run (a row that cannot run then fails with the program's
-    ///   own error).
-    /// - Else the first row in the order that is `ok` for `source_codec` (its larger
-    ///   source above [`PASS_SPEED`]; any source for a codec not tried), with room on its
-    ///   device (fewer running than it was found full at), and on a `busy` device only
-    ///   with `--av-busy-ok`; with `cheaper_than`, only one measured cheaper than that row,
-    ///   and when there is none, that row itself with device `None`: stay.
+    ///   own error). A device row with no device the node may use is refused in words
+    ///   (`Err`): every device of its class reserved by the operator, none at all, or (for a
+    ///   row that cannot name its device, as `nvenc`) any device of its class reserved.
+    /// - Else the first row in the order that passed for `source_codec`: on a device, its
+    ///   larger source of that codec ran above [`PASS_SPEED`] there (a codec the trial did
+    ///   not measure is never placed on a device); on the CPU the same, or for a codec not
+    ///   tried the row's `ok`. With room on its device (fewer running than it was found
+    ///   full at), and on a `busy` device only with `--av-busy-ok`. With `--av-no-trial`
+    ///   the order is `--av-prefer`, then `jpeg`, untried.
     /// - `jpeg` on the CPU when nothing else is: while the first trials run, and as the
-    ///   floor. With `--av-no-trial` the order is `--av-prefer`, then `jpeg`, untried.
+    ///   floor.
+    /// - With `cheaper_than`, only a row measured cheaper than that one, and `Ok(None)` when
+    ///   none with room is: stay where you are.
     pub fn choose(
         &self,
         source_codec: &str,
         named: Option<&str>,
         cheaper_than: Option<&str>,
-    ) -> Choice {
-        let s = lock(&self.state);
+    ) -> Result<Option<Choice>, String> {
         if let Some(name) = named {
-            return self.held(&s.record, name);
+            return self.held(name).map(Some);
         }
+        Ok(match cheaper_than {
+            Some(_) => self.place(source_codec, cheaper_than, &[]),
+            None => Some(
+                self.place(source_codec, None, &[])
+                    .unwrap_or_else(Choice::jpeg),
+            ),
+        })
+    }
+
+    /// The next place for a picture that failed at `tried` (each a start that failed on
+    /// its device): the first in the order, as [`AvTrials::choose`] places one, that is
+    /// none of them; `jpeg` as the floor.
+    pub fn next_after(&self, source_codec: &str, tried: &[Choice]) -> Choice {
+        self.place(source_codec, None, tried)
+            .unwrap_or_else(Choice::jpeg)
+    }
+
+    /// The services running on `c` now.
+    pub fn running_on(&self, c: &Choice) -> u32 {
+        lock(&self.loads).get(&c.key()).map_or(0, |l| l.running)
+    }
+
+    /// The first place in the order for `source_codec` (see [`AvTrials::choose`]), not in
+    /// `except`; `None` when there is none, or nothing is measured yet.
+    fn place(
+        &self,
+        source_codec: &str,
+        cheaper_than: Option<&str>,
+        except: &[Choice],
+    ) -> Option<Choice> {
+        let s = lock(&self.state);
         let tried = s.measured && s.phase != Phase::Off;
         if !(tried || s.phase == Phase::Off) {
-            return Choice::jpeg();
+            return None;
         }
         let loads = lock(&self.loads);
         let room = |p: &PipelineRecord| {
@@ -501,7 +640,15 @@ impl AvTrials {
                 } else {
                     row.device == DeviceClass::None || p.device.is_some()
                 };
-                if !usable || (busy(&p.device) && !self.policy.busy_ok) || !room(p) {
+                let here = Choice {
+                    row: p.row.clone(),
+                    device: p.device.clone(),
+                };
+                if !usable
+                    || (busy(&p.device) && !self.policy.busy_ok)
+                    || !room(p)
+                    || except.contains(&here)
+                {
                     continue;
                 }
                 if cheaper_than.is_some() {
@@ -510,40 +657,45 @@ impl AvTrials {
                         _ => continue,
                     }
                 }
-                return Choice {
-                    row: p.row.clone(),
-                    device: p.device.clone(),
-                };
+                return Some(here);
             }
         }
-        match cheaper_than {
-            Some(c) => Choice {
-                row: c.into(),
-                device: None,
-            },
-            None => Choice::jpeg(),
-        }
+        None
     }
 
     /// A named row as [`AvTrials::choose`] holds it.
-    fn held(&self, record: &AvRecord, name: &str) -> Choice {
-        let on_cpu = self
-            .av
-            .row(name)
-            .is_none_or(|r| r.device == DeviceClass::None);
-        let device = if on_cpu {
-            None
-        } else {
-            let of_row = || record.pipelines.iter().filter(|p| p.row == name);
-            of_row()
-                .find(|p| p.ok && p.device.is_some())
-                .or_else(|| of_row().find(|p| p.device.is_some()))
-                .and_then(|p| p.device.clone())
+    pub fn held(&self, name: &str) -> Result<Choice, String> {
+        let Some(row) = self.av.row(name) else {
+            // Not a row: the stage names the rows there are.
+            return Ok(Choice {
+                row: name.into(),
+                device: None,
+            });
         };
-        Choice {
+        if row.device == DeviceClass::None {
+            return Ok(Choice {
+                row: name.into(),
+                device: None,
+            });
+        }
+        let s = lock(&self.state);
+        let reserved = |d: &Device| self.policy.reserves(&d.path, d.pci.as_deref(), &d.driver);
+        let may = usable(row, &s.devices, &reserved)
+            .map_err(|why| format!("picture.pipeline {name}: {why}"))?;
+        let passed = s
+            .record
+            .pipelines
+            .iter()
+            .filter(|p| p.row == name && p.ok)
+            .filter_map(|p| p.device.as_deref())
+            .find(|d| may.iter().any(|m| m.path == *d));
+        let device = passed
+            .map(String::from)
+            .or_else(|| may.first().map(|d| d.path.clone()));
+        Ok(Choice {
             row: name.into(),
             device,
-        }
+        })
     }
 
     /// Count a service on `c` until the guard is dropped.
@@ -586,6 +738,7 @@ impl AvTrials {
     }
 
     fn cache_key(&self, devices: &[Device]) -> CacheKey {
+        let account = Account::now();
         let program = ProgramStamp::found(&self.av.programs).map(|s| {
             let modified = s
                 .modified
@@ -600,6 +753,7 @@ impl AvTrials {
                 .as_bytes()),
             devices: devices.to_vec(),
             policy: self.policy.clone(),
+            account,
         }
     }
 
@@ -618,12 +772,19 @@ impl AvTrials {
         Some(record)
     }
 
-    fn write_cache(&self, record: &AvRecord) {
+    /// Remove a cached record, so the next start tries again.
+    fn forget_cache(&self) {
+        if let Some(dir) = &self.state_dir {
+            let _ = std::fs::remove_file(dir.join(CACHE_FILE));
+        }
+    }
+
+    fn write_cache(&self, record: &AvRecord, devices: &[Device]) {
         let Some(dir) = &self.state_dir else {
             return;
         };
         let cache = Cache {
-            key: self.cache_key(&self.devices.devices()),
+            key: self.cache_key(devices),
             record: record.clone(),
         };
         let path = dir.join(CACHE_FILE);
@@ -691,8 +852,12 @@ impl AvTrials {
         }
     }
 
-    fn failed_all(&self, reason: &str) -> AvRecord {
-        let mut record = self.untried(&self.devices.devices(), reason);
+    fn failed_all(&self, reason: &str, devices: &[Device]) -> AvRecord {
+        let mut record = self.untried(devices, reason);
+        // Every row failed for that reason, whatever else it would have said.
+        for p in &mut record.pipelines {
+            p.reason = Some(reason.into());
+        }
         record.probed = Some(rfc3339(SystemTime::now()));
         record
     }
@@ -728,12 +893,13 @@ impl TrialsHandle {
     }
 }
 
-/// A row is `ok` for `codec`: its larger source of that codec ran above [`PASS_SPEED`]; a
-/// codec not tried takes the row's `ok`.
+/// A record passed for `codec`: its larger source of that codec ran above [`PASS_SPEED`].
+/// A codec not tried takes the row's `ok` on the CPU only: on a device it is never placed
+/// (a failure there would read as the device being full).
 fn fits(p: &PipelineRecord, codec: &str) -> bool {
     match p.sources.get(codec) {
         Some(s) => s.speed > PASS_SPEED,
-        None => p.ok && !CODECS.contains(&codec),
+        None => p.device.is_none() && p.ok && !CODECS.contains(&codec),
     }
 }
 
@@ -1014,9 +1180,14 @@ async fn run(
 /// Make the sources the trials run on, each once: interlaced, 25 a second, [`LEAD_IN_S`]
 /// plus [`MEASURED_S`] long, in `dir`; a source already there is reused. Each source that
 /// cannot be made is left out, with why.
-async fn sources(program: &Path, listings: &Listings, dir: &Path) -> (Vec<Source>, Vec<String>) {
+async fn sources(
+    program: &Path,
+    listings: &Listings,
+    dir: &Path,
+) -> (Vec<Source>, Vec<String>, bool) {
     let mut made = Vec::new();
     let mut missing = Vec::new();
+    let mut cannot = 0;
     let length = LEAD_IN_S + MEASURED_S;
     for size in SIZES {
         for codec in CODECS {
@@ -1035,6 +1206,7 @@ async fn sources(program: &Path, listings: &Listings, dir: &Path) -> (Vec<Source
                 || !listings.demuxers.contains("lavfi")
                 || !listings.filters.contains("testsrc2")
             {
+                cannot += 1;
                 missing.push(format!(
                     "{codec} {}x{}: this program cannot make it (it needs {encoder}, lavfi and testsrc2)",
                     size.0, size.1
@@ -1126,7 +1298,9 @@ async fn sources(program: &Path, listings: &Listings, dir: &Path) -> (Vec<Source
             }
         }
     }
-    (made, missing)
+    // A source this program cannot make stays so; any other could be made next time.
+    let transient = missing.len() > cannot;
+    (made, missing, transient)
 }
 
 /// The row's needs the program does not list, in words; `None` when it lists them all.
@@ -1407,7 +1581,7 @@ async fn trial(
     policy: &AvPolicy,
     devices: Arc<dyn DeviceSource>,
     dir: &Path,
-) -> AvRecord {
+) -> Tried {
     let began = Instant::now();
     let program_name = av
         .programs
@@ -1415,22 +1589,30 @@ async fn trial(
         .cloned()
         .unwrap_or_else(|| "ffmpeg".into());
     // The devices: listed, then each the node may use opened and its memory read. A
-    // reserved one is neither.
+    // reserved one is neither. An NVIDIA card's memory is not read while any NVIDIA card
+    // is reserved: `nvidia-smi`, even asked of one card, attaches every one.
     let listed = {
         let devices = devices.clone();
         let policy = policy.clone();
         tokio::task::spawn_blocking(move || {
-            devices
-                .devices()
-                .into_iter()
+            let all = devices.devices();
+            let held = |d: &Device| policy.reserves(&d.path, d.pci.as_deref(), &d.driver);
+            let nvidia_held = all
+                .iter()
+                .any(|d| d.class() == DeviceClass::Nvidia && held(d));
+            all.into_iter()
                 .map(|d| {
-                    let state = if policy.reserves(&d.path, d.pci.as_deref(), &d.driver) {
+                    let state = if held(&d) {
                         RESERVED.to_string()
                     } else {
+                        let memory = || match d.class() {
+                            DeviceClass::Nvidia if nvidia_held => None,
+                            _ => devices.memory(&d),
+                        };
                         match devices.open(&d) {
                             Err(e) if e.kind() == io::ErrorKind::PermissionDenied => refused(&d),
                             Err(e) => format!("the node's account may not open {} ({e})", d.path),
-                            Ok(()) => match devices.memory(&d) {
+                            Ok(()) => match memory() {
                                 Some((used, total))
                                     if total > 0
                                         && (total.saturating_sub(used) as f64)
@@ -1485,11 +1667,13 @@ async fn trial(
     let mut pipelines = Vec::new();
     let program_text;
     let mut sources_s = 0.0;
+    let mut keep = true;
     match (found, listings) {
         (Some(program), Ok(listings)) => {
             program_text = listings.version.clone();
             let making = Instant::now();
-            let (made, missing) = sources(&program, &listings, dir).await;
+            let (made, missing, transient) = sources(&program, &listings, dir).await;
+            keep &= !transient;
             sources_s = making.elapsed().as_secs_f64();
             for line in &missing {
                 eprintln!("zeta: av trial: source {line}");
@@ -1531,6 +1715,8 @@ async fn trial(
         (_, listings) => {
             let reason = listings.err().unwrap_or_default();
             program_text = String::new();
+            // A listing that failed (or timed out on a busy host) may answer next time.
+            keep = false;
             pipelines.extend(av.pipelines.iter().map(|r| blank(r, None, reason.clone())));
         }
     }
@@ -1543,12 +1729,26 @@ async fn trial(
         sources_s,
         order.join(", ")
     );
-    AvRecord {
-        program: program_text,
-        probed: Some(rfc3339(SystemTime::now())),
-        devices: device_records,
-        pipelines,
-        order,
+    // A run killed at its deadline, or a device the account may not open (the operator
+    // may add it to the device's group), may clear: such a record is not kept.
+    keep &= device_records
+        .iter()
+        .all(|d| [FREE, BUSY, RESERVED].contains(&d.state.as_str()));
+    keep &= pipelines.iter().all(|p| {
+        p.reason
+            .as_deref()
+            .is_none_or(|r| !r.contains("did not finish") && !r.contains("may not open"))
+    });
+    Tried {
+        record: AvRecord {
+            program: program_text,
+            probed: Some(rfc3339(SystemTime::now())),
+            devices: device_records,
+            pipelines,
+            order,
+        },
+        devices: all,
+        keep,
     }
 }
 
@@ -1604,6 +1804,60 @@ mod tests {
             order_of(&pipelines, &devices, &policy),
             ["qsv", "vaapi", "jpeg", "x264"]
         );
+    }
+
+    struct NoDevices;
+
+    impl DeviceSource for NoDevices {
+        fn devices(&self) -> Vec<Device> {
+            Vec::new()
+        }
+        fn memory(&self, _: &Device) -> Option<(u64, u64)> {
+            None
+        }
+        fn open(&self, _: &Device) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_trial_whose_task_panics_is_done_in_words() {
+        let t = AvTrials::with_devices(
+            Arc::new(zeta_core::modes::av_file::builtin().clone()),
+            AvPolicy::default(),
+            None,
+            Arc::new(NoDevices),
+        );
+        lock(&t.state).phase = Phase::Running;
+        let mut done = t.finished.subscribe();
+        let guard = Unfinished(Some(t.clone()));
+        // The guard is dropped as a panic unwinds through the trial's task.
+        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+            let _guard = guard;
+            panic!("a trial that fails half way");
+        }));
+        assert!(unwound.is_err());
+        assert!(done.has_changed().unwrap());
+        assert_eq!(*done.borrow_and_update(), 1);
+        let r = t.record();
+        assert!(r.probed.is_some());
+        assert!(!r.pipelines.is_empty());
+        for p in &r.pipelines {
+            let reason = p.reason.as_deref().unwrap();
+            assert!(reason.contains("stopped before it finished"), "{reason}");
+        }
+        assert!(lock(&t.state).phase == Phase::Done);
+        // A run that ends itself leaves nothing to do.
+        lock(&t.state).phase = Phase::Running;
+        Unfinished(Some(t.clone())).done();
+        assert!(lock(&t.state).phase == Phase::Running);
+    }
+
+    #[test]
+    fn the_account_is_read_from_the_process() {
+        let a = Account::now();
+        assert!(a.uid.is_some() && a.gid.is_some(), "{a:?}");
+        assert!(a.groups.windows(2).all(|w| w[0] <= w[1]));
     }
 
     #[test]

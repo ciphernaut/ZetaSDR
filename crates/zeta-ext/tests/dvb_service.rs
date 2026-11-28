@@ -9,7 +9,7 @@ use zeta_core::stream::{Frame, Payload, StreamBus, TransportContainer, VideoForm
 use zeta_core::ts_service::TsServiceStage;
 use zeta_core::types::{Provenance, SourceId, Span, StreamKind, Timestamp};
 use zeta_ext::av_decode::AvDecodeStage;
-use zeta_ext::av_trial::{AvPolicy, AvTrials, Device, DeviceSource, TrialsHandle};
+use zeta_ext::av_trial::{AvPolicy, AvTrials, Choice, Device, DeviceSource, TrialsHandle};
 
 const FIXTURE: &[u8] = include_bytes!("../../../modes/fixtures/tv-test.ts");
 const MS: i64 = 1_000_000;
@@ -1017,10 +1017,48 @@ async fn a_placed_picture_whose_device_fails_moves_to_the_next_row() {
     };
     assert!(run.pictures.iter().all(is_jpeg));
     assert!(run.sound.len() > 150, "{} sound frames", run.sound.len());
-    // The card is full at none, until the next trial; nothing runs on it.
-    let record = trials.record();
-    let vaapi = record.pipelines.iter().find(|p| p.row == "vaapi").unwrap();
-    assert_eq!((vaapi.running, vaapi.full_at), (0, Some(0)));
+    // Nothing else ran on the card: the failure is this start's, noted in the program's
+    // words, and the card is not marked full.
+    let failed: Vec<_> = run
+        .notes
+        .iter()
+        .filter_map(|n| n.get("pipeline_failed"))
+        .collect();
+    assert_eq!(failed.len(), 1, "{:?}", run.notes);
+    assert_eq!(
+        (&failed[0]["row"], &failed[0]["device"]),
+        (
+            &serde_json::json!("vaapi"),
+            &serde_json::json!("/dev/dri/renderD250")
+        )
+    );
+    let reason = failed[0]["reason"].as_str().unwrap();
+    assert!(reason.contains("renderD250"), "{reason}");
+    let vaapi = |t: &AvTrials| {
+        let r = t.record();
+        let p = r.pipelines.iter().find(|p| p.row == "vaapi").unwrap();
+        (p.running, p.full_at)
+    };
+    assert_eq!(vaapi(&trials), (0, None));
+    // With another service on the card, the same failure marks it full at that one.
+    let other = trials.started(&Choice {
+        row: "vaapi".into(),
+        device: Some("/dev/dri/renderD250".into()),
+    });
+    let run = run_stage(
+        placed_by(trials.clone()),
+        1,
+        true,
+        Some(257),
+        None,
+        "full",
+        Feed::SecondBursts,
+    )
+    .await;
+    assert_eq!(pipelines(&run).len(), 2, "{:?}", run.notes);
+    assert!(run.notes.iter().all(|n| n.get("pipeline_failed").is_none()));
+    assert_eq!(vaapi(&trials), (1, Some(1)));
+    drop(other);
 }
 
 /// The decode time of the first fragment after `init`, in nanoseconds.

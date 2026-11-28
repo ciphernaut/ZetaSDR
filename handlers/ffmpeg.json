@@ -10,7 +10,7 @@
     "-frag_duration", "20000", "tcp://$sound_address"
   ],
   "thumb": [
-    "-map", "0:v:0", "-vf", "yadif,fps=2,scale=120:-2,setsar=1",
+    "-map", "0:v:0", "-vf", "fps=2,scale=120:-2,setsar=1",
     "-c:v", "mjpeg", "-threads", "1", "-q:v", "7",
     "-f", "mpjpeg", "tcp://$thumb_address"
   ],

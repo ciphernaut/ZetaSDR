@@ -5,10 +5,15 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use tokio_util::sync::CancellationToken;
 use zeta_core::modes::av_file::{self, AvFile};
+use zeta_core::stage::{Stage, StageContext};
+use zeta_core::stream::StreamBus;
+use zeta_core::types::{Provenance, SourceId, Span, StreamKind, Timestamp};
+use zeta_ext::av_decode::AvDecodeStage;
 use zeta_ext::av_trial::{
     AvPolicy, AvRecord, AvTrials, BUSY, Choice, Device, DeviceSource, FREE, HostProbe,
-    PipelineRecord, RESERVED,
+    PipelineRecord, RESERVED, TrialsHandle,
 };
 
 /// A copy of the stand-in program in a directory of its own, so its behaviour and its
@@ -43,7 +48,16 @@ impl Fake {
 
     /// Every device path a run of the program was given.
     fn opened(&self) -> Vec<String> {
-        std::fs::read_to_string(self.program.with_extension("opened"))
+        self.lines("opened")
+    }
+
+    /// The arguments of every picture run, one line each.
+    fn runs(&self) -> Vec<String> {
+        self.lines("runs")
+    }
+
+    fn lines(&self, what: &str) -> Vec<String> {
+        std::fs::read_to_string(self.program.with_extension(what))
             .unwrap_or_default()
             .lines()
             .map(String::from)
@@ -73,8 +87,18 @@ struct Devices {
     list: Vec<Device>,
     refuse: Vec<String>,
     memory: BTreeMap<String, (u64, u64)>,
-    /// Every device the trial opened or read the memory of.
+    /// Every device the trial opened.
     asked: Mutex<Vec<String>>,
+    /// Every device the trial read the memory of.
+    read: Mutex<Vec<String>>,
+}
+
+impl Devices {
+    fn touched(&self) -> Vec<String> {
+        let mut all = self.asked.lock().unwrap().clone();
+        all.extend(self.read.lock().unwrap().iter().cloned());
+        all
+    }
 }
 
 impl DeviceSource for Devices {
@@ -82,7 +106,7 @@ impl DeviceSource for Devices {
         self.list.clone()
     }
     fn memory(&self, d: &Device) -> Option<(u64, u64)> {
-        self.asked.lock().unwrap().push(d.path.clone());
+        self.read.lock().unwrap().push(d.path.clone());
         self.memory.get(&d.path).copied()
     }
     fn open(&self, d: &Device) -> std::io::Result<()> {
@@ -148,6 +172,13 @@ fn state<'a>(r: &'a AvRecord, device: &str) -> &'a str {
     &r.devices.iter().find(|d| d.device == device).unwrap().state
 }
 
+/// Where `t` places a picture of `codec`, named or not.
+fn pick(t: &AvTrials, codec: &str, named: Option<&str>) -> Choice {
+    t.choose(codec, named, None)
+        .unwrap()
+        .expect("a place, without cheaper_than")
+}
+
 fn on(row: &str, device: Option<&str>) -> Choice {
     Choice {
         row: row.into(),
@@ -168,7 +199,12 @@ async fn a_listed_encoder_that_will_not_open_is_recorded_in_words() {
         refuse: vec![AMD2.into()],
         ..Devices::default()
     });
-    let (_t, r) = tried(fake.rows(&["vaapi"], &["h264"]), policy(), None, devices).await;
+    let state_dir = tempfile::tempdir().unwrap();
+    let dir = Some(state_dir.path().to_path_buf());
+    let (_t, r) = tried(fake.rows(&["vaapi"], &["h264"]), policy(), dir, devices).await;
+    // Refusals the operator can cure (by adding the account to the group) are not kept:
+    // the next start tries again.
+    assert!(!state_dir.path().join("av-trial.json").exists());
     // The program refused it: the row is not ok, in words.
     let words = |d: &str| {
         format!(
@@ -217,9 +253,9 @@ async fn a_reserved_device_is_never_opened() {
         fake.opened()
     );
     assert!(
-        !devices.asked.lock().unwrap().iter().any(|d| d == NVIDIA),
+        !devices.touched().iter().any(|d| d == NVIDIA),
         "{:?}",
-        devices.asked.lock().unwrap()
+        devices.touched()
     );
     // The NVIDIA row cannot name its card, so with one reserved it is not run at all.
     let nvenc = pipeline(&r, "nvenc", None);
@@ -274,7 +310,7 @@ async fn a_reserve_matches_path_pci_address_and_driver() {
                 .contains("reserved by the operator"),
             "{reserve}: {vaapi:?}"
         );
-        assert!(devices.asked.lock().unwrap().is_empty(), "{reserve}");
+        assert!(devices.touched().is_empty(), "{reserve}");
     }
     assert!(fake.opened().is_empty(), "{:?}", fake.opened());
 }
@@ -283,22 +319,25 @@ async fn a_reserve_matches_path_pci_address_and_driver() {
 async fn a_hung_trial_is_killed_and_recorded() {
     let fake = Fake::new();
     fake.behave("* hang\n");
+    let state_dir = tempfile::tempdir().unwrap();
     let t = AvTrials::with_devices(
         fake.rows(&["jpeg"], &["h264"]),
         policy(),
-        None,
+        Some(state_dir.path().to_path_buf()),
         Arc::new(Devices::default()),
     );
     let began = Instant::now();
     t.start();
     assert!(began.elapsed() < Duration::from_millis(500), "start waited");
     // While it runs, a service is placed on jpeg.
-    assert_eq!(t.choose("h264", None, None), on("jpeg", None));
+    assert_eq!(pick(&t, "h264", None), on("jpeg", None));
     let r = finished(&t, Duration::from_secs(25)).await;
     let jpeg = pipeline(&r, "jpeg", None);
     assert!(!jpeg.ok);
     let reason = jpeg.reason.as_deref().unwrap();
     assert!(reason.contains("did not finish in 20 s"), "{reason}");
+    // A run killed at its deadline may finish another time: not kept.
+    assert!(!state_dir.path().join("av-trial.json").exists());
     // Killed, not left behind: no process runs the stand-in any more.
     let me = fake.program.display().to_string();
     let left: Vec<String> = std::fs::read_dir("/proc")
@@ -327,7 +366,7 @@ async fn a_slow_row_fails_at_under_1_5() {
     assert!(x264.reason.as_deref().unwrap().contains("1.5"), "{x264:?}");
     assert!(pipeline(&r, "jpeg", None).ok);
     assert_eq!(r.order, ["jpeg"]);
-    assert_eq!(t.choose("h264", None, None), on("jpeg", None));
+    assert_eq!(pick(&t, "h264", None), on("jpeg", None));
 }
 
 /// Rows of known cost: x264 the cheapest, then vp9, then jpeg.
@@ -345,14 +384,14 @@ async fn the_order_is_by_measured_cpu_and_prefer_overrides() {
     assert_eq!(r.order, ["x264", "vp9", "jpeg"], "{:#?}", r.pipelines);
     let cpu = |row: &str| pipeline(&r, row, None).sources["h264"].cpu;
     assert!(cpu("x264") < cpu("vp9") && cpu("vp9") < cpu("jpeg"));
-    assert_eq!(t.choose("h264", None, None), on("x264", None));
+    assert_eq!(pick(&t, "h264", None), on("x264", None));
     let prefer = AvPolicy {
         prefer: vec!["jpeg".into(), "vp9".into()],
         ..policy()
     };
     let (t, r) = tried(rows, prefer, None, none).await;
     assert_eq!(r.order, ["jpeg", "vp9", "x264"]);
-    assert_eq!(t.choose("h264", None, None), on("jpeg", None));
+    assert_eq!(pick(&t, "h264", None), on("jpeg", None));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -369,14 +408,14 @@ async fn a_busy_device_is_left_out_unless_allowed() {
     assert_eq!(state(&r, AMD), BUSY);
     assert!(pipeline(&r, "vaapi", Some(AMD)).ok);
     assert_eq!(r.order, ["jpeg"]);
-    assert_eq!(t.choose("h264", None, None), on("jpeg", None));
+    assert_eq!(pick(&t, "h264", None), on("jpeg", None));
     let allowed = AvPolicy {
         busy_ok: true,
         ..policy()
     };
     let (t, r) = tried(rows, allowed, None, devices).await;
     assert_eq!(r.order, ["vaapi", "jpeg"]);
-    assert_eq!(t.choose("h264", None, None), on("vaapi", Some(AMD)));
+    assert_eq!(pick(&t, "h264", None), on("vaapi", Some(AMD)));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -434,23 +473,17 @@ async fn choose_falls_back_to_jpeg() {
     });
     // Before any trial: jpeg, and a named row as named.
     let t = AvTrials::with_devices(rows.clone(), policy(), None, devices.clone());
-    assert_eq!(t.choose("h264", None, None), on("jpeg", None));
-    assert_eq!(t.choose("h264", Some("x264"), None), on("x264", None));
+    assert_eq!(pick(&t, "h264", None), on("jpeg", None));
+    assert_eq!(pick(&t, "h264", Some("x264")), on("x264", None));
     // A named device row takes a device of its class the node may open, untried.
-    assert_eq!(
-        t.choose("h264", Some("vaapi"), None),
-        on("vaapi", Some(AMD))
-    );
+    assert_eq!(pick(&t, "h264", Some("vaapi")), on("vaapi", Some(AMD)));
     // Every row failed: jpeg still, and a named one is still held.
     let (t, r) = tried(rows.clone(), policy(), None, devices.clone()).await;
     assert!(r.pipelines.iter().all(|p| !p.ok), "{:#?}", r.pipelines);
     assert_eq!(r.order, ["jpeg"]);
-    assert_eq!(t.choose("h264", None, None), on("jpeg", None));
-    assert_eq!(t.choose("mpeg2video", None, None), on("jpeg", None));
-    assert_eq!(
-        t.choose("h264", Some("vaapi"), None),
-        on("vaapi", Some(AMD))
-    );
+    assert_eq!(pick(&t, "h264", None), on("jpeg", None));
+    assert_eq!(pick(&t, "mpeg2video", None), on("jpeg", None));
+    assert_eq!(pick(&t, "h264", Some("vaapi")), on("vaapi", Some(AMD)));
     // With no trial, the order is --av-prefer, then jpeg, untried.
     let off = AvPolicy {
         no_trial: true,
@@ -464,14 +497,11 @@ async fn choose_falls_back_to_jpeg() {
     let t = AvTrials::with_devices(rows, off, None, untouched.clone());
     t.start();
     assert_eq!(t.record().order, ["x264", "jpeg"]);
-    assert_eq!(t.choose("h264", None, None), on("x264", None));
-    assert_eq!(
-        t.choose("h264", Some("vaapi"), None),
-        on("vaapi", Some(AMD))
-    );
+    assert_eq!(pick(&t, "h264", None), on("x264", None));
+    assert_eq!(pick(&t, "h264", Some("vaapi")), on("vaapi", Some(AMD)));
     assert_eq!(t.av(true).await.probed, None);
     // Nothing was opened or read.
-    assert!(untouched.asked.lock().unwrap().is_empty());
+    assert!(untouched.touched().is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -490,20 +520,30 @@ async fn choose_skips_a_full_device() {
     )
     .await;
     assert_eq!(r.order, ["vaapi", "jpeg"]);
-    let first = t.choose("h264", None, None);
+    // Only H.264 was measured: a codec the trial did not measure (or a service whose codec
+    // is not known) is never placed on the card.
+    assert_eq!(pick(&t, "mpeg2video", None), on("jpeg", None));
+    assert_eq!(pick(&t, "", None), on("jpeg", None));
+    let first = pick(&t, "h264", None);
     assert_eq!(first, on("vaapi", Some(AMD)));
     let one = t.started(&first);
     // A second service on the same card would not start: it is full at one.
-    let second = t.choose("h264", None, None);
+    let second = pick(&t, "h264", None);
     assert_eq!(second, first);
     drop(t.started(&second));
+    assert_eq!(t.running_on(&second), 1);
     t.filled(&second);
-    assert_eq!(t.choose("h264", None, None), on("vaapi", Some(AMD2)));
+    assert_eq!(pick(&t, "h264", None), on("vaapi", Some(AMD2)));
+    // After a failure on both cards, the next place is the CPU's.
+    assert_eq!(
+        t.next_after("h264", &[on("vaapi", Some(AMD2))]),
+        on("jpeg", None)
+    );
     let full = pipeline(&t.record(), "vaapi", Some(AMD)).clone();
     assert_eq!((full.running, full.full_at), (1, Some(1)));
     // When the first ends there is room again.
     drop(one);
-    assert_eq!(t.choose("h264", None, None), on("vaapi", Some(AMD)));
+    assert_eq!(pick(&t, "h264", None), on("vaapi", Some(AMD)));
     assert_eq!(pipeline(&t.record(), "vaapi", Some(AMD)).running, 0);
 }
 
@@ -519,20 +559,241 @@ async fn choose_cheaper_than_never_returns_a_dearer_row() {
     )
     .await;
     assert_eq!(r.order, ["x264", "vp9", "jpeg"]);
+    let cheaper = |than: &str| t.choose("h264", None, Some(than)).unwrap();
     assert_eq!(
-        t.choose("h264", None, Some("jpeg")),
-        on("x264", None),
+        cheaper("jpeg"),
+        Some(on("x264", None)),
         "{:#?}",
         r.pipelines
     );
-    assert_eq!(t.choose("h264", None, Some("vp9")), on("x264", None));
-    // Nothing is cheaper than the cheapest: it stays.
-    assert_eq!(t.choose("h264", None, Some("x264")), on("x264", None));
+    assert_eq!(cheaper("vp9"), Some(on("x264", None)));
+    // Nothing is cheaper than the cheapest: stay.
+    assert_eq!(cheaper("x264"), None);
     // With the cheapest full, nothing cheaper than vp9 has room: stay on vp9.
     let x264 = on("x264", None);
     let g = t.started(&x264);
     t.filled(&x264);
-    assert_eq!(t.choose("h264", None, Some("vp9")), on("vp9", None));
-    assert_eq!(t.choose("h264", None, Some("jpeg")), on("vp9", None));
+    assert_eq!(cheaper("vp9"), None);
+    assert_eq!(cheaper("jpeg"), Some(on("vp9", None)));
     drop(g);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_named_device_row_on_reserved_cards_is_refused() {
+    let fake = Fake::new();
+    let rows = fake.rows(&["jpeg", "vaapi", "nvenc", "qsv"], &["h264"]);
+    let devices = |list| {
+        Arc::new(Devices {
+            list,
+            ..Devices::default()
+        })
+    };
+    let reserving = |r: &[&str]| AvPolicy {
+        reserve: r.iter().map(|s| s.to_string()).collect(),
+        ..policy()
+    };
+    // Every NVIDIA card reserved: nvenc is refused in words, the AMD card's rows held.
+    let t = AvTrials::with_devices(
+        rows.clone(),
+        reserving(&["nvidia"]),
+        None,
+        devices(vec![card(200, "nvidia"), card(201, "amdgpu")]),
+    );
+    let e = t.choose("h264", Some("nvenc"), None).unwrap_err();
+    assert!(
+        e.starts_with("picture.pipeline nvenc: ") && e.contains("reserved by the operator"),
+        "{e}"
+    );
+    assert_eq!(pick(&t, "h264", Some("vaapi")), on("vaapi", Some(AMD)));
+    assert_eq!(pick(&t, "h264", Some("jpeg")), on("jpeg", None));
+    // Every render node of the class reserved: vaapi and qsv say so, not "no device given".
+    let t = AvTrials::with_devices(
+        rows.clone(),
+        reserving(&["amdgpu"]),
+        None,
+        devices(vec![card(201, "amdgpu")]),
+    );
+    for row in ["vaapi", "qsv"] {
+        let e = t.choose("h264", Some(row), None).unwrap_err();
+        assert!(
+            e.contains(&format!("picture.pipeline {row}"))
+                && e.contains("reserved by the operator"),
+            "{e}"
+        );
+    }
+    // One of two NVIDIA cards reserved: nvenc cannot name the other, so it is refused.
+    let t = AvTrials::with_devices(
+        rows.clone(),
+        reserving(&[NVIDIA]),
+        None,
+        devices(vec![card(200, "nvidia"), card(203, "nvidia")]),
+    );
+    let e = t.choose("h264", Some("nvenc"), None).unwrap_err();
+    assert!(
+        e.contains("cannot name its device") && e.contains(NVIDIA),
+        "{e}"
+    );
+    // No device of the class at all.
+    let t = AvTrials::with_devices(rows, policy(), None, devices(vec![]));
+    let e = t.choose("h264", Some("vaapi"), None).unwrap_err();
+    assert!(e.contains("no device of class drm_render"), "{e}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_named_nvenc_on_a_reserved_card_runs_nothing() {
+    let fake = Fake::new();
+    let rows = fake.rows(&["jpeg", "nvenc"], &["h264"]);
+    let devices = Arc::new(Devices {
+        list: vec![card(200, "nvidia")],
+        ..Devices::default()
+    });
+    let held = AvPolicy {
+        reserve: vec!["nvidia".into()],
+        ..policy()
+    };
+    let handle = TrialsHandle::default();
+    handle.set(AvTrials::with_devices(
+        rows.clone(),
+        held,
+        None,
+        devices.clone(),
+    ));
+    let stage = AvDecodeStage::new(rows).with_trials(handle);
+    let bus = Arc::new(StreamBus::new(16));
+    let source = SourceId("t".into());
+    let prov = Provenance {
+        source: source.clone(),
+        job: None,
+        channel: None,
+        span: Span {
+            start_ns: Timestamp(0),
+            end_ns: Timestamp(0),
+        },
+    };
+    let input = bus.register(StreamKind::Ts, prov.clone());
+    let outputs = vec![
+        bus.register(StreamKind::Video, prov.clone()),
+        bus.register(StreamKind::Video, prov.clone()),
+        bus.register(StreamKind::Event, prov),
+    ];
+    let params = serde_json::json!({"service": 1, "name": "T", "video": true, "audio_pid": null,
+        "picture": {"width": 640, "rate": "full", "pipeline": "nvenc"}});
+    let ran = tokio::time::timeout(
+        Duration::from_secs(10),
+        stage.run(
+            params,
+            vec![bus.subscribe(&input).unwrap()],
+            outputs,
+            bus.clone(),
+            CancellationToken::new(),
+            StageContext::new(source),
+        ),
+    )
+    .await
+    .expect("refused at once");
+    let e = format!("{:?}", ran.unwrap_err());
+    assert!(
+        e.contains("picture.pipeline nvenc") && e.contains("reserved"),
+        "{e}"
+    );
+    // No program ran, and no device was opened or read.
+    assert!(fake.runs().is_empty(), "{:?}", fake.runs());
+    assert!(fake.opened().is_empty());
+    assert!(devices.touched().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_listing_is_not_cached() {
+    let fake = Fake::new();
+    fake.behave("-encoders fail\n");
+    let state_dir = tempfile::tempdir().unwrap();
+    let dir = Some(state_dir.path().to_path_buf());
+    let none = Arc::new(Devices::default());
+    let rows = fake.rows(&["jpeg"], &["h264"]);
+    let (_t, r) = tried(rows.clone(), policy(), dir.clone(), none.clone()).await;
+    let jpeg = pipeline(&r, "jpeg", None);
+    assert!(
+        !jpeg.ok && jpeg.reason.as_deref().unwrap().contains("-encoders"),
+        "{jpeg:?}"
+    );
+    assert!(!state_dir.path().join("av-trial.json").exists());
+    // The next start tries again, and a good record is kept.
+    fake.behave("");
+    let t = AvTrials::with_devices(rows.clone(), policy(), dir.clone(), none.clone());
+    assert_eq!(t.record().probed, None, "nothing cached");
+    t.start();
+    let r = finished(&t, Duration::from_secs(90)).await;
+    assert!(pipeline(&r, "jpeg", None).ok);
+    assert!(state_dir.path().join("av-trial.json").exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_account_is_part_of_the_cache_key() {
+    let fake = Fake::new();
+    let state_dir = tempfile::tempdir().unwrap();
+    let dir = Some(state_dir.path().to_path_buf());
+    let none = Arc::new(Devices::default());
+    let rows = fake.rows(&["jpeg"], &["h264"]);
+    let (_t, first) = tried(rows.clone(), policy(), dir.clone(), none.clone()).await;
+    let path = state_dir.path().join("av-trial.json");
+    let mut cache: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let account = cache["key"]["account"].clone();
+    assert!(
+        account["uid"].is_u64() && account["groups"].is_array(),
+        "{account}"
+    );
+    // Taken while the account is the same.
+    let t = AvTrials::with_devices(rows.clone(), policy(), dir.clone(), none.clone());
+    assert_eq!(t.record(), first);
+    // Another group list (the operator added the account to a device's group): tried again.
+    cache["key"]["account"]["groups"]
+        .as_array_mut()
+        .unwrap()
+        .push(4_000_000.into());
+    std::fs::write(&path, serde_json::to_vec(&cache).unwrap()).unwrap();
+    let t = AvTrials::with_devices(rows, policy(), dir, none);
+    assert_eq!(t.record().probed, None);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_nvidia_cards_memory_is_not_read_while_another_is_reserved() {
+    let fake = Fake::new();
+    let other = "/dev/dri/renderD203";
+    let full = [(other.to_string(), (95, 100))].into();
+    // One of two reserved by path: the other is opened but its memory is not read (that
+    // would attach both), so it counts as free.
+    let devices = Arc::new(Devices {
+        list: vec![card(200, "nvidia"), card(203, "nvidia")],
+        memory: full,
+        ..Devices::default()
+    });
+    let held = AvPolicy {
+        reserve: vec![NVIDIA.into()],
+        ..policy()
+    };
+    let (_t, r) = tried(fake.rows(&["jpeg"], &["h264"]), held, None, devices.clone()).await;
+    assert_eq!(state(&r, NVIDIA), RESERVED);
+    assert_eq!(state(&r, other), FREE);
+    assert!(
+        devices.read.lock().unwrap().is_empty(),
+        "{:?}",
+        devices.read
+    );
+    assert_eq!(*devices.asked.lock().unwrap(), [other]);
+    // With none reserved it is read, and found busy.
+    let devices = Arc::new(Devices {
+        list: vec![card(203, "nvidia")],
+        memory: [(other.to_string(), (95, 100))].into(),
+        ..Devices::default()
+    });
+    let (_t, r) = tried(
+        fake.rows(&["jpeg"], &["h264"]),
+        policy(),
+        None,
+        devices.clone(),
+    )
+    .await;
+    assert_eq!(state(&r, other), BUSY);
+    assert_eq!(*devices.read.lock().unwrap(), [other]);
 }

@@ -89,7 +89,10 @@ and from `--handlers-dir` alike.
 - `thumb`: the thumbnail output's arguments, naming `$thumb_address` (the loopback
   `host:port` the stage reads it from). They follow the row's `picture` as a second output of
   the picture program, so they start with their own `-map`; the output is multipart JPEG
-  (`-f mpjpeg`), published unpaced on the job's video stream whose role is `thumb`.
+  (`-f mpjpeg`), published unpaced on the job's video stream whose role is `thumb`. The
+  embedded one cuts the rate to two a second first, then scales to 120 wide, with no
+  deinterlacing: at that size the fields average out, and a deinterlacer before the cut would
+  run on every full-size picture.
 - `pipelines`: the **picture pipelines**, one row each:
   - `name`: `^[a-z0-9][a-z0-9_-]*$`, unique in the file; a service's `picture.pipeline` names
     it, and `jpeg` is what one naming none runs;
@@ -163,15 +166,25 @@ program, the rows, the devices and the policy are the same.
   memory; they are recorded `reserved by the operator`. A row that cannot name its device
   (no `$device`, as `nvenc`) is not run while a device of its class is reserved.
 - A device with less than a tenth of its memory free (where its driver says: `amdgpu`'s
-  sysfs figures, `nvidia-smi` for an NVIDIA card) is `busy`, and its rows are left out of the
-  order unless `--av-busy-ok`.
+  sysfs figures, `nvidia-smi` for an NVIDIA card, but not while any NVIDIA card is reserved,
+  since it attaches every one) is `busy`, and its rows are left out of the order unless
+  `--av-busy-ok`.
 - `--av-prefer <row>[,<row>]` puts those rows first.
 - `--av-no-trial`, for tests and constrained hosts, runs no trial: the order is `--av-prefer`
   then `jpeg`, untried.
 
-A service's `picture.pipeline` names one row and holds it, tried or not. A placed picture
-whose device fails it within two seconds of its start marks that device full at the count
-running there (until the next trial) and moves to the next row in the order.
+A record holding a failure that may clear (a listing that failed, a run killed at its
+deadline, a source not made, a device the node's account may not open) is not kept: the next
+start tries again. The key also holds the node's account and its groups, so joining a
+device's group is enough for the next start to try it again.
+
+A service is placed on a device only for a source codec the trial measured passing there.
+A service's `picture.pipeline` names one row and holds it, tried or not; a named device row
+whose devices are all reserved (or, for a row that cannot name its device, any of its class)
+fails at start saying so, and opens nothing. A placed picture whose device fails it within
+two seconds of its start moves to the next row in the order: with other services running
+there the device is full at their count (until the next trial); alone, the failure is that
+start's, in the job's context `pipeline_failed` with the program's words.
 
 An operator's `av` file in `--handlers-dir` needs `id`, `name`, `kind` and `pipelines`. Its
 rows replace the rows of the same name and are added after the others; `programs`, `sound` and

@@ -3,10 +3,11 @@
 Usage: fake_ffmpeg.py ME [ARGS...], ME being the path the shell script was run as.
 
 - The listings (-version, -decoders, -encoders, -filters, -hwaccels, -muxers, -demuxers)
-  answer from fixed lists, in ffmpeg's own shapes.
+  answer from fixed lists, in ffmpeg's own shapes; a line `<flag> fail` in ME.behaviour
+  (`-encoders fail`) makes that listing fail instead.
 - A run with `-f lavfi` makes a source: it writes a few bytes to its last argument.
-- Any other run is a picture run. Every argument naming /dev/dri/ is appended to
-  ME.opened, one device path a line. Its behaviour is the first line of ME.behaviour
+- Any other run is a picture run, its arguments appended to ME.runs as one line. Every
+  argument naming /dev/dri/ is appended to ME.opened, one device path a line. Its behaviour is the first line of ME.behaviour
   whose first word is `*` or the encoder (the argument after the first -c:v):
     ok SPEED [CPU]   reads its stdin away, writes the canned fragments of its encoder
                      (data/fake-<h264|vp9|mjpeg>.mp4) paced at SPEED times their 25 a
@@ -74,14 +75,14 @@ def burn_until(cpu_s):
         pass
 
 
-def behaviour(me, encoder):
+def behaviour(me, encoder, any_line=True):
     try:
         with open(me + ".behaviour") as f:
             lines = [l.split() for l in f if l.strip()]
     except FileNotFoundError:
         return ["ok", "8"]
     for words in lines:
-        if words[0] in ("*", encoder):
+        if words[0] == encoder or (any_line and words[0] == "*"):
             return words[1:]
     return ["ok", "8"]
 
@@ -105,12 +106,17 @@ def main():
         ("-demuxers", listing("File formats:", "D ", DEMUXERS)),
     ]:
         if flag in args:
+            if behaviour(me, flag, any_line=False)[0] == "fail":
+                sys.stderr.write(f"{flag}: the fake fails\n")
+                return 1
             sys.stdout.write(text)
             return 0
     if "lavfi" in args:
         with open(args[-1], "wb") as f:
             f.write(b"G" * 188 * 4)
         return 0
+    with open(me + ".runs", "a") as f:
+        f.write(" ".join(args) + "\n")
     opened = [a[a.index("/dev/"):] for a in args if "/dev/dri/" in a]
     if opened:
         with open(me + ".opened", "a") as f:
