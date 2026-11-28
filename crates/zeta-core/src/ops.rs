@@ -24,7 +24,7 @@ use crate::modes::{
     ModeId, ModeRegistry, ModeRow, ModeState, Rides, Role, Subject, is_mode_id, template,
 };
 use crate::node::{AfterGate, Node, NodeError, StartHandler};
-use crate::port::{GainInfo, Port, PortError, PortStats, Tuning, WorkerInfo};
+use crate::port::{GainInfo, Input, InputInfo, Port, PortError, PortStats, Tuning, WorkerInfo};
 use crate::ring::RingError;
 use crate::stage::Readiness;
 use crate::station::Station;
@@ -61,9 +61,11 @@ pub enum Op {
     /// (`bin_hz`, `consumers`, `dropped`, the input blocks it dropped because it could
     /// not keep up; `null` for none), `gain`, the overall receive
     /// gain (`db`, `null` while automatic; `min_db`, `max_db`, `automatic`,
-    /// `automatic_available`; `null` for a source without adjustable gain), and
-    /// `stats`, the stream's counters since it opened (`measured_rate_hz`, the
-    /// rate delivered over the last 10 s, `null` before any; `overflows`,
+    /// `automatic_available`; `null` for a source without adjustable gain), `input`,
+    /// the receive input (`current` and `options`, each a `channel` and an `antenna`;
+    /// `null` for a source with one), and `stats`, the stream's counters since it
+    /// opened (`measured_rate_hz`, the rate delivered over the last 10 s, `null`
+    /// before any; `overflows`,
     /// `timeouts`, `restarts`, streams reopened because their samples ran ahead
     /// of the clock; `tune_gaps`, overflows the reader's own blocked tune caused,
     /// which are not in `overflows`; `null` for a source that keeps none), and
@@ -185,6 +187,17 @@ pub enum Op {
         #[serde(deserialize_with = "crate::port::nullable_f64")]
         #[schemars(required, schema_with = "nullable_gain_db")]
         gain_db: Option<f64>,
+    },
+    /// Set which receive channel and antenna port the source listens on, live; one of
+    /// `source_list`'s `input.options`. Every job on the source hears the new input
+    /// after a short gap; none is restarted. Persisted and re-applied when the node
+    /// opens.
+    SourceSetInput {
+        source: SourceId,
+        /// The receive channel, counted from 0.
+        channel: u16,
+        /// The antenna port on that channel, under the driver's name for it.
+        antenna: String,
     },
     /// Narrow a held source's capture to the jobs holding it: the source is retuned
     /// to its narrowest rate that holds the band bounding every holder and its pin,
@@ -3453,6 +3466,10 @@ pub struct SourceInfo {
     /// adjustable gain (a recording, a KiwiSDR, another node, a VRT stream).
     #[schemars(required, schema_with = "crate::types::nullable::<GainInfo>")]
     pub gain: Option<GainInfo>,
+    /// The receive input the source is on and the ones it offers
+    /// (`source_set_input`); `null` for a source with one.
+    #[schemars(required, schema_with = "crate::types::nullable::<InputInfo>")]
+    pub input: Option<InputInfo>,
     /// The stream's health counters (`Port::stats`): measured rate, overflows,
     /// read timeouts, stream restarts; `null` for a source that keeps none.
     #[schemars(required, schema_with = "crate::types::nullable::<PortStats>")]
@@ -4473,6 +4490,9 @@ pub enum OpResult {
     },
     /// A source's gain after `source_set_gain`.
     Gain(GainInfo),
+    /// A source's input after `source_set_input`.
+    #[serde(rename = "source_input")]
+    Input(InputInfo),
     /// `plan_start`: the capture the channels run in, what started, what already ran,
     /// what was refused, and warnings to repeat to the operator.
     PlanStart {
@@ -4542,6 +4562,7 @@ impl Op {
             Op::SourceMeasure { .. } => "source_measure",
             Op::SourceFree { .. } => "source_free",
             Op::SourceSetGain { .. } => "source_set_gain",
+            Op::SourceSetInput { .. } => "source_set_input",
             Op::SourceFit { .. } => "source_fit",
             Op::SourceSetCapture { .. } => "source_set_capture",
             Op::JobStart { .. } => "job_start",
@@ -4680,6 +4701,7 @@ impl OpResult {
             OpResult::ChoicePolicy(_) => "choice_policy",
             OpResult::Classification { .. } => "classification",
             OpResult::Gain(_) => "gain",
+            OpResult::Input(_) => "source_input",
             OpResult::PlanStart { .. } => "plan_start",
             OpResult::SetStart { .. } => "set_start",
             OpResult::SetStopped { .. } => "set_stopped",
@@ -6006,6 +6028,7 @@ pub(crate) async fn apply(node: &Node, op: Op, transport: &str) -> Result<OpResu
                         dropped: b.dropped(),
                     }),
                     gain: node.port(&id).and_then(|p| p.gain()),
+                    input: node.port(&id).and_then(|p| p.input()),
                     stats: node.port(&id).and_then(|p| p.stats()),
                     worker: node.port(&id).and_then(|p| p.worker()),
                     position: node.source_position(&id),
@@ -6128,6 +6151,19 @@ pub(crate) async fn apply(node: &Node, op: Op, transport: &str) -> Result<OpResu
             node.source_set_gain(&source, gain_db)
                 .await
                 .map(OpResult::Gain)
+                .map_err(|e| node_error(node, e))
+        }
+        Op::SourceSetInput {
+            source,
+            channel,
+            antenna,
+        } => {
+            if node.port(&source).is_none() {
+                return Err(unknown_source(node, &source));
+            }
+            node.source_set_input(&source, Input { channel, antenna })
+                .await
+                .map(OpResult::Input)
                 .map_err(|e| node_error(node, e))
         }
         Op::SourceFit { source } => {

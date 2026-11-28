@@ -50,3 +50,7 @@ required-features = ["test-fixtures"]
 [[test]]
 name = "voices"
 required-features = ["test-fixtures"]
+
+[[test]]
+name = "input"
+required-features = ["test-fixtures"]

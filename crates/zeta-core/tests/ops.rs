@@ -567,7 +567,7 @@ fn variants(op: &Value) -> &Vec<Value> {
 fn every_op_variant_denies_unknown_fields_and_requires_all() {
     let s = schema();
     let vs = variants(&s["op"]);
-    assert_eq!(vs.len(), 58, "one schema per Op variant");
+    assert_eq!(vs.len(), 59, "one schema per Op variant");
     for v in vs {
         assert_eq!(v["additionalProperties"], Value::Bool(false), "{v}");
         let mut props: Vec<&String> = v["properties"]
@@ -2998,6 +2998,55 @@ fn source_set_gain_schema_requires_every_field_and_gain_info_is_nullable_db() {
         "{si}"
     );
     let ty = si["properties"]["gain"]["type"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{si}"));
+    assert!(ty.contains(&Value::from("null")), "{si}");
+}
+
+/// `source_set_input` round-trips its JSON and requires `source`, `channel` and
+/// `antenna`; `source_list` items carry a nullable, required `input`.
+#[test]
+fn source_set_input_round_trips_and_requires_every_field() {
+    let wire =
+        serde_json::json!({"op":"source_set_input","source":"b","channel":1,"antenna":"RX2"});
+    let op: Op = serde_json::from_value(wire.clone()).unwrap();
+    assert_eq!(
+        op,
+        Op::SourceSetInput {
+            source: SourceId("b".into()),
+            channel: 1,
+            antenna: "RX2".into(),
+        }
+    );
+    assert_eq!(op.name(), "source_set_input");
+    assert_eq!(serde_json::to_value(&op).unwrap(), wire);
+    let e = serde_json::from_value::<Op>(
+        serde_json::json!({"op":"source_set_input","source":"b","channel":1}),
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(e.contains("antenna"), "{e}");
+
+    let s = schema();
+    let v = variants(&s["op"])
+        .iter()
+        .find(|v| v["properties"]["op"]["const"] == "source_set_input")
+        .expect("source_set_input variant")
+        .clone();
+    let mut req: Vec<&str> = v["required"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    req.sort();
+    assert_eq!(req, ["antenna", "channel", "op", "source"]);
+    let si = &s["result"]["$defs"]["SourceInfo"];
+    assert!(
+        si["required"].as_array().unwrap().contains(&"input".into()),
+        "{si}"
+    );
+    let ty = si["properties"]["input"]["type"]
         .as_array()
         .unwrap_or_else(|| panic!("{si}"));
     assert!(ty.contains(&Value::from("null")), "{si}");

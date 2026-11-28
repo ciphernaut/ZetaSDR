@@ -1,5 +1,5 @@
 //! Source records on disk: `<state_dir>/sources/<source id>.json`, what the node
-//! keeps about a source across restarts (its pin and its gain). Written
+//! keeps about a source across restarts (its pin, its gain and its input). Written
 //! atomically as job records are; a record for a source that is not attached is
 //! kept untouched (sources are not persisted, the flags may return).
 
@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use super::NodeError;
 use super::persist::io;
-use crate::port::Tuning;
+use crate::port::{Input, Tuning};
 use crate::types::{Capabilities, CapturePolicy, Claim, Hz, SourceId};
 
 /// The format a source record is written in; a newer one on disk is a load error.
@@ -33,6 +33,10 @@ pub struct SourceRecord {
     /// `None` when never set (the flag or the driver's default applies).
     #[serde(default)]
     pub gain: Option<GainSetting>,
+    /// The receive input `source_set_input` set, re-applied (before the gain) when the
+    /// node opens; `None` when never set (the device args or the driver choose).
+    #[serde(default)]
+    pub input: Option<Input>,
     /// The capabilities a worker port reported the last time it was live, so a
     /// node that starts while the device is absent can still list the source.
     /// `None` for a source that runs in the node (nothing to cache).

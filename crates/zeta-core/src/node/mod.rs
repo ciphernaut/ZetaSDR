@@ -47,7 +47,7 @@ use crate::knowledge::KnowledgeProvider;
 use crate::lease::{Decision, LeaseError, LeaseManager};
 use crate::modes::{MODES_CHECKED_FILE, ModeRegistry, ModeState, ModesHandle};
 use crate::ops::{AudioPolicy, JobKind, Op, OpError, OpResult, Sideband};
-use crate::port::{GainInfo, Port, PortError, Tuning};
+use crate::port::{GainInfo, Input, InputInfo, Port, PortError, Tuning};
 use crate::ring::IqRing;
 use crate::stage::{Backend, MixInput, StageRegistry};
 use crate::stream::{Frame, Payload, StreamBus};
@@ -1547,8 +1547,9 @@ impl NodeError {
     }
 }
 
-/// A port's refusal of a gain as the node reports it: an `Unsupported` text
-/// verbatim (it names the source and the range), an I/O failure as `Io`.
+/// A port's refusal of a setting (a gain, an input) as the node reports it: an
+/// `Unsupported` text verbatim (it names the source and the range, or the options), an
+/// I/O failure as `Io`.
 fn gain_error(e: PortError) -> NodeError {
     match e {
         PortError::Unsupported(m) => NodeError::Other(m),
@@ -1860,10 +1861,11 @@ impl Node {
         for port in ports {
             node.add_port(port)?;
         }
-        // Gains before anything tunes, then pins: each pinned source is held at
-        // its band before any record resumes, so the records fit inside it or
-        // conflict as they would live.
+        // Inputs, then gains (a gain is set on the channel the source is on), before
+        // anything tunes; then pins: each pinned source is held at its band before any
+        // record resumes, so the records fit inside it or conflict as they would live.
         node.restore_capture_policies();
+        node.restore_inputs().await;
         node.restore_gains().await;
         node.restore_pins().await;
         // The records in resume order (see `Inner::resume_records`); without `resume`
@@ -1905,6 +1907,31 @@ impl Node {
     fn restore_capture_policies(&self) {
         for (id, r) in self.inner.sources.lock().unwrap().iter() {
             self.inner.leases.set_capture_policy(id, r.capture);
+        }
+    }
+
+    /// Switch each attached source whose record has an input to it (see
+    /// [`Node::source_set_input`]); a refusal (an input the device behind the id no
+    /// longer offers) is an entry `source <id>: input: <reason>` in `load_errors`, the
+    /// record left on disk as it was.
+    async fn restore_inputs(&mut self) {
+        let mut inputs: Vec<(SourceId, Input)> = self
+            .inner
+            .sources
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|(id, r)| r.input.clone().map(|i| (id.clone(), i)))
+            .collect();
+        inputs.sort_by(|a, b| a.0.0.cmp(&b.0.0));
+        for (id, input) in inputs {
+            let Some(port) = self.port(&id) else {
+                continue;
+            };
+            if let Err(e) = port.set_input(input).await {
+                self.load_errors
+                    .push(format!("source {}: input: {}", id.0, gain_error(e)));
+            }
         }
     }
 
@@ -4288,6 +4315,25 @@ impl Node {
             .ok_or_else(|| NodeError::UnknownSource(source.clone()))?;
         let got = port.set_gain(db).await.map_err(gain_error)?;
         self.set_source_record(source, |r| r.gain = Some(GainSetting { db }))?;
+        Ok(got)
+    }
+
+    /// Switch `source` to the receive input `input` (a channel and an antenna port, one
+    /// of [`Port::input`]'s options) through [`Port::set_input`] and persist it in
+    /// `sources/<id>.json` once the port accepted it, to be re-applied when the node
+    /// opens. Takes no lease and restarts no job: every job on the source hears the new
+    /// input. A refusal is `Other` with the port's text; a write that fails is `Io`, the
+    /// input applied all the same.
+    pub async fn source_set_input(
+        &self,
+        source: &SourceId,
+        input: Input,
+    ) -> Result<InputInfo, NodeError> {
+        let port = self
+            .port(source)
+            .ok_or_else(|| NodeError::UnknownSource(source.clone()))?;
+        let got = port.set_input(input.clone()).await.map_err(gain_error)?;
+        self.set_source_record(source, |r| r.input = Some(input))?;
         Ok(got)
     }
 

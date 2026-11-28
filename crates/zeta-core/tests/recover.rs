@@ -357,6 +357,60 @@ async fn a_heal_restores_pin_gain_and_relaunches_the_failed_jobs_under_their_ids
     stop_all(&node).await;
 }
 
+/// The heal re-applies the recorded input before the gain, as `open` does: the gain a
+/// radio keeps can be per channel, so it is set on the channel the source is on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_heal_applies_the_input_before_the_gain() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = tone(dir.path(), "s");
+    let input = |channel, antenna: &str| zeta_core::port::Input {
+        channel,
+        antenna: antenna.into(),
+    };
+    let port = FaultablePort::new(src.clone()).with_inputs(vec![
+        input(0, "RX2"),
+        input(0, "TX/RX"),
+        input(1, "RX2"),
+        input(1, "TX/RX"),
+    ]);
+    let node = Node::open(
+        cfg(dir.path(), true),
+        registry(),
+        vec![port.clone() as Arc<dyn Port>],
+    )
+    .await
+    .unwrap();
+    src.start();
+    let op = Op::SourceSetInput {
+        source: s(),
+        channel: 1,
+        antenna: "RX2".into(),
+    };
+    assert!(node.apply(op).await.is_ok());
+    let op = Op::SourceSetGain {
+        source: s(),
+        gain_db: Some(20.0),
+    };
+    assert!(node.apply(op).await.is_ok());
+    port.set_fault(Some(UNPLUGGED.into()));
+    let before = port.calls().len();
+
+    port.heal();
+    until(
+        "the input and gain are applied again",
+        Duration::from_secs(5),
+        || port.calls().len() >= before + 2,
+    )
+    .await;
+    let calls = port.calls();
+    assert_eq!(
+        calls[before..before + 2],
+        ["set_input(1,RX2)", "set_gain(20)"],
+        "{calls:?}"
+    );
+    assert_eq!(source(&node).await.input.unwrap().current, input(1, "RX2"));
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn recovery_leaves_stopped_and_self_failed_jobs_alone() {
     let dir = tempfile::tempdir().unwrap();
