@@ -1,0 +1,380 @@
+//! The lifecycle of a service's two programs: start, feed, finish, stop and restart.
+use super::inbox::{Inbox, Part, write_stdin};
+use super::pace::{pictures, sound};
+use super::{Clock, InputDrops};
+use crate::pacer::SharedPacer;
+use crate::proc;
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::time::Duration;
+use tokio::net::TcpListener;
+use tokio::sync::broadcast;
+use tokio_util::sync::CancellationToken;
+use zeta_core::stage::StageError;
+use zeta_core::stream::{Frame, Payload, StreamBus};
+use zeta_core::types::StreamId;
+
+/// How long a program being restarted may take to release what it has.
+const RESTART_DRAIN: Duration = Duration::from_secs(3);
+
+/// What every run of the service's programs shares.
+pub(super) struct Service {
+    pub(super) executable: std::path::PathBuf,
+    /// The picture program's arguments and output.
+    pub(super) picture: Option<(Vec<String>, StreamId)>,
+    /// The sound program's arguments, the last of them its output address (set at each
+    /// start), and output.
+    pub(super) sound: Option<(Vec<String>, StreamId)>,
+    pub(super) bus: Arc<StreamBus>,
+    pub(super) clock: Clock,
+    pub(super) pacer: SharedPacer,
+    pub(super) drops: Arc<InputDrops>,
+}
+
+/// One run of one of the service's programs: the process, the writer that feeds its stdin
+/// from its inbox, the reader that paces its output, and its stderr tail.
+struct Program {
+    part: Part,
+    proc: proc::Proc,
+    inbox: Arc<Inbox>,
+    writer: proc::AbortOnDrop<Result<(), String>>,
+    reader: proc::AbortOnDrop<Result<(), String>>,
+    tail: proc::Tail,
+    _stderr: proc::AbortOnDrop<()>,
+}
+
+/// The service's programs. Each is started, finished and stopped on its own: the picture's
+/// can be restarted without touching the sound's.
+#[derive(Default)]
+pub(super) struct Programs {
+    picture: Option<Program>,
+    sound: Option<Program>,
+}
+
+pub(super) fn failed(e: impl ToString) -> StageError {
+    StageError::Failed(e.to_string())
+}
+
+impl Service {
+    fn spawn(
+        &self,
+        part: Part,
+        args: &[String],
+        reader: impl FnOnce(&mut proc::Proc) -> tokio::task::JoinHandle<Result<(), String>>,
+    ) -> Result<Program, StageError> {
+        let mut proc = proc::spawn(
+            &self.executable,
+            args,
+            &[],
+            proc::Pipes {
+                stdin: true,
+                stdout: part == Part::Picture,
+            },
+        )
+        .map_err(|e| failed(format!("ffmpeg {}: {e}", part.name())))?;
+        let tail = proc::Tail::default();
+        let stderr = proc::AbortOnDrop(tokio::spawn(proc::copy_stderr(
+            format!("av_decode {}", part.name()),
+            proc.child.stderr.take().unwrap(),
+            tail.clone(),
+        )));
+        let inbox = Arc::<Inbox>::default();
+        let writer = proc::AbortOnDrop(tokio::spawn(write_stdin(
+            inbox.clone(),
+            proc.child.stdin.take().unwrap(),
+        )));
+        let reader = proc::AbortOnDrop(reader(&mut proc));
+        Ok(Program {
+            part,
+            proc,
+            inbox,
+            writer,
+            reader,
+            tail,
+            _stderr: stderr,
+        })
+    }
+
+    /// Starts the picture's program and its reader; `None` for a service without pictures.
+    fn spawn_picture(&self) -> Result<Option<Program>, StageError> {
+        let Some((args, out)) = &self.picture else {
+            return Ok(None);
+        };
+        let (bus, out, clock, pacer) = (
+            self.bus.clone(),
+            out.clone(),
+            self.clock.clone(),
+            self.pacer.clone(),
+        );
+        self.spawn(Part::Picture, args, move |proc| {
+            let stdout = proc.child.stdout.take().unwrap();
+            tokio::spawn(pictures(stdout, bus, out, clock, pacer))
+        })
+        .map(Some)
+    }
+
+    /// Starts the sound's program, with a fresh loopback listener for its output, and its
+    /// reader; `None` for a service without sound.
+    async fn spawn_sound(&self) -> Result<Option<Program>, StageError> {
+        let Some((args, out)) = &self.sound else {
+            return Ok(None);
+        };
+        let listener = TcpListener::bind("127.0.0.1:0").await.map_err(failed)?;
+        let mut args = args.clone();
+        if let Some(address) = args.last_mut() {
+            *address = format!("tcp://{}", listener.local_addr().map_err(failed)?);
+        }
+        let (bus, out, clock, pacer) = (
+            self.bus.clone(),
+            out.clone(),
+            self.clock.clone(),
+            self.pacer.clone(),
+        );
+        self.spawn(Part::Sound, &args, move |_| {
+            tokio::spawn(sound(listener, bus, out, clock, pacer))
+        })
+        .map(Some)
+    }
+
+    pub(super) async fn start(&self) -> Result<Programs, StageError> {
+        Ok(Programs {
+            picture: self.spawn_picture()?,
+            sound: self.spawn_sound().await?,
+        })
+    }
+}
+
+impl Program {
+    /// Resolves when the process exits; while it is still being fed, that is a failure.
+    async fn exited(&mut self) -> StageError {
+        let status = self.proc.child.wait().await;
+        failed(format!(
+            "ffmpeg {} exited ({status:?}): {}",
+            self.part.name(),
+            proc::tail_text(&self.tail)
+        ))
+    }
+
+    /// Closes the input and waits, at most `within`, for the program to take what is queued,
+    /// exit, and its reader to release what it wrote; then reaps it.
+    async fn finish(
+        &mut self,
+        within: Duration,
+        cancel: &CancellationToken,
+    ) -> Result<(), StageError> {
+        self.inbox.close();
+        let name = self.part.name();
+        let Program {
+            proc,
+            writer,
+            reader,
+            tail,
+            ..
+        } = self;
+        let drain = async {
+            let wrote = (&mut writer.0).await.map_err(failed)?;
+            let status = proc.child.wait().await.map_err(failed)?;
+            if !status.success() {
+                return Err(failed(format!("ffmpeg {name}: {}", proc::tail_text(tail))));
+            }
+            wrote.map_err(|e| {
+                failed(format!(
+                    "ffmpeg {name} input: {e}: {}",
+                    proc::tail_text(tail)
+                ))
+            })?;
+            (&mut reader.0)
+                .await
+                .map_err(failed)?
+                .map_err(|e| failed(format!("ffmpeg {name}: {e}")))
+        };
+        let result = tokio::select! {
+            _ = cancel.cancelled() => Err(StageError::Cancelled),
+            r = tokio::time::timeout(within, drain) => r.unwrap_or_else(|_| Err(failed(format!("ffmpeg {name} timed out draining its output")))),
+        };
+        proc::reap(&mut self.proc, &format!("av_decode {name}")).await;
+        result
+    }
+
+    /// Stops the writer and the reader, waiting until they have stopped, and reaps the
+    /// process: nothing of this run touches the pacer afterwards.
+    async fn stop(mut self) {
+        for task in [&mut self.writer, &mut self.reader] {
+            task.0.abort();
+            // A finished task may have been awaited already, by `finish`.
+            if !task.0.is_finished() {
+                let _ = (&mut task.0).await;
+            }
+        }
+        proc::reap(&mut self.proc, &format!("av_decode {}", self.part.name())).await;
+    }
+}
+
+/// [`Program::finish`] for a program that may not be there.
+async fn finish_one(
+    program: Option<&mut Program>,
+    within: Duration,
+    cancel: &CancellationToken,
+) -> Result<(), StageError> {
+    match program {
+        Some(p) => p.finish(within, cancel).await,
+        None => Ok(()),
+    }
+}
+
+/// Waits for `program` to exit; never, when there is none.
+async fn exited(program: &mut Option<Program>) -> StageError {
+    match program {
+        Some(p) => p.exited().await,
+        None => std::future::pending().await,
+    }
+}
+
+impl Programs {
+    /// Queues `data` for each program, counting what a full inbox lost. The two inboxes are
+    /// apart: a full picture inbox never holds the sound back.
+    pub(super) fn offer(&self, data: &Arc<[u8]>, drops: &InputDrops) {
+        for (program, lost) in [(&self.picture, &drops.picture), (&self.sound, &drops.sound)] {
+            if let Some(p) = program
+                && !p.inbox.offer(data.clone(), p.part)
+            {
+                lost.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    }
+
+    /// Either program's exit.
+    pub(super) async fn exited(&mut self) -> StageError {
+        let Programs { picture, sound } = self;
+        tokio::select! {
+            e = exited(picture) => e,
+            e = exited(sound) => e,
+        }
+    }
+
+    /// Finishes both at once ([`Program::finish`]). A cancel wins; else the first error is
+    /// returned and the other's is logged.
+    pub(super) async fn finish(
+        &mut self,
+        within: Duration,
+        cancel: &CancellationToken,
+    ) -> Result<(), StageError> {
+        let (picture, sound) = tokio::join!(
+            finish_one(self.picture.as_mut(), within, cancel),
+            finish_one(self.sound.as_mut(), within, cancel)
+        );
+        match (picture, sound) {
+            (Err(StageError::Cancelled), _) | (_, Err(StageError::Cancelled)) => {
+                Err(StageError::Cancelled)
+            }
+            (Err(e), Err(other)) => {
+                eprintln!("[av_decode] {other}");
+                Err(e)
+            }
+            (Err(e), Ok(())) | (Ok(()), Err(e)) => Err(e),
+            (Ok(()), Ok(())) => Ok(()),
+        }
+    }
+
+    /// Stops both ([`Program::stop`]).
+    pub(super) async fn stop(&mut self) {
+        for program in [self.picture.take(), self.sound.take()]
+            .into_iter()
+            .flatten()
+        {
+            program.stop().await;
+        }
+    }
+
+    /// Restarts both after a step back in the clock. Each first releases what it has, for at
+    /// most [`RESTART_DRAIN`]; the picture of a service with sound only for as long as the
+    /// sound does, since once the sound has re-set the offset the picture's old items could
+    /// only be dropped, and a slow picture must not hold the sound's restart. The old readers
+    /// are stopped before the jump, so no item of theirs takes the re-set meant for the new
+    /// programs' first. `Err` on a cancel or when a new program cannot start; a drain's
+    /// failure is only logged.
+    async fn restart(
+        &mut self,
+        service: &Service,
+        cancel: &CancellationToken,
+    ) -> Result<(), StageError> {
+        let drained = {
+            let Programs { picture, sound } = self;
+            let has_sound = sound.is_some();
+            let mut picture = std::pin::pin!(finish_one(picture.as_mut(), RESTART_DRAIN, cancel));
+            let mut sound = std::pin::pin!(finish_one(sound.as_mut(), RESTART_DRAIN, cancel));
+            let mut pictured = None;
+            let sounded = loop {
+                tokio::select! {
+                    r = &mut picture, if pictured.is_none() => {
+                        pictured = Some(r);
+                        if !has_sound {
+                            break Ok(());
+                        }
+                    }
+                    r = &mut sound, if has_sound => break r,
+                }
+            };
+            // A picture still draining when the sound is done is stopped below.
+            [pictured.unwrap_or(Ok(())), sounded]
+        };
+        for r in drained {
+            match r {
+                Err(StageError::Cancelled) => return Err(StageError::Cancelled),
+                Err(e) => eprintln!("[av_decode] restarting after a clock step back: {e}"),
+                Ok(()) => {}
+            }
+        }
+        self.stop().await;
+        {
+            let mut pacer = proc::lock(&service.pacer);
+            pacer.jump();
+            pacer.count_restart();
+        }
+        *self = service.start().await?;
+        Ok(())
+    }
+}
+
+/// Transport that came in while the programs restarted.
+#[derive(Default)]
+pub(super) struct Held {
+    pub(super) data: Vec<u8>,
+    /// A gap was marked, or the input lagged.
+    pub(super) gap: bool,
+    /// The input ended.
+    pub(super) closed: bool,
+}
+
+/// [`Programs::restart`], still taking the input meanwhile: the old sound releases what the
+/// pacer holds of it (up to about a second and a half), and a live source would otherwise
+/// pile up behind the restart and reach the new programs' inboxes all at once, more frames
+/// than they hold, or lag the input. What comes in is kept whole for the new programs.
+pub(super) async fn restart_taking(
+    programs: &mut Programs,
+    service: &Service,
+    cancel: &CancellationToken,
+    input: &mut broadcast::Receiver<Frame>,
+) -> Result<Held, StageError> {
+    let mut held = Held::default();
+    let mut restart = std::pin::pin!(programs.restart(service, cancel));
+    loop {
+        tokio::select! {
+            r = &mut restart => return r.map(|()| held),
+            f = input.recv(), if !held.closed => match f {
+                Ok(Frame {
+                    payload: Payload::Ts { data, gap, .. },
+                    provenance,
+                    ..
+                }) => {
+                    *proc::lock(&service.clock) = Some(provenance);
+                    held.data.extend_from_slice(&data);
+                    held.gap |= gap;
+                }
+                Ok(_) => {}
+                Err(broadcast::error::RecvError::Lagged(_)) => held.gap = true,
+                Err(broadcast::error::RecvError::Closed) => held.closed = true,
+            },
+        }
+    }
+}
