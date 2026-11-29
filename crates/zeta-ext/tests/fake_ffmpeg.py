@@ -31,6 +31,8 @@ Usage: fake_ffmpeg.py ME [ARGS...], ME being the path the shell script was run a
     clock            reads its stdin away and writes the canned fragments over and over at
                      25 a second, each with its decode time on the wall clock (as the
                      sound's, so they keep time with it), until its stdin ends; exits 0.
+    mute             reads its stdin away and writes nothing at all until it ends: a program
+                     that runs and shows nothing.
     start-late MS    as clock, but its init and first fragment only MS ms after it starts: a
                      program slow to start (a loaded host, a long probe).
     crawl-then MS SPEED  crawl at SPEED for MS ms, then as clock from there (its decode
@@ -319,7 +321,7 @@ def main():
     if what[0] == "fail":
         sys.stderr.write(" ".join(what[1:]) + "\n")
         return 1
-    timed = ("slow", "clock", "start-late", "crawl", "crawl-then", "lurch", "die-after", "die-then-say", "die-holding")
+    timed = ("slow", "clock", "mute", "start-late", "crawl", "crawl-then", "lurch", "die-after", "die-then-say", "die-holding")
     speed = 1.0 if what[0] in timed else float(what[1])
     cpu = float(what[2]) if len(what) > 2 and what[0] not in timed else 0.01
     ended = threading.Event()
@@ -334,6 +336,9 @@ def main():
     init, frags = segments(os.path.join(here, "data", f"fake-{kind}.mp4"))
     if what[0] == "clock":
         clock(init, frags)
+    if what[0] == "mute":
+        stdin_ends().wait()
+        os._exit(0)
     if what[0] == "start-late":
         time.sleep(int(what[1]) / 1000)
         clock(init, frags)

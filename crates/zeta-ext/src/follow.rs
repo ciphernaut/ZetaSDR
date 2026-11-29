@@ -376,7 +376,17 @@ impl Follower {
     /// of [`SETTLE`] if that comes first.
     pub fn first_picture(&mut self, at: Instant, window: Duration) {
         let until = at + window;
-        self.settle_until = Some(self.settle_until.map_or(until, |u| u.min(until)));
+        // A settle still running at `at` is shortened to this; one already over (or none)
+        // is set to it: a new run is never judged before a window of its own pictures.
+        self.settle_until = Some(match self.settle_until {
+            Some(u) if u > at => u.min(until),
+            _ => until,
+        });
+    }
+
+    /// Whether the picture is in its settle at `now` (not judged).
+    pub fn settling_at(&self, now: Instant) -> bool {
+        self.settle_until.is_some_and(|u| now < u)
     }
 
     /// The picture's program started again (a move, a restart): judged again a window after
@@ -961,5 +971,44 @@ mod start_tests {
             Some(SETTLE.as_secs() + 3),
             "judged from the bound on"
         );
+    }
+}
+
+#[cfg(test)]
+mod first_picture_tests {
+    use super::*;
+
+    const W: Duration = Duration::from_secs(4);
+
+    #[test]
+    fn a_first_picture_shortens_a_settle_that_still_runs() {
+        let t0 = Instant::now();
+        let mut f = Follower::new("x264", PictureRate::Full, false, false);
+        f.restarted(t0);
+        assert!(f.settling_at(t0 + Duration::from_secs(14)));
+        f.first_picture(t0 + Duration::from_secs(2), W);
+        assert!(f.settling_at(t0 + Duration::from_millis(5_900)));
+        assert!(!f.settling_at(t0 + Duration::from_secs(6)));
+        // A later first picture never lengthens a settle still running.
+        f.first_picture(t0 + Duration::from_secs(3), W);
+        assert!(!f.settling_at(t0 + Duration::from_secs(6)));
+    }
+
+    #[test]
+    fn a_first_picture_after_the_settle_is_over_settles_again() {
+        let t0 = Instant::now();
+        let mut f = Follower::new("x264", PictureRate::Full, false, false);
+        f.restarted(t0);
+        // Its settle over (no picture in SETTLE), the run's first picture comes at 20 s: it is
+        // not judged until a window of its own pictures.
+        let at = t0 + Duration::from_secs(20);
+        assert!(!f.settling_at(at));
+        f.first_picture(at, W);
+        assert!(f.settling_at(at + Duration::from_secs(3)));
+        assert!(!f.settling_at(at + W));
+        // So too with no settle at all yet (a first observation not yet made).
+        let mut g = Follower::new("x264", PictureRate::Full, false, false);
+        g.first_picture(at, W);
+        assert!(g.settling_at(at + Duration::from_secs(1)));
     }
 }

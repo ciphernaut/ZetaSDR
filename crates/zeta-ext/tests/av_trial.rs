@@ -2724,7 +2724,9 @@ async fn a_gate_that_holds_after_damaged_input_steps_nothing_down() {
 async fn a_held_picture_that_catches_up_says_so_no_more() {
     let fake = Fake::new();
     fake.behave("libx264 crawl-then 9500 0.5\nmjpeg clock\n");
-    let stage = untried_stage(&fake, &["jpeg", "x264"], &[], PictureRetry::default());
+    // The words stay a while after the last fall behind (through a flap): 5 s here.
+    let stage = untried_stage(&fake, &["jpeg", "x264"], &[], PictureRetry::default())
+        .with_held_every(Duration::from_secs(5));
     let held = serde_json::json!({"width": 640, "rate": "full", "pipeline": "x264"});
     let run = served_flagged(stage, Some(held), 20, 1, true, None).await;
     assert_eq!(run.ended, Ok(()), "{:?}", run.notes);
@@ -2769,4 +2771,80 @@ async fn a_new_program_slow_to_start_is_not_judged_on_its_start() {
     );
     assert_eq!(fake.runs().len(), 2, "{:#?}", fake.runs());
     assert_eq!(run.sound_breaks(), 0);
+}
+
+/// A picture program that runs and shows nothing (reads its input, writes no picture), with
+/// its input clean and the sound flowing: 15 s on, it is a failed run (`no picture in 15 s`,
+/// noted once), stopped and started again; the sound never breaks.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_program_that_shows_nothing_is_treated_as_failed() {
+    let fake = Fake::new();
+    fake.behave("libx264@1 mute\nlibx264 clock\nmjpeg clock\n");
+    let stage = untried_stage(&fake, &["jpeg", "x264"], &["x264"], PictureRetry::default());
+    let run = served(stage, None, 22).await;
+    assert_eq!(run.ended, Ok(()), "{:?}", run.notes);
+    let failed = run.failed();
+    assert_eq!(failed.len(), 1, "{:?}", run.notes);
+    assert!(
+        failed[0]["reason"]
+            .as_str()
+            .unwrap_or_default()
+            .starts_with("no picture in 15 s"),
+        "{failed:?}"
+    );
+    let failed_at: Vec<u64> = run
+        .events
+        .iter()
+        .zip(&run.event_at)
+        .filter(|(e, _)| e["type"] == "picture" && e["state"] == "failed")
+        .map(|(_, at)| *at)
+        .collect();
+    let started_at = run.event_at[0];
+    let after_s = (failed_at[0] - started_at) as f64 / 1e9;
+    assert!(
+        (14.5..18.0).contains(&after_s),
+        "acted {after_s:.1} s after the start"
+    );
+    assert_eq!(run.pipelines(), ["x264", "x264"], "{:?}", run.notes);
+    assert_eq!(fake.runs().len(), 2);
+    assert!(run.sound.len() > 900, "{} sound frames", run.sound.len());
+    assert_eq!(run.sound_breaks(), 0, "{:?}", run.notes);
+}
+
+/// The same program with its input damaged all along: nothing is restarted, and the words
+/// say it waits for a key picture.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_program_that_shows_nothing_on_damaged_input_waits_for_a_key() {
+    let fake = Fake::new();
+    fake.behave("libx264 mute\nmjpeg clock\n");
+    let stage = untried_stage(&fake, &["jpeg", "x264"], &["x264"], PictureRetry::default());
+    let run = served_flagged(stage, None, 20, 1, true, Some(10)).await;
+    assert_eq!(run.ended, Ok(()), "{:?}", run.notes);
+    assert!(run.failed().is_empty(), "{:?}", run.notes);
+    let notes = run.picture_notes();
+    assert!(
+        notes
+            .iter()
+            .any(|n| n == "x264 at full rate, waiting for a key picture (reception damaged)"),
+        "{notes:?}"
+    );
+    assert_eq!(fake.runs().len(), 1);
+    let breaks: Vec<(u64, u64)> = run
+        .sound
+        .windows(2)
+        .filter(|w| w[1].0.abs_diff(w[0].1) > 1_000_000)
+        .map(|w| {
+            (
+                (w[0].1 - run.sound[0].0) / 1_000_000,
+                w[1].0.abs_diff(w[0].1) / 1_000_000,
+            )
+        })
+        .collect();
+    // The stream's first gap mark reaches the stage just after the sound began when the feed
+    // starts slowly (this one is spread over the whole time): one re-set at the start, the
+    // existing first-gap rule. None after it.
+    assert!(
+        breaks.iter().all(|(at, _)| *at < 1000),
+        "breaks (at ms, ms) {breaks:?}"
+    );
 }

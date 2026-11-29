@@ -99,6 +99,8 @@ pub struct AvDecodeStage {
     /// `jpeg`, on no device, unchecked.
     trials: Option<TrialsHandle>,
     retry: PictureRetry,
+    /// [`HELD_SAID_EVERY`] (tests shorten it).
+    held_every: Duration,
 }
 
 /// How a picture program that exits while its service runs is started again: never at its
@@ -141,8 +143,13 @@ const WINDOW: Duration = Duration::from_secs(4);
 /// a second is not judged: that second and the three before it (the window), as a decoder
 /// that lost part of a picture waits for the next key one and the key gate after it.
 const RECEPTION_HOLD: Duration = WINDOW;
-/// How often at most a picture that cannot keep up where it is held says so again.
+/// How often at most a picture that cannot keep up where it is announces it (an event), and
+/// how long its words stay at the least once announced (through a flap about real time); the
+/// ratio in the words is refreshed at most this often.
 const HELD_SAID_EVERY: Duration = Duration::from_secs(60);
+/// A picture's program that has published nothing this long after it started (with clean
+/// input) has failed: it goes through the death path.
+const NO_PICTURE_AFTER: Duration = Duration::from_secs(15);
 
 impl AvDecodeStage {
     fn with(rows: Rows) -> Self {
@@ -161,7 +168,14 @@ impl AvDecodeStage {
             rows,
             trials: None,
             retry: PictureRetry::default(),
+            held_every: HELD_SAID_EVERY,
         }
+    }
+
+    /// This stage announcing a picture that cannot keep up at most every `every` (tests).
+    pub fn with_held_every(mut self, every: Duration) -> Self {
+        self.held_every = every;
+        self
     }
 
     /// This stage restarting a picture that exits by `retry` (tests shorten it).
@@ -346,8 +360,15 @@ struct Life {
     trials_seen: u64,
     /// How long it has kept real time without a break.
     on_time: Duration,
-    /// When it last said it cannot keep up where it is (an event, and the note).
+    /// When it last announced it cannot keep up where it is (an event).
     held_said: Option<Instant>,
+    /// What its words of trouble say (`held`, `floor`, `key`), and when they were written.
+    trouble_kind: Option<&'static str>,
+    /// When it last could not keep up (each time the follower said so).
+    last_held: Option<Instant>,
+    trouble_at: Option<Instant>,
+    /// [`HELD_SAID_EVERY`].
+    held_every: Duration,
     /// The program run whose first picture the follower was told of.
     told_run: Option<u64>,
     /// The `picture_missing` and `reception` notes, as last written.
@@ -409,6 +430,10 @@ impl Life {
             up_from: None,
             on_time: Duration::ZERO,
             held_said: None,
+            trouble_kind: None,
+            trouble_at: None,
+            last_held: None,
+            held_every: HELD_SAID_EVERY,
             told_run: None,
             missing: false,
             reception: false,
@@ -776,6 +801,14 @@ impl Life {
         self.note_flags(missing, damaged);
         self.better(service, programs).await;
         let running = programs.has_picture() && self.restart_at.is_none() && !self.waiting;
+        // A program that runs and shows nothing is a failed run, as one that exits is.
+        if running && let Some(words) = self.shows_nothing(service, now, damaged) {
+            programs.drop_picture().await;
+            let lines = [words.clone()];
+            self.died(service, &words, &lines);
+            self.compose(service);
+            return;
+        }
         let place = self.place();
         let Some(f) = self.follower.as_mut() else {
             return;
@@ -795,11 +828,12 @@ impl Life {
         // is load, and its seconds are judged. Nor a window with too little in it to tell.
         let Some(ratio) = ratio.filter(|_| running && !damaged) else {
             f.unjudged(now);
+            self.compose(service);
             return;
         };
         let kept = format!("{place} kept {ratio:.2} of real time");
         let mut mv = f.observe(now, ratio, load);
-        self.keeping(ratio);
+        self.keeping(now, ratio);
         if let Move::Step(rate) = &mv {
             let mut step = self.step.clone();
             step.rate = rate.clone();
@@ -835,41 +869,83 @@ impl Life {
         self.compose(service);
     }
 
-    /// A judged second of `ratio`: a picture that cannot keep up where it is says so no more
-    /// once it has kept real time for the window. When it last said so is kept across the
-    /// clearing, so a picture that flaps about real time speaks at most once every
-    /// [`HELD_SAID_EVERY`] ([`Life::cannot_keep`]): an event and its words, then their
-    /// clearing.
-    fn keeping(&mut self, ratio: f64) {
+    /// A judged second of `ratio` at `now`. The words of a picture that cannot keep up stay
+    /// while it is behind, and through a flap about real time (it fell behind again within
+    /// [`HELD_SAID_EVERY`]): they clear once it has kept real time for the window and the
+    /// last time it could not keep up is that old.
+    fn keeping(&mut self, now: Instant, ratio: f64) {
         if ratio >= REAL_TIME {
             self.on_time += TICK;
         } else {
             self.on_time = Duration::ZERO;
         }
-        if self.on_time >= WINDOW && self.trouble.is_some() {
+        let flapping = self
+            .last_held
+            .is_some_and(|t| now.saturating_duration_since(t) < self.held_every);
+        if self.on_time >= WINDOW && self.trouble.is_some() && !flapping {
             self.trouble = None;
+            self.trouble_kind = None;
+            self.trouble_at = None;
         }
     }
 
-    /// The picture cannot keep up where it is, held or with no cheaper row: said (an event,
-    /// and the words after its row and step) when that begins, and again at most every
-    /// [`HELD_SAID_EVERY`] while it lasts, with the window's ratio.
+    /// The picture cannot keep up where it is, held or with no cheaper row. Its words are
+    /// always there while that lasts: written when it begins or their kind changes, their
+    /// ratio refreshed at most every [`HELD_SAID_EVERY`]. It is announced (an event) when
+    /// it begins, and again at most that often while it lasts or flaps.
     fn cannot_keep(&mut self, service: &Service, now: Instant, kept: &str, ratio: f64) {
+        let floor = !self.named && self.follower.as_ref().is_some_and(Follower::at_floor);
+        let (kind, words) = if floor {
+            (
+                "floor",
+                format!("no cheaper row, dropping pictures ({kept})"),
+            )
+        } else {
+            (
+                "held",
+                format!("held, dropping pictures ({ratio:.2} of real time)"),
+            )
+        };
+        let every = self.held_every;
+        self.last_held = Some(now);
+        let stale = self
+            .trouble_at
+            .is_none_or(|t| now.saturating_duration_since(t) >= every);
+        if self.trouble_kind != Some(kind) || stale {
+            self.trouble = Some(words.clone());
+            self.trouble_kind = Some(kind);
+            self.trouble_at = Some(now);
+        }
         if self
             .held_said
-            .is_some_and(|t| now.saturating_duration_since(t) < HELD_SAID_EVERY)
+            .is_none_or(|t| now.saturating_duration_since(t) >= every)
         {
-            return;
+            self.event(service, "held", Some(&words));
+            self.held_said = Some(now);
         }
-        let floor = !self.named && self.follower.as_ref().is_some_and(Follower::at_floor);
-        let words = if floor {
-            format!("no cheaper row, dropping pictures ({kept})")
-        } else {
-            format!("held, dropping pictures ({ratio:.2} of real time)")
-        };
-        self.event(service, "held", Some(&words));
-        self.trouble = Some(words);
-        self.held_said = Some(now);
+    }
+
+    /// A picture program that has published nothing [`NO_PICTURE_AFTER`] after it started:
+    /// with clean input it has failed (`Some(words)` for the death path); with the input
+    /// damaged meanwhile it waits for a key picture, and says so (`None`).
+    fn shows_nothing(&mut self, service: &Service, now: Instant, damaged: bool) -> Option<String> {
+        let run = service.runs.load(Ordering::Relaxed);
+        let published = service.meter.first().is_some_and(|(r, _)| r == run);
+        if published || now.saturating_duration_since(self.began) < NO_PICTURE_AFTER {
+            return None;
+        }
+        if damaged {
+            if self.trouble_kind != Some("key") {
+                self.trouble = Some("waiting for a key picture (reception damaged)".into());
+                self.trouble_kind = Some("key");
+                self.trouble_at = Some(now);
+            }
+            return None;
+        }
+        Some(format!(
+            "no picture in {} s (the program ran, its input clean)",
+            NO_PICTURE_AFTER.as_secs()
+        ))
     }
 
     /// Behind at its lowest step: to the first row in the order the trials measured cheaper
@@ -1316,6 +1392,7 @@ impl Stage for AvDecodeStage {
             outputs,
             ctx.clone(),
         );
+        life.held_every = self.held_every;
         // The first start too never opens a lost device: an unnamed picture moves first, and
         // a named one waits (the sound, if any, starts alone) until a trial clears it.
         let parked = if p.video && !life.may_start(&mut service) {
@@ -1634,7 +1711,27 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_held_picture_that_flaps_about_real_time_speaks_at_most_once_a_minute() {
+    async fn every_restart_of_the_picture_settles_the_follower_again() {
+        // The death path's restart (`started`) and a clock step's (`clock_restarted`) both
+        // settle the follower again: a new run is not judged on the old one's window.
+        let (service, mut life) = long_run();
+        let t0 = Instant::now();
+        let f = life.follower.as_mut().unwrap();
+        f.first_picture(t0, Duration::ZERO);
+        assert!(!f.settling_at(t0 + Duration::from_secs(1)));
+        life.started(&service);
+        assert!(life.follower.as_ref().unwrap().settling_at(Instant::now()));
+        let f = life.follower.as_mut().unwrap();
+        f.first_picture(Instant::now(), Duration::ZERO);
+        assert!(!f.settling_at(Instant::now() + Duration::from_millis(1)));
+        life.clock_restarted(&service, false);
+        assert!(life.follower.as_ref().unwrap().settling_at(Instant::now()));
+        life.clock_restarted(&service, true);
+        assert!(life.follower.as_ref().unwrap().settling_at(Instant::now()));
+    }
+
+    #[tokio::test]
+    async fn a_held_picture_that_flaps_about_real_time_keeps_its_words_and_speaks_once_a_minute() {
         let (service, mut life) = named_on_card(None);
         // On its own row at the full rate: only the held words are ever said.
         life.home = "vaapi".into();
@@ -1643,15 +1740,31 @@ mod tests {
         life.ctx.note = Some(Arc::new(move |v| noted.lock().unwrap().push(v)));
         let mut events = service.bus.subscribe(life.outputs.last().unwrap()).unwrap();
         let t0 = Instant::now();
-        // Three minutes: behind three seconds, on time five (past the window), by turns.
+        let mut held_from = None;
+        // Three minutes: behind three seconds, on time five (past the window), by turns, the
+        // ratio in the window a different figure each time.
         for s in 0..180u32 {
             let now = t0 + Duration::from_secs(s.into());
             let behind = s % 8 < 3;
-            life.keeping(if behind { 0.6 } else { 1.0 });
+            let ratio = if behind {
+                0.5 + f64::from(s % 40) / 100.0
+            } else {
+                1.0
+            };
+            life.keeping(now, ratio);
             if s % 8 == 2 {
-                life.cannot_keep(&service, now, "vaapi kept 0.60 of real time", 0.6);
+                // The follower's Held, after BEHIND.
+                life.cannot_keep(&service, now, &format!("vaapi kept {ratio:.2}"), ratio);
+                held_from.get_or_insert(s);
             }
             life.compose(&service);
+            if behind && held_from.is_some() {
+                let words = life.noted.as_deref().unwrap_or_default();
+                assert!(
+                    words.contains("held, dropping pictures"),
+                    "behind at {s} s with no words: {words:?}"
+                );
+            }
         }
         let mut held = 0;
         while let Ok(f) = events.try_recv() {
@@ -1661,17 +1774,24 @@ mod tests {
                 held += 1;
             }
         }
-        let changes = said
+        let writes = said
             .lock()
             .unwrap()
             .iter()
             .filter(|n| n.get("picture").is_some())
             .count();
+        // An event when it begins, then at most one a minute: three in three minutes.
         assert_eq!(held, 3, "one event a minute at most over three minutes");
-        assert!(
-            changes <= 6,
-            "said and cleared at most once each a minute: {changes}"
-        );
+        // The note: written when the words begin, their ratio refreshed at most once a
+        // minute, cleared at most once a minute: at most three writes a minute.
+        assert!(writes <= 9, "at most three note writes a minute: {writes}");
+        // And they clear once it keeps real time past the minute.
+        let later = t0 + Duration::from_secs(250);
+        for k in 0..5 {
+            life.keeping(later + Duration::from_secs(k), 1.0);
+        }
+        life.compose(&service);
+        assert_eq!(life.noted, None);
     }
 
     #[test]
