@@ -1313,9 +1313,13 @@ def scenario_scan_looks_and_sweep_time(page, url, secret):
             "() => [...document.querySelectorAll('#transcript .line')].map((l) => l.textContent)"
             ".filter((t) => /job_context|graph_get/.test(t) && !t.startsWith('['))")
         assert not noise, f"the transcript shows the page's own reads: {noise}"
-        # A focused select is not rebuilt under the pointer by the polls.
-        handle = select.element_handle()
+        # A focused select is not rebuilt under the pointer by the polls. The element is the
+        # one that took the focus: a handle taken before it could be of a row a poll then
+        # rebuilt, while the select is not yet focused (as it may be, on a loaded host).
         select.focus()
+        handle = page.evaluate_handle("() => document.activeElement")
+        assert page.evaluate("(el) => el.matches('select.scan-look')", handle), \
+            "the look select did not take the focus"
         time.sleep(5.0)
         same = page.evaluate(
             "(el) => document.activeElement === el && el.isConnected", handle)
@@ -9276,8 +9280,12 @@ def scenario_radio_default_mark_and_policy(page, url, secret):
         run_cmd(page, "view set radio_prefer tone,cb")
         expect(view_line(page, "radio_prefer = tone,cb")).to_be_visible()
         n = len(asks)
-        run_cmd(page, "think")
-        wait_until(lambda: len(asks) > n, 5.0, "an /ask request")
+        # Waited for in Playwright: `asks` grows only while Playwright runs (a sleep does not
+        # dispatch its request events), and on a loaded host the post can follow the key.
+        with page.expect_request(lambda r: r.method == "POST" and r.url.endswith("/ask"),
+                                 timeout=15_000):
+            run_cmd(page, "think")
+        assert len(asks) > n, f"an /ask request: {asks}"
         assert asks[n]["context"]["radio_prefer"] == ["tone", "cb"], asks[n]
         # Persistence: a second tab of the same browser reads both and posts them; its shown
         # radio is its own; a reload keeps them; `view reset` there clears both.
