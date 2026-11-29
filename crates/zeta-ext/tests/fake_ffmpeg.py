@@ -31,6 +31,10 @@ Usage: fake_ffmpeg.py ME [ARGS...], ME being the path the shell script was run a
     clock            reads its stdin away and writes the canned fragments over and over at
                      25 a second, each with its decode time on the wall clock (as the
                      sound's, so they keep time with it), until its stdin ends; exits 0.
+    crawl-then MS SPEED  crawl at SPEED for MS ms, then as clock from there (its decode
+                     times on the wall clock again): a program that catches up.
+    lurch EVERY MS   as clock, but before every EVERY-th fragment it stalls MS ms more, then
+                     catches up: a program that falls behind now and then.
     crawl SPEED [CPU]  as clock, but SPEED times as fast as real time (0.5: a picture every
                      80 ms, each for 40 ms of media), as a program the host cannot keep up
                      with; burning CPU seconds of its own for each second written (default 0).
@@ -210,7 +214,8 @@ def sound(args):
     os._exit(0)
 
 
-def clock(init, frags, die_after=None, words="", late=None, speed=1.0, cpu=0.0):
+def clock(init, frags, die_after=None, words="", late=None, speed=1.0, cpu=0.0, lurch=None,
+          crawl_for=None):
     """The canned fragments over and over at 25 a second, their decode times on the wall
     clock, until stdin ends, or until `die_after` seconds when given; with `late` (seconds),
     the words come from a child left holding stderr that long after this program exited.
@@ -238,6 +243,14 @@ def clock(init, frags, die_after=None, words="", late=None, speed=1.0, cpu=0.0):
                 sys.stderr.write(words + "\n")
                 sys.stderr.flush()
             os._exit(134)
+        if crawl_for is not None and time.time() - start >= crawl_for:
+            # Caught up: from here at real time, on the wall clock.
+            crawl_for, speed = None, 1.0
+            start = time.time()
+            base = round((start - EPOCH) * timescale_of(init))
+            i = 0
+        if lurch is not None and i % lurch[0] == lurch[0] - 1:
+            time.sleep(lurch[1])
         try:
             out.write(with_decode_time(frags[i % len(frags)], base + i * ticks))
             out.flush()
@@ -304,7 +317,7 @@ def main():
     if what[0] == "fail":
         sys.stderr.write(" ".join(what[1:]) + "\n")
         return 1
-    timed = ("slow", "clock", "crawl", "die-after", "die-then-say", "die-holding")
+    timed = ("slow", "clock", "crawl", "crawl-then", "lurch", "die-after", "die-then-say", "die-holding")
     speed = 1.0 if what[0] in timed else float(what[1])
     cpu = float(what[2]) if len(what) > 2 and what[0] not in timed else 0.01
     ended = threading.Event()
@@ -319,6 +332,10 @@ def main():
     init, frags = segments(os.path.join(here, "data", f"fake-{kind}.mp4"))
     if what[0] == "clock":
         clock(init, frags)
+    if what[0] == "crawl-then":
+        clock(init, frags, speed=float(what[2]), crawl_for=int(what[1]) / 1000)
+    if what[0] == "lurch":
+        clock(init, frags, lurch=(int(what[1]), int(what[2]) / 1000))
     if what[0] == "crawl":
         clock(init, frags, speed=float(what[1]), cpu=float(what[2]) if len(what) > 2 else 0.0)
     if what[0] == "die-after":

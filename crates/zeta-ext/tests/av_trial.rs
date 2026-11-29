@@ -1532,6 +1532,19 @@ async fn served_as(
     passes: usize,
     with_sound: bool,
 ) -> Served {
+    served_flagged(stage, asked, seconds, passes, with_sound, None).await
+}
+
+/// As [`served_as`], every `flag_every`-th packet of the picture's PID (256) flagged as
+/// damaged in reception, when given: the service's filter drops them and says so.
+async fn served_flagged(
+    stage: AvDecodeStage,
+    asked: Option<serde_json::Value>,
+    seconds: u32,
+    passes: usize,
+    with_sound: bool,
+    flag_every: Option<usize>,
+) -> Served {
     let bus = Arc::new(StreamBus::new(4096));
     let source = SourceId("tv-test".into());
     let prov = Provenance {
@@ -1605,16 +1618,42 @@ async fn served_as(
     });
     // The multiplex, spread evenly over the time: the stand-ins read their input away and
     // keep their own time, until it ends.
-    let packets: Vec<&[u8]> = MULTIPLEX
+    let mut picture_packets = 0;
+    let owned: Vec<Vec<u8>> = MULTIPLEX
         .chunks(188)
         .cycle()
         .take(MULTIPLEX.len() / 188 * passes)
+        .map(|p| {
+            let mut p = p.to_vec();
+            if u16::from_be_bytes([p[1] & 0x1f, p[2]]) == 256 {
+                picture_packets += 1;
+                if flag_every.is_some_and(|n| picture_packets % n == 0) {
+                    p[1] |= 0x80;
+                }
+            }
+            p
+        })
         .collect();
+    let packets: Vec<&[u8]> = owned.iter().map(Vec::as_slice).collect();
     // In 5 ms slots, as a live source feeds: input wins the feed loop's wait every few ms.
+    // (At least a packet a slot, so a short multiplex ends before the time does; a damaged
+    // one is spread over the whole time, so that its damage lasts as long.)
     let slots = seconds as usize * 200;
     let start = tokio::time::Instant::now();
-    for (k, slot) in packets.chunks(packets.len().div_ceil(slots)).enumerate() {
+    let per_slot = packets.len().div_ceil(slots);
+    let spread = flag_every.is_some();
+    let slots: Vec<&[&[u8]]> = if spread {
+        (0..slots)
+            .map(|k| &packets[k * packets.len() / slots..(k + 1) * packets.len() / slots])
+            .collect()
+    } else {
+        packets.chunks(per_slot).collect()
+    };
+    for (k, slot) in slots.into_iter().enumerate() {
         tokio::time::sleep_until(start + Duration::from_millis(5) * k as u32).await;
+        if slot.is_empty() {
+            continue;
+        }
         bus.publish(Frame::new(
             mux.clone(),
             prov.clone(),
@@ -2403,6 +2442,10 @@ async fn a_slow_picture_steps_down_and_says_why() {
     );
     let stepped = run.picture_events_of("stepped");
     assert_eq!(stepped.len(), 1, "{:?}", run.events);
+    assert!(
+        !run.notes.iter().any(|n| n.get("reception").is_some()),
+        "the input was clean"
+    );
     assert_eq!(
         (stepped[0].0.as_str(), stepped[0].1.as_str()),
         ("x264", "half")
@@ -2445,11 +2488,10 @@ async fn a_held_rate_drops_pictures_and_says_so() {
         ),
         "{notes:?}"
     );
-    assert!(
-        !run.picture_events_of("held").is_empty(),
-        "{:?}",
-        run.events
-    );
+    // Said once when it began, not every few seconds while it lasts.
+    assert_eq!(run.picture_events_of("held").len(), 1, "{:?}", run.events);
+    let held_notes = notes.iter().filter(|n| n.contains("held")).count();
+    assert_eq!(held_notes, 1, "{notes:?}");
     assert!(run.picture_events_of("stepped").is_empty());
     assert!(run.picture_events_of("moved").is_empty());
     assert_eq!(fake.runs().len(), 1, "{:#?}", fake.runs());
@@ -2612,4 +2654,92 @@ async fn a_move_off_a_card_another_service_just_joined_finds_the_card_full() {
     let card = pipeline(&t.record(), "vaapi", Some(AMD)).full_at;
     assert_eq!(card, Some(1), "full at the one service left on it");
     assert_eq!(first.sound_breaks(), 0);
+}
+
+/// The most pieces the key gate held back in a run (`picture_held_to_key`).
+fn held_to_key(run: &Served) -> u64 {
+    run.notes
+        .iter()
+        .filter_map(|n| n.get("picture_held_to_key")?.as_u64())
+        .max()
+        .unwrap_or(0)
+}
+
+/// A picture whose program stalls 600 ms once a second (`lurch`): its late pieces are let go
+/// and the key gate holds the rest to the next key. The input is clean, so those seconds are
+/// load, judged: it steps down.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_gate_that_holds_after_late_pieces_on_clean_input_steps_down() {
+    let fake = Fake::new();
+    fake.behave("libx264@1 lurch 25 600\nlibx264 clock\nmjpeg clock\n");
+    let stage = untried_stage(&fake, &["jpeg", "x264"], &["x264"], PictureRetry::default());
+    let run = served(stage, None, 15).await;
+    assert_eq!(run.ended, Ok(()), "{:?}", run.notes);
+    assert!(held_to_key(&run) > 0, "the gate held: {:?}", run.notes);
+    assert!(
+        !run.notes.iter().any(|n| n.get("reception").is_some()),
+        "{:?}",
+        run.notes
+    );
+    assert_eq!(
+        run.picture_events_of("stepped").len(),
+        1,
+        "{:?}",
+        run.events
+    );
+    assert_eq!(run.sound_breaks(), 0);
+}
+
+/// The same lurching picture, its input damaged in reception all along (one picture packet
+/// in ten flagged): the key gate holds as before, but after damage, so no second is judged
+/// and nothing steps down. The context says the reception is damaged.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_gate_that_holds_after_damaged_input_steps_nothing_down() {
+    let fake = Fake::new();
+    fake.behave("libx264@1 lurch 25 600\nlibx264 clock\nmjpeg clock\n");
+    let stage = untried_stage(&fake, &["jpeg", "x264"], &["x264"], PictureRetry::default());
+    let run = served_flagged(stage, None, 15, 1, true, Some(10)).await;
+    assert_eq!(run.ended, Ok(()), "{:?}", run.notes);
+    assert!(
+        run.notes
+            .iter()
+            .any(|n| n.get("reception") == Some(&"damaged".into())),
+        "{:?}",
+        run.notes
+    );
+    assert!(held_to_key(&run) > 0, "the gate held: {:?}", run.notes);
+    assert!(
+        run.picture_events_of("stepped").is_empty(),
+        "{:?}\n{:?}",
+        run.events,
+        run.notes
+    );
+    assert_eq!(run.placed(), [("x264".to_string(), "full".to_string())]);
+    assert_eq!(fake.runs().len(), 1, "{:#?}", fake.runs());
+}
+
+/// A held picture that catches up says so no more once it has kept real time for the window:
+/// the words go (it is on its first row at the full rate again).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_held_picture_that_catches_up_says_so_no_more() {
+    let fake = Fake::new();
+    fake.behave("libx264 crawl-then 9500 0.5\nmjpeg clock\n");
+    let stage = untried_stage(&fake, &["jpeg", "x264"], &[], PictureRetry::default());
+    let held = serde_json::json!({"width": 640, "rate": "full", "pipeline": "x264"});
+    let run = served_flagged(stage, Some(held), 20, 1, true, None).await;
+    assert_eq!(run.ended, Ok(()), "{:?}", run.notes);
+    let said: Vec<&serde_json::Value> = run.notes.iter().filter_map(|n| n.get("picture")).collect();
+    assert!(
+        said.first()
+            .and_then(|n| n.as_str())
+            .is_some_and(|n| n.contains("held, dropping")),
+        "{said:?}"
+    );
+    assert_eq!(
+        said.last(),
+        Some(&&serde_json::Value::Null),
+        "the words went: {said:?}"
+    );
+    assert_eq!(run.picture_events_of("held").len(), 1, "{:?}", run.events);
+    assert_eq!(fake.runs().len(), 1);
 }

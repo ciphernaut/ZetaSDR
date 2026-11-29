@@ -1495,7 +1495,7 @@ async fn a_clean_stream_never_overflows_the_picture_inbox() {
     }
 }
 
-/// A damaged multiplex makes pictures go missing however fast the host is: ten seconds of
+/// A damaged multiplex makes pictures go missing however fast the host is: eight seconds of
 /// the picture's packets all flagged (dropped by the service's filter, each frame's loss
 /// marked) with the picture program idle step nothing down. The context says the reception
 /// is damaged and the pictures missing; the picture stays on its row at the full rate.
@@ -1506,9 +1506,10 @@ async fn damaged_reception_steps_nothing_down() {
     }
     let (mut mux, _) = leading_multiplex(Duration::from_millis(300), 20);
     let packets = mux.len() / 188;
-    // Seconds 5 to 15 of the 20: every picture packet flagged.
+    // Seconds 5 to 13 of the 20: every picture packet flagged (then seven clean seconds,
+    // past the stage's reception hold, before the input ends).
     for (i, p) in mux.chunks_mut(188).enumerate() {
-        if (packets / 4..packets * 3 / 4).contains(&i) && pid_of(p) == PICTURE_PID {
+        if (packets / 4..packets * 13 / 20).contains(&i) && pid_of(p) == PICTURE_PID {
             p[1] |= 0x80;
         }
     }

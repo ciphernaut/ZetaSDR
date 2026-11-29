@@ -1598,8 +1598,8 @@ fn nullable_picture(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
             "rate": { "type": ["string", "null"], "enum": ["full", "half", "keys", "off", null] },
             "pipeline": { "type": ["string", "null"] }
         },
-        "required": ["width", "rate", "pipeline"],
-        "description": "`kind: service` only: its picture's width in pixels, rate (`full`, `half`: every second frame, `keys`: key frames only, `off`: no picture; held at that, or `null`: the full rate, stepped down when the host cannot keep it) and pipeline (a row of the decoder's `av` file, held to it, or `null`: placed by the node); `null` is 640 pixels wide, its rate and pipeline the node's."
+        "required": ["width"],
+        "description": "`kind: service` only: its picture's width in pixels; `rate` only to hold it (`full`, `half`: every second frame, `keys`: key frames only, `off`: no picture), else absent or `null`: the full rate, stepped down when the host cannot keep it; `pipeline` only to hold it to a row of the decoder's `av` file, else absent or `null`: placed by the node. `null` is 640 pixels wide, its rate and pipeline the node's."
     })
 }
 
@@ -2005,6 +2005,7 @@ pub enum ServiceSelector {
 #[serde(deny_unknown_fields)]
 pub struct ServicePicture {
     pub width: u16,
+    // `rate` and `pipeline` may be left out (`nullable_picture` requires `width` alone).
     /// The rate it is held at; `None` is the full rate, stepped down when the host cannot
     /// keep it (spec 5.6).
     #[serde(default)]

@@ -40,7 +40,7 @@ mod programs;
 
 use crate::av_rows::{Step, picture_args};
 use crate::av_trial::{AvTrials, Choice, Running, TrialsHandle, device_lost};
-use crate::follow::{BEHIND, Follower, Move, REAL_TIME};
+use crate::follow::{Follower, Move, REAL_TIME};
 use crate::pacer::{Counts, HOLD, PICTURE_AHEAD, Pacer, SharedPacer};
 use crate::proc;
 use async_trait::async_trait;
@@ -133,9 +133,16 @@ const TICK: Duration = Duration::from_secs(1);
 /// A picture of which none has been published for this long is missing
 /// (`picture_missing`).
 const MISSING_AFTER: Duration = Duration::from_secs(4);
-/// How long after its input last showed damage a service's reception counts as damaged: a
-/// decoder that lost part of a picture waits for the next key one.
-const RECEPTION_HOLD: Duration = Duration::from_secs(3);
+/// The window the picture's `ratio` is judged over ([`meter::Meter::ratio`]): long enough
+/// that half rate's 12 or 13 pictures a second, or a key picture every second or two, read as
+/// real time; short enough that a picture that stops is behind within a second.
+const WINDOW: Duration = Duration::from_secs(4);
+/// How long after its input last showed damage a service's reception counts as damaged, and
+/// a second is not judged: that second and the three before it (the window), as a decoder
+/// that lost part of a picture waits for the next key one and the key gate after it.
+const RECEPTION_HOLD: Duration = WINDOW;
+/// How often at most a picture that cannot keep up where it is held says so again.
+const HELD_SAID_EVERY: Duration = Duration::from_secs(60);
 
 impl AvDecodeStage {
     fn with(rows: Rows) -> Self {
@@ -281,8 +288,6 @@ enum Wake {
 /// What the picture's load was measured from at the last tick.
 struct Gauge {
     at: Instant,
-    /// The media nanoseconds published so far.
-    media_ns: u64,
     /// The picture program's pid and its CPU ticks.
     ticks: Option<(u32, u64)>,
     /// The input's damage so far, and when it last grew.
@@ -341,6 +346,8 @@ struct Life {
     trials_seen: u64,
     /// How long it has kept real time without a break.
     on_time: Duration,
+    /// When it last said it cannot keep up where it is (an event, and the note).
+    held_said: Option<Instant>,
     /// The `picture_missing` and `reception` notes, as last written.
     missing: bool,
     reception: bool,
@@ -391,7 +398,6 @@ impl Life {
             follower,
             gauge: Gauge {
                 at: now,
-                media_ns: 0,
                 ticks: None,
                 damage: 0,
                 damaged_at: None,
@@ -400,6 +406,7 @@ impl Life {
             load_left: Vec::new(),
             up_from: None,
             on_time: Duration::ZERO,
+            held_said: None,
             missing: false,
             reception: false,
         }
@@ -738,9 +745,8 @@ impl Life {
             .saturating_duration_since(self.gauge.at)
             .as_secs_f64()
             .max(1e-3);
-        let (media, last_out) = service.meter.read();
-        let ratio = media.saturating_sub(self.gauge.media_ns) as f64 / 1e9 / wall;
-        self.gauge.media_ns = media;
+        let (_, last_out) = service.meter.read();
+        let ratio = service.meter.ratio(now, WINDOW);
         self.gauge.at = now;
         let pid = programs.picture_pid();
         let ticks = pid.and_then(proc::tree_cpu_ticks);
@@ -767,53 +773,57 @@ impl Life {
         self.note_flags(missing, damaged);
         self.better(service, programs).await;
         let running = programs.has_picture() && self.restart_at.is_none() && !self.waiting;
-        let kept = format!("{} kept {ratio:.2} of real time", self.place());
+        let place = self.place();
         let Some(f) = self.follower.as_mut() else {
             return;
         };
-        if !running || damaged {
+        // Which seconds are judged (R18): not while the picture is down, and not while the
+        // input showed damage within RECEPTION_HOLD (this second or the three before it):
+        // pictures then go missing, and the key gate holds after the gap, however fast the
+        // host is. A gate that holds with the input clean (late pieces let go under load)
+        // is load, and its seconds are judged. Nor a window with too little in it to tell.
+        let Some(ratio) = ratio.filter(|_| running && !damaged) else {
             f.unjudged(now);
             return;
-        }
-        let mv = f.observe(now, ratio, load);
+        };
+        let kept = format!("{place} kept {ratio:.2} of real time");
+        let mut mv = f.observe(now, ratio, load);
         if ratio >= REAL_TIME {
             self.on_time += TICK;
         } else {
             self.on_time = Duration::ZERO;
         }
-        match mv {
-            Move::Stay => {
-                // A held picture that caught up says so no more.
-                if self.on_time >= BEHIND
-                    && self
-                        .trouble
-                        .as_deref()
-                        .is_some_and(|t| t.starts_with("held"))
-                {
-                    self.trouble = None;
-                }
-            }
-            Move::Held => {
-                let words = format!("held, dropping pictures ({ratio:.2} of real time)");
-                self.event(service, "held", Some(&words));
-                self.trouble = Some(words);
-            }
-            Move::Step(rate) => {
-                let mut step = self.step.clone();
-                step.rate = rate;
-                let run = picture_run(&service.av, &self.choice, &self.codec, &step, &self.outputs);
-                let made = run.is_ok();
-                if let Some(f) = self.follower.as_mut() {
-                    f.moved(now, false, made);
-                }
-                match run {
-                    Ok(run) => {
-                        let to = (self.choice.clone(), run, step);
-                        self.relocate(service, programs, to, kept, "stepped").await;
+        // A picture that cannot keep up where it is says so no more once it has kept real
+        // time for the window.
+        if self.on_time >= WINDOW && self.trouble.is_some() {
+            self.trouble = None;
+            self.held_said = None;
+        }
+        if let Move::Step(rate) = &mv {
+            let mut step = self.step.clone();
+            step.rate = rate.clone();
+            match picture_run(&service.av, &self.choice, &self.codec, &step, &self.outputs) {
+                Ok(run) => {
+                    if let Some(f) = self.follower.as_mut() {
+                        f.moved(now, false, true);
                     }
-                    Err(e) => eprintln!("[av_decode] picture: no step down: {e}"),
+                    let to = (self.choice.clone(), run, step);
+                    self.relocate(service, programs, to, kept, "stepped").await;
+                    self.compose(service);
+                    return;
+                }
+                // A step whose arguments cannot be made: on to the row move instead.
+                Err(e) => {
+                    eprintln!("[av_decode] picture: no step down: {e}");
+                    if let Some(f) = self.follower.as_mut() {
+                        mv = f.step_failed();
+                    }
                 }
             }
+        }
+        match mv {
+            Move::Stay | Move::Step(_) => {}
+            Move::Held => self.cannot_keep(service, now, &kept, ratio),
             Move::Row { .. } => self.cheaper(service, programs, now, kept).await,
             Move::Up { row, rate } => self.upward(service, programs, now, row, rate).await,
             Move::Back { row, rate } => {
@@ -822,6 +832,28 @@ impl Life {
             }
         }
         self.compose(service);
+    }
+
+    /// The picture cannot keep up where it is, held or with no cheaper row: said (an event,
+    /// and the words after its row and step) when that begins, and again at most every
+    /// [`HELD_SAID_EVERY`] while it lasts, with the window's ratio.
+    fn cannot_keep(&mut self, service: &Service, now: Instant, kept: &str, ratio: f64) {
+        if self.trouble.is_some()
+            && self
+                .held_said
+                .is_some_and(|t| now.saturating_duration_since(t) < HELD_SAID_EVERY)
+        {
+            return;
+        }
+        let floor = !self.named && self.follower.as_ref().is_some_and(Follower::at_floor);
+        let words = if floor {
+            format!("no cheaper row, dropping pictures ({kept})")
+        } else {
+            format!("held, dropping pictures ({ratio:.2} of real time)")
+        };
+        self.event(service, "held", Some(&words));
+        self.trouble = Some(words);
+        self.held_said = Some(now);
     }
 
     /// Behind at its lowest step: to the first row in the order the trials measured cheaper
@@ -859,9 +891,8 @@ impl Life {
         };
         let Some((next, run)) = found else {
             f.moved(now, false, false);
-            let words = format!("no cheaper row, dropping pictures ({kept})");
-            self.trouble = Some(words.clone());
-            self.event(service, "held", Some(&words));
+            let ratio = service.meter.ratio(now, WINDOW).unwrap_or(0.0);
+            self.cannot_keep(service, now, &kept, ratio);
             return;
         };
         f.now_on(&next.row);

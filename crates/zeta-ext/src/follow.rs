@@ -3,19 +3,22 @@
 //! measured cheaper, and tries upward again once it has room. [`Follower`] decides; the
 //! stage measures and moves.
 //!
-//! Each second the stage gives it what the picture did over the last one: `ratio`, the
-//! media time of pictures published per wall second, and `load`, the picture program's CPU
-//! over that second as a share of one core. A second the stage cannot judge (its input was
+//! Each second the stage gives it what the picture did: `ratio`, the media time of pictures
+//! published per wall second over the stage's window (a few seconds, so that half rate's
+//! 12 or 13 pictures a second, or one key picture every second or two, read as real time),
+//! and `load`, the picture program's CPU over the last second as a share of one core. A second the stage cannot judge (its input was
 //! damaged, so pictures went missing however fast the host is) is given as
 //! [`Follower::unjudged`]: it counts neither way.
 //!
 //! - Under real time ([`REAL_TIME`]) for [`BEHIND`]: the next step down; at key pictures
 //!   only, a cheaper row ([`Move::Row`]); when the stage finds none
-//!   ([`Follower::moved`] not `ok`), it stays where it is from then on.
+//!   ([`Follower::moved`] not `ok`), it stays where it is from then on, and says so when it
+//!   falls behind there ([`Move::Held`]). A step whose arguments cannot be made goes on to the
+//!   row move ([`Follower::step_failed`]).
 //! - On time with the program under half a core ([`HALF_LOAD`]) for [`TRY_UP_AFTER`]: back
 //!   to the place before the last move down ([`Move::Up`]). An Up that falls behind for
-//!   [`BEHIND`] while on trial ([`UP_TRIAL`] after it settled) is undone ([`Move::Back`]),
-//!   and no Up is tried again for [`RETRY_UP_AFTER`].
+//!   [`BEHIND`] while on trial (within [`UP_TRIAL`] of it) is undone ([`Move::Back`]), and
+//!   no Up is tried again for [`RETRY_UP_AFTER`].
 //! - Each move restarts the picture program, which takes a while to give pictures again:
 //!   the first [`SETTLE`] after a start or a move are not judged.
 //! - A held rate (`picture.rate`) never steps and a held row (`picture.pipeline`) never
@@ -34,8 +37,9 @@ pub const RETRY_UP_AFTER: Duration = Duration::from_secs(600);
 /// How long after a start or a move the picture is not judged: its new program reads its
 /// input's first second before its first picture, which then waits its turn behind the sound.
 pub const SETTLE: Duration = Duration::from_secs(5);
-/// How long an Up stays on trial once it settled.
-pub const UP_TRIAL: Duration = Duration::from_secs(6);
+/// How long after it an Up is on trial: one that falls behind within it is undone, and
+/// waits [`RETRY_UP_AFTER`] (so a picture never swings up and down every minute or so).
+pub const UP_TRIAL: Duration = TRY_UP_AFTER;
 /// The share of real time below which a second is behind.
 pub const REAL_TIME: f64 = 0.97;
 /// The program's load (CPU over a second, one core being 1) under which it has room to try
@@ -115,6 +119,8 @@ pub struct Follower {
     no_up_before: Option<Instant>,
     /// No cheaper row was found: it stays at its lowest step.
     floor: bool,
+    /// A step down could not be made on this row (its arguments): the next move is a row.
+    steps_blocked: bool,
 }
 
 impl Follower {
@@ -135,6 +141,7 @@ impl Follower {
             came_from: None,
             no_up_before: None,
             floor: false,
+            steps_blocked: false,
         }
     }
 
@@ -212,7 +219,9 @@ impl Follower {
     /// Behind for [`BEHIND`]: undo an Up on trial, else the next step down, else a cheaper
     /// row.
     fn down(&mut self, now: Instant) -> Move {
-        let on_trial = self.up_at.is_some_and(|at| now <= at + SETTLE + UP_TRIAL);
+        let on_trial = self
+            .up_at
+            .is_some_and(|at| now.saturating_duration_since(at) <= UP_TRIAL);
         let came_from = self.came_from.take();
         self.up_at = None;
         if on_trial && let Some(place) = came_from {
@@ -227,21 +236,35 @@ impl Follower {
             rate: self.rate.clone(),
         };
         if !self.held_rate
+            && !self.steps_blocked
             && let Some(rate) = below(&self.rate)
         {
             self.pending = Some(Pending::Down(here));
             return Move::Step(rate);
         }
-        if self.held_row {
+        self.row_or_held()
+    }
+
+    /// Nothing left to step: a cheaper row, unless the row is held or none was found.
+    fn row_or_held(&mut self) -> Move {
+        if self.held_row || self.floor {
             return Move::Held;
-        }
-        if self.floor {
-            return Move::Stay;
         }
         self.pending = Some(Pending::Row);
         Move::Row {
             cheaper_than: self.row.clone(),
         }
+    }
+
+    /// The [`Move::Step`] given could not be made (its arguments): no step is tried on this
+    /// row again, and what comes instead is the move to give now (a cheaper row, or
+    /// [`Move::Held`]).
+    pub fn step_failed(&mut self) -> Move {
+        if matches!(self.pending, Some(Pending::Down(_))) {
+            self.pending = None;
+        }
+        self.steps_blocked = true;
+        self.row_or_held()
     }
 
     /// On time with room for [`TRY_UP_AFTER`]: back to the place before the last move down.
@@ -280,11 +303,15 @@ impl Follower {
                 if !self.held_rate {
                     self.rate = PictureRate::Full;
                 }
+                self.steps_blocked = false;
             }
             (Pending::Row, false) => self.floor = true,
             (Pending::Up(to), true) => {
                 // Kept while it is on trial, so that an Up that falls behind goes back there.
                 self.came_from = Some(here);
+                if to.row != self.row {
+                    self.steps_blocked = false;
+                }
                 self.row = to.row;
                 self.rate = to.rate;
                 self.floor = false;
@@ -335,6 +362,7 @@ impl Follower {
         self.downs.clear();
         self.pending = None;
         self.floor = false;
+        self.steps_blocked = false;
         self.up_at = None;
         self.came_from = None;
         self.restarted(now);
@@ -512,7 +540,10 @@ mod tests {
         // The stage found no row measured cheaper: it stays, and asks no more.
         f.moved(c.now(), false, false);
         assert!(f.at_floor());
-        assert_eq!(c.run(&mut f, 30, 0.6, 0.9), []);
+        // It asks no more, and says it cannot keep up there each time it falls behind.
+        let moves = c.run(&mut f, 30, 0.6, 0.9);
+        assert_eq!(moves.len(), 10);
+        assert!(moves.iter().all(|m| *m == Move::Held), "{moves:?}");
         assert_eq!((f.row(), f.rate()), ("x264", &PictureRate::Keys));
     }
 
@@ -636,7 +667,7 @@ mod tests {
         // Behind on jpeg too, with no cheaper row: it stays at full.
         assert_eq!(c.run(&mut f, 3, 0.6, 0.9).len(), 1);
         f.moved(c.now(), false, false);
-        assert_eq!(c.run(&mut f, 30, 0.6, 0.9), []);
+        assert!(c.run(&mut f, 30, 0.6, 0.9).iter().all(|m| *m == Move::Held));
         assert_eq!(f.rate(), &PictureRate::Full);
     }
 
@@ -683,5 +714,164 @@ mod tests {
         assert_eq!((f.row(), f.rate()), ("jpeg", &PictureRate::Half));
         c.settled(&mut f);
         assert_eq!(c.run(&mut f, 200, 1.0, 0.1), []);
+    }
+}
+
+#[cfg(test)]
+mod more_tests {
+    use super::*;
+
+    const S: Duration = Duration::from_secs(1);
+
+    /// A follower settled at half rate after one step down, its clock at `t` (seconds after
+    /// its creation), and the clock's start.
+    fn at_half() -> (Follower, Instant, u64) {
+        let t0 = Instant::now();
+        let mut f = Follower::new("x264", PictureRate::Full, false, false);
+        let mut t = 0;
+        let see = |f: &mut Follower, t: &mut u64, r: f64, l: f64| {
+            *t += 1;
+            f.observe(t0 + S * *t as u32, r, l)
+        };
+        for _ in 0..5 {
+            see(&mut f, &mut t, 1.0, 0.9);
+        }
+        let mut moved = Move::Stay;
+        while moved == Move::Stay {
+            moved = see(&mut f, &mut t, 0.5, 0.9);
+        }
+        assert_eq!(moved, Move::Step(PictureRate::Half));
+        f.moved(t0 + S * t as u32, false, true);
+        (f, t0, t)
+    }
+
+    /// Observations `from..to` seconds of `ratio(second)` and `load`: the moves made.
+    fn feed(
+        f: &mut Follower,
+        t0: Instant,
+        t: &mut u64,
+        n: u64,
+        ratio: impl Fn(u64) -> f64,
+        load: f64,
+    ) -> Vec<(u64, Move)> {
+        let mut moves = Vec::new();
+        for _ in 0..n {
+            *t += 1;
+            let m = f.observe(t0 + S * *t as u32, ratio(*t), load);
+            if m != Move::Stay {
+                moves.push((*t, m));
+            }
+        }
+        moves
+    }
+
+    #[test]
+    fn a_window_of_alternating_seconds_is_on_time_and_tries_up_after_a_minute() {
+        // Half rate at 25 a second: 12 or 13 pictures a second, 0.96 and 1.04 by turns per
+        // second; the stage's window gives the mean, a hair either side of 1.
+        let (mut f, t0, mut t) = at_half();
+        let windowed = |s: u64| if s.is_multiple_of(2) { 0.99 } else { 1.01 };
+        let moves = feed(&mut f, t0, &mut t, SETTLE.as_secs() + 61, windowed, 0.3);
+        assert_eq!(moves.len(), 1, "{moves:?}");
+        assert_eq!(
+            moves[0].1,
+            Move::Up {
+                row: None,
+                rate: PictureRate::Full
+            }
+        );
+        // Unwindowed seconds of 0.96 would have reset the minute each time: no Up.
+        let (mut f, t0, mut t) = at_half();
+        let raw = |s: u64| if s.is_multiple_of(2) { 0.96 } else { 1.04 };
+        assert_eq!(feed(&mut f, t0, &mut t, 200, raw, 0.3), []);
+    }
+
+    #[test]
+    fn a_key_every_second_or_two_is_on_time_over_the_window() {
+        // At key pictures only, a key every 1.5 s: the window's ratio stays within a few
+        // per cent of 1 (the stage anchors it on the publishes), never behind; an Up after a
+        // minute.
+        let t0 = Instant::now();
+        let mut f = Follower::new("x264", PictureRate::Keys, false, false);
+        let mut t = 0;
+        let windowed = |s: u64| [1.0, 0.98, 1.02][(s % 3) as usize];
+        let moves = feed(&mut f, t0, &mut t, 300, windowed, 0.2);
+        assert_eq!(moves, [], "no move down, and nothing above to go up to");
+        assert_eq!(f.rate(), &PictureRate::Keys);
+    }
+
+    /// An Up made at `t`, then on time until `behind_at` seconds after it, then behind.
+    fn up_then_behind(behind_at: u64) -> (Move, Follower, Instant, u64) {
+        let (mut f, t0, mut t) = at_half();
+        let ups = feed(&mut f, t0, &mut t, SETTLE.as_secs() + 61, |_| 1.0, 0.3);
+        assert_eq!(ups.len(), 1);
+        f.moved(t0 + S * t as u32, true, true);
+        let up_at = t;
+        // On time (and loaded, so no further Up) to just before the fall.
+        feed(
+            &mut f,
+            t0,
+            &mut t,
+            behind_at - BEHIND.as_secs(),
+            |_| 1.0,
+            0.9,
+        );
+        let moves = feed(&mut f, t0, &mut t, BEHIND.as_secs(), |_| 0.5, 0.9);
+        assert_eq!(t - up_at, behind_at);
+        assert_eq!(moves.len(), 1, "{moves:?}");
+        (moves[0].1.clone(), f, t0, t)
+    }
+
+    #[test]
+    fn an_up_that_falls_behind_within_a_minute_is_undone_and_waits_ten_minutes() {
+        for behind_at in [20, 59] {
+            let (m, mut f, t0, mut t) = up_then_behind(behind_at);
+            assert_eq!(
+                m,
+                Move::Back {
+                    row: None,
+                    rate: PictureRate::Half
+                },
+                "behind {behind_at} s after the Up"
+            );
+            f.moved(t0 + S * t as u32, false, true);
+            // Ten minutes on time with room: no Up before they are over.
+            let moves = feed(
+                &mut f,
+                t0,
+                &mut t,
+                RETRY_UP_AFTER.as_secs() - 5,
+                |_| 1.0,
+                0.3,
+            );
+            assert_eq!(moves, [], "behind {behind_at} s after the Up");
+        }
+        // Past the minute it is an ordinary step down, and no wait follows.
+        let (m, mut f, t0, mut t) = up_then_behind(61);
+        assert_eq!(m, Move::Step(PictureRate::Half));
+        f.moved(t0 + S * t as u32, false, true);
+        let moves = feed(&mut f, t0, &mut t, SETTLE.as_secs() + 61, |_| 1.0, 0.3);
+        assert_eq!(moves.len(), 1, "{moves:?}");
+    }
+
+    #[test]
+    fn a_step_that_cannot_be_made_goes_on_to_a_row() {
+        let t0 = Instant::now();
+        let mut f = Follower::new("x264", PictureRate::Full, false, false);
+        let mut t = 0;
+        feed(&mut f, t0, &mut t, SETTLE.as_secs(), |_| 1.0, 0.9);
+        let moves = feed(&mut f, t0, &mut t, 3, |_| 0.5, 0.9);
+        assert_eq!(moves[0].1, Move::Step(PictureRate::Half));
+        assert_eq!(
+            f.step_failed(),
+            Move::Row {
+                cheaper_than: "x264".into()
+            }
+        );
+        f.moved(t0 + S * t as u32, false, false);
+        // No step is asked for again: behind, it says it is held at its floor.
+        let moves = feed(&mut f, t0, &mut t, 9, |_| 0.5, 0.9);
+        assert!(moves.iter().all(|(_, m)| *m == Move::Held), "{moves:?}");
+        assert_eq!(f.rate(), &PictureRate::Full);
     }
 }

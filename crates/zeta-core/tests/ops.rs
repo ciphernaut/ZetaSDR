@@ -596,7 +596,7 @@ fn every_op_variant_denies_unknown_fields_and_requires_all() {
 /// written only on a transient job's record, and `held` only on a held job's, for the
 /// same reason. The host record's pipelines and notes leave out what they have not (a
 /// CPU row's `device`, an `ok` row's `reason`), so the record reads as spec 5.7's.
-const OPTIONAL_MEMBERS: [(&str, &str); 9] = [
+const OPTIONAL_MEMBERS: [(&str, &str); 11] = [
     (".$defs.JobRecord", "replay"),
     (".$defs.JobRecord", "transient"),
     (".$defs.JobRecord", "held"),
@@ -607,6 +607,9 @@ const OPTIONAL_MEMBERS: [(&str, &str); 9] = [
     (".$defs.PipelineRecord", "full_at"),
     // `host`'s `av` holds the record inline (a nullable object).
     (".$defs.HostRecord.properties.av", "notes"),
+    // A service's picture: a rate or a row is given only to hold it (ruling R19).
+    (".properties.picture", "rate"),
+    (".properties.picture", "pipeline"),
 ];
 
 /// Every object schema with properties, anywhere under `v` (including `$defs`),
@@ -1476,6 +1479,46 @@ fn job_attach_schema_has_a_nullable_language() {
     assert!(serde_json::from_value::<Op>(missing).is_err());
     assert!(JobKind::Transcribe.attachable());
     assert!(!JobKind::WfmDemod.attachable());
+}
+
+/// A service picture of a width alone is accepted, by the schema and by the op, and holds
+/// neither its rate nor its row; a rate given is held.
+#[test]
+fn a_service_picture_of_a_width_alone_holds_nothing() {
+    let attach = |picture: serde_json::Value| {
+        serde_json::json!({
+            "op": "job_attach", "kind": "service", "job": "nope", "language": null,
+            "stream": null, "service": 1, "sound": null, "picture": picture
+        })
+    };
+    let validator = jsonschema::validator_for(&schema()["op"]).unwrap();
+    for picture in [
+        serde_json::json!({"width": 640}),
+        serde_json::json!({"width": 640, "rate": null, "pipeline": null}),
+        serde_json::json!({"width": 640, "rate": "half"}),
+    ] {
+        let op = attach(picture.clone());
+        assert!(
+            validator.is_valid(&op),
+            "{picture}: {:?}",
+            validator
+                .iter_errors(&op)
+                .map(|e| e.to_string())
+                .collect::<Vec<_>>()
+        );
+        let Op::JobAttach {
+            picture: Some(p), ..
+        } = serde_json::from_value::<Op>(op).unwrap()
+        else {
+            panic!("{picture}: a service picture");
+        };
+        let held = picture.get("rate").is_some_and(|r| !r.is_null());
+        assert_eq!(p.rate.is_some(), held, "{picture}");
+        assert_eq!(p.pipeline, None);
+        assert_eq!(p.width, 640);
+    }
+    // A width is still needed.
+    assert!(!validator.is_valid(&attach(serde_json::json!({"rate": "half"}))));
 }
 
 /// A service attach whose `picture` names `pipeline`, on a job that does not exist.
