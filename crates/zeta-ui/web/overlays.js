@@ -192,7 +192,8 @@
 //         row) and to the moment it was raised (it keeps its column as time goes on); only
 //         its placement along time follows `time_flow`: placeX puts it on the side wf names,
 //         and when the policy changes (wf.onFlow) every ribbon goes to the new side. Removed
-//         when it leaves the oldest edge or RIBBON_TTL_MS after it was last refreshed.
+//         when it leaves the oldest edge (a layer with no size has none) or RIBBON_TTL_MS
+//         after it was last refreshed.
 //         When the layer gets or changes its size every ribbon's width limit is set again
 //         (relimitRibbons). The same text and class still at the newest edge is
 //         refreshed with a ×N count instead of drawn again. `top` is the ribbon's centre line
@@ -2239,7 +2240,9 @@ class Overlays {
     this.ribbons = this.ribbons.filter((r) => {
       if (r.held?.()) return true;
       r.off += shift;
-      if (r.off > width) {
+      // A layer with no size (the map shown) has no oldest edge to leave: its ribbons wait
+      // for it to be sized again (relimitRibbons).
+      if (width > 0 && r.off > width) {
         r.el.remove();
         return false;
       }
