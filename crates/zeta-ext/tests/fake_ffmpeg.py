@@ -34,9 +34,10 @@ Usage: fake_ffmpeg.py ME [ARGS...], ME being the path the shell script was run a
     mute             reads its stdin away and writes nothing at all until it ends: a program
                      that runs and shows nothing.
     fed PID          as clock, but it writes pictures only while packets of PID reach its
-                     stdin (none for half a second: it stops, and goes on, its decode times
-                     on the wall clock again, when they come): a program that shows what it
-                     is fed, as a real one does.
+                     stdin in clear (none for LULL ms, 500 unless given after PID: it stops,
+                     and goes on, its decode times on the wall clock again, when they come;
+                     a scrambled packet is none): a program that shows what it is fed, as a
+                     real one does.
     start-late MS    as clock, but its init and first fragment only MS ms after it starts: a
                      program slow to start (a loaded host, a long probe).
     crawl-then MS SPEED  crawl at SPEED for MS ms, then as clock from there (its decode
@@ -222,9 +223,9 @@ def sound(args):
     os._exit(0)
 
 
-def fed_by(pid):
-    """Reads stdin away in transport packets: (an event set when it ends, whether a packet
-    of `pid` came within the last half second)."""
+def fed_by(pid, lull=0.5):
+    """Reads stdin away in transport packets: (an event set when it ends, whether a clear
+    packet of `pid` came within the last `lull` seconds)."""
     ended = threading.Event()
     last = [0.0]
 
@@ -237,13 +238,13 @@ def fed_by(pid):
             buf += data
             whole = len(buf) // 188 * 188
             for at in range(0, whole, 188):
-                if ((buf[at + 1] & 0x1f) << 8 | buf[at + 2]) == pid:
+                if ((buf[at + 1] & 0x1f) << 8 | buf[at + 2]) == pid and not buf[at + 3] & 0xc0:
                     last[0] = time.time()
             buf = buf[whole:]
         ended.set()
 
     threading.Thread(target=read, daemon=True).start()
-    return ended, lambda: time.time() - last[0] < 0.5
+    return ended, lambda: time.time() - last[0] < lull
 
 
 def clock(init, frags, die_after=None, words="", late=None, speed=1.0, cpu=0.0, lurch=None,
@@ -362,7 +363,8 @@ def main():
     init, frags = segments(os.path.join(here, "data", f"fake-{kind}.mp4"))
     if what[0] == "fed":
         # Before anything else reads its stdin.
-        clock(init, frags, fed=fed_by(int(what[1])))
+        lull = int(what[2]) / 1000 if len(what) > 2 else 0.5
+        clock(init, frags, fed=fed_by(int(what[1]), lull))
     timed = ("slow", "clock", "mute", "start-late", "crawl", "crawl-then", "lurch", "die-after", "die-then-say", "die-holding")
     speed = 1.0 if what[0] in timed else float(what[1])
     cpu = float(what[2]) if len(what) > 2 and what[0] not in timed else 0.01

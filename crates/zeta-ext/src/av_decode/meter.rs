@@ -188,77 +188,141 @@ impl Damage {
 /// How many of the last seconds [`Fed`] keeps.
 pub(super) const FED_SECONDS: usize = 15;
 
-/// What the picture's program was offered, second by second: whether any transport came,
-/// and whether any of it was the picture's own (a packet of a PID that has started a video
-/// PES packet, stream ids 0xE0 to 0xEF). A program is judged, and blamed for showing
-/// nothing, only on the seconds it was fed.
-#[derive(Default)]
+/// How long after the picture's last packet its program still counts as fed. A feed that
+/// comes in lumps a second or so apart is a feed: one empty second says nothing.
+pub(super) const UNFED_AFTER: Duration = Duration::from_millis(2500);
+
+/// What the picture's program lacks ([`Fed::lack`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Lack {
+    /// The picture's packets come scrambled.
+    Scrambled,
+    /// None of the picture's packets come; the rest of the service does.
+    NoPicture,
+    /// Nothing comes.
+    NoInput,
+}
+
+/// What the service's feed brings the picture's program, on the wall clock: when the last
+/// of the picture's packets came in clear (a packet of a PID that has started a video PES
+/// packet, stream ids 0xE0 to 0xEF), when the last scrambled one did
+/// (`transport_scrambling_control`), and when any other transport did. A program is judged,
+/// and blamed for showing nothing, only while it is fed: the picture's clear packets within
+/// [`UNFED_AFTER`].
 pub(super) struct Fed {
     /// The PIDs that carry the picture.
     video: BTreeSet<u16>,
-    /// The second going on: any transport, and any of the picture's.
-    any: bool,
-    picture: bool,
-    /// The last [`FED_SECONDS`] whole seconds, the newest last.
-    seconds: VecDeque<(bool, bool)>,
-    /// When a second last ended without any of the picture's packets.
+    picture_at: Option<Instant>,
+    scrambled_at: Option<Instant>,
+    other_at: Option<Instant>,
+    /// When the program running now started (or the service did).
+    since: Instant,
+    /// Whether each of the last [`FED_SECONDS`] whole seconds of this program's run ended
+    /// fed, the newest last.
+    seconds: VecDeque<bool>,
+    /// When a second last ended unfed.
     unfed_at: Option<Instant>,
 }
 
 impl Fed {
-    /// `data` (whole transport packets) was offered to the picture's program.
-    pub(super) fn offered(&mut self, data: &[u8]) {
+    pub(super) fn new(now: Instant) -> Self {
+        Self {
+            video: BTreeSet::new(),
+            picture_at: None,
+            scrambled_at: None,
+            other_at: None,
+            since: now,
+            seconds: VecDeque::new(),
+            unfed_at: None,
+        }
+    }
+
+    /// `data` (whole transport packets) came for the service at `now`.
+    pub(super) fn offered(&mut self, now: Instant, data: &[u8]) {
         for p in data.chunks_exact(188) {
             let pid = u16::from_be_bytes([p[1] & 0x1f, p[2]]);
             if p[0] != 0x47 || pid == 0x1fff {
                 continue;
             }
-            self.any = true;
+            if p[3] & 0xc0 != 0 {
+                // Scrambled: the picture's, when its PID is known; any stream's before one
+                // is (a picture scrambled from the start never shows a PES start).
+                if self.video.is_empty() || self.video.contains(&pid) {
+                    self.scrambled_at = Some(now);
+                }
+                continue;
+            }
             if !self.video.contains(&pid)
                 && super::programs::pes_start(p)
                     .is_some_and(|pes| pes.get(3).is_some_and(|id| (0xe0..=0xef).contains(id)))
             {
                 self.video.insert(pid);
             }
-            self.picture |= self.video.contains(&pid);
+            if self.video.contains(&pid) {
+                self.picture_at = Some(now);
+            } else {
+                self.other_at = Some(now);
+            }
         }
     }
 
-    /// A second ended at `now`.
+    /// How long ago the picture's last clear packet came (from the service's start, before
+    /// the first).
+    pub(super) fn quiet_for(&self, now: Instant) -> Duration {
+        now.saturating_duration_since(self.picture_at.unwrap_or(self.since))
+    }
+
+    /// Whether the picture's program is not fed at `now`.
+    pub(super) fn unfed(&self, now: Instant) -> bool {
+        self.quiet_for(now) >= UNFED_AFTER
+    }
+
+    /// What it lacks, when it is not fed.
+    pub(super) fn lack(&self, now: Instant) -> Option<Lack> {
+        let lately = |at: Option<Instant>| {
+            at.is_some_and(|t| now.saturating_duration_since(t) < UNFED_AFTER)
+        };
+        self.unfed(now).then(|| {
+            if lately(self.scrambled_at) {
+                Lack::Scrambled
+            } else if lately(self.other_at) {
+                Lack::NoPicture
+            } else {
+                Lack::NoInput
+            }
+        })
+    }
+
+    /// A second ended at `now`. The second a program started in is no whole second of its
+    /// run, and is not counted.
     pub(super) fn second(&mut self, now: Instant) {
-        if !self.picture {
+        let unfed = self.unfed(now);
+        if unfed {
             self.unfed_at = Some(now);
         }
-        self.seconds.push_back((self.any, self.picture));
+        if now.saturating_duration_since(self.since) < Duration::from_secs(1) {
+            return;
+        }
+        self.seconds.push_back(!unfed && self.picture_at.is_some());
         while self.seconds.len() > FED_SECONDS {
             self.seconds.pop_front();
         }
-        (self.any, self.picture) = (false, false);
     }
 
-    /// A new program runs: its seconds start afresh (the picture's PIDs are still known).
-    pub(super) fn restart(&mut self) {
+    /// A new program runs from `now`: its seconds start afresh. What the feed brought is
+    /// the feed's, and stays.
+    pub(super) fn restart(&mut self, now: Instant) {
         self.seconds.clear();
-        (self.any, self.picture) = (false, false);
         self.unfed_at = None;
+        self.since = now;
     }
 
-    /// How many of the last seconds brought the program none of the picture's packets, back
-    /// from the newest, and whether other transport came meanwhile: in two of the newest
-    /// three of them (so the second a feed stopped in, with the last of its other packets,
-    /// does not make a stopped feed read as a service without a picture).
-    pub(super) fn quiet(&self) -> (usize, bool) {
-        let n = self.seconds.iter().rev().take_while(|s| !s.1).count();
-        let other = self.seconds.iter().rev().take(n.min(3));
-        (n, other.filter(|s| s.0).count() >= 2)
-    }
-
-    /// How many of the last [`FED_SECONDS`] brought the program the picture's packets.
+    /// How many of the last [`FED_SECONDS`] seconds of this run ended fed.
     pub(super) fn fed_seconds(&self) -> usize {
-        self.seconds.iter().filter(|s| s.1).count()
+        self.seconds.iter().filter(|s| **s).count()
     }
 
-    /// Whether a second within `hold` of `now` brought none.
+    /// Whether a second within `hold` of `now` ended unfed.
     pub(super) fn unfed_within(&self, now: Instant, hold: Duration) -> bool {
         self.unfed_at
             .is_some_and(|t| now.saturating_duration_since(t) < hold)
@@ -294,51 +358,6 @@ mod tests {
 
     use super::test_packet as ts;
 
-    #[test]
-    fn fed_counts_the_seconds_that_brought_the_pictures_packets() {
-        let t0 = Instant::now();
-        let at = |s: u64| t0 + Duration::from_secs(s);
-        let mut fed = Fed::default();
-        // Sound, tables and null packets are transport, not the picture's.
-        fed.offered(&ts(257, Some(0xc0)));
-        fed.offered(&ts(0, None));
-        fed.second(at(1));
-        assert_eq!((fed.fed_seconds(), fed.quiet()), (0, (1, false)));
-        // The picture's PID is known from its first PES start; its later packets count.
-        fed.offered(&ts(256, Some(0xe0)));
-        fed.second(at(2));
-        fed.offered(&ts(256, None));
-        fed.second(at(3));
-        assert_eq!((fed.fed_seconds(), fed.quiet()), (2, (0, false)));
-        assert!(fed.unfed_within(at(3), Duration::from_secs(3)));
-        assert!(!fed.unfed_within(at(4), Duration::from_secs(3)));
-        // Nothing at all, then the sound alone.
-        fed.second(at(4));
-        fed.offered(&ts(0x1fff, None));
-        fed.second(at(5));
-        assert_eq!(fed.quiet(), (2, false));
-        // The sound alone: other transport once it came in two of the newest three.
-        fed.offered(&ts(257, None));
-        fed.second(at(6));
-        assert_eq!(fed.quiet(), (3, false));
-        fed.offered(&ts(257, None));
-        fed.second(at(6));
-        assert_eq!(fed.quiet(), (4, true));
-        // Only the last FED_SECONDS are kept.
-        for s in 7..40 {
-            fed.offered(&ts(256, None));
-            fed.second(at(s));
-        }
-        assert_eq!(fed.fed_seconds(), FED_SECONDS);
-        // A new program's seconds start afresh, the picture's PID still known.
-        fed.restart();
-        assert_eq!((fed.fed_seconds(), fed.quiet()), (0, (0, false)));
-        assert!(!fed.unfed_within(at(40), Duration::from_secs(60)));
-        fed.offered(&ts(256, None));
-        fed.second(at(41));
-        assert_eq!(fed.fed_seconds(), 1);
-    }
-
     const MS: u64 = 1_000_000;
 
     /// A meter fed pictures `step_ms` apart (each `step_ms` of media, one after the other)
@@ -354,6 +373,112 @@ mod tests {
             m.published_at(at, 1, i, i * step_ms * MS, 40 * MS);
         }
         m
+    }
+
+    #[test]
+    fn fed_is_the_pictures_clear_packets_within_the_last_seconds() {
+        let t0 = Instant::now();
+        let at = |ms: u64| t0 + Duration::from_millis(ms);
+        let mut fed = Fed::new(t0);
+        // Sound and tables are transport, not the picture's: none of it yet.
+        fed.offered(at(100), &ts(257, Some(0xc0)));
+        fed.offered(at(100), &ts(0, None));
+        fed.offered(at(100), &ts(0x1fff, None));
+        fed.second(at(1000));
+        assert_eq!((fed.fed_seconds(), fed.lack(at(1000))), (0, None));
+        assert_eq!(fed.lack(at(2500)), Some(Lack::NoPicture));
+        // The picture's PID is known from its first PES start; its later packets count.
+        fed.offered(at(2600), &ts(256, Some(0xe0)));
+        fed.second(at(3000));
+        fed.offered(at(3500), &ts(256, None));
+        fed.second(at(4000));
+        assert_eq!((fed.fed_seconds(), fed.lack(at(4000))), (2, None));
+        assert!(!fed.unfed_within(at(4000), Duration::from_secs(8)));
+        // Nothing more: unfed 2.5 s after the last, and nothing at all comes.
+        assert!(!fed.unfed(at(5999)));
+        assert_eq!(fed.lack(at(6000)), Some(Lack::NoInput));
+        fed.second(at(5000));
+        fed.second(at(6000));
+        assert_eq!(fed.fed_seconds(), 3);
+        assert!(fed.unfed_within(at(13_999), Duration::from_secs(8)));
+        assert!(!fed.unfed_within(at(14_000), Duration::from_secs(8)));
+        // The picture's packets scrambled: not fed, and that is what it lacks.
+        let mut scrambled = ts(256, None);
+        scrambled[3] |= 0x80;
+        fed.offered(at(7000), &scrambled);
+        assert_eq!(fed.lack(at(7000)), Some(Lack::Scrambled));
+        // Another stream's scrambled packets say nothing of the picture.
+        let mut sound = ts(257, None);
+        sound[3] |= 0x80;
+        fed.offered(at(10_000), &sound);
+        assert_eq!(fed.lack(at(10_000)), Some(Lack::NoInput));
+        // Only the last FED_SECONDS are kept.
+        for s in 11..40 {
+            fed.offered(at(s * 1000), &ts(256, None));
+            fed.second(at(s * 1000));
+        }
+        assert_eq!(fed.fed_seconds(), FED_SECONDS);
+    }
+
+    #[test]
+    fn a_picture_scrambled_from_the_start_is_told_by_any_scrambled_packet() {
+        let t0 = Instant::now();
+        let at = |ms: u64| t0 + Duration::from_millis(ms);
+        let mut fed = Fed::new(t0);
+        let mut scrambled = ts(256, None);
+        scrambled[3] |= 0xc0;
+        for ms in (0..4000).step_by(100) {
+            fed.offered(at(ms), &scrambled);
+            fed.offered(at(ms), &ts(0, None));
+        }
+        assert_eq!(fed.lack(at(4000)), Some(Lack::Scrambled));
+    }
+
+    #[test]
+    fn a_feed_in_lumps_a_second_apart_is_a_feed() {
+        let t0 = Instant::now();
+        let at = |ms: u64| t0 + Duration::from_millis(ms);
+        let mut fed = Fed::new(t0);
+        fed.offered(at(0), &ts(256, Some(0xe0)));
+        // A lump every 1.2 s against a tick every second: every sixth second brings nothing,
+        // and none of them ends unfed.
+        let mut lump = 0;
+        for s in 1..=30u64 {
+            while lump + 1200 <= s * 1000 {
+                lump += 1200;
+                fed.offered(at(lump), &ts(256, None));
+            }
+            fed.second(at(s * 1000));
+            assert!(!fed.unfed(at(s * 1000)), "at {s} s");
+        }
+        assert_eq!(fed.fed_seconds(), FED_SECONDS);
+        assert!(!fed.unfed_within(at(30_000), Duration::from_secs(60)));
+    }
+
+    #[test]
+    fn a_tick_just_after_a_restart_neither_counts_nor_reads_as_unfed() {
+        let t0 = Instant::now();
+        let at = |ms: u64| t0 + Duration::from_millis(ms);
+        let mut fed = Fed::new(t0);
+        fed.offered(at(0), &ts(256, Some(0xe0)));
+        for s in 1..=10u64 {
+            fed.offered(at(s * 1000 - 500), &ts(256, None));
+            fed.second(at(s * 1000));
+        }
+        assert_eq!(fed.fed_seconds(), 10);
+        // A new program, and the ticker closes its second 5 ms later with no packet in it.
+        fed.restart(at(10_995));
+        fed.second(at(11_000));
+        assert_eq!(fed.fed_seconds(), 0, "a part of a second is not counted");
+        assert!(!fed.unfed_within(at(11_000), Duration::from_secs(8)));
+        fed.offered(at(11_500), &ts(256, None));
+        fed.second(at(12_000));
+        assert_eq!(fed.fed_seconds(), 1);
+        // A restart while the feed is stopped is still unfed, from the feed's last packet.
+        fed.restart(at(15_000));
+        fed.second(at(15_100));
+        assert!(fed.unfed_within(at(15_100), Duration::from_secs(8)));
+        assert_eq!(fed.lack(at(15_100)), Some(Lack::NoInput));
     }
 
     #[test]

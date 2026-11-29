@@ -24,9 +24,11 @@
 //! for three seconds steps down its row's steps, then moves to a row the trials measured at
 //! least [`CHEAPER_BY`](crate::av_trial::CHEAPER_BY) cheaper, and tries back up after a
 //! minute with room. A second whose input was damaged is not judged, nor one in which the
-//! picture's program was not fed the picture's packets ([`meter::Fed`]), nor the
-//! [`FED_HOLD`] after one: a feed that stops restarts and moves nothing, the words say
-//! which (`no input from the multiplex`, `the service is sending no picture`), and the
+//! picture's program was not fed the picture's clear packets ([`meter::Fed`]: none for
+//! 2.5 s, so a feed in lumps a second apart is a feed), nor the [`FED_HOLD`] after one:
+//! then nothing is blamed on the picture (it is not stepped or moved, and only a program
+//! that exits is started again), the words say what does not come (`no input from the
+//! multiplex`, `the service is sending no picture`, `the picture is scrambled`), and the
 //! picture goes on by itself when the feed does. When the trials finish
 //! (at start, or after a reload), a picture placed while they ran moves once to a row they
 //! measured cheaper. The context's `picture` says where the picture is and why, whenever it
@@ -51,7 +53,7 @@ use crate::proc;
 use async_trait::async_trait;
 use clock::{ClockWatch, PACKET};
 use inbox::Part;
-use meter::{Damage, Fed, Meter};
+use meter::{Damage, Fed, Lack, Meter};
 use programs::{PictureRun, Programs, Service, failed, restart_taking};
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -159,8 +161,12 @@ const NO_PICTURE_AFTER: Duration = Duration::from_secs(15);
 /// A program that shows nothing is blamed for it only when it was fed the picture's packets
 /// in at least this many of the last [`meter::FED_SECONDS`] seconds (12 of 15).
 const FED_MIN: usize = 12;
-/// How many seconds on end without the picture's packets before the words say so.
-const QUIET_AFTER: usize = 3;
+/// How long without the picture's clear packets before the words say so.
+const QUIET_AFTER: Duration = Duration::from_secs(3);
+/// The words of a picture behind name a share of real time: when it keeps less than that
+/// by more than [`FIGURE_SLACK`], they are written again, at most this often.
+const FIGURE_EVERY: Duration = Duration::from_secs(10);
+const FIGURE_SLACK: f64 = 0.1;
 /// How long after a second without the picture's packets the picture is not judged: the
 /// window that reaches back over it, and the time its program takes to show pictures again.
 const FED_HOLD: Duration = Duration::from_secs(8);
@@ -387,8 +393,12 @@ struct Life {
     on_time: Duration,
     /// When it last announced it cannot keep up where it is (an event).
     held_said: Option<Instant>,
-    /// What the picture's program was offered, second by second.
+    /// What the feed brings the picture's program.
     fed: Fed,
+    /// How often on end it could not keep up, with no window on time between.
+    solid: u32,
+    /// What its program was last seen to lack, other than what the words say.
+    lack_seen: Option<Lack>,
     /// When the program run going on now started: every start, a clock step's too (which
     /// `began` does not count as one). A run is asked for its first picture from here.
     run_began: Instant,
@@ -455,7 +465,9 @@ impl Life {
             up_from: None,
             on_time: Duration::ZERO,
             held_said: None,
-            fed: Fed::default(),
+            fed: Fed::new(now),
+            solid: 0,
+            lack_seen: None,
             run_began: now,
             held_every: HELD_SAID_EVERY,
             told_run: None,
@@ -552,7 +564,7 @@ impl Life {
     /// judged on what it is fed, from here.
     fn new_run(&mut self) {
         self.run_began = Instant::now();
-        self.fed.restart();
+        self.fed.restart(self.run_began);
     }
 
     /// A clock step's restart started the picture's program again: a start (the note and the
@@ -874,7 +886,13 @@ impl Life {
         // is load, and its seconds are judged. Nor a window with too little in it to tell.
         // Nor while its program was not fed the picture's packets, within FED_HOLD.
         let Some(ratio) = ratio.filter(|_| running && !damaged && !starved) else {
-            f.unjudged(now);
+            if starved {
+                // What it fell behind by just before was the feed's doing too (the feed is
+                // known to have stopped only UNFED_AFTER on).
+                f.starved(now);
+            } else {
+                f.unjudged(now);
+            }
             self.compose(service);
             return;
         };
@@ -927,6 +945,9 @@ impl Life {
             self.on_time = Duration::ZERO;
         }
         let worst = self.trouble.worst(now, self.held_every);
+        if self.on_time >= WINDOW {
+            self.solid = 0;
+        }
         let Some(Kind::Behind { floor, recovered }) = self.trouble.kind() else {
             return;
         };
@@ -941,26 +962,25 @@ impl Life {
                     floor,
                     recovered: true,
                 };
-                self.trouble.set(
-                    now,
-                    kind,
-                    format!(
-                        "{lead}; fell behind at times in the last minute ({worst:.2} of real \
-                         time at worst)"
-                    ),
+                let words = format!(
+                    "{lead}; fell behind at times in the last minute ({worst:.2} of real time \
+                     at worst)"
                 );
+                self.trouble.set_kept(now, kind, words, worst);
             }
             Some(_) => {}
         }
     }
 
     /// The picture cannot keep up where it is, held or with no cheaper row. Its words are
-    /// always there while that lasts, and are written at most every [`HELD_SAID_EVERY`]:
-    /// when it begins, and after that long as the words then true (dropping pictures now,
-    /// with the ratio; or, from [`Life::keeping`], fell behind at times). So words that say
-    /// it fell behind at times stand through a flap until they are that old. It is
-    /// announced (an event) when it begins, and again at most that often while it lasts or
-    /// flaps.
+    /// always there while that lasts. They are written when it begins, and again every
+    /// [`HELD_SAID_EVERY`] as the words then true (dropping pictures now, with the ratio;
+    /// or, from [`Life::keeping`], fell behind at times). Between those they are written
+    /// again only to stay true: at once when a picture said to have fallen behind at times
+    /// falls solidly behind (twice on end with no window on time between), and, at most
+    /// every [`FIGURE_EVERY`], when it keeps less than the share they name by more than
+    /// [`FIGURE_SLACK`]. It is announced (an event) when it begins, and again at most every
+    /// [`HELD_SAID_EVERY`] while it lasts or flaps.
     fn cannot_keep(&mut self, service: &Service, now: Instant, kept: &str, ratio: f64) {
         let floor = !self.named && self.follower.as_ref().is_some_and(Follower::at_floor);
         let words = if floor {
@@ -970,17 +990,33 @@ impl Life {
         };
         let every = self.held_every;
         self.trouble.fell_behind(now, ratio);
-        let fresh = self
+        self.solid += 1;
+        let age = self
             .trouble
             .written()
-            .is_some_and(|t| now.saturating_duration_since(t) < every);
-        let same = matches!(self.trouble.kind(), Some(Kind::Behind { floor: f, .. }) if f == floor);
-        if !(same && fresh) {
+            .map(|t| now.saturating_duration_since(t));
+        let stands = match self.trouble.kind() {
+            Some(Kind::Behind {
+                floor: f,
+                recovered,
+            }) if f == floor => {
+                let fresh = age.is_some_and(|a| a < every);
+                let solid = recovered && self.solid >= 2;
+                let flatters = self
+                    .trouble
+                    .figure()
+                    .is_some_and(|shown| ratio < shown - FIGURE_SLACK)
+                    && age.is_some_and(|a| a >= FIGURE_EVERY);
+                fresh && !solid && !flatters
+            }
+            _ => false,
+        };
+        if !stands {
             let kind = Kind::Behind {
                 floor,
                 recovered: false,
             };
-            self.trouble.set(now, kind, words.clone());
+            self.trouble.set_kept(now, kind, words.clone(), ratio);
         }
         if self
             .held_said
@@ -1021,25 +1057,40 @@ impl Life {
         ))
     }
 
-    /// Says when the picture's program is not fed: none of the picture's packets for
-    /// [`QUIET_AFTER`] seconds on end, with no transport at all (`no input from the
-    /// multiplex`) or with the rest of the service coming ([`Fed::quiet`]: `the service is
-    /// sending no picture`). The words go with the first second that brings the picture's again.
+    /// Says when the picture's program is not fed: none of the picture's clear packets for
+    /// [`QUIET_AFTER`], with what it lacks ([`Fed::lack`]): `the picture is scrambled`,
+    /// `the service is sending no picture` (the rest of it comes), `no input from the
+    /// multiplex`. Words already said change only when it lacks something else at two
+    /// seconds on end (the first packets of a feed that comes back are not a service
+    /// without a picture). The words go when it is fed again.
     fn unfed(&mut self, now: Instant) {
-        let (quiet, other) = self.fed.quiet();
         let said = self.trouble.kind();
-        let mine = matches!(said, Some(Kind::NoInput | Kind::NoPicture));
-        if quiet >= QUIET_AFTER {
-            let (kind, words) = if other {
-                (Kind::NoPicture, "the service is sending no picture")
-            } else {
-                (Kind::NoInput, "no input from the multiplex")
-            };
-            if said != Some(kind) {
-                self.trouble.set(now, kind, words.into());
+        let mine = matches!(
+            said,
+            Some(Kind::NoInput | Kind::NoPicture | Kind::Scrambled)
+        );
+        let Some(lack) = self.fed.lack(now) else {
+            self.lack_seen = None;
+            if mine {
+                self.trouble.clear();
             }
-        } else if quiet == 0 && mine {
-            self.trouble.clear();
+            return;
+        };
+        if self.fed.quiet_for(now) < QUIET_AFTER {
+            return;
+        }
+        let (kind, words) = match lack {
+            Lack::Scrambled => (Kind::Scrambled, "the picture is scrambled"),
+            Lack::NoPicture => (Kind::NoPicture, "the service is sending no picture"),
+            Lack::NoInput => (Kind::NoInput, "no input from the multiplex"),
+        };
+        if said == Some(kind) {
+            self.lack_seen = None;
+        } else if mine && self.lack_seen != Some(lack) {
+            self.lack_seen = Some(lack);
+        } else {
+            self.lack_seen = None;
+            self.trouble.set(now, kind, words.into());
         }
     }
 
@@ -1591,9 +1642,7 @@ impl Stage for AvDecodeStage {
                 // step, and what came in while they started.
                 let (before, after) = rest.split_at(i * PACKET);
                 if !before.is_empty() {
-                    if programs.has_picture() {
-                        life.fed.offered(before);
-                    }
+                    life.fed.offered(Instant::now(), before);
                     programs.offer(&Arc::from(before), &service.drops);
                 }
                 // The picture restarts with the sound, but never on a lost device: an unnamed
@@ -1637,9 +1686,7 @@ impl Stage for AvDecodeStage {
                 rest = Arc::from(next);
             }
             if !rest.is_empty() {
-                if programs.has_picture() {
-                    life.fed.offered(&rest);
-                }
+                life.fed.offered(Instant::now(), &rest);
                 programs.offer(&rest, &service.drops);
             }
             if closed {
@@ -1943,10 +1990,10 @@ mod tests {
     /// One second of what the picture's program was offered, ending at `now`.
     fn second(life: &mut Life, now: Instant, picture: bool, sound: bool) {
         if picture {
-            life.fed.offered(&meter::test_packet(256, Some(0xe0)));
+            life.fed.offered(now, &meter::test_packet(256, Some(0xe0)));
         }
         if sound {
-            life.fed.offered(&meter::test_packet(257, Some(0xc0)));
+            life.fed.offered(now, &meter::test_packet(257, Some(0xc0)));
         }
         life.fed.second(now);
     }
@@ -2075,7 +2122,8 @@ mod tests {
             let words = (s >= 8).then_some("x264 at full rate, no input from the multiplex");
             assert_eq!(life.noted.as_deref(), words, "at {s} s");
         }
-        // The sound comes again, the picture's packets do not: said from its second second.
+        // The sound comes again, the picture's packets do not: said from the second second
+        // of it (one second of other packets may be the first of a feed that comes back).
         for s in 26..=30 {
             assert_eq!(tick(&mut life, s, false, true), Shown::Waits);
             let words = if s == 26 {
@@ -2085,17 +2133,90 @@ mod tests {
             };
             assert_eq!(life.noted.as_deref(), Some(words), "at {s} s");
         }
+        // Then the picture's packets come scrambled.
+        for s in 31..=35 {
+            let mut scrambled = meter::test_packet(256, None);
+            scrambled[3] |= 0x80;
+            life.fed.offered(at(s), &scrambled);
+            assert_eq!(tick(&mut life, s, false, true), Shown::Waits);
+            let words = if s == 31 {
+                "x264 at full rate, the service is sending no picture"
+            } else {
+                "x264 at full rate, the picture is scrambled"
+            };
+            assert_eq!(life.noted.as_deref(), Some(words), "at {s} s");
+        }
         // The picture's packets again: the words go at once, and a program that still shows
         // nothing is blamed only once it was fed in 12 of the last 15 seconds.
-        for s in 31..=42 {
+        for s in 36..=47 {
             let shown = tick(&mut life, s, true, true);
             assert_eq!(life.noted, None, "at {s} s");
-            if s < 42 {
+            if s < 47 {
                 assert_eq!(shown, Shown::Waits, "at {s} s");
             } else {
                 assert!(matches!(shown, Shown::Failed(_)), "{shown:?}");
             }
         }
+    }
+
+    #[tokio::test]
+    async fn the_words_of_a_picture_behind_keep_up_with_a_second_fall() {
+        let (service, mut life) = named_on_card(None);
+        life.home = "vaapi".into();
+        let t0 = Instant::now();
+        let at = |s: u64| t0 + Duration::from_secs(s);
+        let said = Arc::new(Mutex::new(Vec::new()));
+        let noted = said.clone();
+        life.ctx.note = Some(Arc::new(move |v| noted.lock().unwrap().push(v)));
+        let second = |life: &mut Life, s: u64, ratio: f64, held: bool| {
+            life.keeping(at(s), ratio);
+            if held {
+                life.cannot_keep(&service, at(s), "vaapi kept", ratio);
+            }
+            life.compose(&service);
+            life.noted.clone().unwrap_or_default()
+        };
+        // Behind once, then on time for the window: it fell behind at times.
+        assert_eq!(
+            second(&mut life, 0, 0.52, true),
+            "vaapi at full rate, held, dropping pictures (0.52 of real time)"
+        );
+        for s in 1..=4 {
+            second(&mut life, s, 1.0, false);
+        }
+        let at_times = "vaapi at full rate, held; fell behind at times in the last minute \
+                        (0.52 of real time at worst)";
+        assert_eq!(life.noted.as_deref(), Some(at_times));
+        // It falls behind again: once is a flap, and the words stand.
+        assert_eq!(second(&mut life, 8, 0.50, true), at_times);
+        // Twice on end with no window on time between is a solid fall: said at once.
+        assert_eq!(
+            second(&mut life, 9, 0.48, true),
+            "vaapi at full rate, held, dropping pictures (0.48 of real time)"
+        );
+        // It goes on behind, a little worse: the words stand (0.1 is the slack).
+        for s in 10..=25 {
+            assert!(second(&mut life, s, 0.40, true).ends_with("(0.48 of real time)"));
+        }
+        // Much worse than the share they name: written again, but not within 10 s of them.
+        for s in 26..=28 {
+            assert!(second(&mut life, s, 0.30, true).ends_with("(0.30 of real time)"));
+        }
+        for s in 29..=35 {
+            assert!(second(&mut life, s, 0.10, true).ends_with("(0.30 of real time)"));
+        }
+        assert!(second(&mut life, 36, 0.10, true).ends_with("(0.10 of real time)"));
+        // Better again is no reason to write: the refresh a minute on tells it.
+        for s in 37..=60 {
+            assert!(second(&mut life, s, 0.60, true).ends_with("(0.10 of real time)"));
+        }
+        let written = said
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|n| n.get("picture").is_some())
+            .count();
+        assert_eq!(written, 5, "{:#?}", said.lock().unwrap());
     }
 
     #[tokio::test]

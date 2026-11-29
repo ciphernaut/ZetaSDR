@@ -18,11 +18,15 @@ pub(super) enum Kind {
     NoInput,
     /// Its program is offered none of the picture's packets, while other transport comes.
     NoPicture,
+    /// The picture's packets come scrambled.
+    Scrambled,
 }
 
 #[derive(Default)]
 pub(super) struct Trouble {
     said: Option<(Kind, String, Instant)>,
+    /// The share of real time the words name, when they name one.
+    figure: Option<f64>,
     /// Each time it could not keep up, lately, and the ratio it kept then.
     behind: VecDeque<(Instant, f64)>,
 }
@@ -41,15 +45,28 @@ impl Trouble {
         self.said.as_ref().map(|s| s.2)
     }
 
+    /// The share of real time the words name, when they name one.
+    pub(super) fn figure(&self) -> Option<f64> {
+        self.figure
+    }
+
     /// The words are `words`, of `kind`, from `at`.
     pub(super) fn set(&mut self, at: Instant, kind: Kind, words: String) {
         self.said = Some((kind, words, at));
+        self.figure = None;
+    }
+
+    /// As [`Trouble::set`], the words naming `figure` of real time.
+    pub(super) fn set_kept(&mut self, at: Instant, kind: Kind, words: String, figure: f64) {
+        self.said = Some((kind, words, at));
+        self.figure = Some(figure);
     }
 
     /// No trouble: the words go, and with them the times it fell behind (a picture moved,
     /// restarted or back on time starts with neither).
     pub(super) fn clear(&mut self) {
         self.said = None;
+        self.figure = None;
         self.behind.clear();
     }
 
@@ -92,7 +109,13 @@ mod tests {
         t.set(at(91), Kind::Key, "waiting".into());
         assert_eq!((t.kind(), t.words()), (Some(Kind::Key), Some("waiting")));
         assert_eq!(t.written(), Some(at(91)));
+        t.set_kept(at(91), Kind::Key, "kept".into(), 0.5);
+        assert_eq!(t.figure(), Some(0.5));
+        t.set(at(91), Kind::Key, "waiting".into());
+        assert_eq!(t.figure(), None);
+        t.set_kept(at(91), Kind::Key, "kept".into(), 0.5);
         t.clear();
+        assert_eq!(t.figure(), None);
         assert_eq!((t.kind(), t.words(), t.written()), (None, None, None));
         assert_eq!(t.worst(at(92), minute), None);
     }

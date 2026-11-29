@@ -190,6 +190,15 @@ impl Follower {
         self.last = Some(now);
     }
 
+    /// A second in which the picture's program was not fed: it counts neither way, and the
+    /// time behind before it is forgotten. A feed is known to have stopped only a moment
+    /// after its pictures did, so the seconds behind just before were the feed's, not the
+    /// program's.
+    pub fn starved(&mut self, now: Instant) {
+        self.last = Some(now);
+        self.behind = Duration::ZERO;
+    }
+
     /// The last second: `ratio`, media seconds of pictures published per wall second over
     /// it; `load`, the picture program's CPU over it as a share of real time.
     pub fn observe(&mut self, now: Instant, ratio: f64, load: f64) -> Move {
@@ -477,6 +486,29 @@ mod tests {
             assert_eq!(c.see(&mut f, 1.0, 0.9), Move::Stay);
         }
         assert_eq!(f.rate(), &PictureRate::Full);
+    }
+
+    #[test]
+    fn a_starved_second_forgets_the_time_behind_before_it() {
+        // Two seconds behind as the feed stops, the stall, then a second behind as the
+        // window still reaches back: no step. (Unjudged seconds keep the time behind.)
+        let (mut c, mut f) = (Clock::new(), x264());
+        c.settled(&mut f);
+        assert_eq!(c.run(&mut f, 2, 0.6, 0.9), []);
+        for _ in 0..20 {
+            c.at += S;
+            f.starved(c.now());
+        }
+        assert_eq!(c.see(&mut f, 0.96, 0.9), Move::Stay);
+        assert_eq!(c.run(&mut f, 10, 1.0, 0.9), []);
+        let (mut c, mut f) = (Clock::new(), x264());
+        c.settled(&mut f);
+        assert_eq!(c.run(&mut f, 2, 0.6, 0.9), []);
+        for _ in 0..20 {
+            c.at += S;
+            f.unjudged(c.now());
+        }
+        assert_eq!(c.see(&mut f, 0.96, 0.9), Move::Step(PictureRate::Half));
     }
 
     #[test]

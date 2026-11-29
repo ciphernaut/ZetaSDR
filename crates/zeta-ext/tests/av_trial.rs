@@ -1548,8 +1548,15 @@ struct Fault {
     /// Nothing at all is fed between these seconds.
     stall: Option<(u32, u32)>,
     /// The picture's PID carries nothing between these seconds; the rest flows (the tables
-    /// ten times a second, as a multiplex sends them, however thin this one is spread).
+    /// ten times a second, as a multiplex sends them, however thin this one is spread). Its
+    /// packets are numbered on from where they stopped, so the input shows no damage.
     quiet: Option<(u32, u32)>,
+    /// The picture's packets are scrambled between these seconds.
+    scrambled: Option<(u32, u32)>,
+    /// From this second on the feed comes in lumps this many ms apart, not every 5 ms. (Not
+    /// from the start: the stand-in's sound keeps its own time whatever it is fed, so a
+    /// start in lumps sets the pacer's offset as no real program's sound would.)
+    lumps: Option<(u32, u32)>,
 }
 
 /// Runs `ts_service` and `av_decode` over the test multiplex for service 1 with its sound
@@ -1720,7 +1727,26 @@ async fn served_fed(
         span.is_some_and(|(from, to)| (from as usize * 200..to as usize * 200).contains(&k))
     };
     let fed_slots = (0..slots).filter(|k| !within(fault.stall, *k)).count();
-    let mut n = 0;
+    let pid = |p: &[u8]| u16::from_be_bytes([p[1] & 0x1f, p[2]]);
+    let publish = |data: &mut Vec<u8>| {
+        if data.is_empty() {
+            return;
+        }
+        bus.publish(Frame::new(
+            mux.clone(),
+            prov.clone(),
+            Payload::Ts {
+                container: TransportContainer::Mpegts,
+                gap: false,
+                data: Arc::from(std::mem::take(data)),
+            },
+        ));
+    };
+    let lump = |k: usize| match fault.lumps {
+        Some((from, ms)) if k >= from as usize * 200 => ms as usize / 5,
+        _ => 1,
+    };
+    let (mut n, mut counter, mut data) = (0, 0u8, Vec::new());
     for k in 0..slots {
         tokio::time::sleep_until(start + Duration::from_millis(5) * k as u32).await;
         if within(fault.stall, k) {
@@ -1729,29 +1755,33 @@ async fn served_fed(
         let slot = &packets[n * packets.len() / fed_slots..(n + 1) * packets.len() / fed_slots];
         n += 1;
         let quiet = within(fault.quiet, k);
-        let pid = |p: &[u8]| u16::from_be_bytes([p[1] & 0x1f, p[2]]);
-        let mut data: Vec<u8> = slot
-            .iter()
-            .filter(|p| !(quiet && pid(p) == 256))
-            .flat_map(|p| p.iter().copied())
-            .collect();
+        for p in slot {
+            if pid(p) != 256 {
+                data.extend_from_slice(p);
+                continue;
+            }
+            if quiet {
+                continue;
+            }
+            let mut p = p.to_vec();
+            if fault.quiet.is_some() && p[3] & 0x10 != 0 {
+                counter = (counter + 1) & 0x0f;
+                p[3] = (p[3] & 0xf0) | counter;
+            }
+            if within(fault.scrambled, k) {
+                p[3] |= 0x80;
+            }
+            data.extend_from_slice(&p);
+        }
         if quiet && k % 20 == 0 {
             let table = packets.iter().find(|p| pid(p) == 0).expect("a PAT");
             data.extend_from_slice(table);
         }
-        if data.is_empty() {
-            continue;
+        if k % lump(k) == 0 {
+            publish(&mut data);
         }
-        bus.publish(Frame::new(
-            mux.clone(),
-            prov.clone(),
-            Payload::Ts {
-                container: TransportContainer::Mpegts,
-                gap: false,
-                data: Arc::from(data),
-            },
-        ));
     }
+    publish(&mut data);
     tokio::time::sleep_until(start + Duration::from_secs(seconds.into())).await;
     bus.unregister(&mux);
     tokio::time::timeout(Duration::from_secs(10), filter)
@@ -3027,6 +3057,12 @@ async fn a_service_that_sends_no_picture_for_a_while_is_not_blamed() {
     assert_eq!(stops.len(), 1, "{stops:?}");
     assert!((19.0..23.0).contains(&stops[0]), "{stops:?}");
     assert!(after > 250, "{after} pictures after its packets came again");
+    // On the guard for what it is fed, not on a hold for damage: the input showed none.
+    assert!(
+        !run.notes.iter().any(|n| n.get("reception").is_some()),
+        "{:?}",
+        run.notes
+    );
     assert_eq!(run.sound_breaks(), 0, "{:?}", run.sound_breaks_at());
 }
 
@@ -3129,5 +3165,146 @@ async fn a_restarted_program_that_never_shows_is_failed_from_its_own_start() {
         (14.5..18.0).contains(&after_s),
         "failed {after_s:.1} s after its own start"
     );
+    assert_eq!(run.sound_breaks(), 0, "{:?}", run.sound_breaks_at());
+}
+
+/// The picture's packets come scrambled for 20 s (`transport_scrambling_control` set), on a
+/// PID already known as the picture's: the program is not judged or blamed, the words say
+/// `the picture is scrambled`, and the pictures go on when clear packets do.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_picture_that_turns_scrambled_says_so_and_is_not_blamed() {
+    let fake = Fake::new();
+    fake.behave("libx264 fed 256\nmjpeg clock\n");
+    let stage = untried_stage(&fake, &["jpeg", "x264"], &["x264"], PictureRetry::default());
+    let fault = Fault {
+        scrambled: Some((8, 28)),
+        ..Fault::default()
+    };
+    let run = served_fed(stage, None, 44, 1, true, fault).await;
+    assert_eq!(run.ended, Ok(()), "{:?}", run.notes);
+    eprintln!(
+        "picture {:?}; events {:?}; stops {:?}",
+        run.picture_written(),
+        run.picture_events(),
+        run.picture_stops()
+    );
+    assert!(run.acted().is_empty(), "{:?}", run.events);
+    assert!(run.failed().is_empty(), "{:?}", run.notes);
+    assert_eq!(fake.runs().len(), 1, "{:#?}", fake.runs());
+    assert_eq!(
+        run.picture_written(),
+        [
+            Some("x264 at full rate, the picture is scrambled".to_string()),
+            None
+        ]
+    );
+    let (stops, after) = run.picture_stops();
+    assert_eq!(stops.len(), 1, "{stops:?}");
+    assert!((19.0..23.0).contains(&stops[0]), "{stops:?}");
+    assert!(
+        after > 250,
+        "{after} pictures after clear packets came again"
+    );
+    assert!(
+        !run.notes.iter().any(|n| n.get("reception").is_some()),
+        "{:?}",
+        run.notes
+    );
+    assert_eq!(run.sound_breaks(), 0, "{:?}", run.sound_breaks_at());
+}
+
+/// The service's feed, from its third second on, in lumps 1.2 s apart (an upstream starved
+/// under load), so that every sixth second brings nothing; 18 s of it.
+async fn fed_in_lumps(behaviour: &str) -> (Fake, Served) {
+    let fake = Fake::new();
+    fake.behave(behaviour);
+    let stage = untried_stage(&fake, &["jpeg", "x264"], &["x264"], PictureRetry::default());
+    let fault = Fault {
+        lumps: Some((3, 1200)),
+        ..Fault::default()
+    };
+    let run = served_fed(stage, None, 18, 1, true, fault).await;
+    (fake, run)
+}
+
+/// A feed in lumps a second or so apart is a feed. A program that cannot keep up under it
+/// is judged all the same: it steps down, and the words say why. A healthy one under the
+/// same feed is left alone, and no words are written.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_feed_in_lumps_is_still_judged() {
+    let (slow, healthy) = tokio::join!(
+        fed_in_lumps("libx264@1 crawl 0.5\nlibx264 clock\nmjpeg clock\n"),
+        fed_in_lumps("libx264 clock\nmjpeg clock\n")
+    );
+    let (fake, run) = slow;
+    assert_eq!(run.ended, Ok(()), "{:?}", run.notes);
+    eprintln!("slow: {:?} {:?}", run.picture_written(), run.acted());
+    let stepped = run.picture_events_of("stepped");
+    assert_eq!(stepped.len(), 1, "{:?}", run.events);
+    assert_eq!(
+        (stepped[0].0.as_str(), stepped[0].1.as_str()),
+        ("x264", "half")
+    );
+    let notes = run.picture_notes();
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert!(
+        notes[0].starts_with("x264 at half rate (x264 on the CPU kept 0.")
+            && notes[0].ends_with(" of real time)"),
+        "{notes:?}"
+    );
+    assert_eq!(fake.runs().len(), 2, "{:#?}", fake.runs());
+    assert!(run.failed().is_empty(), "{:?}", run.notes);
+    assert_eq!(run.sound_breaks(), 0, "{:?}", run.sound_breaks_at());
+    let (fake, run) = healthy;
+    assert_eq!(run.ended, Ok(()), "{:?}", run.notes);
+    assert!(run.acted().is_empty(), "{:?}", run.events);
+    assert_eq!(run.picture_written(), [], "{:?}", run.notes);
+    assert_eq!(fake.runs().len(), 1, "{:#?}", fake.runs());
+    assert_eq!(run.sound_breaks(), 0, "{:?}", run.sound_breaks_at());
+}
+
+/// A picture program that stops reading while its input flows (it hangs) is to blame: 15 s
+/// after its start it is a failed run (`no picture in 15 s`), stopped and started again
+/// through the death path, and the sound never breaks.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_program_that_stops_reading_while_it_is_fed_is_blamed() {
+    let fake = Fake::new();
+    fake.behave("libx264@1 hang\nlibx264 clock\nmjpeg clock\n");
+    let stage = untried_stage(&fake, &["jpeg", "x264"], &["x264"], PictureRetry::default());
+    let run = served(stage, None, 22).await;
+    assert_eq!(run.ended, Ok(()), "{:?}", run.notes);
+    let failed = run.failed();
+    assert_eq!(failed.len(), 1, "{:?}", run.notes);
+    assert_eq!(
+        failed[0]["reason"],
+        "no picture in 15 s (the program ran and was fed, its input clean)"
+    );
+    let at = |state: &str| {
+        run.events
+            .iter()
+            .zip(&run.event_at)
+            .find(|(e, _)| e["type"] == "picture" && e["state"] == state)
+            .map(|(_, at)| *at)
+            .unwrap()
+    };
+    let after_s = (at("failed") - at("started")) as f64 / 1e9;
+    assert!(
+        (14.5..18.0).contains(&after_s),
+        "failed {after_s:.1} s after its start"
+    );
+    // The death path: a wait, then the same row again.
+    assert_eq!(run.acted(), ["failed", "started"], "{:?}", run.events);
+    assert!(
+        run.picture_notes()
+            .iter()
+            .any(|n| n == "x264 on the CPU exited; it starts again in 1.0 s (try 1 of 3)"),
+        "{:?}",
+        run.picture_notes()
+    );
+    assert_eq!(run.pipelines(), ["x264", "x264"], "{:?}", run.notes);
+    assert_eq!(fake.runs().len(), 2);
+    let (_, after) = run.picture_stops();
+    assert!(after > 50, "{after} pictures from the second program");
+    assert!(run.sound.len() > 900, "{} sound frames", run.sound.len());
     assert_eq!(run.sound_breaks(), 0, "{:?}", run.sound_breaks_at());
 }
