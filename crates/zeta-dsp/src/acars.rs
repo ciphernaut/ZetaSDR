@@ -663,25 +663,43 @@ mod tests {
             println!("skipped: no acarsdec");
             return;
         }
+        use std::io::Write;
         let bytes = acars_block_bytes('2', "VH-ZET", "H1", 'A', TEXT);
         let mut audio = vec![0.0f32; 9_600];
         audio.extend(acars_modulate(&bytes, 48_000));
-        // acarsdec exits at end of file without waiting for its decoder
-        // thread; 2 s of trailing silence lets the block reach the output
-        // even on a loaded host (the test flaked under the full suite).
-        audio.extend(vec![0.0f32; 2 * 48_000]);
         let dir = tempfile::tempdir().unwrap();
-        let wav_path = dir.path().join("acars.wav");
         let out_path = dir.path().join("acars.txt");
-        std::fs::write(&wav_path, wav(&audio, 48_000)).unwrap();
-        let run = std::process::Command::new("acarsdec")
-            .arg("--sndfile")
-            .arg(&wav_path)
+        // acarsdec exits at the end of its input without waiting for its decoder thread,
+        // so a file read to its end races the block to the output (trailing silence only
+        // narrows the race: on a loaded host the thread is not run in time). The audio goes
+        // in on a pipe (raw s16le, 12 kHz x 4) and silence follows until the line is
+        // written; only then is the input closed.
+        let mut child = std::process::Command::new("acarsdec")
+            .args(["-m", "4", "--sndfile"])
+            .arg("file=/dev/stdin,subtype=2,endian=little")
             .arg("--output")
             .arg(format!("oneline:file:path={}", out_path.display()))
-            .output()
+            .stdin(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
             .unwrap();
-        let got = std::fs::read_to_string(&out_path).unwrap_or_default();
+        let mut stdin = child.stdin.take().unwrap();
+        // The pcm of a WAV of these samples, without its 44-byte header.
+        let pcm = |s: &[f32]| wav(s, 48_000).split_off(44);
+        stdin.write_all(&pcm(&audio)).unwrap();
+        let silence = pcm(&[0.0; 4_800]);
+        let read = || std::fs::read_to_string(&out_path).unwrap_or_default();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while !read().contains(TEXT) && std::time::Instant::now() < deadline {
+            // A write fails once acarsdec has exited: its stderr says why.
+            if stdin.write_all(&silence).is_err() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        drop(stdin);
+        let run = child.wait_with_output().unwrap();
+        let got = read();
         assert!(
             got.contains("VH-ZET") && got.contains("H1") && got.contains(TEXT),
             "acarsdec output: {got:?}\nstderr: {}",
