@@ -15141,11 +15141,16 @@ PICTURE_WORDS_JS = """async () => {
     run({picture: "none (jpeg exited: ffmpeg picture exited: <b>gone</b>)", picture_missing: true}),
     run({picture_missing: true, reception: "damaged"}),
     {state: {status: "failed", reason: "av_decode: picture.pipeline nvenc: refused"}, context: {}},
+    run({picture: "x264 at half rate (x264 on the CPU kept 0.60 of real time)", picture_missing: true}),
   ];
+  // A dismissed job stays hidden while it is listed failed; relaunched (running) or gone, its
+  // id is forgotten, so a second failure shows again.
+  const jobs = [{id: "a", state: {status: "failed"}}, {id: "b", state: {status: "running"}}];
   return {
     words: cases.map((j) => v.pictureWords(j)),
     missing: cases.map((j) => v.pictureMissing(j)),
     quiet: [v.pictureWords(run({})), v.pictureWords(run({}), true), v.pictureMissing(run({reception: "damaged"}))],
+    dismissed: [...v.stillDismissed(new Set(["a", "b", "c"]), jobs)],
   };
 }"""
 
@@ -15207,9 +15212,11 @@ def scenario_a_failed_service_keeps_its_tile_and_says_why(page, url, secret):
                 "no picture: jpeg exited: ffmpeg picture exited: <b>gone</b>",
                 "reception damaged",
                 "failed: av_decode: picture.pipeline nvenc: refused",
+                "no picture; x264 at half rate (x264 on the CPU kept 0.60 of real time)",
             ],
-            "missing": [False, False, True, True, True, True],
+            "missing": [False, False, True, True, True, True, True],
             "quiet": [None, "no pictures shown", False],
+            "dismissed": ["a"],
         }
         failed = attach_service(url, secret, mux, name="ZETA TEST 1", width=640, rate=None,
                                 pipeline="nvenc")
@@ -15243,6 +15250,66 @@ def scenario_a_failed_service_keeps_its_tile_and_says_why(page, url, secret):
     finally:
         if failed:
             stop_job(url, secret, failed)
+        stop_job(url, secret, mux)
+
+
+# The boxes of the stage, the words line and the strip's cells (x, y, width, height).
+BOXES_JS = """() => {
+  const box = (el) => { const r = el.getBoundingClientRect(); return [r.x, r.y, r.width, r.height]; };
+  const cells = {};
+  for (const c of document.querySelectorAll('#video .video-strip .thumb-cell')) cells[c.dataset.job] = box(c);
+  return {stage: box(document.querySelector('#video .video-stage')),
+          words: box(document.querySelector('#video .video-words')), cells};
+}"""
+
+
+def scenario_words_under_a_tile_never_resize_it(page, url, secret):
+    # A service that plays (no words) and one that failed (its reason under its tile and in
+    # its cell): choosing one, then the other, the stage and the words line keep their boxes,
+    # and the two cells are the same height, words or none.
+    if not need_ffmpeg():
+        return
+    errors = page_errors(page)
+    mux = start_multiplex(page, url, secret)
+    steady = failed = None
+    try:
+        steady = attach_service(url, secret, mux, name="ZETA TEST 2")
+        failed = attach_service(url, secret, mux, name="ZETA TEST 1", width=640,
+                                pipeline="nvenc")
+        open_video_pane(page)
+        cell = lambda job: page.locator(  # noqa: E731
+            f'#video .video-strip canvas.video-thumb[data-job="{job}"]')
+        expect(cell(steady)).to_be_visible(timeout=15_000)
+        expect(cell(failed)).to_be_visible(timeout=15_000)
+        words = page.locator("#video .video-words")
+        cell(steady).click()
+        expect(page.locator("#video canvas.video-main")).to_have_attribute(
+            "data-job", steady, timeout=5_000)
+        expect(words).to_be_hidden(timeout=10_000)
+        quiet = page.evaluate(BOXES_JS)
+        cell(failed).click()
+        expect(words).to_be_visible(timeout=5_000)
+        expect(words).to_contain_text("failed: ")
+        said = page.evaluate(BOXES_JS)
+        assert said["stage"] == quiet["stage"], f"the stage moved: {quiet} -> {said}"
+        assert said["words"] == quiet["words"], f"the words line moved: {quiet} -> {said}"
+        heights = {job: said["cells"][job][3] for job in (steady, failed)}
+        assert heights[steady] == heights[failed], f"cells differ: {heights}"
+        assert quiet["cells"][steady][3] == said["cells"][steady][3]
+        # Dismissed from the keyboard: the stage is cleared of it and the focus goes on.
+        page.locator("#video button.video-dismiss").focus()
+        page.keyboard.press("Enter")
+        expect(page.locator(f'#video .video-strip .thumb-cell[data-job="{failed}"]')).to_have_count(
+            0, timeout=5_000)
+        expect(page.locator("#video canvas.video-main")).to_have_attribute(
+            "data-job", steady, timeout=5_000)
+        focused = page.evaluate("document.activeElement?.dataset?.job ?? null")
+        assert focused == steady, f"focus on the next tile: {focused}"
+        assert not errors, f"page errors {errors}"
+    finally:
+        for j in (failed, steady):
+            if j:
+                stop_job(url, secret, j)
         stop_job(url, secret, mux)
 
 

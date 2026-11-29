@@ -1061,10 +1061,11 @@ html[data-full][data-rail="on"]:not([data-footprint="narrow"]) #pane { border-in
 canvas.video-main, video.video-main { width: 100%; height: 100%; object-fit: contain; image-rendering: auto; display: block; }
 #video .video-stage .video-note { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; padding: 12px; text-align: center; font-family: var(--font-mono); font-size: 13px; color: var(--text); background: var(--overlay-bg); pointer-events: none; }
 /* Why the shown service's picture is missing or reduced (video.js pictureWords): one line. */
-#video .video-words { display: flex; align-items: center; gap: 8px; padding: 2px 6px; font-family: var(--font-mono); font-size: 12px; color: var(--text); white-space: nowrap; overflow: hidden; }
-#video .video-words[hidden] { display: none; }
+#video .video-words { display: flex; align-items: center; gap: 8px; height: 20px; box-sizing: border-box; padding: 0 6px; font-family: var(--font-mono); font-size: 12px; line-height: 16px; color: var(--text); white-space: nowrap; overflow: hidden; }
+/* Empty, it keeps its room: words coming and going never resize the stage. */
+#video .video-words.empty { visibility: hidden; }
 #video .video-words .text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-#video button.video-dismiss { font: inherit; color: var(--text); background: transparent; border: 1px solid var(--border); padding: 0 6px; cursor: pointer; }
+#video button.video-dismiss { font: inherit; line-height: 14px; color: var(--text); background: transparent; border: 1px solid var(--border); padding: 0 6px; cursor: pointer; }
 #video button.video-dismiss[hidden] { display: none; }
 /* A service that failed keeps its tile, dimmed. */
 #video .video-stage.failed canvas.video-main, #video .video-stage.failed video.video-main { opacity: 0.3; filter: grayscale(1); }
@@ -1077,8 +1078,8 @@ canvas.video-main, video.video-main { width: 100%; height: 100%; object-fit: con
 /* A canvas has no ::after: the strip's "no lock" label sits on the thumb's cell. */
 /* A cell's words, and a missing or failed main picture: dimmed and marked (its thumbnails may
    still move). */
-#video .video-strip .thumb-cell .words { display: block; width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--font-mono); font-size: 10px; color: var(--dim); }
-#video .video-strip .thumb-cell .words[hidden] { display: none; }
+#video .video-strip .thumb-cell .words { display: block; width: 120px; height: 13px; line-height: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--font-mono); font-size: 10px; color: var(--dim); }
+#video .video-strip .thumb-cell .words.empty { visibility: hidden; }
 #video .video-strip .thumb-cell.missing canvas.video-thumb, #video .video-strip .thumb-cell.failed canvas.video-thumb { filter: grayscale(1) brightness(0.5); }
 #video .video-strip .thumb-cell.missing::before, #video .video-strip .thumb-cell.failed::before { position: absolute; inset: 0 0 auto 0; height: 92px; display: flex; align-items: center; justify-content: center; font-family: var(--font-mono); font-size: 11px; color: var(--text); pointer-events: none; }
 #video .video-strip .thumb-cell.missing::before { content: "no picture"; }
