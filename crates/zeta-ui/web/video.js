@@ -189,8 +189,10 @@ export const SOUND_TRAIL_MAX_NS =
 // per paced picture shown (the pane's main one; a thumbnail's pictures come 2 a second).
 export const MAX_PICTURE_RATE = 50;
 export const QUEUE_MAX = Math.ceil((SOUND_TRAIL_MAX_NS / 1e9) * MAX_PICTURE_RATE) + 1;
-// Without a sound clock, how long after it came the first picture is shown.
-export const ARRIVAL_HOLD_MS = 400;
+// Without a sound clock, how long after it came the first picture is shown: the node paces
+// the pictures already, so this absorbs only the socket's and the decoder's jitter (a picture
+// later than its time is drawn at once; a gap is a frame shown late).
+export const ARRIVAL_HOLD_MS = 150;
 // A picture that would be due this long ago, or this long beyond the hold, anchors the arrival
 // clock again (a stall, or spans that run off the wall clock).
 export const ARRIVAL_LATE_MS = 1000;

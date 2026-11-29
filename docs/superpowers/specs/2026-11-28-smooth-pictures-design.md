@@ -158,8 +158,10 @@ because the operator listens through the mix and the mix keeps no per-service ti
   kept, and its outputs carry them (5.3's framing). The stage does not publish a picture or a
   block of sound when the program writes it. It holds each in a **pacer** and releases it when
   the wall clock reaches the item's timestamp plus one offset per service. The offset is set
-  from the first item so that the pacer holds 300 ms, and is re-set when the timestamps jump (a
-  wrap, a loss of lock, a `gap` mark). A frame's span is its release time and its duration. The
+  from the first item so that the pacer holds 200 ms (the first sound item of a run of the
+  sound's program from when its input came, not from when the program's first output came
+  out: see the note below), and is re-set when the timestamps jump (a wrap, a loss of lock, a
+  `gap` mark). A frame's span is its release time and its duration. The
   capture's `time` marks stay in the frame's provenance as where it came from; they are not the
   playout clock.
 - **Sound and picture of one service share the offset,** so they leave the node together. The
@@ -173,10 +175,27 @@ because the operator listens through the mix and the mix keeps no per-service ti
   `audio.js` gains "the node time now sounding" for each audio stream it plays, from the frames'
   spans, which the mix's output and a job's own audio stream both carry on the node's wall
   clock. The Video tab follows the mix when the page plays the mix, and the job's own stream
-  when it plays that. With no sound playing on this page, a picture is shown 400 ms after its
+  when it plays that. With no sound playing on this page, a picture is shown 150 ms after its
   arrival, evenly by its span.
 - The flash and beep of the parent's fixture are the test, through the mix: within 80 ms of each
   other at the page *(the parent said "about a fifth of a second")*.
+
+*Amended 2026-11-29: the 300 ms hold and the 400 ms arrival hold above were first guesses.
+Measurement replaced them (plan 50, Task 11b). The stage's evenness tests all pass with a
+200 ms hold, on two CPUs too; at 150 ms a service without sound fed a second at a time
+re-sets. The page's bursty scenario showed its largest gap at 50 to 57 ms with an arrival
+hold of 400, 250 and 150 ms alike (the bound is 120 ms), so the page holds 150 ms. The same
+measurement found a second of delay that bought nothing: the sound's program probed a second
+of the service before its first output, and the offset kept that second for as long as the
+service played. The sound's program now reads only its own track with a tenth of a second's
+probe (the picture's, a fifth); the stage notes when each sound PES packet came, and holds
+the first item of each run of the sound's program from when the latest of that run's input
+came, never before now nor later than the hold from now. At a service's first start the
+sound waits 200 ms, or up to 1.2 s, for its input to show whether it comes evenly or in lumps.
+On a picture leading its sound by 1.2 s at arrival, started mid-stream, the node's added
+delay of sound fell from 1.37 s to 0.28 s, the node's part of a picture's from 1.38 s to
+0.29 s (the broadcast's own 1.24 s lead is the rest), and the first sound came at 0.25 s,
+not 1.33 s.*
 
 ### 5.2 Sound in its own process (G2)
 

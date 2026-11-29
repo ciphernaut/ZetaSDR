@@ -29,8 +29,11 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-/// How long the first item, and the first after each reset, is held.
-pub const HOLD: Duration = Duration::from_millis(300);
+/// How long the first item, and the first after each reset, is held: what a program's
+/// jitter and a lumpy input may take before an item is behind. Measured (2026-11-29): the
+/// stage's evenness tests all pass at 200 ms, on 2 CPUs too; at 150 ms a service without
+/// sound fed a second at a time re-sets (its picture is its own clock).
+pub const HOLD: Duration = Duration::from_millis(200);
 /// How far past the hold an item may be due before the offset is re-set.
 pub const OVERFULL: Duration = Duration::from_secs(1);
 /// How late an item may come out of its program before it is behind (dry for the offset's

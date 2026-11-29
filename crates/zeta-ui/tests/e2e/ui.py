@@ -14108,7 +14108,7 @@ VIDEO_SHOWN_JS = ("({shown: zetaVideo.shown, maxGapMs: zetaVideo.maxGapMs,"
 
 def scenario_a_bursty_service_is_shown_evenly(page, url, secret):
     # The stand-in sends its stream a second's worth at a time (`ts_fake_bursty`) and the page
-    # plays no sound, so the pictures go by the arrival clock (the first 400 ms after it came,
+    # plays no sound, so the pictures go by the arrival clock (the first 150 ms after it came,
     # the rest by their spans): over 6 s at least 100 of the fixture's 150 are shown, never
     # more than 120 ms (three frame times) apart.
     if not need_ffmpeg():
@@ -14126,6 +14126,7 @@ def scenario_a_bursty_service_is_shown_evenly(page, url, secret):
         page.evaluate("() => Object.assign(window.zetaVideo, {shown: 0, maxGapMs: 0})")
         page.wait_for_timeout(6_000)
         seen = page.evaluate(VIDEO_SHOWN_JS)
+        print(f"  bursty: {seen}")
         assert seen["shown"] >= 100 and seen["maxGapMs"] <= 120, f"shown evenly: {seen}"
         assert seen["skewMs"] is None, f"no sound clock: {seen}"
         assert not errors, f"page errors {errors}"
