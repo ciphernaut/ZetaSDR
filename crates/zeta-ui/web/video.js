@@ -136,8 +136,15 @@
 //       …)`, a given-up `none (…)` as `no picture: …`), after `no picture; ` while the node
 //       says the picture is missing and those words are not already a wait or a give-up; or
 //       `no pictures from the node` (the node's flag) or `no pictures shown` (the page's own).
-//   stillDismissed(dismissed, jobs) -> Set   the dismissed ids still to hide: those whose job
-//       is listed and failed (a job relaunched under its id that fails again shows again).
+//   failureOf(job) -> string   one failure of a job: its id, the start of the run that failed
+//       (its context's `service.started_ns`, which the node's service stage writes first thing
+//       at each run) and the reason; a dismissal is of that failure only.
+//   stillDismissed(dismissed, jobs) -> Set   the dismissed failures still to hide: those that
+//       are still a listed job's failure (a job relaunched under its id that fails again, even
+//       before a poll saw it run, is another failure, and shows again); DISMISSED_MAX at most.
+//   isStuck(lastShownMs, openedMs, nowMs) -> bool   the main tile has shown no picture for
+//       STUCK_MS since its last (lastShownMs), or for STUCK_FIRST_MS since it opened before its
+//       first (lastShownMs null).
 // The words line and each cell's words keep their room when empty (hidden by visibility, a
 // fixed height), so words coming and going never resize a tile. A whole picture (the canvas,
 // JPEG) needs no generations: each is complete in itself, with no init to match, so a new
@@ -841,9 +848,23 @@ const isFailedService = (j) =>
 export const STUCK_MS = 3000;
 export const STUCK_FIRST_MS = 10000;
 
+// The most dismissed failures remembered.
+export const DISMISSED_MAX = 64;
+
+export function failureOf(job) {
+  return [job.id, job.context?.service?.started_ns ?? "", job.state?.reason ?? ""].join("|");
+}
+
 export function stillDismissed(dismissed, jobs) {
-  const failed = new Set((jobs || []).filter((j) => j.state?.status === "failed").map((j) => j.id));
-  return new Set([...dismissed].filter((id) => failed.has(id)));
+  const failures = new Set((jobs || []).filter((j) => j.state?.status === "failed").map(failureOf));
+  return new Set([...dismissed].filter((f) => failures.has(f)).slice(-DISMISSED_MAX));
+}
+
+export function isStuck(lastShownMs, openedMs, nowMs) {
+  if (openedMs === null) return false;
+  return lastShownMs === null || lastShownMs < openedMs
+    ? nowMs - openedMs >= STUCK_FIRST_MS
+    : nowMs - lastShownMs >= STUCK_MS;
 }
 
 export function mountVideo(api, opts) {
@@ -946,7 +967,7 @@ class Video {
   failedServices = () => {
     const jobs = this.jobs() || [];
     const again = new Set(jobs.filter((j) => isVideo(j) && isService(j)).map(serviceKey));
-    return jobs.filter((j) => isFailedService(j) && !this.dismissed.has(j.id) && !again.has(serviceKey(j)));
+    return jobs.filter((j) => isFailedService(j) && !this.dismissed.has(failureOf(j)) && !again.has(serviceKey(j)));
   };
   // The tiles: every running feed, and the failed services kept.
   shownJobs = () => [...this.running(), ...this.failedServices()];
@@ -1099,7 +1120,10 @@ class Video {
     this.main?.close();
     this.main = null;
     this.canvas.dataset.job = this.videoEl.dataset.job = this.selected ?? "";
+    // A newly shown tile starts with no picture shown (its Picture, made below, says so
+    // too), so the words painted before it get the first-picture grace.
     this.openedAt = performance.now();
+    shownAt = null;
     this.canvas.getContext("2d").clearRect(0, 0, this.canvas.width, this.canvas.height);
     this.showPlayer("canvas");
     this.showNote(null);
@@ -1193,12 +1217,7 @@ class Video {
     const service = isService(job);
     const failed = isFailedService(job);
     // By pictures shown (shownAt: the main picture's last), with a grace before the first.
-    const now = performance.now();
-    const stuck =
-      service &&
-      !failed &&
-      this.openedAt !== null &&
-      (shownAt === null ? now - this.openedAt >= STUCK_FIRST_MS : now - shownAt >= STUCK_MS);
+    const stuck = service && !failed && isStuck(shownAt, this.openedAt, performance.now());
     const text = service ? pictureWords(job, stuck) : null;
     // Text only: the reasons hold the programs' own words.
     this.wordsText.textContent = text ?? "";
@@ -1212,7 +1231,8 @@ class Video {
   // A failed service's tile and cell go (on this page), and the next feed is shown.
   dismiss(id, keyboard = false) {
     if (!id || !isFailedService(this.job(id))) return;
-    this.dismissed.add(id);
+    this.dismissed.add(failureOf(this.job(id)));
+    this.dismissed = stillDismissed(this.dismissed, this.jobs());
     this.dropCell(id);
     if (this.selected === id) {
       // Nothing of it is left on the stage, whatever is shown next (or nothing).

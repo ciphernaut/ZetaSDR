@@ -35,8 +35,11 @@ struct Counted {
     media_ns: u64,
     /// When a picture was last published.
     at: Option<Instant>,
-    /// The recent publishes: when, the media credited up to and with it, and its own step.
+    /// The recent publishes of the run publishing now: when, the media credited up to and
+    /// with it, and its own step.
     recent: VecDeque<(Instant, u64, u64)>,
+    /// The run publishing now, and when its first picture was published.
+    first: Option<(u64, Instant)>,
 }
 
 /// The pictures a service published.
@@ -52,6 +55,12 @@ impl Meter {
     /// As [`Meter::published`], at `at`.
     fn published_at(&self, at: Instant, run: u64, seq: u64, media_ns: u64, duration_ns: u64) {
         let mut c = proc::lock(&self.0);
+        // A new run of the program is judged on its own pictures: the window starts afresh
+        // at its first (the gap while it started is no measure of it).
+        if c.first.is_none_or(|(r, _)| r != run) {
+            c.recent.clear();
+            c.first = Some((run, at));
+        }
         let step = match c.last {
             Some((r, s, m)) if r == run && s + 1 == seq && media_ns > m => {
                 let step = media_ns - m;
@@ -100,6 +109,11 @@ impl Meter {
             return None;
         }
         Some((b_total - a_total) as f64 / 1e9 / wall)
+    }
+
+    /// The run publishing now and when its first picture was published (none yet: `None`).
+    pub(super) fn first(&self) -> Option<(u64, Instant)> {
+        proc::lock(&self.0).first
     }
 
     /// Media nanoseconds published so far, and when the last picture was.
@@ -221,6 +235,27 @@ mod tests {
                 .unwrap();
             assert!((0.97..=1.03).contains(&r), "keys, tick {tick}: {r}");
         }
+    }
+
+    #[test]
+    fn a_new_run_is_measured_over_its_own_pictures() {
+        let t0 = Instant::now();
+        let window = Duration::from_secs(4);
+        let at = |ms| t0 + Duration::from_millis(ms);
+        let m = fed(t0, 40, 10, |_| false);
+        assert_eq!(m.first().map(|(r, _)| r), Some(1));
+        // A new run gives its first picture 3.5 s after the old one's last, then keeps time.
+        for i in 0..25 {
+            let ms = 13_500 + i * 40;
+            m.published_at(at(ms), 2, i, (100_000 + ms) * MS, 40 * MS);
+        }
+        assert_eq!(m.first(), Some((2, at(13_500))));
+        // Measured over its own second, not across the gap: on time.
+        let r = m.ratio(at(14_490), window).unwrap();
+        assert!((0.97..=1.03).contains(&r), "{r}");
+        // A run that has published nothing yet: the old run's window still reads it.
+        let m = fed(t0, 40, 10, |_| false);
+        assert!(m.ratio(at(13_000), window).unwrap() < 0.5);
     }
 
     #[test]

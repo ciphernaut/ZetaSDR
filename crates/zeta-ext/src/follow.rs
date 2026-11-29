@@ -34,9 +34,12 @@ pub const BEHIND: Duration = Duration::from_secs(3);
 pub const TRY_UP_AFTER: Duration = Duration::from_secs(60);
 /// How long after an Up that fell behind before the next is tried.
 pub const RETRY_UP_AFTER: Duration = Duration::from_secs(600);
-/// How long after a start or a move the picture is not judged: its new program reads its
-/// input's first second before its first picture, which then waits its turn behind the sound.
-pub const SETTLE: Duration = Duration::from_secs(5);
+/// How long after a start or a move the picture is not judged at most: the settle ends a
+/// window after its new program's first published picture ([`Follower::first_picture`]), or
+/// at this bound when none has come (a program that has published nothing by then is behind,
+/// or dead, and is judged so). Its new program reads its input's first second before its
+/// first picture, which then waits its turn behind the sound; a busy host takes longer.
+pub const SETTLE: Duration = Duration::from_secs(15);
 /// How long after it an Up is on trial: one that falls behind within it is undone, and
 /// waits [`RETRY_UP_AFTER`] (so a picture never swings up and down every minute or so).
 pub const UP_TRIAL: Duration = TRY_UP_AFTER;
@@ -368,7 +371,16 @@ impl Follower {
         self.restarted(now);
     }
 
-    /// The picture's program started again (a move, a restart): judged again after [`SETTLE`].
+    /// The picture's program's first picture was published at `at`: it is judged from a
+    /// `window` after it (the stage's ratio window full of its own pictures), or from the end
+    /// of [`SETTLE`] if that comes first.
+    pub fn first_picture(&mut self, at: Instant, window: Duration) {
+        let until = at + window;
+        self.settle_until = Some(self.settle_until.map_or(until, |u| u.min(until)));
+    }
+
+    /// The picture's program started again (a move, a restart): judged again a window after
+    /// its first picture ([`Follower::first_picture`]), [`SETTLE`] at most.
     pub fn restarted(&mut self, now: Instant) {
         self.settle_until = Some(now + SETTLE);
         self.behind = Duration::ZERO;
@@ -873,5 +885,81 @@ mod more_tests {
         let moves = feed(&mut f, t0, &mut t, 9, |_| 0.5, 0.9);
         assert!(moves.iter().all(|(_, m)| *m == Move::Held), "{moves:?}");
         assert_eq!(f.rate(), &PictureRate::Full);
+    }
+}
+
+#[cfg(test)]
+mod start_tests {
+    use super::*;
+
+    const S: Duration = Duration::from_secs(1);
+    const WINDOW: Duration = Duration::from_secs(4);
+
+    #[test]
+    fn an_up_whose_program_is_slow_to_start_is_not_undone_for_its_start() {
+        let t0 = Instant::now();
+        let at = |s: u64| t0 + S * s as u32;
+        let mut f = Follower::new("x264", PictureRate::Full, false, false);
+        // Settled at once by an early first picture; behind: half rate.
+        f.first_picture(at(1), WINDOW);
+        let mut t = 0;
+        let mut see = |f: &mut Follower, r: f64, l: f64| {
+            t += 1;
+            (t, f.observe(at(t), r, l))
+        };
+        let mut moved = (0, Move::Stay);
+        while moved.1 == Move::Stay {
+            moved = see(&mut f, if moved.0 < 6 { 1.0 } else { 0.5 }, 0.9);
+        }
+        assert_eq!(moved.1, Move::Step(PictureRate::Half));
+        f.moved(at(moved.0), false, true);
+        f.first_picture(at(moved.0 + 1), WINDOW);
+        // A minute on time with room: Up, and the new program's first picture 3.5 s later.
+        let mut up = None;
+        for _ in 0..80 {
+            let (s, m) = see(&mut f, 1.0, 0.3);
+            if let Move::Up { .. } = m {
+                up = Some(s);
+                break;
+            }
+        }
+        let up = up.expect("an Up");
+        f.moved(at(up), true, true);
+        // Meanwhile the window reads the start's gap: under real time, not judged.
+        for _ in 0..4 {
+            assert_eq!(see(&mut f, 0.6, 0.9).1, Move::Stay);
+        }
+        f.first_picture(at(up) + Duration::from_millis(3500), WINDOW);
+        for _ in 0..3 {
+            assert_eq!(
+                see(&mut f, 0.6, 0.9).1,
+                Move::Stay,
+                "judged on the start's gap"
+            );
+        }
+        // Then on its own pictures, on time: no Back, and no wait (an Up is due again
+        // after a minute, as nothing fell behind).
+        let moves: Vec<Move> = (0..200).map(|_| see(&mut f, 1.0, 0.9).1).collect();
+        assert!(moves.iter().all(|m| *m == Move::Stay), "{moves:?}");
+        assert!(f.no_up_before.is_none());
+        assert_eq!(f.rate(), &PictureRate::Full);
+    }
+
+    #[test]
+    fn a_program_that_publishes_nothing_is_judged_after_the_bound() {
+        let t0 = Instant::now();
+        let mut f = Follower::new("x264", PictureRate::Full, false, false);
+        let mut first = None;
+        for s in 1..=(SETTLE.as_secs() + 4) {
+            if f.observe(t0 + S * s as u32, 0.0, 0.0) != Move::Stay {
+                first = Some(s);
+                break;
+            }
+        }
+        assert_eq!(
+            first,
+            Some(SETTLE.as_secs() + 3),
+            "judged from the bound on"
+        );
     }
 }

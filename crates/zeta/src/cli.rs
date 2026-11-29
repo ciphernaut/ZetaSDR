@@ -3247,6 +3247,43 @@ mod cli_attach_tests {
     }
 
     #[test]
+    fn a_service_attach_sends_no_rate_it_was_not_given() {
+        // No --picture: no picture at all (the node's width, rate and row).
+        let op = attach_op(&["--kind", "service", "--job", "J1", "--service", "1"]);
+        let Op::JobAttach { picture, .. } = &op else {
+            panic!("{op:?}")
+        };
+        assert_eq!(picture, &None);
+        let sent = serde_json::to_value(&op).unwrap();
+        assert!(sent.get("picture").is_none(), "{sent}");
+        // A width alone: no rate sent, so none is held; a rate given is sent and held.
+        let op = attach_op(&[
+            "--kind",
+            "service",
+            "--job",
+            "J1",
+            "--service",
+            "1",
+            "--picture",
+            r#"{"width": 320}"#,
+        ]);
+        let sent = serde_json::to_value(&op).unwrap();
+        assert_eq!(sent["picture"], serde_json::json!({"width": 320}), "{sent}");
+        let op = attach_op(&[
+            "--kind",
+            "service",
+            "--job",
+            "J1",
+            "--service",
+            "1",
+            "--picture",
+            r#"{"width": 320, "rate": "half"}"#,
+        ]);
+        let sent = serde_json::to_value(&op).unwrap();
+        assert_eq!(sent["picture"]["rate"], "half", "{sent}");
+    }
+
+    #[test]
     fn job_attach_takes_a_rider_row_as_its_kind() {
         assert_eq!(
             attach_op(&["--kind", "rds_decode", "--job", "J1"]),

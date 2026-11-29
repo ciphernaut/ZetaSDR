@@ -13885,7 +13885,7 @@ def start_multiplex(page, url, secret, handler=MUX_HANDLER):
 
 
 def attach_service(url, secret, multiplex, name="ZETA TEST 1", **picture):
-    """`job_attach kind: service` of `name` on `multiplex`, its picture `{width, rate}` from
+    """`job_attach kind: service` of `name` on `multiplex`, its picture `{width, rate, pipeline}` from
     `picture` when given (else the node's default); the service job's id."""
     reply = try_op(url, secret, {
         "op": "job_attach", "kind": "service", "job": multiplex, "service": name,
@@ -15145,12 +15145,27 @@ PICTURE_WORDS_JS = """async () => {
   ];
   // A dismissed job stays hidden while it is listed failed; relaunched (running) or gone, its
   // id is forgotten, so a second failure shows again.
-  const jobs = [{id: "a", state: {status: "failed"}}, {id: "b", state: {status: "running"}}];
+  const failed = (id, started_ns, reason = "r") =>
+    ({id, state: {status: "failed", reason}, context: {service: {started_ns}}});
+  const first = failed("a", 1);
+  const dismissed = new Set([v.failureOf(first), v.failureOf(failed("b", 1)), "c||r"]);
+  // "a" failed the same way since; "b" was relaunched and is running; "c" is gone.
+  const now = [first, {id: "b", state: {status: "running"}, context: {}}];
+  // "a" relaunched under its id and failed again before any poll saw it run: another run.
+  const again = [failed("a", 2)];
+  const many = new Set(Array.from({length: 100}, (_, i) => v.failureOf(failed(`j${i}`, 1))));
+  const listed = [...many].map((f) => failed(f.split("|")[0], 1));
   return {
     words: cases.map((j) => v.pictureWords(j)),
     missing: cases.map((j) => v.pictureMissing(j)),
     quiet: [v.pictureWords(run({})), v.pictureWords(run({}), true), v.pictureMissing(run({reception: "damaged"}))],
-    dismissed: [...v.stillDismissed(new Set(["a", "b", "c"]), jobs)],
+    dismissed: [...v.stillDismissed(dismissed, now)].map((f) => f.split("|")[0]),
+    again: [...v.stillDismissed(dismissed, again)].length,
+    bounded: v.stillDismissed(many, listed).size,
+    // A tile just opened (at 1000) after another showed its last picture at 500: the first
+    // picture's grace (10 s), not 3 s from the other's; then 3 s after its own last.
+    stuck: [v.isStuck(500, 1000, 4500), v.isStuck(null, 1000, 10_500), v.isStuck(null, 1000, 11_000),
+            v.isStuck(2000, 1000, 4500), v.isStuck(2000, 1000, 5000)],
   };
 }"""
 
@@ -15217,6 +15232,9 @@ def scenario_a_failed_service_keeps_its_tile_and_says_why(page, url, secret):
             "missing": [False, False, True, True, True, True, True],
             "quiet": [None, "no pictures shown", False],
             "dismissed": ["a"],
+            "again": 0,
+            "bounded": 64,
+            "stuck": [False, False, True, False, True],
         }
         failed = attach_service(url, secret, mux, name="ZETA TEST 1", width=640, rate=None,
                                 pipeline="nvenc")

@@ -348,6 +348,8 @@ struct Life {
     on_time: Duration,
     /// When it last said it cannot keep up where it is (an event, and the note).
     held_said: Option<Instant>,
+    /// The program run whose first picture the follower was told of.
+    told_run: Option<u64>,
     /// The `picture_missing` and `reception` notes, as last written.
     missing: bool,
     reception: bool,
@@ -407,6 +409,7 @@ impl Life {
             up_from: None,
             on_time: Duration::ZERO,
             held_said: None,
+            told_run: None,
             missing: false,
             reception: false,
         }
@@ -777,6 +780,14 @@ impl Life {
         let Some(f) = self.follower.as_mut() else {
             return;
         };
+        // A new run is judged a window after its own first picture (SETTLE at most): a slow
+        // start is never judged on an empty window.
+        if let Some((run, at)) = service.meter.first()
+            && self.told_run != Some(run)
+        {
+            self.told_run = Some(run);
+            f.first_picture(at, WINDOW);
+        }
         // Which seconds are judged (R18): not while the picture is down, and not while the
         // input showed damage within RECEPTION_HOLD (this second or the three before it):
         // pictures then go missing, and the key gate holds after the gap, however fast the
@@ -788,17 +799,7 @@ impl Life {
         };
         let kept = format!("{place} kept {ratio:.2} of real time");
         let mut mv = f.observe(now, ratio, load);
-        if ratio >= REAL_TIME {
-            self.on_time += TICK;
-        } else {
-            self.on_time = Duration::ZERO;
-        }
-        // A picture that cannot keep up where it is says so no more once it has kept real
-        // time for the window.
-        if self.on_time >= WINDOW && self.trouble.is_some() {
-            self.trouble = None;
-            self.held_said = None;
-        }
+        self.keeping(ratio);
         if let Move::Step(rate) = &mv {
             let mut step = self.step.clone();
             step.rate = rate.clone();
@@ -834,14 +835,29 @@ impl Life {
         self.compose(service);
     }
 
+    /// A judged second of `ratio`: a picture that cannot keep up where it is says so no more
+    /// once it has kept real time for the window. When it last said so is kept across the
+    /// clearing, so a picture that flaps about real time speaks at most once every
+    /// [`HELD_SAID_EVERY`] ([`Life::cannot_keep`]): an event and its words, then their
+    /// clearing.
+    fn keeping(&mut self, ratio: f64) {
+        if ratio >= REAL_TIME {
+            self.on_time += TICK;
+        } else {
+            self.on_time = Duration::ZERO;
+        }
+        if self.on_time >= WINDOW && self.trouble.is_some() {
+            self.trouble = None;
+        }
+    }
+
     /// The picture cannot keep up where it is, held or with no cheaper row: said (an event,
     /// and the words after its row and step) when that begins, and again at most every
     /// [`HELD_SAID_EVERY`] while it lasts, with the window's ratio.
     fn cannot_keep(&mut self, service: &Service, now: Instant, kept: &str, ratio: f64) {
-        if self.trouble.is_some()
-            && self
-                .held_said
-                .is_some_and(|t| now.saturating_duration_since(t) < HELD_SAID_EVERY)
+        if self
+            .held_said
+            .is_some_and(|t| now.saturating_duration_since(t) < HELD_SAID_EVERY)
         {
             return;
         }
@@ -1193,6 +1209,11 @@ impl Stage for AvDecodeStage {
     ) -> Result<(), StageError> {
         let kinds = self.outputs_for(&params);
         let p: Params = serde_json::from_value(params).map_err(failed)?;
+        // Which run of the job this is, first of all: a failure of this run (even one before
+        // any program starts) is told from an earlier one's by it.
+        ctx.note(serde_json::json!({"service": {
+            "id": p.service, "name": p.name, "started_ns": pace::wall_ns(),
+        }}));
         if kinds.len() != outputs.len() {
             return Err(failed("av_decode: outputs differ from parameters"));
         }
@@ -1282,9 +1303,7 @@ impl Stage for AvDecodeStage {
             meter: Arc::<Meter>::default(),
             runs: AtomicU64::new(0),
         };
-        ctx.note(
-            serde_json::json!({"service":{"id":p.service,"name":p.name},"content":"broadcast"}),
-        );
+        ctx.note(serde_json::json!({"content": "broadcast"}));
         let mut life = Life::new(
             choice,
             step,
@@ -1612,6 +1631,47 @@ mod tests {
         assert_eq!(life.choice, Choice::jpeg(), "{:?}", life.left);
         assert!(service.picture.is_some(), "given up instead of moved on");
         assert!(life.restart_at.is_some());
+    }
+
+    #[tokio::test]
+    async fn a_held_picture_that_flaps_about_real_time_speaks_at_most_once_a_minute() {
+        let (service, mut life) = named_on_card(None);
+        // On its own row at the full rate: only the held words are ever said.
+        life.home = "vaapi".into();
+        let said = Arc::new(Mutex::new(Vec::new()));
+        let noted = said.clone();
+        life.ctx.note = Some(Arc::new(move |v| noted.lock().unwrap().push(v)));
+        let mut events = service.bus.subscribe(life.outputs.last().unwrap()).unwrap();
+        let t0 = Instant::now();
+        // Three minutes: behind three seconds, on time five (past the window), by turns.
+        for s in 0..180u32 {
+            let now = t0 + Duration::from_secs(s.into());
+            let behind = s % 8 < 3;
+            life.keeping(if behind { 0.6 } else { 1.0 });
+            if s % 8 == 2 {
+                life.cannot_keep(&service, now, "vaapi kept 0.60 of real time", 0.6);
+            }
+            life.compose(&service);
+        }
+        let mut held = 0;
+        while let Ok(f) = events.try_recv() {
+            if let Payload::Event(e) = f.payload
+                && e["state"] == "held"
+            {
+                held += 1;
+            }
+        }
+        let changes = said
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|n| n.get("picture").is_some())
+            .count();
+        assert_eq!(held, 3, "one event a minute at most over three minutes");
+        assert!(
+            changes <= 6,
+            "said and cleared at most once each a minute: {changes}"
+        );
     }
 
     #[test]

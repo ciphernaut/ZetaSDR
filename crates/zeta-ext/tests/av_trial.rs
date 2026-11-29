@@ -2743,3 +2743,30 @@ async fn a_held_picture_that_catches_up_says_so_no_more() {
     assert_eq!(run.picture_events_of("held").len(), 1, "{:?}", run.events);
     assert_eq!(fake.runs().len(), 1);
 }
+
+/// A picture stepped down whose next program is slow to give its first picture (6 s: the
+/// restart comes about a second after the step, so this is what leaves a window reaching
+/// back across the start three judged seconds of the gap): the new run is judged on its own
+/// pictures, a window after its first, so the start's gap is never read as falling behind:
+/// one step down, not a second.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_new_program_slow_to_start_is_not_judged_on_its_start() {
+    let fake = Fake::new();
+    fake.behave("libx264@1 crawl 0.5\nlibx264@2 start-late 6000\nlibx264 clock\nmjpeg clock\n");
+    let stage = untried_stage(&fake, &["jpeg", "x264"], &["x264"], PictureRetry::default());
+    let run = served(stage, None, 22).await;
+    assert_eq!(run.ended, Ok(()), "{:?}", run.notes);
+    let stepped = run.picture_events_of("stepped");
+    assert_eq!(stepped.len(), 1, "{stepped:?}\n{:?}", run.notes);
+    assert_eq!(
+        run.placed(),
+        [
+            ("x264".to_string(), "full".to_string()),
+            ("x264".into(), "half".into())
+        ],
+        "{:?}",
+        run.notes
+    );
+    assert_eq!(fake.runs().len(), 2, "{:#?}", fake.runs());
+    assert_eq!(run.sound_breaks(), 0);
+}

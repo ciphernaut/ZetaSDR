@@ -1588,7 +1588,8 @@ fn nullable_service(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
     })
 }
 
-/// `job_attach`'s `picture`: `{width, rate}` or `null`.
+/// `job_attach`'s `picture`: `{width, rate, pipeline}` (`width` alone required: a `rate` or a
+/// `pipeline` is given only to hold it) or `null`.
 fn nullable_picture(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
     schemars::json_schema!({
         "type": ["object", "null"],
@@ -2007,8 +2008,8 @@ pub struct ServicePicture {
     pub width: u16,
     // `rate` and `pipeline` may be left out (`nullable_picture` requires `width` alone).
     /// The rate it is held at; `None` is the full rate, stepped down when the host cannot
-    /// keep it (spec 5.6).
-    #[serde(default)]
+    /// keep it (spec 5.6). Left out of what is sent when `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rate: Option<PictureRate>,
     /// The decoder's picture pipeline to run, a row of `handlers/ffmpeg.json` or of an
     /// operator's `av` file; `None` is `jpeg`.
