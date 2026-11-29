@@ -1412,6 +1412,8 @@ struct Served {
     /// The picture stream's parts, in order (an init, a key, a delta), with the stream each
     /// came on.
     parts: Vec<(VideoPart, zeta_core::types::StreamId)>,
+    /// When each of `parts` was released, wall nanoseconds.
+    part_at: Vec<u64>,
     /// The sound frames' spans, in nanoseconds.
     sound: Vec<(u64, u64)>,
     /// The events of the job's event stream.
@@ -1486,11 +1488,68 @@ impl Served {
 
     /// Breaks in the sound: consecutive frames more than 1 ms apart.
     fn sound_breaks(&self) -> usize {
+        self.sound_breaks_at().len()
+    }
+
+    /// Each break in the sound: (ms after the first frame, its length in ms).
+    fn sound_breaks_at(&self) -> Vec<(u64, u64)> {
         self.sound
             .windows(2)
             .filter(|w| w[1].0.abs_diff(w[0].1) > 1_000_000)
-            .count()
+            .map(|w| {
+                (
+                    (w[0].1 - self.sound[0].0) / 1_000_000,
+                    w[1].0.abs_diff(w[0].1) / 1_000_000,
+                )
+            })
+            .collect()
     }
+
+    /// The times between consecutive pictures that are over a second, in seconds, and how
+    /// many pictures came after the last of them.
+    fn picture_stops(&self) -> (Vec<f64>, usize) {
+        let mut stops = Vec::new();
+        let mut after = self.part_at.len();
+        for (k, w) in self.part_at.windows(2).enumerate() {
+            let gap = w[1].saturating_sub(w[0]) as f64 / 1e9;
+            if gap > 1.0 {
+                stops.push(gap);
+                after = self.part_at.len() - (k + 1);
+            }
+        }
+        (stops, after)
+    }
+
+    /// The `picture` notes as written, the removals (`null`) too.
+    fn picture_written(&self) -> Vec<Option<String>> {
+        self.notes
+            .iter()
+            .filter_map(|n| n.get("picture"))
+            .map(|p| p.as_str().map(String::from))
+            .collect()
+    }
+
+    /// The states of the `picture` events but the first `started`.
+    fn acted(&self) -> Vec<String> {
+        self.picture_events()
+            .into_iter()
+            .skip(1)
+            .map(|(state, _)| state)
+            .collect()
+    }
+}
+
+/// What goes wrong with a service's feed ([`served_fed`]).
+#[derive(Default, Clone, Copy)]
+struct Fault {
+    /// Every n-th packet of the picture's PID (256) is flagged as damaged in reception: the
+    /// service's filter drops them and says so.
+    flag_every: Option<usize>,
+    /// Nothing at all is fed between these seconds.
+    stall: Option<(u32, u32)>,
+    /// The picture's PID carries nothing between these seconds; the rest flows (the tables
+    /// ten times a second, as a multiplex sends them, however thin this one is spread).
+    quiet: Option<(u32, u32)>,
 }
 
 /// Runs `ts_service` and `av_decode` over the test multiplex for service 1 with its sound
@@ -1545,6 +1604,23 @@ async fn served_flagged(
     with_sound: bool,
     flag_every: Option<usize>,
 ) -> Served {
+    let fault = Fault {
+        flag_every,
+        ..Fault::default()
+    };
+    served_fed(stage, asked, seconds, passes, with_sound, fault).await
+}
+
+/// As [`served_as`], the feed at `fault`.
+async fn served_fed(
+    stage: AvDecodeStage,
+    asked: Option<serde_json::Value>,
+    seconds: u32,
+    passes: usize,
+    with_sound: bool,
+    fault: Fault,
+) -> Served {
+    let flag_every = fault.flag_every;
     let bus = Arc::new(StreamBus::new(4096));
     let source = SourceId("tv-test".into());
     let prov = Provenance {
@@ -1636,22 +1712,34 @@ async fn served_flagged(
         .collect();
     let packets: Vec<&[u8]> = owned.iter().map(Vec::as_slice).collect();
     // In 5 ms slots, as a live source feeds: input wins the feed loop's wait every few ms.
-    // (At least a packet a slot, so a short multiplex ends before the time does; a damaged
-    // one is spread over the whole time, so that its damage lasts as long.)
+    // The multiplex is spread over the whole time (but a stall's), so the service is fed for
+    // as long as it runs: its programs are judged only on what they are fed.
     let slots = seconds as usize * 200;
     let start = tokio::time::Instant::now();
-    let per_slot = packets.len().div_ceil(slots);
-    let spread = flag_every.is_some();
-    let slots: Vec<&[&[u8]]> = if spread {
-        (0..slots)
-            .map(|k| &packets[k * packets.len() / slots..(k + 1) * packets.len() / slots])
-            .collect()
-    } else {
-        packets.chunks(per_slot).collect()
+    let within = |span: Option<(u32, u32)>, k: usize| {
+        span.is_some_and(|(from, to)| (from as usize * 200..to as usize * 200).contains(&k))
     };
-    for (k, slot) in slots.into_iter().enumerate() {
+    let fed_slots = (0..slots).filter(|k| !within(fault.stall, *k)).count();
+    let mut n = 0;
+    for k in 0..slots {
         tokio::time::sleep_until(start + Duration::from_millis(5) * k as u32).await;
-        if slot.is_empty() {
+        if within(fault.stall, k) {
+            continue;
+        }
+        let slot = &packets[n * packets.len() / fed_slots..(n + 1) * packets.len() / fed_slots];
+        n += 1;
+        let quiet = within(fault.quiet, k);
+        let pid = |p: &[u8]| u16::from_be_bytes([p[1] & 0x1f, p[2]]);
+        let mut data: Vec<u8> = slot
+            .iter()
+            .filter(|p| !(quiet && pid(p) == 256))
+            .flat_map(|p| p.iter().copied())
+            .collect();
+        if quiet && k % 20 == 0 {
+            let table = packets.iter().find(|p| pid(p) == 0).expect("a PAT");
+            data.extend_from_slice(table);
+        }
+        if data.is_empty() {
             continue;
         }
         bus.publish(Frame::new(
@@ -1660,7 +1748,7 @@ async fn served_flagged(
             Payload::Ts {
                 container: TransportContainer::Mpegts,
                 gap: false,
-                data: Arc::from(slot.concat()),
+                data: Arc::from(data),
             },
         ));
     }
@@ -1680,15 +1768,17 @@ async fn served_flagged(
     for s in [&picture, &thumb, &sound, &event] {
         bus.unregister(s);
     }
-    let parts = pictures
+    let (parts, part_at) = pictures
         .await
         .unwrap()
         .into_iter()
         .filter_map(|f| match f.payload {
-            Payload::Video { part: Some(p), .. } => Some((p, f.stream.clone())),
+            Payload::Video { part: Some(p), .. } => {
+                Some(((p, f.stream.clone()), f.provenance.span.start_ns.0))
+            }
             _ => None,
         })
-        .collect();
+        .unzip();
     let sound = sounds
         .await
         .unwrap()
@@ -1708,6 +1798,7 @@ async fn served_flagged(
     Served {
         notes,
         parts,
+        part_at,
         sound,
         events,
         event_at,
@@ -2829,22 +2920,214 @@ async fn a_program_that_shows_nothing_on_damaged_input_waits_for_a_key() {
         "{notes:?}"
     );
     assert_eq!(fake.runs().len(), 1);
-    let breaks: Vec<(u64, u64)> = run
-        .sound
-        .windows(2)
-        .filter(|w| w[1].0.abs_diff(w[0].1) > 1_000_000)
-        .map(|w| {
-            (
-                (w[0].1 - run.sound[0].0) / 1_000_000,
-                w[1].0.abs_diff(w[0].1) / 1_000_000,
-            )
-        })
-        .collect();
-    // The stream's first gap mark reaches the stage just after the sound began when the feed
-    // starts slowly (this one is spread over the whole time): one re-set at the start, the
-    // existing first-gap rule. None after it.
-    assert!(
-        breaks.iter().all(|(at, _)| *at < 1000),
-        "breaks (at ms, ms) {breaks:?}"
+    // The sound never breaks, at its start either: the stream's first gap mark no longer
+    // re-sets a sound already begun (measured: no break in five runs, two on two CPUs).
+    assert_eq!(run.sound_breaks_at(), [], "breaks (at ms, ms)");
+}
+
+/// The feed stops for 20 s (a handler stall, a source fault being healed) under a picture
+/// program that shows what it is fed: nothing is restarted, stepped or moved, the words say
+/// `no input from the multiplex` while it lasts, and the pictures go on by themselves when
+/// the feed does. (The stand-in's sound keeps its own time, so it never breaks here.)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_feed_that_stops_restarts_nothing_and_says_why() {
+    let fake = Fake::new();
+    fake.behave("libx264 fed 256\nmjpeg clock\n");
+    let stage = untried_stage(&fake, &["jpeg", "x264"], &["x264"], PictureRetry::default());
+    let fault = Fault {
+        stall: Some((8, 28)),
+        ..Fault::default()
+    };
+    let run = served_fed(stage, None, 44, 1, true, fault).await;
+    assert_eq!(run.ended, Ok(()), "{:?}", run.notes);
+    eprintln!(
+        "picture {:?}; events {:?}; stops {:?}",
+        run.picture_written(),
+        run.picture_events(),
+        run.picture_stops()
     );
+    // Nothing restarted, stepped, moved or failed.
+    assert!(run.acted().is_empty(), "{:?}", run.events);
+    assert!(run.failed().is_empty(), "{:?}", run.notes);
+    assert_eq!(fake.runs().len(), 1, "{:#?}", fake.runs());
+    assert_eq!(run.placed(), [("x264".to_string(), "full".to_string())]);
+    // The words while it lasts, removed when the feed is back.
+    assert_eq!(
+        run.picture_written(),
+        [
+            Some("x264 at full rate, no input from the multiplex".to_string()),
+            None
+        ]
+    );
+    // The pictures stopped once, for the stall, and went on afterwards.
+    let (stops, after) = run.picture_stops();
+    assert_eq!(stops.len(), 1, "{stops:?}");
+    assert!((19.0..23.0).contains(&stops[0]), "{stops:?}");
+    assert!(after > 250, "{after} pictures after the stall");
+    assert_eq!(run.sound_breaks(), 0, "{:?}", run.sound_breaks_at());
+}
+
+/// The same stall under a program that has shown nothing yet: it is not blamed for the 15 s
+/// it was not fed (no failure, no restart), and the words say what does not come.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_program_that_shows_nothing_while_the_feed_is_stopped_is_not_blamed() {
+    let fake = Fake::new();
+    fake.behave("libx264 mute\nmjpeg clock\n");
+    let stage = untried_stage(&fake, &["jpeg", "x264"], &["x264"], PictureRetry::default());
+    let fault = Fault {
+        stall: Some((3, 23)),
+        ..Fault::default()
+    };
+    let run = served_fed(stage, None, 30, 1, true, fault).await;
+    assert_eq!(run.ended, Ok(()), "{:?}", run.notes);
+    assert!(run.failed().is_empty(), "{:?}", run.notes);
+    assert!(run.acted().is_empty(), "{:?}", run.events);
+    assert_eq!(fake.runs().len(), 1, "{:#?}", fake.runs());
+    assert_eq!(
+        run.picture_written(),
+        [
+            Some("x264 at full rate, no input from the multiplex".to_string()),
+            None
+        ]
+    );
+    assert_eq!(run.sound_breaks(), 0, "{:?}", run.sound_breaks_at());
+}
+
+/// The picture's PID goes quiet for 20 s while the sound and the tables flow: the program is
+/// not blamed, nothing is restarted or moved, the words say `the service is sending no
+/// picture`, and the pictures go on when its packets do.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_service_that_sends_no_picture_for_a_while_is_not_blamed() {
+    let fake = Fake::new();
+    fake.behave("libx264 fed 256\nmjpeg clock\n");
+    let stage = untried_stage(&fake, &["jpeg", "x264"], &["x264"], PictureRetry::default());
+    let fault = Fault {
+        quiet: Some((8, 28)),
+        ..Fault::default()
+    };
+    let run = served_fed(stage, None, 44, 1, true, fault).await;
+    assert_eq!(run.ended, Ok(()), "{:?}", run.notes);
+    eprintln!(
+        "picture {:?}; events {:?}; stops {:?}",
+        run.picture_written(),
+        run.picture_events(),
+        run.picture_stops()
+    );
+    assert!(run.acted().is_empty(), "{:?}", run.events);
+    assert!(run.failed().is_empty(), "{:?}", run.notes);
+    assert_eq!(fake.runs().len(), 1, "{:#?}", fake.runs());
+    assert_eq!(
+        run.picture_written(),
+        [
+            Some("x264 at full rate, the service is sending no picture".to_string()),
+            None
+        ]
+    );
+    let (stops, after) = run.picture_stops();
+    assert_eq!(stops.len(), 1, "{stops:?}");
+    assert!((19.0..23.0).contains(&stops[0]), "{stops:?}");
+    assert!(after > 250, "{after} pictures after its packets came again");
+    assert_eq!(run.sound_breaks(), 0, "{:?}", run.sound_breaks_at());
+}
+
+/// A picture program started again after a death that takes `late_ms` to its first picture.
+async fn restarted_late(late_ms: u32, seconds: u32) -> (Fake, Served) {
+    let fake = Fake::new();
+    fake.behave(&format!(
+        "libx264@1 die-after 2000 gone\nlibx264@2 start-late {late_ms}\nlibx264 clock\nmjpeg clock\n"
+    ));
+    let stage = untried_stage(&fake, &["jpeg", "x264"], &["x264"], PictureRetry::default());
+    let run = served(stage, None, seconds).await;
+    (fake, run)
+}
+
+/// A restarted program that takes 3 s, or 8 s, to its first picture survives: only the
+/// death before it is a failure, and its pictures come.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_restarted_program_slow_to_its_first_picture_survives() {
+    let (three, eight) = tokio::join!(restarted_late(3000, 14), restarted_late(8000, 20));
+    for (late, (fake, run)) in [(3.0, three), (8.0, eight)] {
+        assert_eq!(run.ended, Ok(()), "{:?}", run.notes);
+        let failed = run.failed();
+        assert_eq!(failed.len(), 1, "{:?}", run.notes);
+        assert!(
+            failed[0]["reason"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("gone"),
+            "{failed:?}"
+        );
+        assert_eq!(run.acted(), ["failed", "started"], "{:?}", run.events);
+        assert_eq!(fake.runs().len(), 2, "{:#?}", fake.runs());
+        // Its pictures came, after the death, the wait and its slow start.
+        let (stops, after) = run.picture_stops();
+        assert_eq!(stops.len(), 1, "{stops:?}");
+        assert!(stops[0] > late && stops[0] < late + 4.0, "{stops:?}");
+        assert!(after > 50, "{after} pictures from the second program");
+        assert_eq!(run.sound_breaks(), 0, "{:?}", run.sound_breaks_at());
+    }
+}
+
+/// A program started by a clock step's restart, 20 s into its row's run, that takes 3 s, or
+/// 8 s, to its first picture (past the 4 s for which the step counts as damaged input): it
+/// has its own 15 s to show one, and is neither failed nor said to wait for a key picture
+/// for the run before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_program_started_by_a_clock_step_has_its_own_time_to_show_a_picture() {
+    let (three, eight) = tokio::join!(stepped_late(3000), stepped_late(8000));
+    for (fake, run) in [three, eight] {
+        assert_eq!(run.ended, Ok(()), "{:?}", run.notes);
+        assert!(run.failed().is_empty(), "{:?}", run.notes);
+        assert_eq!(run.acted(), ["started"], "{:?}", run.events);
+        assert_eq!(run.picture_written(), [], "{:?}", run.notes);
+        assert_eq!(fake.runs().len(), 2, "{:#?}", fake.runs());
+        let (_, after) = run.picture_stops();
+        assert!(after > 200, "{after} pictures from the second program");
+    }
+}
+
+/// The multiplex twice over 40 s, the program the clock step starts `late_ms` to its first
+/// picture.
+async fn stepped_late(late_ms: u32) -> (Fake, Served) {
+    let fake = Fake::new();
+    fake.behave(&format!(
+        "libx264@2 start-late {late_ms}\nlibx264 clock\nmjpeg clock\n"
+    ));
+    let stage = untried_stage(&fake, &["jpeg", "x264"], &["x264"], PictureRetry::default());
+    let run = served_passes(stage, None, 40, 2).await;
+    (fake, run)
+}
+
+/// A restarted program that never shows a picture is failed 15 s after its own start, not
+/// after the first program's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_restarted_program_that_never_shows_is_failed_from_its_own_start() {
+    let fake = Fake::new();
+    fake.behave("libx264@1 die-after 2000 gone\nlibx264@2 mute\nlibx264 clock\nmjpeg clock\n");
+    let stage = untried_stage(&fake, &["jpeg", "x264"], &["x264"], PictureRetry::default());
+    let run = served(stage, None, 24).await;
+    assert_eq!(run.ended, Ok(()), "{:?}", run.notes);
+    let reasons: Vec<&str> = run
+        .failed()
+        .iter()
+        .map(|f| f["reason"].as_str().unwrap_or_default())
+        .collect();
+    assert_eq!(reasons.len(), 2, "{reasons:?}");
+    assert!(reasons[0].contains("gone"), "{reasons:?}");
+    assert!(reasons[1].starts_with("no picture in 15 s"), "{reasons:?}");
+    let at = |state: &str, nth: usize| {
+        run.events
+            .iter()
+            .zip(&run.event_at)
+            .filter(|(e, _)| e["type"] == "picture" && e["state"] == state)
+            .map(|(_, at)| *at)
+            .nth(nth)
+            .unwrap()
+    };
+    let after_s = (at("failed", 1) - at("started", 1)) as f64 / 1e9;
+    assert!(
+        (14.5..18.0).contains(&after_s),
+        "failed {after_s:.1} s after its own start"
+    );
+    assert_eq!(run.sound_breaks(), 0, "{:?}", run.sound_breaks_at());
 }

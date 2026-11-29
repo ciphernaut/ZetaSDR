@@ -33,6 +33,10 @@ Usage: fake_ffmpeg.py ME [ARGS...], ME being the path the shell script was run a
                      sound's, so they keep time with it), until its stdin ends; exits 0.
     mute             reads its stdin away and writes nothing at all until it ends: a program
                      that runs and shows nothing.
+    fed PID          as clock, but it writes pictures only while packets of PID reach its
+                     stdin (none for half a second: it stops, and goes on, its decode times
+                     on the wall clock again, when they come): a program that shows what it
+                     is fed, as a real one does.
     start-late MS    as clock, but its init and first fragment only MS ms after it starts: a
                      program slow to start (a loaded host, a long probe).
     crawl-then MS SPEED  crawl at SPEED for MS ms, then as clock from there (its decode
@@ -218,13 +222,37 @@ def sound(args):
     os._exit(0)
 
 
+def fed_by(pid):
+    """Reads stdin away in transport packets: (an event set when it ends, whether a packet
+    of `pid` came within the last half second)."""
+    ended = threading.Event()
+    last = [0.0]
+
+    def read():
+        buf = b""
+        while True:
+            data = os.read(0, 65536)
+            if not data:
+                break
+            buf += data
+            whole = len(buf) // 188 * 188
+            for at in range(0, whole, 188):
+                if ((buf[at + 1] & 0x1f) << 8 | buf[at + 2]) == pid:
+                    last[0] = time.time()
+            buf = buf[whole:]
+        ended.set()
+
+    threading.Thread(target=read, daemon=True).start()
+    return ended, lambda: time.time() - last[0] < 0.5
+
+
 def clock(init, frags, die_after=None, words="", late=None, speed=1.0, cpu=0.0, lurch=None,
-          crawl_for=None):
+          crawl_for=None, fed=None):
     """The canned fragments over and over at 25 a second, their decode times on the wall
     clock, until stdin ends, or until `die_after` seconds when given; with `late` (seconds),
     the words come from a child left holding stderr that long after this program exited.
     `speed` times as fast as that (under 1: falling behind), burning `cpu` seconds a second."""
-    ended = stdin_ends()
+    ended, is_fed = fed if fed else (stdin_ends(), None)
     cpu0 = time.process_time()
     out = sys.stdout.buffer
     out.write(init)
@@ -253,6 +281,14 @@ def clock(init, frags, die_after=None, words="", late=None, speed=1.0, cpu=0.0, 
             start = time.time()
             base = round((start - EPOCH) * timescale_of(init))
             i = 0
+        if is_fed is not None and not is_fed():
+            # Not fed: nothing to show. Fed again: on from there, on the wall clock.
+            while not is_fed() and not ended.is_set():
+                time.sleep(0.02)
+            start = time.time()
+            base = round((start - EPOCH) * timescale_of(init))
+            i = 0
+            continue
         if lurch is not None and i % lurch[0] == lurch[0] - 1:
             time.sleep(lurch[1])
         try:
@@ -321,6 +357,12 @@ def main():
     if what[0] == "fail":
         sys.stderr.write(" ".join(what[1:]) + "\n")
         return 1
+    kind = {"libvpx-vp9": "vp9", "mjpeg": "mjpeg"}.get(encoder, "h264")
+    here = os.path.dirname(os.path.abspath(__file__))
+    init, frags = segments(os.path.join(here, "data", f"fake-{kind}.mp4"))
+    if what[0] == "fed":
+        # Before anything else reads its stdin.
+        clock(init, frags, fed=fed_by(int(what[1])))
     timed = ("slow", "clock", "mute", "start-late", "crawl", "crawl-then", "lurch", "die-after", "die-then-say", "die-holding")
     speed = 1.0 if what[0] in timed else float(what[1])
     cpu = float(what[2]) if len(what) > 2 and what[0] not in timed else 0.01
@@ -331,9 +373,6 @@ def main():
         ended.set()
 
     threading.Thread(target=read_away, daemon=True).start()
-    kind = {"libvpx-vp9": "vp9", "mjpeg": "mjpeg"}.get(encoder, "h264")
-    here = os.path.dirname(os.path.abspath(__file__))
-    init, frags = segments(os.path.join(here, "data", f"fake-{kind}.mp4"))
     if what[0] == "clock":
         clock(init, frags)
     if what[0] == "mute":

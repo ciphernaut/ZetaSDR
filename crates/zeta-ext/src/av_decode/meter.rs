@@ -1,6 +1,6 @@
 //! What a service's picture did, for its [`Follower`](crate::follow::Follower): the media
 //! time of the pictures it published ([`Meter`]), and the damage its input showed
-//! ([`Damage`]).
+//! ([`Damage`]), and what its program was offered of it ([`Fed`]).
 //!
 //! The meter counts at the publish, after the pacer and after the reader's held queue: a
 //! picture held because it leads the sound is published at its time, so it counts as on
@@ -18,7 +18,7 @@
 //! a second of half rate, or a key picture every second or two, read as real time, and a
 //! program that stops reads under it within a fraction of a second.
 use crate::proc;
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 use std::sync::Mutex;
 use std::time::Duration;
 use tokio::time::Instant;
@@ -185,6 +185,100 @@ impl Damage {
     }
 }
 
+/// How many of the last seconds [`Fed`] keeps.
+pub(super) const FED_SECONDS: usize = 15;
+
+/// What the picture's program was offered, second by second: whether any transport came,
+/// and whether any of it was the picture's own (a packet of a PID that has started a video
+/// PES packet, stream ids 0xE0 to 0xEF). A program is judged, and blamed for showing
+/// nothing, only on the seconds it was fed.
+#[derive(Default)]
+pub(super) struct Fed {
+    /// The PIDs that carry the picture.
+    video: BTreeSet<u16>,
+    /// The second going on: any transport, and any of the picture's.
+    any: bool,
+    picture: bool,
+    /// The last [`FED_SECONDS`] whole seconds, the newest last.
+    seconds: VecDeque<(bool, bool)>,
+    /// When a second last ended without any of the picture's packets.
+    unfed_at: Option<Instant>,
+}
+
+impl Fed {
+    /// `data` (whole transport packets) was offered to the picture's program.
+    pub(super) fn offered(&mut self, data: &[u8]) {
+        for p in data.chunks_exact(188) {
+            let pid = u16::from_be_bytes([p[1] & 0x1f, p[2]]);
+            if p[0] != 0x47 || pid == 0x1fff {
+                continue;
+            }
+            self.any = true;
+            if !self.video.contains(&pid)
+                && super::programs::pes_start(p)
+                    .is_some_and(|pes| pes.get(3).is_some_and(|id| (0xe0..=0xef).contains(id)))
+            {
+                self.video.insert(pid);
+            }
+            self.picture |= self.video.contains(&pid);
+        }
+    }
+
+    /// A second ended at `now`.
+    pub(super) fn second(&mut self, now: Instant) {
+        if !self.picture {
+            self.unfed_at = Some(now);
+        }
+        self.seconds.push_back((self.any, self.picture));
+        while self.seconds.len() > FED_SECONDS {
+            self.seconds.pop_front();
+        }
+        (self.any, self.picture) = (false, false);
+    }
+
+    /// A new program runs: its seconds start afresh (the picture's PIDs are still known).
+    pub(super) fn restart(&mut self) {
+        self.seconds.clear();
+        (self.any, self.picture) = (false, false);
+        self.unfed_at = None;
+    }
+
+    /// How many of the last seconds brought the program none of the picture's packets, back
+    /// from the newest, and whether other transport came meanwhile: in two of the newest
+    /// three of them (so the second a feed stopped in, with the last of its other packets,
+    /// does not make a stopped feed read as a service without a picture).
+    pub(super) fn quiet(&self) -> (usize, bool) {
+        let n = self.seconds.iter().rev().take_while(|s| !s.1).count();
+        let other = self.seconds.iter().rev().take(n.min(3));
+        (n, other.filter(|s| s.0).count() >= 2)
+    }
+
+    /// How many of the last [`FED_SECONDS`] brought the program the picture's packets.
+    pub(super) fn fed_seconds(&self) -> usize {
+        self.seconds.iter().filter(|s| s.1).count()
+    }
+
+    /// Whether a second within `hold` of `now` brought none.
+    pub(super) fn unfed_within(&self, now: Instant, hold: Duration) -> bool {
+        self.unfed_at
+            .is_some_and(|t| now.saturating_duration_since(t) < hold)
+    }
+}
+
+/// A transport packet of `pid`; `pes`: it starts a PES packet of that stream id.
+#[cfg(test)]
+pub(super) fn test_packet(pid: u16, pes: Option<u8>) -> [u8; 188] {
+    let mut p = [0xffu8; 188];
+    p[0] = 0x47;
+    p[1] = (pid >> 8) as u8 | if pes.is_some() { 0x40 } else { 0 };
+    p[2] = pid as u8;
+    p[3] = 0x10;
+    if let Some(id) = pes {
+        p[4..8].copy_from_slice(&[0, 0, 1, id]);
+    }
+    p
+}
+
 #[cfg(test)]
 impl Damage {
     /// The count after a break before any packet.
@@ -197,6 +291,53 @@ impl Damage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use super::test_packet as ts;
+
+    #[test]
+    fn fed_counts_the_seconds_that_brought_the_pictures_packets() {
+        let t0 = Instant::now();
+        let at = |s: u64| t0 + Duration::from_secs(s);
+        let mut fed = Fed::default();
+        // Sound, tables and null packets are transport, not the picture's.
+        fed.offered(&ts(257, Some(0xc0)));
+        fed.offered(&ts(0, None));
+        fed.second(at(1));
+        assert_eq!((fed.fed_seconds(), fed.quiet()), (0, (1, false)));
+        // The picture's PID is known from its first PES start; its later packets count.
+        fed.offered(&ts(256, Some(0xe0)));
+        fed.second(at(2));
+        fed.offered(&ts(256, None));
+        fed.second(at(3));
+        assert_eq!((fed.fed_seconds(), fed.quiet()), (2, (0, false)));
+        assert!(fed.unfed_within(at(3), Duration::from_secs(3)));
+        assert!(!fed.unfed_within(at(4), Duration::from_secs(3)));
+        // Nothing at all, then the sound alone.
+        fed.second(at(4));
+        fed.offered(&ts(0x1fff, None));
+        fed.second(at(5));
+        assert_eq!(fed.quiet(), (2, false));
+        // The sound alone: other transport once it came in two of the newest three.
+        fed.offered(&ts(257, None));
+        fed.second(at(6));
+        assert_eq!(fed.quiet(), (3, false));
+        fed.offered(&ts(257, None));
+        fed.second(at(6));
+        assert_eq!(fed.quiet(), (4, true));
+        // Only the last FED_SECONDS are kept.
+        for s in 7..40 {
+            fed.offered(&ts(256, None));
+            fed.second(at(s));
+        }
+        assert_eq!(fed.fed_seconds(), FED_SECONDS);
+        // A new program's seconds start afresh, the picture's PID still known.
+        fed.restart();
+        assert_eq!((fed.fed_seconds(), fed.quiet()), (0, (0, false)));
+        assert!(!fed.unfed_within(at(40), Duration::from_secs(60)));
+        fed.offered(&ts(256, None));
+        fed.second(at(41));
+        assert_eq!(fed.fed_seconds(), 1);
+    }
 
     const MS: u64 = 1_000_000;
 

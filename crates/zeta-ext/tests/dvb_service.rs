@@ -130,6 +130,9 @@ enum Feed {
     /// As `Passes`, in frames of 5 ms of the multiplex each, sent every 5 ms (as `fake_ts`
     /// sends a live stream), not a second at a time.
     Even(usize),
+    /// As `Even(1)`, but nothing is fed for the second duration once the first has passed:
+    /// the feed stops, and goes on from where it stopped.
+    Stall(Duration, Duration),
 }
 
 struct Run {
@@ -278,11 +281,16 @@ async fn run_on(
         }
     };
     let second = Duration::from_secs(1);
+    let stall = match feed {
+        Feed::Stall(at, long) => Some((at, long)),
+        _ => None,
+    };
     let (gap_at, passes, slot) = match feed {
         Feed::AllAtOnce => {
             publish(&mux_bytes.chunks(188).collect::<Vec<_>>(), false);
             (None, 0, second)
         }
+        Feed::Stall(..) => (Some(usize::MAX), 1, Duration::from_millis(5)),
         Feed::SecondBursts => (Some(usize::MAX), 1, second),
         Feed::GapAt(k) => (Some(k), 1, second),
         Feed::Passes(n) => (Some(usize::MAX), n, second),
@@ -298,7 +306,9 @@ async fn run_on(
         };
         let all = slots.iter().cycle().take(slots.len() * passes);
         for (k, packets) in all.enumerate() {
-            tokio::time::sleep_until(start + slot * k as u32).await;
+            let at = slot * k as u32;
+            let held = stall.filter(|s| at >= s.0).map_or(Duration::ZERO, |s| s.1);
+            tokio::time::sleep_until(start + at + held).await;
             if !packets.is_empty() {
                 publish(packets, k == gap_at);
             }
@@ -1778,4 +1788,71 @@ async fn the_stage_adds_little_delay_to_sound_and_pictures() {
         picture_median - arrival_lead
     );
     assert!(a.first_sound < 1.5, "first sound {} s", a.first_sound);
+}
+
+/// The feed stops for 20 s (a handler stall, a source fault being healed) and goes on where
+/// it stopped, under the real programs: nothing is restarted, stepped or moved, the words
+/// say `no input from the multiplex` while it lasts, the pictures go on by themselves, and
+/// the sound's one break is the stall itself.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_feed_that_stops_costs_only_the_stall() {
+    if no_ffmpeg() {
+        return;
+    }
+    let (mux, made) = leading_multiplex(Duration::from_secs(1), 16);
+    let (at, long) = (Duration::from_secs(6), Duration::from_secs(20));
+    let run = run_on(
+        AvDecodeStage::default(),
+        &mux,
+        1,
+        true,
+        Some(SOUND_PID),
+        None,
+        "full",
+        Feed::Stall(at, long),
+    )
+    .await;
+    let pictures: Vec<_> = run.notes.iter().filter_map(|n| n.get("picture")).collect();
+    let breaks = sound_breaks(&run);
+    let stops: Vec<f64> = picture_gaps(&run)
+        .into_iter()
+        .filter(|g| *g > 1000.)
+        .collect();
+    eprintln!(
+        "{} of {made} pictures; picture notes {pictures:?}; sound breaks {breaks:?}; picture \
+         stops {stops:?}; pacer {:?}",
+        run.pictures.len(),
+        run.notes.iter().rev().find_map(|n| n.get("pacer"))
+    );
+    // Nothing restarted, stepped, moved or failed: one program, placed once.
+    let placed = run.notes.iter().filter(|n| n.get("pipeline").is_some());
+    assert_eq!(placed.count(), 1, "{:?}", run.notes);
+    assert!(
+        run.notes.iter().all(|n| n.get("pipeline_failed").is_none()),
+        "{:?}",
+        run.notes
+    );
+    // The words while it lasts, removed when the feed is back.
+    assert_eq!(
+        pictures,
+        [
+            &serde_json::json!("jpeg at full rate, no input from the multiplex"),
+            &serde_json::Value::Null
+        ]
+    );
+    // The sound breaks once, for the stall and no longer.
+    assert_eq!(breaks.len(), 1, "{breaks:?}");
+    let stall_ms = long.as_secs_f64() * 1e3;
+    assert!(
+        (breaks[0].1 - stall_ms).abs() < 1500.,
+        "the sound's break {breaks:?} against a stall of {stall_ms} ms"
+    );
+    // The pictures stop once, and nearly all of those made are shown.
+    assert_eq!(stops.len(), 1, "{stops:?}");
+    assert!((stops[0] - stall_ms).abs() < 2500., "{stops:?}");
+    assert!(
+        run.pictures.len() * 10 >= made * 8,
+        "{} of {made} pictures",
+        run.pictures.len()
+    );
 }

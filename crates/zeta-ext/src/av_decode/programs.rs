@@ -147,7 +147,7 @@ fn remaining(data: &[u8], packet: &[u8]) -> usize {
 }
 
 /// The PES packet a transport packet starts, from its start code on.
-fn pes_start(packet: &[u8]) -> Option<&[u8]> {
+pub(super) fn pes_start(packet: &[u8]) -> Option<&[u8]> {
     if packet[0] != 0x47 || packet[1] & 0x40 == 0 || packet[3] & 0x10 == 0 {
         return None;
     }
