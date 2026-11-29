@@ -154,6 +154,16 @@ async fn next_event(rx: &mut broadcast::Receiver<Frame>, secs: u64) -> Option<Va
     }
 }
 
+/// The first event, waited for up to `secs` (the fake is a Python program, slow to start on a
+/// loaded host); a stage that ends first fails the test with its result.
+async fn first_event(r: &mut Running, secs: u64) -> Value {
+    tokio::select! {
+        biased;
+        v = next_event(&mut r.rx_out, secs) => v.unwrap_or_else(|| panic!("no event in {secs} s")),
+        res = &mut r.handle => panic!("the stage ended before an event: {res:?}"),
+    }
+}
+
 async fn result_within(
     h: tokio::task::JoinHandle<Result<(), StageError>>,
     secs: u64,
@@ -177,7 +187,7 @@ async fn round_trip(rate_hz: u64, samples_per_frame: usize) {
     for _ in 0..4 {
         r.tx.send(iq_frame(&frame, rate_hz)).unwrap();
     }
-    let v = next_event(&mut r.rx_out, 10).await.expect("an event");
+    let v = first_event(&mut r, 30).await;
     assert_eq!(v["protocol"], "adsb");
     assert_eq!(v["summary"], "ABCDEF ZETA1", "{v}");
     assert_eq!(v["t_ns"], 5, "{v}");
@@ -246,7 +256,7 @@ async fn dump1090s_beast_frames_are_mode_s_packets() {
     let file = Path::new(env!("CARGO_TARGET_TMPDIR")).join("adsb-beast.pcapng");
     std::fs::write(&file, &capture).unwrap();
     // The events arrive beside the packets.
-    let v = next_event(&mut r.rx_out, 10).await.expect("an event");
+    let v = first_event(&mut r, 30).await;
     assert_eq!(v["icao"], "ABCDEF", "{v}");
     drop(r.tx);
     assert!(matches!(result_within(r.handle, 10).await, Ok(())));
@@ -306,7 +316,7 @@ async fn cancel_kills_child() {
         r.tx.send(iq_frame(&frame, 2_400_000)).unwrap();
     }
     // The event proves the child is up and past its pidfile.
-    next_event(&mut r.rx_out, 10).await.expect("an event");
+    first_event(&mut r, 30).await;
     let pid = std::fs::read_to_string(&pidfile).unwrap();
     let alive = |pid: &str| {
         std::process::Command::new("kill")

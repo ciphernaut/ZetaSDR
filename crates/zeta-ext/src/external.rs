@@ -1032,19 +1032,65 @@ async fn sleep_until(deadline: Option<Instant>) {
     }
 }
 
+/// How long a port [`free_port`] handed out is not handed out again: longer than a child
+/// takes to bind it, and than the TIME_WAIT its last connection can leave.
+const PORT_HOLD: std::time::Duration = std::time::Duration::from_secs(90);
+
+/// The ports [`free_port`] handed out within [`PORT_HOLD`], and when.
+static RECENT_PORTS: Mutex<Vec<(u16, std::time::Instant)>> = Mutex::new(Vec::new());
+
 /// A loopback port free at the time of asking, other than `besides` (a port already
-/// picked for the run; 0 for none).
+/// picked for the run; 0 for none) and other than one handed out to another run lately.
+///
+/// The port is free again between this check and the child binding it, so it is picked
+/// where nothing else is handed ports: above the kernel's ephemeral range when there is
+/// room, as a port in that range can be given meanwhile to any process's `bind` to port 0
+/// or outgoing connection (the child's bind then fails, address in use). Above it only a
+/// listener on a fixed port can take it, and one already listening is passed over. With
+/// no room above the range, or no free port there, the kernel picks.
 fn free_port(besides: &[u16]) -> io::Result<u16> {
-    // Each listener is held until the answer, so the OS hands out a fresh port each try.
-    let mut held = Vec::new();
-    loop {
-        let l = std::net::TcpListener::bind("127.0.0.1:0")?;
-        let port = l.local_addr()?.port();
-        if !besides.contains(&port) {
-            return Ok(port);
+    let now = std::time::Instant::now();
+    let mut recent = lock(&RECENT_PORTS);
+    recent.retain(|(_, at)| now.duration_since(*at) < PORT_HOLD);
+    let taken = |p: u16| besides.contains(&p) || recent.iter().any(|(q, _)| *q == p);
+    let above = above_ephemeral().and_then(|(lo, hi)| {
+        let n = u32::from(hi - lo) + 1;
+        let start = {
+            use std::hash::{BuildHasher, Hasher};
+            // Random keys each call: a random place to start in the range.
+            std::collections::hash_map::RandomState::new()
+                .build_hasher()
+                .finish()
+        };
+        (0..n)
+            .map(|i| lo + (((start % u64::from(n)) as u32 + i) % n) as u16)
+            .find(|&p| !taken(p) && std::net::TcpListener::bind(("127.0.0.1", p)).is_ok())
+    });
+    let port = match above {
+        Some(p) => p,
+        None => {
+            // Each listener is held until the answer, so the OS hands out a fresh port each try.
+            let mut held = Vec::new();
+            loop {
+                let l = std::net::TcpListener::bind("127.0.0.1:0")?;
+                let port = l.local_addr()?.port();
+                if !taken(port) {
+                    break port;
+                }
+                held.push(l);
+            }
         }
-        held.push(l);
-    }
+    };
+    recent.push((port, now));
+    Ok(port)
+}
+
+/// The loopback ports above the kernel's ephemeral range (`lo..=hi`), when it says its
+/// range and leaves some.
+fn above_ephemeral() -> Option<(u16, u16)> {
+    let range = std::fs::read_to_string("/proc/sys/net/ipv4/ip_local_port_range").ok()?;
+    let high: u16 = range.split_whitespace().nth(1)?.parse().ok()?;
+    (high < u16::MAX).then(|| (high + 1, u16::MAX))
 }
 
 /// Connect to the child's output port, retrying every [`CONNECT_RETRY`] for
@@ -1425,6 +1471,19 @@ impl Converter {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Ports are not handed out twice while a child may still be binding one, and lie above
+    /// the kernel's ephemeral range where it leaves room, so no `bind` to port 0 or outgoing
+    /// connection elsewhere takes one first.
+    #[test]
+    fn free_ports_are_not_handed_out_twice_and_lie_above_the_ephemeral_range() {
+        let ports: Vec<u16> = (0..200).map(|_| free_port(&[]).unwrap()).collect();
+        let distinct: std::collections::BTreeSet<_> = ports.iter().collect();
+        assert_eq!(distinct.len(), ports.len(), "a port handed out twice");
+        if let Some((lo, hi)) = above_ephemeral() {
+            assert!(ports.iter().all(|p| (lo..=hi).contains(p)), "{ports:?}");
+        }
+    }
 
     #[test]
     fn a_program_event_of_a_replay_carries_the_capture() {
