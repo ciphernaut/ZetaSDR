@@ -115,9 +115,17 @@ and from `--handlers-dir` alike.
   - `notes` (optional): why its arguments are as they are.
 
 Every program starts with `-nostdin -hide_banner -loglevel warning -threads 1` and reads the
-transport from its stdin with `-copyts -f mpegts -analyzeduration 1000000 -i pipe:0`: a row's
+transport from its stdin with `-copyts -f mpegts -analyzeduration <probe> -i pipe:0`: a row's
 `input` goes between the two, its `picture` after them. The sound's track is chosen with
-`-map 0:i:<pid>` before the file's `sound`. Keep `-avoid_negative_ts disabled` and
+`-map 0:i:<pid>` before the file's `sound`. The probe is short, so a program starts as soon as
+it can: a fifth of a second for the picture's program (what a CPU decode of an H.264 or
+MPEG-2 picture needs to start cleanly from the middle of a stream) and a tenth for the
+sound's, which is given only the sound's track of the service (the stage leaves the other
+streams' packets out) so that its probe reads the sound alone: it starts within a fraction of
+a second however far the picture leads the sound, and a sound that begins after the picture
+is still found. A second's probe was a second of delay at every start, and the stage kept it
+for as long as the service played. The sound program's log says once at its start that it
+could not find the picture's parameters: that is the picture it is not given. Keep `-avoid_negative_ts disabled` and
 `frag_discont` on an output: with them each fragment's time is the broadcast's, the clock the
 stage paces pictures and sound by. With `empty_moov` no edit list can be meaningful, so
 `-use_editlist 0` writes the same bytes without ffmpeg's warning about it.

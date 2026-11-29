@@ -80,6 +80,104 @@ struct Program {
     /// When its exit was first seen: the wait for its stderr ends [`STDERR_END`] after it,
     /// however often the wait is begun again (the feed loop drops it whenever input comes).
     exited_at: Option<tokio::time::Instant>,
+    /// The sound's program is given only its own track of the service ([`SoundOnly`]).
+    only: Option<std::sync::Mutex<SoundOnly>>,
+}
+
+/// What of a service's transport the sound's program is given: every packet but those of the
+/// other elementary streams (the picture's, above all), so that its probe reads the sound
+/// alone: it starts as soon as it has a moment of sound, however far the picture leads it,
+/// and a sound that comes after the picture is still found (a probe that ended on the
+/// picture's packets before any sound came left the sound's codec unknown, and the program
+/// failed). The tables, and the sound's own packets, pass. A PID is another stream's once
+/// one of its packets starts a PES packet. When each of the sound's PES packets came is told
+/// to the pacer ([`Pacer::arrived`](crate::pacer::Pacer::arrived)), which holds the
+/// program's first item from then, not from when it came out after the program's start.
+pub(super) struct SoundOnly {
+    sound: u16,
+    others: std::collections::BTreeSet<u16>,
+    pacer: Option<SharedPacer>,
+}
+
+impl SoundOnly {
+    pub(super) fn new(sound: u16, pacer: Option<SharedPacer>) -> Self {
+        Self {
+            sound,
+            others: Default::default(),
+            pacer,
+        }
+    }
+
+    /// `data`'s packets for the sound's program: `data` itself when all of them are, `None`
+    /// when none are.
+    pub(super) fn keep(&mut self, data: &Arc<[u8]>) -> Option<Arc<[u8]>> {
+        let packets = data.chunks_exact(super::clock::PACKET);
+        let mut kept = Vec::new();
+        let mut all = true;
+        for packet in packets {
+            let pid = u16::from_be_bytes([packet[1] & 0x1f, packet[2]]);
+            if pid == self.sound {
+                if let (Some(pacer), Some(pts)) = (&self.pacer, pes_pts(packet)) {
+                    proc::lock(pacer).arrived(pts * 1_000_000_000 / 90_000, super::pace::wall_ns());
+                }
+            } else if !self.others.contains(&pid) && starts_pes(packet) {
+                self.others.insert(pid);
+            }
+            if self.others.contains(&pid) {
+                if all {
+                    all = false;
+                    kept.reserve(data.len());
+                    kept.extend_from_slice(&data[..data.len() - remaining(data, packet)]);
+                }
+            } else if !all {
+                kept.extend_from_slice(packet);
+            }
+        }
+        match (all, kept.is_empty()) {
+            (true, _) => Some(data.clone()),
+            (false, true) => None,
+            (false, false) => Some(Arc::from(kept)),
+        }
+    }
+}
+
+/// How many bytes of `data` start at `packet` (a slice of it).
+fn remaining(data: &[u8], packet: &[u8]) -> usize {
+    data.as_ptr_range().end as usize - packet.as_ptr() as usize
+}
+
+/// The PES packet a transport packet starts, from its start code on.
+fn pes_start(packet: &[u8]) -> Option<&[u8]> {
+    if packet[0] != 0x47 || packet[1] & 0x40 == 0 || packet[3] & 0x10 == 0 {
+        return None;
+    }
+    let at = if packet[3] & 0x20 != 0 {
+        5 + usize::from(packet[4])
+    } else {
+        4
+    };
+    packet.get(at..).filter(|pes| pes.starts_with(&[0, 0, 1]))
+}
+
+/// Whether a transport packet starts a PES packet (a stream's, not a table's).
+fn starts_pes(packet: &[u8]) -> bool {
+    pes_start(packet).is_some()
+}
+
+/// The 90 kHz PTS of the PES packet a transport packet starts, when it has one.
+fn pes_pts(packet: &[u8]) -> Option<u64> {
+    let pes = pes_start(packet)?;
+    if pes.len() < 14 || pes[7] & 0x80 == 0 {
+        return None;
+    }
+    let p = &pes[9..14];
+    Some(
+        (u64::from(p[0] >> 1 & 7) << 30)
+            | (u64::from(p[1]) << 22)
+            | (u64::from(p[2] >> 1) << 15)
+            | (u64::from(p[3]) << 7)
+            | u64::from(p[4] >> 1),
+    )
 }
 
 /// Waits until `deadline` at most for the copy of a program's stderr to reach its end.
@@ -147,6 +245,7 @@ impl Service {
             tail,
             stderr: Some(stderr),
             exited_at: None,
+            only: None,
         })
     }
 
@@ -234,10 +333,13 @@ impl Service {
             self.clock.clone(),
             self.pacer.clone(),
         );
-        self.spawn(Part::Sound, &args, move |_| {
+        proc::lock(&self.pacer).sound_started(super::pace::wall_ns());
+        let only = SoundOnly::new(*pid, Some(self.pacer.clone()));
+        let mut program = self.spawn(Part::Sound, &args, move |_| {
             tokio::spawn(sound(listener, bus, out, clock, pacer))
-        })
-        .map(Some)
+        })?;
+        program.only = Some(std::sync::Mutex::new(only));
+        Ok(Some(program))
     }
 
     pub(super) async fn start(&self) -> Result<Programs, StageError> {
@@ -357,9 +459,17 @@ impl Programs {
     /// apart: a full picture inbox never holds the sound back.
     pub(super) fn offer(&self, data: &Arc<[u8]>, drops: &InputDrops) {
         for (program, lost) in [(&self.picture, &drops.picture), (&self.sound, &drops.sound)] {
-            if let Some(p) = program
-                && !p.inbox.offer(data.clone(), p.part)
-            {
+            let Some(p) = program else {
+                continue;
+            };
+            let data = match &p.only {
+                Some(only) => match proc::lock(only).keep(data) {
+                    Some(kept) => kept,
+                    None => continue,
+                },
+                None => data.clone(),
+            };
+            if !p.inbox.offer(data, p.part) {
                 lost.fetch_add(1, Ordering::Relaxed);
             }
         }
@@ -589,6 +699,58 @@ pub(super) fn test_service(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A transport packet of `pid`: one that starts a unit (`start`) starts a PES packet when
+    /// `pes`, else a table's section; one that does not continues either.
+    fn packet(pid: u16, start: bool, pes: bool) -> [u8; 188] {
+        let mut p = [0xffu8; 188];
+        p[..4].copy_from_slice(&[
+            0x47,
+            (pid >> 8) as u8 | if start { 0x40 } else { 0 },
+            pid as u8,
+            0x10,
+        ]);
+        if start && pes {
+            p[4..7].copy_from_slice(&[0, 0, 1]);
+        } else if start {
+            p[4] = 0;
+        }
+        p
+    }
+
+    #[test]
+    fn the_sound_is_given_its_own_stream_and_the_tables_alone() {
+        let mut only = SoundOnly::new(257, None);
+        let frame = |packets: &[[u8; 188]]| -> Arc<[u8]> { Arc::from(packets.concat()) };
+        // Before any stream's PES is seen, all of it passes: the same bytes, not a copy.
+        let first = frame(&[packet(0, true, false), packet(256, false, false)]);
+        assert!(Arc::ptr_eq(&only.keep(&first).unwrap(), &first));
+        // The picture starts a PES packet: from then its PID is left out; the tables, the
+        // sound and the null packets pass, in order.
+        let mixed = frame(&[
+            packet(0, true, false),
+            packet(256, true, true),
+            packet(257, true, true),
+            packet(256, false, false),
+            packet(4096, true, false),
+            packet(257, false, false),
+            packet(0x1fff, false, false),
+        ]);
+        let kept = only.keep(&mixed).unwrap();
+        let want = frame(&[
+            packet(0, true, false),
+            packet(257, true, true),
+            packet(4096, true, false),
+            packet(257, false, false),
+            packet(0x1fff, false, false),
+        ]);
+        assert_eq!(&kept[..], &want[..]);
+        // A frame of the picture alone gives the sound nothing.
+        assert!(only.keep(&frame(&[packet(256, false, false)])).is_none());
+        // A frame of the sound alone is passed whole.
+        let sound = frame(&[packet(257, true, true)]);
+        assert!(Arc::ptr_eq(&only.keep(&sound).unwrap(), &sound));
+    }
 
     #[tokio::test]
     async fn a_picture_that_will_not_start_after_a_clock_step_leaves_the_sound_started() {

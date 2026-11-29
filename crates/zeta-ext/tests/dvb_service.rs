@@ -1377,8 +1377,25 @@ struct Led {
     made: usize,
     dropped: u64,
     ahead: u64,
+    /// The sound's re-sets for being behind.
+    dry: u64,
     input_dropped: u64,
     skews_ms: Vec<f64>,
+}
+
+/// Two runs of [`led_on`] at once, each in its own task. In one task, the first to end held
+/// the other's feed while it read its pictures (JPEG decoding, seconds of it in a debug
+/// build), so the other's sound was starved and re-set as dry, and its last beep came after
+/// that re-set: an artefact of the test, not of the stage.
+async fn led_together(
+    a: (Duration, (Vec<u8>, usize)),
+    b: (Duration, (Vec<u8>, usize)),
+) -> (Led, Led) {
+    let (a, b) = tokio::join!(
+        tokio::spawn(led_on(a.0, a.1)),
+        tokio::spawn(led_on(b.0, b.1))
+    );
+    (a.unwrap(), b.unwrap())
 }
 
 /// Runs service 1 of [`leading_multiplex`] (`lead`, `seconds`) through the stage with its
@@ -1388,7 +1405,8 @@ async fn led_by(lead: Duration, seconds: u32) -> Led {
 }
 
 /// As [`led_by`], on a multiplex already made: made first, since making one holds its
-/// thread, which would hold another run's feed in the same task.
+/// thread, which would hold another run's feed in the same task. Runs side by side are each
+/// their own task ([`led_together`]): reading one's pictures holds its thread too.
 async fn led_on(lead: Duration, (mux, made): (Vec<u8>, usize)) -> Led {
     let run = run_on(
         AvDecodeStage::default(),
@@ -1414,6 +1432,7 @@ async fn led_on(lead: Duration, (mux, made): (Vec<u8>, usize)) -> Led {
         made,
         dropped: pacer_count(&run, "dropped"),
         ahead: pacer_count(&run, "ahead"),
+        dry: pacer_count(&run, "dry"),
         input_dropped: noted(&run, "picture_input_dropped"),
         skews_ms,
     };
@@ -1441,9 +1460,9 @@ fn assert_all_arrive(lead: Duration, led: &Led) {
         led.made
     );
     assert_eq!(
-        (led.dropped, led.ahead),
-        (0, 0),
-        "lead {lead:?}: dropped, ahead"
+        (led.dropped, led.ahead, led.dry),
+        (0, 0, 0),
+        "lead {lead:?}: dropped, ahead, dry"
     );
     assert_eq!(led.input_dropped, 0, "lead {lead:?}: picture_input_dropped");
     assert!(
@@ -1471,7 +1490,8 @@ async fn pictures_that_lead_the_sound_by_a_second_all_arrive() {
     assert_all_arrive(lead, &led_by(lead, 8).await);
 }
 
-/// As [`pictures_that_lead_the_sound_by_a_second_all_arrive`], at a short lead and a long one.
+/// As [`pictures_that_lead_the_sound_by_a_second_all_arrive`], at a short lead and a long one
+/// (the sound never re-set at 2.5 s either, once each run had its own task).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn pictures_that_lead_the_sound_by_less_or_more_all_arrive() {
     if no_ffmpeg() {
@@ -1479,7 +1499,7 @@ async fn pictures_that_lead_the_sound_by_less_or_more_all_arrive() {
     }
     let (short, long) = (Duration::from_millis(300), Duration::from_millis(2_500));
     let (a, b) = (leading_multiplex(short, 8), leading_multiplex(long, 8));
-    let (a, b) = tokio::join!(led_on(short, a), led_on(long, b));
+    let (a, b) = led_together((short, a), (long, b)).await;
     assert_all_arrive(short, &a);
     assert_all_arrive(long, &b);
 }
@@ -1497,9 +1517,10 @@ async fn a_clean_stream_never_overflows_the_picture_inbox() {
     let leads = [Duration::from_millis(1_200), Duration::from_millis(300)];
     let made = leads.map(|lead| leading_multiplex(lead, 10));
     let [a, b] = made;
-    let (a, b) = tokio::join!(led_on(leads[0], a), led_on(leads[1], b));
+    let (a, b) = led_together((leads[0], a), (leads[1], b)).await;
     for (lead, led) in leads.iter().zip([a, b]) {
         assert_eq!(led.input_dropped, 0, "lead {lead:?}: picture_input_dropped");
+        assert_eq!(led.dry, 0, "lead {lead:?}: dry");
     }
 }
 
@@ -1700,7 +1721,9 @@ fn added(run: &Run, mux: &[u8], after: Duration) -> Added {
 /// live attach sees it: 1.2 s of lead, started mid-stream, fed evenly at real time. A
 /// picture's added delay includes the broadcast's own lead of its picture over its sound,
 /// which lip sync requires it to wait; the part the node adds on top is printed beside it.
-/// The bounds are loose: they catch a return of the sound's slow start as delay.
+/// The bounds are loose: they catch a return of the sound's slow start as delay (1.37 s of
+/// sound and 1.38 s of the node's part of the pictures' before it was cured, first sound at
+/// 1.33 s).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_stage_adds_little_delay_to_sound_and_pictures() {
     if no_ffmpeg() {
@@ -1747,6 +1770,12 @@ async fn the_stage_adds_little_delay_to_sound_and_pictures() {
         run.notes.iter().rev().find_map(|n| n.get("pacer"))
     );
     assert!(a.sound.len() > 300 && a.pictures.len() > 150);
-    assert!(sound_median < 2.5, "sound median {sound_median} s");
-    assert!(a.first_sound < 3., "first sound {} s", a.first_sound);
+    // The sound program's start (its probe, a second of it before) is not kept as delay.
+    assert!(sound_median < 0.6, "sound median {sound_median} s");
+    assert!(
+        picture_median - arrival_lead < 0.6,
+        "the node's part of the pictures' delay {} s",
+        picture_median - arrival_lead
+    );
+    assert!(a.first_sound < 1.5, "first sound {} s", a.first_sound);
 }

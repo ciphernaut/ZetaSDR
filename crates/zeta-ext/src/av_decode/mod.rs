@@ -1416,6 +1416,8 @@ impl Stage for AvDecodeStage {
         )));
         let mut watch = ClockWatch::default();
         let mut damage = Damage::default();
+        // Whether any input has come yet.
+        let mut fed = false;
         let mut ticker = tokio::time::interval_at(Instant::now() + TICK, TICK);
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let mut result = 'feed: loop {
@@ -1474,10 +1476,17 @@ impl Stage for AvDecodeStage {
                 }
                 Err(broadcast::error::RecvError::Closed) => break Ok(()),
             };
+            // The first input's mark says only that the stream starts there (the service's
+            // filter marks its first frame): nothing came before it for the pacer to jump
+            // from, and a sound already begun (a program that writes before it reads) is
+            // not re-set by it.
             if gap {
-                proc::lock(&pacer).jump();
+                if fed {
+                    proc::lock(&pacer).jump();
+                }
                 damage.broken();
             }
+            fed = true;
             damage.scan(&data);
             let mut rest = data;
             let mut closed = false;

@@ -28,9 +28,11 @@ const SOUND_BLOCK: usize = 960;
 const SOUND_RATE: u64 = 48_000;
 /// How long an overfull reader waits for a next item before it takes the newest it has.
 const DRAIN_POLL: Duration = Duration::from_millis(5);
-/// Sound items read ahead of the pacer: few, so the sound program is still held back by its
-/// output.
-const READ_AHEAD: usize = 8;
+/// Sound items read ahead of the pacer: two seconds, more than the service's first sound
+/// waits for its input to show how it comes ([`START_MAX`](crate::pacer::START_MAX)), so the
+/// program is not held back by its output meanwhile (its input would then overflow its
+/// inbox); a program that runs further ahead is still held back.
+const READ_AHEAD: usize = 100;
 /// The most bytes of pictures a reader holds for the pacer (besides [`PICTURE_AHEAD`] of
 /// them): a bound for a broadcast whose pictures are far larger than their time suggests.
 pub(super) const HELD_BYTES: usize = 64 * 1024 * 1024;

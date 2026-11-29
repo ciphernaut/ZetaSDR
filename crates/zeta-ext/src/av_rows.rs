@@ -16,14 +16,32 @@ pub const PROCESS: [&str; 6] = [
     "1",
 ];
 
-/// How every program reads the transport. With `-copyts` the input's own timestamps reach
-/// the outputs, so both programs, reading the same packets, are on one clock.
+/// How the picture's program reads the transport. With `-copyts` the input's own timestamps
+/// reach the outputs, so both programs, reading the same packets, are on one clock. Its
+/// probe of a fifth of a second is what a CPU decode of an H.264 or MPEG-2 picture needs to
+/// start cleanly from the middle of a stream; a second's probe made the first picture a
+/// second late, past its time when the picture leads its sound by less than that.
 pub const TRANSPORT: [&str; 7] = [
     "-copyts",
     "-f",
     "mpegts",
     "-analyzeduration",
-    "1000000",
+    "200000",
+    "-i",
+    "pipe:0",
+];
+
+/// How the sound's program reads the transport: as [`TRANSPORT`], with a probe of a tenth of
+/// a second (two frames of every broadcast sound codec, HE-AAC's included). The program is given only the sound's track of the service (the stage leaves
+/// the other streams out), so the probe reads the sound alone; ffmpeg waits for no more
+/// than that much of it before its first output, where a second's probe was a second's
+/// delay at every start. The first output's time is still the sound's own (`-copyts`).
+pub const SOUND_TRANSPORT: [&str; 7] = [
+    "-copyts",
+    "-f",
+    "mpegts",
+    "-analyzeduration",
+    "100000",
     "-i",
     "pipe:0",
 ];
@@ -106,11 +124,11 @@ pub fn picture_args(
 }
 
 /// The sound program's arguments for the track `pid`, its output at `address` (a
-/// loopback `host:port`): [`PROCESS`], [`TRANSPORT`], `-map 0:i:<pid>`, then the file's
-/// `sound` with `$sound_address` filled.
+/// loopback `host:port`): [`PROCESS`], [`SOUND_TRANSPORT`], `-map 0:i:<pid>`, then the
+/// file's `sound` with `$sound_address` filled.
 pub fn sound_args(file: &AvFile, pid: u16, address: &str) -> Vec<String> {
     let mut args = strings(&PROCESS);
-    args.extend(strings(&TRANSPORT));
+    args.extend(strings(&SOUND_TRANSPORT));
     args.extend(["-map".into(), format!("0:i:{pid}")]);
     // The file was checked at load: `$sound_address` is its sound's only placeholder.
     args.extend(
@@ -168,7 +186,7 @@ mod tests {
             "-f",
             "mpegts",
             "-analyzeduration",
-            "1000000",
+            "200000",
             "-i",
             "pipe:0",
             "-map",
@@ -217,7 +235,7 @@ mod tests {
                 "-f",
                 "mpegts",
                 "-analyzeduration",
-                "1000000",
+                "100000",
                 "-i",
                 "pipe:0",
                 "-map",

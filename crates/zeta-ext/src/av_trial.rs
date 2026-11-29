@@ -2527,7 +2527,7 @@ mod tests {
         // their only `/dev/` text.
         let real = "-nostdin -hide_banner -loglevel warning -threads 1 \
             -init_hw_device vaapi=va:/dev/dri/renderD129 -filter_hw_device va -copyts -f mpegts \
-            -analyzeduration 1000000 -i pipe:0 -map 0:v:0 \
+            -analyzeduration 200000 -i pipe:0 -map 0:v:0 \
             -vf format=nv12,hwupload,deinterlace_vaapi,scale_vaapi=w=640:h=trunc(ow/dar/2)*2,setsar=1 \
             -fps_mode vfr -c:v h264_vaapi -bf 0 -g 25 -b:v 800000 -avoid_negative_ts disabled \
             -use_editlist 0 -f mp4 -movflags frag_every_frame+empty_moov+default_base_moof+frag_discont \
