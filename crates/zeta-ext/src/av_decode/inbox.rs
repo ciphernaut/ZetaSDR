@@ -2,11 +2,17 @@
 use crate::proc;
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 use tokio::io::AsyncWriteExt;
 use tokio::sync::Notify;
 
-/// Frames of transport a program's inbox holds.
-const INBOX: usize = 64;
+/// How long the oldest frame of a program's inbox may have waited before the inbox is full:
+/// a program that stops reading loses its input after this, while a source that sends a
+/// second of the multiplex at once (130 frames of 50 packets at 10 Mbit/s) loses nothing. A
+/// bound by frames (64, before) lost a third of such a lump each second.
+const INBOX_AGE: Duration = Duration::from_secs(1);
+/// The most bytes a program's inbox holds, whatever their age: some seconds of a service.
+const INBOX_BYTES: usize = 8 * 1024 * 1024;
 
 /// Which of a service's two programs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -26,12 +32,14 @@ impl Part {
 
 #[derive(Default)]
 struct Queue {
-    frames: VecDeque<Arc<[u8]>>,
+    /// Each frame with when it came.
+    frames: VecDeque<(Instant, Arc<[u8]>)>,
+    bytes: usize,
     closed: bool,
 }
 
-/// A program's input: at most [`INBOX`] frames of transport waiting for its stdin, so a
-/// program that stops reading costs only its own input.
+/// A program's input: frames of transport waiting for its stdin, for at most [`INBOX_AGE`]
+/// and [`INBOX_BYTES`], so a program that stops reading costs only its own input.
 #[derive(Default)]
 pub(super) struct Inbox {
     queue: Mutex<Queue>,
@@ -43,15 +51,32 @@ impl Inbox {
     /// it, and the sound's drops its oldest frame: a last resort, since the sound program
     /// keeps up unless it has stopped reading.
     pub(super) fn offer(&self, data: Arc<[u8]>, part: Part) -> bool {
+        self.offer_at(data, part, Instant::now())
+    }
+
+    /// As [`Inbox::offer`], the frame coming at `now`.
+    fn offer_at(&self, data: Arc<[u8]>, part: Part, now: Instant) -> bool {
         let mut queue = proc::lock(&self.queue);
-        let room = queue.frames.len() < INBOX;
+        let full = |q: &Queue| {
+            q.bytes + data.len() > INBOX_BYTES
+                || q.frames
+                    .front()
+                    .is_some_and(|(at, _)| now.saturating_duration_since(*at) > INBOX_AGE)
+        };
+        let room = !full(&queue);
         if !room {
             if part == Part::Picture {
                 return false;
             }
-            queue.frames.pop_front();
+            while full(&queue) {
+                let Some((_, old)) = queue.frames.pop_front() else {
+                    break;
+                };
+                queue.bytes -= old.len();
+            }
         }
-        queue.frames.push_back(data);
+        queue.bytes += data.len();
+        queue.frames.push_back((now, data));
         drop(queue);
         self.ready.notify_one();
         room
@@ -67,7 +92,8 @@ impl Inbox {
         loop {
             {
                 let mut queue = proc::lock(&self.queue);
-                if let Some(data) = queue.frames.pop_front() {
+                if let Some((_, data)) = queue.frames.pop_front() {
+                    queue.bytes -= data.len();
                     return Some(data);
                 }
                 if queue.closed {
@@ -101,16 +127,31 @@ mod tests {
         let frame = |n: u8| -> Arc<[u8]> { Arc::from([n].as_slice()) };
         let picture = Inbox::default();
         let sound = Inbox::default();
-        for n in 0..INBOX as u8 {
-            assert!(picture.offer(frame(n), Part::Picture));
-            assert!(sound.offer(frame(n), Part::Sound));
+        // A second of a lump at once: all of it is held.
+        let t0 = Instant::now();
+        for n in 0..200u8 {
+            assert!(picture.offer_at(frame(n), Part::Picture, t0));
+            assert!(sound.offer_at(frame(n), Part::Sound, t0));
         }
-        assert!(!picture.offer(frame(255), Part::Picture));
-        assert!(!sound.offer(frame(255), Part::Sound));
-        let first = |inbox: &Inbox| proc::lock(&inbox.queue).frames.front().unwrap()[0];
-        let last = |inbox: &Inbox| proc::lock(&inbox.queue).frames.back().unwrap()[0];
-        assert_eq!((first(&picture), last(&picture)), (0, INBOX as u8 - 1));
-        assert_eq!((first(&sound), last(&sound)), (1, 255));
+        // Its oldest has waited past INBOX_AGE: the program has stopped reading.
+        let later = t0 + INBOX_AGE + Duration::from_millis(1);
+        assert!(!picture.offer_at(frame(255), Part::Picture, later));
+        assert!(!sound.offer_at(frame(255), Part::Sound, later));
+        let first = |inbox: &Inbox| proc::lock(&inbox.queue).frames.front().unwrap().1[0];
+        let last = |inbox: &Inbox| proc::lock(&inbox.queue).frames.back().unwrap().1[0];
+        let len = |inbox: &Inbox| proc::lock(&inbox.queue).frames.len();
+        assert_eq!(
+            (first(&picture), last(&picture), len(&picture)),
+            (0, 199, 200)
+        );
+        // The sound's lets the frames too old go, and keeps the new one.
+        assert_eq!((first(&sound), last(&sound), len(&sound)), (255, 255, 1));
+        // And a byte bound, whatever the age.
+        let big = Inbox::default();
+        let half: Arc<[u8]> = Arc::from(vec![0u8; INBOX_BYTES / 2].as_slice());
+        assert!(big.offer_at(half.clone(), Part::Picture, t0));
+        assert!(big.offer_at(half.clone(), Part::Picture, t0));
+        assert!(!big.offer_at(frame(1), Part::Picture, t0));
     }
 
     #[tokio::test]

@@ -1687,11 +1687,13 @@ struct Added {
 /// - the sound's from its first frame, whose time is that of the first sound PES packet the
 ///   stage was given (after the first programme map table: the service's filter passes
 ///   nothing before it), and the frames' spans after it (one offset releases them all);
-///   checked: each beep, at the start of a whole second of media, must come out within 30 ms
-///   of the time of a flash picture (whole seconds from the key picture the multiplex starts
-///   at), which holds only if the first sound frame carries the broadcast's own time;
-/// - a picture's from the flash nearest a beep (lip sync holds by construction) before it,
-///   plus how far its span is after the flash's.
+///   checked: each beep, at the start of a whole second of media, must come out within 15 ms
+///   (less than one 24 ms sound frame) of the time of a flash picture (whole seconds from the
+///   key picture the multiplex starts at), which holds only if the first sound frame carries
+///   the broadcast's own time;
+/// - a picture's from the flash before it, plus how far its span is after the flash's; each
+///   flash takes its second from the beep published nearest it, which must be within 80 ms
+///   (lip sync, asserted for every flash).
 ///
 /// Only frames published at least `after` from the first packet are measured. The sound must
 /// not break (a break is a re-set, whose new offset this does not follow).
@@ -1750,7 +1752,7 @@ fn added(run: &Run, mux: &[u8], after: Duration) -> Added {
             let media = media_of(onset);
             let second = key + ((media - key) as f64 / 1e9).round() as i64 * 1_000_000_000;
             assert!(
-                (media - second).abs() < 30 * MS,
+                (media - second).abs() < 15 * MS,
                 "a beep at {:.3} s of media, not at a whole second ({:.3} s): the first sound \
                  frame does not carry the broadcast's time",
                 media as f64 / 1e9,
@@ -1766,15 +1768,21 @@ fn added(run: &Run, mux: &[u8], after: Duration) -> Added {
         .filter(|s| since(s.start()))
         .map(|s| (s.start() - arrival(&sound, media_of(s.start()), false)) as f64 / 1e9)
         .collect();
-    // Each flash: its span's start and its media time, its beep's.
+    // Each flash: its span's start and its media time, its beep's, within 80 ms of it.
     let flashes: Vec<(i64, i64)> = onsets(&run.pictures, |p| mean_luma(jpeg(p)) > 200.)
         .into_iter()
-        .filter_map(|f| {
-            let &(_, second) = beeps
+        .map(|f| {
+            let &(b, second) = beeps
                 .iter()
-                .filter(|(b, _)| b.abs_diff(f) < 100 * MS as u64)
-                .min_by_key(|(b, _)| b.abs_diff(f))?;
-            Some((f, second))
+                .min_by_key(|(b, _)| b.abs_diff(f))
+                .expect("a beep");
+            assert!(
+                b.abs_diff(f) < 80 * MS as u64,
+                "a flash at {:.3} s has no beep within 80 ms (the nearest {:.0} ms off)",
+                (f - fed0) as f64 / 1e9,
+                (b - f) as f64 / 1e6
+            );
+            (f, second)
         })
         .collect();
     let mut picture_added = Vec::new();
@@ -1797,14 +1805,16 @@ fn added(run: &Run, mux: &[u8], after: Duration) -> Added {
 
 /// Runs service 1 of `mux` (a [`leading_multiplex`] of `lead`) through the stage fed as
 /// `feed`, and prints and gives its added delays: (sound median, the node's part of a
-/// picture's median, first sound), in seconds. More than `least_pictures` must be measured.
+/// picture's median, first sound), in seconds. Nothing is lost: every one of the `made`
+/// pictures is published, none dropped by the pacer (`late`, `ahead`, `dropped`) nor at a
+/// program's input, and every one published after the first five seconds is measured.
 async fn measured(
     what: &str,
     lead: Duration,
-    mux: &[u8],
+    (mux, made): (&[u8], usize),
     feed: Feed,
-    least_pictures: usize,
 ) -> (f64, f64, f64) {
+    let lumps = matches!(feed, Feed::SecondBursts);
     let run = run_on(
         AvDecodeStage::default(),
         mux,
@@ -1816,13 +1826,58 @@ async fn measured(
         feed,
     )
     .await;
-    let mut a = added(&run, mux, Duration::from_secs(5));
+    let after = Duration::from_secs(5);
+    let mut a = added(&run, mux, after);
+    // The context says what the first sound waited for, once.
+    let start: Vec<_> = run
+        .notes
+        .iter()
+        .filter_map(|n| n.get("sound_start"))
+        .collect();
+    let [serde_json::Value::String(start)] = &start[..] else {
+        panic!("{what}: sound_start {start:?}")
+    };
+    if lumps {
+        assert_eq!(
+            start,
+            "waited 1.2 s for even sound (it came in lumps); the service plays that much later",
+            "{what}"
+        );
+    } else {
+        assert!(
+            start.starts_with("waited ") && start.ends_with(" ms for even sound"),
+            "{what}: {start}"
+        );
+    }
+    let lost = [
+        pacer_count(&run, "late"),
+        pacer_count(&run, "ahead"),
+        pacer_count(&run, "dropped"),
+        noted(&run, "picture_input_dropped"),
+        noted(&run, "sound_input_dropped"),
+    ];
+    assert_eq!(
+        lost, [0; 5],
+        "{what}: late, ahead, dropped, picture and sound input dropped: {:?}",
+        run.notes
+    );
+    assert_eq!(
+        run.pictures.len(),
+        made,
+        "{what}: pictures published: {:?}",
+        run.notes
+    );
+    let fed0 = run.fed[0] as i64;
+    let later = run
+        .pictures
+        .iter()
+        .filter(|p| p.start() - fed0 >= after.as_nanos() as i64)
+        .count();
     assert!(
-        a.sound.len() > 300 && a.pictures.len() > least_pictures,
-        "{what}: {} sound frames and {} pictures measured: {:?}",
+        a.sound.len() > 300 && a.pictures.len() == later,
+        "{what}: {} sound frames and {} of {later} pictures measured",
         a.sound.len(),
         a.pictures.len(),
-        run.notes
     );
     let arrival_lead = sound_after_picture(mux).0;
     let (sound_median, sound_p95) = (
@@ -1837,7 +1892,7 @@ async fn measured(
         "{what} ({:.0} ms of sound to a PES packet, lead {lead:?}): added delay: sound median \
          {:.0} ms, p95 {:.0} ms ({} frames); pictures median {:.0} ms, p95 {:.0} ms ({} \
          pictures), of which the broadcast's lead {:.0} ms and the node's {:.0} ms; first sound \
-         {:.0} ms, first picture {:.0} ms after the first input; pacer {:?}",
+         {:.0} ms, first picture {:.0} ms after the first input; {start}; pacer {:?}",
         sound_pes_ms(mux),
         sound_median * 1e3,
         sound_p95 * 1e3,
@@ -1877,11 +1932,9 @@ async fn the_stage_adds_little_delay_to_sound_and_pictures() {
         return;
     }
     let lead = Duration::from_millis(1_200);
-    let (mux, _) = leading_multiplex(lead, 15);
-    assert_little(
-        "24 ms PES",
-        measured("even", lead, &mux, Feed::Even(1), 150).await,
-    );
+    let (mux, made) = leading_multiplex(lead, 15);
+    let even = measured("even", lead, (&mux, made), Feed::Even(1)).await;
+    assert_little("24 ms PES", even);
 }
 
 /// As [`the_stage_adds_little_delay_to_sound_and_pictures`], with eight and ten sound frames
@@ -1894,35 +1947,38 @@ async fn the_stage_adds_little_delay_with_long_sound_pes_packets() {
     }
     let lead = Duration::from_millis(1_200);
     for (bytes, ms) in [(2_304, 192.), (2_930, 240.)] {
-        let (mux, _) = leading_multiplex_with(lead, 15, bytes);
+        let (mux, made) = leading_multiplex_with(lead, 15, bytes);
         assert!(
             (sound_pes_ms(&mux) - ms).abs() < 1.,
             "{} ms",
             sound_pes_ms(&mux)
         );
         let what = format!("{ms} ms PES");
-        assert_little(&what, measured(&what, lead, &mux, Feed::Even(1), 150).await);
+        let shape = measured(&what, lead, (&mux, made), Feed::Even(1)).await;
+        assert_little(&what, shape);
     }
 }
 
 /// An input that comes a second at a time is held for its lumps: the sound waits for the
 /// input to show how it comes (1.2 s at most) and then plays that far behind it for as long
-/// as it plays, without a break. Fewer of its pictures are measured than of an even input's
-/// (155 to 177 in ten runs on 2 CPUs), none of them dropped.
+/// as it plays, without a break, and loses nothing (a lump of a second of the multiplex at
+/// once used to overflow the picture program's inbox).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_lumpy_input_is_held_for_its_lumps() {
     if no_ffmpeg() {
         return;
     }
     let lead = Duration::from_millis(1_200);
-    let (mux, _) = leading_multiplex(lead, 15);
+    let (mux, made) = leading_multiplex(lead, 15);
     let (sound, picture, first_sound) =
-        measured("lumpy", lead, &mux, Feed::SecondBursts, 100).await;
+        measured("lumpy", lead, (&mux, made), Feed::SecondBursts).await;
+    // The 1.2 s wait, and each lump's own advance: a lump brings up to a second of the
+    // multiplex before its time (a frame late in it arrived with its start).
     assert!(
-        sound < 2.0 && picture < 2.0,
+        sound < 2.5 && picture < 2.5,
         "lumpy: {sound} s, {picture} s"
     );
-    assert!(first_sound < 2.0, "lumpy: first sound {first_sound} s");
+    assert!(first_sound < 1.5, "lumpy: first sound {first_sound} s");
 }
 
 /// The feed stops for 20 s (a handler stall, a source fault being healed) and goes on where

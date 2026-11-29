@@ -1382,6 +1382,10 @@ async fn note_tally(pacer: SharedPacer, drops: Arc<InputDrops>, ctx: StageContex
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         tick.tick().await;
+        // What the service's first sound waited for, once, as soon as it is known.
+        if let Some(words) = proc::lock(&pacer).take_start_words() {
+            ctx.note(serde_json::json!({"sound_start": words}));
+        }
         let now = Tally::now(&pacer, &drops);
         if let Some(note) = now.note(&noted) {
             noted = now;
@@ -1699,6 +1703,9 @@ impl Stage for AvDecodeStage {
         }
         programs.stop().await;
         // What changed since the last tick.
+        if let Some(words) = proc::lock(&pacer).take_start_words() {
+            ctx.note(serde_json::json!({"sound_start": words}));
+        }
         if let Some(note) = Tally::now(&pacer, &drops).note(&Tally::default()) {
             ctx.note(note);
         }

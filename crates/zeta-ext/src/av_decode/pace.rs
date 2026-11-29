@@ -195,8 +195,8 @@ async fn newest<P>(rx: &Queue<P>, mut item: Item<P>) -> (Item<P>, u64, bool) {
 
 /// Releases the queue's items through the pacer as `role`: each one at its due time, to
 /// `publish` with the release time. An item of the offset's owner more than its hold and
-/// `OVERFULL` ahead makes the reader drop to the newest key item it can read at once, and re-set on that
-/// one. A picture following the sound is held until it is due, up to [`PICTURE_AHEAD`], and
+/// `OVERFULL` ahead makes the reader drop to the newest key item it can read at once, and
+/// re-set on that one. A picture following the sound is held until it is due, up to [`PICTURE_AHEAD`], and
 /// dropped when past due or due later still; one waiting for the sound to set the offset is
 /// held until it has (see [`Pacer::due`]).
 ///
@@ -952,7 +952,8 @@ mod tests {
             panic!("the sound sets the offset")
         };
         let (tx, released, paced) = pacing(&pacer, Role::Picture);
-        // Pictures 1.2 s ahead of the sound, as a broadcast's: due 1.5 s from now and on.
+        // Pictures 1.2 s ahead of the sound, as a broadcast's: due the sound's hold and
+        // 1.2 s from now (1.4 s at a 200 ms hold), and on.
         for n in 0..10 {
             assert!(tx.hold(item(n, 1_200 + u64::from(n) * 40), 1));
         }

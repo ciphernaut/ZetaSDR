@@ -13,8 +13,8 @@ from the start:
 --stop  3 s in every 4 s. Stops the program itself (SIGSTOP) in the stall and lets it
         go on (SIGCONT) after, so it reads nothing and writes nothing meanwhile; its stdout
         is its own. 3 s, not 1.5: the program's input pipe (64 KiB, about 0.9 s of a
-        70 kB/s service) and a node's inbox (64 frames, about 0.3 s of 5 ms frames) take
-        nearly 1.5 s between them, so a 1.5 s stop lost only a few frames; and a stop that
+        70 kB/s service) and a node's inbox (a second of frames) take
+        nearly 2 s between them, so a 1.5 s stop loses nothing; and a stop that
         held a node's feed must outlast the second or so of sound its pacer holds ahead.
 
 Exits with the program's status (128 + the signal when it was killed); a SIGTERM or SIGINT
