@@ -106,6 +106,8 @@ struct ScanPort {
     log: Mutex<Vec<Call>>,
     /// The `t0` of every block a `Gapping` port started late.
     gaps: Mutex<Vec<u64>>,
+    /// When a `Stalling` port first held back a block: no block is sent from then on.
+    stalled_at: Mutex<Option<Instant>>,
     /// While set, no block is sent ([`ScanPort::hold`]).
     held: AtomicBool,
     tx: broadcast::Sender<IqBlock>,
@@ -359,6 +361,7 @@ impl ScanPort {
             live_cap: Mutex::new(None),
             log: Mutex::new(Vec::new()),
             gaps: Mutex::new(Vec::new()),
+            stalled_at: Mutex::new(None),
             held: AtomicBool::new(false),
             tx: broadcast::channel(16).0,
             script: None,
@@ -386,6 +389,10 @@ impl ScanPort {
                 let Some(p) = weak.upgrade() else { return };
                 let Some(t) = p.current() else { continue };
                 if matches!(delivery, Delivery::Stalling(n) if sent >= n) {
+                    p.stalled_at
+                        .lock()
+                        .unwrap()
+                        .get_or_insert_with(Instant::now);
                     continue;
                 }
                 if p.held.load(Ordering::SeqCst) {
@@ -434,6 +441,11 @@ impl ScanPort {
     /// record is not changed.
     fn drop_cap_after(&self, n: usize, hz: u64) {
         *self.cap_drop.lock().unwrap() = Some((n, hz));
+    }
+
+    /// When a `Stalling` port stopped sending, once it has.
+    fn stalled_at(&self) -> Option<Instant> {
+        *self.stalled_at.lock().unwrap()
     }
 
     /// When each tune was asked for.
@@ -970,13 +982,18 @@ fn channel(f: &Frame) -> &str {
     &f.provenance.channel.as_ref().expect("a step channel").0
 }
 
-/// A receiver on job `id`'s event stream.
+/// A receiver on job `id`'s event stream: the one of no channel, as a step's fft output,
+/// listed while that fft runs, is the job's too but ends with the step.
 fn event_rx(node: &Node, id: &JobId) -> broadcast::Receiver<Frame> {
     let stream = node
         .bus()
         .list()
         .into_iter()
-        .find(|s| s.kind == StreamKind::Event && s.provenance.job.as_ref() == Some(id))
+        .find(|s| {
+            s.kind == StreamKind::Event
+                && s.provenance.job.as_ref() == Some(id)
+                && s.provenance.channel.is_none()
+        })
         .expect("the job has an event stream");
     node.bus().subscribe(&stream.id).unwrap()
 }
@@ -1026,8 +1043,16 @@ async fn scan_steps_the_port_across_the_span_and_emits_rows() {
     let centres = [9 * MHZ, 24 * MHZ, 40 * MHZ, 20 * MHZ, 36 * MHZ];
     let mut seen = [0usize; 5];
     let mut most = 0u64;
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
-    while let Ok(Ok(f)) = tokio::time::timeout_at(deadline, rx.recv()).await {
+    // Until each even step has shown two rows (about 2 s on an idle host; a loaded one
+    // takes longer), the rows of the odd steps between them checked too.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    while !seen[..3].iter().all(|&n| n >= 2) {
+        let f = match tokio::time::timeout_at(deadline, rx.recv()).await {
+            Ok(Ok(f)) => f,
+            Ok(Err(broadcast::error::RecvError::Lagged(_))) => continue,
+            Ok(Err(e)) => panic!("the scan's stream ended: {e}"),
+            Err(_) => break,
+        };
         let Payload::Event(ev) = &f.payload else {
             panic!("scan stream carries events")
         };
@@ -1106,15 +1131,12 @@ async fn scan_stop_mid_sweep_releases() {
 async fn tune_fault_releases_the_scan_lease() {
     let (_dir, node, port) = open_with(ScanPort::with_fail_tune(Some(2))).await;
     let (id, _rx) = start_scan(&node).await;
-    let mut state = JobState::Running;
-    for _ in 0..40 {
-        tokio::time::sleep(Duration::from_millis(25)).await;
-        state = node.job_list()[0].state.clone();
-        if state != JobState::Running {
-            break;
-        }
-    }
-    match state {
+    let state = || node.job_list()[0].state.clone();
+    until("the scan ends", Duration::from_secs(10), || {
+        state() != JobState::Running
+    })
+    .await;
+    match state() {
         JobState::Failed { reason } => {
             assert!(reason.contains("tune 2 refused"), "{reason}");
             assert!(reason.contains("radio0"), "{reason}");
@@ -1122,39 +1144,46 @@ async fn tune_fault_releases_the_scan_lease() {
         other => panic!("expected Failed, got {other:?}"),
     }
     assert_eq!(port.tunes().len(), 1);
+    // The lease and the streams go as the failed job is torn down, just after its state.
+    until(
+        "the failed scan's lease and streams are gone",
+        Duration::from_secs(5),
+        || {
+            node.lease_holders(&SourceId("radio0".into())).is_empty()
+                && node
+                    .bus()
+                    .list()
+                    .iter()
+                    .all(|s| s.provenance.job.as_ref() != Some(&id))
+        },
+    )
+    .await;
     let (_, holders) = source_info(node.apply(Op::SourceList {}).await.unwrap());
     assert!(holders.is_empty(), "{holders:?}");
-    assert!(node.lease_holders(&SourceId("radio0".into())).is_empty());
-    assert!(
-        node.bus()
-            .list()
-            .iter()
-            .all(|s| s.provenance.job.as_ref() != Some(&id)),
-        "the failed scan's streams are gone"
-    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn stream_list_stays_flat_across_sweeps() {
     let (_dir, node, port) = open_dwell(ScanPort::new(), 100).await;
     let (_id, _rx) = start_scan(&node).await;
-    // The first count is taken as the scan starts, inside its first 100 ms
-    // dwell, before any step's fft has run. One step's fft runs beside the
-    // next step's wait, so after the sixth tune (the last step of one even and
-    // one odd sweep, three steps each) the count comes back to it once that
-    // fft has ended, well inside a dwell; per-step streams left registered
-    // never would.
+    // The first count is taken as the scan starts. A step registers its fft's input
+    // and output streams while the fft runs, and that fft runs beside the next step's
+    // wait: at any moment at most those two are counted beyond the scan's own streams
+    // (on a loaded host the fft of one step can last into the next, so the count need
+    // never come back down while the scan runs). Watched through nine tunes (three
+    // sweeps of three steps), the count stays within two of the first; per-step streams
+    // left registered (one or more for each of the seven or more steps done) would not.
     let before = node.bus().list().len();
-    until("six tunes", Duration::from_secs(10), || {
-        port.tunes().len() >= 6
+    let mut most = before;
+    until("nine tunes", Duration::from_secs(15), || {
+        most = most.max(node.bus().list().len());
+        port.tunes().len() >= 9
     })
     .await;
-    until(
-        "the stream count comes back to the first one",
-        Duration::from_secs(5),
-        || node.bus().list().len() == before,
-    )
-    .await;
+    assert!(
+        most <= before + 2,
+        "{most} streams at most across nine steps, {before} as the scan started"
+    );
 }
 
 /// Counts `make` calls and declines every band.
@@ -1536,27 +1565,38 @@ async fn a_port_that_delivers_fast_is_stepped_fast() {
 
 /// A port that stops delivering costs each step its wait (the dwell and the
 /// margin), then the step is skipped: the scan keeps stepping and keeps running.
+/// That holds at a centre the ring still has samples of from before the stall
+/// too (it keeps the last centre delivered): they are no step's of now.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_port_that_stops_delivering_is_skipped_not_hung() {
     let (_dir, node, port) = open_dwell(ScanPort::stalling(20), 20).await;
     let (id, _rx) = start_scan(&node).await;
-    // 20 blocks are 100 ms of samples; the steps after them wait 520 ms each.
+    // 20 blocks are 100 ms of samples; every step tuned after them waits 520 ms. They are
+    // counted from the stall itself: how many steps the 20 blocks feed depends on the
+    // host's speed (on a loaded one the first step alone can take them all).
+    let after_stall = || -> Vec<Instant> {
+        match port.stalled_at() {
+            Some(t) => port.tuned_at().into_iter().filter(|&at| at > t).collect(),
+            None => Vec::new(),
+        }
+    };
     until(
-        "tunes after the port stalled",
-        Duration::from_secs(15),
-        || port.tunes().len() >= 8,
+        "three tunes after the port stalled",
+        Duration::from_secs(30),
+        || after_stall().len() >= 3,
     )
     .await;
     assert_eq!(
         node.job_list().iter().find(|r| r.id == id).unwrap().state,
         JobState::Running
     );
-    let at = port.tuned_at();
-    let last = at[at.len() - 1] - at[at.len() - 2];
-    assert!(
-        last >= Duration::from_millis(500),
-        "a step with no samples waited only {last:?}"
-    );
+    for w in after_stall().windows(2) {
+        let waited = w[1] - w[0];
+        assert!(
+            waited >= Duration::from_millis(500),
+            "a step with no samples waited only {waited:?}"
+        );
+    }
     node.job_stop(&id).await.unwrap();
 }
 
@@ -2144,10 +2184,15 @@ async fn an_average_over_its_budget_is_lowered_to_fit() {
     let mut cfg = cfg_dwell(dir.path(), 20);
     // 2500 bytes for the averages: one 256 kHz step's row is 1024 bins, so two sweeps fit.
     cfg.ring_budget_bytes = 20_000;
-    let node = Node::open(cfg, registry(), vec![ScanPort::fast()])
+    // The port sends nothing until the rows are subscribed to, so the first row is seen
+    // (on a loaded host it could otherwise be published before the subscription).
+    let port = ScanPort::fast();
+    port.hold(true);
+    let node = Node::open(cfg, registry(), vec![port.clone()])
         .await
         .unwrap();
     let (id, mut rx) = start_scan_look(&node, (100 * MHZ, FAST_RATE_HZ), None, Some(64)).await;
+    port.hold(false);
     let ctx = node.job_context(&id).unwrap();
     assert_eq!(ctx["scan"]["steps"], 1, "{ctx}");
     assert_eq!(ctx["scan"]["average"], 2, "{ctx}");

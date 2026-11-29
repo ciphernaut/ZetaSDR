@@ -467,6 +467,15 @@ impl Inner {
         ring.run_after(center, after, samples)
     }
 
+    /// The centre `source`'s ring holds and the end of its newest sample, when it holds any.
+    pub(super) fn ring_end(&self, source: &SourceId) -> Option<(Hz, Timestamp)> {
+        let ring = self.rings.lock().unwrap().get(source).cloned()?;
+        let ring = ring.read().unwrap();
+        let latest = ring.latest()?;
+        let period_ns = 1_000_000_000 / ring.sample_rate_hz().0.max(1);
+        Some((ring.center_hz()?, Timestamp(latest.0 + period_ns)))
+    }
+
     /// Apply `f` to job `id`'s `job_context.scan` (an object, made when it is
     /// missing) and persist the record, all under one `jobs` lock: the sweep
     /// start's rewrite and the sweep's timing both write `scan`, and each reads
@@ -981,7 +990,10 @@ async fn scan_run(
 /// source delivers only settled samples after a tune, so the first ones at the
 /// centre are taken) and hand exactly those to the FFT task. At a centre the
 /// last step was also at (a one-step scan), the samples are the ones after
-/// the last step's. When they have not arrived by the dwell plus
+/// the last step's; at any other, the ones after what the ring held at that
+/// centre before the tune (a source that stopped delivering leaves the ring at
+/// the last centre it delivered, and those samples are no step's of now). When
+/// they have not arrived by the dwell plus
 /// [`SCAN_WAIT_MARGIN_MS`] the step is skipped; samples lost inside a dwell
 /// restart the ring's run and the wait goes on from there. A hand-off waits
 /// while the FFT task still has one step queued.
@@ -1015,7 +1027,7 @@ async fn scan_loop(
     let budget = scan_average_budget_bytes(inner.ring_budget_bytes);
     let ring = inner.ring_capacity_samples(source, layout.rate_hz());
     let mut average = layout.average_in_force(s.look, ring, budget);
-    // The centre and the end of the last block taken.
+    // The centre and the end of the block the last step took (`None` when it took none).
     let mut taken: Option<(Hz, Timestamp)> = None;
     let (mut sweep, mut i) = (0u64, 0usize);
     let mut timing = SweepTiming::default();
@@ -1063,6 +1075,8 @@ async fn scan_loop(
             }
         }
         let steps = layout.grid.steps(sweep);
+        // What the ring holds from before the tune: stale at any centre but the last step's.
+        let before_tune = inner.ring_end(source);
         let tune_start = tokio::time::Instant::now();
         let got = match inner
             .leases
@@ -1083,9 +1097,12 @@ async fn scan_loop(
         let ring = inner.ring_capacity_samples(source, got.bandwidth_hz.0);
         let (samples, dwell_ms) =
             scan_dwell_within(s.look.dwell_ms, got.bandwidth_hz.0, size, ring);
-        let after = taken
-            .filter(|(c, _)| *c == got.center_hz)
-            .map(|(_, end)| end);
+        let after = match taken.filter(|(c, _)| *c == got.center_hz) {
+            Some((_, end)) => Some(end),
+            None => before_tune
+                .filter(|(c, _)| *c == got.center_hz)
+                .map(|(_, end)| end),
+        };
         let deadline = tokio::time::Instant::now()
             + Duration::from_millis(dwell_ms.saturating_add(SCAN_WAIT_MARGIN_MS));
         let block = tokio::select! {
@@ -1102,8 +1119,10 @@ async fn scan_loop(
             return Err(faulted(f));
         }
         let skipped = block.is_none();
+        // The last step's block: a skipped step took none, so the next step at this centre
+        // does not take on from an older one.
+        taken = block.as_ref().map(|b| (got.center_hz, span_of(b).end_ns));
         if let Some(block) = block {
-            taken = Some((got.center_hz, span_of(&block).end_ns));
             let step = Step {
                 sweep,
                 layout: generation,
