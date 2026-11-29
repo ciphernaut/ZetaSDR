@@ -194,8 +194,8 @@ async fn newest<P>(rx: &Queue<P>, mut item: Item<P>) -> (Item<P>, u64, bool) {
 }
 
 /// Releases the queue's items through the pacer as `role`: each one at its due time, to
-/// `publish` with the release time. An item of the offset's owner more than `HOLD + OVERFULL`
-/// ahead makes the reader drop to the newest key item it can read at once, and re-set on that
+/// `publish` with the release time. An item of the offset's owner more than its hold and
+/// `OVERFULL` ahead makes the reader drop to the newest key item it can read at once, and re-set on that
 /// one. A picture following the sound is held until it is due, up to [`PICTURE_AHEAD`], and
 /// dropped when past due or due later still; one waiting for the sound to set the offset is
 /// held until it has (see [`Pacer::due`]).
@@ -723,7 +723,7 @@ pub(super) async fn sound(
 mod tests {
     use super::super::{InputDrops, Tally};
     use super::*;
-    use crate::pacer::{Counts, HOLD, Pacer};
+    use crate::pacer::{Counts, PICTURE_HOLD, Pacer, SOUND_HOLD};
     use std::sync::Mutex;
 
     fn item(n: u32, media_ms: u64) -> Item<u32> {
@@ -766,7 +766,7 @@ mod tests {
         }
     }
 
-    const HOLD_NS: u64 = HOLD.as_nanos() as u64;
+    const HOLD_NS: u64 = PICTURE_HOLD.as_nanos() as u64;
     /// Room for a loaded two-CPU runner's late wake-ups.
     const SLACK_NS: u64 = 100_000_000;
 
@@ -850,7 +850,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_overfull_reader_drops_to_the_newest_item() {
-        let pacer: SharedPacer = Arc::new(Mutex::new(Pacer::new(HOLD)));
+        let pacer: SharedPacer = Arc::new(Mutex::new(Pacer::new(PICTURE_HOLD)));
         let (tx, released, paced) = pacing(&pacer, Role::Picture);
         // The first item sets the offset and is released after the hold.
         tx.send(item(0, 0), 256).await;
@@ -891,7 +891,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_picture_is_held_until_the_sound_sets_the_offset() {
-        let pacer: SharedPacer = Arc::new(Mutex::new(Pacer::with_sound(HOLD)));
+        let pacer: SharedPacer = Arc::new(Mutex::new(Pacer::with_sound(SOUND_HOLD, PICTURE_HOLD)));
         let (tx, released, paced) = pacing(&pacer, Role::Picture);
         tx.send(item(0, 1_010), 256).await;
         tokio::time::sleep(Duration::from_millis(200)).await;
@@ -913,7 +913,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_picture_behind_or_ahead_of_the_sound_is_dropped_without_a_reset() {
-        let pacer: SharedPacer = Arc::new(Mutex::new(Pacer::with_sound(HOLD)));
+        let pacer: SharedPacer = Arc::new(Mutex::new(Pacer::with_sound(SOUND_HOLD, PICTURE_HOLD)));
         let start = wall_ns();
         let Due::At(_) = proc::lock(&pacer).due(Role::Sound, 0, start) else {
             panic!("the sound sets the offset")
@@ -946,7 +946,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_picture_ahead_of_the_sound_is_held_to_its_time() {
-        let pacer: SharedPacer = Arc::new(Mutex::new(Pacer::with_sound(HOLD)));
+        let pacer: SharedPacer = Arc::new(Mutex::new(Pacer::with_sound(SOUND_HOLD, PICTURE_HOLD)));
         let start = wall_ns();
         let Due::At(sound_at) = proc::lock(&pacer).due(Role::Sound, 0, start) else {
             panic!("the sound sets the offset")

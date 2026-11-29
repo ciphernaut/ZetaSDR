@@ -125,10 +125,12 @@ streams' packets out) so that its probe reads the sound alone: it starts within 
 a second however far the picture leads the sound, and a sound that begins after the picture
 is still found. A second's probe was a second of delay at every start, and the stage kept it
 for as long as the service played. The sound program's log says once at its start that it
-could not find the picture's parameters: that is the picture it is not given. Keep `-avoid_negative_ts disabled` and
-`frag_discont` on an output: with them each fragment's time is the broadcast's, the clock the
-stage paces pictures and sound by. With `empty_moov` no edit list can be meaningful, so
-`-use_editlist 0` writes the same bytes without ffmpeg's warning about it.
+could not find the picture's parameters: that is the picture it is not given.
+
+Keep `-avoid_negative_ts disabled` and `frag_discont` on an output: with them each
+fragment's time is the broadcast's, the clock the stage paces pictures and sound by. With
+`empty_moov` no edit list can be meaningful, so `-use_editlist 0` writes the same bytes
+without ffmpeg's warning about it.
 
 A row's arguments take these placeholders:
 

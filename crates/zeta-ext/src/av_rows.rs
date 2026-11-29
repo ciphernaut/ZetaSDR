@@ -32,10 +32,11 @@ pub const TRANSPORT: [&str; 7] = [
 ];
 
 /// How the sound's program reads the transport: as [`TRANSPORT`], with a probe of a tenth of
-/// a second (two frames of every broadcast sound codec, HE-AAC's included). The program is given only the sound's track of the service (the stage leaves
-/// the other streams out), so the probe reads the sound alone; ffmpeg waits for no more
-/// than that much of it before its first output, where a second's probe was a second's
-/// delay at every start. The first output's time is still the sound's own (`-copyts`).
+/// a second (two frames of every broadcast sound codec, HE-AAC's included). The program is
+/// given only the sound's track of the service (the stage leaves the other streams out), so
+/// the probe reads the sound alone; ffmpeg waits for no more than that much of it before its
+/// first output, where a second's probe was a second's delay at every start. The first
+/// output's time is still the sound's own (`-copyts`).
 pub const SOUND_TRANSPORT: [&str; 7] = [
     "-copyts",
     "-f",

@@ -46,7 +46,7 @@ mod trouble;
 use crate::av_rows::{Step, picture_args};
 use crate::av_trial::{AvTrials, Choice, Running, TrialsHandle, device_lost};
 use crate::follow::{Follower, Move, REAL_TIME};
-use crate::pacer::{Counts, HOLD, PICTURE_AHEAD, Pacer, SharedPacer};
+use crate::pacer::{Counts, PICTURE_AHEAD, PICTURE_HOLD, Pacer, SOUND_HOLD, SharedPacer};
 use crate::proc;
 use async_trait::async_trait;
 use clock::{ClockWatch, PACKET};
@@ -1455,9 +1455,9 @@ impl Stage for AvDecodeStage {
             .map(|pid| (pid, outputs[if p.video { 2 } else { 0 }].clone()));
         // The sound, when there is any, owns the offset.
         let pacer: SharedPacer = Arc::new(Mutex::new(if sound.is_some() {
-            Pacer::with_sound(HOLD)
+            Pacer::with_sound(SOUND_HOLD, PICTURE_HOLD)
         } else {
-            Pacer::new(HOLD)
+            Pacer::new(PICTURE_HOLD)
         }));
         let drops = Arc::<InputDrops>::default();
         let mut service = Service {

@@ -2,8 +2,8 @@
 //! timestamps.
 //!
 //! One offset per service maps an item's media time (its `tfdt`) to the wall time it is
-//! released at. The first item sets it so that the pacer holds [`HOLD`]; sound and picture
-//! share it ([`SharedPacer`]), so they leave together. It is re-set when an item would be
+//! released at. The first item sets it so that the pacer holds [`SOUND_HOLD`] when the
+//! sound sets it, [`PICTURE_HOLD`] when a picture does; sound and picture share it ([`SharedPacer`]), so they leave together. It is re-set when an item would be
 //! released outside `[now, now + hold + OVERFULL]`: a wrap or backward jump, a program that
 //! fell behind (dry), one that ran ahead after a stall (overfull), or a [`Pacer::jump`].
 //!
@@ -22,18 +22,26 @@
 //! the service plays. So the first item of each run of the sound's program is held its hold
 //! from when the latest of its input came, relative to its time ([`Pacer::arrived`],
 //! [`Pacer::sound_started`]), not from when it came out; never before now, so nothing is let
-//! go and nothing moves once heard, nor later than the hold from now. At the service's first start the sound waits for its
-//! input to show whether it comes evenly or in lumps ([`START_MIN`], [`START_MAX`],
-//! [`START_GAP`]), so that the offset holds a lump's latest packet too.
+//! go and nothing moves once heard, nor later than the hold from now. At the service's first
+//! start the sound waits for its input to show whether it comes evenly or in lumps
+//! ([`START_MIN`], [`START_MAX`], [`START_GAP`]), so that the offset holds a lump's latest
+//! packet too. An input in lumps then plays [`START_MAX`] behind it for as long as it plays:
+//! a lump must be held whole anyway, and its first lump is only known for one when the next
+//! has come.
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-/// How long the first item, and the first after each reset, is held: what a program's
-/// jitter and a lumpy input may take before an item is behind. Measured (2026-11-29): the
-/// stage's evenness tests all pass at 200 ms, on 2 CPUs too; at 150 ms a service without
-/// sound fed a second at a time re-sets (its picture is its own clock).
-pub const HOLD: Duration = Duration::from_millis(200);
+/// How long the sound holds the first item it sets the offset on, and the first after each
+/// re-set: what the sound program's jitter may take before an item is behind (the first item
+/// of a program's run is held from its input, and the start's lag is held on top). Measured
+/// (2026-11-29): every test of the stage passes at 200 ms, on 2 CPUs too.
+pub const SOUND_HOLD: Duration = Duration::from_millis(200);
+/// How long a picture holds the first item when it sets the offset (a service without sound,
+/// or pictures before any sound came): a picture program's jitter, and a lumpy input, with
+/// nothing else held. Measured (2026-11-29): at 150 ms a service without sound fed a second at
+/// a time re-set its offset in two runs of three; 300 ms keeps a step of margin over 200.
+pub const PICTURE_HOLD: Duration = Duration::from_millis(300);
 /// How far past the hold an item may be due before the offset is re-set.
 pub const OVERFULL: Duration = Duration::from_secs(1);
 /// How late an item may come out of its program before it is behind (dry for the offset's
@@ -59,11 +67,16 @@ pub const START_MIN: Duration = Duration::from_millis(200);
 /// an input in lumps of up to a second (a source that sends a second at a time) has shown
 /// its lump by then, and the offset is set to hold its latest packet.
 pub const START_MAX: Duration = Duration::from_millis(1_200);
-/// The longest gap between the sound's input packets of an input taken to come evenly:
-/// several sound frames to a PES packet. A longer one (a multiplexer that puts a quarter
-/// second of sound in one, a source that sends in lumps, a host that stalled) only makes
-/// the first sound wait [`START_MAX`].
+/// How far the sound's input packets of an input taken to come evenly may come from the
+/// pace of their own times: between two packets, the wall time between their arrivals
+/// against the media time between them, and since the last, the time waited against one
+/// packet's length. However much sound a multiplexer puts in a PES packet, an even input keeps
+/// its packets' pace; an input in lumps does not (a second's packets at once, then none). A
+/// host that stalled longer only makes the first sound wait [`START_MAX`].
 pub const START_GAP: Duration = Duration::from_millis(150);
+/// How near the input's times the item the offset is set on must be for the input's lag to
+/// be its own: further, the program's times are not the input's (a stand-in's wall clock).
+const SAME_TIMES: Duration = Duration::from_secs(2);
 
 /// Which of a service's outputs an item is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -126,7 +139,10 @@ pub struct Counts {
 
 #[derive(Debug)]
 pub struct Pacer {
+    /// The sound's hold ([`SOUND_HOLD`]).
     hold: i128,
+    /// A picture's hold, when a picture sets the offset ([`PICTURE_HOLD`]).
+    picture_hold: i128,
     offset_ns: Option<i128>,
     /// Who set the offset.
     owner: Role,
@@ -137,8 +153,11 @@ pub struct Pacer {
     waiting_since: Option<u64>,
     /// How many times the offset has been set ([`Pacer::epoch`]).
     epoch: u64,
-    /// When the sound's input of each media time came: `(media_ns, wall_ns)`, oldest first.
+    /// When the sound's input of each media time was whole: `(media_ns, wall_ns)`, oldest
+    /// first.
     arrivals: VecDeque<(u64, u64)>,
+    /// The media time of a sound PES packet begun and not yet whole.
+    arriving: Option<u64>,
     /// A run of the sound's program started, and its first item is still to come.
     fresh: bool,
     /// When that run started: the input that came since is its own.
@@ -153,10 +172,12 @@ pub struct Pacer {
 pub type SharedPacer = Arc<Mutex<Pacer>>;
 
 impl Pacer {
-    /// A pacer for a service without sound: its pictures set and re-set the offset.
+    /// A pacer for a service without sound: its pictures set and re-set the offset, holding
+    /// `hold`.
     pub fn new(hold: Duration) -> Self {
         Self {
             hold: hold.as_nanos() as i128,
+            picture_hold: hold.as_nanos() as i128,
             offset_ns: None,
             owner: Role::Picture,
             sound: false,
@@ -164,6 +185,7 @@ impl Pacer {
             waiting_since: None,
             epoch: 0,
             arrivals: VecDeque::new(),
+            arriving: None,
             fresh: false,
             run_from: 0,
             first_run: true,
@@ -171,11 +193,22 @@ impl Pacer {
         }
     }
 
-    /// A pacer for a service with sound: the sound owns the offset, the pictures follow it.
-    pub fn with_sound(hold: Duration) -> Self {
+    /// A pacer for a service with sound: the sound owns the offset, holding `sound_hold`, the
+    /// pictures follow it; pictures that set it before any sound came hold `picture_hold`.
+    pub fn with_sound(sound_hold: Duration, picture_hold: Duration) -> Self {
         Self {
             sound: true,
-            ..Self::new(hold)
+            hold: sound_hold.as_nanos() as i128,
+            ..Self::new(picture_hold)
+        }
+    }
+
+    /// The hold of the offset's owner.
+    fn owners_hold(&self) -> i128 {
+        if self.owner == Role::Sound {
+            self.hold
+        } else {
+            self.picture_hold
         }
     }
 
@@ -238,9 +271,14 @@ impl Pacer {
         let why = match self.offset_ns {
             Some(offset) => {
                 let due = media + offset;
+                if role == Role::Sound && std::mem::take(&mut self.fresh) {
+                    // A new run's first item inside the offset the old run set: it keeps that
+                    // offset, and its start's input is not used by a later re-set.
+                    self.first_run = false;
+                }
                 let over = OVERFULL.as_nanos() as i128;
                 let behind = self.behind(due, read_ns, now_ns);
-                if !behind && due <= now + self.hold + over {
+                if !behind && due <= now + self.owners_hold() + over {
                     return Due::At(due.max(0) as u64);
                 }
                 if behind {
@@ -309,47 +347,80 @@ impl Pacer {
         self.arrivals.iter().filter(|(_, at)| *at >= self.run_from)
     }
 
-    /// How late after its own time the latest of the run's sound input came: a PES packet is
-    /// whole once the next one begins (the newest, by now at the latest). `None` before any,
-    /// and when `media_ns` (the item the offset is set on) is not within [`START_MAX`] of
+    /// How late after its own time the latest of the run's sound input was whole (a packet
+    /// begun and not whole yet is whole by now at the earliest). `None` before any,
+    /// and when `media_ns` (the item the offset is set on) is not within [`SAME_TIMES`] of
     /// the input's times: the program's times are not the input's.
     fn lag(&self, media_ns: u64, now_ns: u64) -> Option<i128> {
         let input: Vec<_> = self.run_input().collect();
         let (first, last) = (input.first()?, input.last()?);
-        let near = START_MAX.as_nanos() as u64;
+        let near = SAME_TIMES.as_nanos() as u64;
         if media_ns.saturating_add(near) < first.0 || media_ns > last.0.saturating_add(near) {
             return None;
         }
-        let whole = input
-            .windows(2)
-            .map(|w| i128::from(w[1].1) - i128::from(w[0].0));
-        Some(whole.fold(i128::from(now_ns) - i128::from(last.0), i128::max))
+        let late = input
+            .iter()
+            .map(|&&(media, at)| i128::from(at) - i128::from(media));
+        let coming = self
+            .arriving
+            .map(|media| i128::from(now_ns) - i128::from(media));
+        late.chain(coming).max()
     }
 
-    /// Whether the run's input has shown how it comes: it began [`START_MAX`] ago, or
-    /// [`START_MIN`] ago with no gap in it, the one still open included, longer than
-    /// [`START_GAP`]. With no input known, nothing is waited for.
+    /// Whether the run's input has shown how it comes: it began [`START_MAX`] ago; or
+    /// [`START_MIN`] ago, two packets or more, each pair of them as far apart in wall time as
+    /// in media time to within [`START_GAP`], and the wait since the last no longer than one
+    /// packet's length (the last pair's media time) and [`START_GAP`]. With no input known,
+    /// nothing is waited for.
     fn input_shown(&self, now_ns: u64) -> bool {
-        let input: Vec<_> = self.run_input().map(|(_, at)| *at).collect();
-        let (Some(first), Some(last)) = (input.first(), input.last()) else {
+        let input: Vec<(i128, i128)> = self
+            .run_input()
+            .map(|&(media, at)| (i128::from(media), i128::from(at)))
+            .collect();
+        let Some(&(_, first)) = input.first() else {
             return true;
         };
-        let since = now_ns.saturating_sub(*first);
-        if since >= START_MAX.as_nanos() as u64 {
+        let (now, gap) = (i128::from(now_ns), START_GAP.as_nanos() as i128);
+        let since = now - first;
+        if since >= START_MAX.as_nanos() as i128 {
             return true;
         }
-        let gap = START_GAP.as_nanos() as u64;
-        since >= START_MIN.as_nanos() as u64
-            && now_ns.saturating_sub(*last) <= gap
-            && input.windows(2).all(|w| w[1].saturating_sub(w[0]) <= gap)
+        let [.., (media0, _), (media1, last)] = input[..] else {
+            return false;
+        };
+        since >= START_MIN.as_nanos() as i128
+            && now - last <= media1 - media0 + gap
+            && input
+                .windows(2)
+                .all(|w| ((w[1].1 - w[0].1) - (w[1].0 - w[0].0)).abs() <= gap)
     }
 
-    /// The sound's input of `media_ns` (a PES packet's time) came at `wall_ns`.
+    /// The sound's input of `media_ns` (a PES packet's time) was whole at `wall_ns`.
     pub fn arrived(&mut self, media_ns: u64, wall_ns: u64) {
         if self.arrivals.len() == ARRIVALS {
             self.arrivals.pop_front();
         }
         self.arrivals.push_back((media_ns, wall_ns));
+        if self.arriving == Some(media_ns) {
+            self.arriving = None;
+        }
+    }
+
+    /// The sound's input known whole: `(media_ns, wall_ns)`, oldest first.
+    #[cfg(test)]
+    pub(crate) fn whole(&self) -> Vec<(u64, u64)> {
+        self.arrivals.iter().copied().collect()
+    }
+
+    /// The media time of a sound packet begun and not whole yet.
+    #[cfg(test)]
+    pub(crate) fn coming(&self) -> Option<u64> {
+        self.arriving
+    }
+
+    /// A sound PES packet of `media_ns` has begun and is not whole yet.
+    pub fn arriving(&mut self, media_ns: u64) {
+        self.arriving = Some(media_ns);
     }
 
     /// A run of the sound's program started at `now_ns`: its first item is held from when
@@ -358,13 +429,15 @@ impl Pacer {
     pub fn sound_started(&mut self, now_ns: u64) {
         self.fresh = true;
         self.run_from = now_ns;
+        self.arriving = None;
     }
 
     /// Re-sets the offset on this item, counting nothing: it is released at `now + hold`.
     /// An overfull reader calls it on the newest item it kept.
     pub fn reset_on(&mut self, media_ns: u64, now_ns: u64) -> u64 {
-        self.set_offset(i128::from(now_ns) + self.hold - i128::from(media_ns));
-        now_ns.saturating_add(self.hold as u64)
+        let hold = self.owners_hold();
+        self.set_offset(i128::from(now_ns) + hold - i128::from(media_ns));
+        now_ns.saturating_add(hold as u64)
     }
 
     fn set_offset(&mut self, offset: i128) {
@@ -423,7 +496,7 @@ mod tests {
 
     const MS: u64 = 1_000_000;
     /// The hold these tests are written for (their times count it as 300 ms), whatever
-    /// [`HOLD`] is.
+    /// [`SOUND_HOLD`] and [`PICTURE_HOLD`] are.
     const H: Duration = Duration::from_millis(300);
     const T0: u64 = 1_764_000_000_000_000_000;
 
@@ -443,7 +516,7 @@ mod tests {
 
     #[test]
     fn the_epoch_counts_each_setting_of_the_offset() {
-        let mut pacer = Pacer::with_sound(H);
+        let mut pacer = Pacer::with_sound(H, H);
         assert_eq!(pacer.epoch(), 0);
         at(pacer.due(Role::Sound, 0, T0));
         at(pacer.due(Role::Picture, 40 * MS, T0));
@@ -491,7 +564,7 @@ mod tests {
 
     #[test]
     fn a_dry_pacer_resets_once() {
-        let mut pacer = Pacer::with_sound(H);
+        let mut pacer = Pacer::with_sound(H, H);
         at(pacer.due(Role::Sound, 0, T0));
         // The second item was due at T0 + 320 ms; it arrives 500 ms after that.
         let now = T0 + 820 * MS;
@@ -564,7 +637,7 @@ mod tests {
         let ahead = PICTURE_AHEAD.as_nanos() as u64;
         for (mut pacer, role) in [
             (Pacer::new(H), Role::Picture),
-            (Pacer::with_sound(H), Role::Sound),
+            (Pacer::with_sound(H, H), Role::Sound),
         ] {
             for (media, now) in [
                 (0, T0),
@@ -603,7 +676,7 @@ mod tests {
 
     #[test]
     fn a_late_picture_never_resets_the_sound() {
-        let mut pacer = Pacer::with_sound(H);
+        let mut pacer = Pacer::with_sound(H, H);
         assert_eq!(at(pacer.due(Role::Sound, 0, T0)), T0 + 300 * MS);
         // A picture held back by its program: due at T0 + 340 ms, it comes at T0 + 1.5 s.
         assert_eq!(
@@ -628,7 +701,7 @@ mod tests {
 
     #[test]
     fn a_picture_waits_for_the_sound_to_set_the_offset() {
-        let mut pacer = Pacer::with_sound(H);
+        let mut pacer = Pacer::with_sound(H, H);
         assert_eq!(pacer.due(Role::Picture, 10 * MS, T0), Due::Wait);
         assert_eq!(
             pacer.due(Role::Picture, 10 * MS, T0 + 1_900 * MS),
@@ -654,7 +727,7 @@ mod tests {
 
         // Sound that never starts: after two seconds the picture sets the offset itself and
         // leads as in a service without sound.
-        let mut pacer = Pacer::with_sound(H);
+        let mut pacer = Pacer::with_sound(H, H);
         assert_eq!(pacer.due(Role::Picture, 0, T0), Due::Wait);
         let now = T0 + SOUND_WAIT.as_nanos() as u64;
         assert_eq!(at(pacer.due(Role::Picture, 0, now)), now + 300 * MS);
@@ -672,7 +745,7 @@ mod tests {
 
     #[test]
     fn an_item_read_in_time_and_reached_just_inside_100ms_is_released() {
-        let mut pacer = Pacer::with_sound(H);
+        let mut pacer = Pacer::with_sound(H, H);
         at(pacer.due(Role::Sound, 0, T0));
         // Due at T0 + 320 ms; it came out at T0 + 100 ms, and the pacer reaches it 100 ms
         // after its time: released at once, on its own time.
@@ -690,7 +763,7 @@ mod tests {
 
     #[test]
     fn an_item_read_in_time_but_reached_100ms_late_is_late() {
-        let mut pacer = Pacer::with_sound(H);
+        let mut pacer = Pacer::with_sound(H, H);
         at(pacer.due(Role::Sound, 0, T0));
         // A picture due at T0 + 340 ms that came out in time, reached 101 ms after its time:
         // dropped and counted, and the sound's offset stays.
@@ -710,7 +783,7 @@ mod tests {
         );
         assert_eq!(pacer.counters(), (1, 1));
         // One that came out after its time is behind however soon it is reached.
-        let mut pacer = Pacer::with_sound(H);
+        let mut pacer = Pacer::with_sound(H, H);
         at(pacer.due(Role::Sound, 0, T0));
         let now = T0 + 350 * MS;
         assert_eq!(
@@ -724,7 +797,7 @@ mod tests {
 
     #[test]
     fn a_picture_a_second_ahead_of_the_sound_is_held_not_dropped() {
-        let mut pacer = Pacer::with_sound(H);
+        let mut pacer = Pacer::with_sound(H, H);
         // The sound sets the offset: media 0 is released at T0 + 300 ms.
         assert_eq!(at(pacer.due(Role::Sound, 0, T0)), T0 + 300 * MS);
         // A broadcast's picture leads the sound that arrives with it: one of media 950 ms,
@@ -746,7 +819,7 @@ mod tests {
 
     #[test]
     fn a_picture_three_seconds_ahead_is_still_held() {
-        let mut pacer = Pacer::with_sound(H);
+        let mut pacer = Pacer::with_sound(H, H);
         at(pacer.due(Role::Sound, 0, T0));
         assert_eq!(
             at(pacer.due(Role::Picture, 2_700 * MS, T0)),
@@ -763,7 +836,7 @@ mod tests {
 
     #[test]
     fn a_picture_past_the_bound_is_dropped_as_ahead() {
-        let mut pacer = Pacer::with_sound(H);
+        let mut pacer = Pacer::with_sound(H, H);
         at(pacer.due(Role::Sound, 0, T0));
         // Due 5 s from now: dropped, counted as ahead, and the sound's offset stays.
         assert_eq!(pacer.due(Role::Picture, 4_700 * MS, T0), Due::Ahead);
@@ -781,7 +854,7 @@ mod tests {
 
     #[test]
     fn sound_too_far_ahead_resets_as_overfull() {
-        let mut pacer = Pacer::with_sound(H);
+        let mut pacer = Pacer::with_sound(H, H);
         at(pacer.due(Role::Sound, 0, T0));
         // A picture as far ahead is held; sound is not: its hold and a second is the bound.
         at(pacer.due(Role::Picture, 1_100 * MS, T0));
@@ -790,13 +863,13 @@ mod tests {
         let counts = pacer.counts();
         assert_eq!((counts.resets, counts.overfull, counts.ahead), (1, 1, 0));
         // Just inside the bound is not a reset.
-        let mut pacer = Pacer::with_sound(H);
+        let mut pacer = Pacer::with_sound(H, H);
         at(pacer.due(Role::Sound, 0, T0));
         at(pacer.due(Role::Sound, 1_000 * MS, T0));
     }
 
     /// The sound's input as an even live stream gives it: a PES packet of 24 ms each 24 ms,
-    /// `lag` after its own time, from `from` for `n` packets.
+    /// whole `lag` after its own time, from `from` for `n` packets.
     fn even(pacer: &mut Pacer, from: u64, n: u64, lag: u64) {
         for k in 0..n {
             pacer.arrived(k * 24 * MS, from + k * 24 * MS + lag);
@@ -805,7 +878,7 @@ mod tests {
 
     #[test]
     fn a_programs_first_sound_is_held_from_when_its_input_came() {
-        let mut pacer = Pacer::with_sound(H);
+        let mut pacer = Pacer::with_sound(H, H);
         pacer.sound_started(T0);
         // The input comes evenly from T0, each packet 5 ms after its time.
         even(&mut pacer, T0, 9, 5 * MS);
@@ -814,13 +887,12 @@ mod tests {
         assert_eq!(pacer.due(Role::Sound, 10 * MS, T0 + 150 * MS), Due::Wait);
         assert_eq!(pacer.due(Role::Picture, 40 * MS, T0 + 150 * MS), Due::Wait);
         // 200 ms after it began it has: the items are held the hold from when the latest
-        // packet was whole after its time (29 ms: each is whole when the next begins), not
-        // from when the first came out.
+        // packet was whole after its time (5 ms), not from when the first came out.
         let now = T0 + 5 * MS + START_MIN.as_nanos() as u64;
-        assert_eq!(at(pacer.due(Role::Sound, 10 * MS, now)), T0 + 339 * MS);
-        assert_eq!(at(pacer.due(Role::Sound, 30 * MS, now)), T0 + 359 * MS);
+        assert_eq!(at(pacer.due(Role::Sound, 10 * MS, now)), T0 + 315 * MS);
+        assert_eq!(at(pacer.due(Role::Sound, 30 * MS, now)), T0 + 335 * MS);
         // A picture follows that offset.
-        assert_eq!(at(pacer.due(Role::Picture, 40 * MS, now)), T0 + 369 * MS);
+        assert_eq!(at(pacer.due(Role::Picture, 40 * MS, now)), T0 + 345 * MS);
         assert_eq!(pacer.counts(), Counts::default());
         // A re-set that is not a program's start is held from now, as ever.
         let now = T0 + 900 * MS;
@@ -829,14 +901,14 @@ mod tests {
             now + 300 * MS
         );
         // With no input known, the first item is held from now.
-        let mut pacer = Pacer::with_sound(H);
+        let mut pacer = Pacer::with_sound(H, H);
         pacer.sound_started(T0);
         assert_eq!(at(pacer.due(Role::Sound, 10 * MS, T0)), T0 + 300 * MS);
     }
 
     #[test]
     fn a_first_sound_is_never_due_before_now() {
-        let mut pacer = Pacer::with_sound(H);
+        let mut pacer = Pacer::with_sound(H, H);
         pacer.sound_started(T0);
         even(&mut pacer, T0, 30, 0);
         // A program whose first item comes out 700 ms after its input (a slow start): it is
@@ -851,20 +923,20 @@ mod tests {
     fn a_first_sound_on_other_times_than_its_input_is_held_from_now() {
         // A program whose times are not its input's (a stand-in's wall-clock times): the
         // input's lag says nothing of them, and the item is held from now.
-        let mut pacer = Pacer::with_sound(H);
+        let mut pacer = Pacer::with_sound(H, H);
         pacer.sound_started(T0);
         even(&mut pacer, T0, 20, 0);
         let now = T0 + 500 * MS;
         assert_eq!(at(pacer.due(Role::Sound, T0, now)), now + 300 * MS);
         // Nor is a first item ever held longer than the hold from now, whatever the lag.
-        let mut pacer = Pacer::with_sound(H);
+        let mut pacer = Pacer::with_sound(H, H);
         pacer.sound_started(T0);
         for k in 0..20 {
             pacer.arrived(k * 24 * MS, T0 + 2_000 * MS);
         }
         let now = T0 + 3_300 * MS;
         assert_eq!(at(pacer.due(Role::Sound, 0, now)), now);
-        let mut pacer = Pacer::with_sound(H);
+        let mut pacer = Pacer::with_sound(H, H);
         pacer.sound_started(T0);
         even(&mut pacer, T0, 20, 0);
         pacer.arrived(20 * 24 * MS, T0 + 400 * MS);
@@ -874,8 +946,93 @@ mod tests {
     }
 
     #[test]
+    fn an_even_input_of_long_pes_packets_starts_without_waiting_for_lumps() {
+        // A quarter second of sound to a PES packet, each a quarter second after the last, 5 ms
+        // late: even, though no two packets come within START_GAP of each other.
+        for (len, lag) in [(250, 5), (192, 60)] {
+            let mut pacer = Pacer::with_sound(H, H);
+            pacer.sound_started(T0);
+            for k in 0..2 {
+                pacer.arrived(k * len * MS, T0 + k * len * MS + lag * MS);
+            }
+            // 50 ms after the last, with no two packets within START_GAP of each other.
+            let wait = 50;
+            let Due::At(t) = pacer.due(Role::Sound, 10 * MS, T0 + (len + lag + wait) * MS) else {
+                panic!("{len} ms packets waited");
+            };
+            // Held from when its packet was whole, `lag` after its time.
+            assert_eq!(t, T0 + (10 + lag + 300) * MS, "{len}");
+            // A packet begun and not whole yet is whole by now at the earliest.
+            let mut pacer = Pacer::with_sound(H, H);
+            pacer.sound_started(T0);
+            for k in 0..2 {
+                pacer.arrived(k * len * MS, T0 + k * len * MS + lag * MS);
+            }
+            pacer.arriving(2 * len * MS);
+            let now = T0 + (2 * len + 150) * MS;
+            let t = at(pacer.due(Role::Sound, 2 * len * MS, now));
+            assert_eq!(t, T0 + (2 * len + 150 + 300) * MS, "{len}: coming");
+        }
+    }
+
+    #[test]
+    fn a_lump_of_long_pes_packets_is_waited_for() {
+        // Four quarter-second packets at once: their pace is not their times'.
+        let mut pacer = Pacer::with_sound(H, H);
+        pacer.sound_started(T0);
+        for k in 0..4 {
+            pacer.arrived(k * 250 * MS, T0);
+        }
+        assert_eq!(pacer.due(Role::Sound, 0, T0 + 300 * MS), Due::Wait);
+        // Nor does one packet show how the input comes.
+        let mut pacer = Pacer::with_sound(H, H);
+        pacer.sound_started(T0);
+        pacer.arrived(0, T0);
+        assert_eq!(pacer.due(Role::Sound, 0, T0 + 300 * MS), Due::Wait);
+    }
+
+    #[test]
+    fn a_picture_set_offset_holds_the_pictures_hold() {
+        let (sound, picture) = (200 * MS, 300 * MS);
+        let holds = (Duration::from_nanos(sound), Duration::from_nanos(picture));
+        let mut pacer = Pacer::with_sound(holds.0, holds.1);
+        assert_eq!(at(pacer.due(Role::Sound, 0, T0)), T0 + sound);
+        // No sound: after SOUND_WAIT the picture sets the offset, with its own hold.
+        let mut pacer = Pacer::with_sound(holds.0, holds.1);
+        assert_eq!(pacer.due(Role::Picture, 0, T0), Due::Wait);
+        let now = T0 + SOUND_WAIT.as_nanos() as u64;
+        assert_eq!(at(pacer.due(Role::Picture, 0, now)), now + picture);
+        // Its overfull bound is its own hold and a second too.
+        let over = OVERFULL.as_nanos() as u64;
+        at(pacer.due(Role::Picture, over - 10 * MS, now));
+        // A service without sound holds the picture's.
+        let mut pacer = Pacer::new(holds.1);
+        assert_eq!(at(pacer.due(Role::Picture, 0, T0)), T0 + picture);
+    }
+
+    #[test]
+    fn a_restarts_first_item_inside_the_old_offset_leaves_its_start_behind() {
+        let mut pacer = Pacer::with_sound(H, H);
+        pacer.sound_started(T0);
+        at(pacer.due(Role::Sound, 0, T0));
+        // A new run of the program whose first item fits the offset the old one set.
+        pacer.sound_started(T0 + 1_000 * MS);
+        pacer.arrived(1_000 * MS, T0 + 1_000 * MS);
+        assert_eq!(
+            at(pacer.due(Role::Sound, 1_000 * MS, T0 + 1_050 * MS)),
+            T0 + 1_300 * MS
+        );
+        // A later re-set (dry) is held from now, not from that run's input.
+        let now = T0 + 3_000 * MS;
+        assert_eq!(
+            reset(pacer.due(Role::Sound, 1_020 * MS, now), Why::Dry),
+            now + 300 * MS
+        );
+    }
+
+    #[test]
     fn an_input_in_lumps_is_waited_for_and_its_latest_packet_held() {
-        let mut pacer = Pacer::with_sound(H);
+        let mut pacer = Pacer::with_sound(H, H);
         pacer.sound_started(T0);
         // A second of sound at once at T0, then nothing: no even input at 400 ms, nor at
         // 1.1 s.
@@ -902,7 +1059,7 @@ mod tests {
 
     #[test]
     fn a_restarted_sound_program_is_held_from_its_input_and_does_not_wait() {
-        let mut pacer = Pacer::with_sound(H);
+        let mut pacer = Pacer::with_sound(H, H);
         pacer.sound_started(T0);
         at(pacer.due(Role::Sound, 0, T0));
         // A clock step: the programs restart at T0 + 2 s; the new run's input comes evenly.
@@ -917,7 +1074,7 @@ mod tests {
                 pacer.due(Role::Sound, 9_000 * MS, T0 + 2_150 * MS),
                 Why::Jump
             ),
-            T0 + 2_354 * MS
+            T0 + 2_300 * MS
         );
         assert_eq!(pacer.counters(), (1, 0));
     }

@@ -90,13 +90,24 @@ struct Program {
 /// and a sound that comes after the picture is still found (a probe that ended on the
 /// picture's packets before any sound came left the sound's codec unknown, and the program
 /// failed). The tables, and the sound's own packets, pass. A PID is another stream's once
-/// one of its packets starts a PES packet. When each of the sound's PES packets came is told
-/// to the pacer ([`Pacer::arrived`](crate::pacer::Pacer::arrived)), which holds the
-/// program's first item from then, not from when it came out after the program's start.
+/// one of its packets starts a PES packet. When each of the sound's PES packets was whole is
+/// told to the pacer ([`Pacer::arrived`](crate::pacer::Pacer::arrived)), which holds the
+/// program's first item from then, not from when it came out after the program's start: by
+/// its length when it gives one (sound's do), else when the next begins.
 pub(super) struct SoundOnly {
     sound: u16,
     others: std::collections::BTreeSet<u16>,
     pacer: Option<SharedPacer>,
+    /// The sound's PES packet still coming.
+    pes: Option<Pes>,
+}
+
+/// A sound PES packet still coming: its time, the bytes it is long (0: not given) and those
+/// come so far.
+struct Pes {
+    media_ns: u64,
+    need: usize,
+    got: usize,
 }
 
 impl SoundOnly {
@@ -105,6 +116,45 @@ impl SoundOnly {
             sound,
             others: Default::default(),
             pacer,
+            pes: None,
+        }
+    }
+
+    /// Follows a packet of the sound's PES packets, telling the pacer when each is coming and
+    /// when it is whole.
+    fn track(&mut self, packet: &[u8], pacer: &SharedPacer) {
+        let now = super::pace::wall_ns();
+        let mut pacer = proc::lock(pacer);
+        let Some(pes) = pes_start(packet) else {
+            if let Some(p) = &mut self.pes {
+                p.got += ts_payload(packet).len();
+                if p.need > 0 && p.got >= p.need {
+                    pacer.arrived(p.media_ns, now);
+                    self.pes = None;
+                }
+            }
+            return;
+        };
+        // The one before is whole by now, at the latest.
+        if let Some(p) = self.pes.take() {
+            pacer.arrived(p.media_ns, now);
+        }
+        let Some(pts) = pes_pts(packet) else {
+            return;
+        };
+        let length = pes
+            .get(4..6)
+            .map_or(0, |l| usize::from(u16::from_be_bytes([l[0], l[1]])));
+        let p = Pes {
+            media_ns: pts * 1_000_000_000 / 90_000,
+            need: if length == 0 { 0 } else { 6 + length },
+            got: pes.len(),
+        };
+        if p.need > 0 && p.got >= p.need {
+            pacer.arrived(p.media_ns, now);
+        } else {
+            pacer.arriving(p.media_ns);
+            self.pes = Some(p);
         }
     }
 
@@ -117,8 +167,8 @@ impl SoundOnly {
         for packet in packets {
             let pid = u16::from_be_bytes([packet[1] & 0x1f, packet[2]]);
             if pid == self.sound {
-                if let (Some(pacer), Some(pts)) = (&self.pacer, pes_pts(packet)) {
-                    proc::lock(pacer).arrived(pts * 1_000_000_000 / 90_000, super::pace::wall_ns());
+                if let Some(pacer) = self.pacer.clone() {
+                    self.track(packet, &pacer);
                 }
             } else if !self.others.contains(&pid) && starts_pes(packet) {
                 self.others.insert(pid);
@@ -139,6 +189,19 @@ impl SoundOnly {
             (false, false) => Some(Arc::from(kept)),
         }
     }
+}
+
+/// A transport packet's payload (after its adaptation field), empty when it has none.
+fn ts_payload(packet: &[u8]) -> &[u8] {
+    if packet[3] & 0x10 == 0 {
+        return &[];
+    }
+    let at = if packet[3] & 0x20 != 0 {
+        5 + usize::from(packet[4])
+    } else {
+        4
+    };
+    packet.get(at..).unwrap_or(&[])
 }
 
 /// How many bytes of `data` start at `packet` (a slice of it).
@@ -686,7 +749,8 @@ pub(super) fn test_service(
         bus,
         clock: Arc::default(),
         pacer: Arc::new(std::sync::Mutex::new(crate::pacer::Pacer::with_sound(
-            crate::pacer::HOLD,
+            crate::pacer::SOUND_HOLD,
+            crate::pacer::PICTURE_HOLD,
         ))),
         drops: drops.clone(),
         held: drops.held.clone(),
@@ -716,6 +780,49 @@ mod tests {
             p[4] = 0;
         }
         p
+    }
+
+    /// A sound PES packet's first transport packet: PTS `pts` (90 kHz), `length` bytes after
+    /// its length field.
+    fn sound_start(pts: u64, length: u16) -> [u8; 188] {
+        let mut p = packet(257, true, true);
+        p[7] = 0xc0;
+        p[8..10].copy_from_slice(&length.to_be_bytes());
+        p[10..13].copy_from_slice(&[0x80, 0x80, 5]);
+        p[13] = 0x21 | ((pts >> 29) & 0x0e) as u8;
+        p[14] = (pts >> 22) as u8;
+        p[15] = ((pts >> 14) & 0xfe) as u8 | 1;
+        p[16] = (pts >> 7) as u8;
+        p[17] = ((pts << 1) & 0xfe) as u8 | 1;
+        p
+    }
+
+    #[test]
+    fn a_sound_packet_is_whole_when_its_length_has_come() {
+        let pacer: SharedPacer = Arc::new(std::sync::Mutex::new(crate::pacer::Pacer::with_sound(
+            crate::pacer::SOUND_HOLD,
+            crate::pacer::PICTURE_HOLD,
+        )));
+        let mut only = SoundOnly::new(257, Some(pacer.clone()));
+        let frame = |packets: &[[u8; 188]]| -> Arc<[u8]> { Arc::from(packets.concat()) };
+        // 300 bytes after the length: its first transport packet carries 184 - 6, so it is
+        // whole with the next.
+        only.keep(&frame(&[sound_start(90_000, 300)]));
+        assert_eq!(proc::lock(&pacer).whole(), vec![]);
+        assert_eq!(proc::lock(&pacer).coming(), Some(1_000_000_000));
+        only.keep(&frame(&[packet(257, false, false)]));
+        assert_eq!(proc::lock(&pacer).whole().len(), 1);
+        assert_eq!(proc::lock(&pacer).whole()[0].0, 1_000_000_000);
+        assert_eq!(proc::lock(&pacer).coming(), None);
+        // One that gives no length is whole when the next begins.
+        only.keep(&frame(&[
+            sound_start(180_000, 0),
+            packet(257, false, false),
+        ]));
+        assert_eq!(proc::lock(&pacer).whole().len(), 1);
+        only.keep(&frame(&[sound_start(270_000, 100)]));
+        let whole: Vec<u64> = proc::lock(&pacer).whole().iter().map(|w| w.0).collect();
+        assert_eq!(whole, [1_000_000_000, 2_000_000_000, 3_000_000_000]);
     }
 
     #[test]

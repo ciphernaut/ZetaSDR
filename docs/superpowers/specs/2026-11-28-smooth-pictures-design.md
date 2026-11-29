@@ -158,9 +158,9 @@ because the operator listens through the mix and the mix keeps no per-service ti
   kept, and its outputs carry them (5.3's framing). The stage does not publish a picture or a
   block of sound when the program writes it. It holds each in a **pacer** and releases it when
   the wall clock reaches the item's timestamp plus one offset per service. The offset is set
-  from the first item so that the pacer holds 200 ms (the first sound item of a run of the
-  sound's program from when its input came, not from when the program's first output came
-  out: see the note below), and is re-set when the timestamps jump (a wrap, a loss of lock, a
+  from the first item so that the pacer holds 200 ms when the sound sets it (the first sound
+  item of a run of the sound's program from when its input came, not from when the program's
+  first output came out: see the note below) and 300 ms when a picture does, and is re-set when the timestamps jump (a wrap, a loss of lock, a
   `gap` mark). A frame's span is its release time and its duration. The
   capture's `time` marks stay in the frame's provenance as where it came from; they are not the
   playout clock.
@@ -181,21 +181,32 @@ because the operator listens through the mix and the mix keeps no per-service ti
   other at the page *(the parent said "about a fifth of a second")*.
 
 *Amended 2026-11-29: the 300 ms hold and the 400 ms arrival hold above were first guesses.
-Measurement replaced them (plan 50, Task 11b). The stage's evenness tests all pass with a
-200 ms hold, on two CPUs too; at 150 ms a service without sound fed a second at a time
-re-sets. The page's bursty scenario showed its largest gap at 50 to 57 ms with an arrival
+Measurement replaced them (plan 50, Task 11b and its fix round). The stage's evenness tests
+all pass with a 200 ms hold, on two CPUs too; at 150 ms a service without sound fed a second
+at a time re-sets. An offset a picture sets (a service without sound, or pictures before any
+sound) has only its hold to cover its program and its input, and its least slack measured
+on two CPUs was 102 ms of a 300 ms hold, so it keeps 300 ms; the sound's keeps 200 ms (its
+least slack, 97 ms). The page's bursty scenario showed its largest gap at 50 to 57 ms with an arrival
 hold of 400, 250 and 150 ms alike (the bound is 120 ms), so the page holds 150 ms. The same
 measurement found a second of delay that bought nothing: the sound's program probed a second
 of the service before its first output, and the offset kept that second for as long as the
 service played. The sound's program now reads only its own track with a tenth of a second's
 probe (the picture's, a fifth); the stage notes when each sound PES packet came, and holds
 the first item of each run of the sound's program from when the latest of that run's input
-came, never before now nor later than the hold from now. At a service's first start the
-sound waits 200 ms, or up to 1.2 s, for its input to show whether it comes evenly or in lumps.
+was whole (by the PES packet's own length), never before now nor later than the hold from
+now. At a service's first start the sound waits at least 200 ms, or up to 1.2 s, for its
+input to show whether it comes evenly or in lumps: evenly when its packets keep the pace of
+their own times to within 150 ms, however much sound a multiplexer puts in a packet. An input
+that comes in lumps (a second at a time) then plays about 1.2 s behind it for as long as it
+plays: a lump must be held whole anyway, the first lump is only known for one when the next
+has come, and the start cannot be won back later (sound released faster than its time is cut
+by the mix, which keeps at most 200 ms of an input; letting the first lump go unheard costs
+the pictures with it, up to a key interval).
 On a picture leading its sound by 1.2 s at arrival, started mid-stream, the node's added
-delay of sound fell from 1.37 s to 0.28 s, the node's part of a picture's from 1.38 s to
-0.29 s (the broadcast's own 1.24 s lead is the rest), and the first sound came at 0.25 s,
-not 1.33 s.*
+delay of sound fell from 1.37 s to 0.25 s, the node's part of a picture's from 1.38 s to
+0.27 s (the broadcast's own 1.24 s lead is the rest), and the first sound came at 0.22 s,
+not 1.33 s; with 192 or 240 ms of sound to a PES packet the node's part of a picture's is
+0.21 or 0.25 s, the first sound 0.39 or 0.44 s.*
 
 ### 5.2 Sound in its own process (G2)
 
