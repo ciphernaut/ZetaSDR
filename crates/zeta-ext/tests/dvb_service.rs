@@ -139,6 +139,9 @@ struct Run {
     sound: Vec<Got>,
     /// What the decoder noted in its context.
     notes: Vec<serde_json::Value>,
+    /// The wall time each packet of the multiplex's first pass was given to the stage (empty
+    /// when it was given all at once).
+    fed: Vec<u64>,
 }
 
 /// Runs `ts_service` and `av_decode` over the fixture for `service`, fed as `feed` says,
@@ -285,6 +288,7 @@ async fn run_on(
         Feed::Passes(n) => (Some(usize::MAX), n, second),
         Feed::Even(n) => (Some(usize::MAX), n, Duration::from_millis(5)),
     };
+    let mut fed = Vec::new();
     if let Some(gap_at) = gap_at {
         let start = tokio::time::Instant::now();
         let slots = if slot == second {
@@ -297,6 +301,9 @@ async fn run_on(
             tokio::time::sleep_until(start + slot * k as u32).await;
             if !packets.is_empty() {
                 publish(packets, k == gap_at);
+            }
+            if k < slots.len() {
+                fed.extend(std::iter::repeat_n(wall_ns(), packets.len()));
             }
         }
     }
@@ -327,6 +334,7 @@ async fn run_on(
         thumbs: got(thumbs).await,
         sound: got(sounds).await,
         notes,
+        fed,
     }
 }
 
@@ -1573,4 +1581,172 @@ async fn damaged_reception_steps_nothing_down() {
         "{:?}",
         run.notes
     );
+}
+
+/// A percentile of `values` (sorted here), `p` in `[0, 1]`.
+fn percentile(values: &mut [f64], p: f64) -> f64 {
+    values.sort_by(f64::total_cmp);
+    values[((values.len() - 1) as f64 * p).round() as usize]
+}
+
+/// What a run adds to the multiplex it was fed: for each published sound frame and picture,
+/// how long after the packet carrying its media time was given to the stage the frame was
+/// published (its span's start), in seconds; and the time from the first packet to the first
+/// sound and to the first picture.
+struct Added {
+    sound: Vec<f64>,
+    pictures: Vec<f64>,
+    first_sound: f64,
+    first_picture: f64,
+}
+
+/// Measures a run of service 1 of a [`leading_multiplex`] `mux`, fed evenly. A published
+/// frame does not carry its media time, so it is found from the flashes: the first picture
+/// is the key picture the multiplex starts at, a flash is at each whole second of media from
+/// it, and a published picture's media time is its flash's plus how far its span is after
+/// the flash's (frames of one offset are released at media time plus that offset). The beep
+/// of a second is the one published nearest its flash (lip sync holds by construction; the
+/// two are within 20 ms of each other), its onset to the sample. Only frames published at
+/// least `after` from the first packet are measured, and only those after an anchor of the
+/// same unbroken run of sound.
+fn added(run: &Run, mux: &[u8], after: Duration) -> Added {
+    let ns = |pts: u64| pts * 1_000_000_000 / 90_000;
+    let fed0 = run.fed[0] as i64;
+    let pictures = pes_starts(mux, PICTURE_PID);
+    let sound = pes_starts(mux, SOUND_PID);
+    let key = ns(pictures[0].0) as i64;
+    assert!(
+        mean_luma(jpeg(&run.pictures[0])) > 200.,
+        "the first picture is the key picture at a whole second, a flash"
+    );
+    let first = run.pictures[0].start();
+    // Each flash: its span's start and its media time.
+    let flashes: Vec<(i64, i64)> = onsets(&run.pictures, |p| mean_luma(jpeg(p)) > 200.)
+        .into_iter()
+        .map(|s| {
+            let n = ((s - first) as f64 / 1e9).round() as i64;
+            (s, key + n * 1_000_000_000)
+        })
+        .collect();
+    // When the packet carrying `media` (the PES of the PTS nearest it, or the last at or
+    // before it) was given to the stage.
+    let arrival = |starts: &[(u64, usize)], media: i64, nearest: bool| {
+        let (_, i) = if nearest {
+            *starts
+                .iter()
+                .min_by_key(|(p, _)| (ns(*p) as i64).abs_diff(media))
+                .unwrap()
+        } else {
+            *starts
+                .iter()
+                .rev()
+                .find(|(p, _)| ns(*p) as i64 <= media)
+                .unwrap_or(&starts[0])
+        };
+        run.fed[i] as i64
+    };
+    let since = |at: i64| at - fed0 >= after.as_nanos() as i64;
+    let mut picture_added = Vec::new();
+    for p in &run.pictures {
+        let s = p.start();
+        let Some(&(at, media)) = flashes.iter().rev().find(|(f, _)| *f <= s) else {
+            continue;
+        };
+        if since(s) {
+            picture_added.push((s - arrival(&pictures, media + (s - at), true)) as f64 / 1e9);
+        }
+    }
+    // Each beep: its onset's release time and its media time (its flash's).
+    let loud = |s: &Got| samples(s).iter().position(|v| v.abs() > 0.1);
+    let mut beeps: Vec<(i64, i64)> = Vec::new();
+    let mut was = false;
+    for s in &run.sound {
+        let at = loud(s);
+        if let (Some(i), false) = (at, was) {
+            let onset = s.start() + i as i64 * 1_000_000_000 / 48_000;
+            if let Some(&(_, media)) = flashes
+                .iter()
+                .min_by_key(|(f, _)| f.abs_diff(onset))
+                .filter(|(f, _)| f.abs_diff(onset) < 100 * MS as u64)
+            {
+                beeps.push((onset, media));
+            }
+        }
+        was = at.is_some();
+    }
+    let mut sound_added = Vec::new();
+    let mut anchor: Option<(i64, i64)> = None;
+    for (i, s) in run.sound.iter().enumerate() {
+        if i > 0 && (s.start() - run.sound[i - 1].end()).abs() > MS {
+            anchor = None;
+        }
+        if let Some(b) = beeps.iter().find(|(o, _)| *o >= s.start() && *o < s.end()) {
+            anchor = Some(*b);
+        }
+        if let (Some((onset, media)), true) = (anchor, since(s.start())) {
+            let media = media + (s.start() - onset);
+            sound_added.push((s.start() - arrival(&sound, media, false)) as f64 / 1e9);
+        }
+    }
+    Added {
+        sound: sound_added,
+        pictures: picture_added,
+        first_sound: (run.sound[0].start() - fed0) as f64 / 1e9,
+        first_picture: (first - fed0) as f64 / 1e9,
+    }
+}
+
+/// How much delay the stage adds, measured (and printed) on the picture-leading input as a
+/// live attach sees it: 1.2 s of lead, started mid-stream, fed evenly at real time. A
+/// picture's added delay includes the broadcast's own lead of its picture over its sound,
+/// which lip sync requires it to wait; the part the node adds on top is printed beside it.
+/// The bounds are loose: they catch a return of the sound's slow start as delay.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_stage_adds_little_delay_to_sound_and_pictures() {
+    if no_ffmpeg() {
+        return;
+    }
+    let lead = Duration::from_millis(1_200);
+    let (mux, _) = leading_multiplex(lead, 15);
+    let run = run_on(
+        AvDecodeStage::default(),
+        &mux,
+        1,
+        true,
+        Some(SOUND_PID),
+        None,
+        "full",
+        Feed::Even(1),
+    )
+    .await;
+    let mut a = added(&run, &mux, Duration::from_secs(5));
+    let arrival_lead = sound_after_picture(&mux).0;
+    let (sound_median, sound_p95) = (
+        percentile(&mut a.sound, 0.5),
+        percentile(&mut a.sound, 0.95),
+    );
+    let (picture_median, picture_p95) = (
+        percentile(&mut a.pictures, 0.5),
+        percentile(&mut a.pictures, 0.95),
+    );
+    eprintln!(
+        "added delay: sound median {:.0} ms, p95 {:.0} ms ({} frames); pictures median {:.0} ms, \
+         p95 {:.0} ms ({} pictures), of which the broadcast's lead {:.0} ms and the node's \
+         {:.0} ms; first sound {:.0} ms, first picture {:.0} ms after the first input; \
+         pacer {:?}",
+        sound_median * 1e3,
+        sound_p95 * 1e3,
+        a.sound.len(),
+        picture_median * 1e3,
+        picture_p95 * 1e3,
+        a.pictures.len(),
+        arrival_lead * 1e3,
+        (picture_median - arrival_lead) * 1e3,
+        a.first_sound * 1e3,
+        a.first_picture * 1e3,
+        run.notes.iter().rev().find_map(|n| n.get("pacer"))
+    );
+    assert!(a.sound.len() > 300 && a.pictures.len() > 150);
+    assert!(sound_median < 2.5, "sound median {sound_median} s");
+    assert!(a.first_sound < 3., "first sound {} s", a.first_sound);
 }
