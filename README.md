@@ -3,7 +3,7 @@
 ZetaSDR is an agentic SDR runtime. One node process owns your radios (a SoapySDR device such as a
 HackRF or a USRP B210, a KiwiSDR across the internet, a SigMF recording, another node's radio),
 keeps a live picture of the spectrum and offers "what is there, what is it, decode it" as a small
-set of typed operations (36 of them). The same operations are reached from the `zeta` CLI, an
+set of typed operations. The same operations are reached from the `zeta` CLI, an
 authenticated HTTP and websocket API, a web page the node serves (waterfall, jobs, map,
 transcripts), an MCP server, and an agent that lets a local LLM call them. Every job is a graph of
 stages: channelisers, NBFM/WFM/AM/SSB demodulators, decoders (APRS on 2 m with positions on the map, AIS, radiosondes, ADS-B,
@@ -148,7 +148,7 @@ responsibility; nothing here is legal advice. Pager rows (`pocsag_decode`, `flex
 `access: restricted` so a later access control can gate their events; nothing gates on it yet. For an unknown third-party signal the agent's
 playbook stops at measuring and classifying it, capturing a few bursts and reporting who the
 licence register says transmits there; it does not set out to recover the content. The node sends
-nothing to outside services you have not configured (the page's map fetches OpenStreetMap tiles
+nothing to outside services you have not configured (the page's map fetches its tiles from the provider you pick, OpenStreetMap by default,
 while the browser is online), and radiosonde telemetry goes to SondeHub only with a callsign you
 give.
 
@@ -161,6 +161,6 @@ P25 and DMR speech needs a patented vocoder that this project does not ship; [do
 ## Feedback and contributions
 
 At this stage ZetaSDR takes feedback and ideas as issues, and code as gists rather than pull
-requests (pull requests open at 0.2.0). [CONTRIBUTING.md](CONTRIBUTING.md) says how, and what
+requests (pull requests open after 1.0.0). [CONTRIBUTING.md](CONTRIBUTING.md) says how, and what
 makes a report useful. [ROADMAP.md](ROADMAP.md) says where the project is going and
 [GOVERNANCE.md](GOVERNANCE.md) who decides. Security problems go to [SECURITY.md](SECURITY.md).

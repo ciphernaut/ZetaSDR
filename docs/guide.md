@@ -40,7 +40,8 @@ The toolchain is pinned by `rust-toolchain.toml` (1.97); install `rustfmt` and `
 (`rustup component add rustfmt clippy --toolchain 1.97`), then:
 
 ```bash
-cargo fmt --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace
+cargo fmt --check && cargo clippy --workspace --all-targets --all-features -- -D warnings \
+  && cargo test --workspace -- --skip ui_scenarios_pass_in_headless_chromium
 ```
 
 The dev profile optimises `rustfft`, `num-complex`, `zeta-dsp` and `nnnoiseless` (see `Cargo.toml`):
@@ -428,7 +429,10 @@ they belong to the serving node and are rejected. Source ids are unique across t
   `settle_ms=N` in `ARGS` sets how long a tune takes to settle (1 ms on a B2xx, 10 ms for a radio
   zeta has not measured) and `usable=F` the part of a capture the front end passes flat (0.9).
   `antenna=NAME` picks the receive port by the device's own name for it (a LimeSDR's `LNAW`, a
-  B2xx's `RX2`); without it the driver chooses, which is not always the port the antenna is on. A
+  B2xx's `RX2`); without it the driver chooses, which is not always the port the antenna is on.
+  `zeta source input --source ID --channel N --antenna NAME` changes the receive channel and port
+  while the node runs, to one of `source list`'s `input.options`: no job restarts, the capture has
+  a short gap, and the choice is kept and applied again at open. A
   start with no cached figures measures first (about 70-110 s for a B210's three depths, with the
   host busy; the journal says so and when it ended); `max_rate_hz=N` skips it. The figures are cached
   with the link's speed, so they are measured again by themselves only when the negotiated speed
@@ -492,6 +496,85 @@ Decoder wave 2 (plan 29) added rows on the same frameworks. `ais_decode` (161.97
 
 A program row that reads IQ through a fifo (`input.via` `fifo`) makes one subdirectory of its own for each run, `external-<random>`, mode 0700 and created exclusively (an existing name is never reused), and removes it when the run ends. They go under `<state-dir>/run` unless `--run-dir PATH` (or `ZETA_RUN_DIR`) names another directory. The default is never guessed from where the binary lives: a packaged install passes the flag or sets the variable in its unit file, for example `/opt/<package>/var/run`, or the system temp directory. A missing run directory is made with mode 0700; an existing one keeps its mode (the system temp directory is shared), and the run's own subdirectory inside it stays 0700. A run directory other users can write to should carry the sticky bit (mode 1777, as the system temp directory does) or be private to the node's user: without it, another user can rename or delete the node's subdirectories, though not read them. `zeta serve` checks the directory at startup and exits naming it when it exists but is not a directory, or cannot be created or written; `zeta modes check` honours the flag and the variable too. A node that crashes leaves its subdirectories behind: nothing clears them at startup, under either the default or another directory, so remove stale `external-*` ones by hand.
 
+### Handlers
+
+A mode can be decoded by more than its row's own decoder. A handler file (`handlers/*.json`,
+embedded in the binary, and your own from `--handlers-dir PATH`, default
+`$XDG_CONFIG_HOME/zetasdr/handlers`) adds an external program to each mode it lists, with the
+program's output mapped onto the row's events; [handlers/README.md](../handlers/README.md) is
+the file format. A broken file or entry is reported at startup and never stops the node.
+
+```bash
+zeta handlers list                                   # each mode's handlers, one line each
+zeta handlers policy get                             # the rankings that pick a mode's handler
+zeta handlers policy set --mode adsb_decode dump1090 # rank one mode's handlers (no --mode: every mode)
+zeta job start --kind adsb_decode --handler <id> ... # name a handler for one job
+zeta modes check <id> --handler <handler>            # check one handler against the row's test
+```
+
+The policy is kept across restarts. `job start` also takes `needs` (`["packet"]`), which passes
+over a handler without that output.
+
+Eleven rows have no decoder of their own and run only through a handler, `onair-rx` (a wrapper
+around OnAir the operator installs): `zigbee_decode`, `thread_decode`, `wisun_decode`,
+`ble_decode`, `lorawan_decode`, `zwave_decode`, `wifi_decode`, `tetra_decode`, `gsmr_decode`,
+`lte_decode` and `dvbs_ip_decode`. Such a row is `ready` while a handler for it is, and
+`unavailable` otherwise with the reason `no decoder of its own, and no handler for it is ready`.
+Each gives events and packets for Wireshark.
+
+### Aircraft data links
+
+`vdl2_decode` (VDL Mode 2, 25 kHz channels at 136.725-136.975 MHz) runs dumpvdl2 and
+`hfdl_decode` (HFDL, a 6 kHz band at a listed HF dial frequency, usually through a KiwiSDR) runs
+dumphfdl, both as program rows beside the in-process `acars_decode`. Rows that declare
+`subject.merge` share one aircraft table on the page, with a `Via` column naming the links an
+aircraft was heard on. "Decoding pagers, aircraft and FM data" in [AGENTS.md](../AGENTS.md) has
+the channels, the order to start them in on one radio and what each event carries.
+
+### Named sets
+
+A named set is a daily setup as one operation: several `job_start` and `plan_start` members, each
+on a radio role (`wide`, `second`) rather than a source. The built-in sets are `sets/*.json`
+(`airband`, `airband_vhf`, `airband_vhf_and_sos`, `ais`, `pagers_au`); your own go in `--sets-dir
+PATH` (default `$XDG_CONFIG_HOME/zetasdr/sets`), and a serving node reads that directory again
+whenever its files change. A set file never names a source.
+
+```bash
+zeta sets                                                     # the sets, with their roles and members
+zeta set start --set airband --radio wide=<id>,second=<id>    # no --radio: the node picks
+zeta set start --set airband --members acars,adsb             # only some members
+zeta set stop --set airband                                   # stops the jobs this set started
+```
+
+A member whose program the host lacks is refused at start and the rest start. [RECIPES.md](../RECIPES.md)
+has the airband set worked through.
+
+### Packet captures and replay
+
+`zeta job attach --kind packets --job <id>` writes a decoder job's frames to a pcapng file for
+Wireshark, each packet with the frame's own time and a comment naming the job, source and
+frequency. `zeta packets list` lists the captures, `GET /captures/<id>.pcapng` downloads one
+(while it is still being written too) and `zeta packets delete --capture <id>` removes one. A
+packet capture does not resume on a restart.
+
+`zeta capture decode --capture <id> --kind aprs_decode [--handler ID] [--packets]` replays a
+stored IQ capture into a mode's graph, once and in real time, with no radio and no lease. It
+checks a decoder against a recording, or compares two handlers on the same one.
+
+### Choosing the job
+
+`zeta classify` also answers `choice`: the job to start for the selection, its evidence and a
+runner-up. `zeta job start --kind choose` goes further by itself. It climbs the proof ladder
+(classify, then a trial of the decoders that could prove the signal, then more of the capture)
+and ends with a verdict. The choice policy bounds how far a `choose` goes for each surface (the
+page's menu, a watch, the agent, a client) and whether its last step may widen a held capture:
+
+```bash
+zeta choice policy get
+zeta choice policy set --lease share|widen     # the lease setting alone
+zeta choice policy set --file policy.json      # the whole policy
+```
+
 ## Exploring unknown signals
 
 When nothing proves a signal, the answer is `unknown` with its measured features, and the node has
@@ -528,6 +611,16 @@ back a wrong accept with no restart: the record is kept as `retracted`, labels n
 with a warning) and its captures are unpinned unless another accepted or superseded record holds
 them; `zeta signature delete --id ID` removes a record in any state the same way. The node stops
 at classification: reading the content of someone else's link is the operator's decision.
+
+```bash
+zeta signature list [--state proposed|accepted|rejected|superseded]
+zeta signature propose --capture <id> [--name NAME] [--framing-file FILE]   # by hand, from a capture
+zeta signature accept --id <id> [--name NAME]                               # its captures are pinned
+zeta signature reject --id <id>
+```
+
+Accepting, rejecting and deleting are the operator's decisions: through `zeta ask` they need
+`--allow-signatures` or `--allow-delete`.
 
 ## External stages
 

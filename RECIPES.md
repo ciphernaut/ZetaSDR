@@ -420,6 +420,72 @@ On the CLI: `zeta job start --kind ble_decode --source <source> --center-hz 2426
 
 **Gotchas.** The Bluetooth LE line is the device only (address, name, signal), not the PDU type, channel or advertising data; the capture has them. A cell's line for TETRA, GSM-R and LTE is not repeated while only the measured frequency, SNR or network time moves, so a steady cell is quiet. Wi-SUN holds its last frames until the end of input, and the wrapper flushes them then. Where a receiver has no switch for something (Zigbee's sub-GHz PHY, Wi-Fi's rate), the wrapper's README and `UPSTREAM.md` say so.
 
+## AIS vessel traffic as a set
+
+`ais_decode` on both AIS channels (161.975 MHz, channel A, and 162.025 MHz, channel B) in one
+75 kHz capture of one radio. The set is `sets/ais.json`. The decoder gave its first frames off air
+on the field host's b210 through `plan_start` with `ais_vhf`; the set itself was not run live when
+written, and is verified by the node's tests.
+
+**Check.** `set_list`: `ais` is listed, not `broken`, with one role, `radio` (a radio that
+captures 161.9625-162.0375 MHz at once). `source_list`: that radio has no rigid `holders` and no
+`pin` outside the band. `modes_list`: `ais_decode` is `ready` (it is in-process and needs no
+program).
+
+**Start.** One op; map the role to a source of `source_list`, or to `null` to let the node pick.
+
+```json
+{"op":"set_start","set":"ais","radios":{"radio":"<source>"},"members":null,"replace":[]}
+```
+
+**Verify.** `set_list`: `running` names the source and two `ais_decode` jobs, both `running`.
+Each event is one AIS message keyed on its `mmsi`; vessels land in the Subjects table, one row
+per vessel across both channels, and position reports put them on the map. No event for some
+minutes means no vessel in range sent one, not a dead channel.
+
+**Stop.**
+
+```json
+{"op":"set_stop","set":"ais"}
+```
+
+**Gotchas.** Do not watch these channels to find AIS: a message is one burst of about 27 ms, too
+short for a watch's detector to announce, so a `watch` there starts no decoder. Start the set. The
+map keeps a track per job, so a vessel heard on both channels draws two markers. Away from
+shipping the channels are nearly empty; the centres come from `channel_plans` (`ais_vhf`).
+
+## Sweep a span wider than one capture
+
+A `scan` steps a radio across a span and paints one spectrum row per step: the survey of what is
+on a band before deciding what to decode. Not run live as a recipe when written; the stepped
+sweep and a source's own sweep have their own live checks.
+
+**Check.** `source_list`: the source's `capabilities` hold the span. A source whose
+`capabilities.sweep` is not `null` and holds the span (a KiwiSDR's waterfall) sweeps for itself,
+with no lease and no retune. Rigid `holders` do not block a stepped scan: it starts and waits.
+
+**Start.** The band is the whole span, its centre and width; here 400-470 MHz.
+
+```json
+{"op":"job_start","kind":"scan","source":"<source>","center_hz":435000000,"bandwidth_hz":70000000,"deviation_hz":null,"sideband":null,"dwell_ms":null,"average":null,"bits":null,"method":null,"bin_hz":null,"audio_policy":null,"dwell_scale":null,"elastic":false,"replace":[],"handler":null,"needs":[],"beside":null,"choose":null}
+```
+
+`dwell_ms` and `average` at `null` give the fastest sweep (20 ms a step, no averaging), which
+catches a burst. `"average":16` shows a weak steady carrier and still revisits every step each
+sweep; `"dwell_ms":250` sees a faint steady signal in one dwell and sweeps slowly.
+
+**Verify.** `job_context` of the scan: `context.scan.method` is `stepped` or `source`,
+`context.scan.timing.sweep_ms` is how long one sweep takes, and `waiting` is `null` while it sweeps. The page
+draws the rows on the source's tab.
+
+**Stop.** `job_stop` on the scan.
+
+**Gotchas.** A stepped scan is secondary. Start a decoder, a pin or a set on the source as if the
+scan were not there: the request is granted, and the scan waits with `context.scan.waiting`
+naming the holder, then takes the source back by itself. Never stop or `replace` a scan to
+decode. `bits` (a lossy depth for a coarse occupancy survey) does not give way and is refused
+while anything else holds the source. A row's `masked` ranges are no data, not low power.
+
 ## Make your own theme
 
 Verified on the plan 26 build; the folder format and every hook are in `docs/themes.md`.

@@ -22,7 +22,7 @@ the maintainer has taken up is in [TODO.md](TODO.md) and [ROADMAP.md](ROADMAP.md
 go privately, as [SECURITY.md](SECURITY.md) describes. Everyone follows the
 [Code of Conduct](CODE_OF_CONDUCT.md).
 
-Pull requests open at 0.2.0. Until then the process above is the whole process.
+Pull requests open after 1.0.0. Until then the process above is the whole process.
 
 ## Becoming a maintainer
 

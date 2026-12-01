@@ -15,7 +15,7 @@ attach one.
   generated from the operation schema and [agents/field-craft.md](agents/field-craft.md) by
   `zeta agents-md`; a node also serves it at `GET /agents-md`. The same text, as a Claude Code
   skill, is [skills/zetasdr/SKILL.md](../skills/zetasdr/SKILL.md).
-- [RECIPES.md](../RECIPES.md): named job setups (airband data links as a set, UHF CB listeners with transcription, a radiosonde watch, your own theme) as the
+- [RECIPES.md](../RECIPES.md): named job setups (airband data links and AIS as sets, UHF CB listeners with transcription, a radiosonde watch, a band sweep, packet capture for Wireshark, your own theme) as the
   operations to send, in order.
 - [kiwi-waterfall.md](kiwi-waterfall.md): the KiwiSDR waterfall stream as the server's source has it: the
   frame, the commands, and how a `W/F` socket is counted, paired and ended.
@@ -26,6 +26,11 @@ attach one.
   machine, and what the patents and its licence leave to you.
 - [uat/pager-span-watch.md](uat/pager-span-watch.md): a standalone acceptance-test handout for
   the pager span watch, for an outside tester on a busier pager band.
+- [handlers/README.md](../handlers/README.md): handler files, which add an external program to a
+  decoder mode beside the mode's own decoder, and
+  [handler-mpegts.md](handler-mpegts.md), the transport stream a handler hands back.
+- [sdk/python](../sdk/python/README.md): the Python SDK for writing a stage as a plugin process,
+  with the programs in [examples/python](../examples/python/README.md).
 - [deploy/README.md](../deploy/README.md): running a node as a service, with the Raspberry Pi
   example in [deploy/pi](../deploy/pi/README.md).
 

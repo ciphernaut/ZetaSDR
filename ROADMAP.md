@@ -9,18 +9,19 @@ history is in [docs/superpowers](docs/superpowers/).
 The project is pre-1.0: operations and their fields may still change between releases. Work in
 hand, from the open items in TODO.md:
 
-- More decoding modes as rows: the VDL Mode 2 and HFDL aircraft data links, AIS, FLEX pagers, and
-  digital voice, each a mode row plus a decoder rather than new code in the node.
+- More decoding modes, each a mode row plus a decoder or a handler program rather than new code
+  in the node: the next digital voice rows, DVB-T picture, sound and services on top of its
+  signalling, and satellite decoders run as external programs.
 - Scanning and detection on real hardware: a per-device spur list that the scan and the band watch
   mask, keeping a lone job's capture centre off its channel, and the HackRF's read timeouts at low
   sample rates.
-- The web page: per-device layouts, view policies kept in the browser, and the deferred minors of
-  the theme work.
+- The web page: per-device layouts, a node-level default theme, and the deferred minors of the
+  theme work.
 - Station and clock: a GPS fix from the B210 as the node's station, and disciplining the B210 to
   its GPS module.
 - The agent guide: leading the operator with the map and the one-line `summary`, and guidance for
   each new mode, including when not to touch running jobs.
-- Pull requests open at 0.2.0 (see [GOVERNANCE.md](GOVERNANCE.md)).
+- Pull requests open after 1.0.0 (see [GOVERNANCE.md](GOVERNANCE.md)).
 
 ## Seeking funding
 
@@ -29,16 +30,15 @@ the track would add.
 
 ### Amateur digital and voice modes
 
-Today: decoders are data rows (`modes/*.json`: APRS, POCSAG, RDS, ACARS, ADS-B, and the RS41, DFM
-and M20 radiosondes), in-process in `crates/zeta-dsp` or as external programs through
-`crates/zeta-ext`. A new mode is a row, its decoder and a synthesised test signal checked by
-`zeta modes check`. No FT8, WSPR, CW, M17 or satellite AX.25 row exists yet.
+Today: decoders are data rows (`modes/*.json`: APRS, AIS, POCSAG and FLEX, RDS, ACARS, VDL2 and
+HFDL, ADS-B, the RS41, DFM and M20 radiosondes, and M17, P25 phase 1 and DMR digital voice among
+them), in-process in `crates/zeta-dsp` or as external programs through `crates/zeta-ext`. M17's
+speech goes through Codec 2 as the external `c2dec` (Codec 2 is LGPL-2.1, see
+[docs/licensing.md](docs/licensing.md)). A new mode is a row, its decoder and a synthesised test
+signal checked by `zeta modes check`. No FT8, WSPR, CW or satellite AX.25 row exists yet.
 
 Would add: rows for FT8/FT4 and WSPR (HF through a KiwiSDR, with the WSJT-X programs run as
-external processes), CW, M17 with Codec 2 (an open vocoder, so its audio can feed the existing
-`transcribe` attachment; Codec 2 is LGPL-2.1, so it would run as an external handler, see
-[docs/licensing.md](docs/licensing.md)) and AX.25 from amateur satellites, each with its
-synthesised test.
+external processes), CW and AX.25 from amateur satellites, each with its synthesised test.
 
 ### A multi-stream FPGA source over VITA 49.2
 

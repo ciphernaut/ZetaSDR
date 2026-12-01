@@ -46,7 +46,6 @@ From the operator, 2026-11-20 and 2026-11-21. Spec: `docs/superpowers/specs/2026
   - Analog video (`video_decode`) is left out of `handlers/onair.json`: no single input rate both locks a full FPV swing and keeps real time on an empty channel. Measured through a scratch node for 30 s each: at 8 MHz the check passes and noise costs 0.79 of a core, but a full 8 MHz swing never locks; at 16 MHz the full swing (without a sound subcarrier) locks only weakly, 9 to 17 dB with dropouts, and noise costs 0.94 of a core; at 20 MHz it locks at 46 dB, but on noise OnAir's FM search needs more than a core and the node skipped about 21000 input frames. It needs a way to bound the receiver's search on an empty channel, or a narrower contract (the check's low swing only).
   - `dvbt_decode` has no check on the node (its row has no synthesised capture): a test pins its field map against two recorded lines of the wrapper, and `onair-rx`'s own test locks it on OnAir's generator; a real multiplex is UAT 46.4.
   - DVB-T's margin was measured on a 12-core host only (`onair-rx` 0.87 s a second locked, the node 0.24 beside it); on two cores it is unmeasured.
-  - Done in plan 49: a handler's program has a minimum-version probe. A handler file (or a program row's block) may carry `version` (`args`, `match`, `min`); `handlers/onair.json` names `onair-rx` 0.5.0 (0.4.0 until DVB-T's entry passed `--width` and `--ts-port`), so an older wrapper, or one whose version cannot be read, is `unavailable` with the reason instead of `ready` (`handlers/README.md`).
   - DMR by OnAir on live traffic (UAT 46.2): a call's first event trails the row's own by about 2 s, so a call of a second or two gives its two events together at its end; and in six minutes OnAir gave three short calls the row's own decoder did not, by radios both had heard. Not looked into: whether those are real short transmissions the row's own misses, or pieces of a call OnAir's log splits; and whether the wrapper can write the first event sooner than OnAir's call log names the radio.
   - Nothing tells the operator that the node-wide ranking passed over a handler that gives less (`handler_policy_set` answers the policy as stored, `modes_list`'s `handler` shows `builtin`); a note in the job's context or in `handlers list` would.
   - The order of two handlers that give less, both named in the node-wide ranking, is not total (`modes/policy.rs`, `pick`): the better-ranked of them takes the other's place, so it can go ahead of an unnamed handler that gives as much as the row's own when the other sits earlier in the list (handler files are listed by id). It needs three handler files to arise, never excludes a handler and leaves the mode's own ranking alone. Gist: put "gives as much" in the ordering key, after in-process first, and the ranking's position of a named lesser one after that; the prose then says named lesser handlers follow the full ones in the ranking's order.
@@ -85,7 +84,6 @@ From the operator, 2026-11-20 and 2026-11-21. Spec: `docs/superpowers/specs/2026
   - **No test of LTE's pci-only line** (a cell whose MIB is not read yet): only the whole cell is checked.
   - **GSM-R lists 921 to 925 MHz only** (R-GSM's downlink); ER-GSM's downlink begins lower, and the row's ranges and notes do not have it.
   - **OnAir's TETRA subject key on a carrier that is not the cell's main one** is the measured frequency, so one cell can show as two subjects (UAT 47.6 watches for it).
-  - **A minimum-version probe for handler programs**: done in plan 49 (the line beside plan 46's above): an `onair-rx` before 0.5.0 (0.4.0 until DVB-T's transport) is `unavailable` for the eleven rows, `onair-rx <version> is older than 0.5.0`.
   - **UAT 47 findings (2026-11-24, live on the field host):**
     - **LTE's summary prints labels with no value:** while a cell's MCC, MNC and TAC are unknown its first lines read `PCI <n> MCC MNC TAC <snr> dB`. The row's summary should leave a label out with its field (the `{field?}` form other rows use, with the label inside it).
     - **Bluetooth LE's `rssi_db` has about 13 decimals:** the wrapper writes the receiver's double as it is; one decimal is the level's real precision.
@@ -138,10 +136,6 @@ One line each, from the round's reviews:
 - **Overlays:** under `dir rtl` a ribbon's accent border moves to the other side (cosmetic); the name `overCap` in `overlays.js` now means "no feed".
 - **Rollback:** a page older than this round reads `radio_policy` and `radio_prefer` only from `zeta.radio_prefs`, which this one moves into the shared store and deletes, and every other shared policy only per tab: after a rollback the agent's radio policy starts from `focus` with no preference list, and a policy set since in one tab is not seen.
 
-## UI: themes as folders (plan 26)
-
-Merged to `main` 576002a and deployed on test_host 2026-11-04: spec `docs/superpowers/specs/2026-11-03-themes-design.md`, plan `docs/superpowers/plans/2026-11-03-themes.md`. Themes are folders (`theme.json` + `style.css`) under repo-root `themes/` (console, plain, cyberpunk, terminal, psytrance, vibecoder), the operator's own in `--themes-dir`, listed by `themes_list` / `zeta themes list`, served at `/ui/themes/<id>/`; the author's guide is `docs/themes.md`, the UAT section is "Plan 26: themes". Mobile and other per-device layouts are later (see the footprints entry below).
-
 ## UI: per-footprint layout in theme.json (`footprints`)
 
 Spec 4.6 of plan 26. `layout` in `theme.json` is footprint-independent today; an optional `footprints` object (keyed `wide`, `narrow`, later others) overriding `layout` per footprint is reserved and the loader refuses the key. Build it with the first per-device layout (a phone or a wall display), not before.
@@ -178,12 +172,6 @@ From the same run. At the 1 Msps UHF CB pin `stats.timeouts` climbs about 8 per 
 ## Lease: keep a lone job's capture centre off its channel
 
 From plan 15's non-goals, 2026-10-31. A demodulator's or decoder's own capture centre sits on its channel, so the receiver's DC spike lands in the channel (the same problem the scan grid had; a one-off demod read it as a 59 dB carrier on 2026-10-23). Keeping the centre off the channel needs the lease manager to know the capture's minimum width before it tunes, which the capability record does not carry, and the offset depends on the notch width plan 15 measures (`SCAN_NOTCH_HZ`: its live acceptance's figure is this gist's input). Its own small plan after plan 15. Seen live 2026-11-01 on the B210: after `replace` moved the last fm_demod to 477.466 MHz the capture centred on it, putting the DC spike on the channel.
-
-## Audio: the default `deviation_hz` on a 12.5 kHz channel (done in plan 48)
-
-Done in plan 48 (task 2): a demodulator started directly on a channel of a plan, in the node's region, takes that channel's deviation. What follows is the history.
-
-The voice low-pass and de-emphasis shipped 2026-11-01 (`fm_demod` carries `audio_lowpass_hz` 3400 and `deemphasis_us` 530; the voice demodulators take `denoise: true`). A channel plan now carries its channels' deviation (`uhf_cb_au` 2500, cleanup round 0), which `plan_start` and a set's plan members use when none is asked. Left: a demod started directly (the page's box menu, a fit, `job_start`) on a CB channel still takes the kind's 5000; it could take the deviation of a plan channel it lands on.
 
 ## Speech: a Whisper server over the network
 
@@ -224,10 +212,6 @@ Plan 35 gave VDL2 and ACARS a `subject.station`; HFDL (`hfdl_decode`) is left ou
 
 `Node::drop` only cancels, and `serve` returns without awaiting the job supervisors, so the run-end flush of `job_context.stations` never lands on a restart or a deploy. The counts never go backwards: a launch seeds each station from the larger of `context.stations` and the kept answer's `stations`, and a relaunch carries both from the last run's entry. A shutdown still loses up to a window (a minute) of counts not written yet.
 
-## Aircraft data links: done in plan 30
-
-Done in plan 30 (`docs/superpowers/specs/2026-11-06-aircraft-links-design.md`, `docs/superpowers/plans/2026-11-06-aircraft-links.md`); the airband named set is `sets/airband.json` (plan 31): its `vdl2` member is live now that `vdl2_decode` exists, and needs `dumpvdl2` on the host (refused `unavailable` without it).
-
 ## Aircraft links: deferred minors from plan 30
 
 - ADS-C over the X.25/ATN half is not mapped.
@@ -246,9 +230,7 @@ Done in plan 30 (`docs/superpowers/specs/2026-11-06-aircraft-links-design.md`, `
 
 ## Fit: the layer-1 label of a weak voice carrier (partly done in plan 49)
 
-Partly done in plan 49 (task A6): layer 1 is burst-aware and takes the channel noise's share out of the envelope, so a weak FM voice over reads `fm` on the generators from 3 dB, and on the field host's captures of real overs no read is `am` any more (16 of 38 `fm`, the rest `unknown` or `carrier`); those answer `fm_demod` only where an FM licence or an FM channel plan holds the centre (in "Left from plan 49"). An `fsk` read of a weak voice over is still possible by rule 3 (speech with two strong lines), and picks `fm_demod` as `fm` does; a fading over reads `unknown`, left in "Left from plan 49". What follows is the history.
-
-A weak FM voice carrier (9-12 dB) is also mislabelled `fsk` by the same 1 s window (the carrier plus one modulation line); the fit's width rule no longer trusts the width of such a label, but a burst-aware layer 1 would label it right.
+Plan 49 made layer 1 burst-aware and took the channel noise's share out of the envelope, so a weak FM voice over no longer reads `am`. Left: an `fsk` read of a weak voice over is still possible by rule 3 (speech with two strong lines), and picks `fm_demod` as `fm` does; a fading over reads `unknown` (in "Left from plan 49").
 
 ## UI: the classify retry knows only `too_old`
 
@@ -257,26 +239,12 @@ The page's classify retry (`menu.js`, the `reclassify` function) handles `too_ol
 ## UI: the popup menus, after the grouping
 
 Built (cleanup round 3): both menus and the job row draw from one entry table (`actions.js`), the box menu's first level is What is this?, Listen, Decode, Measure, Plans, Capture and Send to agent, a job's is Fit, Width, its toggles, Mute in mix, Next and Stop; the decoder rows that fit the box by their `modes_list` widths and ranges come first in Decode and the others follow under `elsewhere`, and a job's menu offers only what its kind takes. Left:
-- the classifier's answer ("Classify: layers 1 and 2 choose the job" below) has no slot reserved: What is this? stands first in `GROUPS.box`, and a group or entry placed before it there and in `ACTIONS` draws first;
 - what plan 40's page (`docs/superpowers/specs/2026-11-15-selection-menu-design.md`) wanted and round 3 did not build: Decode entries made from the rows, not written out one by one in `actions.js` (so `dvbt_decode` and an operator's `--modes-dir` rows get an entry, and every row not ready is greyed with its reason, as only the handler-only rows are now); the entry's width from its row (`rowTuning` from `min_hz` and `bandwidth_hz` in place of `jobTuning`'s per-kind constants, a wide box capped at the row's nominal width, `videoRefusal` for every row); the footer showing a decoder entry's tuning, as the SSB entries do; and transcription as one view setting in place of the five Transcribe twins;
 - the rows say where a decoder fits only as far as their data goes: `rds_decode` has no `range_hz`, so RDS stands with the fitting rows on any box, and the demodulators have no rows at all, so Listen is not ordered;
 - a job's What is this? reads the newest 2 s of its band only on the shown source (the page has no time base for another source's ring), and its menu from the row plays the row's picked voice but its outline's the main stream;
 - POCSAG and ACARS fit a box narrower than their row because the entries widen it: whether a tight box should put them under `elsewhere` stays the operator's call;
 - the row's Stop and Mute in mix buttons are still their own code, not the table's `stop` and `mute` entries;
 - `actions.js` and `menu.js` import each other (safe: neither reads the other at load), which a move of the kind constants out of menu.js would end.
-
-## Classify: layers 1 and 2 choose the job, with no agent or model (done in plan 48)
-
-Done in plan 48: `classify` answers `choice`; `choose` is the job that climbs the proof ladder; the choice policy bounds it; the page's first menu entry and a watch's `on_signal: choose` use it. What follows is the original ask; the gists after the plan 48 line are what is left.
-
-From the operator, 2026-11-18: "eventually we want to be able to use the L1/L2 classifier to set the right job type without needing an agent or llm". Today picking the job for a signal is the operator reading a menu, or the agent reasoning over `classify` and `identify`. The classifier already holds what the choice needs: layer 1 gives a signal's width, modulation family, symbol rate and a label; layer 2 adds a decoder row's proof, a learned signature's match and the catalogue's names; and the mode rows say what each decoder and demodulator takes (ranges, widths, proofs).
-
-Wanted: a deterministic mapping from that answer to a job, as data and not code: for a selection or a detected signal, the node answers the job it would start (kind, centre, width, parameters) with the evidence for it, and the runner-up when the answer is ambiguous. A layer-2 proof names its decoder row outright; a layer-1 label with no proof maps to a demodulator (an FM voice channel to `fm_demod` at its measured width). The box menu offers that answer as its first entry ("Start `fm_demod` here: 12.5 kHz FM voice"), a watch can start it on a new signal ("Watch: start a voice demodulator and a transcriber on each new signal" is the voice case of this), and the agent calls the same operation instead of working it out. Where neither layer can tell, the answer says so and the menu falls back to its groups.
-
-Spec first: it is a feature, not cleanup. The menu grouping above is the part that can land now and leaves the first line free for it.
-
-- **Plan 48** (2026-11-24): spec `docs/superpowers/specs/2026-11-24-classify-chooses-the-job-design.md`, plan `docs/superpowers/plans/2026-11-24-classify-chooses-the-job.md`. Approved, not built. Demodulators as mode rows, one ranked choice in `classify`, a `choose` job climbing the proof ladder (free, off air, on air) under a per-surface policy, the watch on probation, and the layer-3 slot. Part 48.5 (`borrow`, a trial on an idle radio under a lease that yields) is its own plan, later.
-- **Plan 49** (2026-11-26): spec `docs/superpowers/specs/2026-11-25-choice-follow-through-design.md`, plan `docs/superpowers/plans/2026-11-26-choice-follow-through.md`. Built 2026-11-26; live acceptance open (`UAT.md`, plan 49). The follow-through on plan 48's live run, taking most of "Left from plan 48" below: layer 1 labels a keyed FM channel where its carrier is up (UAT 48.6), a register's or a plan's emission can outweigh a contradicted label, a decoder row rides with a demodulator (`rds_decode` with `wfm_demod`), `unknown` is tried, a trial runs at its row's band on a slice cut to it, the answer says which steps ran, replays go before dwells, the UI suite's time, and a handler program's least version. Left out: plan 48.5 (`borrow`), the layer-3 model, replaying a capture into a demodulator, and the ribbon's timing.
 
 ## UI: the Jobs pane lists every radio's jobs, and Clear stale (2026-11-25)
 
@@ -433,23 +401,11 @@ From the operator, 2026-10-27. Plan 24 shipped the step-up rule (`crates/zeta-ui
 Left:
 - A tilted long chunk visually crosses the neighbouring lanes: the rotation is outside the lane maths, so a lane's height ignores it.
 - A lane budget from the pixel height between this band and the next job's band, per footprint, so phone, laptop and a 4K wall give 2, 4 and 8 lanes rather than the constant `MAX_LANES`; the lower channel's staircase folds to fewer lanes rather than clipping.
-- The staircase sharing lanes with keyed rows (subjects, `fold`): today a keyed ribbon takes the first free lane and never steps, and an unkeyed chunk on the line simply draws over it. A held roster line for keyed rows and a staircase for packet-shaped rows should share one lane budget (see plan 23 and "UI: state-stream decoders beyond the first subjects" below).
+- The staircase sharing lanes with keyed rows (subjects, `fold`): today a keyed ribbon takes the first free lane and never steps, and an unkeyed chunk on the line simply draws over it. A held roster line for keyed rows and a staircase for packet-shaped rows should share one lane budget (see plan 23).
 
 ## UI: deferred minors from plan 24
 
 Operator-visible nits from the plan 24 reviews, none blocking. The rail's label box is about 66 px and may clip the centre on long kinds; hot does not beat speaking when both overlap on the rail; thin rail tags under a full tag cannot be hovered; the frame spine stops at the waterfall bottom when the pane strip is open; a tilted long ribbon crosses neighbouring lanes visually; the ribbon `top` transition glides 160 ms on zoom; mixed ribbon heights space lanes unevenly; keyed redraws keep their old z-index; the graph headline truncates mid-number; the `.events` cell's tooltip goes stale; in plain, speaking and hot do not colour the row ground; the fold samples the mix's speaking state per 2 s render, so a short burst can be missed; a watched squelch-kind job with `squelch: false` re-asks `job_context` every poll; a stored `plain` theme flashes `console` for a frame at load; the selected pane tab, map and listen buttons reuse the speaking colour; the source health spans are rebuilt in unselected tabs. Tests: no scenario pins the end caps, the narrow tap-to-expand, the row-hover fold path, the ribbon colour or tilt, or hot/speaking across a theme switch, and the narrow `narrow_hides_pane` scenario keeps a now-redundant bare-string wait.
-
-## UI: state-stream decoders beyond the first subjects
-
-Plan 23 delivered the ADS-B request: a row names its subject (`key`, columns, `waterfall`, `heading`, `label`), the page folds by key, the Subjects tab lists one row per aircraft, the waterfall shows one line, and the map tracks per subject (`adsb_decode` has a `position`; plan 32 gave the map its own tab and the dock took the pane host, so the map half of this note is done). Left from the original note:
-
-- ~~POCSAG has no subject~~ (done in plan 31: `pocsag_decode` has an addresses table keyed by address).
-- ~~AIS vessels (MMSI as key)~~ (done in plan 29: `ais_decode` has a vessels table keyed by MMSI).
-- The node-side half is a separate gist ("Subjects: a running job keeps its tables on the node").
-
-## Build: an install script for the AMBE/IMBE vocoder libraries
-
-Done in plan 38: `tools/install-vocoders.sh` builds `zeta-mbe` against `mbelib-neo` at a pinned commit, on the operator's machine at the operator's request; `docs/vocoders.md` has the steps and the legal position. Since 2026-11-17 the wrapper lives in its own repository, [zeta-mbe](https://github.com/ciphernaut/zeta-mbe) (GPL-2.0-or-later, as mbelib-neo), and the script clones it at a pinned tag and commit and runs its `install.sh`. The `blip25-vocoder` paragraph moved to "Digital voice: the next rows".
 
 ## Digital voice: the next rows
 
@@ -497,9 +453,6 @@ Plan 38 left these. Each new protocol is a framing module and a row on plan 38's
 
 Plan 29 shipped AIS, FLEX, M17, M20 synthesis and APRS positions (see "Decoder wave 2: leftovers from plan 29"). What stays:
 
-- ~~**DMR voice**~~ (done in plan 38: `dmr_decode`, with P25 phase 1 beside it).
-- ~~**Whole-span POCSAG and APRS**~~ (done in plan 31: a `watch` with `modes`, and the `pagers_au` set).
-- ~~**Stereo**~~ for `wfm_demod` (done in cleanup round 2: `stereo: true` on its node).
 - **DFM serial.** `dfm_decode` keeps `test: null` (it prints `skipped: no test`, and `--strict` fails it). Plan 29 task 9 built `crates/zeta-dsp/src/dfm_frame.rs` and the `dfm` family, and `dfm09mod --json --ecc` decodes their position, climb, time and satellites through the row's own chain, but the id stays `DFM-xxxxxxxx`: the serial's place in the sensor (configuration) field is not settled (channels 4-15, half layouts `half << 8 | index` and others, sequential or fixed-plus-alternating sensor sequences and runs up to 1200 frames all left the placeholder). The operator's ruling at the fallback was to leave `test: null` rather than a position-only test. Next: a public description of the DFM-09 configuration channels (the TH Koeln thesis's appendix A "From a Frame to a Data Packet" was not in the published excerpt), then set the row's `test` (`expect {id, lat}`, `within_ms` about 15000).
 
 ## Decoder wave 2: leftovers from plan 29
@@ -510,7 +463,6 @@ Plan 29 shipped AIS, FLEX, M17, M20 synthesis and APRS positions (see "Decoder w
 - **AIS:** message types beyond 1-5, 18, 21 and 24; per-burst AFC beyond about 1.5 kHz of offset; `gfsk_modulate`'s BT if the stage wanted 0.4 (it runs at 0.5).
 - **Classify tie-break.** POCSAG off any row's centre loses its slot to AIS: maritime ties sort before pagers, so AIS takes the fifth `CLASSIFY_TRIES` slot. Break the tie on modulation or label, or try more rows.
 - **Identify dwell cost.** Plan 29 added three dwells to every identify and to each signal a watch reports, tried before POCSAG and the rest: `m17_decode` scores 1.0 on every 12.5 kHz FM/FSK signal anywhere (its row has no `band.range_hz`) and dwells 5 s, and since cleanup round 2 made its `c2dec` optional it is ready on every host, so that dwell (six times it on a watch's third try of a signal) now runs everywhere; `ais_decode` scores 0.6 on any FM signal 12.5-37.5 kHz wide and dwells 10 s; `flex_decode` dwells 15 s when `multimon-ng` is installed, and its two band ranges (the catalogue's VHF and 900 MHz pager bands) make it a candidate in both. That is up to about 15 s more per narrow FM signal, 30 s with FLEX in range. Narrow the ranges or shorten the dwells if watches feel it; an amateur-band `range_hz` for M17 is the operator's call (a spec change). Two smaller edges: `flex_decode` still scores where it is unavailable (no `multimon-ng`), costing a skipped slot; and `c2dec` is spawned with `env_clear`, so a snap or relocated install that needs its environment fails with only an exit status (its stderr goes to null). Plan 38 added two more: `p25_decode` and `dmr_decode` each dwell 2 s on any 12.5 kHz FM or FSK signal, on every host (they are ready with or without the vocoder), at priority -1, after any row whose centre matches.
-- ~~**A `vocoder` handler**~~ (done in plan 38: the vocoder seat, `zeta-mbe` as an optional handler).
 - **Feeds out** for AIS and APRS (the Feeds gist under the sink architecture below).
 - **The FLEX synthesiser** at 3200 and 6400 bps.
 - **Deferred minors from review**, each small: `reload_modes` never probes new or edited rows (a new graph row with a missing handler fails inside the stage, not at `job_start`); APRS parser guards (13+ character garbage may read as a compressed fix, Mic-E accepts A-K in destination characters 4-6, items under 3 characters are accepted); AIS type 21 name extension joins only when the base is 20 characters; the DFM and M20 generators' small edges (`dfm_dat_field` never rolls the day, M20 altitude clamps negative to 0, fixed east velocity undocumented); M17 `rrc_modulate_4fsk` does not validate baud or alpha and address round trips drop trailing spaces.
@@ -553,10 +505,6 @@ The operator says the B210 has a GPS module attached. The node's unit runs it as
 ## Detect: a per-device spur list
 
 Plan 19.1 changed the detector (occupancy over the row median, a run-energy floor `energy_db` 30, `threshold_db` 6, a 4 kHz width floor, three sightings, at most 10 events a second), tuned on synthesised captures only: the B210 noise recording (the operator's own recording script, then the ignored tests in `crates/zeta-dsp/tests/detect_noise.rs`) was made 2026-11-03 and both tests pass. What is left: the B210's spurs (402.0245, 402.1505, 402.9005, 403.1494, 403.8996 MHz, 4.5 kHz wide at round offsets from the capture centre) still need a per-device spur list that `detect` masks (`spurs_hz` is the absolute half, empty by default), measured once per device by a survey over a quiet span and kept with the source record; the scan gist "the HackRF's spur grid" is the same list for the offsets-from-tune half. Also a tone-pair criterion for a narrow FSK sonde (4.5 kHz at 19 dB on 2026-11-01).
-
-## Agent: requests too big for the voice console
-
-Done: plan 21 (`docs/superpowers/plans/2026-11-01-agent-bulk-ops.md`), plus `jobs_stop` for "stop all jobs".
 
 ## Agent guide: layer-3 and UX additions
 
@@ -613,10 +561,6 @@ Rulings of plan 23 an operator may want otherwise:
 ## Layer 1 and explore: deferred minors from plan 19.1
 
 For an operator, not blocking: the burst gate's `on` reference is the 15th-percentile chunk, so one impulse over a continuous signal gives duty 0.001 (wants a minimum on-time guard); an 8 kHz noise window averages only 7 spectra and reads `unknown` (the noise rule should scale its margin with the spectrum count); the AM tone reads its tone frequency as a baud; the `am` rule reads the whole block's cv, so a keyed constant-envelope burst train reads `am` (it should read the on-runs' cv); `clusters()` has no prominence or merge, so ripple could read a 2-FSK as 4-FSK; CW/Morse (gated low-rate OOK) never reaches the `ook` rule; the register's space class is not limited to earth stations (the RRL has no flag); a rebuilt bursts index loses pins (and the same open may expire a former pin); the detector's Pacer can add latency under a flood of tracks; `unregister` on the page does not re-render the Explore pane (19.2); the B210 noise recording is pending the operator.
-
-## Lease: cap a Soapy source's capture at the rate the device can stream
-
-Done by plan 28.1: the worker probes the rate ladder at open, `max_rate_hz=` asserts a cap, and a request wider than a measured cap is refused `insufficient bandwidth`.
 
 ## Calibration: a set of receiver and antenna calibration tools
 
@@ -730,7 +674,6 @@ Plan 32 (origins from the register lit on a Map tab, the dock, a Kiwi's position
 - Fuzzy matching of decoded names against licensee names: identity confirmation matches a callsign exactly, so only an APRS-like `src` confirms a site.
 - Demotion rules for one-transmitter services (a broadcaster with one licence on one site scores like any fit): a service-aware term in the origin score.
 - The Explore table's licensee column still reads `allocations` (the nearest transmitter), not `origins` (the best-scored site), so the two can name different licensees for one capture.
-- ~~The CALL_SIGN probe never resets: a register upgraded to a build with the column needs a node restart before callsigns appear.~~ (done in plan 37: the probe is removed; a column a query declares and the register lacks fails that query by name.)
 - The tile notice goes quiet after a partial failure, and a provider that serves blank tiles raises none: a server answering 200 with a placeholder image (CARTO's ~2 KB "API KEY REQUIRED" tile, seen on the field host 2026-11-08, which is why CARTO was dropped) is a `tileload`, not a `tileerror`, and `naturalWidth` is 256 either way. A check would sample a loaded tile's pixels (a canvas read, which needs CORS-enabled tiles) or its byte size (a fetch, outside `img-src`).
 - The console theme's kept tab is only un-dimmed, not restyled as the other themes do.
 - The dock-head Subjects count is the store count (every subject held), not the rows the table shows after its filters.
@@ -745,7 +688,7 @@ Field risks:
 
 Small:
 - `known.register` cannot say `unreachable`: `KnowledgeProvider::allocations` has no error channel, so `job_context.watch.known` holds counts only.
-- ~~The ACMA provider caps a query at 200 rows before `band_assignments` dedupes.~~ (changed in plan 37: the provider fetches up to the `candidates` query's limit, merges duplicates, then keeps the 50 strongest candidates. A very wide watch band can still lose centres past that limit.)
+- A very wide watch band can still lose centres past the ACMA provider's limit: it fetches up to the `candidates` query's limit, merges duplicates, then keeps the 50 strongest candidates.
 - A seeded decoder's centre is the known centre until the first `new`.
 - A repeated `--radio` role on `zeta set start` collapses silently: the last mapping wins, with no usage error.
 - Set and plan groups on the page share sessionStorage fold keys, so a set and a plan with the same id share one fold state.
@@ -1104,18 +1047,16 @@ From the operator, 2026-11-14. Plan 39 reads a multiplex's signalling: the `dvbt
 
 Left, roughly in order:
 
-- **The service list.** `modemdvb`'s full receiver (`dvbt::Receiver`) delivers 188-byte transport stream packets; reading the PAT and the SDT in `dvbt-rx` gives the service names and the network id as events, with no new path through the node. It needs the error correction stages built too (Viterbi, Reed-Solomon; one Qt-free stand-in more, for `util/reedsolomon.h`), and it is the first real test of SNR: signalling locks far below what 64-QAM needs.
-- **Picture and sound.** A program row's output is text lines only. A transport stream is binary at up to about 30 Mbit/s, so this needs a new output for a program row (a byte stream to a stage, or the program sending decoded frames) and a video decoder; the `video` stream kind and the page's Video tab exist. Not designed.
+- **The service list, picture and sound through `dvbt-rx`.** The first slice of `docs/superpowers/plans/2026-11-26-dvb-picture-and-sound.md` built them on OnAir's transport (what that left is in "Left from the DVB-T first slice") and deferred them in `dvbt-rx`. `modemdvb`'s full receiver (`dvbt::Receiver`) delivers 188-byte transport stream packets; it needs the error correction stages built too (Viterbi, Reed-Solomon; one Qt-free stand-in more, for `util/reedsolomon.h`).
 - **A check for the row.** `dvbt_decode` has no `test`: a real capture is over 100 MB and names a real transmission. `modemdvb` has a modulator, so `dvbt-rx` could write a short synthetic multiplex for a fixture, if a few megabytes of fixture are acceptable.
 - **DVB-T2.** `modemdvb` receives it (`dvbt2receiver`); `dvbt-rx` does not look for it, so a T2 multiplex reads as `locked: false`.
 - **A same-frequency network's sites.** The multiplex measured sends no cell id, so the cell id cannot tell its sites apart there. The receiver also estimates the channel's impulse response (`getImpulseResponse`), which shows each site's arrival as a path: a way to count the sites heard, to look at later.
-- **The three fixes after the first live run** (2026-11-15; UAT 39.8 to 39.10). (1) `dvbt-rx` low-passes its input to the channel width it tries: on a capture with synthetic neighbours 20 to 40 dB above the wanted multiplex the unfiltered receiver took its timing from them and the filtered one read as if they were absent. On air it changed nothing at this station: the multiplexes that stay `searching` are under the noise floor on this antenna, and what the capture shows on their channels is the strong block beside them folded in by the capture's rate (the filter stops the program half-acquiring on that). The node's own `channel.filter: none` at this width stays as it is. (2) An identify verdict whose decoder proved compares the register with what was decoded, and `ofdm` goes with the emission letters `D`, `V`, `W` and `X`: seen live, `agrees` with the same-frequency network counted. (3) `snr_db` is explained (the mean error of the equalised pilots, dragged down by faded carriers) and each event adds `ripple_db` and `resyncs`: live, the multiplexes with the low `snr_db` are the ones with the high `ripple_db`. Open: the thirty-minute run (39.10), and the job on the page.
+- **After the three fixes of the first live run** (2026-11-15: `dvbt-rx` low-passes its input to the channel width it tries, an identify verdict compares the register with what was decoded, and each event adds `ripple_db` and `resyncs`; UAT 39.8 and 39.9 are run). Open: the thirty-minute run (39.10), and the job on the page.
 - **A neighbour folded into the capture.** A 7 MHz job on a radio whose capture is barely wider than the channel sees the next multiplex aliased across the wanted one (seen at about 10 Msps beside a block 20 dB stronger). The program's filter cannot remove what is already folded in. Where the radio has the rate, a capture a step wider for a wide program row (or the radio's own analog filter set to the job's band) would keep it out.
 - **The verdict's emission words.** A multicarrier licence reads as `pulse mixed` in the register's summary; with a proved decoder the row's label could stand there.
 - **`classify` has the same blind spot.** "What is this?" judges the register against the first-layer measurement only; a row with a quick attempt that proves there could feed the comparison as identify's proof now does. DVB-T has no quick attempt, so on a multiplex the page's answer still reads `disagrees` until identify has run.
 - **The row's default width.** A job started with no width takes the row's 8 MHz, the widest raster's, on a multiplex of any width; harmless to the decode (the program finds the width) but the page's outline is then wider than the signal. The outline could follow the event's `bandwidth_hz`.
 - **Samples lost on the way in.** `resyncs` now counts what the receiver recovered from; the source's `overflows` step up at every retune and rose by 9 in a ten-minute run with one loss of lock. With both in the events and the source's stats, a longer run can say whether lost samples or the signal cost the lock.
-- **A wide channel from the radio's full rate** (fixed 2026-11-15 after the operator's jobs failed). With the capture at the radio's full rate (the wide view and its scans had widened it), a 7 or 8 MHz channel is cut and decimated on the direct path, which ran at 0.41 of real time: a `sin_cos` a sample, a sum that did not vectorise and a fresh zeroed buffer a block. Its queue overflowed (`channel.dropped` in the thousands), the program was fed a stream with holes and never locked, and identify's attempt on the row failed the same way. The cut now runs at about 10 times real time on a CPU with AVX2 and FMA (the filter in those instructions, chosen as the node runs) and about 2.6 times on one without, and the direct path's queue holds 64 inputs, not 8, to ride out a burst. Still true: a debug build cannot keep up, and a starved host drops input whatever the code (`channel.dropped`, and the program's `resyncs`, say so).
 - **More speed for the direct path, if it is needed again** (the operator asked about vector instructions and the GPU, 2026-11-15; the AVX2 and FMA filter is done). Left: a NEON build of the filter for ARM (the baseline build runs there today; nothing here was compiled for ARM, only guarded by `cfg`), a polyphase or frequency-domain filter for a decimating cut (the program's own 1025-tap channel filter costs about 7 % of a core that way, and the node could then afford a sharp one), and mixing after the decimation where the offset allows. What was learned on the way: a closure does not inherit the CPU features of the function it is written in, so a kernel built for a wider CPU must be plain loops or explicit instructions, and the filter's sum is bounded by its chain of additions before it is by vector width. The GPU is the wrong tool for one channel: a short filter over a stream pays more in transfers and latency than it saves; it earns its place on the full-rate spectrum, the bank, or many wide channels at once, and the GPU FFT here is a proof of concept.
 - **Identify centres a multiplex badly** (worked round 2026-11-15). On an uneven multiplex the first layer measured only the stronger half (half the width, the centre over a megahertz off) and every trial was moved there, so the row was handed a band that cut the multiplex and never locked, on any capture. A row can now say `identify.as_asked` (tried on the band as asked, never re-centred), and the DVB-T row does; `dvbt-rx` recentres itself within a tenth of the width. Still open: the measurement itself (a block that fills its band, with a fade through it, is one signal), the page's outline following the decode, and the other rows that are tried on the moved band for nothing (each costs its dwell before the verdict).
 - **A stopped identify looks like a failed one.** An identify stopped before its verdict (from the page, here) is `stopped` with no verdict in its context, and the trial it was on is stopped with it; in `job list` and on the page that reads as a run that found nothing. It could keep what it had tried, with `stopped by request` where the verdict would be.
@@ -1133,23 +1074,13 @@ A copyleft receiver runs as a separate program the operator builds, never linked
 ## Left from plan 48 (2026-11-25)
 
 From UAT 48, run live 2026-11-25 (`UAT.md`):
-- **RDS rides with `wfm_demod` (the operator's idea):** done in plan 49 (a row's `rides`; the proof answers `wfm_demod` with `rds_decode` in `job.attach`, and Start, a `choose` and a watch attach it).
-- **Layer 1 reads a keyed FM channel as `am`, `ook` or `unknown`:** `am` no longer (plan 49: the label is read over the on-time, the gate finds a drop-out, the noise's share is taken out of the envelope); `fm` at layer 1 on 16 of 38 real reads; the rest answer `fm_demod` only where a licence or an FM channel plan holds the centre (an FM licence or plan outweighs a contradicted label), and otherwise still `cannot_tell` (in "Left from plan 49"). UAT 49.1, 49.2 and 49.12 check it live.
-- **A weak digital carrier reads `unknown`, and nothing tries it:** done in plan 49 (`unknown` lists the ready rows its width fits in `could_prove`; a watch tries them, event `choosing`).
-- **The first entry names no deviation:** done in plan 49 (`, <d> kHz deviation`, or the sideband).
-- **A narrow box drops the decoders:** done in plan 49 (a row is tried at its own band; the box no longer filters).
-- **"Step 2 proved nothing" when step 2 never ran:** done in plan 49 (`steps_run`, and the watch's two sentences).
-
-- **The trial slice is cut at the full ring rate (R29):** done in plan 49 (a cutter in `zeta-dsp` cuts the slice to its rows' band before it is written).
+- **Layer 1 on a keyed FM channel:** it no longer reads `am` (plan 49); a real over with no FM licence and no FM channel plan at its centre can still answer `cannot_tell` (in "Left from plan 49").
 - **A released transcript line draws its waterfall ribbon when it arrives, not at its own time.** A held transcriber releases its lines late; the page should place the ribbon at the line's own time.
 - **Plan 48.5, borrow.** A trial on an idle radio under a lease that yields, for a capture no job holds.
 - **The layer-3 fast model.** The slot exists: the shared vocabulary, a weights row and the training records the settled trials keep.
 - **Replay a capture into a demodulator to listen to it.** `capture_decode` replays into a decoder row only.
 - **`transcripts.log` can miss lines a held transcriber releases at a cancel.** The tee drains on the same token as the cancel.
-- **Trial slots have no priority:** done in plan 49 (a live trial holds at most every slot but one, and a waiting replay goes first).
-- **A trial slice is written under a blocking lock:** done in plan 49 (the data file is written before the index lock, on a blocking thread).
 - **A watch's child `choose` skips superseding signatures.** A seeded child takes the watch's step 1 and so never calls `supersede_proved`; a step-1 proof on the watch path does not supersede an overlapping accepted signature (rare: a proved step 1 starts no child).
-- **The UI suite grew to about 343 s locally:** done in plan 49 (the entry is revised in place, five shards; the longest shard 280 s against the 450 s `DEADLINE`).
 
 ## Left from plan 49 (2026-11-26)
 
@@ -1245,3 +1176,7 @@ From the plan's run (spec `docs/superpowers/specs/2026-11-28-source-input-select
 - **`crates/zeta-source-soapy-driver/Cargo.lock` is tracked and stale:** it pins the workspace's path crates at an older version, so every build rewrites it.
 - **Two transcript lines for one click:** a click in the box writes the page's own result line and the ops stream's generic line on a live node, as `source_measure` does today.
 - **Older settle and timeout tests in `crates/zeta-source-soapy/tests/soapy.rs`** fail under host load at the same rate with and without this plan.
+
+## CI: the test gate leaves out feature-gated tests and leans on programs the project does not own
+
+From the operator, 2026-12-01. The gate's `cargo test --workspace` (`.github/workflows/ci.yml`, job `test`) runs without `--all-features`, by the operator's account because the full run often hits the runners' wall-clock limit and wastes the run, so the test targets behind `required-features` (`test-fixtures`, `test-fake`) are built by the clippy job (`--all-targets --all-features`) and run by nothing. The operator's idea: also stop gating on non-native components, the external programs the job needs for `zeta modes check`. Today it installs `multimon-ng` and `codec2` from the runner's packages and fails if the `flex_decode` or `m17_decode` check skips (`--strict`), and the host-gated tests in the workspace run use them too; the vocoder is never installed or built in CI, so `p25_decode` and `dmr_decode` are checked without it and not strictly. Open: which feature-gated suites are worth a slower, separate job, and where the external-program rows get checked instead.

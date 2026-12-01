@@ -76,6 +76,8 @@ Poll for the end state (several suites have an `until` helper) instead of readin
 - `zeta-agent`, the LLM loop that calls the ops as tools;
 - the page's static files, in `zeta-ui`.
 
+`zeta-client` is the typed client the CLI's `--node`, the agent and `zeta-mcp` share.
+
 A new operation or field goes into `ops.rs`. Its prose for agents goes into
 `crates/zeta/src/agents_md.rs` (per-operation notes) or `docs/agents/field-craft.md`.
 
@@ -88,7 +90,9 @@ Regenerate them with `cargo run -q -p zeta -- agents-md > AGENTS.md` and
 - A decoder mode is data, not code. It is a row in `modes/*.json`, embedded and expanded by `zeta-core/src/modes/`, plus the operator's own rows from `--modes-dir`.
 - A row runs either an in-process graph or an external program through `zeta-ext` (dump1090, the rs1729 sonde decoders). `zeta modes check` tests rows against synthesised captures.
 - Stages implement `Stage` (`zeta-core/src/stage.rs`); most live in `zeta-dsp`. They exchange `Frame`s over the `StreamBus` (`zeta-core/src/stream.rs`).
-- External stages are plugin processes speaking the stdio protocol in `zeta-plugin`.
+- External stages are plugin processes speaking the stdio protocol in `zeta-plugin` (`sdk/python` is its Python SDK).
+- A handler file (`handlers/*.json`) adds an external program to a mode beside the row's own decoder. A named set (`sets/*.json`) starts several jobs across radios in one operation.
+- `zeta-speech` holds the speech backends and the `transcribe` stage. `zeta-vrt` is the VITA 49.2 codec.
 - `zeta-core/src/node/launch.rs` launches graphs. `node/watch.rs` and `node/identify.rs` are controller jobs that start and stop child jobs.
 
 **Sources and the radio.**
@@ -108,6 +112,6 @@ Regenerate them with `cargo run -q -p zeta -- agents-md > AGENTS.md` and
   - In tracked files and commit messages, use roles, never private host names, LAN addresses or real positions: "the field host" in prose, `field-host` in URLs and paths.
   - The demo station is Brisbane Airport (-27.3842, 153.1175, 4 m).
   - `scripts/public-check.sh` must be clean before anything lands on `main`.
-- **Contributions arrive as issues and gists** (`CONTRIBUTING.md`). Pull requests are not merged, and CI runs on pushes only.
+- **Contributions arrive as issues and gists** (`CONTRIBUTING.md`). Pull requests are not merged until after 1.0.0, and CI runs on pushes only.
 - **Design history:** each feature has a spec and a plan in `docs/superpowers/{specs,plans}`, referred to by plan number. `TODO.md` holds open work and ideas; `UAT.md` holds acceptance checks against live radios.
 - **Private paths:** some paths, such as the field host's deploy helpers, never reach the public export. A commit that touches only them drops out of it.

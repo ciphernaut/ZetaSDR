@@ -1,6 +1,6 @@
 # Contributing to ZetaSDR
 
-At this stage ZetaSDR takes feedback and gists, not pull requests. Pull requests will open at 0.2.0.
+At this stage ZetaSDR takes feedback and gists, not pull requests. Pull requests will open after 1.0.0.
 
 The project is young and still changing shape, so the most useful thing you can send is an account
 of what you tried and what happened, or an idea with the reason behind it. Code is welcome too, as
@@ -42,13 +42,20 @@ with `rustup component add rustfmt clippy --toolchain 1.97`.
 ```bash
 cargo fmt --check                    # in a nested worktree, per member: cargo fmt -p <crate> -- --check
 cargo clippy --workspace --all-targets --all-features -- -D warnings
-cargo test --workspace
-cargo test -p zeta --test ui         # the web page end to end, about 8 minutes
-cargo run -p zeta -- agents-md --check
-cargo run -p zeta -- agents-md --skill --check
+cargo test --workspace -- --skip ui_scenarios_pass_in_headless_chromium
+cargo test -p zeta --test ui -- --nocapture   # the web page end to end, about 5 minutes
+cargo run -q -p zeta -- agents-md --check
+cargo run -q -p zeta -- agents-md --skill --check
 bash scripts/public-check.sh         # needs gitleaks on PATH and strings (binutils)
 bash scripts/check-doc-links.sh
 ```
+
+The test line is the gate as CI runs it. It does not pass `--all-features`: the full run is too
+slow for the hosted runners. A test target that declares `required-features` (`test-fixtures` in
+`zeta-core` and `zeta-dsp`, `test-fake` in `zeta-agent`) is run by naming the feature, for example
+`cargo test -p zeta-core --features test-fixtures --test watch`. CI also runs `zeta modes check`
+on the `flex_decode`, `m17_decode`, `p25_decode` and `dmr_decode` rows, the first two against
+multimon-ng and codec2 installed on the runner.
 
 The UI test drives the page with Playwright and headless Chromium. It runs whichever `python3`
 is first on your `PATH`, so install Playwright into a virtual environment with
