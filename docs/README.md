@@ -41,8 +41,10 @@ attach one.
 
 - [AGENTS.md](../AGENTS.md): working on the code, for a coding agent or a person. The
   gates CI runs, running one test, the architecture in a page and the repository's rules.
-- [architecture/mudmap.html](architecture/mudmap.html): what plugs into a node and where each
-  piece may run (the figure on the front page).
+- [architecture/overview.svg](architecture/overview.svg): a node, who asks it, what it calls and
+  where its signal comes from, in a dozen boxes (the figure on the front page).
+- [architecture/mudmap.html](architecture/mudmap.html): what plugs into a node, over which wire
+  and by which flag, where each piece may run, and how a model drives the node.
 - [architecture/index.html](architecture/index.html): every crate, what it holds and how they
   depend on each other.
 - [ROADMAP.md](../ROADMAP.md): where the project is going, and the tracks that need funding.

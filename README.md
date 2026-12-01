@@ -13,10 +13,11 @@ radio amateur who wants the radio to do the fiddly work (hear what is on 2 m and
 radiosonde, see the aircraft overhead), and for an agent that needs operations it can call rather
 than a GUI to click. UHF CB and pager channels use the same machinery.
 
-![What plugs into a node, and where each piece may run](docs/architecture/mudmap.svg)
+![A ZetaSDR node, who asks it, what it calls and where its signal comes from](docs/architecture/overview.svg)
 
-The figure shows what plugs into a node and which pieces may run on another host
-([interactive version](docs/architecture/mudmap.html)).
+The figure is the short version. [The mud map](docs/architecture/mudmap.html) adds every wire and
+the flag that sets it up, and says which pieces may run on another host;
+[the architecture map](docs/architecture/index.html) shows every crate.
 
 ## Status
 

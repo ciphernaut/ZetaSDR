@@ -12,7 +12,7 @@ from __future__ import annotations
 import html, pathlib, sys
 
 HERE = pathlib.Path(__file__).parent
-AS_OF = "2026-11-04"
+AS_OF = "2026-12-01"
 FONT = "Inter, 'Segoe UI', Helvetica, Arial, sans-serif"
 W, H = 1440, 784
 WHERE = {
@@ -90,10 +90,10 @@ text(1110, ZY, "OUTSIDE SERVICES AND REMOTE RADIOS", size=10.5, bold=True, op=0.
 # --- clients ----------------------------------------------------------------
 CL_X, CL_W = 20, 300
 clients = [
-    (130, 88, "Browser: the page", "http://NODE:PORT/ui/ with the secret: waterfall, jobs, map, the agent pane (POST /ask), the mic (POST /stt).", "EITHER"),
-    (232, 112, "zeta CLI", "One-shot: opens the node in-process on its --state-dir (only when no serve owns it). --node URL (ZETA_NODE, ZETA_SECRET): the op runs on that node. Local-only verbs: ops tail, transcripts tail, modes check, soapy find.", "EITHER"),
+    (130, 88, "Browser: the page", "http://NODE:PORT/ui/ with the secret: waterfall, jobs, map, video, the agent pane (POST /ask), the mic (POST /stt).", "EITHER"),
+    (232, 112, "zeta CLI", "One-shot: opens the node in-process on its --state-dir (only when no serve owns it). --node URL (ZETA_NODE, ZETA_SECRET): the op runs on that node. Local-only verbs: ops tail, transcripts tail, events tail, modes check, registers check, soapy find.", "EITHER"),
     (358, 88, "zeta-mcp", "stdio MCP server for any MCP-capable agent or client, one tool per op; runs beside that client and calls the node with --node URL.", "EITHER"),
-    (460, 100, "zeta ask \"REQUEST\"", "A tool-calling loop: talks to the LLM itself (--llm-url, --llm-model) and applies ops in-process or on --node URL. Stops and replace refused unless --allow-*.", "EITHER"),
+    (460, 100, "zeta ask \"REQUEST\"", "A tool-calling loop: talks to the LLM itself (--llm-url, --llm-model) and applies ops in-process or on --node URL. Stops, replace, deletes and signature decisions refused unless --allow-*.", "EITHER"),
     (574, 70, "Scripts, Python SDK", "examples/python (cb_watch.py, gain.py) over HTTP; sdk/python for plugins (run as children, below).", "EITHER"),
 ]
 for y, h, t, b, w in clients:
@@ -111,34 +111,34 @@ HX0, HX1, HY0, HY1 = 380, 1010, 124, 604
 emit(f'<rect x="{HX0}" y="{HY0}" width="{HX1 - HX0}" height="{HY1 - HY0}" rx="10" fill="none" stroke="currentColor" stroke-width="1.2" stroke-dasharray="3 4" opacity="0.7"/>')
 NX0, NX1, NY0, NY1 = 400, 990, 140, 296
 box(NX0, NY0, NX1 - NX0, NY1 - NY0, "zeta serve: the node",
-    "One process, one state dir (jobs, pins, gain, captures, station, ops.log, transcripts.log). Every client ends in the same 36 ops; jobs are graphs of stages on a leased band of a source. "
-    "--listen ADDR:PORT with ZETA_SECRET (127.0.0.1 by default; a LAN address to reach it from elsewhere). Sources and plugins are flags, repeated on every start. "
+    "One process, one state dir (jobs, pins, gain, a radio's input, captures, packets, signatures, station, running sets, ops.log, events.log, transcripts.log). Every client ends in the same typed operations; jobs are graphs of stages on a leased band of a source. "
+    "--listen ADDR:PORT with ZETA_SECRET (127.0.0.1 by default; a LAN address to reach it from elsewhere). Sources and plugins are flags, repeated on every start; mode rows, handlers, sets, themes and register queries are files (built in, then the operator's --*-dir). "
     "It is also a server to other nodes: its sources become their --source-node and its /stt their --stt-node.", "LOCAL", size=11, strong=True)
 
 kids = [
-    (400, "zeta soapy-worker", "One child per --source-soapy ID=ARGS, spawned and respawned by the node; a driver crash faults the source, not the node.", "LOCAL"),
-    (598, "Programs, plugins", "dump1090, rs41mod / dfm09mod / m20mod (handler report at startup); --plugin KIND=PATH (any language, sdk/python). stdio, cleared env.", "LOCAL"),
-    (796, "Speech daemon", "local-voice (voiced) on this host's GPU, reached over a Unix socket: --stt-socket PATH. The alternative, another node's /stt, is on the right.", "LOCAL"),
+    (400, "zeta soapy-worker", "One child per --source-soapy ID=ARGS, spawned and respawned by the node; a driver crash faults the source, not the node. IQ comes back through a shared-memory ring.", "LOCAL"),
+    (598, "Programs, plugins", "A mode row's decoder (dump1090, rs41mod, dumpvdl2) or a handler beside it (onair-rx, ffmpeg); --plugin KIND=PATH (any language, sdk/python). stdio, cleared env.", "LOCAL"),
+    (796, "Speech daemon", "local-voice (voiced) on this host's GPU, reached over a Unix socket: --stt-socket PATH. The alternatives, another node's /stt or a Whisper server, are on the right.", "LOCAL"),
 ]
 KY, KH, KW = 346, 116, 194
 for x, t, b, w in kids:
     box(x, KY, KW, KH, t, b, w)
-for x, lab in ((400, "spawns; IQ back"), (598, "spawns; stdio"), (796, "wav in, text out")):
+for x, lab in ((400, "spawns; IQ by shm ring"), (598, "spawns; stdio"), (796, "wav in, text out")):
     line([(x + KW / 2, NY1), (x + KW / 2, KY)])
     text(x + KW / 2 + 6, NY1 + 32, lab, size=10)
 RY, RH = 504, 84
-box(400, RY, KW, RH, "HackRF, USRP B210", "USB on this host; libsoapysdr + driver modules; --cfg soapy build.", "LOCAL")
+box(400, RY, KW, RH, "USB radios", "HackRF, USRP B210, LimeSDR on this host; libsoapysdr + driver modules; --cfg soapy build. Rate and depth probed at open.", "LOCAL")
 line([(400 + KW / 2, KY + KH), (400 + KW / 2, RY)])
 text(400 + KW / 2 + 6, KY + KH + 26, "USB", size=10)
 box(598, RY, KW, RH, "SigMF files", "--source-file ID=PATH: a recording as a source (tests, demos); captures and bursts land in the state dir.", "LOCAL")
-box(796, RY, KW, RH, "Handlers on PATH", "apt install dump1090-fa, sonde-decoders: the operator installs them; zeta never fetches.", "LOCAL")
+box(796, RY, KW, RH, "Programs on PATH", "dump1090-fa, sonde-decoders, onair-rx, a vocoder: the operator installs or builds them; zeta never fetches.", "LOCAL")
 
 # --- right column ---------------------------------------------------------------
 RX, RW = 1110, 310
 services = [
     (128, 92, "LLM server", "Any OpenAI-compatible chat API (llama.cpp, vLLM, a gateway). Called by serve for POST /ask (--llm-url, --llm-model on serve) and by zeta ask from wherever it runs.", "EITHER"),
-    (236, 84, "ACMA licence register", "acma-local (github.com/ciphernaut/acma-local): the licence register in SQLite behind an MCP server, HTTP at /mcp. --knowledge-acma URL on the serving node; needs station set.", "EITHER"),
-    (336, 70, "SondeHub", "Internet. sink_sondehub PUTs sonde telemetry only once a callsign is given.", "REMOTE"),
+    (236, 100, "ACMA licence register", "acma-local (github.com/ciphernaut/acma-local): the licence register in SQLite behind an MCP server, HTTP at /mcp. --knowledge-acma URL on the serving node; needs station set. Its queries are data (--registers-dir).", "EITHER"),
+    (344, 66, "SondeHub", "Internet. sink_sondehub PUTs sonde telemetry only once a callsign is given.", "REMOTE"),
 ]
 for y, h, t, b, w in services:
     box(RX, y, RW, h, t, b, w)
@@ -146,8 +146,8 @@ line([(NX1, 174), (RX, 174)])
 text((NX1 + RX) / 2, 168, "HTTP chat + tools", size=10, anchor="middle")
 line([(NX1, 278), (RX, 278)])
 text((NX1 + RX) / 2, 272, "MCP over HTTP", size=10, anchor="middle")
-line([(NX1, 250), (RX, 360)])
-text(1104, 376, "HTTPS PUT", size=10, anchor="end")
+line([(NX1, 250), (RX, 372)])
+text(1104, 388, "HTTPS PUT", size=10, anchor="end")
 # zeta ask's own wire to the LLM, over the top
 line([(CL_X, 510), (10, 510), (10, 112), (RX + RW / 2, 112), (RX + RW / 2, 128)], dash=True)
 text(700, 108, "zeta ask: its own HTTP chat + tools to the LLM (--llm-url), wherever it runs", size=10, anchor="middle", italic=True)
@@ -156,8 +156,8 @@ box(RX, 420, RW, 80, "Speech on another host", "--stt-node URL (a node's POST /s
 line([(NX1, 286), (RX, 460)])
 text(RX, 520, "REMOTE RADIOS (IQ in, tune out)", size=10.5, bold=True, op=0.7)
 radios = [
-    (530, 70, "KiwiSDR", "--source-kiwi ID=HOST:PORT: websocket over the internet; 0-30 MHz, 12 kHz, limited slots.", "REMOTE"),
-    (610, 80, "Another ZetaSDR node", "--source-node ID=SRC@URL (secret ZETA_NODE_SECRET_<ID>): HTTP + ws, IQ as VRT; 250 kHz unless widened. A Pi at the antenna.", "REMOTE"),
+    (530, 74, "KiwiSDR", "--source-kiwi ID=HOST:PORT: websocket over the internet; 0-30 MHz, 12 kHz, limited slots. Its waterfall sweeps for a scan.", "REMOTE"),
+    (610, 86, "Another ZetaSDR node", "--source-node ID=SRC@URL (secret ZETA_NODE_SECRET_<ID>): HTTP + ws, IQ as VRT; 250 kHz unless widened. A Pi with a LimeSDR at the antenna.", "REMOTE"),
     (700, 62, "VRT sender", "--source-vrt ID=udp://ADDR:PORT: VITA 49.2 over UDP, a LAN address.", "REMOTE"),
 ]
 for y, h, t, b, w in radios:
@@ -166,7 +166,7 @@ for y, h, t, b, w in radios:
 text(1420, 778, "To use a USB radio on another host, run a node there and attach it with --source-node.", size=10, anchor="end", italic=True, op=0.8)
 
 svg = [f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {H}" width="{W}" height="{H}" role="img" '
-       f'aria-label="ZetaSDR mudmap: clients on the left reach one node over HTTP; on the node\'s host sit the Soapy worker and USB radios, decoder programs, plugins and the speech daemon; to the right the LLM, the ACMA register, SondeHub and the remote radios." '
+       f'aria-label="ZetaSDR mudmap: clients on the left reach one node over HTTP; on the node\'s host sit the Soapy worker and USB radios, decoder and handler programs, plugins and the speech daemon; to the right the LLM, the ACMA register, SondeHub and the remote radios." '
        f'font-family="{FONT}" fill="currentColor" style="color:#1b1f24">',
        '<defs>',
        '<marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="currentColor"/></marker>',
@@ -196,16 +196,16 @@ panel(R0, R1, "B. An external coding agent: the agent runs the loop", "four door
 
 # A
 box(40, 110, 640, 54, "Operator", "types a request in the page's agent pane, or runs zeta ask \"REQUEST\" (stdin works: a voice transcript piped in).")
-box(40, 196, 350, 150, "zeta-agent: the tool loop",
-    "Runs inside zeta serve for POST /ask, inside the zeta process for zeta ask. Builds the tool list and guide from the schema and OPERATING.md, sends them with the transcript, executes each call it gets back, appends the result, repeats up to max_turns (1-32, default 8). Results trimmed for a small model. Asked from the page (page_tools) it also offers view_set, answered by the loop and applied by the page, never the node.", "EITHER", size=10.2)
+box(40, 196, 350, 162, "zeta-agent: the tool loop",
+    "Runs inside zeta serve for POST /ask, inside the zeta process for zeta ask. Builds the tool list and guide from the schema and OPERATING.md, sends them with the transcript, executes each call it gets back, appends the result, repeats up to max_turns (1-32, default 8), each turn within a token budget (--llm-max-tokens, 4096). Results trimmed for a small model. It names the run's default radio and completes a set_start's roles. Asked from the page (page_tools) it also offers view_set, answered by the loop and applied by the page, never the node.", "EITHER", size=10.2)
 box(480, 196, 200, 150, "LLM server",
     "Any OpenAI-compatible server (llama.cpp, vLLM, a gateway). Sees text only: never the node, the secret or the radios. Answers one tool call per turn, or the final prose.", "EITHER", size=10.2)
 line([(390, 236), (480, 236)]); text(435, 229, "tools, transcript", size=9.5, anchor="middle")
 line([(480, 300), (390, 300)]); text(435, 315, "one tool call", size=9.5, anchor="middle")
 line([(215, 164), (215, 196)])
 box(40, 376, 640, 96, "The allowance gate (in the loop, before the node)",
-    "job_stop, jobs_stop, a non-empty replace and capture_delete come back to the model as not_allowed unless the run allows them (allow.stop_jobs / replace / delete_captures, zeta ask --allow-stop / --allow-replace / --allow-delete); jobs this run started itself may be stopped. Code enforces it, not the prompt.", size=10.2)
-line([(215, 346), (215, 376)])
+    "job_stop, jobs_stop, a non-empty replace, a widen, capture_delete, packets_delete and a signature decision come back to the model as not_allowed unless the run allows them (allow.stop_jobs / replace / delete_captures / accept_signatures; zeta ask --allow-stop / --allow-replace / --allow-delete / --allow-signatures); jobs this run started itself may be stopped. Under the focus policy a radio op off the default radio is refused too. Code enforces it, not the prompt.", size=10.2)
+line([(215, 358), (215, 376)])
 
 # B
 box(760, 110, 640, 54, "Operator", "asks in a terminal or IDE session; approves the agent's tool calls by its own permission settings.")
@@ -229,7 +229,7 @@ line([(834, 346), (834, DY)]); line([(998, 346), (998, DY)])
 line([(1100, 346), (1100, 361), (1326, 361), (1326, DY)]); line([(1162, 361), (1162, DY)])
 
 # shared node
-box(20, 556, 1400, 92, "zeta serve: Node::apply(op), the same 36 ops for every route",
+box(20, 556, 1400, 92, "zeta serve: Node::apply(op), the same typed operations for every route",
     "A arrives in-process: POST /ask logs ops as transport agent; zeta ask logs local (one-shot) or http (with --node), not agent. "
     "B's doors 1-3 arrive over HTTP /op and log http (ui when the caller sends X-Zeta-Client: ui, a label it chooses, not a credential): the log cannot tell a coding agent from curl, nor which request caused a call. Door 4 runs path A inside the node, gate included. "
     "Over HTTP the bearer is the whole of the authority: no gate refuses a job_stop or replace sent through doors 1-3. The guide's rules (stop only what the request names or you started) bind B only as instructions it follows, and the operator's approval of its tool calls.", "LOCAL", size=10.5, strong=True)
@@ -250,8 +250,8 @@ AGENT_TABLE = [
     ("Which model", "the one at <code>--llm-url</code> (any OpenAI-compatible server)", "the agent's own: a hosted API or a local model"),
     ("What the model sees", "the tool list, the guide and trimmed results; never the node or the secret", "full results, the repo, the shell: whatever the agent's permissions allow"),
     ("How calls reach the node", "in-process executor (HTTP when <code>zeta ask --node</code>)", "<code>zeta-mcp</code>, the CLI or raw HTTP/ws: <code>POST /op</code> with the bearer; or <code>POST /ask</code>, which hands the request to path A"),
-    ("What can refuse a stop or replace", "the allowance gate in code: <code>not_allowed</code> unless the run allows it", "through <code>/op</code>, nothing in the node: the guide's rules and the operator's approval of tool calls; through <code>/ask</code>, the gate"),
-    ("Budget", "<code>max_turns</code> 1-32 (default 8), one call per turn; bulk ops (<code>plan_start</code>, <code>jobs_stop</code>) exist for it", "the agent's own; it can make hundreds of calls"),
+    ("What can refuse a stop or replace", "the allowance gate in code: <code>not_allowed</code> unless the run allows it; under the <code>focus</code> radio policy, a radio op off the default radio", "through <code>/op</code>, nothing in the node: the guide's rules and the operator's approval of tool calls; through <code>/ask</code>, the gate"),
+    ("Budget", "<code>max_turns</code> 1-32 (default 8) and <code>--llm-max-tokens</code> (4096) a turn; bulk ops (<code>plan_start</code>, <code>set_start</code>, <code>jobs_stop</code>) exist for it", "the agent's own; it can make hundreds of calls"),
     ("ops log <code>transport</code>", "<code>agent</code> (<code>/ask</code>); <code>local</code> or <code>http</code> (<code>zeta ask</code>)", "<code>http</code>, the same as any script (<code>ui</code> if it sends <code>X-Zeta-Client: ui</code>; <code>local</code> for a one-shot CLI; <code>agent</code> via <code>/ask</code>)"),
     ("Beyond the node", "only the operations, plus the asking tab's view settings (<code>view_set</code>, from the page only)", "code, builds, deploys, logs, other hosts"),
 ]
@@ -261,7 +261,7 @@ agent_rows = "\n".join(f"<tr><td>{a}</td><td>{b}</td><td>{c}</td></tr>" for a, b
 # (piece, wire, how it is wired, where)
 TABLE = [
     ("Browser page", "HTTP + ws to the node, bearer secret", "open <code>/ui/</code> on the node's <code>--listen</code> address", "EITHER"),
-    ("zeta CLI", "in-process, or HTTP to <code>--node URL</code>", "one-shot on the node's <code>--state-dir</code>, else <code>ZETA_NODE</code> + <code>ZETA_SECRET</code>; <code>ops tail</code>, <code>transcripts tail</code>, <code>modes check</code> and <code>soapy find</code> are local only", "EITHER"),
+    ("zeta CLI", "in-process, or HTTP to <code>--node URL</code>", "one-shot on the node's <code>--state-dir</code>, else <code>ZETA_NODE</code> + <code>ZETA_SECRET</code>; <code>ops tail</code>, <code>transcripts tail</code>, <code>events tail</code>, <code>modes check</code>, <code>registers check</code> and <code>soapy find</code> are local only", "EITHER"),
     ("zeta-mcp", "stdio to the MCP client, HTTP to the node", "register the command <code>zeta-mcp --node URL</code>, with <code>ZETA_SECRET</code> in its environment, in the agent's MCP configuration", "EITHER"),
     ("zeta ask", "HTTP to the LLM; in-process or HTTP to the node", "<code>--llm-url</code>, <code>--llm-model</code>; <code>--node URL</code> to drive a served node", "EITHER"),
     ("Agent in the node (<code>POST /ask</code>)", "the node calls the LLM over HTTP", "<code>zeta serve --listen … --llm-url URL --llm-model NAME</code>", "EITHER"),
@@ -269,14 +269,15 @@ TABLE = [
     ("ACMA register (<a href=\"https://github.com/ciphernaut/acma-local\">acma-local</a>)", "MCP over HTTP at <code>/mcp</code> (the node is the MCP client)", "<code>--knowledge-acma URL[,reach_km=N]</code> on the serving node, plus <code>station set</code>", "EITHER"),
     ("Speech daemon", "Unix socket", "<code>--stt-socket PATH</code> (default <code>$XDG_RUNTIME_DIR/voiced.sock</code>)", "LOCAL"),
     ("Speech on another node", "HTTP <code>POST /stt</code>", "<code>--stt-node URL</code>, secret in <code>ZETA_STT_NODE_SECRET</code>", "REMOTE"),
-    ("HackRF, B210 (SoapySDR)", "USB, through a <code>zeta soapy-worker</code> child", "<code>--source-soapy ID=driver=…,gain=N,ppm=N</code>; build with <code>--cfg soapy</code>", "LOCAL"),
+    ("Whisper server", "HTTP, multipart POST", "<code>--stt-url URL</code>, key in <code>ZETA_STT_URL_KEY</code>", "REMOTE"),
+    ("HackRF, B210, LimeSDR (SoapySDR)", "USB, through a <code>zeta soapy-worker</code> child and a shared-memory ring", "<code>--source-soapy ID=driver=…,gain=N,ppm=N,antenna=NAME</code>; build with <code>--cfg soapy</code>; <code>zeta source input</code> changes the receive port live", "LOCAL"),
     ("SigMF recording", "file", "<code>--source-file ID=PATH.sigmf-meta[,tune_min_hz=…,tune_max_hz=…]</code>", "LOCAL"),
     ("KiwiSDR", "websocket over the internet", "<code>--source-kiwi ID=HOST:PORT</code>, password in <code>ZETA_KIWI_PASSWORD_&lt;ID&gt;</code>", "REMOTE"),
     ("Another node's radio", "HTTP + ws, IQ as VRT", "<code>--source-node ID=SRC@URL[,max_bandwidth_hz=N]</code>, secret in <code>ZETA_NODE_SECRET_&lt;ID&gt;</code>", "REMOTE"),
     ("VRT sender", "VITA 49.2 over UDP", "<code>--source-vrt ID=udp://ADDR:PORT</code> (a LAN address)", "REMOTE"),
-    ("Decoder programs", "stdio child, cleared env", "installed on <code>PATH</code> (or <code>ZETA_HANDLER_&lt;PROGRAM&gt;</code>); the startup report names what is missing", "LOCAL"),
+    ("Decoder and handler programs", "stdio child, cleared env", "installed on <code>PATH</code> (or <code>ZETA_HANDLER_&lt;PROGRAM&gt;</code>); the startup report names what is missing; a handler file (<code>--handlers-dir</code>) adds a program to a mode, and the handler policy picks one", "LOCAL"),
     ("Plugins", "stdio child, cleared env", "<code>--plugin KIND=PATH</code>; <code>ZETA_PLUGIN_ENV_&lt;NAME&gt;</code> passes a variable", "LOCAL"),
-    ("Operator modes, themes", "files", "<code>--modes-dir</code>, <code>--themes-dir</code>", "LOCAL"),
+    ("Operator modes, handlers, sets, themes, register queries", "files", "<code>--modes-dir</code>, <code>--handlers-dir</code>, <code>--sets-dir</code>, <code>--themes-dir</code>, <code>--registers-dir</code>", "LOCAL"),
     ("SondeHub", "HTTPS PUT, outbound", "<code>sondehub: {callsign}</code> on a watch, or a <code>sink_sondehub</code> node", "REMOTE"),
 ]
 rows = "\n".join(f'<tr><td>{p}</td><td>{w}</td><td>{h}</td><td><span class="chip {where.lower()}">{where}</span></td></tr>' for p, w, h, where in TABLE)
@@ -311,7 +312,7 @@ ul {{ max-width: 1000px; }}
 <body>
 <main>
 <h1>ZetaSDR mudmap</h1>
-<p class="lede">The short version of the <a href="index.html">architecture map</a>: what plugs into a node, over which wire, set up by which flag, and whether it has to sit on the node's host. As of {AS_OF}. Generated by <code>docs/architecture/mudmap.py</code>.</p>
+<p class="lede">The short version of the <a href="index.html">architecture map</a>: what plugs into a node, over which wire, set up by which flag, and whether it has to sit on the node's host. As of {AS_OF}. Generated by <code>docs/architecture/mudmap.py</code>. For the picture without the flags, see <a href="overview.svg">the overview</a>.</p>
 <figure>
 {svg_text.replace('style="color:#1b1f24"', '')}
 </figure>

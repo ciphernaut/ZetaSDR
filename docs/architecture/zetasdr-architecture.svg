@@ -1,37 +1,37 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1660 2274.0" width="1660" height="2274.0" role="img" aria-label="ZetaSDR architecture: clients over transports over one core node that runs jobs as graphs of stages fed by sources, with external services beside it and planned work pencilled in." font-family="Inter, 'Segoe UI', Helvetica, Arial, sans-serif" fill="currentColor" style="color:#1b1f24">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1660 2843.0" width="1660" height="2843.0" role="img" aria-label="ZetaSDR architecture: clients over transports over one core node that runs jobs as graphs of stages fed by sources, with external services beside it and planned work pencilled in." font-family="Inter, 'Segoe UI', Helvetica, Arial, sans-serif" fill="currentColor" style="color:#1b1f24">
 <defs>
 <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="currentColor"/></marker>
 <marker id="arrow-start" viewBox="0 0 10 10" refX="1" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 10 0 L 0 5 L 10 10 z" fill="currentColor"/></marker>
 </defs>
-<rect x="0" y="0" width="1660" height="2274.0" fill="#fbfbf9"/>
+<rect x="0" y="0" width="1660" height="2843.0" fill="#fbfbf9"/>
 <text x="18" y="34" font-size="22" font-weight="800">ZetaSDR architecture</text>
-<text x="300" y="34" font-size="12" text-anchor="start" opacity="0.8">as it stands 2026-11-04, main a58389d, v0.1.0; plans 19.2 and 26 merged; planned work pencilled in amber</text>
+<text x="300" y="34" font-size="12" text-anchor="start" opacity="0.8">as it stands 2026-12-01, main 7a76815d, v0.2.0 plus unreleased work; planned work pencilled in amber</text>
 <rect x="18" y="48" width="26" height="12" rx="3" fill="currentColor" fill-opacity="0.07" stroke="currentColor" stroke-width="1.2"/>
-<text x="50" y="58" font-size="10.5" text-anchor="start" opacity="0.8">shipped (plans 1-24 and 26 merged; 19.3 and 25 not)</text>
+<text x="50" y="58" font-size="10.5" text-anchor="start" opacity="0.8">shipped (on main: v0.2.0 and the unreleased work)</text>
 <rect x="350" y="48" width="26" height="12" rx="3" fill="currentColor" fill-opacity="0.03" stroke="#b7791f" stroke-width="1.6" stroke-dasharray="6 4"/>
-<text x="382" y="58" font-size="10.5" text-anchor="start" opacity="0.8">planned (plan 19.3, the rtl_433 row, the rest of the UI wave, TODO gists)</text>
+<text x="382" y="58" font-size="10.5" text-anchor="start" opacity="0.8">planned (open in TODO.md and ROADMAP.md)</text>
 <circle cx="840" cy="54" r="9" fill="currentColor" fill-opacity="0.9"/>
 <text x="840" y="57.6" font-size="10.5" font-weight="700" text-anchor="middle" fill="#ffffff" stroke="none">n</text>
 <text x="854" y="58" font-size="10.5" text-anchor="start" opacity="0.8">see note n under the figure</text>
 <line x1="1010" y1="54" x2="1050" y2="54" stroke="currentColor" stroke-width="1.3" marker-end="url(#arrow)"/>
 <text x="1056" y="58" font-size="10.5" text-anchor="start" opacity="0.8">data or control flow (label says which)</text>
-<rect x="112" y="84" width="1544" height="399.0" rx="8" fill="currentColor" fill-opacity="0.025"/>
+<rect x="112" y="84" width="1544" height="529.0" rx="8" fill="currentColor" fill-opacity="0.025"/>
 <text x="18" y="100" font-size="10.5" font-weight="700" letter-spacing="0.12em" opacity="0.75">CLIENTS</text>
-<rect x="112" y="497.0" width="1544" height="139.0" rx="8" fill="currentColor" fill-opacity="0.025"/>
-<text x="18" y="513.0" font-size="10.5" font-weight="700" letter-spacing="0.12em" opacity="0.75">TRANSPORTS</text>
-<rect x="112" y="664.0" width="1544" height="639.0" rx="8" fill="currentColor" fill-opacity="0.025"/>
-<text x="18" y="680.0" font-size="10.5" font-weight="700" letter-spacing="0.12em" opacity="0.75">CORE NODE</text>
-<rect x="112" y="1331.0" width="1544" height="295.0" rx="8" fill="currentColor" fill-opacity="0.025"/>
-<text x="18" y="1347.0" font-size="10.5" font-weight="700" letter-spacing="0.12em" opacity="0.75">STAGES</text>
-<rect x="112" y="1654.0" width="1544" height="165.0" rx="8" fill="currentColor" fill-opacity="0.025"/>
-<text x="18" y="1670.0" font-size="10.5" font-weight="700" letter-spacing="0.12em" opacity="0.75">SOURCES</text>
-<rect x="112" y="1833.0" width="1544" height="113.0" rx="8" fill="currentColor" fill-opacity="0.025"/>
-<text x="18" y="1849.0" font-size="10.5" font-weight="700" letter-spacing="0.12em" opacity="0.75">RADIOS, FILES</text>
-<rect x="112" y="1964.0" width="1544" height="304.0" rx="8" fill="currentColor" fill-opacity="0.025"/>
-<text x="18" y="1980.0" font-size="10.5" font-weight="700" letter-spacing="0.12em" opacity="0.75">PLANNED</text>
-<rect x="1404" y="84" width="236" height="1735.0" rx="8" fill="none" stroke="currentColor" stroke-width="1" stroke-dasharray="2 4" opacity="0.6"/>
+<rect x="112" y="627.0" width="1544" height="139.0" rx="8" fill="currentColor" fill-opacity="0.025"/>
+<text x="18" y="643.0" font-size="10.5" font-weight="700" letter-spacing="0.12em" opacity="0.75">TRANSPORTS</text>
+<rect x="112" y="794.0" width="1544" height="925.0" rx="8" fill="currentColor" fill-opacity="0.025"/>
+<text x="18" y="810.0" font-size="10.5" font-weight="700" letter-spacing="0.12em" opacity="0.75">CORE NODE</text>
+<rect x="112" y="1747.0" width="1544" height="344.0" rx="8" fill="currentColor" fill-opacity="0.025"/>
+<text x="18" y="1763.0" font-size="10.5" font-weight="700" letter-spacing="0.12em" opacity="0.75">STAGES</text>
+<rect x="112" y="2119.0" width="1544" height="282.0" rx="8" fill="currentColor" fill-opacity="0.025"/>
+<text x="18" y="2135.0" font-size="10.5" font-weight="700" letter-spacing="0.12em" opacity="0.75">SOURCES</text>
+<rect x="112" y="2415.0" width="1544" height="113.0" rx="8" fill="currentColor" fill-opacity="0.025"/>
+<text x="18" y="2431.0" font-size="10.5" font-weight="700" letter-spacing="0.12em" opacity="0.75">RADIOS, FILES</text>
+<rect x="112" y="2546.0" width="1544" height="291.0" rx="8" fill="currentColor" fill-opacity="0.025"/>
+<text x="18" y="2562.0" font-size="10.5" font-weight="700" letter-spacing="0.12em" opacity="0.75">PLANNED</text>
+<rect x="1404" y="84" width="236" height="2317.0" rx="8" fill="none" stroke="currentColor" stroke-width="1" stroke-dasharray="2 4" opacity="0.6"/>
 <text x="1414" y="78" font-size="10.5" text-anchor="start" opacity="0.75" font-weight="700">OUTSIDE THE NODE: services it talks to</text>
-<rect x="130.0" y="98" width="220.4" height="371.0" rx="6" fill="currentColor" fill-opacity="0.07" stroke="currentColor" stroke-width="1.2"/>
+<rect x="130.0" y="98" width="220.4" height="501.0" rx="6" fill="currentColor" fill-opacity="0.07" stroke="currentColor" stroke-width="1.2"/>
 <text x="138.0" y="114" font-size="12.5" font-weight="700">zeta CLI</text>
 <text x="138.0" y="129" font-size="10.5">
 <tspan x="138.0" dy="0">crate zeta. zeta &lt;group&gt; &lt;verb&gt;</tspan>
@@ -39,39 +39,55 @@
 <tspan x="138.0" dy="13.0">in-process, applies one op, exits)</tspan>
 <tspan x="138.0" dy="13.0">or --node URL --secret against a</tspan>
 <tspan x="138.0" dy="13.0">serving node. zeta serve runs the</tspan>
-<tspan x="138.0" dy="13.0">node (--listen, --llm-*, --stt-*).</tspan>
-<tspan x="138.0" dy="13.0">Local-only: ops tail, transcripts</tspan>
-<tspan x="138.0" dy="13.0">tail, modes check, soapy find.</tspan>
-<tspan x="138.0" dy="13.0">--then-tail starts a job and tails</tspan>
-<tspan x="138.0" dy="13.0">it.</tspan>
+<tspan x="138.0" dy="13.0">node (--listen, --llm-*, --stt-*,</tspan>
+<tspan x="138.0" dy="13.0">the --source-* flags, and the</tspan>
+<tspan x="138.0" dy="13.0">operator's directories: --modes-dir,</tspan>
+<tspan x="138.0" dy="13.0">--handlers-dir, --sets-dir,</tspan>
+<tspan x="138.0" dy="13.0">--registers-dir, --themes-dir,</tspan>
+<tspan x="138.0" dy="13.0">--run-dir). Local-only: ops tail,</tspan>
+<tspan x="138.0" dy="13.0">transcripts tail, modes check,</tspan>
+<tspan x="138.0" dy="13.0">registers check, soapy find,</tspan>
+<tspan x="138.0" dy="13.0">operating-guide. --then-tail starts</tspan>
+<tspan x="138.0" dy="13.0">a job and tails it; stream save</tspan>
+<tspan x="138.0" dy="13.0">writes a video frame as a PNG.</tspan>
 </text>
 <circle cx="130.0" cy="98" r="9" fill="currentColor" fill-opacity="0.9"/>
 <text x="130.0" y="101.6" font-size="10.5" font-weight="700" text-anchor="middle" fill="#ffffff" stroke="none">1</text>
-<rect x="366.4" y="98" width="220.4" height="371.0" rx="6" fill="currentColor" fill-opacity="0.07" stroke="currentColor" stroke-width="1.2"/>
+<rect x="366.4" y="98" width="220.4" height="501.0" rx="6" fill="currentColor" fill-opacity="0.07" stroke="currentColor" stroke-width="1.2"/>
 <text x="374.4" y="114" font-size="12.5" font-weight="700">Web UI</text>
 <text x="374.4" y="129" font-size="10.5">
 <tspan x="374.4" dy="0">crate zeta-ui: plain JS embedded in</tspan>
-<tspan x="374.4" dy="13.0">the binary, served at /ui/.</tspan>
-<tspan x="374.4" dy="13.0">Waterfall (fine capture + coarse</tspan>
-<tspan x="374.4" dy="13.0">scan layer, blank under a mask),</tspan>
-<tspan x="374.4" dy="13.0">ribbons, job list, graph view, map</tspan>
-<tspan x="374.4" dy="13.0">(vendored Leaflet), channel-plan</tspan>
-<tspan x="374.4" dy="13.0">axis, Ctrl-K command line,</tspan>
-<tspan x="374.4" dy="13.0">microphone to /stt. A boxed demod is</tspan>
-<tspan x="374.4" dy="13.0">fitted to the measured signal first;</tspan>
-<tspan x="374.4" dy="13.0">outlines drag to retune (job_retune)</tspan>
-<tspan x="374.4" dy="13.0">and have a menu (Fit, widths, Stop);</tspan>
-<tspan x="374.4" dy="13.0">job tags link to the rows. Its own</tspan>
-<tspan x="374.4" dy="13.0">spectrum job is elastic. Listen to</tspan>
-<tspan x="374.4" dy="13.0">all plays a mix; a speaking channel</tspan>
-<tspan x="374.4" dy="13.0">lights up. A pane strip under the</tspan>
-<tspan x="374.4" dy="13.0">waterfall holds Subjects (one row</tspan>
-<tspan x="374.4" dy="13.0">per aircraft, sonde or station; the</tspan>
-<tspan x="374.4" dy="13.0">map tracks each), Explore (burst</tspan>
-<tspan x="374.4" dy="13.0">captures: What is this, Download,</tspan>
-<tspan x="374.4" dy="13.0">Work the bits) and Bits (hex rows,</tspan>
-<tspan x="374.4" dy="13.0">sync hits, hypotheses with Try, the</tspan>
-<tspan x="374.4" dy="13.0">eye, the clock). Themes are folders</tspan>
+<tspan x="374.4" dy="13.0">the binary, served at /ui/. A tab</tspan>
+<tspan x="374.4" dy="13.0">per radio with its health figures</tspan>
+<tspan x="374.4" dy="13.0">and an Input group. Waterfall (fine</tspan>
+<tspan x="374.4" dy="13.0">capture + coarse scan layer, blank</tspan>
+<tspan x="374.4" dy="13.0">under a mask; a KiwiSDR's own sweep</tspan>
+<tspan x="374.4" dy="13.0">live on its tab), ribbons, the rail</tspan>
+<tspan x="374.4" dy="13.0">of job tags, job list, graph view,</tspan>
+<tspan x="374.4" dy="13.0">channel-plan axis, Ctrl-K command</tspan>
+<tspan x="374.4" dy="13.0">line, microphone to /stt. Events</tspan>
+<tspan x="374.4" dy="13.0">arrive on one feed per source. The</tspan>
+<tspan x="374.4" dy="13.0">box menu's first entry is the node's</tspan>
+<tspan x="374.4" dy="13.0">choice for the box; its Decode</tspan>
+<tspan x="374.4" dy="13.0">entries are greyed with the row's</tspan>
+<tspan x="374.4" dy="13.0">reason when nothing can run them. A</tspan>
+<tspan x="374.4" dy="13.0">boxed demod is fitted to the</tspan>
+<tspan x="374.4" dy="13.0">measured signal; outlines drag to</tspan>
+<tspan x="374.4" dy="13.0">retune (job_retune). Listen to all</tspan>
+<tspan x="374.4" dy="13.0">plays a mix; a speaking channel</tspan>
+<tspan x="374.4" dy="13.0">lights up. Panes: Subjects (one row</tspan>
+<tspan x="374.4" dy="13.0">per aircraft, ship, sonde or</tspan>
+<tspan x="374.4" dy="13.0">station), Map (vendored Leaflet,</tspan>
+<tspan x="374.4" dy="13.0">tiles from five providers, tracks,</tspan>
+<tspan x="374.4" dy="13.0">the register's origins), Explore</tspan>
+<tspan x="374.4" dy="13.0">(burst captures: What is this,</tspan>
+<tspan x="374.4" dy="13.0">Download, Send to; signatures to</tspan>
+<tspan x="374.4" dy="13.0">accept; packet captures to</tspan>
+<tspan x="374.4" dy="13.0">download), Bits (hex rows, sync</tspan>
+<tspan x="374.4" dy="13.0">hits, hypotheses, the eye, the</tspan>
+<tspan x="374.4" dy="13.0">clock) and Video (analog video and a</tspan>
+<tspan x="374.4" dy="13.0">multiplex's services; thumbnails on</tspan>
+<tspan x="374.4" dy="13.0">the job tags). Themes are folders</tspan>
 <tspan x="374.4" dy="13.0">(console default, plain, cyberpunk,</tspan>
 <tspan x="374.4" dy="13.0">terminal, psytrance, vibecoder, the</tspan>
 <tspan x="374.4" dy="13.0">operator's own) served at</tspan>
@@ -80,18 +96,19 @@
 <circle cx="366.4" cy="98" r="9" fill="currentColor" fill-opacity="0.9"/>
 <text x="366.4" y="101.6" font-size="10.5" font-weight="700" text-anchor="middle" fill="#ffffff" stroke="none">10</text>
 <circle cx="433.4" cy="98" r="9" fill="currentColor" fill-opacity="0.9"/>
-<text x="433.4" y="101.6" font-size="10.5" font-weight="700" text-anchor="middle" fill="#ffffff" stroke="none">18</text>
+<text x="433.4" y="101.6" font-size="10.5" font-weight="700" text-anchor="middle" fill="#ffffff" stroke="none">16</text>
 <circle cx="455.4" cy="98" r="9" fill="currentColor" fill-opacity="0.9"/>
-<text x="455.4" y="101.6" font-size="10.5" font-weight="700" text-anchor="middle" fill="#ffffff" stroke="none">20</text>
-<rect x="602.8" y="98" width="220.4" height="371.0" rx="6" fill="currentColor" fill-opacity="0.07" stroke="currentColor" stroke-width="1.2"/>
+<text x="455.4" y="101.6" font-size="10.5" font-weight="700" text-anchor="middle" fill="#ffffff" stroke="none">17</text>
+<rect x="602.8" y="98" width="220.4" height="501.0" rx="6" fill="currentColor" fill-opacity="0.07" stroke="currentColor" stroke-width="1.2"/>
 <text x="610.8" y="114" font-size="12.5" font-weight="700">MCP server</text>
 <text x="610.8" y="129" font-size="10.5">
 <tspan x="610.8" dy="0">crate zeta-mcp: zeta-mcp --node URL.</tspan>
 <tspan x="610.8" dy="13.0">One MCP tool per operation,</tspan>
-<tspan x="610.8" dy="13.0">generated from the schema; tool text</tspan>
-<tspan x="610.8" dy="13.0">from OPERATING.md.</tspan>
+<tspan x="610.8" dy="13.0">generated from the schema; the</tspan>
+<tspan x="610.8" dy="13.0">operating guide (OPERATING.md) is</tspan>
+<tspan x="610.8" dy="13.0">the resource zeta://operating-guide.</tspan>
 </text>
-<rect x="839.2" y="98" width="220.4" height="371.0" rx="6" fill="currentColor" fill-opacity="0.07" stroke="currentColor" stroke-width="1.2"/>
+<rect x="839.2" y="98" width="220.4" height="501.0" rx="6" fill="currentColor" fill-opacity="0.07" stroke="currentColor" stroke-width="1.2"/>
 <text x="847.2" y="114" font-size="12.5" font-weight="700">Python SDK and scripts</text>
 <text x="847.2" y="129" font-size="10.5">
 <tspan x="847.2" dy="0">sdk/python zeta_plugin (plugin</tspan>
@@ -101,62 +118,79 @@
 <tspan x="847.2" dy="13.0">channels; gain.py;</tspan>
 <tspan x="847.2" dy="13.0">stt_daemon_stub.py;</tspan>
 <tspan x="847.2" dy="13.0">separate_stub.py), skills/zetasdr</tspan>
-<tspan x="847.2" dy="13.0">(the agent skill), deploy/pi</tspan>
-<tspan x="847.2" dy="13.0">(systemd unit, Pi build).</tspan>
+<tspan x="847.2" dy="13.0">(the agent skill, generated),</tspan>
+<tspan x="847.2" dy="13.0">deploy/pi (systemd unit, Pi build),</tspan>
+<tspan x="847.2" dy="13.0">tools/install-vocoders.sh (builds</tspan>
+<tspan x="847.2" dy="13.0">zeta-mbe on the operator's machine),</tspan>
+<tspan x="847.2" dy="13.0">docs/wireshark/zetasdr.lua (a</tspan>
+<tspan x="847.2" dy="13.0">dissector for the node's Mode S</tspan>
+<tspan x="847.2" dy="13.0">packets).</tspan>
 </text>
-<rect x="1075.6" y="98" width="220.4" height="371.0" rx="6" fill="currentColor" fill-opacity="0.07" stroke="currentColor" stroke-width="1.2"/>
+<rect x="1075.6" y="98" width="220.4" height="501.0" rx="6" fill="currentColor" fill-opacity="0.07" stroke="currentColor" stroke-width="1.2"/>
 <text x="1083.6" y="114" font-size="12.5" font-weight="700">Agent</text>
 <text x="1083.6" y="129" font-size="10.5">
 <tspan x="1083.6" dy="0">crate zeta-agent: zeta ask "REQUEST"</tspan>
 <tspan x="1083.6" dy="13.0">and POST /ask. OpenAI-compatible</tspan>
 <tspan x="1083.6" dy="13.0">tool-calling loop over the operation</tspan>
-<tspan x="1083.6" dy="13.0">set; refuses stops and replace</tspan>
-<tspan x="1083.6" dy="13.0">unless the run allows them; tools</tspan>
-<tspan x="1083.6" dy="13.0">and guide generated from</tspan>
-<tspan x="1083.6" dy="13.0">OPERATING.md; its calls appear on</tspan>
-<tspan x="1083.6" dy="13.0">the ops stream as transport agent.</tspan>
-<tspan x="1083.6" dy="13.0">Asked from the page (page_tools), it</tspan>
-<tspan x="1083.6" dy="13.0">also has view_set for that tab's</tspan>
-<tspan x="1083.6" dy="13.0">view settings, applied by the page,</tspan>
-<tspan x="1083.6" dy="13.0">never by the node.</tspan>
+<tspan x="1083.6" dy="13.0">set; tools and guide from</tspan>
+<tspan x="1083.6" dy="13.0">OPERATING.md. A radio selection</tspan>
+<tspan x="1083.6" dy="13.0">policy (focus by default: the page's</tspan>
+<tspan x="1083.6" dy="13.0">shown radio, else stop and ask;</tspan>
+<tspan x="1083.6" dy="13.0">focus-fallback, free-first, ask)</tspan>
+<tspan x="1083.6" dy="13.0">picks the radio for a request that</tspan>
+<tspan x="1083.6" dy="13.0">names none and checks each</tspan>
+<tspan x="1083.6" dy="13.0">radio-taking call. Refuses stops,</tspan>
+<tspan x="1083.6" dy="13.0">replace, capture and packet deletes</tspan>
+<tspan x="1083.6" dy="13.0">and signature decisions unless the</tspan>
+<tspan x="1083.6" dy="13.0">run allows them. Completes a</tspan>
+<tspan x="1083.6" dy="13.0">set_start with the set's roles and</tspan>
+<tspan x="1083.6" dy="13.0">prefer. A tool call cut off at the</tspan>
+<tspan x="1083.6" dy="13.0">turn's token budget</tspan>
+<tspan x="1083.6" dy="13.0">(--llm-max-tokens) ends the run</tspan>
+<tspan x="1083.6" dy="13.0">saying so. Its calls appear on the</tspan>
+<tspan x="1083.6" dy="13.0">ops stream. Asked from the page</tspan>
+<tspan x="1083.6" dy="13.0">(page_tools), it also has view_set</tspan>
+<tspan x="1083.6" dy="13.0">for that tab's view settings,</tspan>
+<tspan x="1083.6" dy="13.0">applied by the page, never by the</tspan>
+<tspan x="1083.6" dy="13.0">node.</tspan>
 </text>
 <circle cx="1075.6" cy="98" r="9" fill="currentColor" fill-opacity="0.9"/>
-<text x="1075.6" y="101.6" font-size="10.5" font-weight="700" text-anchor="middle" fill="#ffffff" stroke="none">16</text>
-<rect x="1414" y="98" width="216" height="371.0" rx="6" fill="currentColor" fill-opacity="0.07" stroke="currentColor" stroke-width="1.2"/>
+<text x="1075.6" y="101.6" font-size="10.5" font-weight="700" text-anchor="middle" fill="#ffffff" stroke="none">19</text>
+<rect x="1414" y="98" width="216" height="501.0" rx="6" fill="currentColor" fill-opacity="0.07" stroke="currentColor" stroke-width="1.2"/>
 <text x="1422" y="114" font-size="12.5" font-weight="700">LLM server</text>
 <text x="1422" y="129" font-size="10.5">
 <tspan x="1422" dy="0">OpenAI-compatible chat API (e.g.</tspan>
 <tspan x="1422" dy="13.0">llama.cpp or vLLM), on the node's</tspan>
 <tspan x="1422" dy="13.0">host or another. The agent sends</tspan>
 <tspan x="1422" dy="13.0">the tool list and the transcript;</tspan>
-<tspan x="1422" dy="13.0">thinking off, token budget,</tspan>
-<tspan x="1422" dy="13.0">prose-answer detection.</tspan>
+<tspan x="1422" dy="13.0">thinking off, a token budget per</tspan>
+<tspan x="1422" dy="13.0">turn, prose-answer detection.</tspan>
 </text>
-<line x1="240.2" y1="469.0" x2="240.2" y2="511.0" stroke="currentColor" stroke-width="1.3" marker-end="url(#arrow)"/>
-<text x="246.2" y="503.0" font-size="10" text-anchor="start" opacity="0.85">in-process or HTTP</text>
-<line x1="476.59999999999997" y1="469.0" x2="476.59999999999997" y2="511.0" stroke="currentColor" stroke-width="1.3" marker-end="url(#arrow)"/>
-<text x="482.59999999999997" y="503.0" font-size="10" text-anchor="start" opacity="0.85">HTTP + ws</text>
-<line x1="713.0" y1="469.0" x2="713.0" y2="511.0" stroke="currentColor" stroke-width="1.3" marker-end="url(#arrow)"/>
-<text x="719.0" y="503.0" font-size="10" text-anchor="start" opacity="0.85">HTTP</text>
-<line x1="949.4000000000001" y1="469.0" x2="949.4000000000001" y2="511.0" stroke="currentColor" stroke-width="1.3" marker-end="url(#arrow)"/>
-<text x="955.4000000000001" y="503.0" font-size="10" text-anchor="start" opacity="0.85">HTTP</text>
-<line x1="1185.8" y1="469.0" x2="1185.8" y2="511.0" stroke="currentColor" stroke-width="1.3" marker-end="url(#arrow)"/>
-<text x="1191.8" y="503.0" font-size="10" text-anchor="start" opacity="0.85">HTTP, or in-process via /ask</text>
+<line x1="240.2" y1="599.0" x2="240.2" y2="641.0" stroke="currentColor" stroke-width="1.3" marker-end="url(#arrow)"/>
+<text x="246.2" y="633.0" font-size="10" text-anchor="start" opacity="0.85">in-process or HTTP</text>
+<line x1="476.59999999999997" y1="599.0" x2="476.59999999999997" y2="641.0" stroke="currentColor" stroke-width="1.3" marker-end="url(#arrow)"/>
+<text x="482.59999999999997" y="633.0" font-size="10" text-anchor="start" opacity="0.85">HTTP + ws</text>
+<line x1="713.0" y1="599.0" x2="713.0" y2="641.0" stroke="currentColor" stroke-width="1.3" marker-end="url(#arrow)"/>
+<text x="719.0" y="633.0" font-size="10" text-anchor="start" opacity="0.85">HTTP</text>
+<line x1="949.4000000000001" y1="599.0" x2="949.4000000000001" y2="641.0" stroke="currentColor" stroke-width="1.3" marker-end="url(#arrow)"/>
+<text x="955.4000000000001" y="633.0" font-size="10" text-anchor="start" opacity="0.85">HTTP</text>
+<line x1="1185.8" y1="599.0" x2="1185.8" y2="641.0" stroke="currentColor" stroke-width="1.3" marker-end="url(#arrow)"/>
+<text x="1191.8" y="633.0" font-size="10" text-anchor="start" opacity="0.85">HTTP, or in-process via /ask</text>
 <line x1="1296.0" y1="138" x2="1414" y2="138" stroke="currentColor" stroke-width="1.3" marker-end="url(#arrow)"/>
 <text x="1355.0" y="132" font-size="10" text-anchor="middle" opacity="0.85">chat + tool calls</text>
-<rect x="130" y="511.0" width="862.84" height="111.0" rx="6" fill="currentColor" fill-opacity="0.07" stroke="currentColor" stroke-width="1.2"/>
-<text x="138" y="527.0" font-size="12.5" font-weight="700">zeta-ws: HTTP + WebSocket, bearer secret on every route</text>
-<text x="138" y="542.0" font-size="10.5">
-<tspan x="138" dy="0">POST /op (one operation, 30 s cap) · GET /schema · GET /health (build, uptime, stages_running) · GET /streams · ws /stream/{id} (text frames;</tspan>
-<tspan x="138" dy="13.0">?format=binary ships IQ as VRT) · GET /streams/{id}/tail · POST /ask (agent) · POST /stt, GET /stt/languages (speech) · GET</tspan>
-<tspan x="138" dy="13.0">/captures/&lt;id&gt;.sigmf-meta|-data · GET /operating-guide · /ui/ and /ui/themes/&lt;id&gt;/ (no bearer for a ready theme's files). Routes: http.rs, stream.rs,</tspan>
-<tspan x="138" dy="13.0">ask.rs, stt.rs, ui.rs, auth.rs.</tspan>
+<rect x="130" y="641.0" width="862.84" height="111.0" rx="6" fill="currentColor" fill-opacity="0.07" stroke="currentColor" stroke-width="1.2"/>
+<text x="138" y="657.0" font-size="12.5" font-weight="700">zeta-ws: HTTP + WebSocket, bearer secret on every API route</text>
+<text x="138" y="672.0" font-size="10.5">
+<tspan x="138" dy="0">POST /op (one operation) · GET /schema · GET /health (stages_running among its figures) · GET /streams · ws /stream/{id} (text frames; ?format=binary</tspan>
+<tspan x="138" dy="13.0">ships IQ as VRT and video as PNG, JPEG or fragmented MP4, &amp;video=smooth|sharp|thumb) · GET /streams/{id}/tail · POST /ask (agent) · POST /stt, GET</tspan>
+<tspan x="138" dy="13.0">/stt/languages (speech) · GET /captures/&lt;id&gt;.sigmf-meta|.sigmf-data|.pcapng · GET /operating-guide (and /agents-md, its older path) · /, /ui/ and</tspan>
+<tspan x="138" dy="13.0">/ui/themes/&lt;id&gt;/ (the page's files, no bearer). Routes: http.rs, stream.rs, ask.rs, stt.rs, captures.rs, ui.rs, auth.rs.</tspan>
 </text>
-<circle cx="130" cy="511.0" r="9" fill="currentColor" fill-opacity="0.9"/>
-<text x="130" y="514.6" font-size="10.5" font-weight="700" text-anchor="middle" fill="#ffffff" stroke="none">1</text>
-<rect x="1008.84" y="511.0" width="287.15999999999997" height="111.0" rx="6" fill="currentColor" fill-opacity="0.07" stroke="currentColor" stroke-width="1.2"/>
-<text x="1016.84" y="527.0" font-size="12.5" font-weight="700">zeta-client</text>
-<text x="1016.84" y="542.0" font-size="10.5">
+<circle cx="130" cy="641.0" r="9" fill="currentColor" fill-opacity="0.9"/>
+<text x="130" y="644.6" font-size="10.5" font-weight="700" text-anchor="middle" fill="#ffffff" stroke="none">1</text>
+<rect x="1008.84" y="641.0" width="287.15999999999997" height="111.0" rx="6" fill="currentColor" fill-opacity="0.07" stroke="currentColor" stroke-width="1.2"/>
+<text x="1016.84" y="657.0" font-size="12.5" font-weight="700">zeta-client</text>
+<text x="1016.84" y="672.0" font-size="10.5">
 <tspan x="1016.84" dy="0">Typed client of a node: remote.rs (HTTP), ws.rs</tspan>
 <tspan x="1016.84" dy="13.0">(streams), tools.rs and guide.rs (tool list and</tspan>
 <tspan x="1016.84" dy="13.0">guide text shared by the CLI, MCP and agent).</tspan>
@@ -164,9 +198,9 @@
 <tspan x="1016.84" dy="13.0">Node::apply in-process; serve.lock keeps</tspan>
 <tspan x="1016.84" dy="13.0">mutating one-shots off a served state dir.</tspan>
 </text>
-<rect x="1414" y="511.0" width="216" height="111.0" rx="6" fill="currentColor" fill-opacity="0.07" stroke="currentColor" stroke-width="1.2"/>
-<text x="1422" y="527.0" font-size="12.5" font-weight="700">Other ZetaSDR nodes</text>
-<text x="1422" y="542.0" font-size="10.5">
+<rect x="1414" y="641.0" width="216" height="111.0" rx="6" fill="currentColor" fill-opacity="0.07" stroke="currentColor" stroke-width="1.2"/>
+<text x="1422" y="657.0" font-size="12.5" font-weight="700">Other ZetaSDR nodes</text>
+<text x="1422" y="672.0" font-size="10.5">
 <tspan x="1422" dy="0">Federation peers: a node is a</tspan>
 <tspan x="1422" dy="13.0">source for another (--source-node),</tspan>
 <tspan x="1422" dy="13.0">forwards speech (--stt-node,</tspan>
@@ -174,258 +208,352 @@
 <tspan x="1422" dy="13.0">driven with --node. One secret per</tspan>
 <tspan x="1422" dy="13.0">node.</tspan>
 </text>
-<circle cx="1414" cy="511.0" r="9" fill="currentColor" fill-opacity="0.9"/>
-<text x="1414" y="514.6" font-size="10.5" font-weight="700" text-anchor="middle" fill="#ffffff" stroke="none">7</text>
-<line x1="1296" y1="551.0" x2="1414" y2="551.0" stroke="currentColor" stroke-width="1.3" marker-end="url(#arrow)" marker-start="url(#arrow-start)"/>
-<text x="1355.0" y="545.0" font-size="10" text-anchor="middle" opacity="0.85">HTTP + ws, both ways</text>
-<rect x="130" y="678.0" width="1166" height="611.0" rx="8" fill="none" stroke="currentColor" stroke-width="1.6"/>
-<text x="140" y="697.0" font-size="13" font-weight="800">zeta-core: the node (one process, one state dir: jobs, captures, pins, gain, ops.log, transcripts.log)</text>
-<text x="1286" y="697.0" font-size="10.5" text-anchor="end" opacity="0.8">every transport ends in Node::apply(op)</text>
-<line x1="580" y1="622.0" x2="580" y2="678.0" stroke="currentColor" stroke-width="1.3" marker-end="url(#arrow)"/>
-<text x="588" y="668.0" font-size="10" text-anchor="start" opacity="0.85">Node::apply(op); results back; frames out on streams</text>
-<rect x="142.0" y="708.0" width="273.5" height="176.0" rx="6" fill="currentColor" fill-opacity="0.07" stroke="currentColor" stroke-width="1.2"/>
-<text x="150.0" y="724.0" font-size="12.5" font-weight="700">Operation set</text>
-<text x="150.0" y="739.0" font-size="10.5">
-<tspan x="150.0" dy="0">ops.rs: 36 typed ops (source_*, job_* with</tspan>
-<tspan x="150.0" dy="13.0">job_retune, jobs_stop, plan_start, mix_start,</tspan>
-<tspan x="150.0" dy="13.0">stream_*, graph_get/put/start, bits_start,</tspan>
-<tspan x="150.0" dy="13.0">iq_read, classify, knowledge_lookup,</tspan>
-<tspan x="150.0" dy="13.0">channel_plans, modes_*, themes_list,</tspan>
-<tspan x="150.0" dy="13.0">station_set/get/clear,</tspan>
-<tspan x="150.0" dy="13.0">capture_list/show/classify/delete, schema).</tspan>
-<tspan x="150.0" dy="13.0">JSON schema; every field required; corrective</tspan>
-<tspan x="150.0" dy="13.0">errors (field, range, suggested, conflict</tspan>
-<tspan x="150.0" dy="13.0">holders). CLI form and JSON form are the same</tspan>
-<tspan x="150.0" dy="13.0">op.</tspan>
+<circle cx="1414" cy="641.0" r="9" fill="currentColor" fill-opacity="0.9"/>
+<text x="1414" y="644.6" font-size="10.5" font-weight="700" text-anchor="middle" fill="#ffffff" stroke="none">7</text>
+<line x1="1296" y1="681.0" x2="1414" y2="681.0" stroke="currentColor" stroke-width="1.3" marker-end="url(#arrow)" marker-start="url(#arrow-start)"/>
+<text x="1355.0" y="675.0" font-size="10" text-anchor="middle" opacity="0.85">HTTP + ws, both ways</text>
+<rect x="130" y="808.0" width="1166" height="897.0" rx="8" fill="none" stroke="currentColor" stroke-width="1.6"/>
+<text x="140" y="827.0" font-size="13" font-weight="800">zeta-core: the node (one process, one state dir: jobs, captures, pins, gain, ops.log, transcripts.log)</text>
+<text x="1286" y="827.0" font-size="10.5" text-anchor="end" opacity="0.8">every transport ends in Node::apply(op)</text>
+<line x1="580" y1="752.0" x2="580" y2="808.0" stroke="currentColor" stroke-width="1.3" marker-end="url(#arrow)"/>
+<text x="588" y="798.0" font-size="10" text-anchor="start" opacity="0.85">Node::apply(op); results back; frames out on streams</text>
+<rect x="142.0" y="838.0" width="273.5" height="267.0" rx="6" fill="currentColor" fill-opacity="0.07" stroke="currentColor" stroke-width="1.2"/>
+<text x="150.0" y="854.0" font-size="12.5" font-weight="700">Operation set</text>
+<text x="150.0" y="869.0" font-size="10.5">
+<tspan x="150.0" dy="0">ops.rs: the typed ops, by group: source_*</tspan>
+<tspan x="150.0" dy="13.0">(list, ensure, pin, unpin, free, measure, fit,</tspan>
+<tspan x="150.0" dy="13.0">set_gain, set_input, set_capture), job_*</tspan>
+<tspan x="150.0" dy="13.0">(start, attach, retune, list, stop, context),</tspan>
+<tspan x="150.0" dy="13.0">jobs_stop, plan_start, set_list/start/stop,</tspan>
+<tspan x="150.0" dy="13.0">mix_start, stream_list/tail,</tspan>
+<tspan x="150.0" dy="13.0">graph_get/put/start, bits_start, iq_read,</tspan>
+<tspan x="150.0" dy="13.0">classify, choice_policy_*, handler_policy_*,</tspan>
+<tspan x="150.0" dy="13.0">knowledge_lookup, origin_lookup,</tspan>
+<tspan x="150.0" dy="13.0">register_site, channel_plans, modes_list/show,</tspan>
+<tspan x="150.0" dy="13.0">themes_list, station_*,</tspan>
+<tspan x="150.0" dy="13.0">capture_list/show/classify/decode/delete,</tspan>
+<tspan x="150.0" dy="13.0">packets_list/delete, signature_* (list, show,</tspan>
+<tspan x="150.0" dy="13.0">propose, accept, reject, retract, delete),</tspan>
+<tspan x="150.0" dy="13.0">host, schema. JSON schema; every field</tspan>
+<tspan x="150.0" dy="13.0">required; corrective errors (field, range,</tspan>
+<tspan x="150.0" dy="13.0">suggested, conflict holders). CLI form and</tspan>
+<tspan x="150.0" dy="13.0">JSON form are the same op.</tspan>
 </text>
-<circle cx="142.0" cy="708.0" r="9" fill="currentColor" fill-opacity="0.9"/>
-<text x="142.0" y="711.6" font-size="10.5" font-weight="700" text-anchor="middle" fill="#ffffff" stroke="none">1</text>
-<rect x="431.5" y="708.0" width="273.5" height="176.0" rx="6" fill="currentColor" fill-opacity="0.07" stroke="currentColor" stroke-width="1.2"/>
-<text x="439.5" y="724.0" font-size="12.5" font-weight="700">Job runtime</text>
-<text x="439.5" y="739.0" font-size="10.5">
+<circle cx="142.0" cy="838.0" r="9" fill="currentColor" fill-opacity="0.9"/>
+<text x="142.0" y="841.6" font-size="10.5" font-weight="700" text-anchor="middle" fill="#ffffff" stroke="none">1</text>
+<rect x="431.5" y="838.0" width="273.5" height="267.0" rx="6" fill="currentColor" fill-opacity="0.07" stroke="currentColor" stroke-width="1.2"/>
+<text x="439.5" y="854.0" font-size="12.5" font-weight="700">Job runtime</text>
+<text x="439.5" y="869.0" font-size="10.5">
 <tspan x="439.5" dy="0">job.rs, node/launch.rs, retune.rs, persist.rs:</tspan>
 <tspan x="439.5" dy="13.0">a job is a graph on a source band; persisted,</tspan>
-<tspan x="439.5" dy="13.0">resumed by serve (scan first, then widest</tspan>
-<tspan x="439.5" dy="13.0">first), run generation so a stopped run cannot</tspan>
-<tspan x="439.5" dy="13.0">outlive its job, history of 50. job_retune</tspan>
+<tspan x="439.5" dy="13.0">resumed by serve (widest first, elastic next,</tspan>
+<tspan x="439.5" dy="13.0">a scan last), history of 50. A job may be</tspan>
+<tspan x="439.5" dy="13.0">held, or transient (never resumed); a job a</tspan>
+<tspan x="439.5" dy="13.0">running controller started cannot be retuned,</tspan>
+<tspan x="439.5" dy="13.0">replaced or stopped from outside. job_retune</tspan>
 <tspan x="439.5" dy="13.0">relaunches a running job under its id on a new</tspan>
-<tspan x="439.5" dy="13.0">band, squelch, deviation and sideband carried.</tspan>
-<tspan x="439.5" dy="13.0">Attached jobs (transcribe) read another job's</tspan>
-<tspan x="439.5" dy="13.0">stream, hold no lease and follow their input</tspan>
-<tspan x="439.5" dy="13.0">through a retune or graph_put.</tspan>
+<tspan x="439.5" dy="13.0">band; job_start with beside starts a sibling</tspan>
+<tspan x="439.5" dy="13.0">on the same band by another handler, the two</tspan>
+<tspan x="439.5" dy="13.0">in one group. Attached jobs (transcribe,</tspan>
+<tspan x="439.5" dy="13.0">packets, service, a decoder row riding a</tspan>
+<tspan x="439.5" dy="13.0">demodulator) read another job's stream, hold</tspan>
+<tspan x="439.5" dy="13.0">no lease and follow their input through a</tspan>
+<tspan x="439.5" dy="13.0">retune or graph_put. capture_decode replays a</tspan>
+<tspan x="439.5" dy="13.0">stored capture into a mode's handler with no</tspan>
+<tspan x="439.5" dy="13.0">radio.</tspan>
 </text>
-<circle cx="431.5" cy="708.0" r="9" fill="currentColor" fill-opacity="0.9"/>
-<text x="431.5" y="711.6" font-size="10.5" font-weight="700" text-anchor="middle" fill="#ffffff" stroke="none">6</text>
-<circle cx="536.0" cy="708.0" r="9" fill="currentColor" fill-opacity="0.9"/>
-<text x="536.0" y="711.6" font-size="10.5" font-weight="700" text-anchor="middle" fill="#ffffff" stroke="none">10</text>
-<circle cx="558.0" cy="708.0" r="9" fill="currentColor" fill-opacity="0.9"/>
-<text x="558.0" y="711.6" font-size="10.5" font-weight="700" text-anchor="middle" fill="#ffffff" stroke="none">17</text>
-<rect x="721.0" y="708.0" width="273.5" height="176.0" rx="6" fill="currentColor" fill-opacity="0.07" stroke="currentColor" stroke-width="1.2"/>
-<text x="729.0" y="724.0" font-size="12.5" font-weight="700">Lease manager</text>
-<text x="729.0" y="739.0" font-size="10.5">
+<circle cx="431.5" cy="838.0" r="9" fill="currentColor" fill-opacity="0.9"/>
+<text x="431.5" y="841.6" font-size="10.5" font-weight="700" text-anchor="middle" fill="#ffffff" stroke="none">6</text>
+<circle cx="536.0" cy="838.0" r="9" fill="currentColor" fill-opacity="0.9"/>
+<text x="536.0" y="841.6" font-size="10.5" font-weight="700" text-anchor="middle" fill="#ffffff" stroke="none">10</text>
+<circle cx="558.0" cy="838.0" r="9" fill="currentColor" fill-opacity="0.9"/>
+<text x="558.0" y="841.6" font-size="10.5" font-weight="700" text-anchor="middle" fill="#ffffff" stroke="none">15</text>
+<rect x="721.0" y="838.0" width="273.5" height="267.0" rx="6" fill="currentColor" fill-opacity="0.07" stroke="currentColor" stroke-width="1.2"/>
+<text x="729.0" y="854.0" font-size="12.5" font-weight="700">Lease manager</text>
+<text x="729.0" y="869.0" font-size="10.5">
 <tspan x="729.0" dy="0">lease.rs: one tuning per source. Rigid leases</tspan>
-<tspan x="729.0" dy="13.0">(decoders, identify, watch, scan), elastic</tspan>
-<tspan x="729.0" dy="13.0">followers (the page's spectrum), pins (a</tspan>
-<tspan x="729.0" dy="13.0">holder that is not a job). Per-source gate;</tspan>
-<tspan x="729.0" dy="13.0">replace stops named holders and tunes in one</tspan>
-<tspan x="729.0" dy="13.0">step; job_retune moves a lease under the gate;</tspan>
-<tspan x="729.0" dy="13.0">conflicts name the holders and the options.</tspan>
+<tspan x="729.0" dy="13.0">(decoders, identify, watch), a time-shared</tspan>
+<tspan x="729.0" dy="13.0">lease for a stepped scan that gives way to</tspan>
+<tspan x="729.0" dy="13.0">them and waits, elastic followers (the page's</tspan>
+<tspan x="729.0" dy="13.0">spectrum), pins (a holder that is not a job).</tspan>
+<tspan x="729.0" dy="13.0">Per-source gate; replace stops named holders</tspan>
+<tspan x="729.0" dy="13.0">and tunes in one step; job_retune moves a</tspan>
+<tspan x="729.0" dy="13.0">lease, or a whole group, under the gate;</tspan>
+<tspan x="729.0" dy="13.0">conflicts name the holders and the options. A</tspan>
+<tspan x="729.0" dy="13.0">source's capture policy (fit or widest) and</tspan>
+<tspan x="729.0" dy="13.0">source_fit choose how wide a radio is tuned; a</tspan>
+<tspan x="729.0" dy="13.0">band past a source's measured ceiling is</tspan>
+<tspan x="729.0" dy="13.0">refused as insufficient bandwidth.</tspan>
 </text>
-<circle cx="721.0" cy="708.0" r="9" fill="currentColor" fill-opacity="0.9"/>
-<text x="721.0" y="711.6" font-size="10.5" font-weight="700" text-anchor="middle" fill="#ffffff" stroke="none">2</text>
-<rect x="1010.5" y="708.0" width="273.5" height="176.0" rx="6" fill="currentColor" fill-opacity="0.07" stroke="currentColor" stroke-width="1.2"/>
-<text x="1018.5" y="724.0" font-size="12.5" font-weight="700">Graph document + stage registry</text>
-<text x="1018.5" y="739.0" font-size="10.5">
+<circle cx="721.0" cy="838.0" r="9" fill="currentColor" fill-opacity="0.9"/>
+<text x="721.0" y="841.6" font-size="10.5" font-weight="700" text-anchor="middle" fill="#ffffff" stroke="none">2</text>
+<rect x="1010.5" y="838.0" width="273.5" height="267.0" rx="6" fill="currentColor" fill-opacity="0.07" stroke="currentColor" stroke-width="1.2"/>
+<text x="1018.5" y="854.0" font-size="12.5" font-weight="700">Graph document + stage registry</text>
+<text x="1018.5" y="869.0" font-size="10.5">
 <tspan x="1018.5" dy="0">graph.rs, stage.rs: nodes (kind, params) and</tspan>
-<tspan x="1018.5" dy="13.0">typed edges; 31 stage kinds with params_schema</tspan>
-<tspan x="1018.5" dy="13.0">(burst_capture and the layer-4 chain among</tspan>
-<tspan x="1018.5" dy="13.0">them); a job kind expands to a built-in graph</tspan>
-<tspan x="1018.5" dy="13.0">(channel → demod → decoder); graph_get/put</tspan>
-<tspan x="1018.5" dy="13.0">restarts under the same id; graph_start runs a</tspan>
-<tspan x="1018.5" dy="13.0">graph with no radio (capture_in, stream_in or</tspan>
-<tspan x="1018.5" dy="13.0">mix at its root) on the node source;</tspan>
-<tspan x="1018.5" dy="13.0">re-expandable puts carry squelch, guard and</tspan>
-<tspan x="1018.5" dy="13.0">width across capture changes.</tspan>
+<tspan x="1018.5" dy="13.0">typed edges; each stage kind has a</tspan>
+<tspan x="1018.5" dy="13.0">params_schema and typed inputs and outputs</tspan>
+<tspan x="1018.5" dy="13.0">(OPERATING.md lists them all); a job kind</tspan>
+<tspan x="1018.5" dy="13.0">expands to a built-in graph (channel → demod →</tspan>
+<tspan x="1018.5" dy="13.0">decoder); graph_get/put restarts under the</tspan>
+<tspan x="1018.5" dy="13.0">same id; graph_start runs a graph with no</tspan>
+<tspan x="1018.5" dy="13.0">radio (capture_in, stream_in or mix at its</tspan>
+<tspan x="1018.5" dy="13.0">root) on the node source; re-expandable puts</tspan>
+<tspan x="1018.5" dy="13.0">carry squelch, guard and width across capture</tspan>
+<tspan x="1018.5" dy="13.0">changes. Stage::readiness lets a stage say it</tspan>
+<tspan x="1018.5" dy="13.0">cannot run.</tspan>
 </text>
-<rect x="142.0" y="898.0" width="273.5" height="137.0" rx="6" fill="currentColor" fill-opacity="0.07" stroke="currentColor" stroke-width="1.2"/>
-<text x="150.0" y="914.0" font-size="12.5" font-weight="700">IQ ring</text>
-<text x="150.0" y="929.0" font-size="10.5">
+<rect x="142.0" y="1119.0" width="273.5" height="215.0" rx="6" fill="currentColor" fill-opacity="0.07" stroke="currentColor" stroke-width="1.2"/>
+<text x="150.0" y="1135.0" font-size="12.5" font-weight="700">IQ ring and stores</text>
+<text x="150.0" y="1150.0" font-size="10.5">
 <tspan x="150.0" dy="0">ring.rs: per-source IQ history under</tspan>
-<tspan x="150.0" dy="13.0">--ring-budget-mb (10 s narrow, down to 1 s at</tspan>
-<tspan x="150.0" dy="13.0">16 Msps). iq_read saves a SigMF pair of the</tspan>
-<tspan x="150.0" dy="13.0">whole ring band; classify reads a span; older</tspan>
-<tspan x="150.0" dy="13.0">spans fail too_old.</tspan>
+<tspan x="150.0" dy="13.0">--ring-budget-mb (10 s at narrow rates, down</tspan>
+<tspan x="150.0" dy="13.0">to 1 s at wide ones), kept in segments across</tspan>
+<tspan x="150.0" dy="13.0">gaps. classify reads a span; older spans fail</tspan>
+<tspan x="150.0" dy="13.0">too_old, a span across a gap fails gap.</tspan>
+<tspan x="150.0" dy="13.0">bursts.rs: the burst store (iq_read</tspan>
+<tspan x="150.0" dy="13.0">recordings, burst captures, a choose job's</tspan>
+<tspan x="150.0" dy="13.0">trial slices on their own budget; expiry by</tspan>
+<tspan x="150.0" dy="13.0">size and age). packets.rs, pcapng.rs: the</tspan>
+<tspan x="150.0" dy="13.0">packet store. sessions.rs: what each</tspan>
+<tspan x="150.0" dy="13.0">exploration job saw.</tspan>
 </text>
-<rect x="431.5" y="898.0" width="273.5" height="137.0" rx="6" fill="currentColor" fill-opacity="0.07" stroke="currentColor" stroke-width="1.2"/>
-<text x="439.5" y="914.0" font-size="12.5" font-weight="700">Channel bank</text>
-<text x="439.5" y="929.0" font-size="10.5">
+<rect x="431.5" y="1119.0" width="273.5" height="215.0" rx="6" fill="currentColor" fill-opacity="0.07" stroke="currentColor" stroke-width="1.2"/>
+<text x="439.5" y="1135.0" font-size="12.5" font-weight="700">Channel bank</text>
+<text x="439.5" y="1150.0" font-size="10.5">
 <tspan x="439.5" dy="0">bank.rs over zeta-dsp PfbBank: at 2 Msps and</tspan>
 <tspan x="439.5" dy="13.0">up one polyphase filter bank per source splits</tspan>
-<tspan x="439.5" dy="13.0">the capture into 8-256 bins; a channel that</tspan>
+<tspan x="439.5" dy="13.0">the capture into coarse bins; a channel that</tspan>
 <tspan x="439.5" dy="13.0">fits a bin is bank-served, wider or odd-rate</tspan>
 <tspan x="439.5" dy="13.0">ones take the direct path. job_context shows</tspan>
-<tspan x="439.5" dy="13.0">channel.path; source_list shows bank.dropped.</tspan>
+<tspan x="439.5" dy="13.0">channel.path; source_list shows the bank.</tspan>
 </text>
-<circle cx="431.5" cy="898.0" r="9" fill="currentColor" fill-opacity="0.9"/>
-<text x="431.5" y="901.6" font-size="10.5" font-weight="700" text-anchor="middle" fill="#ffffff" stroke="none">3</text>
-<rect x="721.0" y="898.0" width="273.5" height="137.0" rx="6" fill="currentColor" fill-opacity="0.07" stroke="currentColor" stroke-width="1.2"/>
-<text x="729.0" y="914.0" font-size="12.5" font-weight="700">Streams and ports</text>
-<text x="729.0" y="929.0" font-size="10.5">
+<circle cx="431.5" cy="1119.0" r="9" fill="currentColor" fill-opacity="0.9"/>
+<text x="431.5" y="1122.6" font-size="10.5" font-weight="700" text-anchor="middle" fill="#ffffff" stroke="none">3</text>
+<rect x="721.0" y="1119.0" width="273.5" height="215.0" rx="6" fill="currentColor" fill-opacity="0.07" stroke="currentColor" stroke-width="1.2"/>
+<text x="729.0" y="1135.0" font-size="12.5" font-weight="700">Streams and ports</text>
+<text x="729.0" y="1150.0" font-size="10.5">
 <tspan x="729.0" dy="0">stream.rs, port.rs, types.rs: typed streams</tspan>
-<tspan x="729.0" dy="13.0">(iq, audio, video, text, event, sink), frames</tspan>
-<tspan x="729.0" dy="13.0">with provenance (source, job, channel,</tspan>
-<tspan x="729.0" dy="13.0">start_ns, end_ns), the node's own ops stream,</tspan>
-<tspan x="729.0" dy="13.0">lagged/missed accounting, stream_tail. Port</tspan>
-<tspan x="729.0" dy="13.0">trait: a source's tune + push side.</tspan>
+<tspan x="729.0" dy="13.0">(iq, audio, video, text, event, sink, packet,</tspan>
+<tspan x="729.0" dy="13.0">ts), frames with provenance (source, job,</tspan>
+<tspan x="729.0" dy="13.0">channel, start_ns, end_ns), the node's own ops</tspan>
+<tspan x="729.0" dy="13.0">stream, one event feed per source (appended to</tspan>
+<tspan x="729.0" dy="13.0">events.log) and a replay feed, lagged/missed</tspan>
+<tspan x="729.0" dy="13.0">accounting, stream_tail. Port trait: a</tspan>
+<tspan x="729.0" dy="13.0">source's tune + push side, its input selection</tspan>
+<tspan x="729.0" dy="13.0">and, for a source that can, its own sweep</tspan>
+<tspan x="729.0" dy="13.0">(Port::sweep).</tspan>
 </text>
-<rect x="1010.5" y="898.0" width="273.5" height="137.0" rx="6" fill="currentColor" fill-opacity="0.07" stroke="currentColor" stroke-width="1.2"/>
-<text x="1018.5" y="914.0" font-size="12.5" font-weight="700">Capture and sources</text>
-<text x="1018.5" y="929.0" font-size="10.5">
-<tspan x="1018.5" dy="0">capture.rs, node/sources.rs, recover.rs:</tspan>
-<tspan x="1018.5" dy="13.0">source_ensure, pin/unpin, free, set_gain;</tspan>
-<tspan x="1018.5" dy="13.0">capability records; faults (device lost,</tspan>
+<rect x="1010.5" y="1119.0" width="273.5" height="215.0" rx="6" fill="currentColor" fill-opacity="0.07" stroke="currentColor" stroke-width="1.2"/>
+<text x="1018.5" y="1135.0" font-size="12.5" font-weight="700">Capture and sources</text>
+<text x="1018.5" y="1150.0" font-size="10.5">
+<tspan x="1018.5" dy="0">capture.rs, node/sources.rs, recover.rs,</tspan>
+<tspan x="1018.5" dy="13.0">scan.rs, self_sweep.rs: source_ensure,</tspan>
+<tspan x="1018.5" dy="13.0">pin/unpin, free, set_gain, set_input,</tspan>
+<tspan x="1018.5" dy="13.0">set_capture, fit, measure; capability records</tspan>
+<tspan x="1018.5" dy="13.0">(rates, depths, sweep); a record per source</tspan>
+<tspan x="1018.5" dy="13.0">(sources/&lt;id&gt;.json); faults (device lost,</tspan>
 <tspan x="1018.5" dy="13.0">worker died, too_busy, remote gone); a healed</tspan>
-<tspan x="1018.5" dy="13.0">source gets its gain, pin and failed jobs</tspan>
-<tspan x="1018.5" dy="13.0">back. scan steps a span, odd sweeps a quarter</tspan>
-<tspan x="1018.5" dy="13.0">step lower, each step's DC notch and edges</tspan>
-<tspan x="1018.5" dy="13.0">masked on local hardware.</tspan>
+<tspan x="1018.5" dy="13.0">source gets its input, gain, pin and failed</tspan>
+<tspan x="1018.5" dy="13.0">jobs back. scan steps a span at the radio's</tspan>
+<tspan x="1018.5" dy="13.0">pace on two grids a quarter step apart, each</tspan>
+<tspan x="1018.5" dy="13.0">step's centre notch and unused edges masked,</tspan>
+<tspan x="1018.5" dy="13.0">or is swept by a source that sweeps for itself</tspan>
+<tspan x="1018.5" dy="13.0">(a KiwiSDR's waterfall), with no lease and no</tspan>
+<tspan x="1018.5" dy="13.0">IQ.</tspan>
 </text>
-<circle cx="1010.5" cy="898.0" r="9" fill="currentColor" fill-opacity="0.9"/>
-<text x="1010.5" y="901.6" font-size="10.5" font-weight="700" text-anchor="middle" fill="#ffffff" stroke="none">8</text>
-<circle cx="1175.0" cy="898.0" r="9" fill="currentColor" fill-opacity="0.9"/>
-<text x="1175.0" y="901.6" font-size="10.5" font-weight="700" text-anchor="middle" fill="#ffffff" stroke="none">9</text>
-<rect x="142.0" y="1049.0" width="219.6" height="228.0" rx="6" fill="currentColor" fill-opacity="0.07" stroke="currentColor" stroke-width="1.2"/>
-<text x="150.0" y="1065.0" font-size="12.5" font-weight="700">Mode registry</text>
-<text x="150.0" y="1080.0" font-size="10.5">
-<tspan x="150.0" dy="0">modes/: rows from modes/*.json</tspan>
-<tspan x="150.0" dy="13.0">(aprs, pocsag, rds, acars, adsb,</tspan>
-<tspan x="150.0" dy="13.0">rs41, dfm, m20) then the operator's</tspan>
-<tspan x="150.0" dy="13.0">--modes-dir; a row names its band,</tspan>
-<tspan x="150.0" dy="13.0">modulation, decoder (graph or</tspan>
-<tspan x="150.0" dy="13.0">program), event schema, summary</tspan>
-<tspan x="150.0" dy="13.0">template, identify rule. States</tspan>
-<tspan x="150.0" dy="13.0">ready, broken, unavailable. zeta</tspan>
-<tspan x="150.0" dy="13.0">modes check runs each row's</tspan>
-<tspan x="150.0" dy="13.0">synthesised test.</tspan>
+<circle cx="1010.5" cy="1119.0" r="9" fill="currentColor" fill-opacity="0.9"/>
+<text x="1010.5" y="1122.6" font-size="10.5" font-weight="700" text-anchor="middle" fill="#ffffff" stroke="none">8</text>
+<circle cx="1175.0" cy="1119.0" r="9" fill="currentColor" fill-opacity="0.9"/>
+<text x="1175.0" y="1122.6" font-size="10.5" font-weight="700" text-anchor="middle" fill="#ffffff" stroke="none">9</text>
+<rect x="142.0" y="1348.0" width="219.6" height="345.0" rx="6" fill="currentColor" fill-opacity="0.07" stroke="currentColor" stroke-width="1.2"/>
+<text x="150.0" y="1364.0" font-size="12.5" font-weight="700">Mode registry</text>
+<text x="150.0" y="1379.0" font-size="10.5">
+<tspan x="150.0" dy="0">modes/: one row per mode from</tspan>
+<tspan x="150.0" dy="13.0">modes/*.json (over thirty: the four</tspan>
+<tspan x="150.0" dy="13.0">demodulators, APRS, AIS, pagers,</tspan>
+<tspan x="150.0" dy="13.0">RDS, the aircraft links, sondes,</tspan>
+<tspan x="150.0" dy="13.0">digital voice, analog video, DVB-T</tspan>
+<tspan x="150.0" dy="13.0">and the rows only OnAir decodes),</tspan>
+<tspan x="150.0" dy="13.0">then the operator's --modes-dir. A</tspan>
+<tspan x="150.0" dy="13.0">row names its band, modulation,</tspan>
+<tspan x="150.0" dy="13.0">decoder (a graph, a program, or none</tspan>
+<tspan x="150.0" dy="13.0">of its own), outputs, event schema,</tspan>
+<tspan x="150.0" dy="13.0">subject, summary template and</tspan>
+<tspan x="150.0" dy="13.0">identify rule. Handler files</tspan>
+<tspan x="150.0" dy="13.0">(handlers/*.json, then</tspan>
+<tspan x="150.0" dy="13.0">--handlers-dir) add programs to the</tspan>
+<tspan x="150.0" dy="13.0">modes they list; a handler policy</tspan>
+<tspan x="150.0" dy="13.0">picks one. States ready, broken,</tspan>
+<tspan x="150.0" dy="13.0">unavailable. weights.json holds the</tspan>
+<tspan x="150.0" dy="13.0">scoring weights. zeta modes check</tspan>
+<tspan x="150.0" dy="13.0">runs a row's test, per handler with</tspan>
+<tspan x="150.0" dy="13.0">--handler.</tspan>
 </text>
-<circle cx="142.0" cy="1049.0" r="9" fill="currentColor" fill-opacity="0.9"/>
-<text x="142.0" y="1052.6" font-size="10.5" font-weight="700" text-anchor="middle" fill="#ffffff" stroke="none">4</text>
-<rect x="372.6" y="1049.0" width="219.6" height="228.0" rx="6" fill="currentColor" fill-opacity="0.07" stroke="currentColor" stroke-width="1.2"/>
-<text x="380.6" y="1065.0" font-size="12.5" font-weight="700">Knowledge</text>
-<text x="380.6" y="1080.0" font-size="10.5">
-<tspan x="380.6" dy="0">knowledge.rs: providers answer</tspan>
-<tspan x="380.6" dy="13.0">knowledge_lookup for a band:</tspan>
-<tspan x="380.6" dy="13.0">built-in seed signatures (e.g. the</tspan>
-<tspan x="380.6" dy="13.0">404.025 MHz Unitywater link) the</tspan>
-<tspan x="380.6" dy="13.0">iNTERCEPT catalogue (594 signals,</tspan>
-<tspan x="380.6" dy="13.0">Apache-2.0) and, with</tspan>
-<tspan x="380.6" dy="13.0">--knowledge-acma, the ACMA licence</tspan>
-<tspan x="380.6" dy="13.0">register (acma provider over an MCP</tspan>
-<tspan x="380.6" dy="13.0">client: licensee, site, distance,</tspan>
-<tspan x="380.6" dy="13.0">power, decoded emission, reach per</tspan>
-<tspan x="380.6" dy="13.0">band class and station antenna); a</tspan>
-<tspan x="380.6" dy="13.0">signature's decoder names the mode</tspan>
-<tspan x="380.6" dy="13.0">row that proves it. station.json</tspan>
-<tspan x="380.6" dy="13.0">holds the node's position, region</tspan>
-<tspan x="380.6" dy="13.0">and antennas.</tspan>
+<circle cx="142.0" cy="1348.0" r="9" fill="currentColor" fill-opacity="0.9"/>
+<text x="142.0" y="1351.6" font-size="10.5" font-weight="700" text-anchor="middle" fill="#ffffff" stroke="none">4</text>
+<rect x="372.6" y="1348.0" width="219.6" height="345.0" rx="6" fill="currentColor" fill-opacity="0.07" stroke="currentColor" stroke-width="1.2"/>
+<text x="380.6" y="1364.0" font-size="12.5" font-weight="700">Knowledge and the register</text>
+<text x="380.6" y="1379.0" font-size="10.5">
+<tspan x="380.6" dy="0">knowledge.rs, learned.rs,</tspan>
+<tspan x="380.6" dy="13.0">register.rs, reach.rs,</tspan>
+<tspan x="380.6" dy="13.0">propagation.rs, node/origin.rs:</tspan>
+<tspan x="380.6" dy="13.0">providers answer knowledge_lookup</tspan>
+<tspan x="380.6" dy="13.0">for a band: built-in seed</tspan>
+<tspan x="380.6" dy="13.0">signatures, the iNTERCEPT catalogue</tspan>
+<tspan x="380.6" dy="13.0">(594 signals, Apache-2.0), the</tspan>
+<tspan x="380.6" dy="13.0">operator's accepted signatures (tier</tspan>
+<tspan x="380.6" dy="13.0">learned) and, with --knowledge-acma,</tspan>
+<tspan x="380.6" dy="13.0">the ACMA licence register over an</tspan>
+<tspan x="380.6" dy="13.0">MCP client. The register's queries</tspan>
+<tspan x="380.6" dy="13.0">are data rows</tspan>
+<tspan x="380.6" dy="13.0">(registers/acma/*.json, then</tspan>
+<tspan x="380.6" dy="13.0">--registers-dir). One register</tspan>
+<tspan x="380.6" dy="13.0">answer per band: plan segments,</tspan>
+<tspan x="380.6" dy="13.0">licensed candidates with their</tspan>
+<tspan x="380.6" dy="13.0">geometry and the level expected from</tspan>
+<tspan x="380.6" dy="13.0">EIRP. origin_lookup scores the</tspan>
+<tspan x="380.6" dy="13.0">transmitters a signal may come from;</tspan>
+<tspan x="380.6" dy="13.0">register_site lists a site's</tspan>
+<tspan x="380.6" dy="13.0">channels. station.json holds the</tspan>
+<tspan x="380.6" dy="13.0">node's position, region and</tspan>
+<tspan x="380.6" dy="13.0">antennas; a source may have a</tspan>
+<tspan x="380.6" dy="13.0">position of its own.</tspan>
 </text>
-<circle cx="372.6" cy="1049.0" r="9" fill="currentColor" fill-opacity="0.9"/>
-<text x="372.6" y="1052.6" font-size="10.5" font-weight="700" text-anchor="middle" fill="#ffffff" stroke="none">14</text>
-<rect x="603.2" y="1049.0" width="219.6" height="228.0" rx="6" fill="currentColor" fill-opacity="0.07" stroke="currentColor" stroke-width="1.2"/>
-<text x="611.2" y="1065.0" font-size="12.5" font-weight="700">Classify and bits</text>
-<text x="611.2" y="1080.0" font-size="10.5">
-<tspan x="611.2" dy="0">classify.rs: layer 1 labels the</tspan>
-<tspan x="611.2" dy="13.0">measured band (wfm, fm, am, ssb,</tspan>
-<tspan x="611.2" dy="13.0">fsk, carrier, noise, unknown); layer</tspan>
-<tspan x="611.2" dy="13.0">2 scores every mode row, tries the</tspan>
-<tspan x="611.2" dy="13.0">best 5 as decode-to-identify</tspan>
-<tspan x="611.2" dy="13.0">(CRC/BCH pass = proof) and adds up</tspan>
-<tspan x="611.2" dy="13.0">to three catalogue names; layer 3 is</tspan>
-<tspan x="611.2" dy="13.0">an empty slot. Unknown stays</tspan>
-<tspan x="611.2" dy="13.0">unknown. bits_start builds the</tspan>
-<tspan x="611.2" dy="13.0">layer-4 chain from a capture's</tspan>
-<tspan x="611.2" dy="13.0">feature record and refuses rather</tspan>
-<tspan x="611.2" dy="13.0">than guesses a rate.</tspan>
+<circle cx="372.6" cy="1348.0" r="9" fill="currentColor" fill-opacity="0.9"/>
+<text x="372.6" y="1351.6" font-size="10.5" font-weight="700" text-anchor="middle" fill="#ffffff" stroke="none">14</text>
+<rect x="603.2" y="1348.0" width="219.6" height="345.0" rx="6" fill="currentColor" fill-opacity="0.07" stroke="currentColor" stroke-width="1.2"/>
+<text x="611.2" y="1364.0" font-size="12.5" font-weight="700">Classify, choice, signatures</text>
+<text x="611.2" y="1379.0" font-size="10.5">
+<tspan x="611.2" dy="0">classify.rs, choice.rs,</tspan>
+<tspan x="611.2" dy="13.0">choice_policy.rs, signatures.rs,</tspan>
+<tspan x="611.2" dy="13.0">bits.rs: layer 1 labels the measured</tspan>
+<tspan x="611.2" dy="13.0">band (wfm, fm, am, ssb, fsk, psk,</tspan>
+<tspan x="611.2" dy="13.0">ook, carrier, noise, unknown); layer</tspan>
+<tspan x="611.2" dy="13.0">2 scores every decoder row, tries</tspan>
+<tspan x="611.2" dy="13.0">the best 5 as decode-to-identify</tspan>
+<tspan x="611.2" dy="13.0">(CRC/BCH pass = proof) and scores</tspan>
+<tspan x="611.2" dy="13.0">the catalogue and the accepted</tspan>
+<tspan x="611.2" dy="13.0">signatures; layer 3 is an empty</tspan>
+<tspan x="611.2" dy="13.0">slot. The answer carries choice: the</tspan>
+<tspan x="611.2" dy="13.0">job to start, its evidence and a</tspan>
+<tspan x="611.2" dy="13.0">runner-up, weighed against the</tspan>
+<tspan x="611.2" dy="13.0">emission the register or a plan</tspan>
+<tspan x="611.2" dy="13.0">expects. Unknown stays unknown.</tspan>
+<tspan x="611.2" dy="13.0">Signatures are proposed by the node</tspan>
+<tspan x="611.2" dy="13.0">or by hand; the operator accepts,</tspan>
+<tspan x="611.2" dy="13.0">rejects, retracts or deletes them.</tspan>
+<tspan x="611.2" dy="13.0">bits_start builds the layer-4 chain</tspan>
+<tspan x="611.2" dy="13.0">from a capture's feature record and</tspan>
+<tspan x="611.2" dy="13.0">refuses rather than guesses a rate.</tspan>
 </text>
-<circle cx="603.2" cy="1049.0" r="9" fill="currentColor" fill-opacity="0.9"/>
-<text x="603.2" y="1052.6" font-size="10.5" font-weight="700" text-anchor="middle" fill="#ffffff" stroke="none">5</text>
-<circle cx="752.7" cy="1049.0" r="9" fill="currentColor" fill-opacity="0.9"/>
-<text x="752.7" y="1052.6" font-size="10.5" font-weight="700" text-anchor="middle" fill="#ffffff" stroke="none">11</text>
-<rect x="833.8" y="1049.0" width="219.6" height="228.0" rx="6" fill="currentColor" fill-opacity="0.07" stroke="currentColor" stroke-width="1.2"/>
-<text x="841.8" y="1065.0" font-size="12.5" font-weight="700">Identify and watch</text>
-<text x="841.8" y="1080.0" font-size="10.5">
-<tspan x="841.8" dy="0">node/identify.rs, watch.rs: identify</tspan>
-<tspan x="841.8" dy="13.0">holds the band, measures 1 s, runs</tspan>
-<tspan x="841.8" dy="13.0">each fitting row as a child job for</tspan>
-<tspan x="841.8" dy="13.0">its dwell, publishes candidate</tspan>
-<tspan x="841.8" dy="13.0">events, leaves the proved decoder</tspan>
-<tspan x="841.8" dy="13.0">running. watch runs fft → detect</tspan>
-<tspan x="841.8" dy="13.0">over a pinned band and identifies</tspan>
-<tspan x="841.8" dy="13.0">each new signal, keeping the decoder</tspan>
-<tspan x="841.8" dy="13.0">in the capture or on a free source;</tspan>
-<tspan x="841.8" dy="13.0">optional SondeHub sink.</tspan>
+<circle cx="603.2" cy="1348.0" r="9" fill="currentColor" fill-opacity="0.9"/>
+<text x="603.2" y="1351.6" font-size="10.5" font-weight="700" text-anchor="middle" fill="#ffffff" stroke="none">5</text>
+<circle cx="835.2" cy="1348.0" r="9" fill="currentColor" fill-opacity="0.9"/>
+<text x="835.2" y="1351.6" font-size="10.5" font-weight="700" text-anchor="middle" fill="#ffffff" stroke="none">11</text>
+<rect x="833.8" y="1348.0" width="219.6" height="345.0" rx="6" fill="currentColor" fill-opacity="0.07" stroke="currentColor" stroke-width="1.2"/>
+<text x="841.8" y="1364.0" font-size="12.5" font-weight="700">Identify, choose, watch</text>
+<text x="841.8" y="1379.0" font-size="10.5">
+<tspan x="841.8" dy="0">node/identify.rs, choose.rs,</tspan>
+<tspan x="841.8" dy="13.0">watch.rs: identify holds the band,</tspan>
+<tspan x="841.8" dy="13.0">measures, runs each fitting row as a</tspan>
+<tspan x="841.8" dy="13.0">child job for its dwell, publishes</tspan>
+<tspan x="841.8" dy="13.0">candidate events, leaves the proved</tspan>
+<tspan x="841.8" dy="13.0">decoder running. choose climbs the</tspan>
+<tspan x="841.8" dy="13.0">proof ladder (classify, a trial of</tspan>
+<tspan x="841.8" dy="13.0">the rows that could prove the</tspan>
+<tspan x="841.8" dy="13.0">signal, then more of the capture)</tspan>
+<tspan x="841.8" dy="13.0">under the choice policy and ends</tspan>
+<tspan x="841.8" dy="13.0">with a verdict. watch runs fft →</tspan>
+<tspan x="841.8" dy="13.0">detect over a band and identifies or</tspan>
+<tspan x="841.8" dy="13.0">chooses each new signal (on_signal),</tspan>
+<tspan x="841.8" dy="13.0">keeping the decoder in the capture</tspan>
+<tspan x="841.8" dy="13.0">or on a free source; with modes it</tspan>
+<tspan x="841.8" dy="13.0">decodes every channel of a span;</tspan>
+<tspan x="841.8" dy="13.0">attach adds transcribe or a rider;</tspan>
+<tspan x="841.8" dy="13.0">sink appends sink stages to the</tspan>
+<tspan x="841.8" dy="13.0">decoders it keeps.</tspan>
 </text>
-<circle cx="833.8" cy="1049.0" r="9" fill="currentColor" fill-opacity="0.9"/>
-<text x="833.8" y="1052.6" font-size="10.5" font-weight="700" text-anchor="middle" fill="#ffffff" stroke="none">5</text>
-<rect x="1064.4" y="1049.0" width="219.6" height="228.0" rx="6" fill="currentColor" fill-opacity="0.07" stroke="currentColor" stroke-width="1.2"/>
-<text x="1072.4" y="1065.0" font-size="12.5" font-weight="700">Plans, logs, guide, themes</text>
-<text x="1072.4" y="1080.0" font-size="10.5">
-<tspan x="1072.4" dy="0">themes.rs: the theme registry</tspan>
+<circle cx="833.8" cy="1348.0" r="9" fill="currentColor" fill-opacity="0.9"/>
+<text x="833.8" y="1351.6" font-size="10.5" font-weight="700" text-anchor="middle" fill="#ffffff" stroke="none">5</text>
+<rect x="1064.4" y="1348.0" width="219.6" height="345.0" rx="6" fill="currentColor" fill-opacity="0.07" stroke="currentColor" stroke-width="1.2"/>
+<text x="1072.4" y="1364.0" font-size="12.5" font-weight="700">Sets, plans, logs, themes</text>
+<text x="1072.4" y="1379.0" font-size="10.5">
+<tspan x="1072.4" dy="0">sets.rs: named sets (sets/*.json:</tspan>
+<tspan x="1072.4" dy="13.0">airband, airband_vhf,</tspan>
+<tspan x="1072.4" dy="13.0">airband_vhf_and_sos, ais, pagers_au;</tspan>
+<tspan x="1072.4" dy="13.0">then --sets-dir, read again when its</tspan>
+<tspan x="1072.4" dy="13.0">files change) start jobs and plans</tspan>
+<tspan x="1072.4" dy="13.0">by radio role in one set_start.</tspan>
+<tspan x="1072.4" dy="13.0">plans.rs: channel plans (uhf_cb_au,</tspan>
+<tspan x="1072.4" dy="13.0">acars_vhf, ais_vhf) naming channels,</tspan>
+<tspan x="1072.4" dy="13.0">carrying their FM deviation and</tspan>
+<tspan x="1072.4" dy="13.0">feeding the adjacent-channel guard.</tspan>
+<tspan x="1072.4" dy="13.0">themes/: the theme registry</tspan>
 <tspan x="1072.4" dy="13.0">(built-in folders under themes/,</tspan>
 <tspan x="1072.4" dy="13.0">then --themes-dir; ready or broken;</tspan>
 <tspan x="1072.4" dy="13.0">a theme's style.css wrapped and</tspan>
-<tspan x="1072.4" dy="13.0">scoped, escaping urls refused),</tspan>
-<tspan x="1072.4" dy="13.0">themes_list. plans.rs: channel plans</tspan>
-<tspan x="1072.4" dy="13.0">(uhf_cb_au, 80 channels) naming</tspan>
-<tspan x="1072.4" dy="13.0">channels and feeding the</tspan>
-<tspan x="1072.4" dy="13.0">adjacent-channel guard.</tspan>
-<tspan x="1072.4" dy="13.0">node/jsonlog.rs: ops.log and</tspan>
-<tspan x="1072.4" dy="13.0">transcripts.log (8 MiB rotation).</tspan>
-<tspan x="1072.4" dy="13.0">operating_guide.rs: OPERATING.md</tspan>
-<tspan x="1072.4" dy="13.0">generated from the schema plus</tspan>
+<tspan x="1072.4" dy="13.0">scoped), themes_list. host.rs: the</tspan>
+<tspan x="1072.4" dy="13.0">host's CPU and picture-pipeline</tspan>
+<tspan x="1072.4" dy="13.0">trials (host). node/jsonlog.rs:</tspan>
+<tspan x="1072.4" dy="13.0">ops.log, transcripts.log,</tspan>
+<tspan x="1072.4" dy="13.0">events.log. operating_guide.rs</tspan>
+<tspan x="1072.4" dy="13.0">(crate zeta): OPERATING.md generated</tspan>
+<tspan x="1072.4" dy="13.0">from the schema plus</tspan>
 <tspan x="1072.4" dy="13.0">docs/agents/field-craft.md, served</tspan>
 <tspan x="1072.4" dy="13.0">at /operating-guide.</tspan>
 </text>
-<line x1="580" y1="1289.0" x2="580" y2="1345.0" stroke="currentColor" stroke-width="1.3" marker-end="url(#arrow)"/>
-<text x="588" y="1335.0" font-size="10" text-anchor="start" opacity="0.85">a job launches its graph; stages read and write typed streams</text>
-<rect x="130" y="1345.0" width="430" height="267.0" rx="6" fill="currentColor" fill-opacity="0.07" stroke="currentColor" stroke-width="1.2"/>
-<text x="138" y="1361.0" font-size="12.5" font-weight="700">zeta-dsp: in-process stages</text>
-<text x="138" y="1376.0" font-size="10.5">
+<circle cx="1064.4" cy="1348.0" r="9" fill="currentColor" fill-opacity="0.9"/>
+<text x="1064.4" y="1351.6" font-size="10.5" font-weight="700" text-anchor="middle" fill="#ffffff" stroke="none">13</text>
+<line x1="580" y1="1705.0" x2="580" y2="1761.0" stroke="currentColor" stroke-width="1.3" marker-end="url(#arrow)"/>
+<text x="588" y="1751.0" font-size="10" text-anchor="start" opacity="0.85">a job launches its graph; stages read and write typed streams</text>
+<rect x="130" y="1761.0" width="430" height="316.0" rx="6" fill="currentColor" fill-opacity="0.07" stroke="currentColor" stroke-width="1.2"/>
+<text x="138" y="1777.0" font-size="12.5" font-weight="700">zeta-dsp: in-process stages</text>
+<text x="138" y="1792.0" font-size="10.5">
 <tspan x="138" dy="0">channel (fine filter, wide_hz for the guard), pfb bank, resample</tspan>
 <tspan x="138" dy="13.0">(rational, snapping), fft (CPU; GPU via wgpu behind feature gpu, shaders/;</tspan>
 <tspan x="138" dy="13.0">notch_hz/edge_mask mark rows masked), measure (layer 1: occupied band,</tspan>
 <tspan x="138" dy="13.0">SNR, burst gating with duty/bursts/burst_ms/period_ms, OOK chip rate from</tspan>
 <tspan x="138" dy="13.0">run lengths, cyclostationary symbol rate, FSK/PSK order and tone spacing,</tspan>
-<tspan x="138" dy="13.0">label incl. psk and ook; ±25 kHz DC mask beside a local capture centre),</tspan>
-<tspan x="138" dy="13.0">nbfm/wfm/am/ssb demod to 48 kHz audio, squelch (auto floor + 6 dB) and</tspan>
-<tspan x="138" dy="13.0">adjacent-channel guard, afsk + ax25 → aprs_decode, pocsag, rds, acars</tspan>
-<tspan x="138" dy="13.0">(MSK), detect (runs of unmasked bins over the row median with a run-energy</tspan>
-<tspan x="138" dy="13.0">floor that persist), mix (sums audio jobs on a 20 ms clock for listening),</tspan>
-<tspan x="138" dy="13.0">the layer-4 chain: capture_in (replays a capture set, paced, looping) →</tspan>
-<tspan x="138" dy="13.0">channel/resample → fsk/psk/ook demod → clock_recover (M&amp;M, Gardner,</tspan>
-<tspan x="138" dy="13.0">early-late) → slicer (2/4 levels, BPSK/QPSK/8PSK, differential) →</tspan>
-<tspan x="138" dy="13.0">correlate (sync hits) → bit_view (run lengths, frame period, sync and CRC</tspan>
-<tspan x="138" dy="13.0">candidates; CRC table ccitt, ibm, dnp, crc32, x25, kermit), denoise</tspan>
-<tspan x="138" dy="13.0">(RNNoise via nnnoiseless), vad, catalogue scoring, synth/fixtures</tspan>
-<tspan x="138" dy="13.0">(fsk/psk/ook families, RS41 frames, echo, snr, ppm impairments for modes</tspan>
-<tspan x="138" dy="13.0">check).</tspan>
+<tspan x="138" dy="13.0">the label), nbfm/wfm/am/ssb demod to 48 kHz audio (wfm with stereo),</tspan>
+<tspan x="138" dy="13.0">squelch and adjacent-channel guard, the in-process decoders: afsk + ax25 →</tspan>
+<tspan x="138" dy="13.0">aprs_decode, pocsag, rds, acars (MSK), ais, m17_decode, p25_decode and</tspan>
+<tspan x="138" dy="13.0">dmr_decode (4FSK; call events; speech through a vocoder program),</tspan>
+<tspan x="138" dy="13.0">video_fm_demod → composite_decode (analog video: sync and line lock, luma</tspan>
+<tspan x="138" dy="13.0">fields), detect (runs of unmasked bins over the row median that persist),</tspan>
+<tspan x="138" dy="13.0">mix (sums audio jobs for listening), burst_capture, the layer-4 chain:</tspan>
+<tspan x="138" dy="13.0">capture_in (replays a capture set, paced) → channel/resample → fsk/psk/ook</tspan>
+<tspan x="138" dy="13.0">demod → clock_recover → slicer → correlate (sync hits) → bit_view (run</tspan>
+<tspan x="138" dy="13.0">lengths, frame period, sync and CRC candidates) → frame_decode →</tspan>
+<tspan x="138" dy="13.0">frame_parse (Modbus RTU, DNP3, IEC 101/104), denoise (RNNoise via</tspan>
+<tspan x="138" dy="13.0">nnnoiseless), vad, catalogue scoring, the band cutter for trial slices,</tspan>
+<tspan x="138" dy="13.0">synth/fixtures (fsk/psk/ook families, sonde and pager frames, impairments</tspan>
+<tspan x="138" dy="13.0">for modes check).</tspan>
 </text>
-<rect x="576" y="1345.0" width="290" height="137.0" rx="6" fill="currentColor" fill-opacity="0.07" stroke="currentColor" stroke-width="1.2"/>
-<text x="584" y="1361.0" font-size="12.5" font-weight="700">zeta-ext: external decoder programs</text>
-<text x="584" y="1376.0" font-size="10.5">
-<tspan x="584" dy="0">external_decode runs a program row's command over</tspan>
-<tspan x="584" dy="13.0">stdio with IQ or demodulated audio (raw or wav</tspan>
-<tspan x="584" dy="13.0">fifo) and parses json_lines, sbs, nmea, kiss,</tspan>
-<tspan x="584" dy="13.0">text or multimon into events; adsb_decode</tspan>
-<tspan x="584" dy="13.0">(dump1090), rs41/dfm/m20 rows (rs1729: rs41mod,</tspan>
-<tspan x="584" dy="13.0">dfm09mod, m20mod); handler report at startup</tspan>
-<tspan x="584" dy="13.0">(ZETA_HANDLER_*).</tspan>
+<rect x="576" y="1761.0" width="290" height="202.0" rx="6" fill="currentColor" fill-opacity="0.07" stroke="currentColor" stroke-width="1.2"/>
+<text x="584" y="1777.0" font-size="12.5" font-weight="700">zeta-ext: external decoder programs</text>
+<text x="584" y="1792.0" font-size="10.5">
+<tspan x="584" dy="0">external_decode runs a row's or a handler's</tspan>
+<tspan x="584" dy="13.0">program with IQ or demodulated audio (stdin or a</tspan>
+<tspan x="584" dy="13.0">fifo under --run-dir) and parses json_lines, sbs,</tspan>
+<tspan x="584" dy="13.0">nmea, kiss, text or multimon into events, mapped</tspan>
+<tspan x="584" dy="13.0">onto the row's fields; a second output gives</tspan>
+<tspan x="584" dy="13.0">packets (a pcap stream, dump1090's Beast) or a</tspan>
+<tspan x="584" dy="13.0">transport stream. adsb_decode (dump1090).</tspan>
+<tspan x="584" dy="13.0">av_decode plays one service of a multiplex</tspan>
+<tspan x="584" dy="13.0">through ffmpeg (pipelines in</tspan>
+<tspan x="584" dy="13.0">handlers/ffmpeg.json, chosen by trial: av_trial,</tspan>
+<tspan x="584" dy="13.0">av_probe). acma.rs, mcp_client.rs: the register</tspan>
+<tspan x="584" dy="13.0">provider. sink_sondehub. Handler report at</tspan>
+<tspan x="584" dy="13.0">startup.</tspan>
 </text>
-<circle cx="576" cy="1345.0" r="9" fill="currentColor" fill-opacity="0.9"/>
-<text x="576" y="1348.6" font-size="10.5" font-weight="700" text-anchor="middle" fill="#ffffff" stroke="none">4</text>
-<rect x="880" y="1345.0" width="160" height="137.0" rx="6" fill="currentColor" fill-opacity="0.07" stroke="currentColor" stroke-width="1.2"/>
-<text x="888" y="1361.0" font-size="12.5" font-weight="700">zeta-plugin</text>
-<text x="888" y="1376.0" font-size="10.5">
+<circle cx="576" cy="1761.0" r="9" fill="currentColor" fill-opacity="0.9"/>
+<text x="576" y="1764.6" font-size="10.5" font-weight="700" text-anchor="middle" fill="#ffffff" stroke="none">4</text>
+<circle cx="860.5" cy="1761.0" r="9" fill="currentColor" fill-opacity="0.9"/>
+<text x="860.5" y="1764.6" font-size="10.5" font-weight="700" text-anchor="middle" fill="#ffffff" stroke="none">18</text>
+<rect x="880" y="1761.0" width="160" height="202.0" rx="6" fill="currentColor" fill-opacity="0.07" stroke="currentColor" stroke-width="1.2"/>
+<text x="888" y="1777.0" font-size="12.5" font-weight="700">zeta-plugin</text>
+<text x="888" y="1792.0" font-size="10.5">
 <tspan x="888" dy="0">Stdio plugin protocol 1</tspan>
 <tspan x="888" dy="13.0">and 2 (hello, run, typed</tspan>
 <tspan x="888" dy="13.0">frames; 2 adds video).</tspan>
@@ -435,19 +563,21 @@
 <tspan x="888" dy="13.0">cleared environment. The</tspan>
 <tspan x="888" dy="13.0">Python SDK implements it.</tspan>
 </text>
-<rect x="576" y="1498.0" width="464" height="72.0" rx="6" fill="currentColor" fill-opacity="0.07" stroke="currentColor" stroke-width="1.2"/>
-<text x="584" y="1514.0" font-size="12.5" font-weight="700">Child processes (spawned by the node, cleared env, stdio)</text>
-<text x="1032" y="1514.0" font-size="9" text-anchor="end" opacity="0.7" letter-spacing="0.06em">OUTSIDE PROCESS</text>
-<text x="584" y="1529.0" font-size="10.5">
-<tspan x="584" dy="0">dump1090 · rs41mod / dfm09mod / m20mod · the operator's --plugin programs (any</tspan>
-<tspan x="584" dy="13.0">language; sdk/python). A crashed program fails its job with a reason naming it;</tspan>
-<tspan x="584" dy="13.0">a missing one leaves its row unavailable.</tspan>
+<rect x="576" y="1979.0" width="464" height="98.0" rx="6" fill="currentColor" fill-opacity="0.07" stroke="currentColor" stroke-width="1.2"/>
+<text x="584" y="1995.0" font-size="12.5" font-weight="700">Child processes (spawned by the node, cleared env, stdio)</text>
+<text x="1032" y="1995.0" font-size="9" text-anchor="end" opacity="0.7" letter-spacing="0.06em">OUTSIDE PROCESS</text>
+<text x="584" y="2010.0" font-size="10.5">
+<tspan x="584" dy="0">dump1090 · rs41mod / dfm09mod / m20mod · multimon-ng · dumpvdl2 · dumphfdl ·</tspan>
+<tspan x="584" dy="13.0">dvbt-rx · onair-rx · c2dec and zeta-mbe (vocoders) · ffmpeg · the operator's</tspan>
+<tspan x="584" dy="13.0">--plugin programs (any language; sdk/python). Each in a process group of its</tspan>
+<tspan x="584" dy="13.0">own. A crashed program fails its job with a reason naming it; a missing one</tspan>
+<tspan x="584" dy="13.0">leaves its row or handler unavailable.</tspan>
 </text>
-<line x1="721.0" y1="1482.0" x2="721.0" y2="1498.0" stroke="currentColor" stroke-width="1.3" marker-end="url(#arrow)"/>
-<line x1="960.0" y1="1482.0" x2="960.0" y2="1498.0" stroke="currentColor" stroke-width="1.3" marker-end="url(#arrow)"/>
-<rect x="1056" y="1345.0" width="240" height="137.0" rx="6" fill="currentColor" fill-opacity="0.07" stroke="currentColor" stroke-width="1.2"/>
-<text x="1064" y="1361.0" font-size="12.5" font-weight="700">zeta-speech</text>
-<text x="1064" y="1376.0" font-size="10.5">
+<line x1="721.0" y1="1963.0" x2="721.0" y2="1979.0" stroke="currentColor" stroke-width="1.3" marker-end="url(#arrow)"/>
+<line x1="960.0" y1="1963.0" x2="960.0" y2="1979.0" stroke="currentColor" stroke-width="1.3" marker-end="url(#arrow)"/>
+<rect x="1056" y="1761.0" width="240" height="137.0" rx="6" fill="currentColor" fill-opacity="0.07" stroke="currentColor" stroke-width="1.2"/>
+<text x="1064" y="1777.0" font-size="12.5" font-weight="700">zeta-speech</text>
+<text x="1064" y="1792.0" font-size="10.5">
 <tspan x="1064" dy="0">transcribe stage; backends SocketBackend</tspan>
 <tspan x="1064" dy="13.0">(local-voice protocol on a Unix socket),</tspan>
 <tspan x="1064" dy="13.0">NodeBackend (another node's POST /stt)</tspan>
@@ -456,11 +586,11 @@
 <tspan x="1064" dy="13.0">30 s busy drop; attached chain stream_in</tspan>
 <tspan x="1064" dy="13.0">→ denoise → vad → transcribe.</tspan>
 </text>
-<circle cx="1056" cy="1345.0" r="9" fill="currentColor" fill-opacity="0.9"/>
-<text x="1056" y="1348.6" font-size="10.5" font-weight="700" text-anchor="middle" fill="#ffffff" stroke="none">6</text>
-<rect x="1414" y="1345.0" width="216" height="137.0" rx="6" fill="currentColor" fill-opacity="0.07" stroke="currentColor" stroke-width="1.2"/>
-<text x="1422" y="1361.0" font-size="12.5" font-weight="700">Speech daemon</text>
-<text x="1422" y="1376.0" font-size="10.5">
+<circle cx="1056" cy="1761.0" r="9" fill="currentColor" fill-opacity="0.9"/>
+<text x="1056" y="1764.6" font-size="10.5" font-weight="700" text-anchor="middle" fill="#ffffff" stroke="none">6</text>
+<rect x="1414" y="1761.0" width="216" height="137.0" rx="6" fill="currentColor" fill-opacity="0.07" stroke="currentColor" stroke-width="1.2"/>
+<text x="1422" y="1777.0" font-size="12.5" font-weight="700">Speech daemon</text>
+<text x="1422" y="1792.0" font-size="10.5">
 <tspan x="1422" dy="0">local-voice (or any daemon speaking</tspan>
 <tspan x="1422" dy="13.0">its protocol) at</tspan>
 <tspan x="1422" dy="13.0">$XDG_RUNTIME_DIR/voiced.sock:</tspan>
@@ -470,65 +600,82 @@
 <tspan x="1422" dy="13.0">socket), on its GPU when it has</tspan>
 <tspan x="1422" dy="13.0">one.</tspan>
 </text>
-<line x1="1296" y1="1385.0" x2="1414" y2="1385.0" stroke="currentColor" stroke-width="1.3" marker-end="url(#arrow)"/>
-<text x="1355.0" y="1379.0" font-size="10" text-anchor="middle" opacity="0.85">wav in, text out</text>
-<rect x="1056" y="1496.0" width="240" height="85.0" rx="6" fill="currentColor" fill-opacity="0.07" stroke="currentColor" stroke-width="1.2"/>
-<text x="1064" y="1512.0" font-size="12.5" font-weight="700">Feeds out</text>
-<text x="1064" y="1527.0" font-size="10.5">
+<line x1="1296" y1="1801.0" x2="1414" y2="1801.0" stroke="currentColor" stroke-width="1.3" marker-end="url(#arrow)"/>
+<text x="1355.0" y="1795.0" font-size="10" text-anchor="middle" opacity="0.85">wav in, text out</text>
+<rect x="1056" y="1912.0" width="240" height="124.0" rx="6" fill="currentColor" fill-opacity="0.07" stroke="currentColor" stroke-width="1.2"/>
+<text x="1064" y="1928.0" font-size="12.5" font-weight="700">Feeds out</text>
+<text x="1064" y="1943.0" font-size="10.5">
 <tspan x="1064" dy="0">sink_sondehub (zeta-ext): batches</tspan>
 <tspan x="1064" dy="13.0">positioned sonde events into a PUT every</tspan>
 <tspan x="1064" dy="13.0">batch_ms; sent/failed/last_error in</tspan>
-<tspan x="1064" dy="13.0">job_context. The only sink stage today.</tspan>
+<tspan x="1064" dy="13.0">job_context. A watch's sink: {kind,</tspan>
+<tspan x="1064" dy="13.0">params} appends a sink stage to each</tspan>
+<tspan x="1064" dy="13.0">decoder it keeps. The only sink stage</tspan>
+<tspan x="1064" dy="13.0">today.</tspan>
 </text>
-<circle cx="1056" cy="1496.0" r="9" fill="currentColor" fill-opacity="0.9"/>
-<text x="1056" y="1499.6" font-size="10.5" font-weight="700" text-anchor="middle" fill="#ffffff" stroke="none">13</text>
-<rect x="1414" y="1496.0" width="216" height="85.0" rx="6" fill="currentColor" fill-opacity="0.07" stroke="currentColor" stroke-width="1.2"/>
-<text x="1422" y="1512.0" font-size="12.5" font-weight="700">SondeHub</text>
-<text x="1422" y="1527.0" font-size="10.5">
+<circle cx="1056" cy="1912.0" r="9" fill="currentColor" fill-opacity="0.9"/>
+<text x="1056" y="1915.6" font-size="10.5" font-weight="700" text-anchor="middle" fill="#ffffff" stroke="none">20</text>
+<rect x="1414" y="1912.0" width="216" height="124.0" rx="6" fill="currentColor" fill-opacity="0.07" stroke="currentColor" stroke-width="1.2"/>
+<text x="1422" y="1928.0" font-size="12.5" font-weight="700">SondeHub</text>
+<text x="1422" y="1943.0" font-size="10.5">
 <tspan x="1422" dy="0">api.v2.sondehub.org/sondes/telemetry:</tspan>
 <tspan x="1422" dy="13.0">PUT every batch_ms with the</tspan>
 <tspan x="1422" dy="13.0">operator's callsign and position.</tspan>
 <tspan x="1422" dy="13.0">Nothing uploads without them.</tspan>
 </text>
-<line x1="1296" y1="1536.0" x2="1414" y2="1536.0" stroke="currentColor" stroke-width="1.3" marker-end="url(#arrow)"/>
-<text x="1355.0" y="1530.0" font-size="10" text-anchor="middle" opacity="0.85">HTTPS PUT</text>
-<line x1="580" y1="1668.0" x2="580" y2="1612.0" stroke="currentColor" stroke-width="1.3" marker-end="url(#arrow)"/>
-<text x="588" y="1658.0" font-size="10" text-anchor="start" opacity="0.85">IQ blocks into the ring and the bank (Port push side); tune and lease the other way</text>
-<rect x="130.0" y="1668.0" width="181.0" height="137.0" rx="6" fill="currentColor" fill-opacity="0.07" stroke="currentColor" stroke-width="1.2"/>
-<text x="138.0" y="1684.0" font-size="12.5" font-weight="700">zeta-source-file</text>
-<text x="138.0" y="1699.0" font-size="10.5">
+<line x1="1296" y1="1952.0" x2="1414" y2="1952.0" stroke="currentColor" stroke-width="1.3" marker-end="url(#arrow)"/>
+<text x="1355.0" y="1946.0" font-size="10" text-anchor="middle" opacity="0.85">HTTPS PUT</text>
+<line x1="580" y1="2133.0" x2="580" y2="2077.0" stroke="currentColor" stroke-width="1.3" marker-end="url(#arrow)"/>
+<text x="588" y="2123.0" font-size="10" text-anchor="start" opacity="0.85">IQ blocks into the ring and the bank (Port push side); tune and lease the other way</text>
+<rect x="130.0" y="2133.0" width="181.0" height="254.0" rx="6" fill="currentColor" fill-opacity="0.07" stroke="currentColor" stroke-width="1.2"/>
+<text x="138.0" y="2149.0" font-size="12.5" font-weight="700">zeta-source-file</text>
+<text x="138.0" y="2164.0" font-size="10.5">
 <tspan x="138.0" dy="0">SigMF recording as a source;</tspan>
 <tspan x="138.0" dy="13.0">with tune_min/max it plays as</tspan>
 <tspan x="138.0" dy="13.0">a tunable radio (test and</tspan>
 <tspan x="138.0" dy="13.0">demo aid). Fixtures for the</tspan>
 <tspan x="138.0" dy="13.0">test suite.</tspan>
 </text>
-<rect x="327.0" y="1668.0" width="181.0" height="137.0" rx="6" fill="currentColor" fill-opacity="0.07" stroke="currentColor" stroke-width="1.2"/>
-<text x="335.0" y="1684.0" font-size="12.5" font-weight="700">zeta-source-soapy</text>
-<text x="335.0" y="1699.0" font-size="10.5">
-<tspan x="335.0" dy="0">SoapySDR (HackRF, B210) via</tspan>
+<rect x="327.0" y="2133.0" width="181.0" height="254.0" rx="6" fill="currentColor" fill-opacity="0.07" stroke="currentColor" stroke-width="1.2"/>
+<text x="335.0" y="2149.0" font-size="12.5" font-weight="700">zeta-source-soapy</text>
+<text x="335.0" y="2164.0" font-size="10.5">
+<tspan x="335.0" dy="0">SoapySDR devices via</tspan>
 <tspan x="335.0" dy="13.0">zeta-source-soapy-driver (cfg</tspan>
 <tspan x="335.0" dy="13.0">soapy) in a zeta soapy-worker</tspan>
 <tspan x="335.0" dy="13.0">child (zeta-source-worker)</tspan>
 <tspan x="335.0" dy="13.0">the node respawns: a crash or</tspan>
 <tspan x="335.0" dy="13.0">unplug faults the source,</tspan>
-<tspan x="335.0" dy="13.0">never the node. gain=, ppm=,</tspan>
-<tspan x="335.0" dy="13.0">clock guard, stats.</tspan>
+<tspan x="335.0" dy="13.0">never the node. IQ crosses a</tspan>
+<tspan x="335.0" dy="13.0">shared-memory ring (cf32 or</tspan>
+<tspan x="335.0" dy="13.0">sc16; else the pipe). The</tspan>
+<tspan x="335.0" dy="13.0">rate ladder and each sample</tspan>
+<tspan x="335.0" dy="13.0">depth are probed and cached;</tspan>
+<tspan x="335.0" dy="13.0">the narrowest lossless depth</tspan>
+<tspan x="335.0" dy="13.0">runs. source_set_input</tspan>
+<tspan x="335.0" dy="13.0">switches the receive channel</tspan>
+<tspan x="335.0" dy="13.0">and antenna live. Args:</tspan>
+<tspan x="335.0" dy="13.0">gain=, antenna=, channel=,</tspan>
+<tspan x="335.0" dy="13.0">bits=, settle_ms=, usable=.</tspan>
 </text>
-<circle cx="327.0" cy="1668.0" r="9" fill="currentColor" fill-opacity="0.9"/>
-<text x="327.0" y="1671.6" font-size="10.5" font-weight="700" text-anchor="middle" fill="#ffffff" stroke="none">12</text>
-<rect x="524.0" y="1668.0" width="181.0" height="137.0" rx="6" fill="currentColor" fill-opacity="0.07" stroke="currentColor" stroke-width="1.2"/>
-<text x="532.0" y="1684.0" font-size="12.5" font-weight="700">zeta-source-kiwi</text>
-<text x="532.0" y="1699.0" font-size="10.5">
+<circle cx="327.0" cy="2133.0" r="9" fill="currentColor" fill-opacity="0.9"/>
+<text x="327.0" y="2136.6" font-size="10.5" font-weight="700" text-anchor="middle" fill="#ffffff" stroke="none">12</text>
+<rect x="524.0" y="2133.0" width="181.0" height="254.0" rx="6" fill="currentColor" fill-opacity="0.07" stroke="currentColor" stroke-width="1.2"/>
+<text x="532.0" y="2149.0" font-size="12.5" font-weight="700">zeta-source-kiwi</text>
+<text x="532.0" y="2164.0" font-size="10.5">
 <tspan x="532.0" dy="0">KiwiSDR over websocket: 0-30</tspan>
 <tspan x="532.0" dy="13.0">MHz, 12 kHz per connection,</tspan>
 <tspan x="532.0" dy="13.0">password from env; too_busy</tspan>
 <tspan x="532.0" dy="13.0">fault when the slots are</tspan>
-<tspan x="532.0" dy="13.0">full.</tspan>
+<tspan x="532.0" dy="13.0">full. Its waterfall socket</tspan>
+<tspan x="532.0" dy="13.0">sweeps a span for a scan</tspan>
+<tspan x="532.0" dy="13.0">(wf.rs); its position is read</tspan>
+<tspan x="532.0" dy="13.0">from the receiver.</tspan>
 </text>
-<rect x="721.0" y="1668.0" width="181.0" height="137.0" rx="6" fill="currentColor" fill-opacity="0.07" stroke="currentColor" stroke-width="1.2"/>
-<text x="729.0" y="1684.0" font-size="12.5" font-weight="700">zeta-source-node</text>
-<text x="729.0" y="1699.0" font-size="10.5">
+<circle cx="524.0" cy="2133.0" r="9" fill="currentColor" fill-opacity="0.9"/>
+<text x="524.0" y="2136.6" font-size="10.5" font-weight="700" text-anchor="middle" fill="#ffffff" stroke="none">9</text>
+<rect x="721.0" y="2133.0" width="181.0" height="254.0" rx="6" fill="currentColor" fill-opacity="0.07" stroke="currentColor" stroke-width="1.2"/>
+<text x="729.0" y="2149.0" font-size="12.5" font-weight="700">zeta-source-node</text>
+<text x="729.0" y="2164.0" font-size="10.5">
 <tspan x="729.0" dy="0">Another ZetaSDR node's</tspan>
 <tspan x="729.0" dy="13.0">source: each tune holds a</tspan>
 <tspan x="729.0" dy="13.0">passthrough job there and</tspan>
@@ -537,168 +684,166 @@
 <tspan x="729.0" dy="13.0">faults when the remote goes</tspan>
 <tspan x="729.0" dy="13.0">away.</tspan>
 </text>
-<circle cx="721.0" cy="1668.0" r="9" fill="currentColor" fill-opacity="0.9"/>
-<text x="721.0" y="1671.6" font-size="10.5" font-weight="700" text-anchor="middle" fill="#ffffff" stroke="none">7</text>
-<rect x="918.0" y="1668.0" width="181.0" height="137.0" rx="6" fill="currentColor" fill-opacity="0.07" stroke="currentColor" stroke-width="1.2"/>
-<text x="926.0" y="1684.0" font-size="12.5" font-weight="700">zeta-source-vrt</text>
-<text x="926.0" y="1699.0" font-size="10.5">
-<tspan x="926.0" dy="0">VITA 49.2 packets on UDP; the</tspan>
-<tspan x="926.0" dy="13.0">sender's context packet sets</tspan>
-<tspan x="926.0" dy="13.0">frequency and rate; a job</tspan>
-<tspan x="926.0" dy="13.0">outside it fails unsupported.</tspan>
+<circle cx="721.0" cy="2133.0" r="9" fill="currentColor" fill-opacity="0.9"/>
+<text x="721.0" y="2136.6" font-size="10.5" font-weight="700" text-anchor="middle" fill="#ffffff" stroke="none">7</text>
+<rect x="918.0" y="2133.0" width="181.0" height="254.0" rx="6" fill="currentColor" fill-opacity="0.07" stroke="currentColor" stroke-width="1.2"/>
+<text x="926.0" y="2149.0" font-size="12.5" font-weight="700">zeta-source-vrt</text>
+<text x="926.0" y="2164.0" font-size="10.5">
+<tspan x="926.0" dy="0">VITA 49.2 packets on UDP, one</tspan>
+<tspan x="926.0" dy="13.0">sender: its context packet</tspan>
+<tspan x="926.0" dy="13.0">sets frequency and rate; a</tspan>
+<tspan x="926.0" dy="13.0">job outside it fails</tspan>
+<tspan x="926.0" dy="13.0">unsupported.</tspan>
 </text>
-<rect x="1115.0" y="1668.0" width="181.0" height="137.0" rx="6" fill="currentColor" fill-opacity="0.07" stroke="currentColor" stroke-width="1.2"/>
-<text x="1123.0" y="1684.0" font-size="12.5" font-weight="700">zeta-vrt</text>
-<text x="1123.0" y="1699.0" font-size="10.5">
+<rect x="1115.0" y="2133.0" width="181.0" height="254.0" rx="6" fill="currentColor" fill-opacity="0.07" stroke="currentColor" stroke-width="1.2"/>
+<text x="1123.0" y="2149.0" font-size="12.5" font-weight="700">zeta-vrt</text>
+<text x="1123.0" y="2164.0" font-size="10.5">
 <tspan x="1123.0" dy="0">VRT packet codec (context,</tspan>
 <tspan x="1123.0" dy="13.0">data) and the typed envelope</tspan>
 <tspan x="1123.0" dy="13.0">for non-IQ frames; used by</tspan>
 <tspan x="1123.0" dy="13.0">the ws binary stream and the</tspan>
 <tspan x="1123.0" dy="13.0">vrt source.</tspan>
 </text>
-<rect x="1414" y="1668.0" width="216" height="137.0" rx="6" fill="currentColor" fill-opacity="0.07" stroke="currentColor" stroke-width="1.2"/>
-<text x="1422" y="1684.0" font-size="12.5" font-weight="700">Decoder and speech hosts</text>
-<text x="1422" y="1699.0" font-size="10.5">
-<tspan x="1422" dy="0">dump1090-fa, sonde-decoders</tspan>
-<tspan x="1422" dy="13.0">(rs1729), a future mbelib build:</tspan>
+<rect x="1414" y="2133.0" width="216" height="254.0" rx="6" fill="currentColor" fill-opacity="0.07" stroke="currentColor" stroke-width="1.2"/>
+<text x="1422" y="2149.0" font-size="12.5" font-weight="700">Decoder and speech hosts</text>
+<text x="1422" y="2164.0" font-size="10.5">
+<tspan x="1422" dy="0">dump1090, sonde-decoders (rs1729),</tspan>
+<tspan x="1422" dy="13.0">multimon-ng, dumpvdl2, dumphfdl,</tspan>
+<tspan x="1422" dy="13.0">codec2 (c2dec), zeta-mbe (built by</tspan>
+<tspan x="1422" dy="13.0">tools/install-vocoders.sh),</tspan>
+<tspan x="1422" dy="13.0">dvbt-rx, onair-rx, ffmpeg:</tspan>
 <tspan x="1422" dy="13.0">installed by the operator from the</tspan>
-<tspan x="1422" dy="13.0">handler report's hint, never</tspan>
-<tspan x="1422" dy="13.0">fetched by zeta.</tspan>
+<tspan x="1422" dy="13.0">row's or handler's install pointer,</tspan>
+<tspan x="1422" dy="13.0">never fetched or shipped by zeta.</tspan>
 </text>
-<rect x="130.0" y="1847.0" width="181.0" height="85.0" rx="6" fill="currentColor" fill-opacity="0.07" stroke="currentColor" stroke-width="1.2"/>
-<text x="138.0" y="1863.0" font-size="12.5" font-weight="700">SigMF files on disk</text>
-<text x="138.0" y="1878.0" font-size="10.5">
-<tspan x="138.0" dy="0">captures/ from iq_read,</tspan>
-<tspan x="138.0" dy="13.0">bursts/ (the burst capture</tspan>
-<tspan x="138.0" dy="13.0">store with its index and</tspan>
-<tspan x="138.0" dy="13.0">expiry), scratch fixtures</tspan>
+<rect x="130.0" y="2429.0" width="181.0" height="85.0" rx="6" fill="currentColor" fill-opacity="0.07" stroke="currentColor" stroke-width="1.2"/>
+<text x="138.0" y="2445.0" font-size="12.5" font-weight="700">SigMF files on disk</text>
+<text x="138.0" y="2460.0" font-size="10.5">
+<tspan x="138.0" dy="0">recordings for --source-file;</tspan>
+<tspan x="138.0" dy="13.0">the burst store's captures</tspan>
+<tspan x="138.0" dy="13.0">replay through capture_in and</tspan>
+<tspan x="138.0" dy="13.0">capture_decode</tspan>
 </text>
-<rect x="327.0" y="1847.0" width="181.0" height="85.0" rx="6" fill="currentColor" fill-opacity="0.07" stroke="currentColor" stroke-width="1.2"/>
-<text x="335.0" y="1863.0" font-size="12.5" font-weight="700">HackRF One, USRP B210</text>
-<text x="335.0" y="1878.0" font-size="10.5">
-<tspan x="335.0" dy="0">libsoapysdr + driver modules;</tspan>
-<tspan x="335.0" dy="13.0">2 m / 70 cm antenna, discone</tspan>
+<rect x="327.0" y="2429.0" width="181.0" height="85.0" rx="6" fill="currentColor" fill-opacity="0.07" stroke="currentColor" stroke-width="1.2"/>
+<text x="335.0" y="2445.0" font-size="12.5" font-weight="700">HackRF, B210, LimeSDR</text>
+<text x="335.0" y="2460.0" font-size="10.5">
+<tspan x="335.0" dy="0">SoapySDR devices: libsoapysdr</tspan>
+<tspan x="335.0" dy="13.0">+ the device's driver module</tspan>
 </text>
-<rect x="524.0" y="1847.0" width="181.0" height="85.0" rx="6" fill="currentColor" fill-opacity="0.07" stroke="currentColor" stroke-width="1.2"/>
-<text x="532.0" y="1863.0" font-size="12.5" font-weight="700">KiwiSDR receivers</text>
-<text x="532.0" y="1878.0" font-size="10.5">
+<rect x="524.0" y="2429.0" width="181.0" height="85.0" rx="6" fill="currentColor" fill-opacity="0.07" stroke="currentColor" stroke-width="1.2"/>
+<text x="532.0" y="2445.0" font-size="12.5" font-weight="700">KiwiSDR receivers</text>
+<text x="532.0" y="2460.0" font-size="10.5">
 <tspan x="532.0" dy="0">public or private HF</tspan>
 <tspan x="532.0" dy="13.0">receivers, site-dependent</tspan>
 </text>
-<rect x="721.0" y="1847.0" width="181.0" height="85.0" rx="6" fill="currentColor" fill-opacity="0.07" stroke="currentColor" stroke-width="1.2"/>
-<text x="729.0" y="1863.0" font-size="12.5" font-weight="700">Remote ZetaSDR node</text>
-<text x="729.0" y="1878.0" font-size="10.5">
+<rect x="721.0" y="2429.0" width="181.0" height="85.0" rx="6" fill="currentColor" fill-opacity="0.07" stroke="currentColor" stroke-width="1.2"/>
+<text x="729.0" y="2445.0" font-size="12.5" font-weight="700">Remote ZetaSDR node</text>
+<text x="729.0" y="2460.0" font-size="10.5">
 <tspan x="729.0" dy="0">a Pi 5 at the antenna</tspan>
 <tspan x="729.0" dy="13.0">(deploy/pi), or a radio on</tspan>
 <tspan x="729.0" dy="13.0">another host</tspan>
 </text>
-<rect x="918.0" y="1847.0" width="181.0" height="85.0" rx="6" fill="currentColor" fill-opacity="0.07" stroke="currentColor" stroke-width="1.2"/>
-<text x="926.0" y="1863.0" font-size="12.5" font-weight="700">VRT sender</text>
-<text x="926.0" y="1878.0" font-size="10.5">
+<rect x="918.0" y="2429.0" width="181.0" height="85.0" rx="6" fill="currentColor" fill-opacity="0.07" stroke="currentColor" stroke-width="1.2"/>
+<text x="926.0" y="2445.0" font-size="12.5" font-weight="700">VRT sender</text>
+<text x="926.0" y="2460.0" font-size="10.5">
 <tspan x="926.0" dy="0">any VITA 49.2 UDP streamer on</tspan>
 <tspan x="926.0" dy="13.0">the LAN</tspan>
 </text>
-<rect x="1115.0" y="1847.0" width="181.0" height="85.0" rx="6" fill="currentColor" fill-opacity="0.07" stroke="currentColor" stroke-width="1.2"/>
-<text x="1123.0" y="1863.0" font-size="12.5" font-weight="700">(codec only)</text>
-<text x="1123.0" y="1878.0" font-size="10.5">
+<rect x="1115.0" y="2429.0" width="181.0" height="85.0" rx="6" fill="currentColor" fill-opacity="0.07" stroke="currentColor" stroke-width="1.2"/>
+<text x="1123.0" y="2445.0" font-size="12.5" font-weight="700">(codec only)</text>
+<text x="1123.0" y="2460.0" font-size="10.5">
 <tspan x="1123.0" dy="0">no device of its own</tspan>
 </text>
-<line x1="220.5" y1="1847.0" x2="220.5" y2="1805.0" stroke="currentColor" stroke-width="1.3" marker-end="url(#arrow)"/>
-<line x1="417.5" y1="1847.0" x2="417.5" y2="1805.0" stroke="currentColor" stroke-width="1.3" marker-end="url(#arrow)"/>
-<line x1="614.5" y1="1847.0" x2="614.5" y2="1805.0" stroke="currentColor" stroke-width="1.3" marker-end="url(#arrow)"/>
-<line x1="811.5" y1="1847.0" x2="811.5" y2="1805.0" stroke="currentColor" stroke-width="1.3" marker-end="url(#arrow)"/>
-<line x1="1008.5" y1="1847.0" x2="1008.5" y2="1805.0" stroke="currentColor" stroke-width="1.3" marker-end="url(#arrow)"/>
-<text x="130" y="1982.0" font-size="12" font-weight="800" font-style="italic" fill="#b7791f">Pencilled in: where each planned piece lands (plan numbers from docs/superpowers/plans/2026-10-18-zetasdr-plan-series.md, gists from TODO.md)</text>
-<rect x="130.0" y="1994.0" width="367.0" height="124.0" rx="6" fill="currentColor" fill-opacity="0.03" stroke="#b7791f" stroke-width="1.6" stroke-dasharray="6 4"/>
-<text x="138.0" y="2010.0" font-size="12.5" font-weight="700" font-style="italic">UI wave: the rest</text>
-<text x="489.0" y="2010.0" font-size="9" font-weight="700" text-anchor="end" fill="#b7791f" letter-spacing="0.08em">PLANNED</text>
-<text x="138.0" y="2025.0" font-size="10.5" opacity="0.85">
-<tspan x="138.0" dy="0">Web UI only. Plan 24 shipped the console theme, the rail,</tspan>
-<tspan x="138.0" dy="13.0">riding ribbons, two-line rows and collapsible panes; still</tspan>
-<tspan x="138.0" dy="13.0">pencilled in: a lane budget from the pixel height between</tspan>
-<tspan x="138.0" dy="13.0">channels, mode picking by band through knowledge_lookup with a</tspan>
-<tspan x="138.0" dy="13.0">search fallback, state-stream decoders such as ADS-B as one</tspan>
-<tspan x="138.0" dy="13.0">held line per subject.</tspan>
+<line x1="220.5" y1="2429.0" x2="220.5" y2="2387.0" stroke="currentColor" stroke-width="1.3" marker-end="url(#arrow)"/>
+<line x1="417.5" y1="2429.0" x2="417.5" y2="2387.0" stroke="currentColor" stroke-width="1.3" marker-end="url(#arrow)"/>
+<line x1="614.5" y1="2429.0" x2="614.5" y2="2387.0" stroke="currentColor" stroke-width="1.3" marker-end="url(#arrow)"/>
+<line x1="811.5" y1="2429.0" x2="811.5" y2="2387.0" stroke="currentColor" stroke-width="1.3" marker-end="url(#arrow)"/>
+<line x1="1008.5" y1="2429.0" x2="1008.5" y2="2387.0" stroke="currentColor" stroke-width="1.3" marker-end="url(#arrow)"/>
+<text x="130" y="2564.0" font-size="12" font-weight="800" font-style="italic" fill="#b7791f">Pencilled in: where each open piece lands (gists from TODO.md, the Now list and funding tracks of ROADMAP.md)</text>
+<rect x="130.0" y="2576.0" width="367.0" height="137.0" rx="6" fill="currentColor" fill-opacity="0.03" stroke="#b7791f" stroke-width="1.6" stroke-dasharray="6 4"/>
+<text x="138.0" y="2592.0" font-size="12.5" font-weight="700" font-style="italic">More modes as rows</text>
+<text x="489.0" y="2592.0" font-size="9" font-weight="700" text-anchor="end" fill="#b7791f" letter-spacing="0.08em">PLANNED</text>
+<text x="138.0" y="2607.0" font-size="10.5" opacity="0.85">
+<tspan x="138.0" dy="0">Rows, decoders and handler programs, no new machinery. The next</tspan>
+<tspan x="138.0" dy="13.0">digital voice rows (D-STAR, NXDN, System Fusion, dPMR, P25</tspan>
+<tspan x="138.0" dy="13.0">phase 2); the DVB-T service list, picture and sound through</tspan>
+<tspan x="138.0" dy="13.0">dvbt-rx (today a service needs a handler that gives the</tspan>
+<tspan x="138.0" dy="13.0">transport stream); satellite decoders run as external programs</tspan>
+<tspan x="138.0" dy="13.0">(SatDump, SatNOGS); a pulse-width row for fixed-code OOK</tspan>
+<tspan x="138.0" dy="13.0">remotes. ROADMAP funding track: FT8/FT4, WSPR, CW, satellite</tspan>
+<tspan x="138.0" dy="13.0">AX.25.</tspan>
 </text>
-<circle cx="130.0" cy="1994.0" r="9" fill="currentColor" fill-opacity="0.9"/>
-<text x="130.0" y="1997.6" font-size="10.5" font-weight="700" text-anchor="middle" fill="#ffffff" stroke="none">15</text>
-<rect x="511.0" y="1994.0" width="367.0" height="124.0" rx="6" fill="currentColor" fill-opacity="0.03" stroke="#b7791f" stroke-width="1.6" stroke-dasharray="6 4"/>
-<text x="519.0" y="2010.0" font-size="12.5" font-weight="700" font-style="italic">Plan 19.3: frames and signatures</text>
-<text x="870.0" y="2010.0" font-size="9" font-weight="700" text-anchor="end" fill="#b7791f" letter-spacing="0.08em">PLANNED</text>
-<text x="519.0" y="2025.0" font-size="10.5" opacity="0.85">
-<tspan x="519.0" dy="0">zeta-dsp and knowledge. frame_decode (preamble, length,</tspan>
-<tspan x="519.0" dy="13.0">NRZI/Manchester over the CRC table), thin Modbus RTU / DNP3 /</tspan>
-<tspan x="519.0" dy="13.0">IEC-101/104 rows, operator-accepted signature write-back so the</tspan>
-<tspan x="519.0" dy="13.0">next encounter is a layer-2 match. Open from 19.2: a real OOK</tspan>
-<tspan x="519.0" dy="13.0">remote (433.882 MHz) not yet recovered end to end by the bits</tspan>
-<tspan x="519.0" dy="13.0">chain; the live 404.025 MHz acceptance.</tspan>
+<circle cx="130.0" cy="2576.0" r="9" fill="currentColor" fill-opacity="0.9"/>
+<text x="130.0" y="2579.6" font-size="10.5" font-weight="700" text-anchor="middle" fill="#ffffff" stroke="none">21</text>
+<rect x="511.0" y="2576.0" width="367.0" height="137.0" rx="6" fill="currentColor" fill-opacity="0.03" stroke="#b7791f" stroke-width="1.6" stroke-dasharray="6 4"/>
+<text x="519.0" y="2592.0" font-size="12.5" font-weight="700" font-style="italic">Scan and detect on hardware</text>
+<text x="870.0" y="2592.0" font-size="9" font-weight="700" text-anchor="end" fill="#b7791f" letter-spacing="0.08em">PLANNED</text>
+<text x="519.0" y="2607.0" font-size="10.5" opacity="0.85">
+<tspan x="519.0" dy="0">Capture and sources, zeta-dsp detect. A per-device spur list</tspan>
+<tspan x="519.0" dy="13.0">that the scan and the band watch mask, and a tone-pair</tspan>
+<tspan x="519.0" dy="13.0">criterion for a narrow FSK sonde; keeping a lone job's capture</tspan>
+<tspan x="519.0" dy="13.0">centre off its channel (the lease manager must know the</tspan>
+<tspan x="519.0" dy="13.0">capture's least width first); the HackRF's read timeouts at low</tspan>
+<tspan x="519.0" dy="13.0">sample rates.</tspan>
 </text>
-<circle cx="511.0" cy="1994.0" r="9" fill="currentColor" fill-opacity="0.9"/>
-<text x="511.0" y="1997.6" font-size="10.5" font-weight="700" text-anchor="middle" fill="#ffffff" stroke="none">11</text>
-<rect x="892.0" y="1994.0" width="367.0" height="124.0" rx="6" fill="currentColor" fill-opacity="0.03" stroke="#b7791f" stroke-width="1.6" stroke-dasharray="6 4"/>
-<text x="900.0" y="2010.0" font-size="12.5" font-weight="700" font-style="italic">Decoder wave 2 (rows)</text>
-<text x="1251.0" y="2010.0" font-size="9" font-weight="700" text-anchor="end" fill="#b7791f" letter-spacing="0.08em">PLANNED</text>
-<text x="900.0" y="2025.0" font-size="10.5" opacity="0.85">
-<tspan x="900.0" dy="0">An rtl_433 program row for ISM remotes and sensors (spec draft</tspan>
-<tspan x="900.0" dy="13.0">46c9c46). Rows and small stages on the plan-17 frameworks: M17</tspan>
-<tspan x="900.0" dy="13.0">(Codec 2) and DMR (AMBE via mbelib, tools/install-vocoders.sh)</tspan>
-<tspan x="900.0" dy="13.0">as audio rows feeding transcribe; AIS (nmea parser, map), FLEX;</tspan>
-<tspan x="900.0" dy="13.0">whole-span POCSAG/APRS as a watch with decode_on capture;</tspan>
-<tspan x="900.0" dy="13.0">stereo wfm_demod with pilot level; DFM/M20 synthesised tests;</tspan>
-<tspan x="900.0" dy="13.0">APRS positions on the map.</tspan>
+<circle cx="511.0" cy="2576.0" r="9" fill="currentColor" fill-opacity="0.9"/>
+<text x="511.0" y="2579.6" font-size="10.5" font-weight="700" text-anchor="middle" fill="#ffffff" stroke="none">9</text>
+<rect x="892.0" y="2576.0" width="367.0" height="137.0" rx="6" fill="currentColor" fill-opacity="0.03" stroke="#b7791f" stroke-width="1.6" stroke-dasharray="6 4"/>
+<text x="900.0" y="2592.0" font-size="12.5" font-weight="700" font-style="italic">Feeds and sinks</text>
+<text x="1251.0" y="2592.0" font-size="9" font-weight="700" text-anchor="end" fill="#b7791f" letter-spacing="0.08em">PLANNED</text>
+<text x="900.0" y="2607.0" font-size="10.5" opacity="0.85">
+<tspan x="900.0" dy="0">Sink stage kinds for the standard feeds (APRS-IS, SBS/Beast,</tspan>
+<tspan x="900.0" dy="13.0">AIS NMEA, PSK Reporter, WSPRnet, KISS TNC), so results leave</tspan>
+<tspan x="900.0" dy="13.0">the node the way other tools expect. The generic sink on the</tspan>
+<tspan x="900.0" dy="13.0">watch is built; sink_sondehub is the only stage to put on it.</tspan>
 </text>
-<circle cx="892.0" cy="1994.0" r="9" fill="currentColor" fill-opacity="0.9"/>
-<text x="892.0" y="1997.6" font-size="10.5" font-weight="700" text-anchor="middle" fill="#ffffff" stroke="none">13</text>
-<rect x="1273.0" y="1994.0" width="367.0" height="124.0" rx="6" fill="currentColor" fill-opacity="0.03" stroke="#b7791f" stroke-width="1.6" stroke-dasharray="6 4"/>
-<text x="1281.0" y="2010.0" font-size="12.5" font-weight="700" font-style="italic">Feeds and sinks</text>
-<text x="1632.0" y="2010.0" font-size="9" font-weight="700" text-anchor="end" fill="#b7791f" letter-spacing="0.08em">PLANNED</text>
-<text x="1281.0" y="2025.0" font-size="10.5" opacity="0.85">
-<tspan x="1281.0" dy="0">sink stage kinds for the standard feeds (APRS-IS, SBS/Beast,</tspan>
-<tspan x="1281.0" dy="13.0">AIS NMEA, PSK Reporter, WSPRnet, KISS TNC); a generic sink:</tspan>
-<tspan x="1281.0" dy="13.0">{kind, params} on the watch's detect node replacing the one-off</tspan>
-<tspan x="1281.0" dy="13.0">sondehub field (shorthand kept); fixes: a sink-bearing decoder</tspan>
-<tspan x="1281.0" dy="13.0">frozen as an operator graph, gated_stop cleared by a sink</tspan>
-<tspan x="1281.0" dy="13.0">restart.</tspan>
+<circle cx="892.0" cy="2576.0" r="9" fill="currentColor" fill-opacity="0.9"/>
+<text x="892.0" y="2579.6" font-size="10.5" font-weight="700" text-anchor="middle" fill="#ffffff" stroke="none">20</text>
+<rect x="1273.0" y="2576.0" width="367.0" height="137.0" rx="6" fill="currentColor" fill-opacity="0.03" stroke="#b7791f" stroke-width="1.6" stroke-dasharray="6 4"/>
+<text x="1281.0" y="2592.0" font-size="12.5" font-weight="700" font-style="italic">Sources and station</text>
+<text x="1632.0" y="2592.0" font-size="9" font-weight="700" text-anchor="end" fill="#b7791f" letter-spacing="0.08em">PLANNED</text>
+<text x="1281.0" y="2607.0" font-size="10.5" opacity="0.85">
+<tspan x="1281.0" dy="0">source_attach and source_detach on a running node, the set of</tspan>
+<tspan x="1281.0" dy="13.0">sources persisted beside the jobs (today sources are flags,</tspan>
+<tspan x="1281.0" dy="13.0">repeated on every start). A GPS fix from the B210 as the node's</tspan>
+<tspan x="1281.0" dy="13.0">station, and the B210 disciplined to its GPS module. ROADMAP</tspan>
+<tspan x="1281.0" dy="13.0">funding track: several VRT streams from one sender as channels</tspan>
+<tspan x="1281.0" dy="13.0">of one source, for an FPGA channeliser.</tspan>
 </text>
-<circle cx="1273.0" cy="1994.0" r="9" fill="currentColor" fill-opacity="0.9"/>
-<text x="1273.0" y="1997.6" font-size="10.5" font-weight="700" text-anchor="middle" fill="#ffffff" stroke="none">13</text>
-<rect x="130.0" y="2130.0" width="367.0" height="124.0" rx="6" fill="currentColor" fill-opacity="0.03" stroke="#b7791f" stroke-width="1.6" stroke-dasharray="6 4"/>
-<text x="138.0" y="2146.0" font-size="12.5" font-weight="700" font-style="italic">Watch and identify fixes</text>
-<text x="489.0" y="2146.0" font-size="9" font-weight="700" text-anchor="end" fill="#b7791f" letter-spacing="0.08em">PLANNED</text>
-<text x="138.0" y="2161.0" font-size="10.5" opacity="0.85">
-<tspan x="138.0" dy="0">Sonde rows before ACARS on a 12.5 kHz FSK box; a tone-pair</tspan>
-<tspan x="138.0" dy="13.0">criterion and a per-device spur list for the detector (the B210</tspan>
-<tspan x="138.0" dy="13.0">noise recording is pending the operator). Re-centring, the</tspan>
-<tspan x="138.0" dy="13.0">median-referenced detector and the row-width slice shipped in</tspan>
-<tspan x="138.0" dy="13.0">plan 19.1.</tspan>
+<circle cx="1273.0" cy="2576.0" r="9" fill="currentColor" fill-opacity="0.9"/>
+<text x="1273.0" y="2579.6" font-size="10.5" font-weight="700" text-anchor="middle" fill="#ffffff" stroke="none">22</text>
+<rect x="130.0" y="2725.0" width="367.0" height="98.0" rx="6" fill="currentColor" fill-opacity="0.03" stroke="#b7791f" stroke-width="1.6" stroke-dasharray="6 4"/>
+<text x="138.0" y="2741.0" font-size="12.5" font-weight="700" font-style="italic">Time and trunking</text>
+<text x="489.0" y="2741.0" font-size="9" font-weight="700" text-anchor="end" fill="#b7791f" letter-spacing="0.08em">PLANNED</text>
+<text x="138.0" y="2756.0" font-size="10.5" opacity="0.85">
+<tspan x="138.0" dy="0">True block timestamps for the UTC-slotted modes (FT8/FT4, WSPR)</tspan>
+<tspan x="138.0" dy="13.0">and TETRA. A trunking follower (P25, DMR Tier III, MPT1327)</tspan>
+<tspan x="138.0" dy="13.0">that starts voice jobs from control-channel events inside the</tspan>
+<tspan x="138.0" dy="13.0">capture, on the watch's known-channels seam.</tspan>
 </text>
-<circle cx="130.0" cy="2130.0" r="9" fill="currentColor" fill-opacity="0.9"/>
-<text x="130.0" y="2133.6" font-size="10.5" font-weight="700" text-anchor="middle" fill="#ffffff" stroke="none">5</text>
-<rect x="511.0" y="2130.0" width="367.0" height="124.0" rx="6" fill="currentColor" fill-opacity="0.03" stroke="#b7791f" stroke-width="1.6" stroke-dasharray="6 4"/>
-<text x="519.0" y="2146.0" font-size="12.5" font-weight="700" font-style="italic">Time, trunking, span</text>
-<text x="870.0" y="2146.0" font-size="9" font-weight="700" text-anchor="end" fill="#b7791f" letter-spacing="0.08em">PLANNED</text>
-<text x="519.0" y="2161.0" font-size="10.5" opacity="0.85">
-<tspan x="519.0" dy="0">True block timestamps (HackRF drift bug) to unlock UTC-slotted</tspan>
-<tspan x="519.0" dy="13.0">modes (FT8/FT4, WSPR) and TDMA (DMR, TETRA); a trunking</tspan>
-<tspan x="519.0" dy="13.0">follower (P25, DMR Tier III, MPT1327) starting voice jobs from</tspan>
-<tspan x="519.0" dy="13.0">control-channel events inside a pin; decoders that find their</tspan>
-<tspan x="519.0" dy="13.0">own channels in a capture; wideband modes (DVB-T, DAB) on the</tspan>
-<tspan x="519.0" dy="13.0">GPU FFT, parked behind the HackRF-first set.</tspan>
+<circle cx="130.0" cy="2725.0" r="9" fill="currentColor" fill-opacity="0.9"/>
+<text x="130.0" y="2728.6" font-size="10.5" font-weight="700" text-anchor="middle" fill="#ffffff" stroke="none">22</text>
+<rect x="511.0" y="2725.0" width="367.0" height="98.0" rx="6" fill="currentColor" fill-opacity="0.03" stroke="#b7791f" stroke-width="1.6" stroke-dasharray="6 4"/>
+<text x="519.0" y="2741.0" font-size="12.5" font-weight="700" font-style="italic">Web UI</text>
+<text x="870.0" y="2741.0" font-size="9" font-weight="700" text-anchor="end" fill="#b7791f" letter-spacing="0.08em">PLANNED</text>
+<text x="519.0" y="2756.0" font-size="10.5" opacity="0.85">
+<tspan x="519.0" dy="0">Per-footprint layouts in theme.json (a phone, a wall display);</tspan>
+<tspan x="519.0" dy="13.0">a lane budget for ribbons from the pixel height between bands;</tspan>
+<tspan x="519.0" dy="13.0">a resizable side column and bottom pane; the deferred minors of</tspan>
+<tspan x="519.0" dy="13.0">plans 24 and 26.</tspan>
 </text>
-<circle cx="511.0" cy="2130.0" r="9" fill="currentColor" fill-opacity="0.9"/>
-<text x="511.0" y="2133.6" font-size="10.5" font-weight="700" text-anchor="middle" fill="#ffffff" stroke="none">14</text>
-<rect x="892.0" y="2130.0" width="367.0" height="124.0" rx="6" fill="currentColor" fill-opacity="0.03" stroke="#b7791f" stroke-width="1.6" stroke-dasharray="6 4"/>
-<text x="900.0" y="2146.0" font-size="12.5" font-weight="700" font-style="italic">Packaging, release, layer 3</text>
-<text x="1251.0" y="2146.0" font-size="9" font-weight="700" text-anchor="end" fill="#b7791f" letter-spacing="0.08em">PLANNED</text>
-<text x="900.0" y="2161.0" font-size="10.5" opacity="0.85">
-<tspan x="900.0" dy="0">Plan 25, the public release, is parked on its branch until its</tspan>
-<tspan x="900.0" dy="13.0">rulings are confirmed. --run-dir (ZETA_RUN_DIR) for program-row</tspan>
-<tspan x="900.0" dy="13.0">fifos and snap/flatpak/AppImage install hints; the vocoder</tspan>
-<tspan x="900.0" dy="13.0">install script and its legal note; layer 3 (a learned</tspan>
-<tspan x="900.0" dy="13.0">classifier) stays an empty slot until layer-4 sessions produce</tspan>
-<tspan x="900.0" dy="13.0">labelled captures; per-footprint theme layouts and a node-level</tspan>
-<tspan x="900.0" dy="13.0">default theme.</tspan>
+<circle cx="511.0" cy="2725.0" r="9" fill="currentColor" fill-opacity="0.9"/>
+<text x="511.0" y="2728.6" font-size="10.5" font-weight="700" text-anchor="middle" fill="#ffffff" stroke="none">17</text>
+<rect x="892.0" y="2725.0" width="367.0" height="98.0" rx="6" fill="currentColor" fill-opacity="0.03" stroke="#b7791f" stroke-width="1.6" stroke-dasharray="6 4"/>
+<text x="900.0" y="2741.0" font-size="12.5" font-weight="700" font-style="italic">Layer 3 and the agent</text>
+<text x="1251.0" y="2741.0" font-size="9" font-weight="700" text-anchor="end" fill="#b7791f" letter-spacing="0.08em">PLANNED</text>
+<text x="900.0" y="2756.0" font-size="10.5" opacity="0.85">
+<tspan x="900.0" dy="0">ROADMAP funding tracks: a classifier in the empty layer-3 slot,</tspan>
+<tspan x="900.0" dy="13.0">trained on IQ labelled by CRC-proven decodes; an agent</tspan>
+<tspan x="900.0" dy="13.0">evaluation suite of replayable requests with scored outcomes.</tspan>
+<tspan x="900.0" dy="13.0">In hand: guide text for each new mode, leading the operator</tspan>
+<tspan x="900.0" dy="13.0">with the map and the one-line summary.</tspan>
 </text>
-<circle cx="892.0" cy="2130.0" r="9" fill="currentColor" fill-opacity="0.9"/>
-<text x="892.0" y="2133.6" font-size="10.5" font-weight="700" text-anchor="middle" fill="#ffffff" stroke="none">11</text>
+<circle cx="892.0" cy="2725.0" r="9" fill="currentColor" fill-opacity="0.9"/>
+<text x="892.0" y="2728.6" font-size="10.5" font-weight="700" text-anchor="middle" fill="#ffffff" stroke="none">22</text>
 </svg>

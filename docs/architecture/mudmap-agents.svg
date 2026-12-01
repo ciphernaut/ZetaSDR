@@ -17,7 +17,7 @@
 <text x="49" y="145" font-size="10.5">
 <tspan x="49" dy="0">types a request in the page's agent pane, or runs zeta ask "REQUEST" (stdin works: a voice transcript piped in).</tspan>
 </text>
-<rect x="40" y="196" width="350" height="150" rx="7" fill="currentColor" fill-opacity="0.05" stroke="currentColor" stroke-width="1.2"/>
+<rect x="40" y="196" width="350" height="162" rx="7" fill="currentColor" fill-opacity="0.05" stroke="currentColor" stroke-width="1.2"/>
 <text x="49" y="214" font-size="12.5" font-weight="700">zeta-agent: the tool loop</text>
 <rect x="331.4" y="202" width="51.599999999999994" height="15" rx="7.5" fill="#7c3aed"/>
 <text x="357.2" y="213" font-size="9" font-weight="700" letter-spacing="0.06em" text-anchor="middle" fill="#ffffff">EITHER</text>
@@ -26,8 +26,10 @@
 <tspan x="49" dy="12.7">for zeta ask. Builds the tool list and guide from the schema</tspan>
 <tspan x="49" dy="12.7">and OPERATING.md, sends them with the transcript, executes</tspan>
 <tspan x="49" dy="12.7">each call it gets back, appends the result, repeats up to</tspan>
-<tspan x="49" dy="12.7">max_turns (1-32, default 8). Results trimmed for a small</tspan>
-<tspan x="49" dy="12.7">model. Asked from the page (page_tools) it also offers</tspan>
+<tspan x="49" dy="12.7">max_turns (1-32, default 8), each turn within a token budget</tspan>
+<tspan x="49" dy="12.7">(--llm-max-tokens, 4096). Results trimmed for a small model.</tspan>
+<tspan x="49" dy="12.7">It names the run's default radio and completes a set_start's</tspan>
+<tspan x="49" dy="12.7">roles. Asked from the page (page_tools) it also offers</tspan>
 <tspan x="49" dy="12.7">view_set, answered by the loop and applied by the page, never</tspan>
 <tspan x="49" dy="12.7">the node.</tspan>
 </text>
@@ -51,11 +53,13 @@
 <rect x="40" y="376" width="640" height="96" rx="7" fill="currentColor" fill-opacity="0.05" stroke="currentColor" stroke-width="1.2"/>
 <text x="49" y="394" font-size="12.5" font-weight="700">The allowance gate (in the loop, before the node)</text>
 <text x="49" y="411" font-size="10.2">
-<tspan x="49" dy="0">job_stop, jobs_stop, a non-empty replace and capture_delete come back to the model as not_allowed unless the run</tspan>
-<tspan x="49" dy="12.7">allows them (allow.stop_jobs / replace / delete_captures, zeta ask --allow-stop / --allow-replace /</tspan>
-<tspan x="49" dy="12.7">--allow-delete); jobs this run started itself may be stopped. Code enforces it, not the prompt.</tspan>
+<tspan x="49" dy="0">job_stop, jobs_stop, a non-empty replace, a widen, capture_delete, packets_delete and a signature decision come</tspan>
+<tspan x="49" dy="12.7">back to the model as not_allowed unless the run allows them (allow.stop_jobs / replace / delete_captures /</tspan>
+<tspan x="49" dy="12.7">accept_signatures; zeta ask --allow-stop / --allow-replace / --allow-delete / --allow-signatures); jobs this run</tspan>
+<tspan x="49" dy="12.7">started itself may be stopped. Under the focus policy a radio op off the default radio is refused too. Code</tspan>
+<tspan x="49" dy="12.7">enforces it, not the prompt.</tspan>
 </text>
-<path d="M 215 346 L 215 376" fill="none" stroke="currentColor" stroke-width="1.4" marker-end="url(#arrow)"/>
+<path d="M 215 358 L 215 376" fill="none" stroke="currentColor" stroke-width="1.4" marker-end="url(#arrow)"/>
 <rect x="760" y="110" width="640" height="54" rx="7" fill="currentColor" fill-opacity="0.05" stroke="currentColor" stroke-width="1.2"/>
 <text x="769" y="128" font-size="12.5" font-weight="700">Operator</text>
 <text x="769" y="145" font-size="10.5">
@@ -133,7 +137,7 @@
 <path d="M 1100 346 L 1100 361 L 1326 361 L 1326 376" fill="none" stroke="currentColor" stroke-width="1.4" marker-end="url(#arrow)"/>
 <path d="M 1162 361 L 1162 376" fill="none" stroke="currentColor" stroke-width="1.4" marker-end="url(#arrow)"/>
 <rect x="20" y="556" width="1400" height="92" rx="7" fill="currentColor" fill-opacity="0.1" stroke="currentColor" stroke-width="1.8"/>
-<text x="29" y="574" font-size="14" font-weight="700">zeta serve: Node::apply(op), the same 36 ops for every route</text>
+<text x="29" y="574" font-size="14" font-weight="700">zeta serve: Node::apply(op), the same typed operations for every route</text>
 <rect x="1368.0" y="562" width="45.0" height="15" rx="7.5" fill="#0f766e"/>
 <text x="1390.5" y="573" font-size="9" font-weight="700" letter-spacing="0.06em" text-anchor="middle" fill="#ffffff">LOCAL</text>
 <text x="29" y="591" font-size="10.5">

@@ -15,8 +15,8 @@ hand, from the open items in TODO.md:
 - Scanning and detection on real hardware: a per-device spur list that the scan and the band watch
   mask, keeping a lone job's capture centre off its channel, and the HackRF's read timeouts at low
   sample rates.
-- The web page: per-device layouts, a node-level default theme, and the deferred minors of the
-  theme work.
+- The web page: per-device layouts, a resizable side column and bottom pane, and the deferred
+  minors of the theme work.
 - Station and clock: a GPS fix from the B210 as the node's station, and disciplining the B210 to
   its GPS module.
 - The agent guide: leading the operator with the map and the one-line `summary`, and guidance for
