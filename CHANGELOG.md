@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- The operating guide has its own name. The file generated from the operation schema and the
+  field craft, which the node gives its own model (`zeta ask`, `POST /ask`), its MCP clients and
+  the skill, is `OPERATING.md`: `zeta operating-guide [--check] [--skill]` prints or checks it,
+  a node serves it at `GET /operating-guide`, and `zeta-mcp` lists it as
+  `zeta://operating-guide`. `AGENTS.md` is now the hand-written guide to working on the code in
+  the repository, and `CLAUDE.md` points at it. The older names still work: `zeta agents-md`
+  runs the command, a node also answers `GET /agents-md`, `zeta-mcp` still reads
+  `zeta://agents-md`, and a client asks an older node at `/agents-md` when `/operating-guide`
+  is not found.
 - A radio's receive input is set while the node runs (plan 52). An input is a receive channel
   (counted from 0) and one of that channel's antenna ports, under the driver's own names.
   `source_set_input {source, channel, antenna}` applies it, `source_list` shows `input`

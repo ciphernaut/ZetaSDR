@@ -9,7 +9,7 @@ its files have changed, so an edit needs no restart.
 
 `zeta sets` (`set_list`) lists the sets, `zeta set start --set <id>` (`set_start`) and
 `zeta set stop --set <id>` (`set_stop`) run them; "Starting a named set" in
-[AGENTS.md](../AGENTS.md) says how a start is decided, and [RECIPES.md](../RECIPES.md) works
+[OPERATING.md](../OPERATING.md) says how a start is decided, and [RECIPES.md](../RECIPES.md) works
 the airband and AIS sets through.
 
 ## The file

@@ -311,7 +311,7 @@ async fn schema_is_node_schema_verbatim() {
 }
 
 #[tokio::test]
-async fn streams_and_agents_md() {
+async fn streams_and_operating_guide() {
     let dir = tempfile::tempdir().unwrap();
     let ts = spawn(dir.path()).await;
     let prov = Provenance {
@@ -338,7 +338,7 @@ async fn streams_and_agents_md() {
     sorted.sort();
     assert_eq!(ids, sorted);
 
-    let resp = get(&ts, "/agents-md").await;
+    let resp = get(&ts, "/operating-guide").await;
     assert_eq!(resp.status(), StatusCode::OK);
     assert!(
         resp.headers()["content-type"]
@@ -347,6 +347,10 @@ async fn streams_and_agents_md() {
             .starts_with("text/markdown")
     );
     assert_eq!(resp.text().await.unwrap(), "# test guide\n");
+    // The guide's older path still answers, for a client built before the rename.
+    let old = get(&ts, "/agents-md").await;
+    assert_eq!(old.status(), StatusCode::OK);
+    assert_eq!(old.text().await.unwrap(), "# test guide\n");
     ts.stop().await;
 }
 
@@ -357,7 +361,7 @@ async fn bind_refuses_non_lan() {
     let cfg = ServerConfig {
         listen: "8.8.8.8:0".parse().unwrap(),
         secret: Secret::new("s3cret").unwrap(),
-        agents_md: String::new(),
+        operating_guide: String::new(),
         limits: Limits::default(),
         llm: None,
         speech: None,

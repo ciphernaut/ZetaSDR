@@ -8,7 +8,7 @@ time, so two runs by two models give the same jobs.
 
 Conventions:
 
-- Ops are the JSON forms the node takes (`AGENTS.md`), in the order to send them. Prose stays
+- Ops are the JSON forms the node takes (`OPERATING.md`), in the order to send them. Prose stays
   around the blocks, never inside them, so a later loader can lift the blocks unchanged.
 - `<source>` is an id from `source_list`; the examples name the field host's radios (`b210`, `hackrf`)
   where the recipe was verified there. Job ids come from the node's answers, never from here.

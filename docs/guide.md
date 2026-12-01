@@ -2,7 +2,7 @@
 
 The reference for running a ZetaSDR node: building it, every CLI command with worked examples,
 the signal processing, the sources, decoders, transports, the web page and federation. The
-[README](../README.md) is the short introduction; [AGENTS.md](../AGENTS.md) lists every operation
+[README](../README.md) is the short introduction; [OPERATING.md](../OPERATING.md) lists every operation
 with its fields, and [docs/README.md](README.md) indexes the rest.
 
 Conventions in this guide:
@@ -74,7 +74,7 @@ A="--state-dir scratch/state --source-file tone=scratch/fx/tone.sigmf-meta"
 ls scratch/state/captures               # a .sigmf-meta / .sigmf-data pair
 ./target/debug/zeta $A job retune --job <id> --center-hz 100010000 --bandwidth-hz 10000   # same id; attached jobs follow
 ./target/debug/zeta $A job stop --job <id from job start>
-./target/debug/zeta agents-md            # the agent guide, rendered from the operation schema
+./target/debug/zeta operating-guide            # the agent guide, rendered from the operation schema
 ```
 
 Taking a source from other jobs, and the node's ops log:
@@ -187,7 +187,7 @@ ZETA_SECRET=... python3 -I examples/python/cb_watch.py --node http://field-host:
   --secret-env ZETA_SECRET --source b210 --dry-run
 ```
 
-[RECIPES.md](../RECIPES.md) holds the named job setups (airband data links as a set, the UHF CB plan with transcribers, the sonde watch) as the JSON ops to send in order, for an operator or an agent to copy rather than re-derive. [AGENTS.md](../AGENTS.md) is generated from the operation schema by `zeta agents-md`; `zeta agents-md --check`
+[RECIPES.md](../RECIPES.md) holds the named job setups (airband data links as a set, the UHF CB plan with transcribers, the sonde watch) as the JSON ops to send in order, for an operator or an agent to copy rather than re-derive. [OPERATING.md](../OPERATING.md) is generated from the operation schema by `zeta operating-guide`; `zeta operating-guide --check`
 fails if the committed file has drifted.
 
 ## DSP
@@ -492,7 +492,7 @@ Every decoded event carries `protocol`, `t_ns` and a one-line `summary` (the pag
 
 A program row can also take demodulated audio instead of IQ (`decoder.demod`, `input.container` `raw` or `wav`): the radiosonde rows `rs41_decode`, `dfm_decode` and `m20_decode` run the rs1729 decoders (package `sonde-decoders`) over an NBFM channel anywhere in 400.05-406 MHz, and their events carry a `position`. `zeta source free --center-hz C --bandwidth-hz B` says which sources could take a band now (a suggestion, not a reservation). `zeta job start --kind watch` holds a band (400-406 MHz for sondes), reports each new signal that persists as a `signal` event, runs `identify` on it and keeps the decoder that proves, in its own capture or on a free second radio (`decode_on: free`); stopping the watch stops what it started, and [Field craft: Watching a band for sondes](agents/field-craft.md#watching-a-band-for-sondes) walks through it. The web page outlines a watch on the waterfall and has a Map tab beside the radios (`view set main map|rf`, `view set map on|off` the alias; `view set home LAT,LON` for distance and bearing; `view set dock right` moves the selected pane beside it) for events with a position, a marker and track per subject for a row that names one and per job otherwise: Leaflet 1.9.4 is vendored, and tiles are fetched only when the browser is online (`view set map_tiles` picks among OpenStreetMap, OpenStreetMap dark, OpenTopoMap, Esri street map and Esri imagery, all keyless, and the map says so when its tiles do not load). Lit register sites share the map: brightness is score times freshness, a dashed ring disagrees with the measured modulation, a confirmed site has its own ring; each is consistent with the signal, not an identification. The Subjects tab (`view set subjects auto|on|off`) lists a row's subjects, one line per aircraft or sonde; a click there selects the marker and the reverse. Subjects live on the page, so a refresh refills from live traffic. A `sink_sondehub` stage, added by the watch's `sondehub` param (a callsign and your position) or by `graph put`, posts sonde telemetry to SondeHub in batches; nothing is uploaded otherwise.
 
-Decoder wave 2 (plan 29) added rows on the same frameworks. `ais_decode` (161.975 and 162.025 MHz, GMSK 9600, in-crate, vessels as subjects with positions on the map; `plan_start` with `ais_vhf` starts both channels) and `m17_decode` (4FSK 4800 baud from IQ: link setup frame and LICH, two events per stream, and Codec 2 speech decoded by the external `c2dec` as ordinary job audio, so it plays on the page and `job attach transcribe` works on it; an encrypted stream is never fed to the vocoder; without `c2dec` the row still runs and reports every stream with no audio, as the P25 and DMR rows do without `zeta-mbe`) are in-crate stages; `flex_decode` (FLEX 1600 bps pagers) runs `multimon-ng` as a handler, and `dfm_decode` and `m20_decode` have synthesised captures (the DFM test is not set yet, see `TODO.md`). APRS now carries a `position` (uncompressed, compressed and Mic-E) with its callsign as the subject, so stations get markers and tracks. A row's `test.expect` accepts `{near, within}` tolerances for numbers; a graph row can name `handlers` (external programs the graph needs, probed like a program row's, so the row is `unavailable` when one is missing); a row's `outputs` says whether it produces `audio` (the page offers play and Transcribe on such a job); and a row can carry `access: "restricted"`, today on the POCSAG and FLEX rows, which marks the events for a later access control and changes nothing now. Pager text is decoded and stored unfiltered; whether you may receive it is your local law (see the README's Legal section). `zeta modes check --strict flex_decode m17_decode` needs `multimon-ng` and `codec2` installed (CI installs both). The rendered row notes are in AGENTS.md under `## Mode rows`.
+Decoder wave 2 (plan 29) added rows on the same frameworks. `ais_decode` (161.975 and 162.025 MHz, GMSK 9600, in-crate, vessels as subjects with positions on the map; `plan_start` with `ais_vhf` starts both channels) and `m17_decode` (4FSK 4800 baud from IQ: link setup frame and LICH, two events per stream, and Codec 2 speech decoded by the external `c2dec` as ordinary job audio, so it plays on the page and `job attach transcribe` works on it; an encrypted stream is never fed to the vocoder; without `c2dec` the row still runs and reports every stream with no audio, as the P25 and DMR rows do without `zeta-mbe`) are in-crate stages; `flex_decode` (FLEX 1600 bps pagers) runs `multimon-ng` as a handler, and `dfm_decode` and `m20_decode` have synthesised captures (the DFM test is not set yet, see `TODO.md`). APRS now carries a `position` (uncompressed, compressed and Mic-E) with its callsign as the subject, so stations get markers and tracks. A row's `test.expect` accepts `{near, within}` tolerances for numbers; a graph row can name `handlers` (external programs the graph needs, probed like a program row's, so the row is `unavailable` when one is missing); a row's `outputs` says whether it produces `audio` (the page offers play and Transcribe on such a job); and a row can carry `access: "restricted"`, today on the POCSAG and FLEX rows, which marks the events for a later access control and changes nothing now. Pager text is decoded and stored unfiltered; whether you may receive it is your local law (see the README's Legal section). `zeta modes check --strict flex_decode m17_decode` needs `multimon-ng` and `codec2` installed (CI installs both). The rendered row notes are in OPERATING.md under `## Mode rows`.
 
 A program row that reads IQ through a fifo (`input.via` `fifo`) makes one subdirectory of its own for each run, `external-<random>`, mode 0700 and created exclusively (an existing name is never reused), and removes it when the run ends. They go under `<state-dir>/run` unless `--run-dir PATH` (or `ZETA_RUN_DIR`) names another directory. The default is never guessed from where the binary lives: a packaged install passes the flag or sets the variable in its unit file, for example `/opt/<package>/var/run`, or the system temp directory. A missing run directory is made with mode 0700; an existing one keeps its mode (the system temp directory is shared), and the run's own subdirectory inside it stays 0700. A run directory other users can write to should carry the sticky bit (mode 1777, as the system temp directory does) or be private to the node's user: without it, another user can rename or delete the node's subdirectories, though not read them. `zeta serve` checks the directory at startup and exits naming it when it exists but is not a directory, or cannot be created or written; `zeta modes check` honours the flag and the variable too. A node that crashes leaves its subdirectories behind: nothing clears them at startup, under either the default or another directory, so remove stale `external-*` ones by hand.
 
@@ -528,7 +528,7 @@ Each gives events and packets for Wireshark.
 `hfdl_decode` (HFDL, a 6 kHz band at a listed HF dial frequency, usually through a KiwiSDR) runs
 dumphfdl, both as program rows beside the in-process `acars_decode`. Rows that declare
 `subject.merge` share one aircraft table on the page, with a `Via` column naming the links an
-aircraft was heard on. "Decoding pagers, aircraft and FM data" in [AGENTS.md](../AGENTS.md) has
+aircraft was heard on. "Decoding pagers, aircraft and FM data" in [OPERATING.md](../OPERATING.md) has
 the channels, the order to start them in on one radio and what each event carries.
 
 ### Named sets
@@ -687,7 +687,7 @@ open at once; a page holds one per shown stream, and past the bound a stream is 
 | `POST /op` | apply one operation (`{"op": ...}` JSON) |
 | `GET /schema` | the operation schema |
 | `GET /streams` | live streams |
-| `GET /agents-md` | the node's agent guide |
+| `GET /operating-guide` | the node's agent guide |
 | `GET /stream/{id}` | websocket of one stream; a video stream in `?format=binary` is PNG pictures, `&video=smooth\|sharp\|thumb` (default `smooth`), the newest frame only, `lagged.missed` counting the skipped |
 | `GET /stream/{id}` of a source's feed | every event of every job on the source over one socket; the feed is the `event` stream in `GET /streams` with that `provenance.source` and `job: null` |
 | `GET /streams/{id}/tail?max_frames=N&timeout_ms=T` | the `stream_tail` operation: up to N frames arriving within T ms |
@@ -724,7 +724,7 @@ owns. `--state-dir`, the `--source-*` flags and `--plugin` belong to the serving
 rejected.
 
 `zeta-mcp` is a stdio MCP server with one tool per operation, generated from the schema, with
-`AGENTS.md` as its instructions. Register it with Claude Code:
+`OPERATING.md` as its instructions. Register it with Claude Code:
 
 ```bash
 claude mcp add zeta -e ZETA_SECRET=… -- zeta-mcp --node http://127.0.0.1:7979
@@ -734,7 +734,7 @@ This needs `zeta-mcp` on `PATH` (for example `cargo install --path crates/zeta-m
 full path to `target/debug/zeta-mcp` in its place.
 
 To give Claude Code the field guide as a skill, install `skills/zetasdr` (generated by
-`zeta agents-md --skill`) into `~/.claude/skills/` or a project's `.claude/skills/`.
+`zeta operating-guide --skill`) into `~/.claude/skills/` or a project's `.claude/skills/`.
 
 `zeta ask` lets a local model satisfy a request by calling the operations, against any
 OpenAI-compatible endpoint (thinking off, token budget per turn, bounded turns, readiness wait):

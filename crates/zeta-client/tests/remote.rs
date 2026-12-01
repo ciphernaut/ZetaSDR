@@ -58,13 +58,13 @@ async fn stopped_node_is_unreachable_naming_url() {
 }
 
 #[tokio::test]
-async fn schema_streams_agents_md_tail() {
+async fn schema_streams_operating_guide_tail() {
     let dir = tempfile::tempdir().unwrap();
     let ts = spawn(dir.path()).await;
     let c = NodeClient::new(&format!("{}/", ts.url), "s3cret").unwrap();
     assert_eq!(c.url(), ts.url);
     assert!(c.schema().await.unwrap()["op"]["oneOf"].is_array());
-    assert_eq!(c.agents_md().await.unwrap(), "# test guide\n");
+    assert_eq!(c.operating_guide().await.unwrap(), "# test guide\n");
     assert_eq!(c.health().await.unwrap()["status"], "ok");
 
     let prov = Provenance {

@@ -1,10 +1,10 @@
 //! `zeta`: the command-line transport over the ZetaSDR operation set.
 
-mod agents_md;
 mod ask;
 mod cli;
 mod modes_check;
 mod node_setup;
+mod operating_guide;
 mod registers_check;
 mod serve_lock;
 mod soapy_worker;
@@ -45,8 +45,8 @@ async fn main() -> ExitCode {
             };
         }
     };
-    if let cli::Command::AgentsMd { check, skill } = cli.command {
-        return agents_md::run(check, skill);
+    if let cli::Command::OperatingGuide { check, skill } = cli.command {
+        return operating_guide::run(check, skill);
     }
     // Device discovery is local to this machine, whatever --node says.
     if let cli::Command::Soapy(cli::SoapyCmd::Find { filter }) = &cli.command {

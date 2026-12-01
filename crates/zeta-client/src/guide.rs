@@ -1,4 +1,4 @@
-//! Line-oriented extraction of the committed AGENTS.md into tool descriptions and a system prompt.
+//! Line-oriented extraction of the committed OPERATING.md into tool descriptions and a system prompt.
 
 use std::collections::BTreeMap;
 

@@ -725,7 +725,7 @@ async fn a_node_source_does_not_claim_the_remotes_sweep() {
         zeta_ws::ServerConfig {
             listen: std::net::SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, 0)),
             secret: zeta_ws::auth::Secret::new("s3cret").unwrap(),
-            agents_md: "# test guide\n".into(),
+            operating_guide: "# test guide\n".into(),
             limits: zeta_ws::Limits::default(),
             llm: None,
             speech: None,

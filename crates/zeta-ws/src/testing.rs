@@ -23,7 +23,7 @@ pub struct TestOpts {
     pub limits: Limits,
     /// `Some` binds exactly this address; `None` binds `127.0.0.1:0`.
     pub addr: Option<SocketAddr>,
-    pub agents_md: String,
+    pub operating_guide: String,
     /// The model behind `POST /ask`; `None` (the default) answers 503.
     pub llm: Option<LlmConfig>,
     /// The speech backend behind `POST /stt`; `None` (the default) answers 503.
@@ -38,7 +38,7 @@ impl Default for TestOpts {
             secret: "s3cret".to_string(),
             limits: Limits::default(),
             addr: None,
-            agents_md: "# test guide\n".to_string(),
+            operating_guide: "# test guide\n".to_string(),
             llm: None,
             speech: None,
             source_positions: Default::default(),
@@ -113,7 +113,7 @@ pub async fn spawn_with(dir: &Path, opts: TestOpts) -> TestServer {
         ServerConfig {
             listen,
             secret: Secret::new(opts.secret).expect("test secret"),
-            agents_md: opts.agents_md,
+            operating_guide: opts.operating_guide,
             limits: opts.limits,
             llm: opts.llm,
             speech: opts.speech,

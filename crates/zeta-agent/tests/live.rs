@@ -7,7 +7,7 @@ use zeta_core::ops::{OpResult, SourceInfo};
 use zeta_core::port::Tuning;
 use zeta_core::types::{Capabilities, Claim, Hz, SampleFormat, SourceId};
 
-const AGENTS_MD: &str = include_str!("../../../AGENTS.md");
+const GUIDE_MD: &str = include_str!("../../../OPERATING.md");
 
 #[tokio::test]
 #[ignore = "needs an LLM at ZETA_LIVE_LLM_URL"]
@@ -19,8 +19,8 @@ async fn live_llm_tunes_a_source() {
     let model = std::env::var("ZETA_LIVE_LLM_MODEL").unwrap_or_else(|_| "default".to_string());
     let llm = LlmClient::new(LlmConfig::new(url, model)).unwrap();
     let cfg = AgentConfig::new(
-        system_prompt(AGENTS_MD),
-        op_tools(&zeta_core::ops::schema(), AGENTS_MD),
+        system_prompt(GUIDE_MD),
+        op_tools(&zeta_core::ops::schema(), GUIDE_MD),
     );
     let sources = OpResult::Sources(vec![SourceInfo {
         id: SourceId("hackrf0".into()),

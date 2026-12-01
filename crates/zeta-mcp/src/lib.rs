@@ -16,7 +16,7 @@ use zeta_core::types::StreamId;
 
 /// The committed guide, compiled in: the same build's vocabulary, so the tool
 /// list and instructions stay available while the node restarts.
-const FALLBACK_MD: &str = include_str!("../../../AGENTS.md");
+const FALLBACK_MD: &str = include_str!("../../../OPERATING.md");
 
 /// `(uri, name, description)` of the fixed resources.
 const RESOURCES: [(&str, &str, &str); 5] = [
@@ -33,9 +33,9 @@ const RESOURCES: [(&str, &str, &str); 5] = [
         "JSON schemas of operations, results, errors and stage kinds.",
     ),
     (
-        "zeta://agents-md",
-        "agents-md",
-        "The node's agent guide (AGENTS.md).",
+        "zeta://operating-guide",
+        "operating-guide",
+        "The node's agent guide (OPERATING.md).",
     ),
 ];
 const STREAM_PREFIX: &str = "zeta://streams/";
@@ -53,7 +53,7 @@ impl ZetaMcp {
 
     /// The node's tools, or the compiled-in schema's when the node does not answer.
     async fn tools(&self) -> Vec<ToolDef> {
-        match tokio::join!(self.client.schema(), self.client.agents_md()) {
+        match tokio::join!(self.client.schema(), self.client.operating_guide()) {
             (Ok(schema), Ok(md)) => op_tools(&schema, &md),
             _ => op_tools(&zeta_core::ops::schema(), FALLBACK_MD),
         }
@@ -148,7 +148,7 @@ impl ServerHandler for ZetaMcp {
         let mut resources: Vec<Resource> = RESOURCES
             .iter()
             .map(|(uri, name, desc)| {
-                let mime = if *name == "agents-md" {
+                let mime = if *name == "operating-guide" {
                     "text/markdown"
                 } else {
                     "application/json"
@@ -185,8 +185,9 @@ impl ServerHandler for ZetaMcp {
             "zeta://schema" => {
                 json_contents(&self.client.schema().await.map_err(client_error)?, uri)
             }
-            "zeta://agents-md" => {
-                let md = self.client.agents_md().await.map_err(client_error)?;
+            // `zeta://agents-md` is the guide's older uri, still read.
+            "zeta://operating-guide" | "zeta://agents-md" => {
+                let md = self.client.operating_guide().await.map_err(client_error)?;
                 ResourceContents::text(md, uri).with_mime_type("text/markdown")
             }
             _ => match uri.strip_prefix(STREAM_PREFIX) {

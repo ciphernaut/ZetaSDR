@@ -10,7 +10,7 @@ owns the repository, the releases and the decisions below.
 The maintainer decides. Larger changes are written down first as a design note in
 [docs/superpowers](docs/superpowers/) (a specification and an implementation plan), so the reasons
 are public and a later change can be judged against them. Those notes are kept as written; the
-guide and [AGENTS.md](AGENTS.md) describe the current behaviour.
+guide and [OPERATING.md](OPERATING.md) describe the current behaviour.
 
 ## Feedback and gists
 

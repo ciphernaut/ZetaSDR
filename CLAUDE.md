@@ -1,9 +1,5 @@
 # CLAUDE.md
 
-Use [AGENTS.md](AGENTS.md) instead: it is the point of truth for what a node does and how to
-operate one.
+Use [AGENTS.md](AGENTS.md) instead.
 
-Working on the code itself (the gates, the architecture, the repository's rules) is in
-docs/developing.md:
-
-@docs/developing.md
+@AGENTS.md

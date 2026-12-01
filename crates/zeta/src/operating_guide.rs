@@ -1,4 +1,4 @@
-//! `zeta agents-md`: render AGENTS.md from the operation schema plus the hand-written field craft.
+//! `zeta operating-guide`: render OPERATING.md from the operation schema plus the hand-written field craft.
 
 use std::process::ExitCode;
 
@@ -779,7 +779,7 @@ fn cli_form(op: &str, fields: &[(&str, &Value)], defs: &Value) -> String {
     line
 }
 
-/// The full AGENTS.md text for this build.
+/// The full OPERATING.md text for this build.
 pub fn rendering() -> String {
     let mut schema = zeta_core::ops::schema();
     schema["stages"] = crate::node_setup::registry(None, &Default::default(), None).describe();
@@ -794,7 +794,7 @@ pub fn render_skill(md: &str) -> String {
 }
 
 /// Print the rendering, or with `check` compare it to the committed file
-/// (`AGENTS.md`, or `skills/zetasdr/SKILL.md` with `skill`).
+/// (`OPERATING.md`, or `skills/zetasdr/SKILL.md` with `skill`).
 pub fn run(check: bool, skill: bool) -> ExitCode {
     let guide = rendering();
     let (text, path, name, regen) = if skill {
@@ -802,14 +802,14 @@ pub fn run(check: bool, skill: bool) -> ExitCode {
             render_skill(&guide),
             concat!(env!("CARGO_MANIFEST_DIR"), "/../../skills/zetasdr/SKILL.md"),
             "skills/zetasdr/SKILL.md",
-            "zeta agents-md --skill > skills/zetasdr/SKILL.md",
+            "zeta operating-guide --skill > skills/zetasdr/SKILL.md",
         )
     } else {
         (
             guide,
-            concat!(env!("CARGO_MANIFEST_DIR"), "/../../AGENTS.md"),
-            "AGENTS.md",
-            "zeta agents-md > AGENTS.md",
+            concat!(env!("CARGO_MANIFEST_DIR"), "/../../OPERATING.md"),
+            "OPERATING.md",
+            "zeta operating-guide > OPERATING.md",
         )
     };
     if !check {

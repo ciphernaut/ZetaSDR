@@ -471,9 +471,11 @@ pub enum Command {
     },
     /// JSON schemas of operations, results and errors
     Schema,
-    /// Print AGENTS.md rendered from the operation schema; --check compares it to the committed file
-    AgentsMd {
-        /// Exit 1 if the committed AGENTS.md differs from the rendering
+    /// Print OPERATING.md rendered from the operation schema; --check compares it to the committed file
+    /// (`agents-md` is the command's older name and still runs it)
+    #[command(alias = "agents-md")]
+    OperatingGuide {
+        /// Exit 1 if the committed OPERATING.md differs from the rendering
         #[arg(long)]
         check: bool,
         /// Wrap the guide as a Claude Code skill (SKILL.md); with --check compare skills/zetasdr/SKILL.md
@@ -2473,7 +2475,7 @@ impl Command {
             },
             Command::Host { probe } => Op::Host { probe },
             Command::Schema => Op::Schema {},
-            Command::AgentsMd { .. }
+            Command::OperatingGuide { .. }
             | Command::Serve(_)
             | Command::Ask(_)
             | Command::Soapy(_)

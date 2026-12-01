@@ -197,7 +197,7 @@ panel(R0, R1, "B. An external coding agent: the agent runs the loop", "four door
 # A
 box(40, 110, 640, 54, "Operator", "types a request in the page's agent pane, or runs zeta ask \"REQUEST\" (stdin works: a voice transcript piped in).")
 box(40, 196, 350, 150, "zeta-agent: the tool loop",
-    "Runs inside zeta serve for POST /ask, inside the zeta process for zeta ask. Builds the tool list and guide from the schema and AGENTS.md, sends them with the transcript, executes each call it gets back, appends the result, repeats up to max_turns (1-32, default 8). Results trimmed for a small model. Asked from the page (page_tools) it also offers view_set, answered by the loop and applied by the page, never the node.", "EITHER", size=10.2)
+    "Runs inside zeta serve for POST /ask, inside the zeta process for zeta ask. Builds the tool list and guide from the schema and OPERATING.md, sends them with the transcript, executes each call it gets back, appends the result, repeats up to max_turns (1-32, default 8). Results trimmed for a small model. Asked from the page (page_tools) it also offers view_set, answered by the loop and applied by the page, never the node.", "EITHER", size=10.2)
 box(480, 196, 200, 150, "LLM server",
     "Any OpenAI-compatible server (llama.cpp, vLLM, a gateway). Sees text only: never the node, the secret or the radios. Answers one tool call per turn, or the final prose.", "EITHER", size=10.2)
 line([(390, 236), (480, 236)]); text(435, 229, "tools, transcript", size=9.5, anchor="middle")
@@ -210,7 +210,7 @@ line([(215, 346), (215, 376)])
 # B
 box(760, 110, 640, 54, "Operator", "asks in a terminal or IDE session; approves the agent's tool calls by its own permission settings.")
 box(760, 196, 350, 150, "A coding agent (any MCP or shell-capable one)",
-    "Its own loop on its own host (the node's host or another machine). Reads AGENTS.md as the MCP server's instructions, from GET /agents-md, or as a skill (skills/zetasdr). Gets full results, chains as many calls as it likes, and can also edit code, build, deploy and read logs: things no node op can do.", "EITHER", size=10.2)
+    "Its own loop on its own host (the node's host or another machine). Reads OPERATING.md as the MCP server's instructions, from GET /operating-guide, or as a skill (skills/zetasdr). Gets full results, chains as many calls as it likes, and can also edit code, build, deploy and read logs: things no node op can do.", "EITHER", size=10.2)
 box(1200, 196, 200, 150, "Its model",
     "Whatever the agent is set up with: a hosted API or a local model. The node never talks to it and never sees its prompts.", "EITHER", size=10.2)
 line([(1110, 236), (1200, 236)]); text(1155, 229, "prompt", size=9.5, anchor="middle")
@@ -218,9 +218,9 @@ line([(1200, 300), (1110, 300)]); text(1155, 315, "tool calls", size=9.5, anchor
 line([(935, 164), (935, 196)])
 DY, DH, DW = 376, 134, 148
 doors = [
-    (760, "1. zeta-mcp", "stdio MCP server beside the agent: one tool per op from GET /schema, AGENTS.md as its instructions.", "POST /op: http"),
+    (760, "1. zeta-mcp", "stdio MCP server beside the agent: one tool per op from GET /schema, OPERATING.md as its instructions.", "POST /op: http"),
     (924, "2. zeta CLI", "zeta --node URL with ZETA_SECRET (ZETA_NODE works too). Without --node a one-shot opens the node in-process, only while no serve owns the state dir.", "POST /op: http (one-shot: local)"),
-    (1088, "3. Raw HTTP + ws", "curl, cb_watch.py, any language: POST /op, GET /schema, /agents-md, /streams/{id}/tail, ws /stream/{id}. The page is one such client.", "POST /op: http (ui by header)"),
+    (1088, "3. Raw HTTP + ws", "curl, cb_watch.py, any language: POST /op, GET /schema, /operating-guide, /streams/{id}/tail, ws /stream/{id}. The page is one such client.", "POST /op: http (ui by header)"),
     (1252, "4. POST /ask", "Hand the request to the node's own agent: path A from outside, its LLM, its turn budget and the gate (allow in the body).", "runs path A: agent"),
 ]
 for x, t, b, _ in doors:

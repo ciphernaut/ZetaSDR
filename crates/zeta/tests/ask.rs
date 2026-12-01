@@ -143,7 +143,7 @@ async fn ask_prose_on_command_exits_1() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn system_prompt_and_tools_come_from_agents_md() {
+async fn system_prompt_and_tools_come_from_operating_guide() {
     let dir = tempfile::tempdir().unwrap();
     let meta = write_tone(dir.path());
     let fake = FakeLlm::start(vec![(200, text_response("ok", "stop"))], vec![]).await;
@@ -158,8 +158,8 @@ async fn system_prompt_and_tools_come_from_agents_md() {
     )
     .await;
     assert!(out.status.code().is_some(), "{out:?}");
-    let md =
-        std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../AGENTS.md")).unwrap();
+    let md = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../OPERATING.md"))
+        .unwrap();
     let reqs = fake.requests.lock().unwrap();
     // The guide's prompt, then the request's `## This request` section.
     let system = reqs[0]["messages"][0]["content"].as_str().unwrap();

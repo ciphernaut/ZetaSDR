@@ -73,7 +73,7 @@ impl Default for Limits {
 pub struct ServerConfig {
     pub listen: SocketAddr,
     pub secret: Secret,
-    pub agents_md: String,
+    pub operating_guide: String,
     pub limits: Limits,
     /// The model `POST /ask` runs; `None` answers 503.
     pub llm: Option<LlmConfig>,
@@ -184,7 +184,7 @@ pub(crate) struct AppState {
     pub(crate) ws_tasks: TaskTracker,
     pub(crate) stats: StatsHandle,
     pub(crate) started: Instant,
-    pub(crate) agents_md: String,
+    pub(crate) operating_guide: String,
     pub(crate) llm: Option<LlmConfig>,
     /// Held for the length of one `POST /ask` run.
     pub(crate) ask_lock: tokio::sync::Mutex<()>,
@@ -337,10 +337,10 @@ async fn streams(State(st): State<Shared>) -> Response {
     Json(list).into_response()
 }
 
-async fn agents_md(State(st): State<Shared>) -> Response {
+async fn operating_guide(State(st): State<Shared>) -> Response {
     (
         [(CONTENT_TYPE, "text/markdown; charset=utf-8")],
-        st.agents_md.clone(),
+        st.operating_guide.clone(),
     )
         .into_response()
 }
@@ -366,7 +366,9 @@ fn router(state: Shared) -> Router {
         .route("/stt/languages", get(stt::languages))
         .route("/schema", get(schema))
         .route("/streams", get(streams))
-        .route("/agents-md", get(agents_md))
+        .route("/operating-guide", get(operating_guide))
+        // The guide's older path, which a client built before the rename asks for.
+        .route("/agents-md", get(operating_guide))
         .route("/stream/{id}", get(stream::ws))
         .route("/streams/{id}/tail", get(stream::tail_route))
         .route("/captures/{file}", get(captures::file))
@@ -410,7 +412,7 @@ pub async fn bind(node: Arc<Node>, cfg: ServerConfig) -> io::Result<Server> {
         ws_tasks: TaskTracker::new(),
         stats: StatsHandle::default(),
         started: Instant::now(),
-        agents_md: cfg.agents_md,
+        operating_guide: cfg.operating_guide,
         llm: cfg.llm,
         ask_lock: tokio::sync::Mutex::new(()),
         speech: cfg.speech,

@@ -132,7 +132,7 @@ endpoint (`--llm-url`, `--llm-model`), and `zeta-mcp` offers every operation as 
   [external stages](docs/guide.md#external-stages), [transports](docs/guide.md#transports), the
   [web page](docs/guide.md#ui), [wideband](docs/guide.md#wideband) and
   [federation](docs/guide.md#federation).
-- [AGENTS.md](AGENTS.md): every operation with its fields, and the field craft an agent (or a
+- [OPERATING.md](OPERATING.md): every operation with its fields, and the field craft an agent (or a
   person) needs to operate well. It is generated from the operation schema.
 - [RECIPES.md](RECIPES.md): named job setups (airband data links as a set, UHF CB with
   transcription, a radiosonde watch) as the operations to send.

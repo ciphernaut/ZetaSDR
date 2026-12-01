@@ -15,7 +15,7 @@ use zeta_speech::SpeechBackend;
 
 use crate::cli::{AskArgs, LlmArgs};
 use crate::sources::{PluginSpec, SourceSpec};
-use crate::{agents_md, node_setup, serve_lock};
+use crate::{node_setup, operating_guide, serve_lock};
 
 /// Run the request against the remote node, or against a local node on `state_dir`
 /// with `sources`, `plugins`, the operator's mode rows in `modes_dir` and handler files in
@@ -58,7 +58,7 @@ pub async fn run(
     let radio = radio_context(&args);
     match remote {
         Some(client) => {
-            let (schema, md) = match (client.schema().await, client.agents_md().await) {
+            let (schema, md) = match (client.schema().await, client.operating_guide().await) {
                 (Ok(s), Ok(m)) => (s, m),
                 (Err(e), _) | (_, Err(e)) => return fail(&e.to_string()),
             };
@@ -110,7 +110,7 @@ pub async fn run(
                 registers_dir.as_deref(),
             )
             .await;
-            let md = agents_md::rendering();
+            let md = operating_guide::rendering();
             let schema = node.schema();
             let code = drive(
                 cfg,

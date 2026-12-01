@@ -1,4 +1,4 @@
-//! `zeta agents-md`: the rendering lists every operation and the committed file matches it.
+//! `zeta operating-guide`: the rendering lists every operation and the committed file matches it.
 
 use assert_cmd::Command;
 use serde_json::Value;
@@ -23,7 +23,7 @@ fn rendering_lists_every_op_variant() {
     let variants = v["value"]["op"]["oneOf"].as_array().unwrap();
     assert_eq!(variants.len(), 60);
     let md = zeta()
-        .arg("agents-md")
+        .arg("operating-guide")
         .assert()
         .success()
         .get_output()
@@ -40,14 +40,22 @@ fn rendering_lists_every_op_variant() {
 }
 
 #[test]
-fn committed_agents_md_matches_rendering() {
+fn committed_operating_guide_matches_rendering() {
+    zeta()
+        .args(["operating-guide", "--check"])
+        .assert()
+        .success();
+}
+
+#[test]
+fn the_commands_older_name_still_runs_it() {
     zeta().args(["agents-md", "--check"]).assert().success();
 }
 
 #[test]
 fn guide_covers_running_the_node_stages_and_descriptions() {
     let md = zeta()
-        .arg("agents-md")
+        .arg("operating-guide")
         .assert()
         .success()
         .get_output()
@@ -82,7 +90,7 @@ fn guide_covers_running_the_node_stages_and_descriptions() {
 #[test]
 fn guide_lists_the_embedded_rows_notes() {
     let md = zeta()
-        .arg("agents-md")
+        .arg("operating-guide")
         .assert()
         .success()
         .get_output()
@@ -106,7 +114,7 @@ fn guide_lists_the_embedded_rows_notes() {
 #[test]
 fn channel_plans_cli_line_is_the_real_command() {
     let md = zeta()
-        .arg("agents-md")
+        .arg("operating-guide")
         .assert()
         .success()
         .get_output()
@@ -124,7 +132,7 @@ fn channel_plans_cli_line_is_the_real_command() {
 #[test]
 fn plan_start_cli_line_is_the_real_command() {
     let md = zeta()
-        .arg("agents-md")
+        .arg("operating-guide")
         .assert()
         .success()
         .get_output()
@@ -142,7 +150,7 @@ fn plan_start_cli_line_is_the_real_command() {
 #[test]
 fn jobs_stop_cli_line_and_rule_are_in_the_guide() {
     let md = zeta()
-        .arg("agents-md")
+        .arg("operating-guide")
         .assert()
         .success()
         .get_output()
@@ -158,7 +166,7 @@ fn jobs_stop_cli_line_and_rule_are_in_the_guide() {
 #[test]
 fn mix_start_is_in_the_guide() {
     let md = zeta()
-        .arg("agents-md")
+        .arg("operating-guide")
         .assert()
         .success()
         .get_output()
@@ -179,7 +187,7 @@ fn mix_start_is_in_the_guide() {
 #[test]
 fn the_guide_has_the_plan_rule_and_the_own_jobs_rule() {
     let md = zeta()
-        .arg("agents-md")
+        .arg("operating-guide")
         .assert()
         .success()
         .get_output()
@@ -194,7 +202,7 @@ fn the_guide_has_the_plan_rule_and_the_own_jobs_rule() {
 #[test]
 fn knowledge_acma_is_in_the_running_section() {
     let md = zeta()
-        .arg("agents-md")
+        .arg("operating-guide")
         .assert()
         .success()
         .get_output()
@@ -215,7 +223,7 @@ fn knowledge_acma_is_in_the_running_section() {
 #[test]
 fn station_set_is_in_the_guide() {
     let md = zeta()
-        .arg("agents-md")
+        .arg("operating-guide")
         .assert()
         .success()
         .get_output()
@@ -230,7 +238,7 @@ fn station_set_is_in_the_guide() {
 #[test]
 fn capture_ops_are_in_the_guide() {
     let md = zeta()
-        .arg("agents-md")
+        .arg("operating-guide")
         .assert()
         .success()
         .get_output()
@@ -256,7 +264,7 @@ fn capture_ops_are_in_the_guide() {
 #[test]
 fn packet_capture_ops_are_in_the_guide() {
     let md = zeta()
-        .arg("agents-md")
+        .arg("operating-guide")
         .assert()
         .success()
         .get_output()
@@ -279,7 +287,7 @@ fn packet_capture_ops_are_in_the_guide() {
 #[test]
 fn signature_ops_are_in_the_guide() {
     let md = zeta()
-        .arg("agents-md")
+        .arg("operating-guide")
         .assert()
         .success()
         .get_output()
@@ -304,7 +312,7 @@ fn signature_ops_are_in_the_guide() {
 #[test]
 fn bursts_keep_flags_are_in_the_running_section() {
     let md = zeta()
-        .arg("agents-md")
+        .arg("operating-guide")
         .assert()
         .success()
         .get_output()
@@ -324,7 +332,7 @@ fn bursts_keep_flags_are_in_the_running_section() {
 #[test]
 fn exploring_an_unknown_signal_is_in_the_guide() {
     let md = zeta()
-        .arg("agents-md")
+        .arg("operating-guide")
         .assert()
         .success()
         .get_output()
@@ -346,7 +354,7 @@ fn exploring_an_unknown_signal_is_in_the_guide() {
 #[test]
 fn origin_lookup_is_in_the_guide() {
     let md = zeta()
-        .arg("agents-md")
+        .arg("operating-guide")
         .assert()
         .success()
         .get_output()
@@ -372,7 +380,7 @@ fn origin_lookup_is_in_the_guide() {
 #[test]
 fn the_classify_note_lists_all_ten_labels() {
     let md = zeta()
-        .arg("agents-md")
+        .arg("operating-guide")
         .assert()
         .success()
         .get_output()

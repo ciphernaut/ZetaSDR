@@ -74,7 +74,7 @@ pub struct ModeRow {
     #[serde(default)]
     #[schemars(schema_with = "row_test_schema")]
     pub test: Option<RowTest>,
-    /// Free text the generated AGENTS.md carries for the mode; `null` for none.
+    /// Free text the generated OPERATING.md carries for the mode; `null` for none.
     #[serde(default)]
     pub notes: Option<String>,
     /// The event fields holding the fix, added to each event as `position`; `null` for

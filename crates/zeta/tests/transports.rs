@@ -195,22 +195,22 @@ fn stdout_of(args: &[&str]) -> String {
 #[test]
 fn committed_skill_matches_rendering() {
     plain()
-        .args(["agents-md", "--skill", "--check"])
+        .args(["operating-guide", "--skill", "--check"])
         .assert()
         .success();
 }
 
 #[test]
 fn skill_has_frontmatter_and_full_guide() {
-    let skill = stdout_of(&["agents-md", "--skill"]);
-    let guide = stdout_of(&["agents-md"]);
+    let skill = stdout_of(&["operating-guide", "--skill"]);
+    let guide = stdout_of(&["operating-guide"]);
     assert!(skill.starts_with("---\nname: zetasdr\n"));
     assert!(skill.ends_with(&guide));
 }
 
 #[test]
 fn guide_documents_transports() {
-    let guide = stdout_of(&["agents-md"]);
+    let guide = stdout_of(&["operating-guide"]);
     for needle in [
         "--node URL",
         "ZETA_SECRET",
@@ -223,13 +223,14 @@ fn guide_documents_transports() {
 }
 
 #[tokio::test]
-async fn serve_serves_committed_agents_md() {
+async fn serve_serves_committed_operating_guide() {
     let dir = tempfile::tempdir().unwrap();
     let p = ServeProc::start(dir.path(), SECRET);
     let client = zeta_client::NodeClient::new(&p.url, SECRET).unwrap();
-    let served = client.agents_md().await.unwrap();
+    let served = client.operating_guide().await.unwrap();
     let committed =
-        std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../AGENTS.md")).unwrap();
+        std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../OPERATING.md"))
+            .unwrap();
     assert_eq!(served, committed);
 }
 

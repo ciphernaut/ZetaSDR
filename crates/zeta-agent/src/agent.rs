@@ -301,7 +301,7 @@ pub fn is_question(request: &str) -> bool {
 }
 
 /// The agent `zeta ask` and the node's `POST /ask` both run: tools from the
-/// node's `schema`, the system prompt from its guide `agents_md`. `page`
+/// node's `schema`, the system prompt from its guide `operating_guide`. `page`
 /// (the node's ready theme ids) adds the page-only tools, for a run the web
 /// page asked for; `zeta ask` passes `None`. `radio` and `caller` pick the run's
 /// default radio (see [`crate::radio`]).
@@ -310,7 +310,7 @@ pub fn build_agent<E: Executor>(
     llm: LlmConfig,
     exec: E,
     schema: &Value,
-    agents_md: &str,
+    operating_guide: &str,
     max_turns: u32,
     allow: Allow,
     page: Option<PageTools>,
@@ -318,7 +318,7 @@ pub fn build_agent<E: Executor>(
     caller: Caller,
 ) -> Result<Agent<E>, AgentError> {
     let llm = LlmClient::new(llm)?;
-    let mut cfg = AgentConfig::new(system_prompt(agents_md), op_tools(schema, agents_md));
+    let mut cfg = AgentConfig::new(system_prompt(operating_guide), op_tools(schema, operating_guide));
     cfg.max_turns = max_turns;
     cfg.allow = allow;
     cfg.radio = radio;

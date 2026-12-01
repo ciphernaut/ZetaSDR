@@ -3,7 +3,7 @@ use std::collections::BTreeSet;
 use zeta_client::{op_from_call, op_sections, op_tools, system_prompt};
 use zeta_core::ops::{OpError, schema};
 
-const MD: &str = include_str!("../../../AGENTS.md");
+const MD: &str = include_str!("../../../OPERATING.md");
 
 fn names(s: &Value) -> Vec<String> {
     s["op"]["oneOf"]
@@ -15,7 +15,7 @@ fn names(s: &Value) -> Vec<String> {
 }
 
 #[test]
-fn every_op_has_a_section_in_committed_agents_md() {
+fn every_op_has_a_section_in_committed_operating_guide() {
     let s = schema();
     let sections = op_sections(MD);
     for n in names(&s) {

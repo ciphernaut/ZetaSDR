@@ -9,11 +9,11 @@ attach one.
   walkthrough with worked examples, the DSP, speech, sources, decoder modes, exploring unknown
   signals, external stages (plugins), the transports (HTTP, websocket, MCP, the agent), the web
   page, wideband capture and scanning, and federation.
-- [AGENTS.md](../AGENTS.md): every operation with its fields, JSON and CLI forms, the stage kinds
+- [OPERATING.md](../OPERATING.md): every operation with its fields, JSON and CLI forms, the stage kinds
   and the field craft (where to look, how to decode, how to fit a demodulator to a signal, what to
   do with an unknown). Written for an agent driving the node and just as useful to a person. It is
   generated from the operation schema and [agents/field-craft.md](agents/field-craft.md) by
-  `zeta agents-md`; a node also serves it at `GET /agents-md`. The same text, as a Claude Code
+  `zeta operating-guide`; a node also serves it at `GET /operating-guide`. The same text, as a Claude Code
   skill, is [skills/zetasdr/SKILL.md](../skills/zetasdr/SKILL.md).
 - [RECIPES.md](../RECIPES.md): named job setups (airband data links and AIS as sets, APRS, UHF CB listeners with transcription, a radiosonde watch, a band sweep, packet capture for Wireshark, your own theme) as the
   operations to send, in order.
@@ -39,7 +39,7 @@ attach one.
 
 ## How it is built
 
-- [developing.md](developing.md): working on the code, for a person or a coding agent. The
+- [AGENTS.md](../AGENTS.md): working on the code, for a coding agent or a person. The
   gates CI runs, running one test, the architecture in a page and the repository's rules.
 - [architecture/mudmap.html](architecture/mudmap.html): what plugs into a node and where each
   piece may run (the figure on the front page).
@@ -59,7 +59,7 @@ attach one.
 [the design](superpowers/specs/2026-10-18-zetasdr-design.md) and
 [the plan series](superpowers/plans/2026-10-18-zetasdr-plan-series.md), which lists every plan with
 its status and what was proved live. They are kept as written at the time: later work supersedes
-some of what they say, and the guide and `AGENTS.md` describe the current behaviour. They refer to
+some of what they say, and the guide and `OPERATING.md` describe the current behaviour. They refer to
 features by plan number.
 
 ## Contributing

@@ -1,4 +1,4 @@
-//! MCP-style tool definitions generated from the operation schema and AGENTS.md.
+//! MCP-style tool definitions generated from the operation schema and OPERATING.md.
 
 use crate::guide::op_sections;
 use serde::Serialize;

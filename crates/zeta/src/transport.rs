@@ -17,7 +17,7 @@ use zeta_speech::{NodeBackend, SocketBackend, SpeechBackend, UrlBackend};
 use crate::cli::{
     Cli, Command, HandlersCmd, ModesCmd, SPEECH_EXCLUSIVE, ServeArgs, SpeechArgs, StreamCmd,
 };
-use crate::{agents_md, ask, node_setup};
+use crate::{ask, node_setup, operating_guide};
 
 const MIN_SECRET_LEN: usize = 12;
 
@@ -355,7 +355,7 @@ pub async fn serve(
     let cfg = ServerConfig {
         listen,
         secret,
-        agents_md: agents_md::rendering(),
+        operating_guide: operating_guide::rendering(),
         limits: args.limits(),
         llm,
         speech,

@@ -10,7 +10,7 @@ use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use zeta_client::{op_sections, system_prompt};
 use zeta_ws::testing::{TestOpts, TestServer, spawn_with};
 
-const AGENTS_MD: &str = include_str!("../../../AGENTS.md");
+const GUIDE_MD: &str = include_str!("../../../OPERATING.md");
 const READ_GUARD: Duration = Duration::from_secs(10);
 
 struct Mcp {
@@ -122,7 +122,7 @@ async fn server(dir: &Path) -> TestServer {
     spawn_with(
         dir,
         TestOpts {
-            agents_md: AGENTS_MD.into(),
+            operating_guide: GUIDE_MD.into(),
             ..Default::default()
         },
     )
@@ -147,7 +147,7 @@ async fn initialize_lists_tools_from_schema() {
     assert_eq!(init["serverInfo"]["name"], "zeta-mcp");
     assert!(init["capabilities"]["tools"].is_object(), "{init}");
     assert!(init["capabilities"]["resources"].is_object(), "{init}");
-    assert_eq!(init["instructions"], system_prompt(AGENTS_MD));
+    assert_eq!(init["instructions"], system_prompt(GUIDE_MD));
 
     let r = mcp.request(2, "tools/list", json!({})).await;
     assert_eq!(names(&r["tools"]), op_names(&ts.node.schema()));
@@ -162,7 +162,7 @@ async fn initialize_lists_tools_from_schema() {
         .unwrap();
     assert_eq!(
         ensure["description"],
-        op_sections(AGENTS_MD)["source_ensure"]
+        op_sections(GUIDE_MD)["source_ensure"]
     );
     drop(mcp);
     ts.stop().await;
@@ -231,15 +231,15 @@ async fn resources_list_and_read() {
         "zeta://jobs",
         "zeta://streams",
         "zeta://schema",
-        "zeta://agents-md",
+        "zeta://operating-guide",
     ] {
         assert!(uris.contains(&uri), "{uri} missing from {uris:?}");
     }
 
     let r = mcp
-        .request(3, "resources/read", json!({"uri": "zeta://agents-md"}))
+        .request(3, "resources/read", json!({"uri": "zeta://operating-guide"}))
         .await;
-    assert_eq!(r["contents"][0]["text"], AGENTS_MD);
+    assert_eq!(r["contents"][0]["text"], GUIDE_MD);
     assert_eq!(r["contents"][0]["mimeType"], "text/markdown");
 
     let r = mcp
@@ -278,7 +278,7 @@ async fn mcp_survives_node_restart() {
         dir.path(),
         TestOpts {
             addr: Some(addr),
-            agents_md: AGENTS_MD.into(),
+            operating_guide: GUIDE_MD.into(),
             ..Default::default()
         },
     )

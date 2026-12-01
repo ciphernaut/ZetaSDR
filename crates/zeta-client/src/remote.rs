@@ -139,10 +139,17 @@ impl NodeClient {
         self.map_status(status, &body)
     }
 
-    pub async fn agents_md(&self) -> Result<String, ClientError> {
-        let (status, body) = self
-            .send(self.http.get(self.endpoint("/agents-md")))
+    /// The node's operating guide (`GET /operating-guide`). A node built before the guide was
+    /// renamed answers 404 there and serves the same text at `/agents-md`, so that is asked next.
+    pub async fn operating_guide(&self) -> Result<String, ClientError> {
+        let (mut status, mut body) = self
+            .send(self.http.get(self.endpoint("/operating-guide")))
             .await?;
+        if status == 404 {
+            (status, body) = self
+                .send(self.http.get(self.endpoint("/agents-md")))
+                .await?;
+        }
         self.require_ok(status, &body)?;
         String::from_utf8(body).map_err(|e| ClientError::Decode(e.to_string()))
     }

@@ -44,8 +44,8 @@ cargo fmt --check                    # in a nested worktree, per member: cargo f
 cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo test --workspace -- --skip ui_scenarios_pass_in_headless_chromium
 cargo test -p zeta --test ui -- --nocapture   # the web page end to end, about 5 minutes
-cargo run -q -p zeta -- agents-md --check
-cargo run -q -p zeta -- agents-md --skill --check
+cargo run -q -p zeta -- operating-guide --check
+cargo run -q -p zeta -- operating-guide --skill --check
 bash scripts/public-check.sh         # needs gitleaks on PATH and strings (binutils)
 bash scripts/check-doc-links.sh
 ```
@@ -72,10 +72,10 @@ The test is skipped, printing `ui e2e skipped: <reason>` and passing, when that 
 `import playwright.sync_api` or there is no `chromium*` directory under `~/.cache/ms-playwright`,
 so check for that line.
 
-`AGENTS.md` and `skills/zetasdr/SKILL.md` are generated: edit the operation docs in the code or
+`OPERATING.md` and `skills/zetasdr/SKILL.md` are generated: edit the operation docs in the code or
 [docs/agents/field-craft.md](docs/agents/field-craft.md), then regenerate them with
-`cargo run -q -p zeta -- agents-md > AGENTS.md` and
-`cargo run -q -p zeta -- agents-md --skill > skills/zetasdr/SKILL.md`. The [guide](docs/guide.md#building-and-testing)
+`cargo run -q -p zeta -- operating-guide > OPERATING.md` and
+`cargo run -q -p zeta -- operating-guide --skill > skills/zetasdr/SKILL.md`. The [guide](docs/guide.md#building-and-testing)
 has notes on build profiles and disk use.
 
 ## Conduct and security

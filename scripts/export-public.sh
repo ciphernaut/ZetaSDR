@@ -573,9 +573,9 @@ else
   echo "export: gate test"
   (cd "$dest" && cargo test --workspace -- --skip ui_scenarios_pass_in_headless_chromium) ||
     gate_failed test
-  echo "export: gate agents-md"
-  (cd "$dest" && cargo run -q -p zeta -- agents-md --check) || gate_failed agents-md
-  (cd "$dest" && cargo run -q -p zeta -- agents-md --skill --check) || gate_failed "agents-md --skill"
+  echo "export: gate operating-guide"
+  (cd "$dest" && cargo run -q -p zeta -- operating-guide --check) || gate_failed operating-guide
+  (cd "$dest" && cargo run -q -p zeta -- operating-guide --skill --check) || gate_failed "operating-guide --skill"
   if command -v cargo-deny >/dev/null 2>&1; then
     echo "export: gate deny"
     (cd "$dest" && cargo deny check licenses bans sources) || gate_failed deny

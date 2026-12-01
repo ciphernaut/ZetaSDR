@@ -43,7 +43,7 @@ pub enum LineCode {
     Nrz,
     // NRZ-S, the HDLC/AX.25 convention: a 1 where the line bit equals the previous
     // one, a 0 on a transition. (Said in the enum's doc, the schema's description: a
-    // doc comment here would make the schema a `oneOf` that AGENTS.md shows as `any`.)
+    // doc comment here would make the schema a `oneOf` that OPERATING.md shows as `any`.)
     Nrzi,
     Manchester,
     Differential,

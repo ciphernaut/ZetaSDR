@@ -169,7 +169,7 @@ pub(crate) async fn ask(State(st): State<Shared>, body: Body) -> Response {
         llm,
         LocalExecutor::tagged(st.node.clone(), "agent"),
         &schema,
-        &st.agents_md,
+        &st.operating_guide,
         max_turns,
         req.allow.unwrap_or_default(),
         page,

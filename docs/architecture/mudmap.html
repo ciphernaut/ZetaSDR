@@ -307,8 +307,8 @@ ul { max-width: 1000px; }
 <text x="49" y="231" font-size="10.2">
 <tspan x="49" dy="0">Runs inside zeta serve for POST /ask, inside the zeta process</tspan>
 <tspan x="49" dy="12.7">for zeta ask. Builds the tool list and guide from the schema</tspan>
-<tspan x="49" dy="12.7">and AGENTS.md, sends them with the transcript, executes each</tspan>
-<tspan x="49" dy="12.7">call it gets back, appends the result, repeats up to</tspan>
+<tspan x="49" dy="12.7">and OPERATING.md, sends them with the transcript, executes</tspan>
+<tspan x="49" dy="12.7">each call it gets back, appends the result, repeats up to</tspan>
 <tspan x="49" dy="12.7">max_turns (1-32, default 8). Results trimmed for a small</tspan>
 <tspan x="49" dy="12.7">model. Asked from the page (page_tools) it also offers</tspan>
 <tspan x="49" dy="12.7">view_set, answered by the loop and applied by the page, never</tspan>
@@ -350,11 +350,11 @@ ul { max-width: 1000px; }
 <text x="1077.2" y="213" font-size="9" font-weight="700" letter-spacing="0.06em" text-anchor="middle" fill="#ffffff">EITHER</text>
 <text x="769" y="231" font-size="10.2">
 <tspan x="769" dy="0">Its own loop on its own host (the node's host or another</tspan>
-<tspan x="769" dy="12.7">machine). Reads AGENTS.md as the MCP server's instructions,</tspan>
-<tspan x="769" dy="12.7">from GET /agents-md, or as a skill (skills/zetasdr). Gets</tspan>
-<tspan x="769" dy="12.7">full results, chains as many calls as it likes, and can also</tspan>
-<tspan x="769" dy="12.7">edit code, build, deploy and read logs: things no node op can</tspan>
-<tspan x="769" dy="12.7">do.</tspan>
+<tspan x="769" dy="12.7">machine). Reads OPERATING.md as the MCP server's</tspan>
+<tspan x="769" dy="12.7">instructions, from GET /operating-guide, or as a skill</tspan>
+<tspan x="769" dy="12.7">(skills/zetasdr). Gets full results, chains as many calls as</tspan>
+<tspan x="769" dy="12.7">it likes, and can also edit code, build, deploy and read</tspan>
+<tspan x="769" dy="12.7">logs: things no node op can do.</tspan>
 </text>
 <rect x="1200" y="196" width="200" height="150" rx="7" fill="currentColor" fill-opacity="0.05" stroke="currentColor" stroke-width="1.2"/>
 <text x="1209" y="214" font-size="12.5" font-weight="700">Its model</text>
@@ -377,7 +377,7 @@ ul { max-width: 1000px; }
 <tspan x="769" dy="0">stdio MCP server beside</tspan>
 <tspan x="769" dy="12.3">the agent: one tool per</tspan>
 <tspan x="769" dy="12.3">op from GET /schema,</tspan>
-<tspan x="769" dy="12.3">AGENTS.md as its</tspan>
+<tspan x="769" dy="12.3">OPERATING.md as its</tspan>
 <tspan x="769" dy="12.3">instructions.</tspan>
 </text>
 <rect x="924" y="376" width="148" height="134" rx="7" fill="currentColor" fill-opacity="0.05" stroke="currentColor" stroke-width="1.2"/>
@@ -396,7 +396,8 @@ ul { max-width: 1000px; }
 <text x="1097" y="411" font-size="9.8">
 <tspan x="1097" dy="0">curl, cb_watch.py, any</tspan>
 <tspan x="1097" dy="12.3">language: POST /op, GET</tspan>
-<tspan x="1097" dy="12.3">/schema, /agents-md,</tspan>
+<tspan x="1097" dy="12.3">/schema,</tspan>
+<tspan x="1097" dy="12.3">/operating-guide,</tspan>
 <tspan x="1097" dy="12.3">/streams/{id}/tail, ws</tspan>
 <tspan x="1097" dy="12.3">/stream/{id}. The page is</tspan>
 <tspan x="1097" dy="12.3">one such client.</tspan>

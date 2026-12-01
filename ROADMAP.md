@@ -66,7 +66,7 @@ would stay reported as unknown.
 ### An agent evaluation suite
 
 Today: the node's operations are a typed set an LLM calls through `zeta ask`, `POST /ask` or
-`zeta-mcp`, driven by the guide in [AGENTS.md](AGENTS.md) (`crates/zeta-agent`). The rules in it
+`zeta-mcp`, driven by the guide in [OPERATING.md](OPERATING.md) (`crates/zeta-agent`). The rules in it
 (do not stop an operator's jobs, report unknown as unknown, use the id the error suggests) are
 checked by unit tests; an opt-in live test (`crates/zeta-agent/tests/live.rs`, given an LLM's URL)
 drives a real model through one request, but outcomes are not yet scored across models.
