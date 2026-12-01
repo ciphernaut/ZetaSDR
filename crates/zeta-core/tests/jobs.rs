@@ -1584,6 +1584,7 @@ async fn nothing_starts_a_row_with_no_decoder_and_no_handler() {
                 .collect(),
             members: None,
             replace: vec![],
+            prefer: vec![],
         })
         .await;
     let Ok(OpResult::SetStart {

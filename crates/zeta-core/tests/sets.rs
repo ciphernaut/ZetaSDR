@@ -736,7 +736,19 @@ fn set_op(
             .collect(),
         members: members.map(|m| m.iter().map(|s| s.to_string()).collect()),
         replace: replace.iter().map(|j| (*j).clone()).collect(),
+        prefer: vec![],
     }
+}
+
+/// `op`, a `set_start`, with `prefer` set.
+fn preferring(mut op: Op, sources: &[&str]) -> Op {
+    match &mut op {
+        Op::SetStart { prefer, .. } => {
+            *prefer = sources.iter().map(|s| SourceId((*s).into())).collect();
+        }
+        op => panic!("not a set_start: {op:?}"),
+    }
+    op
 }
 
 /// Role `a` on source `a`, role `b` on source `b`.
@@ -1601,6 +1613,60 @@ async fn a_null_radio_picks_the_first_free_source_in_role_order() {
     assert_eq!(nulls.existing.len(), 5);
     assert_eq!(nulls.radios["a"].source.0, "narrow");
     assert_eq!((narrow.tunes(), wide.tunes()), (1, 1));
+}
+
+/// `prefer` leads the pick: both `null` roles share the preferred radio while their bands
+/// fit one capture of it, where without `prefer` each would take a radio of its own.
+#[tokio::test]
+async fn null_roles_take_the_preferred_source_while_their_bands_fit_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let (a, b) = (Radio::new("a"), Radio::new("b"));
+    let node = open_two(dir.path(), &a, &b).await;
+    let nulls: &[(&str, Option<&str>)] = &[("a", None), ("b", None)];
+    // The CB channels and the measure at 476.5 MHz fit one capture of `b`.
+    let op = preferring(set_op("shared", nulls, Some(&["cb", "m"]), &[]), &["b"]);
+    let r = started_set(&node, op).await;
+    assert!(r.refused.is_empty(), "{:?}", r.refused);
+    assert_eq!(r.radios["a"].source.0, "b");
+    assert_eq!(r.radios["b"].source.0, "b");
+    assert_eq!((a.tunes(), b.tunes()), (0, 1));
+    assert_eq!(r.started.len(), 4, "{:?}", r.started_members());
+}
+
+/// A role the preferred radio cannot take beside the roles already on it goes to the
+/// next free radio, as a pick without `prefer` does.
+#[tokio::test]
+async fn a_role_the_preferred_source_cannot_take_is_picked_elsewhere() {
+    let dir = tempfile::tempdir().unwrap();
+    let (a, b) = (Radio::new("a"), Radio::new("b"));
+    let node = open_two(dir.path(), &a, &b).await;
+    let nulls: &[(&str, Option<&str>)] = &[("a", None), ("b", None)];
+    // Role `a` (476 MHz) takes the preferred `b`; role `b` (300 MHz) cannot share that
+    // capture and takes `a`.
+    let r = started_set(&node, preferring(set_op(TWO, nulls, None, &[]), &["b"])).await;
+    assert!(r.refused.is_empty(), "{:?}", r.refused);
+    assert_eq!(r.radios["a"].source.0, "b");
+    assert_eq!(r.radios["b"].source.0, "a");
+    assert_eq!((a.tunes(), b.tunes()), (1, 1));
+}
+
+/// A preferred id that is no source is refused before anything starts.
+#[tokio::test]
+async fn an_unknown_preferred_source_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let (a, b) = (Radio::new("a"), Radio::new("b"));
+    let node = open_two(dir.path(), &a, &b).await;
+    let nulls: &[(&str, Option<&str>)] = &[("a", None), ("b", None)];
+    match node
+        .apply(preferring(set_op(TWO, nulls, None, &[]), &["nope"]))
+        .await
+    {
+        Err(OpError::Unknown { field, value, .. }) => {
+            assert_eq!((field.as_str(), value.as_str()), ("prefer[0]", "nope"));
+        }
+        other => panic!("expected unknown, got {other:?}"),
+    }
+    assert_eq!((a.tunes(), b.tunes()), (0, 0));
 }
 
 #[tokio::test]

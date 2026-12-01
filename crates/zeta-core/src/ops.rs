@@ -1143,6 +1143,7 @@ pub enum Op {
     /// `attach_error`), `existing` (`member`, `channel`, `center_hz`, `job`, `attached`),
     /// `refused` (`member`, `channel`, `error`) and `warnings`. Running the same request
     /// twice starts only what is missing.
+    #[schemars(transform = require_prefer)]
     SetStart {
         /// A set id from `set_list`.
         set: String,
@@ -1156,6 +1157,15 @@ pub enum Op {
         /// As on `job_start`: rigid holders of the sources in use that may be stopped to
         /// make room.
         replace: Vec<JobId>,
+        /// Sources to try first, in this order, for a role mapped to `null`: the role
+        /// takes the first of them that is free for its band together with the bands of
+        /// the roles already on that source, so several roles may share one preferred
+        /// radio's capture. A role none of them can take is picked as without `prefer`.
+        /// `[]` (or left out) for none.
+        // Left out when empty, so a node or a CLI of this build can still start a set on
+        // an older node, which refuses a field it does not know.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        prefer: Vec<SourceId>,
     },
     /// Stop the jobs of a set's running instance that still run, those on a radio first
     /// and then those attached to them, and drop the instance. Jobs the instance did not
@@ -1944,6 +1954,12 @@ fn require_the_look(schema: &mut schemars::Schema) {
             }
         }
     }
+}
+
+/// `set_start`'s schema requires `prefer` and shows no default for it, as every field an
+/// agent reads is required; a request from before it that leaves it out reads `[]`.
+fn require_prefer(schema: &mut schemars::Schema) {
+    require_flag(schema, "prefer");
 }
 
 /// An op's schema requires its flag `name` and shows no default for it, so a tool call
@@ -6874,7 +6890,8 @@ pub(crate) async fn apply(node: &Node, op: Op, transport: &str) -> Result<OpResu
             radios,
             members,
             replace,
-        } => set_start(node, set, radios, members, replace).await,
+            prefer,
+        } => set_start(node, set, radios, members, replace, prefer).await,
         Op::SetStop { set } => set_stop(node, set).await,
         Op::ModesShow { id } => {
             let modes = node.modes();
@@ -7915,6 +7932,32 @@ impl SetMemberStart {
     }
 }
 
+/// The first source of `prefer` that can take a `null` role's `bands` now, together with
+/// the bands of the roles already on it (`on`): the band bounding them all is within what
+/// the source captures at once and `source_free` lists the source as free for it. None
+/// when no preferred source can; the role is then picked as without `prefer`.
+fn preferred_source(
+    node: &Node,
+    prefer: &[SourceId],
+    bands: &[Tuning],
+    on: impl Fn(&SourceId) -> Vec<Tuning>,
+) -> Option<SourceId> {
+    prefer
+        .iter()
+        .find(|s| {
+            let Some(port) = node.port(s) else {
+                return false;
+            };
+            let band = bounding_of(bands.iter().copied().chain(on(s)));
+            band.bandwidth_hz.0 <= port.capabilities().max_bandwidth_hz.value().0
+                && node
+                    .source_free(band.center_hz.0, band.bandwidth_hz.0)
+                    .0
+                    .contains(s)
+        })
+        .cloned()
+}
+
 /// The source for `role`, mapped to `null` in a `set_start`: the first of
 /// `source_free`'s free sources (id order, `source_list`'s) for `band` that no role of
 /// `roles` names and no role picked before it (`picked`) took. None: a `conflict` on the
@@ -8096,6 +8139,7 @@ async fn set_start(
     radios: BTreeMap<String, Option<SourceId>>,
     members: Option<Vec<String>>,
     replace: Vec<JobId>,
+    prefer: Vec<SourceId>,
 ) -> Result<OpResult, OpError> {
     let set_gate = node.set_gate().await;
     // 1. Checks: nothing has happened yet.
@@ -8143,6 +8187,15 @@ async fn set_start(
                 value: role.clone(),
                 known: file.radios.iter().map(|(r, _)| r.clone()).collect(),
             });
+        }
+    }
+    for (i, source) in prefer.iter().enumerate() {
+        if node.port(source).is_none() {
+            let mut e = unknown_source(node, source);
+            if let OpError::Unknown { field, .. } = &mut e {
+                *field = format!("prefer[{i}]");
+            }
+            return Err(e);
         }
     }
     // The source of every role a chosen member uses, in the file's role order; a role
@@ -8297,9 +8350,28 @@ async fn set_start(
                 if bands.is_empty() {
                     continue;
                 }
+                // The bands of the roles already on `s`: named for it, or picked for it.
+                let on = |s: &SourceId| -> Vec<Tuning> {
+                    let roles_on: Vec<&str> = role_map
+                        .iter()
+                        .filter(|(r, t)| r != role && t.as_ref() == Some(s))
+                        .map(|(r, _)| *r)
+                        .chain(role_source.iter().filter(|(_, t)| t == s).map(|(r, _)| *r))
+                        .collect();
+                    passed
+                        .iter()
+                        .filter(|(_, m, _)| roles_on.contains(&m.radio()))
+                        .map(|(_, _, what)| what.band())
+                        .collect()
+                };
                 match previous.as_ref().and_then(|i| i.radios.get(*role)) {
                     Some(s) if node.port(s).is_some() => s.clone(),
-                    _ => pick_source(node, role, bounding_of(bands), &role_map, &role_source)?,
+                    _ => match preferred_source(node, &prefer, &bands, on) {
+                        Some(s) => s,
+                        None => {
+                            pick_source(node, role, bounding_of(bands), &role_map, &role_source)?
+                        }
+                    },
                 }
             }
         };

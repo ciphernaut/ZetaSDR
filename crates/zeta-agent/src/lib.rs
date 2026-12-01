@@ -14,7 +14,7 @@ pub use agent::{
     is_question,
 };
 pub use exec::{Executor, LocalExecutor, RemoteExecutor};
-pub use llm::{AgentError, Completion, LlmClient, LlmConfig};
+pub use llm::{AgentError, Completion, DEFAULT_MAX_TOKENS, LlmClient, LlmConfig};
 pub use page::PageTools;
 pub use radio::{
     Caller, FocusFrom, OffDefault, RadioContext, RadioPolicy, Reason, Selection, resolve,

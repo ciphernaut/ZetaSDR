@@ -62,7 +62,7 @@ async fn request_disables_thinking_and_sets_budget() {
         body["chat_template_kwargs"]["enable_thinking"],
         json!(false)
     );
-    assert_eq!(body["max_tokens"], json!(1024));
+    assert_eq!(body["max_tokens"], json!(4096));
     assert_eq!(body["temperature"], json!(0.0));
     assert_eq!(body["tool_choice"], json!("auto"));
     assert_eq!(body["model"], json!("floor-model"));
@@ -167,9 +167,44 @@ async fn length_without_tool_call_is_token_budget() {
         .await
         .unwrap_err();
     assert!(
-        matches!(err, AgentError::TokenBudget { max_tokens: 1024 }),
+        matches!(err, AgentError::TokenBudget { max_tokens: 4096 }),
         "{err:?}"
     );
+}
+
+/// A turn that ends at the budget inside a tool call is named as that, not passed on as a
+/// call whose arguments are bad JSON.
+#[tokio::test]
+async fn length_inside_a_tool_call_is_call_cut_off() {
+    let mut cut = tool_call_response(&[("set_start", json!({}))]);
+    cut["choices"][0]["finish_reason"] = json!("length");
+    cut["choices"][0]["message"]["tool_calls"][0]["function"]["arguments"] =
+        json!("{\"set\":\"airband\",\"members\":[{\"id\":\"ac");
+    let fake = FakeLlm::start(vec![(200, cut)], vec![]).await;
+    let err = LlmClient::new(cfg(&fake))
+        .unwrap()
+        .complete(&msgs(), &tools())
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&err, AgentError::CallCutOff { tool, max_tokens: 4096 } if tool == "set_start"),
+        "{err:?}"
+    );
+    assert!(err.to_string().contains("--llm-max-tokens"), "{err}");
+}
+
+/// A whole tool call on a turn that ended at the budget is still applied.
+#[tokio::test]
+async fn length_after_a_whole_tool_call_is_kept() {
+    let mut whole = tool_call_response(&[("source_list", json!({}))]);
+    whole["choices"][0]["finish_reason"] = json!("length");
+    let fake = FakeLlm::start(vec![(200, whole)], vec![]).await;
+    let done = LlmClient::new(cfg(&fake))
+        .unwrap()
+        .complete(&msgs(), &tools())
+        .await
+        .unwrap();
+    assert_eq!(done.tool_calls.len(), 1);
 }
 
 #[tokio::test]

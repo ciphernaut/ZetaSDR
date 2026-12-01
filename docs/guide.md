@@ -544,6 +544,7 @@ is the file format.
 zeta sets                                                     # the sets, with their roles and members
 zeta set start --set airband --radio wide=<id>,second=<id>    # no --radio: the node picks
 zeta set start --set airband --members acars,adsb             # only some members
+zeta set start --set airband --prefer b210                    # unmapped roles try b210 first
 zeta set stop --set airband                                   # stops the jobs this set started
 ```
 

@@ -237,7 +237,11 @@ async fn resources_list_and_read() {
     }
 
     let r = mcp
-        .request(3, "resources/read", json!({"uri": "zeta://operating-guide"}))
+        .request(
+            3,
+            "resources/read",
+            json!({"uri": "zeta://operating-guide"}),
+        )
         .await;
     assert_eq!(r["contents"][0]["text"], GUIDE_MD);
     assert_eq!(r["contents"][0]["mimeType"], "text/markdown");

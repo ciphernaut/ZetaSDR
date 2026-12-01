@@ -1570,3 +1570,76 @@ async fn a_refused_fallback_start_is_not_off_default() {
     let sel = t.selection.expect("selection");
     assert!(sel.off_default.is_empty(), "{:?}", sel.off_default);
 }
+
+/// A `set_start` is completed before it is applied: the set's own roles from `set_list`
+/// (one missing is added as `null`, another set's sent as `null` is dropped) and `prefer`
+/// from the run's default radio and its radios in preference order. An empty `members`,
+/// which would start nothing, becomes `null`.
+#[tokio::test]
+async fn a_set_start_gets_its_sets_roles_and_the_default_radio_first() {
+    let fake = fake(vec![
+        tool_call_response(&[(
+            "set_start",
+            json!({"set": "sls", "radios": {"base": null, "uhf": null},
+                   "members": [], "replace": []}),
+        )]),
+        text_response("Started.", "stop"),
+    ])
+    .await;
+    let exec = RecordingExecutor::new(vec![
+        (
+            "source_list",
+            Ok(json!({"result": "sources", "value": [
+                {"id": "b210", "fault": null}, {"id": "lime", "fault": null}]})),
+        ),
+        (
+            "set_list",
+            Ok(json!({"result": "sets", "value": [
+                {"id": "rail", "radios": {"base": {"note": ""}, "low": {"note": ""}}},
+                {"id": "sls", "radios": {"uhf": {"note": ""}, "hf": {"note": ""}}}]})),
+        ),
+    ]);
+    let agent = Agent::new(llm(&fake), &exec, radio_cfg(RadioPolicy::Focus, "lime"));
+    let t = agent.run("start the sls set").await.unwrap();
+    assert!(t.calls[0].ok, "{:?}", t.calls[0]);
+    let want = json!({"set": "sls", "radios": {"hf": null, "uhf": null}, "members": null,
+                      "replace": [], "prefer": ["lime", "b210"]});
+    // The transcript shows the call as it was applied.
+    assert_eq!(t.calls[0].arguments, want);
+    let calls = exec.calls.lock().unwrap();
+    let applied = calls
+        .iter()
+        .find(|c| c["op"] == "set_start")
+        .expect("applied");
+    for (k, v) in want.as_object().unwrap() {
+        assert_eq!(&applied[k], v, "{k}");
+    }
+}
+
+/// A role the model mapped to a source is never dropped: a wrong one reaches the node,
+/// which refuses it by name.
+#[tokio::test]
+async fn a_set_start_keeps_a_role_the_model_mapped_to_a_source() {
+    let fake = fake(vec![
+        tool_call_response(&[(
+            "set_start",
+            json!({"set": "sls", "radios": {"base": "b210"}, "members": null, "replace": [],
+                   "prefer": ["b210"]}),
+        )]),
+        text_response("Refused.", "stop"),
+    ])
+    .await;
+    let exec = RecordingExecutor::new(vec![(
+        "set_list",
+        Ok(json!({"result": "sets", "value": [
+            {"id": "sls", "radios": {"uhf": {"note": ""}}}]})),
+    )]);
+    let agent = Agent::new(llm(&fake), &exec, cfg());
+    let t = agent.run("start the sls set on b210").await.unwrap();
+    assert_eq!(
+        t.calls[0].arguments["radios"],
+        json!({"base": "b210", "uhf": null})
+    );
+    // A `prefer` the call gave is kept.
+    assert_eq!(t.calls[0].arguments["prefer"], json!(["b210"]));
+}

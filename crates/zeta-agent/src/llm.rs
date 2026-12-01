@@ -46,7 +46,7 @@ impl LlmConfig {
             url: url.into(),
             model: model.into(),
             key: None,
-            max_tokens: 1024,
+            max_tokens: DEFAULT_MAX_TOKENS,
             temperature: 0.0,
             thinking: false,
             status_url: None,
@@ -86,6 +86,10 @@ pub struct Completion {
     pub reasoning: Option<String>,
 }
 
+/// The token budget of one model turn when none is given. A tool call that lists a set's or a
+/// plan's members runs to a few thousand tokens; 1024 cut such a call off part-way.
+pub const DEFAULT_MAX_TOKENS: u32 = 4096;
+
 #[derive(Debug, Serialize, thiserror::Error)]
 #[serde(tag = "error", rename_all = "snake_case")]
 pub enum AgentError {
@@ -97,6 +101,10 @@ pub enum AgentError {
         "the model spent its {max_tokens}-token budget without calling a tool; raise --llm-max-tokens or turn thinking off"
     )]
     TokenBudget { max_tokens: u32 },
+    #[error(
+        "the model's `{tool}` call was cut off at its {max_tokens}-token budget, so its arguments are incomplete; raise --llm-max-tokens"
+    )]
+    CallCutOff { tool: String, max_tokens: u32 },
     #[error("the agent reached its limit of {turns} turns without finishing")]
     TurnLimit { turns: u32 },
     #[error(
@@ -299,6 +307,16 @@ fn decode(text: &str, max_tokens: u32) -> Result<Completion, AgentError> {
     let tool_calls = choice.message.tool_calls.unwrap_or_default();
     if choice.finish_reason.as_deref() == Some("length") && tool_calls.is_empty() {
         return Err(AgentError::TokenBudget { max_tokens });
+    }
+    // A turn that ran out of budget inside a tool call leaves arguments that do not parse.
+    // Say so: the same call applied as it stands would read as the model's bad JSON.
+    if choice.finish_reason.as_deref() == Some("length")
+        && let Some(cut) = tool_calls.iter().find(|c| c.function.args().is_err())
+    {
+        return Err(AgentError::CallCutOff {
+            tool: cut.function.name.clone(),
+            max_tokens,
+        });
     }
     Ok(Completion {
         content: choice.message.content,

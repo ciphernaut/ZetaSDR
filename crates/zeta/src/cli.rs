@@ -875,6 +875,10 @@ pub enum SetCmd {
         members: Option<Vec<String>>,
         #[command(flatten)]
         replace: ReplaceArg,
+        /// Sources to try first, in order, for a role sent as `null`, comma-separated: a
+        /// role takes the first that can capture its band beside the roles already on it
+        #[arg(long, value_name = "ID[,ID]", value_delimiter = ',')]
+        prefer: Vec<String>,
     },
     /// Stop the jobs of a set's running instance
     Stop {
@@ -1150,7 +1154,7 @@ pub enum SoapyCmd {
     },
 }
 
-const LLM_MAX_TOKENS: u32 = 1024;
+const LLM_MAX_TOKENS: u32 = zeta_agent::DEFAULT_MAX_TOKENS;
 const LLM_READY_TIMEOUT_S: u64 = 600;
 
 /// The model behind `zeta ask` and `zeta serve`'s `POST /ask`.
@@ -2463,11 +2467,13 @@ impl Command {
                 radios,
                 members,
                 replace,
+                prefer,
             }) => Op::SetStart {
                 set,
                 radios: radios.into_iter().flat_map(|r| r.0).collect(),
                 members,
                 replace: replace.into_ids(),
+                prefer: prefer.into_iter().map(SourceId).collect(),
             },
             Command::Set(SetCmd::Stop { set }) => Op::SetStop { set },
             Command::Classify(s) => Op::Classify {
@@ -2854,6 +2860,7 @@ mod cli_set_tests {
                 .collect(),
                 members: None,
                 replace: vec![],
+                prefer: vec![],
             }
         );
         assert_eq!(
@@ -2880,8 +2887,29 @@ mod cli_set_tests {
                 .collect(),
                 members: Some(vec!["acars".into(), "vdl2".into()]),
                 replace: vec![JobId("J1".into())],
+                prefer: vec![],
             }
         );
+        // `--prefer` names the sources a `null` role tries first, in order.
+        match op(&[
+            "zeta",
+            "set",
+            "start",
+            "--set",
+            "airband",
+            "--radio",
+            "wide=,second=",
+            "--prefer",
+            "b210,hackrf",
+        ]) {
+            Op::SetStart { prefer, .. } => {
+                assert_eq!(
+                    prefer,
+                    vec![SourceId("b210".into()), SourceId("hackrf".into())]
+                );
+            }
+            other => panic!("{other:?}"),
+        }
         assert_eq!(
             op(&["zeta", "set", "stop", "--set", "airband"]),
             Op::SetStop {

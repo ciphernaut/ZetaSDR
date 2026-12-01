@@ -37,6 +37,9 @@ pub const GATED_SIGNATURE_OPS: &[&str] = &[
     "signature_delete",
 ];
 
+/// The op whose roles and preferred radios the agent completes ([`Agent::fill_set_start`]).
+const SET_START: &str = "set_start";
+
 /// The operations whose `replace` stops jobs to make room.
 pub const GATED_REPLACE_OPS: &[&str] = &[
     "job_start",
@@ -318,7 +321,10 @@ pub fn build_agent<E: Executor>(
     caller: Caller,
 ) -> Result<Agent<E>, AgentError> {
     let llm = LlmClient::new(llm)?;
-    let mut cfg = AgentConfig::new(system_prompt(operating_guide), op_tools(schema, operating_guide));
+    let mut cfg = AgentConfig::new(
+        system_prompt(operating_guide),
+        op_tools(schema, operating_guide),
+    );
     cfg.max_turns = max_turns;
     cfg.allow = allow;
     cfg.radio = radio;
@@ -439,6 +445,69 @@ impl<E: Executor> Agent<E> {
         Ok(section)
     }
 
+    /// Complete a `set_start` the way the command line does, so the model need not carry a
+    /// set's roles from `set_list` into the call. `radios` gets the set's own roles (read
+    /// from `set_list`, hidden from the model): a role it left out is added as `null`, and
+    /// a role of no such name sent as `null` (another set's, from the same list) is
+    /// dropped. A role it mapped to a source is never touched, so a wrong one is still
+    /// refused by the node. `prefer`, when the call gives none, is the run's default radio
+    /// and then its radios in preference order: a `null` role goes to the radio the
+    /// operator has in front of them when that radio can take it. An empty `members` list
+    /// becomes `null`: it would start nothing and be answered `ok`. An unknown set, or a
+    /// `set_list` that fails, leaves the call as it is for the node to refuse.
+    async fn fill_set_start(
+        &self,
+        args: &mut Value,
+        selection: Option<&Selection>,
+    ) -> Result<(), AgentError> {
+        let Some(set) = args.get("set").and_then(Value::as_str).map(str::to_string) else {
+            return Ok(());
+        };
+        // An empty list starts no member, which the node answers `ok` with nothing
+        // started: from a model it means "all of them", which is `null`.
+        if args.get("members").and_then(Value::as_array).is_some_and(Vec::is_empty) {
+            args["members"] = Value::Null;
+        }
+        if let Some(s) = selection
+            && args
+                .get("prefer")
+                .and_then(Value::as_array)
+                .is_none_or(Vec::is_empty)
+        {
+            let mut prefer: Vec<&str> = Vec::new();
+            for id in s.radio.iter().chain(&s.candidates) {
+                if !prefer.contains(&id.0.as_str()) {
+                    prefer.push(&id.0);
+                }
+            }
+            if !prefer.is_empty() {
+                args["prefer"] = json!(prefer);
+            }
+        }
+        let Ok(sets) = self.exec.apply(json!({"op": "set_list"})).await? else {
+            return Ok(());
+        };
+        let roles: Option<Vec<String>> = sets["value"]
+            .as_array()
+            .and_then(|l| l.iter().find(|s| s["id"] == set.as_str()))
+            .and_then(|s| s["radios"].as_object())
+            .map(|r| r.keys().cloned().collect());
+        let Some(roles) = roles else {
+            return Ok(());
+        };
+        if !args.get("radios").is_some_and(Value::is_object) {
+            args["radios"] = json!({});
+        }
+        let radios = args["radios"]
+            .as_object_mut()
+            .expect("an object, set above");
+        radios.retain(|role, source| roles.contains(role) || !source.is_null());
+        for role in roles {
+            radios.entry(role).or_insert(Value::Null);
+        }
+        Ok(())
+    }
+
     /// Apply one tool call. Bad arguments and unknown tools are the model's
     /// fault: they become the call's result and never reach the node. A
     /// page-only tool is answered here, never gated and never applied.
@@ -472,7 +541,10 @@ impl<E: Executor> Agent<E> {
         }
         let (arguments, outcome) = match f.args() {
             Err(message) => (f.arguments.clone(), Err(OpError::Other { message })),
-            Ok(args) => {
+            Ok(mut args) => {
+                if f.name == SET_START {
+                    self.fill_set_start(&mut args, selection.as_deref()).await?;
+                }
                 let op = op_from_call(&f.name, args.clone(), &self.cfg.tools);
                 (args, op)
             }

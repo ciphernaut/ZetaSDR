@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- A named set started with no radio named goes to the radio in front of the operator.
+  `set_start` takes `prefer`, sources to try first for a role mapped to `null`: a role takes
+  the first of them that is free for its band beside the roles already on it, so several
+  roles share one preferred radio's capture when their bands fit, and a role none can take is
+  picked as before (`zeta set start --prefer ID,ID`). Through `ask` the run fills `prefer`
+  with the request's default radio and then its radios in preference order, and completes
+  `radios` with the set's own roles from `set_list`, as the command line does: a role left
+  out is added as `null`, another set's role sent as `null` is dropped, and an empty
+  `members` list, which would start nothing, is sent as `null`. `prefer` is left
+  out of the wire form when empty, so this build still starts a set on an older node.
+- The agent's token budget for one model turn is 4096 by default (it was 1024;
+  `--llm-max-tokens` sets it). A turn that runs out of budget inside a tool call now ends the
+  run saying so, `the model's <tool> call was cut off at its <n>-token budget`, where it used
+  to pass the half-written call on and report its arguments as bad JSON.
 - The operating guide has its own name. The file generated from the operation schema and the
   field craft, which the node gives its own model (`zeta ask`, `POST /ask`), its MCP clients and
   the skill, is `OPERATING.md`: `zeta operating-guide [--check] [--skill]` prints or checks it,
