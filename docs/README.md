@@ -15,7 +15,7 @@ attach one.
   generated from the operation schema and [agents/field-craft.md](agents/field-craft.md) by
   `zeta agents-md`; a node also serves it at `GET /agents-md`. The same text, as a Claude Code
   skill, is [skills/zetasdr/SKILL.md](../skills/zetasdr/SKILL.md).
-- [RECIPES.md](../RECIPES.md): named job setups (airband data links and AIS as sets, UHF CB listeners with transcription, a radiosonde watch, a band sweep, packet capture for Wireshark, your own theme) as the
+- [RECIPES.md](../RECIPES.md): named job setups (airband data links and AIS as sets, APRS, UHF CB listeners with transcription, a radiosonde watch, a band sweep, packet capture for Wireshark, your own theme) as the
   operations to send, in order.
 - [kiwi-waterfall.md](kiwi-waterfall.md): the KiwiSDR waterfall stream as the server's source has it: the
   frame, the commands, and how a `W/F` socket is counted, paired and ended.
@@ -29,6 +29,9 @@ attach one.
 - [handlers/README.md](../handlers/README.md): handler files, which add an external program to a
   decoder mode beside the mode's own decoder, and
   [handler-mpegts.md](handler-mpegts.md), the transport stream a handler hands back.
+- [sets/README.md](../sets/README.md): set files, which name the jobs of a daily setup by radio
+  role, and [registers/README.md](../registers/README.md): the queries the node asks a licence
+  register, as data.
 - [sdk/python](../sdk/python/README.md): the Python SDK for writing a stage as a plugin process,
   with the programs in [examples/python](../examples/python/README.md).
 - [deploy/README.md](../deploy/README.md): running a node as a service, with the Raspberry Pi
@@ -36,6 +39,8 @@ attach one.
 
 ## How it is built
 
+- [developing.md](developing.md): working on the code, for a person or a coding agent. The
+  gates CI runs, running one test, the architecture in a page and the repository's rules.
 - [architecture/mudmap.html](architecture/mudmap.html): what plugs into a node and where each
   piece may run (the figure on the front page).
 - [architecture/index.html](architecture/index.html): every crate, what it holds and how they

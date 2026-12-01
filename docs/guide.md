@@ -537,7 +537,8 @@ A named set is a daily setup as one operation: several `job_start` and `plan_sta
 on a radio role (`wide`, `second`) rather than a source. The built-in sets are `sets/*.json`
 (`airband`, `airband_vhf`, `airband_vhf_and_sos`, `ais`, `pagers_au`); your own go in `--sets-dir
 PATH` (default `$XDG_CONFIG_HOME/zetasdr/sets`), and a serving node reads that directory again
-whenever its files change. A set file never names a source.
+whenever its files change. A set file never names a source; [sets/README.md](../sets/README.md)
+is the file format.
 
 ```bash
 zeta sets                                                     # the sets, with their roles and members
@@ -596,7 +597,8 @@ lengths (`symbol_rate_line: runs`). `--knowledge-acma URL` attaches the ACMA lic
 Australian Communications and Media Authority's register of radio licences, served by an MCP
 server) as a provider of `knowledge_lookup`, `classify` and `identify`: licensee, site, distance
 from the station, power and the decoded emission designator, a hypothesis about who transmits and
-never a proof of what a signal is. `zeta origin lookup --job ID` (or `--source S --center-hz N --bandwidth-hz N [--modulation fm,fsk]`) scores the register's rows on a band: up to 50 sites, best first, each with a score from its width, modulation and reach terms (a site confirmed by a decoded identity scores 1; a job whose row names a data link's ground stations, VDL2 and ACARS, also marks a site `heard` when its station's own frame, or an aircraft's frame addressed to it, is decoded on the channel, and the page paints that site solid while the frames keep coming) and an `agree` of `fits`, `disagrees` or `unknown`; for a job it also publishes an `origin` event and the page lights the sites on the map (the Origins button). The register may lack callsigns, in which case no site is ever confirmed by a decoded identity. The burst store keeps 256 MB and 7 days by default
+never a proof of what a signal is. The queries it runs are data, and your own replace them
+from `--registers-dir` ([registers/README.md](../registers/README.md)). `zeta origin lookup --job ID` (or `--source S --center-hz N --bandwidth-hz N [--modulation fm,fsk]`) scores the register's rows on a band: up to 50 sites, best first, each with a score from its width, modulation and reach terms (a site confirmed by a decoded identity scores 1; a job whose row names a data link's ground stations, VDL2 and ACARS, also marks a site `heard` when its station's own frame, or an aircraft's frame addressed to it, is decoded on the channel, and the page paints that site solid while the frames keep coming) and an `agree` of `fits`, `disagrees` or `unknown`; for a job it also publishes an `origin` event and the page lights the sites on the map (the Origins button). The register may lack callsigns, in which case no site is ever confirmed by a decoded identity. The burst store keeps 256 MB and 7 days by default
 (`--bursts-keep-mb`, `--bursts-keep-days`; pinned captures are kept); a watch with `on_unknown:
 capture` fills it by itself. `bits_start` builds `capture_in -> [channel ->] resample ->
 fsk|psk|ook demod -> clock_recover -> slicer -> bit_view` from the capture's feature record and
