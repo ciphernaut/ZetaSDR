@@ -43,6 +43,8 @@ attach one.
   gates CI runs, running one test, the architecture in a page and the repository's rules.
 - [architecture/overview.svg](architecture/overview.svg): a node, who asks it, what it calls and
   where its signal comes from, in a dozen boxes (the figure on the front page).
+- [architecture/slide.svg](architecture/slide.svg): the same in five boxes and large type, for a
+  projector ([PNG](architecture/slide.png)).
 - [architecture/mudmap.html](architecture/mudmap.html): what plugs into a node, over which wire
   and by which flag, where each piece may run, and how a model drives the node.
 - [architecture/index.html](architecture/index.html): every crate, what it holds and how they
