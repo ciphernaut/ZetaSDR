@@ -465,7 +465,11 @@ impl<E: Executor> Agent<E> {
         };
         // An empty list starts no member, which the node answers `ok` with nothing
         // started: from a model it means "all of them", which is `null`.
-        if args.get("members").and_then(Value::as_array).is_some_and(Vec::is_empty) {
+        if args
+            .get("members")
+            .and_then(Value::as_array)
+            .is_some_and(Vec::is_empty)
+        {
             args["members"] = Value::Null;
         }
         if let Some(s) = selection
