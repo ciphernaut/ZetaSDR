@@ -684,18 +684,32 @@ done"#;
         let mut l = Leveller::new(SpeechLevel::default(), 0.02, p);
         let out = levelled(&mut l, 0.05, 40);
         assert!((out[39] - 0.1).abs() < 0.002, "{out:?}");
+        // The target, far from either limit: 0.05 at a gain of 2 is 0.1, not the 0.2 a
+        // fixed target would give.
+        let p = LevelParams::new(0.1, 30.0, 20.0).unwrap();
+        let mut l = Leveller::new(SpeechLevel::default(), 0.02, p);
+        let out = levelled(&mut l, 0.05, 40);
+        assert!((out[39] - 0.1).abs() < 0.002, "{out:?}");
+        // The cut limit: 0.8 wants a gain of 0.125, held at 6 dB down (0.501) to 0.4, not
+        // the 0.1 gain a fixed limit would allow.
+        let p = LevelParams::new(0.1, 30.0, 6.0).unwrap();
+        let mut l = Leveller::new(SpeechLevel::default(), 0.02, p);
+        let out = levelled(&mut l, 0.8, 40);
+        assert!((out[39] - 0.4).abs() < 0.01, "{out:?}");
     }
 
     #[test]
     fn numbers_that_make_no_sense_are_refused() {
-        for t in [0.0, 1.5, -0.2, f64::NAN] {
+        for t in [0.0, 1.5, -0.2, f64::NAN, f64::INFINITY] {
             let e = LevelParams::new(t, 30.0, 20.0).unwrap_err();
             assert!(e.starts_with("level_target_rms:"), "{t}: {e}");
         }
-        let e = LevelParams::new(0.2, -1.0, 20.0).unwrap_err();
-        assert!(e.starts_with("level_max_gain_db:"), "{e}");
-        let e = LevelParams::new(0.2, 30.0, -1.0).unwrap_err();
-        assert!(e.starts_with("level_max_cut_db:"), "{e}");
+        for db in [-1.0, f64::NAN, f64::INFINITY] {
+            let e = LevelParams::new(0.2, db, 20.0).unwrap_err();
+            assert!(e.starts_with("level_max_gain_db:"), "{db}: {e}");
+            let e = LevelParams::new(0.2, 30.0, db).unwrap_err();
+            assert!(e.starts_with("level_max_cut_db:"), "{db}: {e}");
+        }
         assert_eq!(
             LevelParams::new(0.2, 30.0, 20.0).unwrap().target_rms,
             LEVEL_TARGET_RMS
