@@ -45,7 +45,7 @@ use crate::m17::{
 use crate::nbfm::nbfm_demod;
 use crate::synth::{M17_BAUD, M17_DEVIATION_HZ, M17_RRC_ALPHA, RRC_SPAN_SYMBOLS, rrc};
 use crate::util::{StreamingFir, event, time_of};
-use crate::vocoder::{SpeechLevel, Vocoder, VocoderEnv, VocoderSpec};
+use crate::vocoder::{LevelParams, SpeechLevel, Vocoder, VocoderEnv, VocoderSpec};
 use crate::{Input, run_map_ending, sps_check};
 
 /// The stage's kind and the row's id.
@@ -746,6 +746,7 @@ impl Stage for M17DecodeStage {
             ctx: ctx.clone(),
             drains: Arc::new(Mutex::new(Vec::new())),
             level: SpeechLevel::default(),
+            levelling: Some(LevelParams::default()),
         };
         let mut streams = Streams {
             env: env.clone(),

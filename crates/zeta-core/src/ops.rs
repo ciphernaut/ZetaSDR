@@ -1532,6 +1532,29 @@ impl AudioPolicy {
     }
 }
 
+/// Whether a vocoder stage levels the speech it publishes: `auto` steers it to the row's
+/// target level, `off` publishes the program's speech as it came.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Levelling {
+    // (Plain comments, not docs: the schema stays a plain string enum.)
+    // The leveller steers the speech to the row's target level.
+    #[default]
+    Auto,
+    // The program's speech, untouched.
+    Off,
+}
+
+impl Levelling {
+    /// The setting's snake-case name, as an op takes it and a row's template fills it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Levelling::Auto => "auto",
+            Levelling::Off => "off",
+        }
+    }
+}
+
 /// Deserialize a required `Option<AudioPolicy>` (see [`nullable_u64`]).
 fn nullable_audio_policy<'de, D: serde::Deserializer<'de>>(
     d: D,

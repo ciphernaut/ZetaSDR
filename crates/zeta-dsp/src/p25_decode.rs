@@ -92,7 +92,7 @@ use crate::p25::{
     packet_service,
 };
 use crate::util::time_of;
-use crate::vocoder::{SpeechLevel, Vocoder, VocoderEnv, VocoderSpec};
+use crate::vocoder::{LevelParams, SpeechLevel, Vocoder, VocoderEnv, VocoderSpec};
 use crate::voice_call::{
     CallFields, Events, MBE_FRAME_SAMPLES, MBE_RATE_HZ, ProgramLookup, Silent, ZETA_MBE,
     channel_event, publish,
@@ -831,6 +831,7 @@ impl Stage for P25DecodeStage {
             ctx: ctx.clone(),
             drains: Arc::new(Mutex::new(Vec::new())),
             level: SpeechLevel::default(),
+            levelling: Some(LevelParams::default()),
         };
         let mut calls = Calls {
             env: env.clone(),

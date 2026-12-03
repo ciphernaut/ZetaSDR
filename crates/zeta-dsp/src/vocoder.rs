@@ -62,10 +62,66 @@ pub const LEVEL_FALL_DB_S: f64 = 6.0;
 pub const LEVEL_SETTLE_FRAMES: u32 = 15;
 pub const LEVEL_SETTLE: f32 = 0.25;
 
+/// The numbers a leveller steers by: the target frame RMS and the most it amplifies and
+/// attenuates (as gains).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LevelParams {
+    pub target_rms: f32,
+    pub max_gain: f32,
+    pub min_gain: f32,
+}
+
+impl Default for LevelParams {
+    fn default() -> Self {
+        Self {
+            target_rms: LEVEL_TARGET_RMS,
+            max_gain: LEVEL_MAX_GAIN,
+            min_gain: LEVEL_MIN_GAIN,
+        }
+    }
+}
+
+impl LevelParams {
+    /// A row's numbers: `0 < target_rms <= 1`, the limits in decibels, none negative, all
+    /// finite. The error names the param (`level_target_rms`, `level_max_gain_db`,
+    /// `level_max_cut_db`).
+    pub fn new(target_rms: f64, max_gain_db: f64, max_cut_db: f64) -> Result<Self, String> {
+        if !(target_rms.is_finite() && target_rms > 0.0 && target_rms <= 1.0) {
+            return Err(format!(
+                "level_target_rms: {target_rms} is not a number over 0 and at most 1"
+            ));
+        }
+        for (name, db) in [
+            ("level_max_gain_db", max_gain_db),
+            ("level_max_cut_db", max_cut_db),
+        ] {
+            if !(db.is_finite() && db >= 0.0) {
+                return Err(format!(
+                    "{name}: {db} is not a number of decibels, 0 or more"
+                ));
+            }
+        }
+        Ok(Self {
+            target_rms: target_rms as f32,
+            max_gain: 10f64.powf(max_gain_db / 20.0) as f32,
+            min_gain: 10f64.powf(-max_cut_db / 20.0) as f32,
+        })
+    }
+}
+
 /// The speech level of one audio output, kept between its calls so a call starts at the
 /// last one's gain: the mean square of the loud frames, 0 before any speech was heard.
 #[derive(Clone, Debug, Default)]
 pub struct SpeechLevel(Arc<Mutex<f32>>);
+
+impl SpeechLevel {
+    /// The gain in decibels the leveller would apply at the carried level, within `p`'s
+    /// limits; `None` while no frame has been measured (the level is still its initial 0).
+    pub fn gain_db(&self, p: &LevelParams) -> Option<f32> {
+        let ms = *self.0.lock().unwrap();
+        (ms > 0.0).then(|| 20.0 * Leveller::gain_for(ms, p).log10())
+    }
+}
 
 /// Levels one call's speech, a feed's frame at a time. The level follows the mean square
 /// of the call's loud frames: the first frame heard sets it, a louder frame pulls it up
@@ -76,6 +132,7 @@ pub struct SpeechLevel(Arc<Mutex<f32>>);
 /// gain is ramped from the last frame's, and the output goes through the mix's soft limit.
 struct Leveller {
     level: SpeechLevel,
+    params: LevelParams,
     ms: f32,
     gain: f32,
     attack: f32,
@@ -85,12 +142,13 @@ struct Leveller {
 }
 
 impl Leveller {
-    fn new(level: SpeechLevel, frame_s: f64) -> Self {
+    fn new(level: SpeechLevel, frame_s: f64, params: LevelParams) -> Self {
         let ms = *level.0.lock().unwrap();
         Self {
             level,
+            params,
             ms,
-            gain: Self::gain_for(ms),
+            gain: Self::gain_for(ms, &params),
             attack: (1.0 - (-frame_s / LEVEL_ATTACK_S).exp()) as f32,
             fall: 10f64.powf(-LEVEL_FALL_DB_S * frame_s / 10.0) as f32,
             measured: 0,
@@ -98,9 +156,9 @@ impl Leveller {
     }
 
     /// Unity before any speech was measured.
-    fn gain_for(ms: f32) -> f32 {
+    fn gain_for(ms: f32, p: &LevelParams) -> f32 {
         if ms > 0.0 {
-            (LEVEL_TARGET_RMS / ms.sqrt()).clamp(LEVEL_MIN_GAIN, LEVEL_MAX_GAIN)
+            (p.target_rms / ms.sqrt()).clamp(p.min_gain, p.max_gain)
         } else {
             1.0
         }
@@ -124,7 +182,7 @@ impl Leveller {
             };
             *self.level.0.lock().unwrap() = self.ms;
         }
-        let to = Self::gain_for(self.ms);
+        let to = Self::gain_for(self.ms, &self.params);
         let step = (to - self.gain) / frame.len() as f32;
         for s in frame.iter_mut() {
             self.gain += step;
@@ -162,6 +220,9 @@ pub struct VocoderEnv {
     pub drains: Arc<Mutex<Vec<JoinHandle<()>>>>,
     /// The output's speech level, carried from call to call.
     pub level: SpeechLevel,
+    /// How the speech is levelled; `None` (`off`) publishes the program's speech as it
+    /// came, with no measuring and no carried level.
+    pub levelling: Option<LevelParams>,
 }
 
 impl VocoderEnv {
@@ -241,8 +302,13 @@ impl Vocoder {
         );
         let (feed_samples, context) = (spec.feed_samples, spec.context);
         let feed_ns = feed_samples as u64 * 1_000_000_000 / spec.rate_hz;
-        let mut leveller =
-            Leveller::new(env.level.clone(), feed_samples as f64 / spec.rate_hz as f64);
+        let mut leveller = env.levelling.map(|p| {
+            Leveller::new(
+                env.level.clone(),
+                feed_samples as f64 / spec.rate_hz as f64,
+                p,
+            )
+        });
         let watchdog = Duration::from_millis(VOCODER_WATCHDOG_MS);
         let reader = tokio::spawn(async move {
             let mut raw = Vec::new();
@@ -273,7 +339,9 @@ impl Vocoder {
                         );
                         while speech.len() >= feed_samples {
                             let mut chunk: Vec<f32> = speech.drain(..feed_samples).collect();
-                            leveller.process(&mut chunk);
+                            if let Some(l) = leveller.as_mut() {
+                                l.process(&mut chunk);
+                            }
                             let span = outstanding.pop_front().unwrap_or(Span {
                                 start_ns: Timestamp(last_end),
                                 end_ns: Timestamp(last_end + feed_ns),
@@ -491,6 +559,7 @@ done"#;
                 ctx,
                 drains: Arc::new(Mutex::new(Vec::new())),
                 level: SpeechLevel::default(),
+                levelling: Some(LevelParams::default()),
             },
             audio,
             notes,
@@ -548,7 +617,7 @@ done"#;
     #[test]
     fn quiet_speech_is_brought_to_the_target_and_the_next_call_starts_there() {
         let level = SpeechLevel::default();
-        let mut l = Leveller::new(level.clone(), 0.02);
+        let mut l = Leveller::new(level.clone(), 0.02, LevelParams::default());
         // A vocoder 20 dB under the target: at the target from the second frame (the
         // first ramps up from unity).
         let out = levelled(&mut l, 0.02, 10);
@@ -562,15 +631,15 @@ done"#;
         let out = levelled(&mut l, 0.02, 3);
         assert!((out[2] - LEVEL_TARGET_RMS).abs() < 0.01, "{out:?}");
         // The next call on the output starts at this call's gain.
-        let mut next = Leveller::new(level.clone(), 0.02);
+        let mut next = Leveller::new(level.clone(), 0.02, LevelParams::default());
         let out = levelled(&mut next, 0.02, 2);
         assert!((out[0] - LEVEL_TARGET_RMS).abs() < 0.01, "{out:?}");
         // A talker 20 dB louder, then a call from the quiet one again: each is at the
         // target within 300 ms of its call's start.
-        let mut loud = Leveller::new(level.clone(), 0.02);
+        let mut loud = Leveller::new(level.clone(), 0.02, LevelParams::default());
         let out = levelled(&mut loud, 0.2, 20);
         assert!((out[15] - LEVEL_TARGET_RMS).abs() < 0.02, "{out:?}");
-        let mut quiet = Leveller::new(level, 0.02);
+        let mut quiet = Leveller::new(level, 0.02, LevelParams::default());
         let out = levelled(&mut quiet, 0.02, 20);
         assert!(out[0] < 0.05, "{out:?}");
         assert!((out[15] - LEVEL_TARGET_RMS).abs() < 0.02, "{out:?}");
@@ -578,7 +647,7 @@ done"#;
 
     #[test]
     fn one_loud_frame_does_not_duck_the_speech_after_it() {
-        let mut l = Leveller::new(SpeechLevel::default(), 0.02);
+        let mut l = Leveller::new(SpeechLevel::default(), 0.02, LevelParams::default());
         levelled(&mut l, 0.02, 30);
         // A squawk 12 dB over the speech, then the speech again: it stays within 2.5 dB
         // of the target, and is back within half a decibel in under a second.
@@ -593,16 +662,91 @@ done"#;
 
     #[test]
     fn loud_speech_is_turned_down_at_once_and_the_gain_is_capped() {
-        let mut l = Leveller::new(SpeechLevel::default(), 0.02);
+        let mut l = Leveller::new(SpeechLevel::default(), 0.02, LevelParams::default());
         // Louder than the target: the first frame ramps down from unity, the rest sit on it.
         let out = levelled(&mut l, 0.6, 5);
         for r in &out[1..] {
             assert!((r - LEVEL_TARGET_RMS).abs() < 0.01, "{out:?}");
         }
         // Speech just over the gate gets the most gain and no more.
-        let mut l = Leveller::new(SpeechLevel::default(), 0.02);
+        let mut l = Leveller::new(SpeechLevel::default(), 0.02, LevelParams::default());
         let out = levelled(&mut l, 0.002, 5);
         assert!((out[4] - 0.002 * LEVEL_MAX_GAIN).abs() < 0.002, "{out:?}");
+    }
+
+    #[test]
+    fn the_rows_numbers_are_honoured() {
+        let p = LevelParams::new(0.1, 6.0, 20.0).unwrap();
+        let mut l = Leveller::new(SpeechLevel::default(), 0.02, p);
+        let out = levelled(&mut l, 0.02, 40);
+        // 6 dB is the most it amplifies: 0.02 settles at 0.04, short of the 0.1 target.
+        assert!((out[39] - 0.04).abs() < 0.001, "{out:?}");
+        let mut l = Leveller::new(SpeechLevel::default(), 0.02, p);
+        let out = levelled(&mut l, 0.05, 40);
+        assert!((out[39] - 0.1).abs() < 0.002, "{out:?}");
+    }
+
+    #[test]
+    fn numbers_that_make_no_sense_are_refused() {
+        for t in [0.0, 1.5, -0.2, f64::NAN] {
+            let e = LevelParams::new(t, 30.0, 20.0).unwrap_err();
+            assert!(e.starts_with("level_target_rms:"), "{t}: {e}");
+        }
+        let e = LevelParams::new(0.2, -1.0, 20.0).unwrap_err();
+        assert!(e.starts_with("level_max_gain_db:"), "{e}");
+        let e = LevelParams::new(0.2, 30.0, -1.0).unwrap_err();
+        assert!(e.starts_with("level_max_cut_db:"), "{e}");
+        assert_eq!(
+            LevelParams::new(0.2, 30.0, 20.0).unwrap().target_rms,
+            LEVEL_TARGET_RMS
+        );
+    }
+
+    /// 96 bytes in; the first feed answers 160 zero samples, every later one 160 samples
+    /// at full scale (32767).
+    const ZERO_THEN_FULL: &str = r#"first=1
+while :; do
+    n=$(dd bs=96 count=1 iflag=fullblock 2>/dev/null | wc -c)
+    [ "$n" -gt 0 ] || exit 0
+    if [ "$first" = 1 ]; then
+        head -c 320 /dev/zero
+        first=0
+    else
+        # shellcheck disable=SC2046
+        printf '\377\177%.0s' $(seq 160)
+    fi
+done"#;
+
+    #[tokio::test]
+    async fn off_publishes_the_programs_speech_untouched() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = seat();
+        s.env.levelling = None;
+        let v = Vocoder::spawn(&s.env, &spec(&fake(dir.path(), ZERO_THEN_FULL)), prov()).unwrap();
+        for n in 0..2 {
+            v.feed(span(n), &[0; 96]);
+        }
+        let mut got = Vec::new();
+        assert!(
+            until(Duration::from_secs(5), || {
+                s.take(&mut got);
+                got.len() >= 2
+            })
+            .await,
+            "{} frames",
+            got.len()
+        );
+        // What the program wrote, through the same resampler and nothing else.
+        let mut r = Resampler::new(8_000, AUDIO_RATE_HZ).unwrap();
+        let zeros = vec![0.0f32; 160];
+        let full = vec![32_767.0f32 / 32_768.0; 160];
+        for (f, want) in got.iter().zip([r.process(&zeros), r.process(&full)]) {
+            let Payload::Audio { samples, .. } = &f.payload else {
+                panic!("expected audio")
+            };
+            assert_eq!(&samples[..], &want[..]);
+        }
+        assert_eq!(s.env.level.gain_db(&LevelParams::default()), None);
     }
 
     #[tokio::test]
