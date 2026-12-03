@@ -582,3 +582,35 @@ async fn v1_spectrum_graph_without_rows_per_s_still_launches() {
     assert!(ev["q"].is_array(), "v2 row: {ev}");
     assert!(ev.get("db").is_none(), "v2 rows carry no db key: {ev}");
 }
+
+#[tokio::test]
+async fn a_row_number_that_makes_no_sense_fails_the_launch() {
+    use tokio_util::sync::CancellationToken;
+    use zeta_core::stage::{Stage, StageContext, StageError};
+    use zeta_core::stream::StreamBus;
+    use zeta_dsp::p25_decode::P25DecodeStage;
+    for bad in [
+        serde_json::json!(0),
+        serde_json::json!(-0.2),
+        serde_json::json!(1.5),
+        serde_json::json!("loud"),
+    ] {
+        let r = P25DecodeStage::new()
+            .run(
+                serde_json::json!({"level": "auto", "level_target_rms": bad}),
+                vec![],
+                vec![],
+                Arc::new(StreamBus::new(8)),
+                CancellationToken::new(),
+                StageContext::new(SourceId("s".into())),
+            )
+            .await;
+        let Err(StageError::Failed(m)) = r else {
+            panic!("{bad}: {r:?}");
+        };
+        assert!(
+            m.contains("p25_decode params") && m.contains("level_target_rms"),
+            "{bad}: {m}"
+        );
+    }
+}

@@ -22,10 +22,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use schemars::JsonSchema;
+use serde::{Deserialize, Deserializer, Serialize};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
+use zeta_core::ops::Levelling;
 use zeta_core::stage::{StageContext, StageError};
 use zeta_core::stream::{Frame, Payload, StreamBus};
 use zeta_core::types::{Hz, Provenance, Span, StreamId, Timestamp};
@@ -107,6 +110,122 @@ impl LevelParams {
             min_gain: 10f64.powf(-max_cut_db / 20.0) as f32,
         })
     }
+}
+
+/// A voice decoder's speech-level params, flattened into its own: `level` (`auto` or
+/// `off`) and the row's numbers, which fall back to the leveller's defaults when absent.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
+pub struct LevelOpts {
+    #[serde(default)]
+    pub level: Levelling,
+    #[serde(default, deserialize_with = "num_target")]
+    pub level_target_rms: Option<f64>,
+    #[serde(default, deserialize_with = "num_gain")]
+    pub level_max_gain_db: Option<f64>,
+    #[serde(default, deserialize_with = "num_cut")]
+    pub level_max_cut_db: Option<f64>,
+}
+
+/// A number or null; anything else is an error naming `name` (the flattened buffer's own
+/// message names no field).
+fn opt_num<'de, D: Deserializer<'de>>(d: D, name: &str) -> Result<Option<f64>, D::Error> {
+    match Option::<serde_json::Value>::deserialize(d)? {
+        None | Some(serde_json::Value::Null) => Ok(None),
+        Some(serde_json::Value::Number(n)) => Ok(n.as_f64()),
+        Some(other) => Err(serde::de::Error::custom(format!(
+            "{name}: {other} is not a number"
+        ))),
+    }
+}
+
+fn num_target<'de, D: Deserializer<'de>>(d: D) -> Result<Option<f64>, D::Error> {
+    opt_num(d, "level_target_rms")
+}
+
+fn num_gain<'de, D: Deserializer<'de>>(d: D) -> Result<Option<f64>, D::Error> {
+    opt_num(d, "level_max_gain_db")
+}
+
+fn num_cut<'de, D: Deserializer<'de>>(d: D) -> Result<Option<f64>, D::Error> {
+    opt_num(d, "level_max_cut_db")
+}
+
+impl LevelOpts {
+    /// The leveller's numbers, or `None` for `off`. An absent number is the default's
+    /// (0.2, 30 dB, 20 dB); a number that makes no sense is an error naming its param.
+    pub fn resolve(&self) -> Result<Option<LevelParams>, String> {
+        if self.level == Levelling::Off {
+            return Ok(None);
+        }
+        let (def, p) = (
+            LevelParams::default(),
+            LevelParams::new(
+                self.level_target_rms.unwrap_or(f64::from(LEVEL_TARGET_RMS)),
+                self.level_max_gain_db.unwrap_or(30.0),
+                self.level_max_cut_db.unwrap_or(20.0),
+            )?,
+        );
+        // An absent number is the default's exactly, not its decibels' round trip.
+        Ok(Some(LevelParams {
+            target_rms: p.target_rms,
+            max_gain: self.level_max_gain_db.map_or(def.max_gain, |_| p.max_gain),
+            min_gain: self.level_max_cut_db.map_or(def.min_gain, |_| p.min_gain),
+        }))
+    }
+}
+
+/// A flattened field that takes no other key: the params structs lose `serde`'s
+/// `deny_unknown_fields` to the flatten, and this puts the denial back.
+#[derive(Clone, Debug, Default)]
+pub struct NoOtherParams;
+
+impl<'de> Deserialize<'de> for NoOtherParams {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let rest = std::collections::BTreeMap::<String, serde_json::Value>::deserialize(d)?;
+        match rest.keys().next() {
+            None => Ok(NoOtherParams),
+            Some(k) => Err(serde::de::Error::custom(format!("unknown field `{k}`"))),
+        }
+    }
+}
+
+/// `ctx` with its notes kept together: `ctx.note` replaces a top-level key of the job's
+/// context, so a note under `dmr` would erase the last one. The returned context merges
+/// this stage's notes one level down and hands on the whole key.
+pub fn merging_notes(ctx: StageContext) -> StageContext {
+    let Some(inner) = ctx.note.clone() else {
+        return ctx;
+    };
+    let kept = Mutex::new(serde_json::Map::new());
+    ctx.with_note(Arc::new(move |v| {
+        let serde_json::Value::Object(patch) = v else {
+            return inner(v);
+        };
+        let mut kept = kept.lock().unwrap();
+        let mut out = serde_json::Map::new();
+        for (k, v) in patch {
+            match (v, kept.get_mut(&k)) {
+                (serde_json::Value::Object(o), Some(serde_json::Value::Object(have))) => {
+                    have.extend(o);
+                }
+                (serde_json::Value::Null, _) => {
+                    kept.remove(&k);
+                    out.insert(k, serde_json::Value::Null);
+                    continue;
+                }
+                (v, _) => {
+                    kept.insert(k.clone(), v);
+                }
+            }
+            out.insert(k.clone(), kept[&k].clone());
+        }
+        inner(serde_json::Value::Object(out));
+    }))
+}
+
+/// The job's launch note: which setting its speech is levelled by.
+pub fn note_speech_level(ctx: &StageContext, context: &str, levelling: Levelling) {
+    ctx.note(serde_json::json!({ context: {"speech_level": {"setting": levelling.name()}} }));
 }
 
 /// The speech level of one audio output, kept between its calls so a call starts at the
@@ -302,6 +421,7 @@ impl Vocoder {
         );
         let (feed_samples, context) = (spec.feed_samples, spec.context);
         let feed_ns = feed_samples as u64 * 1_000_000_000 / spec.rate_hz;
+        let (carried, levelling) = (env.level.clone(), env.levelling);
         let mut leveller = env.levelling.map(|p| {
             Leveller::new(
                 env.level.clone(),
@@ -378,6 +498,13 @@ impl Vocoder {
                         if deadline.is_some() => break true,
                 }
             };
+            // The call is over: the gain its speech ended at, when it was levelled.
+            if let Some(g) = levelling.and_then(|p| carried.gain_db(&p)) {
+                let gain_db = (f64::from(g) * 10.0).round() / 10.0;
+                ctx.note(serde_json::json!({ context: {"speech_level": {
+                    "setting": "auto", "gain_db": gain_db,
+                }}}));
+            }
             let why = if stalled {
                 let _ = child.kill().await;
                 format!("{name} stopped answering: no speech for {VOCODER_WATCHDOG_MS} ms, killed")
@@ -761,6 +888,35 @@ done"#;
             assert_eq!(&samples[..], &want[..]);
         }
         assert_eq!(s.env.level.gain_db(&LevelParams::default()), None);
+    }
+
+    #[tokio::test]
+    async fn a_levelled_call_notes_its_gain_when_it_ends_and_an_off_one_notes_none() {
+        for levelling in [Some(LevelParams::default()), None] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut s = seat();
+            s.env.levelling = levelling;
+            let mut v =
+                Vocoder::spawn(&s.env, &spec(&fake(dir.path(), ZERO_THEN_FULL)), prov()).unwrap();
+            for n in 0..2 {
+                v.feed(span(n), &[0; 96]);
+            }
+            v.finish().expect("a reader").await.unwrap();
+            let notes = s.notes.lock().unwrap().clone();
+            let gains: Vec<&serde_json::Value> = notes
+                .iter()
+                .filter_map(|n| n["p25"]["speech_level"].get("gain_db"))
+                .collect();
+            if levelling.is_some() {
+                // The call ended at the full-scale frame: a cut, to a tenth of a decibel.
+                let g = gains.last().expect("a gain note").as_f64().unwrap();
+                assert!((-20.0..0.0).contains(&g), "{g}");
+                assert_eq!(g, (g * 10.0).round() / 10.0, "{g}");
+                assert_eq!(notes[0]["p25"]["speech_level"]["setting"], "auto");
+            } else {
+                assert!(notes.is_empty(), "{notes:?}");
+            }
+        }
     }
 
     #[tokio::test]

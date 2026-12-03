@@ -45,7 +45,10 @@ use crate::m17::{
 use crate::nbfm::nbfm_demod;
 use crate::synth::{M17_BAUD, M17_DEVIATION_HZ, M17_RRC_ALPHA, RRC_SPAN_SYMBOLS, rrc};
 use crate::util::{StreamingFir, event, time_of};
-use crate::vocoder::{LevelParams, SpeechLevel, Vocoder, VocoderEnv, VocoderSpec};
+use crate::vocoder::{
+    LevelOpts, NoOtherParams, SpeechLevel, Vocoder, VocoderEnv, VocoderSpec, merging_notes,
+    note_speech_level,
+};
 use crate::{Input, run_map_ending, sps_check};
 
 /// The stage's kind and the row's id.
@@ -101,11 +104,18 @@ const C2_FRAME_SAMPLES: usize = C2_RATE_HZ as usize * FRAME_SYMBOLS / M17_BAUD a
 /// the rest is data).
 const C2_1600_BYTES: usize = 8;
 
-/// `m17_decode` takes no parameters.
+/// `m17_decode` takes the speech-level setting (see [`LevelOpts`]) and nothing else.
 #[derive(Default, JsonSchema, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 #[schemars(deny_unknown_fields)]
-pub struct M17Params {}
+pub struct M17Params {
+    #[serde(flatten)]
+    pub level: LevelOpts,
+    #[serde(flatten)]
+    #[schemars(skip)]
+    #[serde(skip_serializing)]
+    #[allow(dead_code)]
+    other: NoOtherParams,
+}
 
 /// What the receiver hands on.
 #[derive(Clone, Debug, PartialEq)]
@@ -729,8 +739,14 @@ impl Stage for M17DecodeStage {
         cancel: CancellationToken,
         ctx: StageContext,
     ) -> Result<(), StageError> {
-        let _: M17Params = serde_json::from_value(params)
+        let params: M17Params = serde_json::from_value(params)
             .map_err(|e| StageError::Failed(format!("{M17_DECODE_KIND} params: {e}")))?;
+        let levelling = params
+            .level
+            .resolve()
+            .map_err(|e| StageError::Failed(format!("{M17_DECODE_KIND} params: {e}")))?;
+        let ctx = merging_notes(ctx);
+        note_speech_level(&ctx, "m17", params.level.level);
         let [events_out, audio_out] = outputs.as_slice() else {
             return Err(StageError::Failed("expected 2 outputs".into()));
         };
@@ -746,7 +762,7 @@ impl Stage for M17DecodeStage {
             ctx: ctx.clone(),
             drains: Arc::new(Mutex::new(Vec::new())),
             level: SpeechLevel::default(),
-            levelling: Some(LevelParams::default()),
+            levelling,
         };
         let mut streams = Streams {
             env: env.clone(),
@@ -847,6 +863,7 @@ mod tests {
     use crate::synth::{
         M17_BAUD, M17_DEVIATION_HZ, M17_RRC_ALPHA, parse_params, rrc_modulate_4fsk, synthesise,
     };
+    use crate::vocoder::LevelParams;
 
     const RATE: u64 = 48_000;
     /// One M17 frame, ns.
@@ -1428,6 +1445,26 @@ mod tests {
         let mut iq = vec![Complex::new(1.0f32, 0.0); RATE as usize * 2];
         crate::synth::awgn(&mut iq, -10.0, 7);
         assert!(d.feed(&iq).is_empty());
+    }
+
+    #[test]
+    fn params_without_a_level_are_levelled() {
+        {
+            let p = serde_json::json!({});
+            let got: M17Params = serde_json::from_value(p).unwrap();
+            assert_eq!(got.level.resolve(), Ok(Some(LevelParams::default())));
+        }
+    }
+
+    #[test]
+    fn level_off_resolves_to_no_leveller() {
+        let got: M17Params = serde_json::from_value(serde_json::json!({"level": "off"})).unwrap();
+        assert_eq!(got.level.resolve(), Ok(None));
+        assert!(serde_json::from_value::<M17Params>(serde_json::json!({"level": "loud"})).is_err());
+        assert!(
+            serde_json::from_value::<M17Params>(serde_json::json!({"level": "off", "x": 1}))
+                .is_err()
+        );
     }
 
     #[test]

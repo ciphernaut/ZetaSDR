@@ -103,7 +103,10 @@ use crate::dmr::{
 use crate::fsk4::{Fsk4Demod, Fsk4Params, Fsk4Tally, Shape};
 use crate::main_stream::MainStream;
 use crate::util::time_of;
-use crate::vocoder::{LevelParams, SpeechLevel, Vocoder, VocoderEnv, VocoderSpec};
+use crate::vocoder::{
+    LevelOpts, NoOtherParams, SpeechLevel, Vocoder, VocoderEnv, VocoderSpec, merging_notes,
+    note_speech_level,
+};
 use crate::voice_call::{
     CallFields, Events, MBE_FRAME_SAMPLES, MBE_RATE_HZ, ProgramLookup, Silent, ZETA_MBE,
     channel_event, publish,
@@ -150,11 +153,17 @@ const LETTER_E: u8 = 4;
 
 /// `dmr_decode`'s one parameter: the job's audio policy for its main stream.
 #[derive(Default, JsonSchema, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 #[schemars(deny_unknown_fields)]
 pub struct DmrParams {
     #[serde(default)]
     pub audio: AudioPolicy,
+    #[serde(flatten)]
+    pub level: LevelOpts,
+    #[serde(flatten)]
+    #[schemars(skip)]
+    #[serde(skip_serializing)]
+    #[allow(dead_code)]
+    other: NoOtherParams,
 }
 
 /// The receiver over one sample rate: the front end, the framer, and how many samples it
@@ -916,6 +925,12 @@ impl Stage for DmrDecodeStage {
     ) -> Result<(), StageError> {
         let params: DmrParams = serde_json::from_value(params)
             .map_err(|e| StageError::Failed(format!("{DMR_DECODE_KIND} params: {e}")))?;
+        let levelling = params
+            .level
+            .resolve()
+            .map_err(|e| StageError::Failed(format!("{DMR_DECODE_KIND} params: {e}")))?;
+        let ctx = merging_notes(ctx);
+        note_speech_level(&ctx, PROTOCOL, params.level.level);
         let [events_out, main_out, slot1, slot2] = outputs.as_slice() else {
             return Err(StageError::Failed("expected 4 outputs".into()));
         };
@@ -927,7 +942,7 @@ impl Stage for DmrDecodeStage {
             ctx: ctx.clone(),
             drains: drains.clone(),
             level: SpeechLevel::default(),
-            levelling: Some(LevelParams::default()),
+            levelling,
         };
         let envs = [env(slot1), env(slot2)];
         let seat = envs[0].clone();
@@ -1059,6 +1074,7 @@ mod tests {
     use crate::synth::{
         awgn, parse_params, rrc_modulate_4fsk, rrc_modulate_4fsk_gated, synthesise,
     };
+    use crate::vocoder::LevelParams;
     use crate::voice_call::fake_mbe;
 
     const RATE: u64 = 48_000;
@@ -1245,6 +1261,11 @@ mod tests {
         /// The stage running with `mbe` as its vocoder, its input queue `capacity` deep,
         /// under the audio policy `policy` (its name).
         fn start(mbe: &Mbe, capacity: usize, policy: &str) -> Self {
+            Self::start_with(mbe, capacity, json!({"audio": policy}))
+        }
+
+        /// As [`start`](Self::start), under these `params`.
+        fn start_with(mbe: &Mbe, capacity: usize, params: Value) -> Self {
             let bus = Arc::new(StreamBus::new(4096));
             let ev = bus.register(StreamKind::Event, prov());
             let audio = [(); 3].map(|_| bus.register(StreamKind::Audio, prov()));
@@ -1257,7 +1278,6 @@ mod tests {
                 .with_mode(mbe.row())
                 .with_note(Arc::new(move |v| n.lock().unwrap().push(v)));
             let [main, slot1, slot2] = audio;
-            let params = json!({"audio": policy});
             let stage = tokio::spawn(async move {
                 DmrDecodeStage::new()
                     .run(
@@ -1359,14 +1379,19 @@ mod tests {
             r
         }
 
-        /// The notes under `dmr.vocoder`.
+        /// The notes under `dmr.vocoder`, each change once.
         fn vocoder_notes(&self) -> Vec<String> {
-            self.notes
+            // The stage's notes are kept together (`merging_notes`), so a later note under
+            // the key carries the vocoder's again: each is counted once, where it changed.
+            let mut notes: Vec<String> = self
+                .notes
                 .lock()
                 .unwrap()
                 .iter()
                 .filter_map(|n| n[PROTOCOL]["vocoder"].as_str().map(String::from))
-                .collect()
+                .collect();
+            notes.dedup();
+            notes
         }
 
         /// The last `dmr.receiver` noted.
@@ -1465,6 +1490,47 @@ mod tests {
             .map(|f| f.provenance.span.end_ns.0)
             .max()
             .unwrap_or(0)
+    }
+
+    /// The `dmr.speech_level` notes, in order.
+    fn level_notes(h: &Harness) -> Vec<Value> {
+        h.notes
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|n| n[PROTOCOL].get("speech_level").cloned())
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn the_job_says_its_speech_level() {
+        for (params, setting) in [
+            (json!({}), "auto"),
+            (json!({"level": "auto"}), "auto"),
+            (json!({"level": "off"}), "off"),
+        ] {
+            let mbe = Mbe::installed();
+            let mut h = Harness::start_with(&mbe, 4096, params.clone());
+            // At launch, before any input: the setting.
+            for _ in 0..500 {
+                if !level_notes(&h).is_empty() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            assert_eq!(level_notes(&h)[0], json!({"setting": setting}), "{params}");
+            h.send(&repeater(call(group(), 3), idles(20)), RATE);
+            let r = h.end(|h| h.events.len() >= 2 && h.slot1.len() >= 54).await;
+            assert!(r.is_ok(), "{r:?}");
+            let notes = level_notes(&h);
+            assert!(notes.iter().all(|n| n["setting"] == setting), "{notes:?}");
+            // The fake's speech is far under the level the leveller measures, so no gain
+            // is ever noted (the gain note itself is pinned in `vocoder`'s tests).
+            assert!(
+                notes.iter().all(|n| n.get("gain_db").is_none()),
+                "{notes:?}"
+            );
+        }
     }
 
     #[tokio::test]
@@ -2590,6 +2656,22 @@ mod tests {
         assert_eq!(o.follows(T0, None, None), Follows::No);
         // With no letter (the phase unknown), the grid alone.
         assert_eq!(o.follows(at(2), None, None), Follows::AfterLoss);
+    }
+
+    #[test]
+    fn params_without_a_level_are_levelled() {
+        for p in [json!({}), json!({"audio": "all"})] {
+            let got: DmrParams = serde_json::from_value(p).unwrap();
+            assert_eq!(got.level.resolve(), Ok(Some(LevelParams::default())));
+        }
+    }
+
+    #[test]
+    fn level_off_resolves_to_no_leveller() {
+        let got: DmrParams = serde_json::from_value(json!({"level": "off"})).unwrap();
+        assert_eq!(got.level.resolve(), Ok(None));
+        assert!(serde_json::from_value::<DmrParams>(json!({"level": "loud"})).is_err());
+        assert!(serde_json::from_value::<DmrParams>(json!({"level": "off", "x": 1})).is_err());
     }
 
     #[test]

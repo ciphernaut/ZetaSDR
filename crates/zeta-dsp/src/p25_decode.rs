@@ -92,7 +92,10 @@ use crate::p25::{
     packet_service,
 };
 use crate::util::time_of;
-use crate::vocoder::{LevelParams, SpeechLevel, Vocoder, VocoderEnv, VocoderSpec};
+use crate::vocoder::{
+    LevelOpts, NoOtherParams, SpeechLevel, Vocoder, VocoderEnv, VocoderSpec, merging_notes,
+    note_speech_level,
+};
 use crate::voice_call::{
     CallFields, Events, MBE_FRAME_SAMPLES, MBE_RATE_HZ, ProgramLookup, Silent, ZETA_MBE,
     channel_event, publish,
@@ -128,11 +131,18 @@ const fn dibits_ns(n: usize) -> u64 {
     n as u64 * 1_000_000_000 / P25_BAUD as u64
 }
 
-/// `p25_decode` takes no parameters.
+/// `p25_decode` takes the speech-level setting (see [`LevelOpts`]) and nothing else.
 #[derive(Default, JsonSchema, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 #[schemars(deny_unknown_fields)]
-pub struct P25Params {}
+pub struct P25Params {
+    #[serde(flatten)]
+    pub level: LevelOpts,
+    #[serde(flatten)]
+    #[schemars(skip)]
+    #[serde(skip_serializing)]
+    #[allow(dead_code)]
+    other: NoOtherParams,
+}
 
 /// The receiver over one sample rate: the front end, the framer, and how many samples it
 /// has taken (its positions count from its first).
@@ -819,8 +829,14 @@ impl Stage for P25DecodeStage {
         cancel: CancellationToken,
         ctx: StageContext,
     ) -> Result<(), StageError> {
-        let _: P25Params = serde_json::from_value(params)
+        let params: P25Params = serde_json::from_value(params)
             .map_err(|e| StageError::Failed(format!("{P25_DECODE_KIND} params: {e}")))?;
+        let levelling = params
+            .level
+            .resolve()
+            .map_err(|e| StageError::Failed(format!("{P25_DECODE_KIND} params: {e}")))?;
+        let ctx = merging_notes(ctx);
+        note_speech_level(&ctx, PROTOCOL, params.level.level);
         let [events_out, audio_out] = outputs.as_slice() else {
             return Err(StageError::Failed("expected 2 outputs".into()));
         };
@@ -831,7 +847,7 @@ impl Stage for P25DecodeStage {
             ctx: ctx.clone(),
             drains: Arc::new(Mutex::new(Vec::new())),
             level: SpeechLevel::default(),
-            levelling: Some(LevelParams::default()),
+            levelling,
         };
         let mut calls = Calls {
             env: env.clone(),
@@ -947,6 +963,7 @@ mod tests {
         encode_call_syncs, encode_control, encode_packet, encode_packet_data, level_blocks,
     };
     use crate::synth::{awgn, c4fm_modulate, parse_params, synthesise};
+    use crate::vocoder::LevelParams;
     use crate::voice_call::fake_mbe;
 
     const RATE: u64 = 48_000;
@@ -1145,12 +1162,17 @@ mod tests {
 
         /// The notes under `p25.vocoder`.
         fn vocoder_notes(&self) -> Vec<String> {
-            self.notes
+            // The stage's notes are kept together (`merging_notes`), so a later note under
+            // the key carries the vocoder's again: each is counted once, where it changed.
+            let mut notes: Vec<String> = self
+                .notes
                 .lock()
                 .unwrap()
                 .iter()
                 .filter_map(|n| n[PROTOCOL]["vocoder"].as_str().map(String::from))
-                .collect()
+                .collect();
+            notes.dedup();
+            notes
         }
 
         /// The last `p25.receiver` noted.
@@ -2423,6 +2445,23 @@ mod tests {
         );
         assert!(t_ns(&h.events[1]) < T0 + 800_000_000, "{}", h.events[1]);
         has(&h.events[3], json!({"src": SRC, "dst": DST, "frames": 36}));
+    }
+
+    #[test]
+    fn params_without_a_level_are_levelled() {
+        {
+            let p = json!({});
+            let got: P25Params = serde_json::from_value(p).unwrap();
+            assert_eq!(got.level.resolve(), Ok(Some(LevelParams::default())));
+        }
+    }
+
+    #[test]
+    fn level_off_resolves_to_no_leveller() {
+        let got: P25Params = serde_json::from_value(json!({"level": "off"})).unwrap();
+        assert_eq!(got.level.resolve(), Ok(None));
+        assert!(serde_json::from_value::<P25Params>(json!({"level": "loud"})).is_err());
+        assert!(serde_json::from_value::<P25Params>(json!({"level": "off", "x": 1})).is_err());
     }
 
     #[test]
