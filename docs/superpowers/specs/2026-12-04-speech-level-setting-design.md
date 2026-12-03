@@ -1,9 +1,10 @@
 # The speech leveller as a setting
 
-Design doc. **Status: written for the operator's approval on 2026-12-04; not planned, not
-built.** The operator's ruling of that day: the leveller is to be settable, with a default per
-protocol that a job or a set can override. Everything else here is a proposal; the calls made
-while writing are marked *(my call)*, and section 8 lists what is the operator's to rule on.
+Design doc. **Status: the operator ruled on its questions and asked for the plan on 2026-12-04;
+not built.** The operator's ruling of that day: the leveller is to be settable, with a default
+per protocol that a job or a set can override. It is plan 53
+(`docs/superpowers/plans/2026-12-04-speech-level-setting.md`). The calls made while writing are
+marked *(my call)*; the operator's rulings are in section 8.
 
 Parents: `2026-11-14-digital-voice-design.md` (the vocoder seat) and the digital voice spike of
 2026-11-28 (`TODO.md`, "Spike: digital voice is quiet"), which added the leveller. Beside it:
@@ -100,9 +101,10 @@ protocol.
 (`"auto"` or `"off"`), and its decode node's params gain `"level": "$speech_level"`. The row
 check requires the two together: a template that names the placeholder on a row without the
 field, or the field on a row whose template does not name it, is refused when the row is loaded,
-with the row's id in the message. Shipped defaults *(my call, pending the operator's listen)*:
-`dmr_decode`, `p25_decode` and `m17_decode` all `"auto"`, which is what the spike does today and
-what was heard to be right for DMR. `modes_list` shows the field, so an agent can see which
+with the row's id in the message. Shipped defaults:
+`dmr_decode` and `p25_decode` `"auto"`, which is what the spike does today and what was heard to
+be right for DMR; `m17_decode` `"off"` until it has been heard (the operator's ruling, section
+8). `modes_list` shows the field, so an agent can see which
 kinds take the setting and what each defaults to.
 
 **Ops.** `job_start` and `plan_start` gain `speech_level`, nullable, left out of the serialised
@@ -117,8 +119,8 @@ the row's default when the job gave none. The job record keeps what the job was 
 edit at its next start, and a job that asked keeps its answer. Re-expansion (restart, retune,
 recovery) passes the record's value through, as it passes `audio_policy`. A record written
 before this field reads as `None`. A build from before this field must still read a record that
-has it; the builder checks that against the record reader and, if it would refuse, the field is
-left out of the record when `None` and the plan says so under rollback.
+has it only when a job asked: the field is left out of the record when `None`, so a rollback
+reads every record of a job left on its row's default.
 
 **Sets.** `Member::JobStart` and `Member::PlanStart` gain an optional `speech_level`. The set
 file gains an optional top-level `speech_level`, applied when the set starts to every member
@@ -135,9 +137,10 @@ of range (a target not in 0..1, a negative limit) is refused at launch, naming t
 `SpeechLevel`, the level an output carries from call to call, is unchanged.
 
 **What the job reports.** The job's context for the mode (`job_context.dmr`, `.p25`, `.m17`)
-gains `speech_level`: the setting in force, `from` (`job` or `row`; a set's value arrives as the
-job's own, so it reads `job`), and, when `auto`, `gain_db`, the gain applied to the last
-measured frame. The page's job detail shows it where it shows the rest of the context. A
+gains `speech_level`: the `setting` in force and, when `auto`, `gain_db`, the gain the leveller
+held at the end of the last call. Where the setting came from is read off the job's record:
+its `speech_level` is the value the job (or its set) asked for, and absent when the row
+decided. The page's job detail shows it where it shows the rest of the context. A
 control on the page's start form is left out *(my call)*: the page starts these jobs from a
 row's defaults today, and a set or the CLI covers the override.
 
@@ -167,14 +170,10 @@ three rows' `notes`, the sets README, and the regenerated `OPERATING.md` and
   same way; the check and the field would not change.
 - Approach B's general per-job params, if it is ever built, absorbs this field.
 
-## 8. For the operator
+## 8. The operator's rulings (2026-12-04)
 
-1. **M17's default.** The spike levels M17 as it does DMR, though `c2dec` speech is already near
-   full scale and nobody has listened. `"auto"` (as now, it would mostly turn M17 down) or
-   `"off"` until heard?
-2. **Numbers per job.** This doc keeps the target and limits on the row and gives a job and a
-   set only `auto` or `off`. Is a per-job or per-set target wanted as well?
-3. **The page.** Is showing the setting in the job's detail enough for now, or should the start
-   form offer the switch?
-4. **Landing order.** The leveller itself is still an unlanded spike on this branch. This
-   setting can be built on top and the two landed together, or the spike landed first as it is.
+1. **M17's default** is `"off"` until its speech has been heard; DMR and P25 are `"auto"`.
+2. **No numbers per job or per set.** The target and limits stay on the row; a job and a set
+   switch between `auto` and `off` only.
+3. **The page** shows the setting in the job's detail; the start form offers no switch.
+4. **Landing.** The setting is built on the leveller spike and the two land together.
