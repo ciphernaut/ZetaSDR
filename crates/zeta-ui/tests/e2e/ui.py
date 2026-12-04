@@ -8199,6 +8199,28 @@ def scenario_voices_pick_a_stream(page, url, secret):
                 stop_job(url, secret, j)
 
 
+def scenario_job_detail_shows_speech_level(page, url, secret):
+    """A voice job's row names its speech level: the row's default (auto), or the one the
+    job was started with (off), noted at launch with or without a vocoder."""
+    select_source(page, url, secret, "dmr")
+    auto = start_job(url, secret, "dmr_decode", "dmr", DMR_HZ, 12_500)
+    off = None
+    try:
+        expect(job_row(page, auto).locator(".tag.level")).to_have_text(
+            "speech_level auto", timeout=10_000)
+        off = http_json(url, secret, "/op", {
+            "op": "job_start", "kind": "dmr_decode", "source": "dmr",
+            "center_hz": DMR_HZ + 15_000, "bandwidth_hz": 12_500, "deviation_hz": None,
+            "sideband": None, "elastic": False, "replace": [],
+            "speech_level": "off"})["value"]
+        expect(job_row(page, off).locator(".tag.level")).to_have_text(
+            "speech_level off", timeout=10_000)
+    finally:
+        for j in (off, auto):
+            if j:
+                stop_job(url, secret, j)
+
+
 # ---- voice (Task 11) -----------------------------------------------------------------------
 
 

@@ -77,6 +77,9 @@
 //       handler it runs
 //       (actions.js jobHandler: `built-in`, a program, a handler file's `name`; titled
 //       `handler <id> (named)` or `(the policy's choice)`); an attached row has none.
+//       A job whose context notes a speech level (`context.dmr|p25|m17.speech_level`, the
+//       vocoder seat's leveller) has a `.tag.level` in its `.kind` cell reading
+//       `speech_level <auto|off>` and, once a call ended under auto, ` <gain> dB`.
 //       A running job whose record carries `held` (a watch's job on probation, plan 48) has a
 //       `.tag.held` reading `held` in its `.kind` cell, titled with the hold's reason; it goes
 //       when the hold lifts.
@@ -702,6 +705,16 @@ function voiceSelect(job, voices, role, onVoice) {
   return sel;
 }
 
+// A voice job's speech level note (`context.<dmr|p25|m17>.speech_level`: `setting`, and
+// `gain_db` once a call ended under auto), or null.
+function speechLevelOf(job) {
+  for (const mode of ["dmr", "p25", "m17"]) {
+    const l = job.context?.[mode]?.speech_level;
+    if (l && typeof l.setting === "string") return l;
+  }
+  return null;
+}
+
 function jobRow(
   job,
   onStop,
@@ -808,6 +821,19 @@ function jobRow(
       tag.dir = "auto";
       tag.textContent = "held";
       tag.title = `held: ${job.held.reason}; out of the mix, its transcript kept until the hold lifts`;
+      span.append(" ", tag);
+    }
+    const level = cls === "kind" ? speechLevelOf(job) : null;
+    if (level) {
+      const tag = document.createElement("span");
+      tag.className = "tag level";
+      tag.dir = "auto";
+      tag.textContent = `speech_level ${level.setting}` +
+        (typeof level.gain_db === "number" ? ` ${level.gain_db.toFixed(1)} dB` : "");
+      tag.title = level.setting === "auto"
+        ? "the vocoder seat's speech leveller is on" +
+          (typeof level.gain_db === "number" ? `; the last call ended at ${level.gain_db.toFixed(1)} dB of gain` : "")
+        : "the vocoder seat's speech leveller is off; speech plays as the vocoder wrote it";
       span.append(" ", tag);
     }
     if (cls === "kind" && job.kind === "scan" && job.id === autoScanId()) {
