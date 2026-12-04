@@ -1375,6 +1375,9 @@ mod tests {
             .await;
         assert!(r.is_ok(), "{r:?}");
         assert_eq!(h.events.len(), 4, "{:?}", h.events);
+        // Found after it was noted missing: the last snapshot of the key has no `vocoder`.
+        let last = h.notes.lock().unwrap().last().cloned().unwrap();
+        assert!(last[PROTOCOL].get("vocoder").is_none(), "{last}");
         for e in &h.events[..2] {
             has(e, json!({"audio": false, "silent": "no_vocoder"}));
         }

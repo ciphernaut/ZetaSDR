@@ -64,7 +64,11 @@ impl ProgramLookup {
             .ok()
             .flatten();
         match &found {
-            Some(_) => self.said_missing = false,
+            Some(_) => {
+                if std::mem::take(&mut self.said_missing) {
+                    ctx.note(serde_json::json!({protocol: {"vocoder": null}}));
+                }
+            }
             None if !self.said_missing => {
                 self.said_missing = true;
                 let note = no_vocoder_note(ctx);

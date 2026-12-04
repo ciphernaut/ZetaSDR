@@ -191,7 +191,8 @@ impl<'de> Deserialize<'de> for NoOtherParams {
 
 /// `ctx` with its notes kept together: `ctx.note` replaces a top-level key of the job's
 /// context, so a note under `dmr` would erase the last one. The returned context merges
-/// this stage's notes one level down and hands on the whole key.
+/// this stage's notes one level down and hands on the whole key. A sub-key noted as
+/// `null` is removed from the key; a top-level `null` passes on and clears the key.
 pub fn merging_notes(ctx: StageContext) -> StageContext {
     let Some(inner) = ctx.note.clone() else {
         return ctx;
@@ -206,14 +207,23 @@ pub fn merging_notes(ctx: StageContext) -> StageContext {
         for (k, v) in patch {
             match (v, kept.get_mut(&k)) {
                 (serde_json::Value::Object(o), Some(serde_json::Value::Object(have))) => {
-                    have.extend(o);
+                    for (sk, sv) in o {
+                        if sv.is_null() {
+                            have.remove(&sk);
+                        } else {
+                            have.insert(sk, sv);
+                        }
+                    }
                 }
                 (serde_json::Value::Null, _) => {
                     kept.remove(&k);
                     out.insert(k, serde_json::Value::Null);
                     continue;
                 }
-                (v, _) => {
+                (mut v, _) => {
+                    if let serde_json::Value::Object(o) = &mut v {
+                        o.retain(|_, sv| !sv.is_null());
+                    }
                     kept.insert(k.clone(), v);
                 }
             }
@@ -231,13 +241,18 @@ pub fn note_speech_level(ctx: &StageContext, context: &str, levelling: Levelling
 /// The speech level of one audio output, kept between its calls so a call starts at the
 /// last one's gain: the mean square of the loud frames, 0 before any speech was heard.
 #[derive(Clone, Debug, Default)]
-pub struct SpeechLevel(Arc<Mutex<f32>>);
+pub struct SpeechLevel {
+    ms: Arc<Mutex<f32>>,
+    /// Whether an exit or stall note of this output's vocoder stands in the context, so
+    /// the next clean call clears it (once) and no call notes otherwise.
+    noted_trouble: Arc<AtomicBool>,
+}
 
 impl SpeechLevel {
     /// The gain in decibels the leveller would apply at the carried level, within `p`'s
     /// limits; `None` while no frame has been measured (the level is still its initial 0).
     pub fn gain_db(&self, p: &LevelParams) -> Option<f32> {
-        let ms = *self.0.lock().unwrap();
+        let ms = *self.ms.lock().unwrap();
         (ms > 0.0).then(|| 20.0 * Leveller::gain_for(ms, p).log10())
     }
 }
@@ -262,7 +277,7 @@ struct Leveller {
 
 impl Leveller {
     fn new(level: SpeechLevel, frame_s: f64, params: LevelParams) -> Self {
-        let ms = *level.0.lock().unwrap();
+        let ms = *level.ms.lock().unwrap();
         Self {
             level,
             params,
@@ -299,7 +314,7 @@ impl Leveller {
             } else {
                 (self.ms * self.fall).max(p)
             };
-            *self.level.0.lock().unwrap() = self.ms;
+            *self.level.ms.lock().unwrap() = self.ms;
         }
         let to = Self::gain_for(self.ms, &self.params);
         let step = (to - self.gain) / frame.len() as f32;
@@ -512,6 +527,10 @@ impl Vocoder {
                 match child.wait().await {
                     Ok(s) if s.success() && done.load(Ordering::SeqCst) => {
                         live.store(false, Ordering::SeqCst);
+                        // A clean call after a noted exit: the note is stale.
+                        if carried.noted_trouble.swap(false, Ordering::SeqCst) {
+                            ctx.note(serde_json::json!({ context: {"vocoder": null} }));
+                        }
                         return;
                     }
                     Ok(s) => format!("{name} exited: {s}"),
@@ -520,6 +539,7 @@ impl Vocoder {
             };
             // Not alive before the note: a stage that has seen the note sees the exit.
             live.store(false, Ordering::SeqCst);
+            carried.noted_trouble.store(true, Ordering::SeqCst);
             ctx.note(serde_json::json!({ context: {"vocoder": why} }));
         });
         Ok(Self {
@@ -976,6 +996,79 @@ done"#;
         let notes = s.vocoder_notes();
         assert_eq!(notes.len(), 1, "once: {notes:?}");
         assert!(notes[0].starts_with(&format!("{NAME} exited")), "{notes:?}");
+    }
+
+    #[tokio::test]
+    async fn a_clean_call_after_an_exit_clears_the_vocoder_note_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = seat();
+        let bad = fake(dir.path(), "exit 3");
+        let mut v = Vocoder::spawn(&s.env, &spec(&bad), prov()).unwrap();
+        assert!(until(Duration::from_secs(5), || !v.alive()).await);
+        v.finish().unwrap().await.unwrap();
+        let good = dir.path().join("good");
+        std::fs::create_dir(&good).unwrap();
+        for _ in 0..2 {
+            let mut v = Vocoder::spawn(&s.env, &spec(&fake(&good, ECHO)), prov()).unwrap();
+            v.feed(span(0), &[0; 96]);
+            v.finish().unwrap().await.unwrap();
+        }
+        let notes: Vec<serde_json::Value> = s.notes.lock().unwrap().clone();
+        let vocoder: Vec<&serde_json::Value> = notes
+            .iter()
+            .filter_map(|n| n["p25"].get("vocoder"))
+            .collect();
+        assert_eq!(vocoder.len(), 2, "{notes:?}");
+        assert!(vocoder[0].is_string() && vocoder[1].is_null(), "{notes:?}");
+    }
+
+    fn merged(notes: &[serde_json::Value]) -> Vec<serde_json::Value> {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let n = seen.clone();
+        let ctx = StageContext::new(SourceId("s".into()))
+            .with_note(Arc::new(move |v| n.lock().unwrap().push(v)));
+        let ctx = merging_notes(ctx);
+        for v in notes {
+            ctx.note(v.clone());
+        }
+        let out = seen.lock().unwrap().clone();
+        out
+    }
+
+    #[test]
+    fn merging_notes_keeps_the_speech_level_beside_a_later_note() {
+        let out = merged(&[
+            serde_json::json!({"dmr": {"speech_level": {"setting": "auto"}}}),
+            serde_json::json!({"dmr": {"receiver": "x"}}),
+        ]);
+        assert_eq!(
+            out[1],
+            serde_json::json!({"dmr": {"speech_level": {"setting": "auto"}, "receiver": "x"}})
+        );
+    }
+
+    #[test]
+    fn merging_notes_removes_a_sub_key_noted_null() {
+        let out = merged(&[
+            serde_json::json!({"dmr": {"speech_level": {"setting": "auto"}}}),
+            serde_json::json!({"dmr": {"vocoder": "zeta-mbe not found, install it"}}),
+            serde_json::json!({"dmr": {"vocoder": null}}),
+            serde_json::json!({"dmr": {"receiver": "x"}}),
+        ]);
+        assert_eq!(out[1]["dmr"]["vocoder"], "zeta-mbe not found, install it");
+        let expect = serde_json::json!({"speech_level": {"setting": "auto"}});
+        assert_eq!(out[2]["dmr"], expect);
+        assert_eq!(out[3]["dmr"]["receiver"], "x");
+        assert!(out[3]["dmr"].get("vocoder").is_none(), "{out:?}");
+        // A null sub-key in a first note is not stored either.
+        let first = merged(&[serde_json::json!({"p25": {"vocoder": null}})]);
+        assert_eq!(first[0], serde_json::json!({"p25": {}}));
+    }
+
+    #[test]
+    fn merging_notes_passes_a_non_object_value_through() {
+        let out = merged(&[serde_json::json!("plain"), serde_json::json!(3)]);
+        assert_eq!(out, [serde_json::json!("plain"), serde_json::json!(3)]);
     }
 
     #[tokio::test]
