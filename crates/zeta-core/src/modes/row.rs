@@ -2243,9 +2243,51 @@ mod tests {
         assert!(e.to_string().contains("pocsag_decode"), "{e}");
     }
 
-    /// A voice row an operator wrote before the field (no default, no placeholder) loads.
+    /// A stage that only has a spec: what [`validate`] reads of a stage.
+    struct SpecOnly(crate::stage::StageSpec);
+
+    #[async_trait::async_trait]
+    impl crate::stage::Stage for SpecOnly {
+        fn spec(&self) -> &crate::stage::StageSpec {
+            &self.0
+        }
+        fn backend(&self) -> crate::stage::Backend {
+            crate::stage::Backend::Cpu
+        }
+        async fn run(
+            &self,
+            _params: serde_json::Value,
+            _inputs: Vec<tokio::sync::broadcast::Receiver<crate::stream::Frame>>,
+            _outputs: Vec<crate::types::StreamId>,
+            _bus: std::sync::Arc<crate::stream::StreamBus>,
+            _cancel: tokio_util::sync::CancellationToken,
+            _ctx: crate::stage::StageContext,
+        ) -> Result<(), crate::stage::StageError> {
+            Ok(())
+        }
+    }
+
+    /// `channel` and `p25_decode` as zeta-dsp declares them (their params unchecked).
+    fn p25_stages() -> StageRegistry {
+        use crate::types::StreamKind::{Audio, Event, Iq};
+        let mut r = StageRegistry::new();
+        for (kind, outputs) in [("channel", vec![Iq]), ("p25_decode", vec![Event, Audio])] {
+            r.register(std::sync::Arc::new(SpecOnly(crate::stage::StageSpec {
+                kind,
+                inputs: vec![Iq],
+                outputs,
+                params_schema: schemars::json_schema!({}),
+            })));
+        }
+        r
+    }
+
+    /// A voice row an operator wrote before the field (no default, no placeholder) loads,
+    /// validates, and expands with no `level` on its decode node, so the stage takes its
+    /// own default (`auto`). `job_start` refuses it a `speech_level` (`tests/ops.rs`).
     #[test]
     fn a_voice_row_from_before_the_field_still_loads() {
+        use super::super::template;
         const P25: &str = include_str!("../../../../modes/p25_decode.json");
         let text = edited(P25, |v| {
             v.as_object_mut().unwrap().remove("speech_level");
@@ -2256,7 +2298,24 @@ mod tests {
         });
         let row = parse(&text).unwrap();
         assert_eq!(row.speech_level, None);
-        assert!(!super::super::template::names_speech_level(&row));
+        assert!(!template::names_speech_level(&row));
+        validate(&row, &p25_stages()).unwrap();
+        let tuning = crate::port::Tuning {
+            center_hz: crate::types::Hz(420_000_000),
+            bandwidth_hz: crate::types::Hz(12_500),
+        };
+        let g = template::expand(
+            &row,
+            &super::super::ModeHandler::of_row(&row),
+            None,
+            tuning,
+            48_000,
+            crate::ops::AudioPolicy::default(),
+            None,
+        )
+        .unwrap();
+        let decode = g.nodes.iter().find(|n| n.kind == "p25_decode").unwrap();
+        assert!(decode.params.get("level").is_none(), "{}", decode.params);
     }
 
     #[test]
