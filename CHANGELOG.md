@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- A vocoder's speech is levelled in the node, and the level is a setting. DMR and P25 speech
+  is scaled frame by frame to the level AM and SSB are given (at most 30 dB up and 20 dB
+  down), where `zeta-mbe`'s fixed factor left it quiet. `speech_level` is `auto` or `off`: a
+  mode row gives the default (DMR and P25 `auto`, M17 `off` until its speech has been heard),
+  and a `job_start` or `plan_start` field (`--speech-level`), a set's top-level field or a
+  set member's own overrides it. A kind with no vocoder speech refuses it
+  (`speech_level: <kind> has no vocoder speech`), the job's record keeps it, and its
+  `job_context` and the page's job row show the setting and the gain. A record or an operator
+  row from before the field loads and runs as `auto`.
 - A named set started with no radio named goes to the radio in front of the operator.
   `set_start` takes `prefer`, sources to try first for a role mapped to `null`: a role takes
   the first of them that is free for its band beside the roles already on it, so several
