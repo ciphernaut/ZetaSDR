@@ -1031,8 +1031,7 @@ done"#;
         for v in notes {
             ctx.note(v.clone());
         }
-        let out = seen.lock().unwrap().clone();
-        out
+        seen.lock().unwrap().clone()
     }
 
     #[test]

@@ -24,7 +24,8 @@ Every key is required unless marked optional, and an unknown key is refused.
   that captures 130.0-137.0 MHz at once (8 MHz)`. A role listed twice is an error.
 - `speech_level` (optional): `auto` or `off`, the speech level every member with vocoder speech
   starts with unless it names its own; members of other kinds are left alone. A set none of
-  whose members has vocoder speech is broken.
+  whose members has vocoder speech is broken; a member whose row this node lacks is not
+  counted.
 - `members`: at least one member. Each is a `job_start` or a `plan_start`, named by `op`,
   without `source`, `elastic` and `replace`.
 

@@ -118,9 +118,11 @@ the row's default when the job gave none. The job record keeps what the job was 
 (`Some` or `None`), not what it resolved to, so a job left on the row's default follows a row
 edit at its next start, and a job that asked keeps its answer. Re-expansion (restart, retune,
 recovery) passes the record's value through, as it passes `audio_policy`. A record written
-before this field reads as `None`. A build from before this field must still read a record that
-has it only when a job asked: the field is left out of the record when `None`, so a rollback
-reads every record of a job left on its row's default.
+before this field reads as `None`. A build from before this field
+parses the record of a job that asked none, but it validates the stored graph against the
+stage's params before re-expanding it, and its DMR, P25 and M17 params refuse the `level` that
+`template::expand` fills in for every voice job; a record of a job that asked does not parse at
+all. A rollback past this build therefore needs the voice jobs cleared.
 
 **Sets.** `Member::JobStart` and `Member::PlanStart` gain an optional `speech_level`. The set
 file gains an optional top-level `speech_level`, applied when the set starts to every member

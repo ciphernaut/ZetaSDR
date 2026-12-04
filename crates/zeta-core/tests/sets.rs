@@ -2286,6 +2286,29 @@ async fn a_sets_speech_level_reaches_the_members_that_take_it() {
     assert_eq!(level("dmr"), Some(Levelling::Off));
     assert_eq!(level("fm"), None);
     assert_eq!(level("p25"), Some(Levelling::Auto));
+    // `set_list` says it in the members' summaries: the set's value on a member that
+    // takes it, the member's own where it names one, nothing on a member left alone.
+    let listed = set_list(&node).await;
+    let summary = |m: &str| {
+        let set = listed.iter().find(|s| s.id == "mixed").unwrap();
+        set.members
+            .iter()
+            .find(|x| x.id == m)
+            .unwrap()
+            .summary
+            .clone()
+    };
+    assert!(
+        summary("dmr").ends_with(", speech_level off"),
+        "{}",
+        summary("dmr")
+    );
+    assert!(!summary("fm").contains("speech_level"), "{}", summary("fm"));
+    assert!(
+        summary("p25").ends_with(", speech_level auto"),
+        "{}",
+        summary("p25")
+    );
 }
 
 #[test]

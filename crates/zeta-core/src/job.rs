@@ -81,9 +81,12 @@ pub struct JobRecord {
     pub audio_policy: Option<AudioPolicy>,
     /// The `speech_level` the job was started with (a mode whose row levels its vocoder
     /// speech): filled into its graph at every expansion, so a restart or a retune
-    /// resumes it. Absent, not `null`, when the start asked none: the job then follows
-    /// its row's default at each expansion, and a node built before the field reads the
-    /// record. A record written before the field reads as absent.
+    /// resumes it. Absent from the record when the start asked none (`null` reads as
+    /// absent too): the job then follows its row's default at each expansion. A record
+    /// written before the field reads as absent. A build from before the field parses a
+    /// record of a job that asked none but refuses the `level` param its stored graph
+    /// now carries, and does not parse one that asked: no rollback past this build
+    /// without clearing the DMR, P25 and M17 jobs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(schema_with = "crate::modes::nullable_enum::<Levelling>")]
     pub speech_level: Option<Levelling>,

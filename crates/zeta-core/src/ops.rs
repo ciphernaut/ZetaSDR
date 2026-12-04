@@ -7929,6 +7929,17 @@ fn set_list(node: &Node) -> Vec<SetInfo> {
         .iter()
         .map(|s| {
             let mut info = SetInfo::from(s);
+            // A set-level speech level reaches the members whose row has vocoder speech
+            // and that name none of their own: the summary says so for those.
+            if let Some(l) = s.set.speech_level {
+                let modes = node.modes();
+                for (m, i) in s.set.members.iter().zip(info.members.iter_mut()) {
+                    let row = m.kind().mode_row(&modes).ok().flatten();
+                    if m.speech_level().is_none() && row.is_some_and(template::names_speech_level) {
+                        i.summary.push_str(&format!(", speech_level {}", l.name()));
+                    }
+                }
+            }
             info.running = instances.get(&info.id).map(|i| SetRunning {
                 radios: i.radios.clone(),
                 since_ns: i.since_ns,

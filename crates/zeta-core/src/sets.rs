@@ -251,6 +251,7 @@ impl Member {
                 center_hz,
                 bandwidth_hz,
                 audio_policy,
+                speech_level,
                 ..
             } => {
                 let mut s = format!(
@@ -262,6 +263,9 @@ impl Member {
                 if let Some(p) = audio_policy {
                     s.push_str(&format!(", audio_policy {}", p.name()));
                 }
+                if let Some(l) = speech_level {
+                    s.push_str(&format!(", speech_level {}", l.name()));
+                }
                 s
             }
             Member::PlanStart {
@@ -269,6 +273,7 @@ impl Member {
                 plan,
                 channels,
                 attach,
+                speech_level,
                 ..
             } => {
                 let on = match channels {
@@ -281,6 +286,9 @@ impl Member {
                 let mut s = format!("{} on {on}", kind.name());
                 if let Some(a) = attach {
                     s.push_str(&format!(", {} attached", a.name()));
+                }
+                if let Some(l) = speech_level {
+                    s.push_str(&format!(", speech_level {}", l.name()));
                 }
                 s
             }

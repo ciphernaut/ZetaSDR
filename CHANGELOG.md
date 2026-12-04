@@ -10,7 +10,9 @@
   set member's own overrides it. A kind with no vocoder speech refuses it
   (`speech_level: <kind> has no vocoder speech`), the job's record keeps it, and its
   `job_context` and the page's job row show the setting and the gain. A record or an operator
-  row from before the field loads and runs as `auto`.
+  row from before the field loads and runs on its row's default. This build is a rollback
+  barrier: an older build refuses the `level` param in a stored DMR, P25 or M17 graph, so
+  clear those jobs before rolling back.
 - A named set started with no radio named goes to the radio in front of the operator.
   `set_start` takes `prefer`, sources to try first for a role mapped to `null`: a role takes
   the first of them that is free for its band beside the roles already on it, so several
