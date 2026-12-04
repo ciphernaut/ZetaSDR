@@ -245,6 +245,7 @@ async fn start_measure(node: &Node) -> JobId {
         method: None,
         bin_hz: None,
         audio_policy: None,
+        speech_level: None,
         dwell_scale: None,
         elastic: false,
         replace: vec![],
@@ -464,6 +465,7 @@ async fn a_record_failed_in_an_earlier_episode_is_not_recovered() {
         operator_graph: false,
         owner: None,
         audio_policy: None,
+        speech_level: None,
         stream: None,
         sinks: Vec::new(),
         handler: None,
@@ -1006,6 +1008,7 @@ async fn a_heal_does_not_wait_for_a_self_sweep() {
         method: None,
         bin_hz: None,
         audio_policy: None,
+        speech_level: None,
         dwell_scale: None,
         elastic: false,
         replace: vec![],
@@ -1167,5 +1170,88 @@ async fn a_port_added_after_open_has_its_heals_recovered() {
         state(&node, &job) == Some(JobState::Running)
     })
     .await;
+    stop_all(&node).await;
+}
+
+/// The `level` param of `rec`'s decode node; `None` when it has none.
+fn decode_level(rec: &JobRecord) -> Option<Value> {
+    let decode = rec.graph.nodes.iter().find(|n| n.kind == "dmr_decode");
+    decode.and_then(|n| n.params.get("level").cloned())
+}
+
+/// A DMR job whose record a build from before `speech_level` wrote (no such member, and
+/// no `level` on its decode node) resumes on its row's default, `auto`, and a heal
+/// relaunches it on the same.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_record_from_before_speech_level_resumes_on_the_rows_default() {
+    // The record this build writes for a DMR job that asked `off`, on a node of its own.
+    let first = tempfile::tempdir().unwrap();
+    let (node, _port, _srcs) = node_on(first.path(), false, &[]).await;
+    let op = Op::JobStart {
+        kind: JobKind::from_name("dmr_decode").unwrap(),
+        source: s(),
+        center_hz: Hz(TONE_HZ),
+        bandwidth_hz: Hz(12_500),
+        deviation_hz: None,
+        sideband: None,
+        dwell_ms: None,
+        average: None,
+        bits: None,
+        method: None,
+        bin_hz: None,
+        audio_policy: None,
+        speech_level: Some(zeta_core::ops::Levelling::Off),
+        dwell_scale: None,
+        elastic: false,
+        replace: vec![],
+        handler: None,
+        needs: vec![],
+        beside: None,
+        choose: None,
+    };
+    let id = match node.apply(op).await {
+        Ok(OpResult::Job(id)) => id,
+        r => panic!("job_start dmr_decode: {r:?}"),
+    };
+    let rec = node.job_list().into_iter().find(|r| r.id == id).unwrap();
+    assert_eq!(rec.state, JobState::Running);
+    assert_eq!(decode_level(&rec), Some("off".into()));
+    stop_all(&node).await;
+    drop(node);
+    // As a build before the field wrote it: no `speech_level`, no `level` param.
+    let mut old = serde_json::to_value(&rec).unwrap();
+    assert_eq!(old["speech_level"], "off");
+    old.as_object_mut().unwrap().remove("speech_level");
+    for n in old["graph"]["nodes"].as_array_mut().unwrap() {
+        n["params"].as_object_mut().unwrap().remove("level");
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let jobs = dir.path().join("state").join("jobs");
+    std::fs::create_dir_all(&jobs).unwrap();
+    std::fs::write(
+        jobs.join(format!("{}.json", id.0)),
+        serde_json::to_vec(&old).unwrap(),
+    )
+    .unwrap();
+
+    let (node, port, _srcs) = node_on(dir.path(), true, &[]).await;
+    let resumed = || node.job_list().into_iter().find(|r| r.id == id);
+    until("the old record resumes", Duration::from_secs(5), || {
+        resumed().is_some_and(|r| r.state == JobState::Running)
+    })
+    .await;
+    let rec = resumed().unwrap();
+    assert_eq!(rec.speech_level, None);
+    assert_eq!(decode_level(&rec), Some("auto".into()));
+    // A heal relaunches it from the record, on the row's default still.
+    fault(&node, &port, &[&id]).await;
+    port.heal();
+    until("the job runs again", Duration::from_secs(5), || {
+        state(&node, &id) == Some(JobState::Running)
+    })
+    .await;
+    let rec = resumed().unwrap();
+    assert_eq!(rec.speech_level, None);
+    assert_eq!(decode_level(&rec), Some("auto".into()));
     stop_all(&node).await;
 }

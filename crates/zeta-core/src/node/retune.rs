@@ -93,7 +93,7 @@ impl Node {
                 capture.bandwidth_hz,
                 bin_rate,
                 &rec.graph,
-                (rec.audio_policy, rec.handler.as_deref()),
+                rec.start_opts(),
                 &self.inner.modes(),
                 &RETUNE_CARRIED_PARAMS,
             )
@@ -257,7 +257,7 @@ impl Node {
                         capture.bandwidth_hz,
                         bin_rate,
                         &rec.graph,
-                        (rec.audio_policy, rec.handler.as_deref()),
+                        rec.start_opts(),
                         &modes,
                         &RETUNE_CARRIED_PARAMS,
                     )
@@ -441,8 +441,7 @@ impl Node {
                     want.bandwidth_hz,
                     None,
                     &rec.graph,
-                    rec.audio_policy,
-                    rec.handler.as_deref(),
+                    rec.start_opts(),
                     &self.inner.modes(),
                 ) {
                     drop(guard);

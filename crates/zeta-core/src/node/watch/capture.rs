@@ -135,6 +135,7 @@ async fn start(
         operator_graph: false,
         owner: Some(r.id.clone()),
         audio_policy: None,
+        speech_level: None,
         stream: None,
         sinks: Vec::new(),
         handler: None,

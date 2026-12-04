@@ -3582,6 +3582,7 @@ mod tests {
             operator_graph: false,
             owner: None,
             audio_policy: None,
+            speech_level: None,
             stream: None,
             sinks: Vec::new(),
             handler: None,

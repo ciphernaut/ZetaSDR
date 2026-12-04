@@ -790,6 +790,67 @@ fn job_start_and_attach_take_the_new_flags() {
 }
 
 #[test]
+fn job_start_and_plan_start_take_speech_level() {
+    let dir = tempfile::tempdir().unwrap();
+    let start = |extra: &[&str]| {
+        let mut args = vec![
+            "job",
+            "start",
+            "--kind",
+            "passthrough",
+            "--source",
+            "tone",
+            "--center-hz",
+            "100000000",
+            "--bandwidth-hz",
+            "48000",
+        ];
+        args.extend_from_slice(extra);
+        zeta(dir.path(), &args)
+    };
+    // A value that is no setting is a usage error naming the two.
+    start(&["--speech-level", "loud"]).assert().code(1).stderr(
+        contains("invalid value 'loud' for '--speech-level")
+            .and(contains("[possible values: auto, off]")),
+    );
+    // A setting reaches the op, which a kind without vocoder speech refuses.
+    let out = start(&["--speech-level", "off"])
+        .assert()
+        .code(2)
+        .get_output()
+        .stdout
+        .clone();
+    let v = json(&out);
+    assert_eq!(
+        v["message"], "speech_level: passthrough has no vocoder speech",
+        "{v}"
+    );
+    let op = last_logged_op(dir.path());
+    assert_eq!(op["op"], "job_start", "{op}");
+    assert_eq!(op["speech_level"], "off", "{op}");
+    // Left out, the op carries none (this start is refused for its policy).
+    start(&["--audio-policy", "follow"]).assert().code(2);
+    let op = last_logged_op(dir.path());
+    assert_eq!(op["audio_policy"], "follow", "{op}");
+    assert!(op.get("speech_level").is_none(), "{op}");
+    // `plan start` passes it to every channel: `fm_demod` has no vocoder speech.
+    let out = plan_start_on_cb(dir.path(), &["--speech-level", "auto"])
+        .assert()
+        .code(2)
+        .get_output()
+        .stdout
+        .clone();
+    let v = json(&out);
+    assert_eq!(
+        v["message"], "speech_level: fm_demod has no vocoder speech",
+        "{v}"
+    );
+    let op = last_logged_op(dir.path());
+    assert_eq!(op["op"], "plan_start", "{op}");
+    assert_eq!(op["speech_level"], "auto", "{op}");
+}
+
+#[test]
 fn job_attach_packets_and_the_packets_commands_build_their_ops() {
     let dir = tempfile::tempdir().unwrap();
     let job = "01AAAAAAAAAAAAAAAAAAAAAAAA";

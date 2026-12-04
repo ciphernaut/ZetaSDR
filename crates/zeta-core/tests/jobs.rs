@@ -1631,6 +1631,7 @@ async fn nothing_starts_a_row_with_no_decoder_and_no_handler() {
             source: SourceId(h::RADIO.into()),
             deviation_hz: None,
             sideband: None,
+            speech_level: None,
             attach: None,
             language: None,
             replace: vec![],

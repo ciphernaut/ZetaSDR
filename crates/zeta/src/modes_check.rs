@@ -337,8 +337,8 @@ fn check_demod(m: &LoadedMode, ctx: &Ctx) -> Outcome {
         tuning,
         Hz(rate_hz),
         None,
-        (None, None, None),
-        None,
+        (None, None),
+        zeta_core::ops::StartOpts::default(),
         &modes,
     ) {
         Ok(_) => Outcome::Ok,
@@ -474,6 +474,7 @@ async fn run_test(
         method: None,
         bin_hz: None,
         audio_policy: None,
+        speech_level: None,
         dwell_scale: None,
         elastic: false,
         replace: vec![],

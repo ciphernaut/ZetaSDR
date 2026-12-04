@@ -11,8 +11,8 @@ use zeta_core::job::JobState;
 use zeta_core::knowledge::{Allocation, KnowledgeProvider, Signature};
 use zeta_core::node::{Node, NodeConfig};
 use zeta_core::ops::{
-    AUDIO_RATE_HZ, AttachTo, JobKind, Op, OpError, OpResult, ScanMethod, Sideband, channel_rate_hz,
-    schema,
+    AUDIO_RATE_HZ, AttachTo, JobKind, Levelling, Op, OpError, OpResult, ScanMethod, Sideband,
+    StartOpts, channel_rate_hz, schema,
 };
 use zeta_core::port::{IqBlock, IqReceiver, Port, PortError, Tuning};
 use zeta_core::stage::{Backend, PassthroughStage, StageRegistry};
@@ -220,6 +220,7 @@ async fn job_start_passthrough_then_list_then_stop() {
         method: None,
         bin_hz: None,
         audio_policy: None,
+        speech_level: None,
         dwell_scale: None,
         elastic: false,
         replace: vec![],
@@ -394,6 +395,7 @@ async fn source_ensure_during_job_start_does_not_retune() {
         method: None,
         bin_hz: None,
         audio_policy: None,
+        speech_level: None,
         dwell_scale: None,
         elastic: false,
         replace: vec![],
@@ -508,6 +510,7 @@ async fn job_start_holds_the_gate_through_its_tune_and_lease() {
         method: None,
         bin_hz: None,
         audio_policy: None,
+        speech_level: None,
         dwell_scale: None,
         elastic: false,
         replace: vec![],
@@ -563,6 +566,14 @@ fn variants(op: &Value) -> &Vec<Value> {
         .expect("op schema has oneOf/anyOf")
 }
 
+/// Op fields a request may leave out in the published schema, by op: `job_start`'s and
+/// `plan_start`'s `speech_level` (`null` is the row's default, and a request from before
+/// the field reads as it).
+const OPTIONAL_OP_FIELDS: [(&str, &str); 2] = [
+    ("job_start", "speech_level"),
+    ("plan_start", "speech_level"),
+];
+
 #[test]
 fn every_op_variant_denies_unknown_fields_and_requires_all() {
     let s = schema();
@@ -570,10 +581,12 @@ fn every_op_variant_denies_unknown_fields_and_requires_all() {
     assert_eq!(vs.len(), 60, "one schema per Op variant");
     for v in vs {
         assert_eq!(v["additionalProperties"], Value::Bool(false), "{v}");
+        let op = v["properties"]["op"]["const"].as_str().unwrap_or_default();
         let mut props: Vec<&String> = v["properties"]
             .as_object()
             .expect("properties")
             .keys()
+            .filter(|k| !OPTIONAL_OP_FIELDS.contains(&(op, k.as_str())))
             .collect();
         let mut req: Vec<&str> = v["required"]
             .as_array()
@@ -596,10 +609,12 @@ fn every_op_variant_denies_unknown_fields_and_requires_all() {
 /// written only on a transient job's record, and `held` only on a held job's, for the
 /// same reason. The host record's pipelines and notes leave out what they have not (a
 /// CPU row's `device`, an `ok` row's `reason`), so the record reads as spec 5.7's.
-const OPTIONAL_MEMBERS: [(&str, &str); 11] = [
+const OPTIONAL_MEMBERS: [(&str, &str); 12] = [
     (".$defs.JobRecord", "replay"),
     (".$defs.JobRecord", "transient"),
     (".$defs.JobRecord", "held"),
+    // Written only when the job's start asked one, so a build before it reads the rest.
+    (".$defs.JobRecord", "speech_level"),
     (".$defs.PipelineRecord", "device"),
     (".$defs.PipelineRecord", "reason"),
     (".$defs.PipelineRecord", "output"),
@@ -624,10 +639,16 @@ fn check_strict(v: &Value, path: &str) {
                     Some(&Value::Bool(false)),
                     "{path} allows extra fields"
                 );
+                // An op's own schema names it in its `op` constant.
+                let op = props
+                    .get("op")
+                    .and_then(|o| o["const"].as_str())
+                    .unwrap_or_default();
                 let optional = |k: &str| {
                     OPTIONAL_MEMBERS
                         .iter()
                         .any(|(p, f)| path.ends_with(p) && *f == k)
+                        || OPTIONAL_OP_FIELDS.contains(&(op, k))
                 };
                 let mut want: Vec<&str> = props
                     .keys()
@@ -1276,6 +1297,7 @@ async fn conflict_reports_current_tuning_and_real_options() {
         method: None,
         bin_hz: None,
         audio_policy: None,
+        speech_level: None,
         dwell_scale: None,
         elastic: false,
         replace: vec![],
@@ -1390,6 +1412,7 @@ async fn graph_put_rejects_unknown_stage_and_leaves_job_running() {
         method: None,
         bin_hz: None,
         audio_policy: None,
+        speech_level: None,
         dwell_scale: None,
         elastic: false,
         replace: vec![],
@@ -2419,6 +2442,7 @@ fn start_with(kind: JobKind, deviation_hz: Option<u64>) -> Op {
         method: None,
         bin_hz: None,
         audio_policy: None,
+        speech_level: None,
         dwell_scale: None,
         elastic: false,
         replace: vec![],
@@ -2426,6 +2450,263 @@ fn start_with(kind: JobKind, deviation_hz: Option<u64>) -> Op {
         needs: vec![],
         beside: None,
         choose: None,
+    }
+}
+
+/// `job_start` of `kind` on `hackrf0` at `center_hz` asking `speech_level`.
+fn start_levelled(kind: JobKind, center_hz: u64, speech_level: Option<Levelling>) -> Op {
+    let mut op = start_at(kind, center_hz, None);
+    if let Op::JobStart {
+        speech_level: s, ..
+    } = &mut op
+    {
+        *s = speech_level;
+    }
+    op
+}
+
+/// `plan_start` of `kind` on channel 1 of `uhf_cb_au` on `hackrf0` asking `speech_level`.
+fn plan_levelled(kind: JobKind, speech_level: Option<Levelling>) -> Op {
+    Op::PlanStart {
+        plan: "uhf_cb_au".into(),
+        channels: Some(vec![1]),
+        group: None,
+        kind,
+        source: SourceId("hackrf0".into()),
+        deviation_hz: None,
+        sideband: None,
+        speech_level,
+        attach: None,
+        language: None,
+        replace: vec![],
+    }
+}
+
+/// The `level` param of `rec`'s decode node (a voice row's one node after its channel),
+/// absent when the node has none.
+fn decode_level(rec: &zeta_core::job::JobRecord) -> Option<Value> {
+    rec.graph
+        .nodes
+        .iter()
+        .find(|n| n.kind.ends_with("_decode"))
+        .unwrap_or_else(|| panic!("a decode node: {:?}", rec.graph))
+        .params
+        .get("level")
+        .cloned()
+}
+
+/// The P25 row as an operator wrote it in `--modes-dir` before `speech_level`, under its
+/// own id: a vocoder stage, and neither the default nor the placeholder.
+fn p25_row_before_speech_level(id: &str) -> Value {
+    let mut row: Value =
+        serde_json::from_str(include_str!("../../../modes/p25_decode.json")).unwrap();
+    row["id"] = id.into();
+    row.as_object_mut().unwrap().remove("speech_level");
+    row["decoder"]["nodes"][1]["params"]
+        .as_object_mut()
+        .unwrap()
+        .remove("level");
+    row
+}
+
+#[tokio::test]
+async fn speech_level_is_refused_on_a_kind_without_vocoder_speech() {
+    let dir = tempfile::tempdir().unwrap();
+    let old = "old_p25_decode";
+    let node = demod_node(dir.path(), &[(old, p25_row_before_speech_level(old))], None).await;
+    let old = JobKind::from_name(old).unwrap();
+    for kind in [JobKind::FmDemod, JobKind::PocsagDecode, old.clone()] {
+        let refusal = Err(OpError::Other {
+            message: format!("speech_level: {} has no vocoder speech", kind.name()),
+        });
+        let r = node
+            .apply(start_levelled(
+                kind.clone(),
+                cb_centre(),
+                Some(Levelling::Off),
+            ))
+            .await;
+        assert_eq!(r, refusal, "job_start {kind:?}");
+        let r = node
+            .apply(plan_levelled(kind.clone(), Some(Levelling::Off)))
+            .await;
+        assert_eq!(r, refusal, "plan_start {kind:?}");
+    }
+    assert!(node.job_list().is_empty(), "nothing started");
+    // Without one, the operator's row runs, its decode node levelled by the stage's
+    // default (no `level` param).
+    let r = node.apply(start_levelled(old, cb_centre(), None)).await;
+    let rec = started(&node, r);
+    assert_eq!(rec.state, JobState::Running);
+    assert_eq!(decode_level(&rec), None);
+}
+
+#[tokio::test]
+async fn a_job_keeps_the_speech_level_it_asked_for() {
+    let dir = tempfile::tempdir().unwrap();
+    let node = demod_node(dir.path(), &[], None).await;
+    let dmr = JobKind::from_name("dmr_decode").unwrap();
+    let r = node
+        .apply(start_levelled(dmr, 420_000_000, Some(Levelling::Off)))
+        .await;
+    let rec = started(&node, r);
+    assert_eq!(decode_level(&rec), Some("off".into()));
+    assert_eq!(rec.speech_level, Some(Levelling::Off));
+    let Ok(OpResult::Jobs(jobs)) = node.apply(Op::JobList { all: false }).await else {
+        panic!("job_list");
+    };
+    let listed = serde_json::to_value(&jobs).unwrap();
+    assert_eq!(listed[0]["speech_level"], "off", "{listed}");
+    // A retune expands the graph again, from the record.
+    let r = node
+        .apply(Op::JobRetune {
+            job: rec.id.clone(),
+            center_hz: Hz(420_025_000),
+            bandwidth_hz: Hz(12_500),
+            bin_hz: None,
+            replace: vec![],
+        })
+        .await;
+    assert_eq!(r, Ok(OpResult::Job(rec.id.clone())));
+    let rec = node
+        .job_list()
+        .into_iter()
+        .find(|j| j.id == rec.id)
+        .unwrap();
+    assert_eq!(rec.tuning.center_hz, Hz(420_025_000));
+    assert_eq!(decode_level(&rec), Some("off".into()));
+    assert_eq!(rec.speech_level, Some(Levelling::Off));
+}
+
+/// A second start of a running voice job is a duplicate whatever it asks, saying the
+/// running job's settings: the policy and the speech level for DMR, the speech level
+/// alone (the row's default when the job asked none) for M17.
+#[tokio::test]
+async fn a_repeat_start_says_the_running_speech_level() {
+    let dir = tempfile::tempdir().unwrap();
+    let node = demod_node(dir.path(), &[], None).await;
+    let duplicate = |r: Result<OpResult, OpError>| match r {
+        Err(OpError::Duplicate { message, .. }) => message,
+        r => panic!("a duplicate: {r:?}"),
+    };
+    let dmr = JobKind::from_name("dmr_decode").unwrap();
+    let first = started(
+        &node,
+        node.apply(start_levelled(
+            dmr.clone(),
+            420_000_000,
+            Some(Levelling::Off),
+        ))
+        .await,
+    );
+    let again = node
+        .apply(start_levelled(dmr, 420_000_000, Some(Levelling::Auto)))
+        .await;
+    assert_eq!(
+        duplicate(again),
+        format!(
+            "an identical dmr_decode already runs on hackrf0 at 420000000/12500 Hz as job {} \
+             (audio_policy first_active, speech_level off; a start with replace naming it \
+             changes the policy and the speech level)",
+            first.id.0
+        )
+    );
+    let m17 = JobKind::from_name("m17_decode").unwrap();
+    let first = started(
+        &node,
+        node.apply(start_levelled(m17.clone(), 420_000_000, None))
+            .await,
+    );
+    let again = node
+        .apply(start_levelled(m17, 420_000_000, Some(Levelling::Auto)))
+        .await;
+    assert_eq!(
+        duplicate(again),
+        format!(
+            "an identical m17_decode already runs on hackrf0 at 420000000/12500 Hz as job {} \
+             (speech_level off; a start with replace naming it changes the speech level)",
+            first.id.0
+        )
+    );
+}
+
+#[tokio::test]
+async fn a_job_left_on_the_rows_default_follows_the_row() {
+    let dir = tempfile::tempdir().unwrap();
+    let node = demod_node(dir.path(), &[], None).await;
+    let m17 = JobKind::from_name("m17_decode").unwrap();
+    let r = node.apply(start_levelled(m17, 420_000_000, None)).await;
+    let rec = started(&node, r);
+    // M17's row says `off` until it has been heard.
+    assert_eq!(decode_level(&rec), Some("off".into()));
+    assert_eq!(rec.speech_level, None);
+    let written = serde_json::to_value(&rec).unwrap();
+    assert!(written.get("speech_level").is_none(), "{written}");
+    let on_disk: Value = serde_json::from_slice(
+        &std::fs::read(dir.path().join(format!("state/jobs/{}.json", rec.id.0))).unwrap(),
+    )
+    .unwrap();
+    assert!(on_disk.get("speech_level").is_none(), "{on_disk}");
+}
+
+#[test]
+fn a_null_speech_level_is_not_serialised() {
+    let dmr = || JobKind::from_name("dmr_decode").unwrap();
+    let op = serde_json::to_value(start_levelled(dmr(), 420_000_000, None)).unwrap();
+    assert!(op.get("speech_level").is_none(), "{op}");
+    let op =
+        serde_json::to_value(start_levelled(dmr(), 420_000_000, Some(Levelling::Auto))).unwrap();
+    assert_eq!(op["speech_level"], "auto", "{op}");
+    let op = serde_json::to_value(plan_levelled(dmr(), None)).unwrap();
+    assert!(op.get("speech_level").is_none(), "{op}");
+    let op = serde_json::to_value(plan_levelled(dmr(), Some(Levelling::Off))).unwrap();
+    assert_eq!(op["speech_level"], "off", "{op}");
+    // Both read back, and a request that leaves it out reads `null`.
+    for v in [
+        serde_json::to_value(start_levelled(dmr(), 420_000_000, Some(Levelling::Off))).unwrap(),
+        serde_json::to_value(plan_levelled(dmr(), Some(Levelling::Off))).unwrap(),
+    ] {
+        let op: Op = serde_json::from_value(v).unwrap();
+        assert!(
+            matches!(
+                op,
+                Op::JobStart {
+                    speech_level: Some(Levelling::Off),
+                    ..
+                } | Op::PlanStart {
+                    speech_level: Some(Levelling::Off),
+                    ..
+                }
+            ),
+            "{op:?}"
+        );
+    }
+}
+
+/// Both ops describe `speech_level` as nullable, `auto` or `off`, and leave it optional:
+/// a request from before it still reads.
+#[test]
+fn job_start_and_plan_start_schemas_take_an_optional_speech_level() {
+    let s = schema();
+    for op in ["job_start", "plan_start"] {
+        let v = variants(&s["op"])
+            .iter()
+            .find(|v| v["properties"]["op"]["const"] == op)
+            .expect("variant");
+        let p = &v["properties"]["speech_level"];
+        assert_eq!(
+            p["type"],
+            serde_json::json!(["string", "null"]),
+            "{op}: {p}"
+        );
+        assert_eq!(
+            p["enum"],
+            serde_json::json!(["auto", "off", null]),
+            "{op}: {p}"
+        );
+        assert!(p.get("default").is_none(), "{op}: {p}");
+        let req = v["required"].as_array().unwrap();
+        assert!(!req.contains(&"speech_level".into()), "{op}: {req:?}");
     }
 }
 
@@ -2586,8 +2867,7 @@ fn demod_graphs_carry_the_squelch_params() {
                 Hz(96_000),
                 None,
                 &stored,
-                None,
-                None,
+                StartOpts::default(),
                 &modes(),
             )
             .unwrap();
@@ -2602,7 +2882,15 @@ fn demod_graphs_carry_the_squelch_params() {
             o.remove("squelch");
         }
         let again = kind
-            .reexpand(&src, tuning, Hz(96_000), None, &old, None, None, &modes())
+            .reexpand(
+                &src,
+                tuning,
+                Hz(96_000),
+                None,
+                &old,
+                StartOpts::default(),
+                &modes(),
+            )
             .unwrap();
         let n = again.nodes.iter().find(|n| n.kind == demod).expect(demod);
         assert_eq!(n.params["squelch"], true, "{kind:?}");
@@ -3567,8 +3855,7 @@ fn reexpand_carries_the_guard_params() {
             Hz(512_000),
             None,
             &stored,
-            None,
-            None,
+            StartOpts::default(),
             &modes(),
         )
         .unwrap();
@@ -3591,7 +3878,15 @@ fn reexpand_carries_the_guard_params() {
         old.nodes[1].params.as_object_mut().unwrap().remove(k);
     }
     let again = JobKind::FmDemod
-        .reexpand(&src, tuning, Hz(512_000), None, &old, None, None, &modes())
+        .reexpand(
+            &src,
+            tuning,
+            Hz(512_000),
+            None,
+            &old,
+            StartOpts::default(),
+            &modes(),
+        )
         .unwrap();
     assert_eq!(again.nodes[1].params["guard_hz"], 12_500);
     assert_eq!(again.nodes[0].params["wide_hz"], 37_500);
@@ -3615,7 +3910,7 @@ fn retune_expand(tuning: Tuning) -> zeta_core::graph::Graph {
             Hz(1_024_000),
             Some(256_000),
             &operator_stored(),
-            (None, None),
+            StartOpts::default(),
             &modes(),
             &zeta_core::ops::RETUNE_CARRIED_PARAMS,
         )
@@ -3977,6 +4272,7 @@ fn a_job_start_without_a_dwell_scale_is_written_without_it() {
         method: None,
         bin_hz: None,
         audio_policy: None,
+        speech_level: None,
         dwell_scale,
         elastic: false,
         replace: vec![],
@@ -4071,6 +4367,7 @@ async fn start_on(node: &Node, source: &str, kind: JobKind, elastic: bool) -> Jo
         method: None,
         bin_hz: None,
         audio_policy: None,
+        speech_level: None,
         dwell_scale: None,
         elastic,
         replace: vec![],
@@ -4285,6 +4582,7 @@ async fn job_start_on_a_faulted_source_is_refused_naming_the_source() {
         method: None,
         bin_hz: None,
         audio_policy: None,
+        speech_level: None,
         dwell_scale: None,
         elastic: false,
         replace: vec![],
@@ -4387,8 +4685,7 @@ fn demod_graphs_carry_denoise_and_the_voice_shaping() {
                     Hz(96_000),
                     None,
                     &stored,
-                    None,
-                    None,
+                    StartOpts::default(),
                     &modes(),
                 ),
                 Some(c) => kind.reexpand_carrying(
@@ -4397,7 +4694,7 @@ fn demod_graphs_carry_denoise_and_the_voice_shaping() {
                     Hz(96_000),
                     None,
                     &stored,
-                    (None, None),
+                    StartOpts::default(),
                     &modes(),
                     c,
                 ),
@@ -4445,8 +4742,7 @@ fn a_wfm_graph_carries_stereo_through_a_reexpansion_and_a_retune() {
                 Hz(2_000_000),
                 None,
                 &stored,
-                None,
-                None,
+                StartOpts::default(),
                 &modes(),
             ),
             Some(c) => kind.reexpand_carrying(
@@ -4455,7 +4751,7 @@ fn a_wfm_graph_carries_stereo_through_a_reexpansion_and_a_retune() {
                 Hz(2_000_000),
                 None,
                 &stored,
-                (None, None),
+                StartOpts::default(),
                 &modes(),
                 c,
             ),
@@ -4629,6 +4925,7 @@ fn start_look(kind: JobKind, dwell_ms: Option<u64>, average: Option<u32>) -> Op 
         method: None,
         bin_hz: None,
         audio_policy: None,
+        speech_level: None,
         dwell_scale: None,
         elastic: false,
         replace: vec![],

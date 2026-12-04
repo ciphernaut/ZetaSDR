@@ -552,6 +552,7 @@ async fn start(node: &Node, kind: JobKind, center_hz: u64) -> JobId {
         method: None,
         bin_hz: None,
         audio_policy: None,
+        speech_level: None,
         dwell_scale: None,
         elastic: false,
         replace: vec![],

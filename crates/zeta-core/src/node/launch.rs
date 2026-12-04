@@ -991,32 +991,21 @@ impl Inner {
         }
         let bin_rate = self.bank_bin_rate(&rec.source, band);
         let modes = &self.modes();
-        let policy = rec.audio_policy;
+        let opts = rec.start_opts();
         let graph = kind.reexpand(
             &rec.source,
             rec.tuning,
             rate,
             bin_rate,
             &rec.graph,
-            policy,
-            rec.handler.as_deref(),
+            opts,
             modes,
         );
         // At the same rate the stored graph stands while one of today's expansions (on
         // the bank or the source rate) still gives it, or when none can be made.
         if rec.capture_rate_hz == Some(rate.0) {
-            let unbanked = || {
-                kind.reexpand(
-                    &rec.source,
-                    rec.tuning,
-                    rate,
-                    None,
-                    &rec.graph,
-                    policy,
-                    rec.handler.as_deref(),
-                    modes,
-                )
-            };
+            let unbanked =
+                || kind.reexpand(&rec.source, rec.tuning, rate, None, &rec.graph, opts, modes);
             let current = |g: &Result<Graph, _>| {
                 g.as_ref().is_ok_and(|g| {
                     self.sinked(g.clone(), &rec.sinks)
@@ -1062,8 +1051,7 @@ impl Inner {
                 band.bandwidth_hz,
                 bin_rate,
                 &rec.graph,
-                rec.audio_policy,
-                rec.handler.as_deref(),
+                rec.start_opts(),
                 &self.modes(),
             )
             .map_err(NodeError::Expand)?;

@@ -120,6 +120,7 @@ async fn detect_publishes_new_and_gone_for_a_synthesised_burst() {
             method: None,
             bin_hz: None,
             audio_policy: None,
+            speech_level: None,
             dwell_scale: None,
             elastic: false,
             replace: vec![],

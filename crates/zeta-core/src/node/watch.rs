@@ -1667,6 +1667,7 @@ impl Inner {
             operator_graph: false,
             owner: Some(r.id.clone()),
             audio_policy: None,
+            speech_level: None,
             stream: None,
             sinks: Vec::new(),
             handler: None,
@@ -1742,8 +1743,11 @@ impl Inner {
                 tuning,
                 granted.bandwidth_hz,
                 bin_rate,
-                (deviation, extra.sideband, None),
-                handler.as_deref(),
+                (deviation, extra.sideband),
+                crate::ops::StartOpts {
+                    handler: handler.as_deref(),
+                    ..Default::default()
+                },
                 &modes,
             )?;
             Ok((graph, handler))
@@ -1777,6 +1781,7 @@ impl Inner {
                     operator_graph: false,
                     owner: None,
                     audio_policy: None,
+                    speech_level: None,
                     stream: None,
                     sinks,
                     handler,

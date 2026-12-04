@@ -103,6 +103,7 @@ async fn start_measure(node: &Node, center_hz: u64) -> JobId {
         method: None,
         bin_hz: None,
         audio_policy: None,
+        speech_level: None,
         dwell_scale: None,
         elastic: false,
         replace: vec![],

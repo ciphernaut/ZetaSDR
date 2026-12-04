@@ -4,7 +4,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::graph::Graph;
-use crate::ops::AudioPolicy;
+use crate::ops::{AudioPolicy, Levelling, StartOpts};
 use crate::port::Tuning;
 use crate::types::{JobId, SourceId, Timestamp};
 
@@ -79,6 +79,14 @@ pub struct JobRecord {
     #[serde(default)]
     #[schemars(schema_with = "crate::modes::nullable_enum::<AudioPolicy>")]
     pub audio_policy: Option<AudioPolicy>,
+    /// The `speech_level` the job was started with (a mode whose row levels its vocoder
+    /// speech): filled into its graph at every expansion, so a restart or a retune
+    /// resumes it. Absent, not `null`, when the start asked none: the job then follows
+    /// its row's default at each expansion, and a node built before the field reads the
+    /// record. A record written before the field reads as absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(schema_with = "crate::modes::nullable_enum::<Levelling>")]
+    pub speech_level: Option<Levelling>,
     /// The voice of its input an attached job reads (`job_attach`'s `stream`: a role
     /// among the input row's `voices`); `null` for the input's main audio stream, and for
     /// a job on the radio. A relaunch reads the same voice.
@@ -149,8 +157,8 @@ pub struct Hold {
 /// `format`, `input`, `capture_rate_hz`, `elastic`, `operator_graph`, `owner`,
 /// `audio_policy`, `stream`, `sinks`, `handler`, `handler_named`, `needs` and `group`,
 /// so the published schema requires them. `replay` is written only on a replay's record,
-/// `transient` only on a transient job's and `held` only on a held job's, so they stay
-/// optional.
+/// `transient` only on a transient job's, `held` only on a held job's and `speech_level`
+/// only on a job whose start asked one, so they stay optional.
 fn require_format(schema: &mut schemars::Schema) {
     if let Some(req) = schema
         .ensure_object()
@@ -191,6 +199,16 @@ impl JobRecord {
     /// to retune.
     pub fn leaseless(&self) -> bool {
         self.source.0 == crate::node::NODE_SOURCE
+    }
+
+    /// What every expansion of the job's graph fills in from its start: its
+    /// `audio_policy`, `speech_level` and `handler`.
+    pub fn start_opts(&self) -> StartOpts<Option<&str>> {
+        StartOpts {
+            audio_policy: self.audio_policy,
+            speech_level: self.speech_level,
+            handler: self.handler.as_deref(),
+        }
     }
 }
 
@@ -303,6 +321,47 @@ mod tests {
         r.replay = Some("01CAP".into());
         let written = serde_json::to_value(&r).unwrap();
         assert_eq!(written["replay"], "01CAP");
+        assert_eq!(serde_json::from_value::<JobRecord>(written).unwrap(), r);
+    }
+
+    #[test]
+    fn a_record_without_speech_level_loads_and_writes_no_speech_level_member() {
+        let v = serde_json::json!({
+            "id": "01J00000000000000000000000",
+            "kind": "dmr_decode",
+            "graph": {"id": "g", "nodes": [], "edges": []},
+            "source": "s",
+            "tuning": {"center_hz": 1, "bandwidth_hz": 1},
+            "state": {"status": "running"},
+            "context": {},
+            "created_ns": 0
+        });
+        let mut r: JobRecord = serde_json::from_value(v).unwrap();
+        // From before the field, or left on the row's default: no member at all, so a
+        // node built before the field reads it.
+        assert_eq!(r.speech_level, None);
+        assert_eq!(r.start_opts().speech_level, None);
+        let written = serde_json::to_value(&r).unwrap();
+        assert!(written.get("speech_level").is_none(), "{written}");
+        let schema = serde_json::to_value(schemars::schema_for!(JobRecord)).unwrap();
+        assert!(
+            !schema["required"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|f| f == "speech_level"),
+            "a record left on its row's default is written without it"
+        );
+        assert_eq!(
+            schema["properties"]["speech_level"]["enum"],
+            serde_json::json!(["auto", "off", null]),
+            "{schema}"
+        );
+        // A job that asked keeps it, and reads back the same.
+        r.speech_level = Some(Levelling::Off);
+        let written = serde_json::to_value(&r).unwrap();
+        assert_eq!(written["speech_level"], "off");
+        assert_eq!(r.start_opts().speech_level, Some(Levelling::Off));
         assert_eq!(serde_json::from_value::<JobRecord>(written).unwrap(), r);
     }
 }

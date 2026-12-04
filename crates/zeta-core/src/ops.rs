@@ -313,6 +313,17 @@ pub enum Op {
         #[serde(default, deserialize_with = "nullable_audio_policy")]
         #[schemars(required, schema_with = "nullable_audio_policy_schema")]
         audio_policy: Option<AudioPolicy>,
+        /// A mode whose row levels its vocoder speech only (`modes_list`'s `speech_level`:
+        /// `dmr_decode`, `p25_decode`, `m17_decode`): `auto` steers the decoded speech to
+        /// the row's target level, `off` plays it as the vocoder made it. `null` (or left
+        /// out) is the row's `speech_level`. The job's record keeps what was asked
+        /// (`speech_level`), so a restart or a retune resumes it. On any other kind it is
+        /// refused, `speech_level: <kind> has no vocoder speech`.
+        // Left out when `null`, so a node or a CLI of this build can still start a job
+        // on an older node, which refuses a field it does not know.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(schema_with = "nullable_speech_level_schema")]
+        speech_level: Option<Levelling>,
         /// `identify` only: what each tried row's `identify.dwell_ms` is multiplied by
         /// (1..=6), for a signal whose frames come only now and then; no row then waits
         /// over 60000 ms unless its own `dwell_ms` is already longer (it then gets its
@@ -790,6 +801,13 @@ pub enum Op {
         #[serde(deserialize_with = "nullable_sideband")]
         #[schemars(required, schema_with = "nullable_sideband_schema")]
         sideband: Option<Sideband>,
+        /// As on `job_start`, passed to every start: a kind whose row levels its vocoder
+        /// speech only, else refused, `speech_level: <kind> has no vocoder speech`.
+        // Left out when `null`, so a node or a CLI of this build can still start a plan
+        // on an older node, which refuses a field it does not know.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(schema_with = "nullable_speech_level_schema")]
+        speech_level: Option<Levelling>,
         /// An attachable kind (`transcribe`) to attach to every started job; `null` for none.
         #[serde(deserialize_with = "nullable_kind")]
         #[schemars(required, schema_with = "nullable_attach_schema")]
@@ -1555,6 +1573,17 @@ impl Levelling {
     }
 }
 
+/// What a start asked that its job's record keeps and every expansion of its graph
+/// fills in: the `audio_policy`, the `speech_level` (`None`: the row's default) and the
+/// handler. `H` is `Option<&str>` to expand a graph and the node's start handler to start
+/// a job.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct StartOpts<H> {
+    pub audio_policy: Option<AudioPolicy>,
+    pub speech_level: Option<Levelling>,
+    pub handler: H,
+}
+
 /// Deserialize a required `Option<AudioPolicy>` (see [`nullable_u64`]).
 fn nullable_audio_policy<'de, D: serde::Deserializer<'de>>(
     d: D,
@@ -1569,6 +1598,16 @@ fn nullable_audio_policy_schema(_: &mut schemars::SchemaGenerator) -> schemars::
         "type": ["string", "null"],
         "enum": ["first_active", "follow", "all", null],
         "description": "A mode whose row lists `voices` only (`modes_list`): what the job's main audio stream carries, `first_active` (the call that started first, until it ends), `follow` (that call, then whichever is still going when it ends) or `all` (every call, mixed); `null` is `first_active`. Any other kind must pass `null`."
+    })
+}
+
+/// Schema of `job_start`'s and `plan_start`'s `speech_level`: `["string","null"]`, `auto`,
+/// `off` or `null`.
+fn nullable_speech_level_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    schemars::json_schema!({
+        "type": ["string", "null"],
+        "enum": ["auto", "off", null],
+        "description": "A mode whose row levels its vocoder speech only (`modes_list`'s `speech_level`): `auto` steers the decoded speech to the row's target level, `off` plays it as the vocoder made it; `null` (or left out) is the row's `speech_level`. Any other kind must pass `null`."
     })
 }
 
@@ -2617,9 +2656,11 @@ impl JobKind {
     /// `channel_hz`, and a channel's `wide_hz` (as `graph_put` may have set them) are
     /// carried to the node of the same stage kind when `expand` writes the key (absent
     /// from `stored`: the defaults `expand` writes). A `watch`'s `detect` node keeps its
-    /// stored params whole. A row naming `"$audio_policy"` is filled with `audio_policy`,
-    /// the job record's (`null`: `first_active`). A mode is run by `handler`, the job
-    /// record's (`None`: the row's own, a record from before handlers).
+    /// stored params whole. `opts` are the job record's ([`JobRecord::start_opts`]): a
+    /// row naming `"$audio_policy"` is filled with its `audio_policy` (`null`:
+    /// `first_active`), one naming `"$speech_level"` with its `speech_level` (`null`: the
+    /// row's default), and a mode is run by its `handler` (`None`: the row's own, a record
+    /// from before handlers).
     #[allow(clippy::too_many_arguments)]
     pub fn reexpand(
         &self,
@@ -2628,8 +2669,7 @@ impl JobKind {
         source_rate_hz: Hz,
         bank_bin_rate_hz: Option<u64>,
         stored: &Graph,
-        audio_policy: Option<AudioPolicy>,
-        handler: Option<&str>,
+        opts: StartOpts<Option<&str>>,
         modes: &ModeRegistry,
     ) -> Result<Graph, OpError> {
         self.reexpand_carrying(
@@ -2638,7 +2678,7 @@ impl JobKind {
             source_rate_hz,
             bank_bin_rate_hz,
             stored,
-            (audio_policy, handler),
+            opts,
             modes,
             &CARRIED_PARAMS,
         )
@@ -2657,7 +2697,7 @@ impl JobKind {
     /// [`JobKind::reexpand`] carrying only the params named in `carried` (a retune
     /// passes [`RETUNE_CARRIED_PARAMS`]); the rest take the values `expand` derives.
     /// `deviation_hz` and `sideband` are read back from `stored` whatever `carried` says;
-    /// the audio policy and the handler are the record's, `audio_policy` and `handler`.
+    /// the audio policy, the speech level and the handler are the record's, `opts`.
     #[allow(clippy::too_many_arguments)]
     pub fn reexpand_carrying(
         &self,
@@ -2666,7 +2706,7 @@ impl JobKind {
         source_rate_hz: Hz,
         bank_bin_rate_hz: Option<u64>,
         stored: &Graph,
-        (audio_policy, handler): (Option<AudioPolicy>, Option<&str>),
+        opts: StartOpts<Option<&str>>,
         modes: &ModeRegistry,
         carried: &[&str],
     ) -> Result<Graph, OpError> {
@@ -2677,8 +2717,8 @@ impl JobKind {
             tuning,
             source_rate_hz,
             bank_bin_rate_hz,
-            (deviation_hz, sideband, audio_policy),
-            handler,
+            (deviation_hz, sideband),
+            opts,
             modes,
         )?;
         for n in &mut g.nodes {
@@ -2744,8 +2784,8 @@ impl JobKind {
     /// `source_rate_hz` as the source's capture (its `max_bandwidth_hz`; 0:
     /// not known), for the size its stored `fft` node says.
     ///
-    /// A row naming `"$audio_policy"` gets `first_active`; see
-    /// [`JobKind::expand_voiced`] for another policy.
+    /// A row naming `"$audio_policy"` gets `first_active` and one naming
+    /// `"$speech_level"` its own default; see [`JobKind::expand_voiced`] for others.
     #[allow(clippy::too_many_arguments)]
     pub fn expand(
         &self,
@@ -2762,21 +2802,23 @@ impl JobKind {
             tuning,
             source_rate_hz,
             bank_bin_rate_hz,
-            (deviation_hz, sideband, None),
-            None,
+            (deviation_hz, sideband),
+            StartOpts::default(),
             modes,
         )
     }
 
-    /// [`JobKind::expand`] with the start params `deviation_hz`, `sideband` and
-    /// `audio_policy`: a mode row naming `"$audio_policy"` is filled with the policy's
-    /// name (`null`: `first_active`). `job_start` refuses a policy for a kind
-    /// whose row does not name it before anything is expanded.
+    /// [`JobKind::expand`] with the start params `deviation_hz` and `sideband` and the
+    /// start's `opts`: a mode row naming `"$audio_policy"` is filled with the policy's
+    /// name (`null`: `first_active`), one naming `"$speech_level"` with the speech level's
+    /// (`null`: the row's `speech_level`). `job_start` refuses a policy or a speech level
+    /// for a kind whose row does not name it before anything is expanded.
     ///
-    /// A mode is run by `handler` (`None`: the row's own; [`JobKind::start_handler`]
-    /// gives a start's): an id the mode lacks is `unknown` on `handler`, one that cannot
-    /// run `other("<mode>: handler <id> is <state>: <reason>")`. A program handler's band
-    /// is checked against its own `input` ([`template::check_band`]).
+    /// A mode is run by `opts.handler` (`None`: the row's own;
+    /// [`JobKind::start_handler`] gives a start's): an id the mode lacks is `unknown` on
+    /// `handler`, one that cannot run `other("<mode>: handler <id> is <state>: <reason>")`.
+    /// A program handler's band is checked against its own `input`
+    /// ([`template::check_band`]).
     #[allow(clippy::too_many_arguments)]
     pub fn expand_voiced(
         &self,
@@ -2784,8 +2826,8 @@ impl JobKind {
         tuning: Tuning,
         source_rate_hz: Hz,
         bank_bin_rate_hz: Option<u64>,
-        (deviation_hz, sideband, audio_policy): (Option<Hz>, Option<Sideband>, Option<AudioPolicy>),
-        handler: Option<&str>,
+        (deviation_hz, sideband): (Option<Hz>, Option<Sideband>),
+        opts: StartOpts<Option<&str>>,
         modes: &ModeRegistry,
     ) -> Result<Graph, OpError> {
         if !self.startable() {
@@ -2826,7 +2868,7 @@ impl JobKind {
             ));
         }
         if let Some(row) = row {
-            let (h, block) = mode_handler(modes, row, handler)?;
+            let (h, block) = mode_handler(modes, row, opts.handler)?;
             template::check_band(row, block.as_ref(), tuning, source_rate_hz.0)?;
             return template::expand(
                 row,
@@ -2834,8 +2876,8 @@ impl JobKind {
                 block.as_ref(),
                 tuning,
                 out,
-                audio_policy.unwrap_or_default(),
-                None,
+                opts.audio_policy.unwrap_or_default(),
+                opts.speech_level,
             );
         }
         Ok(match self {
@@ -5346,8 +5388,8 @@ async fn reconcile_rate(
     id: &JobId,
     kind: JobKind,
     tuning: Tuning,
-    start_params: (Option<Hz>, Option<Sideband>, Option<AudioPolicy>),
-    handler: Option<&str>,
+    start_params: (Option<Hz>, Option<Sideband>),
+    opts: StartOpts<Option<&str>>,
     mut expected: Hz,
 ) -> Result<(), OpError> {
     if !kind.channelised() {
@@ -5382,7 +5424,7 @@ async fn reconcile_rate(
             leased.bandwidth_hz,
             node.bank_bin_rate(port.id(), leased),
             start_params,
-            handler,
+            opts,
             &node.modes(),
         ) {
             Ok(g) => g,
@@ -5446,6 +5488,54 @@ pub(crate) fn check_audio_policy(
         )));
     }
     Ok(())
+}
+
+/// `job_start`'s and `plan_start`'s check of `speech_level`: only a mode whose row `row`
+/// names `"$speech_level"` (a stage that levels its vocoder speech) takes one; any other
+/// kind, an operator's row that predates the placeholder included, is refused,
+/// `speech_level: <kind> has no vocoder speech`. `null` is always accepted.
+pub(crate) fn check_speech_level(
+    kind: &JobKind,
+    row: Option<&ModeRow>,
+    speech_level: Option<Levelling>,
+) -> Result<(), OpError> {
+    if speech_level.is_some() && !row.is_some_and(template::names_speech_level) {
+        return Err(other(format!(
+            "speech_level: {} has no vocoder speech",
+            kind.name()
+        )));
+    }
+    Ok(())
+}
+
+/// What a refused repeat of the running job `running` of row `row` says it runs with: its
+/// `audio_policy` when the row names one, its `speech_level` (the row's default when it
+/// asked none) when the row levels speech, and how to change them; empty for a row that
+/// takes neither.
+fn running_settings(row: &ModeRow, running: Option<&JobRecord>) -> String {
+    let mut said = Vec::new();
+    let mut what = Vec::new();
+    if template::names_audio_policy(row) {
+        let policy = running.and_then(|r| r.audio_policy).unwrap_or_default();
+        said.push(format!("audio_policy {}", policy.name()));
+        what.push("the policy");
+    }
+    if template::names_speech_level(row) {
+        let level = running
+            .and_then(|r| r.speech_level)
+            .or(row.speech_level)
+            .unwrap_or_default();
+        said.push(format!("speech_level {}", level.name()));
+        what.push("the speech level");
+    }
+    if said.is_empty() {
+        return String::new();
+    }
+    format!(
+        " ({}; a start with replace naming it changes {})",
+        said.join(", "),
+        what.join(" and ")
+    )
 }
 
 /// The stream kinds `job_start`'s `needs` may hold: what a decoder outputs.
@@ -6277,6 +6367,7 @@ pub(crate) async fn apply(node: &Node, op: Op, transport: &str) -> Result<OpResu
             method,
             bin_hz,
             audio_policy,
+            speech_level,
             dwell_scale,
             elastic,
             replace,
@@ -6305,9 +6396,12 @@ pub(crate) async fn apply(node: &Node, op: Op, transport: &str) -> Result<OpResu
             if method == Some(ScanMethod::Source) && !replace.is_empty() {
                 return Err(other(SCAN_REPLACE_STEPPED));
             }
-            // An unknown or unready mode is refused before anything is tuned, and so is
-            // a policy for a mode with one voice.
-            check_audio_policy(&kind, kind.mode_row(&node.modes())?, audio_policy)?;
+            // An unknown or unready mode is refused before anything is tuned, and so are
+            // a policy for a mode with one voice and a speech level for one with no
+            // vocoder speech.
+            let row = kind.mode_row(&modes)?;
+            check_audio_policy(&kind, row, audio_policy)?;
+            check_speech_level(&kind, row, speech_level)?;
             let tuning = Tuning {
                 center_hz,
                 bandwidth_hz,
@@ -6488,20 +6582,12 @@ pub(crate) async fn apply(node: &Node, op: Op, transport: &str) -> Result<OpResu
                     .filter(|j| !replace.contains(j))
             {
                 drop(guard);
-                // The policy is not part of what makes a job identical: say the running
-                // one's, and how to change it.
+                // The policy and the speech level are not part of what makes a job
+                // identical: say the running one's, and how to change them.
                 let policy = match kind.mode_row(&node.modes()) {
-                    Ok(Some(row)) if template::names_audio_policy(row) => {
-                        let running = node
-                            .job_list()
-                            .into_iter()
-                            .find(|r| r.id == job)
-                            .and_then(|r| r.audio_policy)
-                            .unwrap_or_default();
-                        format!(
-                            " (audio_policy {}; a start with replace naming it changes the policy)",
-                            running.name()
-                        )
+                    Ok(Some(row)) => {
+                        let running = node.job_list().into_iter().find(|r| r.id == job);
+                        running_settings(row, running.as_ref())
                     }
                     _ => String::new(),
                 };
@@ -6554,8 +6640,12 @@ pub(crate) async fn apply(node: &Node, op: Op, transport: &str) -> Result<OpResu
                 tuning,
                 granted.bandwidth_hz,
                 bin_rate,
-                (deviation, sideband, audio_policy),
-                resolved.as_deref(),
+                (deviation, sideband),
+                StartOpts {
+                    audio_policy,
+                    speech_level,
+                    handler: resolved.as_deref(),
+                },
                 &modes,
             ) {
                 Ok(graph) => {
@@ -6567,15 +6657,16 @@ pub(crate) async fn apply(node: &Node, op: Op, transport: &str) -> Result<OpResu
                             graph,
                             Some(granted.bandwidth_hz),
                             elastic,
-                            (
+                            StartOpts {
                                 audio_policy,
-                                StartHandler {
+                                speech_level,
+                                handler: StartHandler {
                                     handler: resolved.clone(),
                                     named: handler.is_some(),
                                     needs: needs.clone(),
                                     group: sibling.as_ref().map(|s| s.group.clone()),
                                 },
-                            ),
+                            },
                             match dwell_scale {
                                 Some(s) => serde_json::json!({"identify": {"dwell_scale": s}}),
                                 None => serde_json::json!({}),
@@ -6625,8 +6716,12 @@ pub(crate) async fn apply(node: &Node, op: Op, transport: &str) -> Result<OpResu
                 &id,
                 kind,
                 tuning,
-                (deviation, sideband, audio_policy),
-                resolved.as_deref(),
+                (deviation, sideband),
+                StartOpts {
+                    audio_policy,
+                    speech_level,
+                    handler: resolved.as_deref(),
+                },
                 granted.bandwidth_hz,
             )
             .await?;
@@ -6666,6 +6761,7 @@ pub(crate) async fn apply(node: &Node, op: Op, transport: &str) -> Result<OpResu
             source,
             deviation_hz,
             sideband,
+            speech_level,
             attach,
             language,
             replace,
@@ -6676,7 +6772,7 @@ pub(crate) async fn apply(node: &Node, op: Op, transport: &str) -> Result<OpResu
                 (channels, group),
                 kind,
                 source,
-                (deviation_hz, sideband),
+                (deviation_hz, sideband, speech_level),
                 (attach, language),
                 replace,
             )
@@ -7353,6 +7449,8 @@ pub(crate) struct PlanChannels {
     /// The handler its channels run: the policy's, as a start naming none gets it
     /// (`None` for a kind of no mode row).
     pub handler: Option<String>,
+    /// The `speech_level` every channel's job starts with and keeps (`None`: the row's).
+    pub speech_level: Option<Levelling>,
 }
 
 impl PlanChannels {
@@ -7442,6 +7540,7 @@ fn plan_check_as(
         deviation_from_plan,
         sideband,
         handler,
+        speech_level: None,
     };
     Ok((pc, language))
 }
@@ -7552,8 +7651,12 @@ pub(crate) async fn plan_start_channels(
             tuning,
             granted.bandwidth_hz,
             bin_rate,
-            (pc.deviation, pc.sideband, None),
-            pc.handler.as_deref(),
+            (pc.deviation, pc.sideband),
+            StartOpts {
+                speech_level: pc.speech_level,
+                handler: pc.handler.as_deref(),
+                ..StartOpts::default()
+            },
             &modes,
         ) {
             Ok(graph) => {
@@ -7565,7 +7668,11 @@ pub(crate) async fn plan_start_channels(
                         graph,
                         Some(granted.bandwidth_hz),
                         false,
-                        (None, StartHandler::chosen(pc.handler.clone())),
+                        StartOpts {
+                            speech_level: pc.speech_level,
+                            handler: StartHandler::chosen(pc.handler.clone()),
+                            ..StartOpts::default()
+                        },
                         serde_json::json!({}),
                         Some(guard),
                     )
@@ -7673,12 +7780,12 @@ async fn plan_start(
     (channels, group): (Option<Vec<u32>>, Option<String>),
     kind: JobKind,
     source: SourceId,
-    (deviation_hz, sideband): (Option<u64>, Option<Sideband>),
+    (deviation_hz, sideband, speech_level): (Option<u64>, Option<Sideband>, Option<Levelling>),
     (attach, language): (Option<JobKind>, Option<String>),
     replace: Vec<JobId>,
 ) -> Result<OpResult, OpError> {
     // 1. Validate: nothing has happened yet.
-    let (pc, language) = plan_check_as(
+    let (mut pc, language) = plan_check_as(
         node,
         &plan,
         (channels, group.as_deref()),
@@ -7686,6 +7793,8 @@ async fn plan_start(
         (deviation_hz, sideband),
         (attach.as_ref(), language.as_deref()),
     )?;
+    check_speech_level(&pc.kind, pc.kind.mode_row(&node.modes())?, speech_level)?;
+    pc.speech_level = speech_level;
     let port = node
         .port(&source)
         .ok_or_else(|| unknown_source(node, &source))?;
@@ -8128,8 +8237,12 @@ async fn start_set_job(
             tuning,
             capture.bandwidth_hz,
             node.bank_bin_rate(source, capture),
-            start_params,
-            handler.as_deref(),
+            (start_params.0, start_params.1),
+            StartOpts {
+                audio_policy: start_params.2,
+                handler: handler.as_deref(),
+                ..StartOpts::default()
+            },
             &modes,
         )?;
         Ok((graph, handler))
@@ -8151,7 +8264,11 @@ async fn start_set_job(
             graph,
             Some(capture.bandwidth_hz),
             false,
-            (start_params.2, StartHandler::chosen(handler)),
+            StartOpts {
+                audio_policy: start_params.2,
+                handler: StartHandler::chosen(handler),
+                ..StartOpts::default()
+            },
             serde_json::json!({}),
             Some(guard),
         )

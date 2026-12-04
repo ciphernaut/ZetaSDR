@@ -36,7 +36,9 @@ use crate::lease::Uncovered;
 use crate::modes::Proof;
 use crate::modes::score::{allocation_match, allocation_term, passed_over, score_rows};
 use crate::modes::{Identify, LoadedMode};
-use crate::ops::{IDENTIFY_DWELL_SCALE_MAX, IDENTIFY_MEASURE_MS, JobKind, identify_dwell_ms};
+use crate::ops::{
+    IDENTIFY_DWELL_SCALE_MAX, IDENTIFY_MEASURE_MS, JobKind, StartOpts, identify_dwell_ms,
+};
 use crate::port::{Port, Tuning};
 use crate::stage::StageError;
 use crate::stream::{Frame, Payload};
@@ -397,8 +399,11 @@ impl Inner {
                 tuning,
                 capture.bandwidth_hz,
                 bin_rate,
-                (None, None, None),
-                handler.as_deref(),
+                (None, None),
+                StartOpts {
+                    handler: handler.as_deref(),
+                    ..StartOpts::default()
+                },
                 &modes,
             )
             .map_err(|e| e.to_string())?;
@@ -418,6 +423,7 @@ impl Inner {
             operator_graph: false,
             owner: t.owner.clone(),
             audio_policy: None,
+            speech_level: None,
             stream: None,
             sinks: Vec::new(),
             handler,

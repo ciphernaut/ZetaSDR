@@ -952,8 +952,11 @@ mod tests {
                     tuning,
                     rate,
                     None,
-                    (None, None, None),
-                    Some(&h.id),
+                    (None, None),
+                    zeta_core::ops::StartOpts {
+                        handler: Some(&h.id),
+                        ..Default::default()
+                    },
                     modes,
                 )
                 .unwrap_or_else(|e| panic!("{kind:?} by {}: {e}", h.id));

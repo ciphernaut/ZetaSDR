@@ -6,7 +6,7 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 use zeta_core::graph::Graph;
 use zeta_core::modes::{Family, ModeState, Role as ModeRole};
 use zeta_core::ops::{
-    AudioPolicy, JobKind, Modulation, Op, OpError, ScanMethod, Sideband, SignalBand,
+    AudioPolicy, JobKind, Levelling, Modulation, Op, OpError, ScanMethod, Sideband, SignalBand,
 };
 use zeta_core::signatures::SignatureState;
 use zeta_core::station::{Antenna, AntennaKind, Station};
@@ -846,6 +846,9 @@ pub enum PlanCmd {
         /// Sideband for ssb_demod only; absent = usb
         #[arg(long, value_enum)]
         sideband: Option<SidebandArg>,
+        /// Speech levelling for every channel, as on `job start`; absent = the row's own
+        #[arg(long, value_enum)]
+        speech_level: Option<SpeechLevelArg>,
         /// Attach this kind to every started job
         #[arg(long, value_enum)]
         attach: Option<AttachKind>,
@@ -1517,6 +1520,11 @@ pub enum JobCmd {
         /// call, mixed); absent = first_active
         #[arg(long, value_enum)]
         audio_policy: Option<AudioPolicyArg>,
+        /// A mode whose row levels its vocoder speech only (`modes list`: DMR, P25, M17):
+        /// auto (steer the speech to the row's target level) or off (as the vocoder made
+        /// it); absent = the row's own
+        #[arg(long, value_enum)]
+        speech_level: Option<SpeechLevelArg>,
         /// identify only: multiply each tried row's identify dwell by N (1..=6), for a
         /// signal whose frames come only now and then; no row then waits over 60 s
         /// unless its own dwell is longer; absent = 1
@@ -1831,6 +1839,22 @@ impl From<AudioPolicyArg> for AudioPolicy {
             AudioPolicyArg::FirstActive => AudioPolicy::FirstActive,
             AudioPolicyArg::Follow => AudioPolicy::Follow,
             AudioPolicyArg::All => AudioPolicy::All,
+        }
+    }
+}
+
+/// A vocoder row's speech levelling, mirroring `Levelling`.
+#[derive(Clone, Copy, Debug, ValueEnum)]
+pub enum SpeechLevelArg {
+    Auto,
+    Off,
+}
+
+impl From<SpeechLevelArg> for Levelling {
+    fn from(l: SpeechLevelArg) -> Self {
+        match l {
+            SpeechLevelArg::Auto => Levelling::Auto,
+            SpeechLevelArg::Off => Levelling::Off,
         }
     }
 }
@@ -2179,6 +2203,7 @@ impl Command {
                 method,
                 bin_hz,
                 audio_policy,
+                speech_level,
                 dwell_scale,
                 handler,
                 needs,
@@ -2200,6 +2225,7 @@ impl Command {
                 method: method.map(Into::into),
                 bin_hz,
                 audio_policy: audio_policy.map(Into::into),
+                speech_level: speech_level.map(Into::into),
                 dwell_scale,
                 elastic,
                 replace: replace.into_ids(),
@@ -2318,6 +2344,7 @@ impl Command {
                 source,
                 deviation_hz,
                 sideband,
+                speech_level,
                 attach,
                 language,
                 replace,
@@ -2329,6 +2356,7 @@ impl Command {
                 source: SourceId(source),
                 deviation_hz,
                 sideband: sideband.map(Into::into),
+                speech_level: speech_level.map(Into::into),
                 attach: attach.map(Into::into),
                 language,
                 replace: replace.into_ids(),

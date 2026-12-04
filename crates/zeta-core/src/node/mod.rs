@@ -46,7 +46,7 @@ use crate::job::{Hold, JOB_RECORD_FORMAT, JobRecord, JobState};
 use crate::knowledge::KnowledgeProvider;
 use crate::lease::{Decision, LeaseError, LeaseManager};
 use crate::modes::{MODES_CHECKED_FILE, ModeRegistry, ModeState, ModesHandle};
-use crate::ops::{AudioPolicy, JobKind, Op, OpError, OpResult, Sideband};
+use crate::ops::{JobKind, Op, OpError, OpResult, Sideband, StartOpts};
 use crate::port::{GainInfo, Input, InputInfo, Port, PortError, Tuning};
 use crate::ring::IqRing;
 use crate::stage::{Backend, MixInput, StageRegistry};
@@ -385,6 +385,7 @@ fn running_record(
         operator_graph: false,
         owner: None,
         audio_policy: None,
+        speech_level: None,
         stream: None,
         sinks: Vec::new(),
         handler: None,
@@ -2932,6 +2933,7 @@ impl Node {
             operator_graph: false,
             owner: None,
             audio_policy: None,
+            speech_level: None,
             stream: voice.map(String::from),
             sinks: Vec::new(),
             handler,
@@ -2993,6 +2995,7 @@ impl Node {
             operator_graph: false,
             owner: None,
             audio_policy: None,
+            speech_level: None,
             stream: None,
             sinks: Vec::new(),
             handler: None,
@@ -3110,6 +3113,7 @@ impl Node {
             operator_graph: true,
             owner: None,
             audio_policy: None,
+            speech_level: None,
             stream: None,
             sinks: Vec::new(),
             handler: None,
@@ -3207,6 +3211,7 @@ impl Node {
             operator_graph: true,
             owner: None,
             audio_policy: None,
+            speech_level: None,
             stream: None,
             sinks: Vec::new(),
             handler: None,
@@ -3308,8 +3313,11 @@ impl Node {
                 tuning,
                 first.sample_rate_hz,
                 None,
-                (None, None, None),
-                resolved.as_deref(),
+                (None, None),
+                StartOpts {
+                    handler: resolved.as_deref(),
+                    ..StartOpts::default()
+                },
                 &modes,
             )
             .map_err(NodeError::Expand)?;
@@ -3709,9 +3717,9 @@ impl Node {
     /// without letting the gate go. What must wait for the gate to be released
     /// (relaunching the elastic jobs a tune moved, stopping those a scan
     /// displaces) is returned, for [`Node::after_gate`] once the guard is dropped. The
-    /// record keeps `audio_policy` and `handler` (the handler `graph` was expanded for,
-    /// whether the start named it, what it needed and the Send to group it joins), and
-    /// starts with `context` (an identify's `dwell_scale`).
+    /// record keeps `opts`: the `audio_policy`, the `speech_level` and the handler (the
+    /// one `graph` was expanded for, whether the start named it, what it needed and the
+    /// Send to group it joins), and starts with `context` (an identify's `dwell_scale`).
     #[allow(clippy::too_many_arguments)]
     pub(crate) async fn job_start_gated(
         &self,
@@ -3721,12 +3729,18 @@ impl Node {
         graph: Graph,
         capture_rate_hz: Option<Hz>,
         elastic: bool,
-        (audio_policy, handler): (Option<AudioPolicy>, StartHandler),
+        opts: StartOpts<StartHandler>,
         context: serde_json::Value,
         guard: Option<&OwnedMutexGuard<()>>,
     ) -> (Result<JobId, NodeError>, AfterGate) {
+        let StartOpts {
+            audio_policy,
+            speech_level,
+            handler,
+        } = opts;
         let rec = JobRecord {
             audio_policy,
+            speech_level,
             context,
             handler: handler.handler,
             handler_named: handler.named,
@@ -3838,8 +3852,7 @@ impl Node {
                 rate,
                 bin_rate,
                 graph,
-                rec.audio_policy,
-                rec.handler.as_deref(),
+                rec.start_opts(),
                 &self.inner.modes(),
             )
             .is_ok_and(|g| {
@@ -4575,6 +4588,7 @@ mod tests {
             operator_graph: false,
             owner,
             audio_policy: None,
+            speech_level: None,
             stream: None,
             sinks: Vec::new(),
             handler: None,
