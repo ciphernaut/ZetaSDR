@@ -22,6 +22,9 @@ Every key is required unless marked optional, and an unknown key is refused.
 - `radios`: the roles, in the order to show them. Each key is a role (`^[a-z][a-z0-9_]*$`),
   and its value is `{"note": "..."}` saying what radio the role needs, for example `a radio
   that captures 130.0-137.0 MHz at once (8 MHz)`. A role listed twice is an error.
+- `speech_level` (optional): `auto` or `off`, the speech level every member with vocoder speech
+  starts with unless it names its own; members of other kinds are left alone. A set none of
+  whose members has vocoder speech is broken.
 - `members`: at least one member. Each is a `job_start` or a `plan_start`, named by `op`,
   without `source`, `elastic` and `replace`.
 
@@ -38,6 +41,9 @@ A `job_start` member:
   `hold_ms` and the rest). No other kind takes it, and it may not carry `prefer`.
 - `audio_policy` (optional): for a kind with several voices (`dmr_decode`), what the main audio
   stream carries; absent is `first_active`. On a kind with one voice it breaks the set.
+- `speech_level` (optional): `auto` or `off`, for a kind whose row levels its vocoder speech
+  (`dmr_decode`, `p25_decode`, `m17_decode`); it wins over the set's, and absent is the set's,
+  else the row's. On any other kind it breaks the set.
 
 A `plan_start` member:
 
@@ -46,6 +52,7 @@ A `plan_start` member:
 - `channels`: the plan's channel numbers to start, or `null` for every channel.
 - `attach`: a kind to attach to each started job (`transcribe`), or `null`.
 - `language`: the attached transcriber's language, or `null`.
+- `speech_level` (optional): as on a `job_start` member.
 
 ## An example
 

@@ -2235,3 +2235,88 @@ fn a_member_without_a_policy_loads_and_writes_none() {
     let e = parse(&voice_set("bad", "dmr_decode", Some(r#""loud""#))).unwrap_err();
     assert_eq!(e.field, "members[0]", "{e}");
 }
+
+// ---- a set's speech level ----
+
+/// A set `id` on role `r` with a top-level `speech_level` (a JSON value; absent when
+/// `None`) and `members` as `(id, kind, speech_level)`, a hundred kHz apart from 300 MHz.
+fn leveled_set(id: &str, level: Option<&str>, members: &[(&str, &str, Option<&str>)]) -> String {
+    let top = level.map_or(String::new(), |l| format!(r#""speech_level": {l},"#));
+    let members: Vec<String> = members
+        .iter()
+        .enumerate()
+        .map(|(i, (m, kind, own))| {
+            let own = own.map_or(String::new(), |l| format!(r#", "speech_level": {l}"#));
+            format!(
+                r#"{{"id": "{m}", "radio": "r", "op": "job_start", "kind": "{kind}",
+                    "center_hz": {}, "bandwidth_hz": 12500, "deviation_hz": null,
+                    "sideband": null{own}}}"#,
+                300_000_000 + 100_000 * i
+            )
+        })
+        .collect();
+    format!(
+        r#"{{"id": "{id}", "name": "{id}", "notes": "", {top}
+            "radios": {{"r": {{"note": "any"}}}}, "members": [{}]}}"#,
+        members.join(",")
+    )
+}
+
+#[tokio::test]
+async fn a_sets_speech_level_reaches_the_members_that_take_it() {
+    use zeta_core::ops::Levelling;
+    let dir = tempfile::tempdir().unwrap();
+    let sets = dir.path().join("sets");
+    let mixed = leveled_set(
+        "mixed",
+        Some(r#""off""#),
+        &[
+            ("dmr", "dmr_decode", None),
+            ("fm", "fm_demod", None),
+            ("p25", "p25_decode", Some(r#""auto""#)),
+        ],
+    );
+    write_set(&sets, "mixed.json", &mixed);
+    let a = Radio::new("a");
+    let b = Radio::new("b");
+    let node = open_two(dir.path(), &a, &b).await;
+    let r = started_set(&node, set_op("mixed", &[("r", Some("a"))], None, &[])).await;
+    assert!(r.refused.is_empty(), "{:?}", r.refused);
+    let level = |m: &str| record(&node, &r.job(m)).speech_level;
+    assert_eq!(level("dmr"), Some(Levelling::Off));
+    assert_eq!(level("fm"), None);
+    assert_eq!(level("p25"), Some(Levelling::Auto));
+}
+
+#[test]
+fn a_members_speech_level_is_checked() {
+    let sets = leveled_set("bad", None, &[("fm", "fm_demod", Some(r#""off""#))]);
+    let dir = tempfile::tempdir().unwrap();
+    write_set(dir.path(), "bad.json", &sets);
+    let loaded = load(Some(dir.path()));
+    assert_eq!(
+        broken(&loaded, "bad"),
+        "members[0].speech_level: fm_demod has no vocoder speech"
+    );
+}
+
+#[test]
+fn a_sets_speech_level_no_member_takes_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let none = leveled_set(
+        "none",
+        Some(r#""off""#),
+        &[("fm", "fm_demod", None), ("ais", "ais_decode", None)],
+    );
+    write_set(dir.path(), "none.json", &none);
+    let loaded = load(Some(dir.path()));
+    let reason = broken(&loaded, "none");
+    assert!(reason.starts_with("speech_level: "), "{reason}");
+}
+
+#[test]
+fn the_shipped_sets_still_load() {
+    for s in load(None).all() {
+        assert_eq!(s.state, SetState::Ready, "{s:?}");
+    }
+}

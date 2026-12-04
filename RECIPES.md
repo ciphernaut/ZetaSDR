@@ -55,6 +55,7 @@ refused `other` naming both roles, since 130-137 MHz and 1090 MHz do not share a
 with `members: null` starts it and `set_stop airband_vhf` takes it down. `airband_vhf_and_sos`
 (`sets/airband_vhf_and_sos.json`) adds a `guard` member, `am_demod` on 121.5 MHz with 10 kHz to
 listen to, in a 16 MHz capture instead of 8.
+A set file may carry `speech_level` (`auto` or `off`) at its top, which the members with vocoder speech (DMR, P25, M17) start with, and a member may carry its own, which wins; see `sets/README.md`.
 
 **Verify.** `set_list`: `running` names the sources and each job `running`. `source_list`: the
 wide radio's holders are the seven `acars_decode` jobs and the `vdl2_decode` job, `bank.dropped`

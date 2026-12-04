@@ -8072,6 +8072,8 @@ enum SetMemberStart {
         /// A `watch` member's params for its `detect` node.
         params: Option<serde_json::Value>,
         audio_policy: Option<AudioPolicy>,
+        /// The member's own speech level, else the set's when the row has vocoder speech.
+        speech_level: Option<Levelling>,
     },
     Plan {
         pc: PlanChannels,
@@ -8090,6 +8092,16 @@ impl SetMemberStart {
             SetMemberStart::Plan { pc, .. } => pc.bounding(&pc.numbers),
         }
     }
+}
+
+/// The speech level a set member starts with: its own, else the set's when its row
+/// has vocoder speech (any other member is left untouched), else `None` (the row's).
+fn set_speech_level(
+    own: Option<Levelling>,
+    set: Option<Levelling>,
+    row: Option<&ModeRow>,
+) -> Option<Levelling> {
+    own.or(set.filter(|_| row.is_some_and(template::names_speech_level)))
 }
 
 /// The first source of `prefer` that can take a `null` role's `bands` now, together with
@@ -8247,6 +8259,7 @@ async fn start_set_job(
     kind: &JobKind,
     tuning: Tuning,
     start_params: (Option<Hz>, Option<Sideband>, Option<AudioPolicy>),
+    speech_level: Option<Levelling>,
     params: Option<&serde_json::Value>,
     capture: Tuning,
     guard: &tokio::sync::OwnedMutexGuard<()>,
@@ -8261,8 +8274,8 @@ async fn start_set_job(
             (start_params.0, start_params.1),
             StartOpts {
                 audio_policy: start_params.2,
+                speech_level,
                 handler: handler.as_deref(),
-                ..StartOpts::default()
             },
             &modes,
         )?;
@@ -8287,8 +8300,8 @@ async fn start_set_job(
             false,
             StartOpts {
                 audio_policy: start_params.2,
+                speech_level,
                 handler: StartHandler::chosen(handler),
-                ..StartOpts::default()
             },
             serde_json::json!({}),
             Some(guard),
@@ -8414,11 +8427,14 @@ async fn set_start(
                 sideband,
                 params,
                 audio_policy,
+                speech_level,
                 ..
             } => match check_start_params(kind, *deviation_hz, *sideband, Some(&modes)).and_then(
                 |d| {
                     // The member's policy, as `job_start` checks it.
-                    check_audio_policy(kind, kind.mode_row(&modes)?, *audio_policy)?;
+                    let row = kind.mode_row(&modes)?;
+                    check_audio_policy(kind, row, *audio_policy)?;
+                    check_speech_level(kind, row, *speech_level)?;
                     // A watch's `modes`, checked here as `job_start` checks them, so a row
                     // this node lacks is refused before its radio is held or tuned.
                     match set_watch_modes(kind, params.as_ref(), &modes, *bandwidth_hz) {
@@ -8437,6 +8453,11 @@ async fn set_start(
                     sideband: *sideband,
                     params: params.clone(),
                     audio_policy: *audio_policy,
+                    speech_level: set_speech_level(
+                        *speech_level,
+                        file.speech_level,
+                        kind.mode_row(&modes).ok().flatten(),
+                    ),
                 },
                 Err(error) => {
                     refused.push(refuse(error));
@@ -8451,9 +8472,10 @@ async fn set_start(
                 sideband,
                 attach,
                 language,
+                speech_level,
                 ..
             } => {
-                let pc = match plan_check(
+                let mut pc = match plan_check(
                     node,
                     plan,
                     channels.clone(),
@@ -8467,6 +8489,12 @@ async fn set_start(
                         continue;
                     }
                 };
+                let row = kind.mode_row(&modes).ok().flatten();
+                if let Err(error) = check_speech_level(kind, row, *speech_level) {
+                    refused.push(refuse(error));
+                    continue;
+                }
+                pc.speech_level = set_speech_level(*speech_level, file.speech_level, row);
                 // An attach stage that is not ready: the demodulators start without it
                 // (a hand `plan_start` refuses the whole op instead).
                 let unready = attach.as_ref().and_then(|a| {
@@ -8846,6 +8874,7 @@ async fn set_start(
                     sideband,
                     params,
                     audio_policy,
+                    speech_level,
                 } if c.existing_job.is_none() => {
                     let (r, after_start) = start_set_job(
                         node,
@@ -8853,6 +8882,7 @@ async fn set_start(
                         kind,
                         *tuning,
                         (*deviation, *sideband, *audio_policy),
+                        *speech_level,
                         params.as_ref(),
                         capture,
                         guard,

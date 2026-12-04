@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::modes::{ModeRegistry, is_mode_id};
-use crate::ops::{AudioPolicy, JobKind, Sideband};
+use crate::ops::{AudioPolicy, JobKind, Levelling, Sideband};
 use crate::stage::StageRegistry;
 use crate::types::Hz;
 
@@ -69,6 +69,11 @@ pub struct SetFile {
     #[schemars(schema_with = "radios_schema")]
     pub radios: Vec<(String, Radio)>,
     pub members: Vec<Member>,
+    /// Whether the set's vocoder-speech members level their speech (`auto`) or play it as
+    /// the vocoder made it (`off`), for each member that names none of its own; a member
+    /// without vocoder speech is left alone. Absent (or `null`): each row's default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speech_level: Option<Levelling>,
 }
 
 /// One radio role of a set.
@@ -147,6 +152,10 @@ pub enum Member {
         /// `job_start` takes it; absent (or `null`): the default, `first_active`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         audio_policy: Option<AudioPolicy>,
+        /// This member's speech level, as `job_start` takes it; absent (or `null`): the
+        /// set's `speech_level`, else the row's. Refused on a kind with no vocoder speech.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        speech_level: Option<Levelling>,
     },
     PlanStart {
         id: String,
@@ -168,10 +177,23 @@ pub enum Member {
         #[serde(deserialize_with = "crate::modes::nullable")]
         #[schemars(required, schema_with = "crate::types::nullable::<String>")]
         language: Option<String>,
+        /// This member's speech level, as `plan_start` takes it; absent (or `null`): the
+        /// set's `speech_level`, else the row's. Refused on a kind with no vocoder speech.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        speech_level: Option<Levelling>,
     },
 }
 
 impl Member {
+    /// The member's own `speech_level`, when it names one.
+    pub fn speech_level(&self) -> Option<Levelling> {
+        match self {
+            Member::JobStart { speech_level, .. } | Member::PlanStart { speech_level, .. } => {
+                *speech_level
+            }
+        }
+    }
+
     pub fn id(&self) -> &str {
         match self {
             Member::JobStart { id, .. } | Member::PlanStart { id, .. } => id,
@@ -394,6 +416,24 @@ pub fn validate(
         }
         validate_member(m, modes, stages).map_err(|e| SetError::new(at(&e.field), e.error))?;
     }
+    // A set-wide level some member takes: a member whose row this node lacks is not
+    // counted either way.
+    if set.speech_level.is_some() {
+        let takes = |m: &Member| {
+            m.kind()
+                .mode_row(modes)
+                .ok()
+                .map(|row| row.is_some_and(crate::modes::template::names_speech_level))
+        };
+        if !set.members.iter().any(|m| takes(m) == Some(true))
+            && set.members.iter().all(|m| takes(m).is_some())
+        {
+            return Err(SetError::new(
+                "speech_level",
+                "no member of the set has vocoder speech",
+            ));
+        }
+    }
     Ok(())
 }
 
@@ -411,6 +451,7 @@ fn validate_member(
             sideband,
             params,
             audio_policy,
+            speech_level,
             ..
         } => {
             crate::ops::check_startable(kind).map_err(|e| SetError::new("kind", e.to_string()))?;
@@ -433,6 +474,7 @@ fn validate_member(
                     let e = e.strip_prefix("audio_policy: ").unwrap_or(&e);
                     SetError::new("audio_policy", e)
                 })?;
+                check_member_speech_level(kind, row, *speech_level)?;
             }
             if bandwidth_hz.0 == 0 {
                 return Err(SetError::new("bandwidth_hz", "at least 1 Hz"));
@@ -452,17 +494,38 @@ fn validate_member(
             sideband,
             attach,
             language,
+            speech_level,
             ..
-        } => crate::ops::check_plan_start_fields(
-            plan,
-            (channels.as_deref(), None),
-            kind,
-            (*deviation_hz, *sideband),
-            (attach.as_ref(), language.as_deref()),
-        )
-        .map(|_| ())
-        .map_err(field),
+        } => {
+            crate::ops::check_plan_start_fields(
+                plan,
+                (channels.as_deref(), None),
+                kind,
+                (*deviation_hz, *sideband),
+                (attach.as_ref(), language.as_deref()),
+            )
+            .map(|_| ())
+            .map_err(field)?;
+            // A row this node lacks or cannot run passes: refused when the set starts.
+            if let Ok(row) = kind.mode_row(modes) {
+                check_member_speech_level(kind, row, *speech_level)?;
+            }
+            Ok(())
+        }
     }
+}
+
+/// A member's own `speech_level` as `job_start` checks it, named `speech_level`.
+fn check_member_speech_level(
+    kind: &JobKind,
+    row: Option<&crate::modes::ModeRow>,
+    speech_level: Option<Levelling>,
+) -> Result<(), SetError> {
+    crate::ops::check_speech_level(kind, row, speech_level).map_err(|e| {
+        let e = e.to_string();
+        let e = e.strip_prefix("speech_level: ").unwrap_or(&e);
+        SetError::new("speech_level", e)
+    })
 }
 
 /// An op's field error as the member's: `<field>: <error>`.
@@ -690,6 +753,7 @@ impl SetRegistry {
             notes: String::new(),
             radios: Vec::new(),
             members: Vec::new(),
+            speech_level: None,
         });
         set.id = SetId(id);
         self.sets.push(LoadedSet {
