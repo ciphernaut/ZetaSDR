@@ -322,7 +322,7 @@ pub enum Op {
         // Left out when `null`, so a node or a CLI of this build can still start a job
         // on an older node, which refuses a field it does not know.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[schemars(schema_with = "nullable_speech_level_schema")]
+        #[schemars(required, schema_with = "nullable_speech_level_schema")]
         speech_level: Option<Levelling>,
         /// `identify` only: what each tried row's `identify.dwell_ms` is multiplied by
         /// (1..=6), for a signal whose frames come only now and then; no row then waits
@@ -771,7 +771,7 @@ pub enum Op {
     /// `error`) and `warnings` (strings to repeat to the operator; empty when there is
     /// nothing to say). The jobs are ordinary jobs; running the same request twice
     /// starts only what is missing.
-    #[schemars(transform = require_group)]
+    #[schemars(transform = require_plan_start)]
     PlanStart {
         /// A plan id from `channel_plans`.
         plan: String,
@@ -806,7 +806,7 @@ pub enum Op {
         // Left out when `null`, so a node or a CLI of this build can still start a plan
         // on an older node, which refuses a field it does not know.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[schemars(schema_with = "nullable_speech_level_schema")]
+        #[schemars(required, schema_with = "nullable_speech_level_schema")]
         speech_level: Option<Levelling>,
         /// An attachable kind (`transcribe`) to attach to every started job; `null` for none.
         #[serde(deserialize_with = "nullable_kind")]
@@ -1903,6 +1903,26 @@ fn require_group(schema: &mut schemars::Schema) {
     }
 }
 
+/// `plan_start` requires its `group` ([`require_group`]) and its `speech_level`, after
+/// `sideband` as `job_start` lists it with its look, and shows no default for it; it still
+/// defaults to `null` when a request from before it leaves it out.
+fn require_plan_start(schema: &mut schemars::Schema) {
+    require_group(schema);
+    if let Some(serde_json::Value::Array(req)) = schema.get_mut("required") {
+        req.retain(|f| f != "speech_level");
+        let at = req
+            .iter()
+            .position(|f| f == "sideband")
+            .map_or(req.len(), |i| i + 1);
+        req.insert(at, "speech_level".into());
+    }
+    if let Some(serde_json::Value::Object(props)) = schema.get_mut("properties")
+        && let Some(serde_json::Value::Object(p)) = props.get_mut("speech_level")
+    {
+        p.remove("default");
+    }
+}
+
 /// `modes_list` requires its `role`, last, and shows no default for it; it still defaults
 /// to `null` when a request from before it leaves it out.
 fn require_modes_role(schema: &mut schemars::Schema) {
@@ -1979,19 +1999,20 @@ const HANDLER_FIELDS: [&str; 3] = ["handler", "needs", "beside"];
 const CHOOSE_FIELD: &str = "choose";
 
 /// `job_start` requires its look, `dwell_ms`, `average`, `bits`, `method` and
-/// `bin_hz`, then `audio_policy` and `dwell_scale`, after `sideband` (the field order
+/// `bin_hz`, then `audio_policy`, `speech_level` and `dwell_scale`, after `sideband` (the field order
 /// agents read), and like `deviation_hz` shows no default for them; they still default
 /// to `null` when a request from before them leaves them out. So too `handler`, `needs`
 /// and `beside`, after `replace` (`null`, `[]` and `null` when left out), then `choose`
 /// (`null` when left out).
 fn require_the_look(schema: &mut schemars::Schema) {
-    const LOOK: [&str; 7] = [
+    const LOOK: [&str; 8] = [
         "dwell_ms",
         "average",
         "bits",
         "method",
         "bin_hz",
         "audio_policy",
+        "speech_level",
         "dwell_scale",
     ];
     if let Some(serde_json::Value::Array(req)) = schema.get_mut("required") {

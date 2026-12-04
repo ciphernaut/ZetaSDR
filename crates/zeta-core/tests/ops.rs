@@ -566,14 +566,6 @@ fn variants(op: &Value) -> &Vec<Value> {
         .expect("op schema has oneOf/anyOf")
 }
 
-/// Op fields a request may leave out in the published schema, by op: `job_start`'s and
-/// `plan_start`'s `speech_level` (`null` is the row's default, and a request from before
-/// the field reads as it).
-const OPTIONAL_OP_FIELDS: [(&str, &str); 2] = [
-    ("job_start", "speech_level"),
-    ("plan_start", "speech_level"),
-];
-
 #[test]
 fn every_op_variant_denies_unknown_fields_and_requires_all() {
     let s = schema();
@@ -581,12 +573,10 @@ fn every_op_variant_denies_unknown_fields_and_requires_all() {
     assert_eq!(vs.len(), 60, "one schema per Op variant");
     for v in vs {
         assert_eq!(v["additionalProperties"], Value::Bool(false), "{v}");
-        let op = v["properties"]["op"]["const"].as_str().unwrap_or_default();
         let mut props: Vec<&String> = v["properties"]
             .as_object()
             .expect("properties")
             .keys()
-            .filter(|k| !OPTIONAL_OP_FIELDS.contains(&(op, k.as_str())))
             .collect();
         let mut req: Vec<&str> = v["required"]
             .as_array()
@@ -639,16 +629,10 @@ fn check_strict(v: &Value, path: &str) {
                     Some(&Value::Bool(false)),
                     "{path} allows extra fields"
                 );
-                // An op's own schema names it in its `op` constant.
-                let op = props
-                    .get("op")
-                    .and_then(|o| o["const"].as_str())
-                    .unwrap_or_default();
                 let optional = |k: &str| {
                     OPTIONAL_MEMBERS
                         .iter()
                         .any(|(p, f)| path.ends_with(p) && *f == k)
-                        || OPTIONAL_OP_FIELDS.contains(&(op, k))
                 };
                 let mut want: Vec<&str> = props
                     .keys()
@@ -2661,7 +2645,21 @@ fn a_null_speech_level_is_not_serialised() {
     assert!(op.get("speech_level").is_none(), "{op}");
     let op = serde_json::to_value(plan_levelled(dmr(), Some(Levelling::Off))).unwrap();
     assert_eq!(op["speech_level"], "off", "{op}");
-    // Both read back, and a request that leaves it out reads `null`.
+    // A request that leaves it out reads `null`, and both read back.
+    let v = serde_json::json!({"op":"job_start","kind":"dmr_decode","source":"hackrf0",
+        "center_hz":420_000_000,"bandwidth_hz":12_500,"deviation_hz":null,"sideband":null,
+        "elastic":false,"replace":[]});
+    let op: Op = serde_json::from_value(v).unwrap();
+    assert!(
+        matches!(
+            op,
+            Op::JobStart {
+                speech_level: None,
+                ..
+            }
+        ),
+        "{op:?}"
+    );
     for v in [
         serde_json::to_value(start_levelled(dmr(), 420_000_000, Some(Levelling::Off))).unwrap(),
         serde_json::to_value(plan_levelled(dmr(), Some(Levelling::Off))).unwrap(),
@@ -2683,12 +2681,14 @@ fn a_null_speech_level_is_not_serialised() {
     }
 }
 
-/// Both ops describe `speech_level` as nullable, `auto` or `off`, and leave it optional:
-/// a request from before it still reads.
+/// Both ops describe `speech_level` as nullable, `auto` or `off`, and require it right
+/// after `job_start`'s `audio_policy` (after `plan_start`'s `sideband`), as `dwell_scale`
+/// is required: the guide lists it. A request from before it still reads (see
+/// [`a_null_speech_level_is_not_serialised`]).
 #[test]
-fn job_start_and_plan_start_schemas_take_an_optional_speech_level() {
+fn job_start_and_plan_start_schemas_require_a_nullable_speech_level() {
     let s = schema();
-    for op in ["job_start", "plan_start"] {
+    for (op, after) in [("job_start", "audio_policy"), ("plan_start", "sideband")] {
         let v = variants(&s["op"])
             .iter()
             .find(|v| v["properties"]["op"]["const"] == op)
@@ -2706,7 +2706,9 @@ fn job_start_and_plan_start_schemas_take_an_optional_speech_level() {
         );
         assert!(p.get("default").is_none(), "{op}: {p}");
         let req = v["required"].as_array().unwrap();
-        assert!(!req.contains(&"speech_level".into()), "{op}: {req:?}");
+        let at = req.iter().position(|f| f == "speech_level");
+        let at = at.unwrap_or_else(|| panic!("{op}: {req:?}"));
+        assert_eq!(req[at - 1], after, "{op}: {req:?}");
     }
 }
 
