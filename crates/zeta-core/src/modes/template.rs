@@ -15,7 +15,7 @@ use std::collections::HashMap;
 use super::handler_file::own_handler_id;
 use super::{Decoder, Demod, FrameBlock, InputStream, ModeHandler, ModeRow, ProgramBlock};
 use crate::graph::{Edge, Graph, GraphId, Node, NodeId};
-use crate::ops::{AudioPolicy, OpError};
+use crate::ops::{AudioPolicy, Levelling, OpError};
 use crate::port::Tuning;
 use crate::stage::StageRegistry;
 use crate::types::StreamKind;
@@ -28,11 +28,16 @@ pub const EXTERNAL_DECODE_KIND: &str = "external_decode";
 /// filled with the job's [`AudioPolicy::name`] (a string, where the others are integers).
 pub const AUDIO_POLICY_PLACEHOLDER: &str = "$audio_policy";
 
+/// The placeholder a graph row's template names a vocoder stage's `level` param with,
+/// filled with the job's [`Levelling::name`], else the row's own `speech_level`.
+pub const SPEECH_LEVEL_PLACEHOLDER: &str = "$speech_level";
+
 /// `row`'s graph for `tuning`, run by `handler`, with its channel output at
 /// `out_rate_hz`, the narrowest exact divisor of the source rate that `expand` picks, for
 /// every kind of row (the `channel` stage decimates by an integer only; a program's
 /// adaptor resamples from it to the program's `input.rate_hz`). A graph row's
-/// `"$audio_policy"` is filled with `audio_policy`'s name.
+/// `"$audio_policy"` is filled with `audio_policy`'s name, `"$speech_level"` with
+/// `speech_level`'s, else the row's own default, else `auto`.
 ///
 /// An in-process handler (a graph or frame row's own) expands the row's decoder. A
 /// program handler expands as a program row does, from `block` (the handler's program
@@ -46,12 +51,15 @@ pub fn expand(
     tuning: Tuning,
     out_rate_hz: u64,
     audio_policy: AudioPolicy,
+    speech_level: Option<Levelling>,
 ) -> Result<Graph, OpError> {
+    let level = speech_level.or(row.speech_level).unwrap_or_default();
     let values = [
         ("$center_hz", tuning.center_hz.0.into()),
         ("$bandwidth_hz", tuning.bandwidth_hz.0.into()),
         ("$out_rate_hz", out_rate_hz.into()),
         (AUDIO_POLICY_PLACEHOLDER, audio_policy.name().into()),
+        (SPEECH_LEVEL_PLACEHOLDER, level.name().into()),
     ];
     let own = handler.id == own_handler_id(row);
     if !handler.in_process {
@@ -243,16 +251,26 @@ pub fn outputs(row: &ModeRow, stages: &StageRegistry) -> Vec<StreamKind> {
 /// Whether `row`'s template names `"$audio_policy"` anywhere in its nodes' params: the
 /// rows `job_start` takes an `audio_policy` for (any other has one voice).
 pub fn names_audio_policy(row: &ModeRow) -> bool {
-    fn names(v: &serde_json::Value) -> bool {
+    names_placeholder(row, AUDIO_POLICY_PLACEHOLDER)
+}
+
+/// Whether `row`'s template names `"$speech_level"` anywhere in its nodes' params: the
+/// rows `job_start` takes a `speech_level` for (any other has no vocoder speech).
+pub fn names_speech_level(row: &ModeRow) -> bool {
+    names_placeholder(row, SPEECH_LEVEL_PLACEHOLDER)
+}
+
+fn names_placeholder(row: &ModeRow, placeholder: &str) -> bool {
+    fn names(v: &serde_json::Value, p: &str) -> bool {
         match v {
-            serde_json::Value::String(s) => s == AUDIO_POLICY_PLACEHOLDER,
-            serde_json::Value::Object(m) => m.values().any(names),
-            serde_json::Value::Array(a) => a.iter().any(names),
+            serde_json::Value::String(s) => s == p,
+            serde_json::Value::Object(m) => m.values().any(|x| names(x, p)),
+            serde_json::Value::Array(a) => a.iter().any(|x| names(x, p)),
             _ => false,
         }
     }
     match &row.decoder {
-        Some(Decoder::Graph { nodes, .. }) => nodes.iter().any(|n| names(&n.params)),
+        Some(Decoder::Graph { nodes, .. }) => nodes.iter().any(|n| names(&n.params, placeholder)),
         Some(Decoder::Program(_) | Decoder::Frame(_) | Decoder::Builtin(_)) | None => false,
     }
 }
@@ -465,7 +483,7 @@ mod tests {
         let none = ModeHandler::of_row(&row);
         assert_eq!(none.id, super::super::handler_file::NO_DECODER);
         let policy = AudioPolicy::default();
-        let e = expand(&row, &none, None, tuning, 2_400_000, policy).unwrap_err();
+        let e = expand(&row, &none, None, tuning, 2_400_000, policy, None).unwrap_err();
         assert_eq!(
             e.to_string(),
             "mode nodec_decode: handler none has no program"
@@ -474,7 +492,7 @@ mod tests {
             in_process: true,
             ..none.clone()
         };
-        let e = expand(&row, &in_process, None, tuning, 2_400_000, policy).unwrap_err();
+        let e = expand(&row, &in_process, None, tuning, 2_400_000, policy, None).unwrap_err();
         assert_eq!(e.to_string(), "mode nodec_decode has no decoder of its own");
         let e = check_band(&row, None, tuning, 2_400_000).unwrap_err();
         assert_eq!(e.to_string(), "mode nodec_decode has no decoder of its own");
@@ -483,9 +501,50 @@ mod tests {
             id: "alt".into(),
             ..none
         };
-        let g = expand(&row, &alt, Some(&block), tuning, 2_400_000, policy).unwrap();
+        let g = expand(&row, &alt, Some(&block), tuning, 2_400_000, policy, None).unwrap();
         assert!(g.nodes.iter().any(|n| n.kind == EXTERNAL_DECODE_KIND));
         assert_eq!(check_band(&row, Some(&block), tuning, 2_400_000), Ok(()));
+    }
+
+    /// The decode node's `level` is the job's setting, else the row's own default.
+    #[test]
+    fn the_speech_level_is_the_jobs_else_the_rows() {
+        use crate::ops::Levelling;
+        use crate::types::Hz;
+        let row = |text: &str| super::super::parse(text).unwrap();
+        let m17 = row(include_str!("../../../../modes/m17_decode.json"));
+        let dmr = row(include_str!("../../../../modes/dmr_decode.json"));
+        let p25 = row(include_str!("../../../../modes/p25_decode.json"));
+        let tuning = Tuning {
+            center_hz: Hz(446_000_000),
+            bandwidth_hz: Hz(12_500),
+        };
+        let level = |row: &ModeRow, set: Option<Levelling>| {
+            let g = expand(
+                row,
+                &ModeHandler::of_row(row),
+                None,
+                tuning,
+                48_000,
+                AudioPolicy::default(),
+                set,
+            )
+            .unwrap();
+            let n = g.nodes.iter().find(|n| n.kind == row.id.0).unwrap();
+            n.params["level"].clone()
+        };
+        assert_eq!(level(&m17, None), "off");
+        assert_eq!(level(&m17, Some(Levelling::Auto)), "auto");
+        assert_eq!(level(&dmr, None), "auto");
+        assert_eq!(level(&dmr, Some(Levelling::Off)), "off");
+        assert_eq!(level(&p25, None), "auto");
+        for r in [&m17, &dmr, &p25] {
+            assert!(names_speech_level(r));
+        }
+        let fm = row(include_str!("../../../../modes/fm_demod.json"));
+        let pocsag = row(include_str!("../../../../modes/pocsag_decode.json"));
+        assert!(!names_speech_level(&fm));
+        assert!(!names_speech_level(&pocsag));
     }
 
     /// A program's decode node carries the job's band width, for `$bandwidth_hz`.

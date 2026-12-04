@@ -11,6 +11,7 @@
   "modulation": ["fsk", "fm"],
   "label": "DMR",
   "protocol": "dmr",
+  "speech_level": "auto",
   "decoder": {
     "kind": "graph",
     "nodes": [
@@ -26,7 +27,7 @@
       {
         "id": "decode",
         "kind": "dmr_decode",
-        "params": { "audio": "$audio_policy" }
+        "params": { "audio": "$audio_policy", "level": "$speech_level" }
       }
     ],
     "edges": [

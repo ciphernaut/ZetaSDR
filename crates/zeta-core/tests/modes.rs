@@ -472,6 +472,7 @@ fn an_audio_program_row_expands_to_channel_nbfm_external() {
         tuning,
         48_000,
         Default::default(),
+        None,
     )
     .unwrap();
     let kinds: Vec<&str> = g.nodes.iter().map(|n| n.kind.as_str()).collect();
@@ -3663,4 +3664,30 @@ async fn modes_list_carries_label_and_builtin() {
     old.as_object_mut().unwrap().remove("builtin");
     let old: ModeInfo = serde_json::from_value(old).unwrap();
     assert_eq!((old.label.as_str(), old.builtin), ("", None));
+}
+
+#[tokio::test]
+async fn modes_list_says_which_rows_take_a_speech_level() {
+    let dir = tempfile::tempdir().unwrap();
+    let modes = dir.path().join("modes");
+    std::fs::create_dir_all(&modes).unwrap();
+    let node = Node::open(cfg(dir.path(), &modes), stages(), vec![])
+        .await
+        .unwrap();
+    let Ok(OpResult::Modes { modes }) = node
+        .apply(Op::ModesList {
+            family: None,
+            state: None,
+            role: None,
+        })
+        .await
+    else {
+        panic!("expected modes");
+    };
+    let info =
+        |id: &str| serde_json::to_value(modes.iter().find(|m| m.id.0 == id).unwrap()).unwrap();
+    assert_eq!(info("dmr_decode")["speech_level"], "auto");
+    assert_eq!(info("p25_decode")["speech_level"], "auto");
+    assert_eq!(info("m17_decode")["speech_level"], "off");
+    assert_eq!(info("fm_demod")["speech_level"], serde_json::Value::Null);
 }

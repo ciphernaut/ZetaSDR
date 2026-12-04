@@ -1326,6 +1326,7 @@ fn placeholder(id: &str) -> ModeRow {
         access: None,
         content: None,
         rides: None,
+        speech_level: None,
     }
 }
 

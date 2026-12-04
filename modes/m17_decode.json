@@ -11,6 +11,7 @@
   "modulation": ["fsk", "fm"],
   "label": "M17",
   "protocol": "m17",
+  "speech_level": "off",
   "decoder": {
     "kind": "graph",
     "nodes": [
@@ -26,7 +27,7 @@
       {
         "id": "decode",
         "kind": "m17_decode",
-        "params": {}
+        "params": { "level": "$speech_level" }
       }
     ],
     "edges": [

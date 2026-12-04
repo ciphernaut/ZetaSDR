@@ -2835,6 +2835,7 @@ impl JobKind {
                 tuning,
                 out,
                 audio_policy.unwrap_or_default(),
+                None,
             );
         }
         Ok(match self {
@@ -4095,6 +4096,11 @@ pub struct ModeInfo {
     /// the rows `job_start`'s `audio_policy` applies to. Empty for a row with one voice.
     #[serde(default)]
     pub voices: Vec<String>,
+    /// The speech level a job of the row takes when it names none (`auto` or `off`);
+    /// `null` for a row with no vocoder speech, and read as `null` from an older node.
+    #[schemars(required, schema_with = "crate::types::nullable::<Levelling>")]
+    #[serde(default, deserialize_with = "crate::modes::nullable")]
+    pub speech_level: Option<Levelling>,
     /// Every handler of the mode: the row's own first, then each handler file's, by id.
     /// Read as `[]` from a node older than handlers.
     #[serde(default)]
@@ -4136,6 +4142,7 @@ impl ModeInfo {
             rides: m.row.rides.clone(),
             outputs: r.outputs,
             voices: m.voices.clone(),
+            speech_level: m.row.speech_level,
             handlers: ModeHandlerInfo::of(m, modes),
             handler: r.handler,
         }
@@ -9140,8 +9147,16 @@ pub(crate) fn rider_graph(
         .handler(None)
         .filter(|h| h.in_process)
         .ok_or_else(|| refuse("its own handler is not an in-process graph".into()))?;
-    let mut graph = template::expand(&m.row, &h, None, input.tuning, out, AudioPolicy::default())
-        .map_err(|e| refuse(e.to_string()))?;
+    let mut graph = template::expand(
+        &m.row,
+        &h,
+        None,
+        input.tuning,
+        out,
+        AudioPolicy::default(),
+        None,
+    )
+    .map_err(|e| refuse(e.to_string()))?;
     let root = root_channel_node(&graph)
         .map(|n| n.id.clone())
         .ok_or_else(|| refuse("its graph has no root channel node".into()))?;

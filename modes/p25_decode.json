@@ -11,6 +11,7 @@
   "modulation": ["fsk", "fm"],
   "label": "P25",
   "protocol": "p25",
+  "speech_level": "auto",
   "decoder": {
     "kind": "graph",
     "nodes": [
@@ -26,7 +27,7 @@
       {
         "id": "decode",
         "kind": "p25_decode",
-        "params": {}
+        "params": { "level": "$speech_level" }
       }
     ],
     "edges": [

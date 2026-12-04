@@ -108,6 +108,11 @@ pub struct ModeRow {
     /// riding row still runs as its own job.
     #[serde(default)]
     pub rides: Option<Rides>,
+    /// The speech level a vocoder row's job takes when it names none (`auto` or `off`);
+    /// set together with the `"$speech_level"` placeholder in the decode node's params,
+    /// and left out for a row with no vocoder speech.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speech_level: Option<crate::ops::Levelling>,
 }
 
 /// A decoder row's riding: the built-in demodulator kinds (`DEMOD_KINDS`) it can be
@@ -1393,6 +1398,29 @@ pub fn validate(row: &ModeRow, stages: &StageRegistry) -> Result<(), RowError> {
     if let Some(r) = &row.rides {
         validate_rides(row, r)?;
     }
+    // The placeholder and the row's default come together: a row naming one without the
+    // other is a mistake, not a row that takes no speech level.
+    let names = super::template::names_speech_level(row);
+    if names && row.speech_level.is_none() {
+        return Err(RowError::new(
+            "speech_level",
+            format!(
+                "{}: the decoder names {} so the row needs a `speech_level` default",
+                row.id.0,
+                super::template::SPEECH_LEVEL_PLACEHOLDER
+            ),
+        ));
+    }
+    if !names && row.speech_level.is_some() {
+        return Err(RowError::new(
+            "speech_level",
+            format!(
+                "{}: a `speech_level` default needs the decoder to name {}",
+                row.id.0,
+                super::template::SPEECH_LEVEL_PLACEHOLDER
+            ),
+        ));
+    }
     let properties = row.event.schema["properties"]
         .as_object()
         .ok_or_else(|| RowError::new("event.schema", "must be an object with `properties`"))?;
@@ -1942,6 +1970,9 @@ fn fill(v: &mut serde_json::Value, field: &str) -> Result<(), RowError> {
         Value::String(s) if s == super::template::AUDIO_POLICY_PLACEHOLDER => {
             *v = crate::ops::AudioPolicy::default().name().into();
         }
+        Value::String(s) if s == super::template::SPEECH_LEVEL_PLACEHOLDER => {
+            *v = crate::ops::Levelling::default().name().into();
+        }
         Value::String(s) if s.starts_with('$') => {
             let (_, dummy) = GRAPH_PLACEHOLDERS
                 .iter()
@@ -1949,6 +1980,7 @@ fn fill(v: &mut serde_json::Value, field: &str) -> Result<(), RowError> {
                 .ok_or_else(|| {
                     let mut known: Vec<&str> = GRAPH_PLACEHOLDERS.iter().map(|(p, _)| *p).collect();
                     known.push(super::template::AUDIO_POLICY_PLACEHOLDER);
+                    known.push(super::template::SPEECH_LEVEL_PLACEHOLDER);
                     RowError::new(
                         field,
                         format!("unknown placeholder {s} (known: {})", known.join(", ")),
@@ -2192,6 +2224,39 @@ mod tests {
             parse(text).unwrap_or_else(|e| panic!("{file}: {e}"));
         }
         validate(&parse(ADSB).unwrap(), &no_stages()).unwrap();
+    }
+
+    /// A row names `"$speech_level"` and gives its default together.
+    #[test]
+    fn a_row_names_the_placeholder_and_its_default_together() {
+        const DMR: &str = include_str!("../../../../modes/dmr_decode.json");
+        let stages = crate::stage::StageRegistry::new();
+        let text = edited(DMR, |v| {
+            v.as_object_mut().unwrap().remove("speech_level");
+        });
+        let e = validate(&parse(&text).unwrap(), &stages).unwrap_err();
+        assert_eq!(e.field, "speech_level", "{e}");
+        assert!(e.to_string().contains("dmr_decode"), "{e}");
+        let text = edited(POCSAG, |v| v["speech_level"] = "auto".into());
+        let e = validate(&parse(&text).unwrap(), &stages).unwrap_err();
+        assert_eq!(e.field, "speech_level", "{e}");
+        assert!(e.to_string().contains("pocsag_decode"), "{e}");
+    }
+
+    /// A voice row an operator wrote before the field (no default, no placeholder) loads.
+    #[test]
+    fn a_voice_row_from_before_the_field_still_loads() {
+        const P25: &str = include_str!("../../../../modes/p25_decode.json");
+        let text = edited(P25, |v| {
+            v.as_object_mut().unwrap().remove("speech_level");
+            v["decoder"]["nodes"][1]["params"]
+                .as_object_mut()
+                .unwrap()
+                .remove("level");
+        });
+        let row = parse(&text).unwrap();
+        assert_eq!(row.speech_level, None);
+        assert!(!super::super::template::names_speech_level(&row));
     }
 
     #[test]

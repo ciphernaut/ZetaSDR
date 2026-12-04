@@ -335,6 +335,7 @@ pub fn learned_row(rec: &SignatureRecord, mode_id: &str) -> crate::modes::ModeRo
         access: None,
         content: None,
         rides: None,
+        speech_level: None,
     }
 }
 
