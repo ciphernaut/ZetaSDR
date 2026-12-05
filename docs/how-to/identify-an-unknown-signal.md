@@ -23,7 +23,7 @@ has tools to look further. The field craft covers them for the agent:
 
 ```bash
 zeta station set --lat -27.38 --lon 153.12 --alt-m 4           # once: position, region, antennas
-zeta --knowledge-acma http://HOST:3110 knowledge lookup --region AU --center-hz 404025000 --bandwidth-hz 25000
+zeta --knowledge-acma http://HOST:3110 knowledge lookup --region AU --center-hz C --bandwidth-hz 25000
 zeta job start --kind capture --source S --center-hz C --bandwidth-hz B   # write the signal's bursts as SigMF
 zeta capture list                                               # the burst store, newest first
 zeta capture classify --capture ID                              # "what is this?" on a stored window

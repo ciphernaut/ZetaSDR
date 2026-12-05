@@ -9,15 +9,14 @@ The decoder goes on the frequency that the current flight is known to use.
 ## Before you start
 
 - `modes_list`: `rs41_decode` is `ready`. It comes from the `sonde-decoders` package. `dfm_decode` and `m20_decode` likewise.
-- `source_list`: no rigid `holders` on this radio other than a `watch` or a sonde decoder.
-- An ADS-B job or a stale `scan` is in the way. The operator decides.
+- `source_list`: no rigid `holders` on this radio other than a `watch` or a sonde decoder. If an ADS-B job or a stale `scan` holds the radio, the operator decides.
 - Know what is up. SondeHub lists the live sondes near a position.
 
 ```text
 https://api.v2.sondehub.org/sondes?lat=-27.39&lon=153.12&distance=300000&last=10800
 ```
 
-Brisbane launches from Redland Bay at 00Z and 12Z: an RS41, on a flight of two to three hours.
+The nearest launch site typically releases at 00Z and 12Z: an RS41, on a flight of two to three hours.
 
 ## Steps
 
@@ -69,7 +68,7 @@ The decoder sits inside the capture window, so nothing retunes. One sonde needs 
 
 `rs41mod` decodes only within about 1 kHz of the sonde's centre. The watch's detector is good to
 one 1.46 kHz bin, and can miss. A job on the published frequency decodes where the detector misses.
-The example's 401 500 250 Hz is the 2026-11-01 flight's frequency.
+The example's 401 500 250 Hz is illustrative. Use the frequency that SondeHub gives for the current flight.
 
 ## Check the result
 
@@ -78,8 +77,8 @@ The example's 401 500 250 Hz is the 2026-11-01 flight's frequency.
 - The decoder's events carry `id`, `position` and `summary` (`<id> <lat>,<lon> <alt> m <climb> m/s`).
 - The map shows a marker and a track.
 
-Report a watch `unknown` event as unknown, with its `features`. The watch retries after a minute,
-three times.
+The watch reports a signal that it cannot prove as an `unknown` event, with its `features`. It
+retries after a minute, three times.
 
 Nothing uploads to SondeHub, unless you put `sondehub` with a real callsign and position on the
 `detect` node.
@@ -105,7 +104,7 @@ The watch is outlined on the waterfall. Its decoder's rail tag shows the centre.
 
 | Symptom | Cause | Fix |
 |---|---|---|
-| The watch keeps seeing a carrier at 404.025 MHz | It is the Unitywater telemetry link (16K0F1D in the ACMA register), not a sonde | Nothing. It is in `signatures.json` as `404.025-beacon`. |
+| The watch keeps seeing the same carrier | A fixed telemetry carrier in the sonde band, not a sonde | Check the register for licensed fixed links near the station. Accept it as a signature, so it is stored in `signatures.json` and labelled from then on. |
 | `measure.snr_db` reads 20 dB on a weak channel | `measure.snr_db` is a per-bin peak. It reads 20 dB where the channel SNR is 6 dB. | Read it as a peak, not as the channel SNR. |
 
 ## Related

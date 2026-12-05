@@ -147,3 +147,16 @@ Line numbers are those of `RECIPES.md` at `ed19b54c`.
 | README.md#documentation (125-141) | README.md#documentation, docs/README.md | merged: a table of the four page types and the recipes, each with a first page; docs/README.md is the full map |
 | README.md#legal (143-170) | README.md#licence-and-legal, docs/reference/licensing.md#credits, docs/reference/licensing.md#legal-notice, docs/how-to/secure-a-node.md#what-the-node-sends-outside, docs/how-to/build-the-vocoder.md | kept: the README keeps the licence, a credit line for OnAir and dump1090 and the caution; the licensing page holds the full credit list, the `access: restricted` rows, the agent's limit and the vocoder pointer; the privacy paragraph is the secure-a-node table |
 | README.md#feedback-and-contributions (172-177) | README.md#contributing | kept |
+
+## Task 12: the how-tos
+
+Live-observed specifics are said generically, by the operator's standing rule: no site names,
+observed frequencies or utility specifics in tracked files. The coverage script excuses tokens only
+on a fate whose first word is `dropped`, so these rows read "dropped, generalised".
+
+| old | new | fate |
+|---|---|---|
+| RECIPES.md#radiosonde-watch-400-406-mhz (214-216, the carrier the watch keeps seeing) | docs/how-to/watch-for-radiosondes.md#troubleshooting | dropped, generalised: live observation. The utility's name, "404.025 MHz", the emission designator and the signature id `404.025-beacon` are gone; the page says a fixed telemetry carrier in the sonde band, to check in the register and accept as a signature (`signatures.json`) |
+| RECIPES.md#radiosonde-watch-400-406-mhz (191, the dated flight) | docs/how-to/watch-for-radiosondes.md#why-pre-place-the-decoder | dropped, generalised: live observation. The flight's date is gone; 401 500 250 Hz stays as an illustrative example, with SondeHub named as the source of the current flight's frequency |
+| RECIPES.md#radiosonde-watch-400-406-mhz (161, the launch site) | docs/how-to/watch-for-radiosondes.md#before-you-start | dropped, generalised: live observation. The launch site's name is gone; the page says "the nearest launch site", with the 00Z and 12Z releases and the RS41 flight kept |
+| docs/guide.md#exploring-unknown-signals (588, the register lookup) | docs/how-to/identify-an-unknown-signal.md#steps | dropped, generalised: live observation. The observed `--center-hz 404025000` became `--center-hz C`, as the capture line beside it writes it |

@@ -7,7 +7,7 @@ The Pi runs `zeta serve`. The laptop attaches it with `--source-node`.
 ## Before you start
 
 - On the dev box: docker and rustup.
-- A Raspberry Pi 5 with Raspberry Pi OS bookworm or newer, reachable over SSH.
+- A Raspberry Pi 5 with Raspberry Pi OS bookworm or newer, reachable over SSH. Bookworm's glibc is 2.36, newer than the 2.31 the binary needs.
 
 ## Build (dev box)
 
@@ -24,7 +24,7 @@ deploy/pi/smoke.sh        # offline: runs the binary under qemu-aarch64-static
 prints their sizes and sha256.
 
 The binary is linked against the cross image's glibc (2.31). So it runs on Raspberry Pi OS bookworm
-and newer.
+and newer, whose glibc is 2.36.
 
 `smoke.sh` checks that `zeta schema` is JSON with an `op` key, and that `--help` lists
 `--source-node`. For a dynamic aarch64 binary under qemu, it needs a sysroot. It takes
@@ -41,7 +41,7 @@ module. Then run `RUSTFLAGS="--cfg soapy" cargo build --release -p zeta`. See
 1. Copy the binaries and the deploy files to the Pi, and log in.
 2. Run `install.sh`.
 3. Set `ZETA_SECRET` and `ZETA_SOURCES` in `/etc/zetasdr/env`.
-4. Start the service, and check its status.
+4. Start the service.
 
 ```bash
 scp deploy/pi/out/zeta deploy/pi/out/zeta-mcp deploy/pi/install.sh deploy/pi/zetasdr-check-env \
@@ -50,7 +50,6 @@ ssh pi@pi.local
 sudo ./install.sh
 sudo editor /etc/zetasdr/env        # set ZETA_SECRET (openssl rand -hex 16) and ZETA_SOURCES, e.g. --source-kiwi kiwi=HOST:8073
 sudo systemctl start zetasdr       # refuses to start while the secret is empty or the placeholder
-systemctl status zetasdr
 ```
 
 `install.sh` puts the binaries in `/usr/local/bin`. It creates the `zetasdr` user, with its state
@@ -63,6 +62,16 @@ listens on `0.0.0.0:7979`. The node accepts that, because the unspecified addres
 > [!WARNING]
 > Do not forward the port to the internet. The secret is the only authentication.
 > [Secure a node](../../docs/how-to/secure-a-node.md) says when to change the listen address.
+
+## Check the result
+
+1. On the Pi, check that the service runs.
+
+   ```bash
+   systemctl status zetasdr
+   ```
+
+2. On the laptop, list the Pi's source through `--source-node`, as below.
 
 ## Use (laptop)
 
