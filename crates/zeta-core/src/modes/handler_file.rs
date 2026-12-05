@@ -298,12 +298,8 @@ pub fn validate_entry(
         // A row with no decoder of its own has nothing else to fill its fields: the map
         // names each, as a program row's own does (a constant or a derive fills one too).
         if row.decoder.is_none() {
-            let derived: Vec<&String> = row.derive.iter().flat_map(|d| d.into.values()).collect();
-            let unmapped = properties.keys().find(|name| {
-                !super::ENVELOPE_FIELDS.contains(&name.as_str())
-                    && !fields.contains_key(*name)
-                    && !entry.consts.contains_key(*name)
-                    && !derived.contains(name)
+            let unmapped = super::row::first_unfilled(properties, row, |n| {
+                fields.contains_key(n) || entry.consts.contains_key(n)
             });
             if let Some(name) = unmapped {
                 return Err(error(

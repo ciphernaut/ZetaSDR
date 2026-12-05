@@ -1241,6 +1241,19 @@ const PROGRAM_PLACEHOLDERS: [&str; 9] = [
 /// The event fields the node adds after a program's `decoder.output.fields` map, exempt
 /// from the rule that the map names every schema property.
 pub const ENVELOPE_FIELDS: [&str; 4] = ["protocol", "summary", "t_ns", "position"];
+
+/// The first property of the row's event schema that nothing fills: not an envelope field,
+/// not written by a `derive` entry and not `filled` by the caller's own mapping.
+pub(crate) fn first_unfilled<'a>(
+    properties: &'a serde_json::Map<String, serde_json::Value>,
+    row: &ModeRow,
+    filled: impl Fn(&str) -> bool,
+) -> Option<&'a String> {
+    let derived: Vec<&String> = row.derive.iter().flat_map(|d| d.into.values()).collect();
+    properties.keys().find(|name| {
+        !ENVELOPE_FIELDS.contains(&name.as_str()) && !derived.contains(name) && !filled(name)
+    })
+}
 /// The in-crate attempts `identify.quick` may name (`frame` on a frame row only).
 pub const QUICK_ATTEMPTS: [&str; 6] = ["aprs", "pocsag", "acars", "rds", "frame", "ais"];
 /// The parsers a frame row's `decoder.parser` may name.
@@ -1630,18 +1643,11 @@ pub fn validate(row: &ModeRow, stages: &StageRegistry) -> Result<(), RowError> {
             }
             path.check(key)?;
         }
-        // A property a derive entry writes is mapped by it.
-        let derived: Vec<&String> = row.derive.iter().flat_map(|d| d.into.values()).collect();
-        for name in properties.keys() {
-            if !ENVELOPE_FIELDS.contains(&name.as_str())
-                && !fields.contains_key(name)
-                && !derived.contains(&name)
-            {
-                return Err(RowError::new(
-                    format!("event.schema.properties.{name}"),
-                    "not mapped by decoder.output.fields",
-                ));
-            }
+        if let Some(name) = first_unfilled(properties, row, |n| fields.contains_key(n)) {
+            return Err(RowError::new(
+                format!("event.schema.properties.{name}"),
+                "not mapped by decoder.output.fields",
+            ));
         }
     }
     let id = &row.identify;
