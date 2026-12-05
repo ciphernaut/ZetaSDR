@@ -190,7 +190,9 @@ JSON: `{"op":"source_ensure","source":"<id>","center_hz":144800000,"bandwidth_hz
 
 CLI: `zeta source ensure --source <id> --center-hz 144800000 --bandwidth-hz 12500`
 
-`replace` names job ids that hold the source and can be stopped to make room. They are stopped under the source's gate right before the request, so nothing can take the radio in between. A `conflict` lists the holders: decide whether those jobs can stop, then retry with `replace`. The page's elastic job is never a holder. A stepped scan never makes a conflict, because it gives way and waits (see `scan` under `job_start`). So there is no need to name one.
+`replace` names job ids that hold the source and can be stopped to make room. They are stopped under the source's gate right before the request, so nothing can take the radio in between. A `conflict` lists the holders. Name them in `replace` only when the request names those jobs or the run allows it. Otherwise report the conflict and its holders: the operator decides.
+
+The page's elastic job is never a holder. A stepped scan never makes a conflict, because it gives way and waits (see `scan` under `job_start`). So there is no need to name one.
 
 `widen: true` moves a held source's capture window to the band, wider or shifted. It does so when every holder's band, and the pin's, still lie inside the new one. A `conflict` lists `widen the capture to <centre>/<width> Hz` when the radio could capture both the request and what it holds. The source is retuned, and every job holding it restarts on the new capture window under its id. Each stream has a short gap, and each decoder loses its state. An external decoder's process starts again, and a transcription or other attached job is relaunched on its input.
 
@@ -238,7 +240,7 @@ JSON: `{"op":"source_measure","source":"<id>","replace":[]}`
 
 CLI: `zeta source measure --source <id>`
 
-This is link diagnostics: the page's "Run link diagnostics" on a source with a `worker`. The figures belong to the link's speed (`worker.attachment`, `usb:<bus>-<path>@<speed>`). A radio whose USB link came back at another speed measures again by itself. So this is for a system that stutters after devices were added around the radio.
+This is link diagnostics: the page's "Run link diagnostics" on a source with a `worker`. The figures belong to the link's speed (`worker.attachment`, `usb:<bus>-<path>@<speed>`). A source measures again by itself only when its link speed changed, as when its USB link came back at another speed. So this is for a system that stutters after devices were added around the radio.
 
 It is the operator's call: run it only when asked. Never send `replace` unless the operator agreed to stop those jobs. Report each depth's rate against the one before.
 
@@ -602,9 +604,9 @@ The job can end with a features-only signature proposed from its captures (confi
 
 `elastic: true` (spectrum only) makes the job follow the source's capture window instead of holding it. It never conflicts, is relaunched on every retune, and is listed under `elastic` in `source_list`. A rigid request inside the capture window that elastic jobs follow is granted on it without a retune; one outside it retunes the source. The web page's own spectrum job is elastic.
 
-`replace` names job ids that hold the source and can be stopped to make room. They are stopped under the source's gate right before the request, so nothing can take the radio in between. A `conflict` lists the holders: decide whether those jobs can stop, then retry with `replace`. The page's elastic job is never a holder.
+`replace` names job ids that hold the source and can be stopped to make room. They are stopped under the source's gate right before the request, so nothing can take the radio in between. A `conflict` lists the holders. Name them in `replace` only when the request names those jobs or the run allows it. Otherwise report the conflict and its holders: the operator decides. The page's elastic job is never a holder.
 
-An identical rigid start on a running job is refused as `duplicate`, naming that job. Identical means the same source, kind, band, `deviation_hz`, `sideband` and handler. Stop it or use it. The same mode on the band with another handler is another job.
+An identical rigid start on a running job is refused as `duplicate`, naming that job. Identical means the same source, kind, band, `deviation_hz`, `sideband` and handler. Use it. Stop it, or name it in `replace`, only when the request names it or the run allows it. The same mode on the band with another handler is another job.
 
 #### Voices and speech level
 
@@ -1589,7 +1591,7 @@ On the CLI:
 #### Frame rows
 
 A row with `decoder.kind: frame` decodes framed bursts in-process, with no program. Its `decoder` names these:
-- the demodulator, `demod: {modulation, symbol_rate_baud, order, tone_spacing_hz}`. `modulation` is `fsk`, `psk` or `ook`. `order` is 2 when left out: 2 or 4 for fsk, 2, 4 or 8 for psk, and 2 for ook. `tone_spacing_hz` is `null` for the demodulator's own estimate.
+- the demodulator, `demod: {modulation, symbol_rate_baud, order, tone_spacing_hz}`. `modulation` is `fsk`, `psk` or `ook`. `order` is 2 when left out; 2 or 4 for fsk, 2, 4 or 8 for psk, and 2 for ook. `tone_spacing_hz` is `null` for the demodulator's own estimate.
 - the `framing`: the `frame_decode` stage's params (under Stage kinds), that is sync, length, CRC, line code, whitening and bit order;
 - the `parser`: `opaque`, the default, gives the frame's bytes as they are.
 
@@ -1851,7 +1853,7 @@ The best 5 are considered in score order; ties go by `identify.priority` (highes
 | `skipped_band` | The selection is narrower than the row's `band.min_hz`, else its `band.bandwidth_hz`: `rds_decode` needs 150000 Hz, `adsb_decode` 2000000. On a whole block the measured occupied band counts, read as 150000 Hz once it reaches 100000. |
 | `unavailable` | Its program is missing. |
 
-A proof adds a layer-2 label named by the row's `label` (`APRS`, `POCSAG`, `ACARS`, `RDS`, `AIS`), at confidence 1.0, with evidence `decode <mode>: ...`. A protocol is labelled only then. A `no_frame` does not prove the protocol absent: the span can have held no frame.
+A proof adds a layer-2 label named by the row's `label` (`APRS`, `POCSAG`, `ACARS`, `RDS`, `AIS`), at confidence 1.0, with evidence `decode <mode>: ...`. A protocol is labelled only then. A `no_frame` does not prove the protocol absent: perhaps the span held no frame.
 
 Layer 2 also adds up to three signal names from the catalogue, with evidence `catalogue <id>: ...`. Each scores 0.4 for the measured centre lying in one of the signal's frequency ranges, which is required. It adds 0.3 for a matching bandwidth (required for signals wider than 50 kHz), and 0.3 for a matching layer-1 modulation. Layer 3 is an empty slot.
 
