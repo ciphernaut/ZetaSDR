@@ -1,6 +1,29 @@
 # Changelog
 
-## Unreleased
+## 0.3.0 - 2026-12-05
+
+- Alternative handlers: a mode may be decoded by more than its row's own decoder. A handler
+  file names a program (OnAir first, through the `onair-rx` wrapper), a policy picks one, and
+  Send to (`job_start`'s `beside`) runs another beside a running job, with their subjects merged
+  and marked.
+- OnAir decodes ten more modes, eleven modes of its own, and events for RDS, DMR, P25, M17 and
+  DVB-T.
+- Packets for Wireshark: `job_attach` of `packets` writes a job's frames to a packet file, and
+  programs can give packets too.
+- Replay: `capture_decode` plays a stored IQ capture through a mode's handler.
+- Classify chooses the job to start, and the choice follows through.
+- DVB-T: with OnAir's handler, a job lists the multiplex's services, and `job_attach` of
+  `service` decodes one, picture and sound. It has not yet been tested on a live multiplex.
+- A radio's receive input is set while the node runs.
+- Vocoder speech (DMR, P25) is levelled in the node, as the `speech_level` setting.
+- A named set started with no radio named goes to the radio in front of the operator
+  (`set_start`'s `prefer`).
+- The documentation is rewritten end to end: tutorials, how-tos, reference and concepts, with a
+  glossary, concept diagrams and a lint. The operating guide's text for agents follows the same
+  rules.
+- Read the rollback barriers below before deploying over 0.2.0.
+
+### Changes in detail
 
 - A vocoder's speech is levelled in the node, and the level is a setting. DMR and P25 speech
   is scaled frame by frame to the level AM and SSB are given (at most 30 dB up and 20 dB

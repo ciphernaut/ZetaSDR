@@ -61,7 +61,7 @@ operation and its fields, for an agent or a person. It is generated from the ope
 
 ## Status
 
-Version 0.2.0, for Linux. ZetaSDR is pre-1.0, so operations and their fields can change between
+Version 0.3.0, for Linux. ZetaSDR is pre-1.0, so operations and their fields can change between
 releases. The decoders are tested against synthesised signals. The few real recordings they were
 also checked on are not published.
 

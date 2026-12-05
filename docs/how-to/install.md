@@ -62,7 +62,7 @@ zeta --version
 zeta source list
 ```
 
-The first command prints the version, such as `zeta 0.2.0`. The second prints
+The first command prints the version, such as `zeta 0.3.0`. The second prints
 `{"result": "sources", "value": []}` over four lines: the node has no source yet. It also prints
 one `zeta: handlers: ...` line on stderr for each external decoder, found or missing.
 
