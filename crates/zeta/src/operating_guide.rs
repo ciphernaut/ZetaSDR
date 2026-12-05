@@ -54,7 +54,7 @@ const RUNNING: &str = "Every command takes these global flags:
   - `antenna=NAME` picks the receive port by the device's own name for it, such as a LimeSDR's `LNAW` or a B2xx's `RX2`. `channel=N` picks the receive channel, counted from 0; with only `antenna=` given, it is channel 0. Both are the input at open unless `source_set_input` recorded another. Both are set when the device opens, logged as `zeta: input for <id>: ch <n> <NAME>`. A channel or name the device does not offer refuses to attach the source. The error ends in `input ch <n> <NAME>: not one of ...`, naming the inputs it has.
   - Without `antenna=` or `channel=`, the driver chooses the port, which is not always the one the antenna is on. A radio that hears nothing on a band another radio hears is the sign.
   - `gain=DB` turns automatic gain off, and sets the overall receive gain to `DB` dB when the device opens. The log line `zeta: gain for <id>: ...` gives the device's range. A `DB` outside that range refuses to attach the source (exit 1). Without it, the driver's default gain is used, which on a USRP is its minimum. A gain set live with `source_set_gain` is persisted, and wins over `gain=` on the next start.
-  - `ppm=N` corrects the device's frequency error. The hardware is tuned `N` parts per million higher than every frequency zeta reports. So a device that reads high by `N` ppm reads true: a carrier on 146.975 MHz seen at 146.9754.
+  - `ppm=N` corrects the device's frequency error. The hardware is tuned `N` parts per million higher than every frequency zeta reports. So a device that reads high by `N` ppm reads true: with `ppm=3`, a carrier on 150 MHz seen at 150.00045 MHz reads 150 MHz.
   - A device absent at startup is attached faulted when the host has seen it before. Otherwise the flag is refused (exit 1).
   - `zeta soapy-worker --id ID --args ARGS` is what the node spawns; it is not run by hand. The worker inherits the node's environment, which the driver reads (`UHD_IMAGES_DIR`, `SOAPY_SDR_PLUGIN_PATH`), minus the secrets. Those are every `ZETA_*` variable whose name contains `SECRET`, `PASSWORD` or `KEY`. `ZETA_SECRET`, `ZETA_NODE_SECRET_<ID>`, `ZETA_KIWI_PASSWORD_<ID>`, `ZETA_STT_NODE_SECRET` and `ZETA_LLM_KEY` are among them.
   - `zeta soapy find [--filter ARGS]` lists the devices attached to this machine as JSON. It and `--source-soapy` work only in a zeta built with `RUSTFLAGS=\"--cfg soapy\"`, which needs libsoapysdr-dev. Otherwise both exit 1, saying so.
@@ -1059,15 +1059,36 @@ fn error_text(v: &Value) -> (&str, Vec<String>, Vec<String>) {
     (tag, meaning, todo)
 }
 
+/// The first sentence of `p`: up to a period outside backticks that a space and then a
+/// capital or a backtick follow, and that does not end an abbreviation such as "e.g.".
+fn first_sentence(p: &str) -> &str {
+    const ABBREVIATIONS: [&str; 4] = ["e.g", "i.e", "etc", "vs"];
+    let mut in_code = false;
+    for (i, c) in p.char_indices() {
+        match c {
+            '`' => in_code = !in_code,
+            '.' if !in_code => {
+                let mut next = p[i + 1..].chars();
+                let starts = next.next() == Some(' ')
+                    && next.next().is_some_and(|n| n.is_uppercase() || n == '`');
+                let word = p[..i].rsplit(' ').next().unwrap_or("");
+                if starts && !ABBREVIATIONS.contains(&word.to_lowercase().as_str()) {
+                    return &p[..=i];
+                }
+            }
+            _ => {}
+        }
+    }
+    p
+}
+
 /// The guide's `## Errors` section: per error tag, the first sentence of its description
 /// and what to do, the same text `docs/reference/errors.md` gives in full.
 fn error_lines(schema: &Value) -> String {
     let mut out = format!("\n## Errors\n\n{ERRORS_LEAD}\n\n");
     for v in schema["error"]["oneOf"].as_array().into_iter().flatten() {
         let (tag, meaning, todo) = error_text(v);
-        let first = meaning
-            .first()
-            .map_or("", |p| p.find(". ").map_or(p.as_str(), |end| &p[..=end]));
+        let first = meaning.first().map_or("", |p| first_sentence(p));
         let mut line = format!("- `{tag}`: {first}");
         for p in &todo {
             let mut chars = p.chars();
@@ -1210,5 +1231,28 @@ pub fn run(check: bool, skill: bool, page: Option<GuidePage>, file: Option<&Path
             eprintln!("zeta: reading {}: {e}", path.display());
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::first_sentence;
+
+    #[test]
+    fn first_sentence_skips_abbreviations_and_code() {
+        assert_eq!(first_sentence("One. Two."), "One.");
+        assert_eq!(
+            first_sentence("A name, e.g. Kiwi, is unknown. Read `known`."),
+            "A name, e.g. Kiwi, is unknown."
+        );
+        assert_eq!(
+            first_sentence("The field `a. B` is bad. Fix it."),
+            "The field `a. B` is bad."
+        );
+        assert_eq!(
+            first_sentence("Ends at 1.5 s. `field` names it."),
+            "Ends at 1.5 s."
+        );
+        assert_eq!(first_sentence("No break here"), "No break here");
     }
 }

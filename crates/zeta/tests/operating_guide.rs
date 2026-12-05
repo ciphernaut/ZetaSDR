@@ -550,6 +550,23 @@ fn the_guide_lists_every_error_after_the_rules() {
         let first: String = d.split_whitespace().take(4).collect::<Vec<_>>().join(" ");
         assert!(line.contains(&first), "{tag}: {line}");
         assert!(!line.contains("What to do:"), "{tag}: {line}");
+        // The remedy follows: the first words of the "What to do:" paragraph, its first
+        // letter capitalised in the line.
+        let todo = d
+            .split("What to do:")
+            .nth(1)
+            .unwrap_or_else(|| panic!("{tag}: no remedy in the schema"));
+        let want = todo
+            .split_whitespace()
+            .take(4)
+            .collect::<Vec<_>>()
+            .join(" ");
+        let (head, rest) = want.split_at(1);
+        let capitalised = format!("{}{rest}", head.to_uppercase());
+        assert!(
+            line.contains(&want) || line.contains(&capitalised),
+            "{tag}: remedy missing: {want}\n{line}"
+        );
     }
 }
 

@@ -110,7 +110,7 @@ fn job_start_kind_is_inlined_enum() {
 }
 
 #[test]
-fn system_prompt_keeps_rules_and_field_craft_only() {
+fn system_prompt_keeps_rules_errors_and_field_craft_only() {
     let p = system_prompt(MD);
     assert!(p.contains("# ZetaSDR agent guide"));
     assert!(p.contains("## Rules"));
