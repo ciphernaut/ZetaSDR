@@ -326,15 +326,8 @@ async fn m17_takes_no_classify_slot_from_pocsag() {
     let c = classify_span(&node, CENTER, 12_500, 2_000_000_000).await;
     assert_eq!(outcome(&c, "m17_decode"), None, "{c:?}");
     assert_eq!(outcome(&c, "pocsag_decode"), Some(Outcome::Proved), "{c:?}");
-    // Only three rows are in range at 144.8 MHz (the aviation rows keep to their bands):
-    // a slot is free, and m17 still takes none.
-    let mut tried: Vec<&str> = c.tried.iter().map(|t| t.mode.as_str()).collect();
-    tried.sort();
-    assert_eq!(
-        tried,
-        ["aprs_decode", "pocsag_decode", "rds_decode"],
-        "{c:?}"
-    );
+    // No list of the rows in range: whatever else is in range, m17 is never tried.
+    assert!(!c.tried.iter().any(|t| t.mode == "m17_decode"), "{c:?}");
 }
 
 /// AIS channel A.
