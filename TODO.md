@@ -147,6 +147,12 @@ One line each, from the round's reviews:
 - **Overlays:** under `dir rtl` a ribbon's accent border moves to the other side (cosmetic); the name `overCap` in `overlays.js` now means "no feed".
 - **Rollback:** a page older than this round reads `radio_policy` and `radio_prefer` only from `zeta.radio_prefs`, which this one moves into the shared store and deletes, and every other shared policy only per tab: after a rollback the agent's radio policy starts from `focus` with no preference list, and a policy set since in one tab is not seen.
 
+## Left from cleanup round 4 (2026-12-06)
+
+One line each, from the round's reviews:
+- **Signatures:** a supersede now does the row file's removal and a modes reload under the signature gate (a std mutex) on a runtime worker, once per superseded record, as accept and retract already do; a slow reload holds that worker.
+- **Signatures:** a signature superseded before this round keeps its `learned_<id>` row (no sweep at open, since a read-only node must not delete files); `signature_delete` removes it.
+
 ## UI: per-footprint layout in theme.json (`footprints`)
 
 Spec 4.6 of plan 26. `layout` in `theme.json` is footprint-independent today; an optional `footprints` object (keyed `wide`, `narrow`, later others) overriding `layout` per footprint is reserved and the loader refuses the key. Build it with the first per-device layout (a phone or a wall display), not before.
