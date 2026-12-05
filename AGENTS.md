@@ -11,7 +11,23 @@ says how to send feedback and gists.
 
 ## Commands
 
-The toolchain is pinned in `rust-toolchain.toml` (1.97). The gates CI runs (`.github/workflows/ci.yml`):
+The toolchain is pinned in `rust-toolchain.toml` (1.97).
+
+### Testing scope
+
+Before landing, run `scripts/gates.sh`: it plans only the touched crates' tests (with the
+features their targets need), fmt and clippy, plus the quick checks (operating guide,
+public check, doc links). `--dry-run` shows the plan; `--ui a,b` runs the page scenarios a
+change touches, and none without it. Per fix, run only its test and its neighbours.
+
+The whole workspace and UI suites are for the end of a plan-sized feature, or when the
+operator asks: `ZETA_FULL_GATES=1 scripts/gates.sh --full`. A project hook
+(`scripts/hooks/scoped-tests.py`, wired in `.claude/settings.json`) denies those runs
+without `ZETA_FULL_GATES=1`.
+
+### What CI runs
+
+The gates CI runs (`.github/workflows/ci.yml`), not a pre-landing checklist:
 
 ```bash
 cargo fmt --check                    # in a worktree nested in the checkout: per crate, cargo fmt -p <crate> -- --check
