@@ -44,6 +44,7 @@ const SET_START: &str = "set_start";
 pub const GATED_REPLACE_OPS: &[&str] = &[
     "job_start",
     "job_retune",
+    "job_restart",
     "source_ensure",
     "source_pin",
     "source_measure",

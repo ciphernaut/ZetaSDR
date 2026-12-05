@@ -166,6 +166,37 @@ def scenario_command_line_applies_op(page, url, secret):
     expect(row.locator("button.stop")).to_have_count(0)
 
 
+def scenario_a_stopped_row_restarts_under_its_id(page, url, secret):
+    page.set_viewport_size(WIDE)
+    login(page, url, secret)
+    expect(page.locator('.src-tab[data-id="tone"]')).to_be_visible()
+    run_cmd(page, json.dumps({"op": "job_start", "kind": "measure", "source": "tone",
+                              "center_hz": 100_000_000, "bandwidth_hz": 10_000,
+                              "deviation_hz": None, "sideband": None,
+                              "elastic": False, "replace": []}))
+    row = page.locator('#jobs .job[data-state="running"]', has_text="measure")
+    expect(row).to_have_count(1)
+    job = row.get_attribute("data-id")
+    # A running row has no Restart.
+    expect(row.locator("button.restart")).to_have_count(0)
+    row.locator("button.stop").click()
+    row = page.locator(f'#jobs .job[data-id="{job}"]')
+    expect(row.locator(".state")).to_have_text("stopped")
+    # The finished row offers Restart before its graph button; it runs the job again under
+    # the same id, and the row is running again with Stop back.
+    restart = row.locator("button.restart")
+    expect(restart).to_have_text("Restart")
+    expect(row.locator(".actions button").first).to_have_class("restart")
+    restart.click()
+    expect(page.locator("#transcript")).to_contain_text(f"job_restart job={job}")
+    expect(row.locator(".state")).to_have_text("running")
+    expect(row.locator("button.restart")).to_have_count(0)
+    expect(row.locator("button.stop")).to_have_count(1)
+    expect(page.locator("#jobs .job", has_text="measure")).to_have_count(1)
+    row.locator("button.stop").click()
+    expect(row.locator(".state")).to_have_text("stopped")
+
+
 def scenario_narrow_hides_pane(page, url, secret):
     page.set_viewport_size(NARROW)
     login(page, url, secret)

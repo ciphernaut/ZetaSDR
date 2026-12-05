@@ -50,8 +50,8 @@
 //                               row's `handlers`, never the mode's union; the row's `outputs`
 //                               for a job with no `handler`) (startJobs' `audioKind`: kind -> row),
 //                               or a service job with sound (audio.js hasServiceSound)
-//   startJobs(api, el, transcript, {onJobs, onPlay, onTranscribe, onGraph, playing, squelch,
-//                                   view, position, onHot, shownSource})
+//   startJobs(api, el, transcript, {onJobs, onPlay, onTranscribe, onGraph, onRestart, playing,
+//                                   squelch, view, position, onHot, shownSource})
 //                                                       -> {close, refresh, redraw}
 //       Each row carries `data-job` (the id, beside `data-id`), `data-colour` (overlays.js
 //       channelColour, the colour its outline and tag share) and, when the tuning is
@@ -62,7 +62,10 @@
 //       (stopped, failed) for view.get("finished_rows_s") seconds after this page first saw
 //       them finished (0: never; without `view`, 60 s); view.onClear drops the finished rows
 //       at once. A finished row shows `.reason` (the state's reason, or `stopped`) and no
-//       Stop, ▶ or Transcribe button. A replay's row (a record with `replay`, plan 44) is
+//       Stop, ▶ or Transcribe button. With onRestart given, a finished row that restartable(job)
+//       accepts has a `button.restart` (Restart) before its graph button, calling
+//       onRestart(job) (app.js: `job_restart` through applyOp, so a conflict offers the replace
+//       retry). A replay's row (a record with `replay`, plan 44) is
 //       `.job.replay`, its `.source` reading `replay`, its `.tag.handler` always there (the
 //       handler's name, its id while the row is unknown); once stopped its `.state` reads the
 //       record's `context.note` (what it decoded) in place of `stopped`, with no `.reason`
@@ -718,7 +721,7 @@ function speechLevelOf(job) {
 function jobRow(
   job,
   onStop,
-  { onPlay, onTranscribe, onGraph, playing, squelch, plan, position, onHot, mixText, mute, onBits, onOrigins, onMore, audioKind, scanInfo, onLook, voiceOf, onVoice, rate, heard },
+  { onPlay, onTranscribe, onGraph, onRestart, playing, squelch, plan, position, onHot, mixText, mute, onBits, onOrigins, onMore, audioKind, scanInfo, onLook, voiceOf, onVoice, rate, heard },
 ) {
   const row = document.createElement("div");
   const attached = !!job.input;
@@ -887,6 +890,7 @@ function jobRow(
   const actions = document.createElement("span");
   actions.className = "actions";
   if (finished) {
+    if (onRestart && restartable(job)) actions.append(restartButton(job, onRestart));
     if (onGraph) actions.append(graphButton(job, onGraph));
     row.append(actions);
     return row;
@@ -980,6 +984,35 @@ function jobRow(
   actions.append(stopButton(job, onStop));
   row.append(actions);
   return row;
+}
+
+// Whether a finished row offers Restart (`job_restart`): not an elastic job or the page's own
+// automatic scan (the page starts its own), not a replay, a `packets` capture or a `choose`
+// (each starts afresh), and not a job a watch or an identify started (its owner's to run).
+// The node refuses the rest itself (an attached job whose input is not running), in words
+// the transcript shows.
+export function restartable(job) {
+  return (
+    isFinished(job) &&
+    !job.elastic &&
+    !job.replay &&
+    !job.owner &&
+    !job.transient &&
+    !["packets", "choose"].includes(job.kind) &&
+    !(job.kind === "scan" && job.id === autoScanId())
+  );
+}
+
+function restartButton(job, onRestart) {
+  const restart = document.createElement("button");
+  restart.className = "restart";
+  restart.textContent = "Restart";
+  restart.title = `job_restart ${job.id}: run it again under its id`;
+  restart.onclick = async () => {
+    restart.disabled = true;
+    await onRestart(job);
+  };
+  return restart;
 }
 
 function graphButton(job, onGraph) {
@@ -1121,6 +1154,7 @@ export function startJobs(
     onPlay = null,
     onTranscribe = null,
     onGraph = null,
+    onRestart = null,
     playing = null,
     squelch = null,
     view = null,
@@ -1255,6 +1289,7 @@ export function startJobs(
       redraw();
     },
     onGraph,
+    onRestart,
     playing,
     squelch,
     plan: view ? () => view.get("plan") : null,

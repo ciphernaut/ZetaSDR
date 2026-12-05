@@ -229,6 +229,9 @@ fn note(op: &str) -> Option<&'static str> {
         "job_stop" => Some(
             "Stopping a job is the operator's decision: never `job_stop` a job the request did not name, except one you started in this run. That is a job from `job_start`, `plan_start`, `job_attach`, `graph_start` or `bits_start`, or the `verdict.job` of your own `identify` once you have read it. Stop your own `measure` and `identify` leftovers when done.\n\nThrough `ask` any other stop needs the run to allow stops, else it is refused as `not_allowed`: report that, do not retry. A job a running controller started (its `owner`: a watch's identify run or its trial) is refused naming the owner: `job <id> is run by <kind> <owner>: stop that job`. It ends with its owner.",
         ),
+        "job_restart" => Some(
+            "Use it when the operator asks to run a stopped or failed job again. The job keeps its id, so its transcripts and its colour carry on. Prefer it to a fresh `job_start` of the same band. Read a failed job's reason first: a restart into the same fault fails the same way. A `conflict` or a `duplicate` leaves the job as it ended; `replace` works as on `job_start`, under the same allowance.",
+        ),
         "jobs_stop" => Some(
             "One call stops however many jobs match, and the page's elastic spectrum keeps running. `group` (with `plan`) narrows a plan to one of its `channel_plans` groups: \"stop the data channels\" is `plan: uhf_cb_au, group: data`.\n\nStopping jobs is the operator's decision. Use it only when the request asks for all of them, or names the source, kind, plan or group. Through `ask` the run must allow stops, else the call is refused as `not_allowed`: report that, do not retry. Report how many stopped, and any `failed`. A mix stops only with no filter, or with `kind: mix`.",
         ),

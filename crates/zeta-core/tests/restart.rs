@@ -1,0 +1,344 @@
+//! `job_restart`: a stopped or failed job run again under its id from its kept record,
+//! as a resume runs it: under the source's gate, with `replace` as on `job_start`, a
+//! `conflict` or a `duplicate` leaving the job as it ended.
+
+mod common;
+
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use async_trait::async_trait;
+use tokio::sync::broadcast;
+use tokio_util::sync::CancellationToken;
+
+use common::{cfg, until};
+use zeta_core::job::{JobRecord, JobState};
+use zeta_core::node::Node;
+use zeta_core::ops::{JobKind, Op, OpError, OpResult, SourceInfo};
+use zeta_core::port::{IqBlock, IqReceiver, Port, PortError, Tuning};
+use zeta_core::stage::{
+    Backend, PassthroughStage, Stage, StageContext, StageError, StageRegistry, StageSpec,
+};
+use zeta_core::stream::{Frame, StreamBus};
+use zeta_core::types::{Capabilities, Claim, Hz, JobId, SampleFormat, SourceId, StreamId};
+
+const RADIO: &str = "radio0";
+
+/// A radio that tunes to exactly the band asked for.
+struct Radio {
+    id: SourceId,
+    caps: Capabilities,
+    cur: Mutex<Option<Tuning>>,
+    tx: broadcast::Sender<IqBlock>,
+}
+
+impl Radio {
+    fn new(id: &str) -> Arc<Self> {
+        Arc::new(Self {
+            id: SourceId(id.into()),
+            caps: Capabilities {
+                tune_min_hz: Claim::Asserted(Hz(1_000_000)),
+                tune_max_hz: Claim::Asserted(Hz(6_000_000_000)),
+                max_bandwidth_hz: Claim::Asserted(Hz(20_000_000)),
+                formats: vec![SampleFormat::Cf32],
+                channels: 1,
+                rx: true,
+                tx: false,
+                remote: false,
+                push: false,
+                usable_fraction: Claim::Asserted(1.0),
+                depths: vec![],
+                sweep: None,
+            },
+            cur: Mutex::new(None),
+            tx: broadcast::channel(1).0,
+        })
+    }
+}
+
+#[async_trait]
+impl Port for Radio {
+    fn id(&self) -> &SourceId {
+        &self.id
+    }
+    fn capabilities(&self) -> &Capabilities {
+        &self.caps
+    }
+    async fn tune(&self, t: Tuning) -> Result<Tuning, PortError> {
+        tokio::time::sleep(Duration::from_millis(2)).await;
+        *self.cur.lock().unwrap() = Some(t);
+        Ok(t)
+    }
+    fn current(&self) -> Option<Tuning> {
+        *self.cur.lock().unwrap()
+    }
+    fn subscribe(&self) -> IqReceiver {
+        self.tx.subscribe()
+    }
+}
+
+/// The `passthrough` stage, failing at once while `trip` is set: a job that fails for a
+/// cause that later goes away.
+struct Tripping(PassthroughStage, Arc<AtomicBool>);
+
+#[async_trait]
+impl Stage for Tripping {
+    fn spec(&self) -> &StageSpec {
+        self.0.spec()
+    }
+    fn backend(&self) -> Backend {
+        Backend::Cpu
+    }
+    async fn run(
+        &self,
+        params: serde_json::Value,
+        inputs: Vec<broadcast::Receiver<Frame>>,
+        outputs: Vec<StreamId>,
+        bus: Arc<StreamBus>,
+        cancel: CancellationToken,
+        ctx: StageContext,
+    ) -> Result<(), StageError> {
+        if self.1.load(Ordering::SeqCst) {
+            return Err(StageError::Failed("tripped".into()));
+        }
+        self.0.run(params, inputs, outputs, bus, cancel, ctx).await
+    }
+}
+
+fn registry(trip: &Arc<AtomicBool>) -> StageRegistry {
+    let mut r = StageRegistry::new();
+    r.register(Arc::new(Tripping(PassthroughStage::new(), trip.clone())));
+    r
+}
+
+async fn open_tripping(dir: &Path, radios: &[Arc<Radio>], trip: &Arc<AtomicBool>) -> Node {
+    let ports: Vec<Arc<dyn Port>> = radios.iter().map(|r| r.clone() as Arc<dyn Port>).collect();
+    Node::open(cfg(dir, true), registry(trip), ports)
+        .await
+        .unwrap()
+}
+
+async fn open(dir: &Path, radios: &[Arc<Radio>]) -> Node {
+    open_tripping(dir, radios, &Arc::new(AtomicBool::new(false))).await
+}
+
+fn band(center_hz: u64, bandwidth_hz: u64) -> Tuning {
+    Tuning {
+        center_hz: Hz(center_hz),
+        bandwidth_hz: Hz(bandwidth_hz),
+    }
+}
+
+fn start(t: Tuning, replace: &[&JobId]) -> Op {
+    Op::JobStart {
+        kind: JobKind::Passthrough,
+        source: SourceId(RADIO.into()),
+        center_hz: t.center_hz,
+        bandwidth_hz: t.bandwidth_hz,
+        deviation_hz: None,
+        sideband: None,
+        dwell_ms: None,
+        average: None,
+        bits: None,
+        method: None,
+        bin_hz: None,
+        audio_policy: None,
+        speech_level: None,
+        dwell_scale: None,
+        elastic: false,
+        replace: replace.iter().map(|j| (*j).clone()).collect(),
+        handler: None,
+        needs: vec![],
+        beside: None,
+        choose: None,
+    }
+}
+
+fn restart(job: &JobId, replace: &[&JobId]) -> Op {
+    Op::JobRestart {
+        job: job.clone(),
+        replace: replace.iter().map(|j| (*j).clone()).collect(),
+    }
+}
+
+async fn started(node: &Node, op: Op) -> JobId {
+    match within(node.apply(op)).await {
+        Ok(OpResult::Job(id)) => id,
+        other => panic!("expected a job, got {other:?}"),
+    }
+}
+
+async fn source(node: &Node) -> SourceInfo {
+    match node.apply(Op::SourceList {}).await.unwrap() {
+        OpResult::Sources(v) => v.into_iter().find(|s| s.id.0 == RADIO).expect("listed"),
+        r => panic!("source_list: {r:?}"),
+    }
+}
+
+fn record(node: &Node, id: &JobId) -> JobRecord {
+    node.job_list()
+        .into_iter()
+        .find(|r| &r.id == id)
+        .expect("job listed")
+}
+
+fn streams(node: &Node, job: &JobId) -> usize {
+    node.bus()
+        .list()
+        .into_iter()
+        .filter(|s| s.provenance.job.as_ref() == Some(job))
+        .count()
+}
+
+/// Fails the test instead of hanging it when the node deadlocks.
+async fn within<T>(f: impl std::future::Future<Output = T>) -> T {
+    tokio::time::timeout(Duration::from_secs(5), f)
+        .await
+        .expect("no deadlock")
+}
+
+#[tokio::test]
+async fn a_stopped_job_restarts_under_its_id() {
+    let dir = tempfile::tempdir().unwrap();
+    let node = open(dir.path(), &[Radio::new(RADIO)]).await;
+    let t = band(100_000_000, 48_000);
+    let a = started(&node, start(t, &[])).await;
+    node.job_stop(&a).await.unwrap();
+    assert_eq!(source(&node).await.holders, Vec::<JobId>::new());
+    let again = started(&node, restart(&a, &[])).await;
+    assert_eq!(again, a);
+    let rec = record(&node, &a);
+    assert_eq!(rec.state, JobState::Running);
+    assert_eq!(rec.tuning, t);
+    assert!(streams(&node, &a) > 0);
+    let s = source(&node).await;
+    assert_eq!(s.holders, vec![a.clone()]);
+    // One job, not a copy: the list holds the id once.
+    assert_eq!(node.job_list().iter().filter(|r| r.id == a).count(), 1);
+}
+
+#[tokio::test]
+async fn a_failed_job_restarts_once_its_cause_is_gone() {
+    let dir = tempfile::tempdir().unwrap();
+    let trip = Arc::new(AtomicBool::new(true));
+    let node = open_tripping(dir.path(), &[Radio::new(RADIO)], &trip).await;
+    let a = started(&node, start(band(100_000_000, 48_000), &[])).await;
+    until("the job fails", Duration::from_secs(5), || {
+        matches!(record(&node, &a).state, JobState::Failed { .. })
+    })
+    .await;
+    // Its lease is gone once it failed.
+    until("the lease is released", Duration::from_secs(5), || {
+        node.job_list().iter().all(|r| r.state != JobState::Running)
+    })
+    .await;
+    trip.store(false, Ordering::SeqCst);
+    assert_eq!(started(&node, restart(&a, &[])).await, a);
+    assert_eq!(record(&node, &a).state, JobState::Running);
+    assert_eq!(source(&node).await.holders, vec![a]);
+}
+
+#[tokio::test]
+async fn a_running_or_unknown_job_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let node = open(dir.path(), &[Radio::new(RADIO)]).await;
+    let a = started(&node, start(band(100_000_000, 48_000), &[])).await;
+    match within(node.apply(restart(&a, &[]))).await {
+        Err(OpError::Other { message }) => {
+            assert_eq!(message, format!("job {} is running", a.0))
+        }
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+    match within(node.apply(restart(&JobId::new(), &[]))).await {
+        Err(OpError::Unknown { .. }) => {}
+        other => panic!("expected unknown, got {other:?}"),
+    }
+    assert_eq!(record(&node, &a).state, JobState::Running);
+}
+
+/// A job a `replace` stopped (a gated stop) runs again, and its own `replace` takes the
+/// radio back from the job that took it.
+#[tokio::test]
+async fn a_job_a_replace_stopped_restarts_and_replaces_in_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    let node = open(dir.path(), &[Radio::new(RADIO)]).await;
+    let (ta, tb) = (band(100_000_000, 48_000), band(433_000_000, 48_000));
+    let a = started(&node, start(ta, &[])).await;
+    let b = started(&node, start(tb, &[&a])).await;
+    assert_eq!(record(&node, &a).state, JobState::Stopped);
+    assert_eq!(started(&node, restart(&a, &[&b])).await, a);
+    assert_eq!(record(&node, &a).state, JobState::Running);
+    assert_eq!(record(&node, &b).state, JobState::Stopped);
+    let s = source(&node).await;
+    assert_eq!(s.holders, vec![a]);
+    assert_eq!(s.current, Some(ta));
+}
+
+#[tokio::test]
+async fn a_restart_onto_a_held_radio_is_a_conflict_and_changes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let node = open(dir.path(), &[Radio::new(RADIO)]).await;
+    let (ta, tb) = (band(100_000_000, 48_000), band(433_000_000, 48_000));
+    let a = started(&node, start(ta, &[])).await;
+    node.job_stop(&a).await.unwrap();
+    let b = started(&node, start(tb, &[])).await;
+    match within(node.apply(restart(&a, &[]))).await {
+        Err(OpError::Conflict {
+            holders, options, ..
+        }) => {
+            assert_eq!(holders.len(), 1, "{holders:?}");
+            assert!(
+                options.contains(&format!("retry with replace: [{}]", b.0)),
+                "{options:?}"
+            );
+        }
+        other => panic!("expected a conflict, got {other:?}"),
+    }
+    assert_eq!(record(&node, &a).state, JobState::Stopped);
+    assert_eq!(record(&node, &b).state, JobState::Running);
+    assert_eq!(source(&node).await.holders, vec![b]);
+}
+
+#[tokio::test]
+async fn a_restart_beside_an_identical_running_job_is_a_duplicate_naming_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let node = open(dir.path(), &[Radio::new(RADIO)]).await;
+    let t = band(100_000_000, 48_000);
+    let a = started(&node, start(t, &[])).await;
+    node.job_stop(&a).await.unwrap();
+    let b = started(&node, start(t, &[])).await;
+    match within(node.apply(restart(&a, &[]))).await {
+        Err(OpError::Duplicate { job, message }) => {
+            assert_eq!(job, b);
+            assert_eq!(
+                message,
+                format!(
+                    "an identical passthrough already runs on {RADIO} at 100000000/48000 Hz as job {}",
+                    b.0
+                )
+            );
+        }
+        other => panic!("expected a duplicate, got {other:?}"),
+    }
+    assert_eq!(record(&node, &a).state, JobState::Stopped);
+    // Naming it in `replace` makes room: it is no duplicate once it stops.
+    assert_eq!(started(&node, restart(&a, &[&b])).await, a);
+    assert_eq!(record(&node, &b).state, JobState::Stopped);
+    assert_eq!(source(&node).await.holders, vec![a]);
+}
+
+#[tokio::test]
+async fn a_restarted_job_resumes_after_a_node_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = {
+        let node = open(dir.path(), &[Radio::new(RADIO)]).await;
+        let a = started(&node, start(band(100_000_000, 48_000), &[])).await;
+        node.job_stop(&a).await.unwrap();
+        started(&node, restart(&a, &[])).await
+    };
+    let node = open(dir.path(), &[Radio::new(RADIO)]).await;
+    assert_eq!(record(&node, &a).state, JobState::Running);
+    assert_eq!(source(&node).await.holders, vec![a]);
+}

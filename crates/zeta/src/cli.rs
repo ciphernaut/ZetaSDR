@@ -1628,6 +1628,14 @@ pub enum JobCmd {
     },
     /// Stop a job
     Stop(JobArg),
+    /// Run a stopped or failed job again under its id
+    Restart {
+        /// The stopped or failed job (an id from `job list`)
+        #[arg(long, value_name = "ID")]
+        job: String,
+        #[command(flatten)]
+        replace: ReplaceArg,
+    },
     /// Show a job's context
     Context(JobArg),
 }
@@ -2069,6 +2077,7 @@ impl Command {
                     | JobCmd::Attach { .. }
                     | JobCmd::Retune { .. }
                     | JobCmd::Stop(_)
+                    | JobCmd::Restart { .. }
             ) | Command::Graph(GraphCmd::Put { .. } | GraphCmd::Start { .. })
                 | Command::Plan(PlanCmd::Start { .. })
                 | Command::Set(SetCmd::Start { .. } | SetCmd::Stop { .. })
@@ -2286,6 +2295,10 @@ impl Command {
             },
             Command::Job(JobCmd::List { all }) => Op::JobList { all },
             Command::Job(JobCmd::Stop(a)) => Op::JobStop { job: job(a) },
+            Command::Job(JobCmd::Restart { job, replace }) => Op::JobRestart {
+                job: JobId(job),
+                replace: replace.into_ids(),
+            },
             Command::Job(JobCmd::Context(a)) => Op::JobContext { job: job(a) },
             Command::Iq(IqCmd::Read(s)) => Op::IqRead {
                 selection: s.into(),

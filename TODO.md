@@ -268,12 +268,10 @@ From the operator, after running a set across several radios:
 
 ## Jobs: restart a stopped or failed job (2026-12-05)
 
-From the operator: "can we add a 'restart' option to 'stopped' jobs?" Today a finished row in the Jobs pane offers only its Graph (`agent.js`, the `finished` branch of the row render), so running the job again means rebuilding its start by hand. The node already keeps everything a restart needs. The kept record (`JobRecord`: kind, graph, source, tuning, handler, `audio_policy`, `speech_level`, `input`, `stream`) stays until the history prune (`JOB_HISTORY_MAX`, 50). The relaunch path a node restart and a source heal use (`node/recover.rs`, `resolve_for_relaunch`, `rehandle`) already runs a record again. Suggested shape:
-- **An op `job_restart { job, replace }`** relaunches the record under the source's gate, exactly as a resume does: the built-in kind is re-expanded at the current capture rate, and the handler is chosen again by the mode's policy. A lease that doesn't fit is the same `conflict` as `job_start`, with `replace` to stop the holders. A failed job is offered it as well as a stopped one (a faulted source, a conflict, a program now installed).
-- **Same id or a new one:** the same id keeps the job's colour, its transcripts and its subject group, as a resume does. A new id keeps the history honest. This is the operator's call; same id is the suggestion.
-- **Refused, with a reason:** an owned record (a watch's child: dropped on stop anyway), a replay (never resumes), a page-own elastic spectrum or AUTO scan (the page starts its own), and an attached job whose input is not running (`input <id> is not running`). Restarting an input does not restart its riders; the row's menu offers them again.
-- **Surfaces:** a Restart button beside Graph on a finished row, `zeta job restart <id>`, and the MCP and agent tool through the op set. The agent's allowance treats it as a `job_start`. Add the op's note in `operating_guide.rs` and regenerate the guides.
-- **Size:** S feature (about 400k tokens): the op and a node test per refusal, the button and one UI scenario, the CLI verb.
+From the operator: "can we add a 'restart' option to 'stopped' jobs?" Built the same day, with the operator's ruling that a restart keeps the job's id: `job_restart { job, replace }` (`node/restart.rs`), `zeta job restart`, and a Restart button on a finished row of the Jobs pane. Left:
+- **The button goes with the row.** A finished row is listed for `finished_rows_s` (60 s by default), while the node keeps the last 50 ended jobs, so an older job is restarted only from the CLI or the agent. A "show ended jobs" switch in the pane would reach the rest.
+- **Restarting an input does not restart its riders.** An attached job that ended with its input keeps its own Restart, which works once the input runs.
+- **Untested refusals.** The node tests cover a stopped, a failed, a replaced, a conflicting and a duplicate restart. The refusals of an owned job, a replay, a `packets` capture and a `choose` are not tested.
 
 ## UI: a selected job lit on the waterfall
 

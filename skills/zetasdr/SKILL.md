@@ -1200,6 +1200,27 @@ Stopping a job is the operator's decision: never `job_stop` a job the request di
 
 Through `ask` any other stop needs the run to allow stops, else it is refused as `not_allowed`: report that, do not retry. A job a running controller started (its `owner`: a watch's identify run or its trial) is refused naming the owner: `job <id> is run by <kind> <owner>: stop that job`. It ends with its owner.
 
+### job_restart
+
+Run a stopped or failed job again under its id, from the record `job_list` keeps of it. It keeps its id, so its colour on the page, its transcripts and its Send to group carry on. It is launched as a node restart resumes a job. A handler the policy chose is chosen again, and the graph is expanded again for the capture it gets. The result is the job's id.
+
+`replace` works as on `job_start`. A held source is a `conflict` naming the holders, and an identical job already running is a `duplicate` naming it. A restart that fails changes nothing: the job stays as it ended.
+
+These are refused:
+- a running job, or a job a `watch` or an `identify` started;
+- a `packets` capture (attach again), a `choose`, or a replay (decode the capture again);
+- an attached job whose input is not running;
+- a `replace` on a job that holds no radio.
+
+- job: string; an id from `job list`
+- replace: array; ids from `job list` (strings), `[]` for none
+
+JSON: `{"op":"job_restart","job":"<id>","replace":[]}`
+
+CLI: `zeta job restart --job <id>`
+
+Use it when the operator asks to run a stopped or failed job again. The job keeps its id, so its transcripts and its colour carry on. Prefer it to a fresh `job_start` of the same band. Read a failed job's reason first: a restart into the same fault fails the same way. A `conflict` or a `duplicate` leaves the job as it ended; `replace` works as on `job_start`, under the same allowance.
+
 ### jobs_stop
 
 Stop every running job that matches all the filters given, in one operation: `source`, `kind` and `plan`. Each is `null` for any, and all three `null` is every job. A job matches `plan` when its centre lies on one of that plan's channels; with `group`, on one of that group's channels. A job on no radio (`graph_start`, `bits_start`, a mix) never matches a `plan`.

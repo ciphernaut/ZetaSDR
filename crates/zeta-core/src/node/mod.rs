@@ -23,6 +23,7 @@ pub use origin::{
 mod persist;
 mod propose;
 mod recover;
+mod restart;
 mod retune;
 mod scan;
 mod self_sweep;
@@ -219,6 +220,10 @@ pub enum NodeError {
     /// A built-in job's graph could not be re-expanded for its leased capture's rate.
     #[error("{0}")]
     Expand(OpError),
+    /// A `job_restart` found an identical rigid job running: `job`, in `job_start`'s
+    /// words.
+    #[error("{message}")]
+    Duplicate { message: String, job: JobId },
     /// An elastic job's relaunch found it stopped meanwhile; it stays stopped.
     #[error("job {} was stopped", .0.0)]
     Stopped(JobId),

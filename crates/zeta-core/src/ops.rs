@@ -940,6 +940,26 @@ pub enum Op {
     JobStop {
         job: JobId,
     },
+    /// Run a stopped or failed job again under its id, from the record `job_list` keeps
+    /// of it. It keeps its id, so its colour on the page, its transcripts and its Send to
+    /// group carry on. It is launched as a node restart resumes a job. A handler the
+    /// policy chose is chosen again, and the graph is expanded again for the capture it
+    /// gets. The result is the job's id.
+    ///
+    /// `replace` works as on `job_start`. A held source is a `conflict` naming the
+    /// holders, and an identical job already running is a `duplicate` naming it. A
+    /// restart that fails changes nothing: the job stays as it ended.
+    ///
+    /// These are refused:
+    /// - a running job, or a job a `watch` or an `identify` started;
+    /// - a `packets` capture (attach again), a `choose`, or a replay (decode the capture
+    ///   again);
+    /// - an attached job whose input is not running;
+    /// - a `replace` on a job that holds no radio.
+    JobRestart {
+        job: JobId,
+        replace: Vec<JobId>,
+    },
     /// Stop every running job that matches all the filters given, in one operation:
     /// `source`, `kind` and `plan`. Each is `null` for any, and all three `null` is every
     /// job. A job matches `plan` when its centre lies on one of that plan's channels; with
@@ -4913,6 +4933,7 @@ impl Op {
             Op::PlanStart { .. } => "plan_start",
             Op::JobList { .. } => "job_list",
             Op::JobStop { .. } => "job_stop",
+            Op::JobRestart { .. } => "job_restart",
             Op::JobsStop { .. } => "jobs_stop",
             Op::JobContext { .. } => "job_context",
             Op::IqRead { .. } => "iq_read",
@@ -5587,6 +5608,7 @@ fn node_error(node: &Node, e: NodeError) -> OpError {
         | NodeError::NoPacketStream(..)
         | NodeError::NoChannelStream(_)) => other(e),
         NodeError::Expand(e) => e,
+        NodeError::Duplicate { message, job } => OpError::Duplicate { message, job },
         NodeError::Other(message) => OpError::Other { message },
         e @ (NodeError::Io(_) | NodeError::DuplicateSource(_) | NodeError::Stopped(_)) => other(e),
     }
@@ -7147,6 +7169,11 @@ pub(crate) async fn apply(node: &Node, op: Op, transport: &str) -> Result<OpResu
                 .map(|()| OpResult::Ok)
                 .map_err(|e| node_error(node, e)),
         },
+        Op::JobRestart { job, replace } => node
+            .job_restart(&job, &replace)
+            .await
+            .map(|()| OpResult::Job(job))
+            .map_err(|e| node_error(node, e)),
         Op::JobsStop {
             source,
             kind,

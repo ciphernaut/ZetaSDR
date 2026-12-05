@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- A stopped or failed job runs again under its id: `job_restart`, `zeta job restart`, and a
+  Restart button on its row in the Jobs pane.
+
 ## 0.3.0 - 2026-12-05
 
 - Alternative handlers: a mode may be decoded by more than its row's own decoder. A handler

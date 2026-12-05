@@ -837,6 +837,7 @@ async function applyOp(op, { errors = false, retry = null } = {}) {
 const REPLACEABLE = new Set([
   "job_start",
   "job_retune",
+  "job_restart",
   "source_ensure",
   "source_pin",
   "source_measure",
@@ -1617,6 +1618,7 @@ function start(api) {
     onPlay: toggleAudio,
     onTranscribe: (job, { role = null } = {}) => applyOp(attachOp(job.id, role)),
     onGraph: (job) => showGraph(api, job.id),
+    onRestart: (job) => applyOp({ op: "job_restart", job: job.id, replace: [] }),
     onMore: (job, x, y, role) => state.menu?.openOutline(job, x, y, role),
     onOrigins: (job) => askOrigins(job.id),
     playing: (id) => !!state.audio && state.audio.jobId === id,
