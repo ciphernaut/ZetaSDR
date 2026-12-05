@@ -125,7 +125,7 @@ From the operator, 2026-11-24, after UAT 47.5. Not planned. Gist: wide captures 
 
 ## Cleanup: the rounds of small debts
 
-`docs/superpowers/plans/2026-11-17-cleanup-spike.md` sorts the sections below by size into rounds: Round 0 (the XS sweep), node and worker fixes, small features, the page, and the deferred review minors. A section stays here until its item lands.
+`docs/superpowers/plans/2026-11-17-cleanup-spike.md` sorts the sections below by size into rounds: Round 0 (the XS sweep), node and worker fixes, small features, the page, and the deferred review minors. A section stays here until its item lands. Round 4 (`docs/superpowers/plans/2026-12-06-cleanup-round-4.md`, the operator's pick of 2026-12-06) takes fourteen of the quickest: a lockfile, a speech error, five test flakes, a read-only burst store, learned rows on supersede, two modes fixes, a runner-up quirk and a page op timeout.
 
 ## Left from cleanup round 2 (2026-11-18)
 
