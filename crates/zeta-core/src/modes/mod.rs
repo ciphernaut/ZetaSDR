@@ -85,8 +85,8 @@ pub struct LoadedMode {
     pub state: ModeState,
     /// Why the row is not ready (`<field>: <error>` for a broken one); `null` when ready.
     /// A row with no decoder of its own is never ready itself: [`NO_DECODER_REASON`],
-    /// then `; <id>: <reason>` for each handler file's handler of it in order, kept up
-    /// to date as each handler's probe answer is recorded.
+    /// then `; <id>: <reason>` for each handler file's handler of it that is not ready, in
+    /// order, kept up to date as each handler's probe answer is recorded.
     #[schemars(required, schema_with = "crate::types::nullable::<String>")]
     #[serde(deserialize_with = "nullable")]
     pub reason: Option<String>,
@@ -1230,17 +1230,17 @@ fn own_handler(m: &LoadedMode) -> ModeHandler {
 
 /// The reason of `m`, a row with no decoder of its own that is not broken, from its
 /// handlers as they stand: [`NO_DECODER_REASON`], then `; <id>: <reason>` for each
-/// handler file's handler in order (its state's word when it has no reason). Called each
-/// time a handler's answer changes, so the probe's missing program is in it; any other
-/// row is left as it is.
+/// handler file's handler that is not ready, in order (its state's word when it has no
+/// reason). Called each time a handler's answer changes, so the probe's missing program
+/// is in it; any other row is left as it is.
 fn no_decoder_reason(m: &mut LoadedMode) {
     if m.has_decoder() || m.state == ModeState::Broken {
         return;
     }
     let mut reason = NO_DECODER_REASON.to_string();
-    for h in m.listed_handlers() {
+    for h in m.listed_handlers().filter(|h| h.state != ModeState::Ready) {
         let why = h.reason.as_deref().unwrap_or(match h.state {
-            ModeState::Ready => "ready",
+            ModeState::Ready => unreachable!("a ready handler is skipped"),
             ModeState::Broken => "broken",
             ModeState::Unavailable => "unavailable",
         });
@@ -1431,5 +1431,34 @@ mod tests {
         let h = modes.handler(mode, alt).unwrap();
         assert_eq!(h.state, ModeState::Unavailable);
         assert_eq!(h.reason.as_deref(), Some("alt-rx: missing"));
+    }
+
+    /// A row with no decoder of its own names, in its reason, only the handlers that are
+    /// not ready: one that is ready does not appear as `<id>: ready`.
+    #[test]
+    fn a_decoder_less_row_with_one_handler_ready_names_only_the_missing_one() {
+        let stages = crate::stage::StageRegistry::new();
+        let file = serde_json::json!({
+            "id": "alt", "name": "Alt", "programs": ["alt-rx"],
+            "install": {"url": "https://example.invalid"},
+            "modes": {"zwave_decode": {
+                "args": [],
+                "input": {"stream": "iq", "format": "cs16", "rate_hz": 2400000, "via": "stdin"},
+                "output": {"via": "stdout", "parser": "json_lines"}
+            }}
+        })
+        .to_string();
+        let other = file.replace("\"alt\"", "\"ready\"");
+        let mut modes = ModeRegistry::load_handler_texts(
+            &stages,
+            &[("alt.json", &file), ("ready.json", &other)],
+        );
+        let mode = "zwave_decode";
+        assert!(!modes.get(mode).unwrap().has_decoder());
+        modes.set_handler_program(mode, "ready", Some("/opt/alt-rx".into()), None);
+        modes.set_handler_program(mode, "alt", None, Some("alt-rx: missing".into()));
+        let reason = modes.get(mode).unwrap().reason.clone().unwrap();
+        assert_eq!(reason, format!("{NO_DECODER_REASON}; alt: alt-rx: missing"));
+        assert!(!reason.contains(": ready"), "{reason}");
     }
 }
