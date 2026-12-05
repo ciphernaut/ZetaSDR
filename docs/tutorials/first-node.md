@@ -34,8 +34,8 @@ external decoders it found. The blocks below leave those lines out, and trim the
    A="--state-dir scratch/state --source-file remote=$REC"
    ```
 
-   The recording is a synthesised key-fob signal at 433.92 MHz, an on-off keyed remote with an invented
-   code. Nothing prints. A file source plays the recording in real time and loops it.
+   The recording is a synthesised key-fob signal at 433.92 MHz: an EV1527-style on-off keyed remote
+   with an invented code. The `gen_ook` example wrote it. Nothing prints. A file source plays the recording in real time and loops it.
 
 3. List the sources.
 

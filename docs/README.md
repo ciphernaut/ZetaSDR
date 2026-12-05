@@ -42,7 +42,7 @@ Start with the [README](../README.md) and the tutorial. [SUMMARY.md](SUMMARY.md)
 - [Themes](reference/themes.md): the web page's themes, and how to write one.
 - [The KiwiSDR waterfall stream](reference/kiwi-waterfall.md): the KiwiSDR `W/F` waterfall stream as the server's source has it.
 - [Handler MPEG transport output](reference/handler-mpegts.md): the transport stream a handler hands back.
-- [Licensing](reference/licensing.md): the project's licence, what is bundled and how GPL decoders are kept apart.
+- [Licensing](reference/licensing.md): the project's licence, what is bundled, how GPL decoders are kept apart, the credits and the legal notice.
 - [handlers/README.md](../handlers/README.md): the handler file format.
 - [sets/README.md](../sets/README.md): the set file format, which names a daily setup's jobs by radio role.
 - [registers/README.md](../registers/README.md): the queries the node asks a licence register, as data.

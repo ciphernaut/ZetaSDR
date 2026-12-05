@@ -1,6 +1,7 @@
 # Licensing
 
-This page states the project's licence, what is bundled with it and how GPL decoders are kept apart.
+This page states the project's licence, what it bundles and how GPL decoders are kept apart. It
+also credits the programs the node runs, and gives the legal notice.
 
 ## The project
 
@@ -50,3 +51,53 @@ patch and the build are the operator's, kept with the wrapper, and nothing of it
 repository.
 
 The licence of future FPGA gateware, models and datasets is not set yet.
+
+## Credits
+
+Several decoders are other people's programs, which the node runs when you have installed them
+and never ships:
+
+| Program | Runs |
+|---|---|
+| [OnAir](https://on-air.dev) by Kristijonas Adomaitis, through [onair-rx](https://github.com/ciphernaut/onair-rx) | An alternative handler for most modes, which a node's handler policy can put first. The only handler for TETRA, GSM-R, LTE, DVB-S and the short-range rows such as Bluetooth LE, Zigbee and LoRaWAN. |
+| dump1090 (or readsb) | ADS-B |
+| The rs1729 sonde decoders (`rs41mod`, `dfm09mod`, `m20mod`) | Radiosondes |
+| dumphfdl | HFDL |
+| dumpvdl2 | VDL Mode 2 |
+| multimon-ng | FLEX pagers |
+| Codec 2's `c2dec` | M17 speech |
+| mbelib-neo, through `zeta-mbe` | P25 and DMR speech |
+| SDRangel's DVB receiver, through `dvbt-rx` | DVB-T |
+| FFmpeg | The pictures and sound of video rows |
+
+[NOTICE](../../NOTICE) lists each program with its source. It also acknowledges the open decoders
+and public descriptions that the in-crate code follows or was checked against:
+
+- OP25, DSD and SDRangel;
+- kiwiclient;
+- the radiosonde notes of bazjo and Project Horus;
+- the M17 specification;
+- Dire Wolf.
+
+## Legal notice
+
+The node has decoders for public protocols: APRS, AIS, radiosondes, ADS-B, ACARS, HFDL, VDL2 and
+RDS. It also decodes POCSAG and FLEX pagers, and M17, P25 phase 1 and DMR digital voice.
+
+> [!CAUTION]
+> Having a decoder is not permission to use it. Whether you can receive and decode a given
+> transmission where you are, pager traffic in particular, depends on your local law. That is
+> your responsibility, and nothing here is legal advice.
+
+- The pager mode rows (`pocsag_decode`, `flex_decode`) and the P25 and DMR mode rows are marked
+  `access: restricted`. A later access control can gate their events on the mark. Nothing gates
+  on it yet.
+- For an unknown third-party signal, the agent's playbook ends at a report. The agent measures
+  and classifies the signal, captures a few bursts, and names who the licence register says
+  transmits there. It does not set out to recover the content.
+- The node sends nothing to outside services you have not configured.
+  [What the node sends outside](../how-to/secure-a-node.md#what-the-node-sends-outside) lists
+  each service, such as the map's tile server and SondeHub.
+- P25 and DMR speech needs a patented vocoder that this project does not ship.
+  [Build the vocoder](../how-to/build-the-vocoder.md) says how to build one on your own machine,
+  and what that leaves to you.

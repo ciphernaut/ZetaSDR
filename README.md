@@ -1,179 +1,86 @@
 # ZetaSDR
 
-ZetaSDR is an agentic SDR runtime. One node process owns your radios (a SoapySDR device such as a
-HackRF or a USRP B210, a KiwiSDR across the internet, a SigMF recording, another node's radio),
-keeps a live picture of the spectrum and offers "what is there, what is it, decode it" as a small
-set of typed operations. The same operations are reached from the `zeta` CLI, an
-authenticated HTTP and websocket API, a web page the node serves (waterfall, jobs, map,
-transcripts), an MCP server, and an agent that lets a local LLM call them. Every job is a graph of
-stages: channelisers, NBFM/WFM/AM/SSB demodulators, decoders (APRS on 2 m with positions on the map, AIS, radiosondes, ADS-B,
-then RDS, ACARS, HFDL and VDL2, POCSAG and FLEX pagers, M17, P25 phase 1 and DMR digital voice, and analog video watched live as a picture), measurement and classification, a band watch that identifies
-what appears and can decode every channel of a span, named sets of jobs (airband, pagers), burst capture, transcription and a mix of every talking channel. It is for the
-radio amateur who wants the radio to do the fiddly work (hear what is on 2 m and 70 cm, track a
-radiosonde, see the aircraft overhead), and for an agent that needs operations it can call rather
-than a GUI to click. UHF CB and pager channels use the same machinery.
+ZetaSDR is a software-defined radio (SDR) node that people and agents drive through one set of
+typed operations. A node owns your sources and keeps a live picture of the spectrum. It answers
+three questions: what is there, what is it, and what does it say. You reach these operations
+from the `zeta` CLI, the web page, an HTTP and websocket API, an MCP server or the node's LLM
+agent. ZetaSDR is for the radio amateur who wants the radio to do the fiddly work. It is
+also for an agent that needs operations to call, not a GUI to click.
 
-![A ZetaSDR node, who asks it, what it calls and where its signal comes from](docs/diagrams/overview.svg)
+![ZetaSDR at a glance: the web page, the CLI and an MCP agent ask a node for operations; the node calls an LLM, a speech service and a licence register, reads radios, KiwiSDRs and other nodes, and runs decoder programs beside it](docs/diagrams/overview.svg)
 
-The figure is the short version. The mud map adds every wire and the flag that sets it up, and
-says which pieces can run on another host:
+The [mud map](docs/diagrams/mudmap.svg) adds every wire and the flag that sets it up. The
+[architecture map](docs/diagrams/architecture.svg) shows every crate.
 
-![What plugs into a node, over which wire and by which flag, and which pieces may run on another host](docs/diagrams/mudmap.svg)
+## What it does
 
-[The architecture map](docs/diagrams/architecture.svg) shows every crate. Each map has notes
-beside it, in [architecture.html](docs/diagrams/architecture.html) and
-[mudmap.html](docs/diagrams/mudmap.html) (open the file locally).
+- **Shares each source between jobs.** A source is a radio, a KiwiSDR, a recording or another
+  node's source. Leases decide which job can retune it. See
+  [Sources and leases](docs/concepts/sources-and-leases.md).
+- **Runs each job as a graph of stages.** The stages channelise, demodulate, decode, measure,
+  classify and transcribe. See [Jobs and stages](docs/concepts/jobs-and-stages.md).
+- **Decodes modes that are data, not code.** Each mode has one or more handlers: its own decoder,
+  an external program, or both. [Modes](docs/reference/modes.md) lists every decoder, and
+  [Modes and handlers](docs/concepts/modes-and-handlers.md) explains them.
+- **Names the signals it finds.** It measures a signal, compares it with what it knows and tries
+  the decoders that fit. A watch keeps a decoder on each new signal in a band. See
+  [Identifying signals](docs/concepts/identifying-signals.md).
+- **Keeps going when a radio fails.** A worker process owns each SoapySDR radio, and the node
+  relaunches the failed jobs when the radio comes back. See
+  [The radio worker](docs/concepts/radio-worker.md).
 
-## Status
+## Quick start
 
-Version 0.2.0, for Linux. It is pre-1.0: operations and their fields may still change between
-releases, and both ends of a federated link should run the same version. The decoders are tested
-against synthesised signals; the few real recordings they were also checked on are not published.
-Feedback is very welcome; at this stage contributions come as gists, not pull requests (see
-[CONTRIBUTING.md](CONTRIBUTING.md)).
-
-## Quick start without a radio
-
-You need Rust (the toolchain is pinned in `rust-toolchain.toml`; `rustup` fetches it) and a C
-compiler. A release build takes a few minutes the first time.
+You need Rust and a C compiler ([Install a node](docs/how-to/install.md)), but no radio. These
+commands build the node, write a test recording and decode the APRS packet in it:
 
 ```bash
 git clone https://github.com/ciphernaut/ZetaSDR
 cd ZetaSDR
 cargo build --release -p zeta
-```
-
-Play a recording as a source. The repository carries a short synthesised capture of a 433.92 MHz
-key fob (an EV1527-style on-off keyed remote with an invented code, written by the `gen_ook`
-example); a file source plays in real time and loops.
-
-```bash
-Z=./target/release/zeta
-REC=crates/zeta-dsp/tests/data/ook-ev1527-synth-1.sigmf-meta
-A="--state-dir scratch/state --source-file remote=$REC"
-$Z $A source list
-$Z $A job start --kind measure --source remote --center-hz 433920000 --bandwidth-hz 50000 --then-tail 1,3000
-$Z $A classify --source remote --start-ns 1767225600100000000 --end-ns 1767225601100000000 \
-    --center-hz 433920000 --bandwidth-hz 50000
-```
-
-Each command opens the node, applies one operation, prints JSON and exits. `job start ...
---then-tail 1,3000` starts a `measure` job, waits for its first event and stops it: a 30 kHz wide
-signal about 40 dB over the noise, labelled `ook` at about 3190 Bd, with its burst timing.
-`classify` runs over a span of the source's ring (a recording's clock starts at its
-`core:datetime`, so the span is a second just after 2026-01-01T00:00:00.1Z, in nanoseconds since
-the UNIX epoch). It adds catalogue names that fit the band ("ISM Device (433 MHz EU)" among them)
-and lists the decoders it tried under `tried`; none proved, so it names no protocol.
-
-A decode needs a signal the node has a decoder for. The test fixtures include a synthesised APRS
-packet:
-
-```bash
 cargo run --release -q -p zeta-dsp --features test-fixtures --example gen_aprs -- scratch/fx
-$Z --state-dir scratch/state --source-file aprs=scratch/fx/aprs.sigmf-meta job start \
+./target/release/zeta --state-dir scratch/state --source-file aprs=scratch/fx/aprs.sigmf-meta job start \
     --kind aprs_decode --source aprs --center-hz 144800000 --bandwidth-hz 12500 --then-tail 1,5000
 ```
 
-The frame printed is one AX.25 packet from `VK3ABC`, its FCS checked.
-
-Now run the node and open the page. `zeta serve` keeps jobs running until Ctrl-C and needs a
-secret for its API:
-
-```bash
-export ZETA_SECRET=change-me-to-a-long-secret
-$Z $A --source-file aprs=scratch/fx/aprs.sigmf-meta serve --listen 127.0.0.1:7979
-```
-
-Open <http://127.0.0.1:7979/ui/>, paste the secret, and pick a source tab to see its waterfall. In
-a second terminal, send operations to the running node; the page shows each one as it is applied:
-
-```bash
-export ZETA_NODE=http://127.0.0.1:7979 ZETA_SECRET=change-me-to-a-long-secret
-./target/release/zeta job start --kind measure --source remote --center-hz 433920000 --bandwidth-hz 50000
-./target/release/zeta job list
-```
-
-The measurement appears as a label on the waterfall. Drag across the waterfall to select a band
-and ask "What is this?", or stop the job from its row.
-
-## With a radio
-
-Local SDR hardware goes through SoapySDR. It links a C library, so it is behind a compiler flag
-rather than a cargo feature:
-
-```bash
-sudo apt install libsoapysdr-dev soapysdr-module-hackrf    # or the module for your device
-RUSTFLAGS="--cfg soapy" cargo build --release -p zeta
-./target/release/zeta soapy find
-./target/release/zeta --source-soapy hackrf=driver=hackrf,gain=32 source list
-```
-
-The device runs in a worker process the node supervises, so an unplugged cable or a driver crash
-faults the source and the node waits for it to come back. The worker hands its samples to the node through a shared-memory ring, so control never queues behind IQ. At open it probes the device's rates and caps the source at the highest one it streams cleanly (`max_rate_hz=N` in the arguments sets a cap by hand). With no hardware at all, a KiwiSDR
-receiver gives 12 kHz of HF (0-30 MHz) over the network (put a receiver you may use in place of
-`kiwisdr.example`):
-
-```bash
-./target/release/zeta --source-kiwi kiwi0=kiwisdr.example:8073 job start --kind measure \
-  --source kiwi0 --center-hz 7100000 --bandwidth-hz 10000 --then-tail 2,5000
-```
-
-Pass the same `--source-*` flags on every command, `serve` included. A source's pin and gain persist;
-the source itself is named on the command line.
-[Sources](docs/reference/sources.md) covers the gain, frequency correction and sample rates.
-[Federate two nodes](docs/how-to/federate-two-nodes.md) covers a radio on another host, such as a
-Raspberry Pi at the antenna.
-
-To let an LLM drive the node, `zeta ask "what sources are there?"` talks to any OpenAI-compatible
-endpoint (`--llm-url`, `--llm-model`), and `zeta-mcp` offers every operation as an MCP tool; see
-[Transports](docs/reference/transports.md).
+The last command prints one event: an AX.25 packet from `VK3ABC`, with a good checksum. Continue
+with [Your first node](docs/tutorials/first-node.md), which measures a signal and opens the web page.
 
 ## Documentation
 
-[docs/README.md](docs/README.md) lists every document. The main ones:
+| Section | Read it to | Start with |
+|---|---|---|
+| [Tutorials](docs/README.md#tutorials) | learn by doing | [Your first node](docs/tutorials/first-node.md) |
+| [How-to](docs/README.md#how-to) | do one task | [Attach a radio](docs/how-to/attach-a-radio.md) |
+| [Recipes](docs/README.md#recipes) | repeat a known setup | [Decode APRS on 2 m](docs/how-to/decode-aprs-on-2-m.md) |
+| [Reference](docs/README.md#reference) | look up a fact | [Glossary](docs/reference/glossary.md) |
+| [Concepts](docs/README.md#concepts) | see how it works | [Sources and leases](docs/concepts/sources-and-leases.md) |
 
-- [Your first node](docs/tutorials/first-node.md): a tutorial on test recordings.
-- The [how-to pages](docs/SUMMARY.md#how-to), the [reference](docs/SUMMARY.md#reference) and the
-  [concepts](docs/SUMMARY.md#concepts): every page by type, listed in [SUMMARY.md](docs/SUMMARY.md).
-- [OPERATING.md](OPERATING.md): every operation with its fields, and the field craft an agent (or a
-  person) needs to operate well. It is generated from the operation schema.
-- [The recipes](docs/how-to/recipes.md): named job setups (airband data links as a set, UHF CB with
-  transcription, a radiosonde watch) as the operations to send.
-- [docs/reference/speech-backends.md](docs/reference/speech-backends.md) for transcription, [docs/reference/themes.md](docs/reference/themes.md) for page
-  themes.
+[docs/README.md](docs/README.md) lists every page. [OPERATING.md](OPERATING.md) lists every
+operation and its fields, for an agent or a person. It is generated from the operation schema.
 
-## Legal
+## Status
 
-The node has decoders for public protocols: APRS, AIS, radiosondes, ADS-B, ACARS, HFDL, VDL2, RDS, POCSAG and FLEX pagers, and M17, P25 phase 1 and DMR digital voice.
-Having a decoder is not permission to use it. Whether you may receive and decode a given
-transmission where you are, pager traffic in particular, depends on your local law and is your
-responsibility; nothing here is legal advice. Pager rows (`pocsag_decode`, `flex_decode`) and the P25 and DMR rows are marked
-`access: restricted` so a later access control can gate their events; nothing gates on it yet. For an unknown third-party signal the agent's
-playbook stops at measuring and classifying it, capturing a few bursts and reporting who the
-licence register says transmits there; it does not set out to recover the content. The node sends
-nothing to outside services you have not configured (the page's map fetches its tiles from the provider you pick, OpenStreetMap by default,
-while the browser is online), and radiosonde telemetry goes to SondeHub only with a callsign you
-give.
+Version 0.2.0, for Linux. ZetaSDR is pre-1.0, so operations and their fields can change between
+releases. The decoders are tested against synthesised signals. The few real recordings they were
+also checked on are not published.
 
-ZetaSDR is licensed under the Apache License 2.0 ([LICENSE](LICENSE)). It bundles a signal
-catalogue, a map library and fonts under their own licences, listed in [NOTICE](NOTICE);
-[docs/reference/licensing.md](docs/reference/licensing.md) says why Apache-2.0 and how GPL decoders are kept apart.
+## Contributing
 
-Several decoders are other people's programs, which the node runs when you have installed them
-and never ships: [OnAir](https://on-air.dev) by Kristijonas Adomaitis, through
-[onair-rx](https://github.com/ciphernaut/onair-rx) (an alternative handler for most of the modes above,
-which a node's handler policy can put first, and the only one for TETRA, GSM-R, LTE, DVB-S and the short-range rows such as Bluetooth LE,
-Zigbee and LoRaWAN), dump1090, the rs1729 sonde decoders, dumphfdl, dumpvdl2, multimon-ng,
-Codec 2's `c2dec`, mbelib-neo (through `zeta-mbe`), SDRangel's DVB receiver (through `dvbt-rx`)
-and FFmpeg. [NOTICE](NOTICE) lists each with its source, and acknowledges the open decoders and
-public descriptions the in-crate code was written from or checked against (OP25, DSD, SDRangel,
-kiwiclient, the radiosonde notes of bazjo and Project Horus, the M17 specification, Dire Wolf).
+ZetaSDR takes feedback and ideas as issues, and code as gists. Pull requests open after 1.0.0.
+[CONTRIBUTING.md](CONTRIBUTING.md) says how, [ROADMAP.md](ROADMAP.md) says where the project is
+going and [GOVERNANCE.md](GOVERNANCE.md) says who decides. Report security problems as
+[SECURITY.md](SECURITY.md) says.
 
-P25 and DMR speech needs a patented vocoder that this project does not ship; [docs/how-to/build-the-vocoder.md](docs/how-to/build-the-vocoder.md) says how to build one on your own machine and what that leaves to you.
+## Licence and legal
 
-## Feedback and contributions
+ZetaSDR is licensed under the Apache License 2.0 ([LICENSE](LICENSE)). [NOTICE](NOTICE) lists
+what it bundles under other licences. Several decoders are other people's programs, such as
+[OnAir](https://on-air.dev) by Kristijonas Adomaitis and dump1090. The node runs them when you
+install them, and never ships them. [Licensing](docs/reference/licensing.md) credits each one and
+gives the full legal notice.
 
-At this stage ZetaSDR takes feedback and ideas as issues, and code as gists rather than pull
-requests (pull requests open after 1.0.0). [CONTRIBUTING.md](CONTRIBUTING.md) says how, and what
-makes a report useful. [ROADMAP.md](ROADMAP.md) says where the project is going and
-[GOVERNANCE.md](GOVERNANCE.md) who decides. Security problems go to [SECURITY.md](SECURITY.md).
+> [!CAUTION]
+> Having a decoder is not permission to use it. Whether you can receive and decode a given
+> transmission where you are, pager traffic in particular, depends on your local law. That is
+> your responsibility, and nothing here is legal advice.
