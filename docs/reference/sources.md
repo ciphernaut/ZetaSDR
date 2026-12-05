@@ -94,12 +94,9 @@ Taking a source from other jobs, and the node's ops log:
 
 A `conflict` error names the holders and offers `retry with replace: [<ids>]`; `--replace` ids
 must hold that source as rigid leases; naming an elastic job is the error `job <id> does not hold source <src>`, nothing is stopped and it keeps running. Replace is not transactional: if a holder you did not name still conflicts, the jobs you named stay stopped. Elastic jobs are listed under `elastic` in `source list`.
-Every applied op is appended as one JSON line (the op's payload plus `t_ns`) to `<state-dir>/ops.log`
-(a read-only op that succeeds, such as `source list` or `stream tail`, without its result),
-rotated to `ops.log.1` past 8 MiB; `ops tail` reads it and is a usage error with `--node`. A restart
-restores a source's capture (the band bounding its rigid jobs, when the radio can capture it),
-resumes its jobs widest first, elastic after rigid and a scan last (it waits if they hold the radio), and re-expands a built-in graph if the
-capture rate differs from the one recorded (`capture_rate_hz`).
+Every applied op goes to `ops.log`, which `ops tail` reads. A restart restores each source's
+capture, then resumes its jobs in a fixed order. [The state directory](state-directory.md) gives
+the log's fields and the resume order.
 
 ## Pins, gain and the capture
 
@@ -122,9 +119,9 @@ Holding a capture, receive gain and transcripts:
 capture) as a rigid lease `pin:<source id>` that is never a holder and is not named in `--replace`.
 Jobs inside the band run without a retune; a start outside it is a `conflict` whose options include
 `unpin source <id> (source_unpin)` (and "stop one of the holders" only when jobs hold the source).
-The pin is saved in `<state-dir>/sources/<id>.json` and restored first on resume. One-shot
-commands, read-only ones included, restore the pins and the gain of the sources they attach, so
-even a one-shot `source list` tunes a pinned radio. `source unpin` on an unpinned source is an
+The pin is saved in `<state-dir>/sources/<id>.json` and restored before any job resumes
+([the state directory](state-directory.md#what-a-restart-does-in-order) gives the order). One-shot
+commands restore pins too, as [the state directory](state-directory.md#servelock-and-one-shot-commands) says. `source unpin` on an unpinned source is an
 error. `source gain` (the op `source_set_gain { source, gain_db: number | null }`) sets the
 receive gain in dB within the source's range (`source_list.gain` reports `db`, `min_db`,
 `max_db`, `automatic`, `automatic_available`); `--auto` (`gain_db: null`) turns automatic gain
@@ -138,16 +135,9 @@ rate. A capture jobs already hold moves only when asked: `source ensure --widen`
 `widen capture to <W> MHz` button on a held radio) retunes the source to a band that still holds
 every job and restarts each of them on it under its id; `source fit` (the radio tab's "Fit
 capture to jobs") is the way back, narrowing the capture to the jobs again. A resumed channel takes the shared bank (`job_context` names its `channel.path`;
-`source_list.bank` shows `bin_hz` and `consumers`). Every transcript event of an attached
-`transcribe` job is also appended as one JSON line to `<state-dir>/transcripts.log` (`t_ns`, `job`,
-`input`, `source`, `center_hz`, `bandwidth_hz`, `start_ns`, `end_ns`, `text`, `language`,
-`dropped`, `error`; rotated to `transcripts.log.1` past 8 MiB); `transcripts tail` reads it and is a
-usage error with `--node`. Every event of every job on a source (what the source's feed carries:
-every decoded frame, detection or transcript, whether or not a page or a `stream tail` is open; an
-`fft`'s rows stay out) is appended as one JSON line to `<state-dir>/events.log` (`t_ns`, `source`,
-`job`, `channel`, `center_hz`, `bandwidth_hz`, `start_ns`, `end_ns` and the event itself under
-`event`; rotated to `events.log.1` past 32 MiB); `events tail [--job ID] [--source ID]
-[--protocol NAME]` reads it and is a usage error with `--node`.
+`source_list.bank` shows `bin_hz` and `consumers`). Every transcript also goes to `transcripts.log`,
+and every event of every source to `events.log`. `transcripts tail` and `events tail` read them;
+[the state directory](state-directory.md#logs) gives their fields and sizes.
 
 ## Test recording outputs
 

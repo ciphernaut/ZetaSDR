@@ -125,3 +125,11 @@ Line numbers are those of `RECIPES.md` at `ed19b54c`.
 | docs/guide.md#decoder-modes (the run directory paragraph) | docs/reference/transports.md#the-run-directory | kept: flags, modes and cleanup are reference facts, not a concept; Task 9's state-directory page can take it over |
 | docs/guide.md#decoder-modes (the `--themes-dir` sentence) | docs/reference/themes.md#where-themes-live | merged: the themes reference holds the flag and both defaults; the sentence was a seam on a page about modes |
 | docs/guide.md#decoder-modes ("Decoder wave 2 added rows on the same frameworks.") | docs/concepts/modes-and-handlers.md#notes-on-some-modes | dropped: build history; the rows it introduced are each kept under their family |
+
+## Task 9: the state directory
+
+| old | new | fate |
+|---|---|---|
+| docs/guide.md#cli-walkthrough (80-98: `ops.log`, `ops tail` and the resume order) | docs/reference/state-directory.md#logs, docs/reference/state-directory.md#what-a-restart-does-in-order | kept: the state-directory page is their home; docs/reference/sources.md#taking-a-source-from-other-jobs keeps one sentence and a link |
+| docs/guide.md#cli-walkthrough (100-144: the pin's file, one-shots restoring pins, `transcripts.log`, `events.log`) | docs/reference/state-directory.md#logs, docs/reference/state-directory.md#servelock-and-one-shot-commands | kept: docs/reference/sources.md#pins-gain-and-the-capture keeps one sentence and a link for each |
+| docs/guide.md#cli-walkthrough (56-78: `serve.lock` and the mutating one-shots) | docs/reference/state-directory.md#servelock-and-one-shot-commands | kept: the list of commands that exit 2 now follows the code (`Command::mutates` in crates/zeta/src/cli.rs); docs/reference/transports.md#one-shot-commands-and-zeta-serve keeps one sentence and a link |

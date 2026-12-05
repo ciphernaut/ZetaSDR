@@ -1,0 +1,101 @@
+<svg xmlns="http://www.w3.org/2000/svg" class="zs" viewBox="0 0 1240 765" width="1240" height="765" role="img" aria-label="The state directory and a restart. Left: the files and folders of a node&#x27;s state directory, grouped as the node&#x27;s own state, the stores that expire by themselves, the logs and the working files. Right: what zeta serve does when it starts, in order: take serve.lock and load the modes, read the job records, open the stores, restore each source&#x27;s capture policy, input, gain and pin, retune each unpinned source for its rigid jobs, then relaunch the jobs: rigid widest first, elastic, scans, jobs on no source, attached jobs last.">
+<title>The state directory and a restart. Left: the files and folders of a node's state directory, grouped as the node's own state, the stores that expire by themselves, the logs and the working files. Right: what zeta serve does when it starts, in order: take serve.lock and load the modes, read the job records, open the stores, restore each source's capture policy, input, gain and pin, retune each unpinned source for its rigid jobs, then relaunch the jobs: rigid widest first, elastic, scans, jobs on no source, attached jobs last.</title>
+<style>svg.zs{--zs-ink:#1b1f24;--zs-paper:#fbfbf9;--zs-muted:#5a6270;--zs-accent:#0f766e;--zs-planned:#b7791f;--zs-local:#0f766e;--zs-remote:#1d4ed8;--zs-either:#7c3aed;color:var(--zs-ink);fill:currentColor;font-family:Inter, 'Segoe UI', Helvetica, Arial, sans-serif}@media (prefers-color-scheme: dark){svg.zs{--zs-ink:#e6e8ec;--zs-paper:#14171c;--zs-muted:#9aa3b2;--zs-accent:#2dd4bf;--zs-planned:#e0a84a;--zs-local:#2dd4bf;--zs-remote:#7aa2ff;--zs-either:#b794f6;}}</style>
+<rect x="0" y="0" width="1240" height="765" fill="var(--zs-paper)"/>
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="currentColor"/></marker><marker id="arrow-start" viewBox="0 0 10 10" refX="1" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 10 0 L 0 5 L 10 10 z" fill="currentColor"/></marker></defs>
+<text x="30" y="40" font-size="22" text-anchor="start" font-weight="700">The state directory, and what a restart does with it</text>
+<text x="30" y="64" font-size="12.5" text-anchor="start" opacity="0.8">Left: what the directory holds. Right: what zeta serve does with it when it starts, in order.</text>
+<rect x="640" y="84" width="580" height="661" rx="10" fill="currentColor" fill-opacity="0.02" stroke="currentColor" stroke-width="0.8"/>
+<rect x="20" y="84" width="600" height="661" rx="10" fill="currentColor" fill-opacity="0.02" stroke="currentColor" stroke-width="0.8"/>
+<text x="36" y="108" font-size="10.5" text-anchor="start" font-weight="700" opacity="0.7" letter-spacing="0.07em">&lt;STATE-DIR&gt;/, BY DEFAULT ~/.local/state/zetasdr</text>
+<rect x="36" y="122" width="568" height="194" rx="8" fill="var(--zs-accent)" fill-opacity="0.12" stroke="var(--zs-accent)" stroke-width="1.8"/>
+<text x="48" y="142" font-size="11" text-anchor="start" font-weight="700" opacity="0.8">The node's own state: back it up</text>
+<text x="52" y="164" font-size="12" text-anchor="start" font-weight="700">jobs/&lt;id&gt;.json</text>
+<text x="236" y="164" font-size="11.5" text-anchor="start">one record per job: its kind, band, state and context</text>
+<text x="52" y="186" font-size="12" text-anchor="start" font-weight="700">sources/&lt;id&gt;.json</text>
+<text x="236" y="186" font-size="11.5" text-anchor="start">pin, gain, input, capture policy and the measured figures</text>
+<text x="52" y="208" font-size="12" text-anchor="start" font-weight="700">station.json</text>
+<text x="236" y="208" font-size="11.5" text-anchor="start">the station's position</text>
+<text x="52" y="230" font-size="12" text-anchor="start" font-weight="700">handler-policy.json</text>
+<text x="236" y="230" font-size="11.5" text-anchor="start">the handler policy</text>
+<text x="52" y="252" font-size="12" text-anchor="start" font-weight="700">choice-policy.json</text>
+<text x="236" y="252" font-size="11.5" text-anchor="start">the choice policy</text>
+<text x="52" y="274" font-size="12" text-anchor="start" font-weight="700">set-instances/</text>
+<text x="236" y="274" font-size="11.5" text-anchor="start">one file per running set</text>
+<text x="52" y="296" font-size="12" text-anchor="start" font-weight="700">modes-checked.json</text>
+<text x="236" y="296" font-size="11.5" text-anchor="start">when each program row last passed zeta modes check</text>
+<rect x="36" y="328" width="568" height="143" rx="8" fill="currentColor" fill-opacity="0.045" stroke="currentColor" stroke-width="1.2"/>
+<text x="48" y="348" font-size="11" text-anchor="start" font-weight="700" opacity="0.8">Stores that expire by themselves</text>
+<text x="52" y="370" font-size="12" text-anchor="start" font-weight="700">bursts/</text>
+<text x="236" y="370" font-size="11.5" text-anchor="start">stored captures: SigMF pairs and index.json (256 MiB, 7</text>
+<text x="236" y="385" font-size="11.5" text-anchor="start">days)</text>
+<text x="52" y="407" font-size="12" text-anchor="start" font-weight="700">packets/</text>
+<text x="236" y="407" font-size="11.5" text-anchor="start">packet files: pcapng and index.json (4 GiB)</text>
+<text x="52" y="429" font-size="12" text-anchor="start" font-weight="700">signatures/</text>
+<text x="236" y="429" font-size="11.5" text-anchor="start">learned signatures, one file each</text>
+<text x="52" y="451" font-size="12" text-anchor="start" font-weight="700">sessions/</text>
+<text x="236" y="451" font-size="11.5" text-anchor="start">what each exploration job saw; goes with its captures</text>
+<rect x="36" y="483" width="568" height="106" rx="8" fill="currentColor" fill-opacity="0.045" stroke="currentColor" stroke-width="1.2"/>
+<text x="48" y="503" font-size="11" text-anchor="start" font-weight="700" opacity="0.8">Logs: JSON lines, each rotated once to &lt;name&gt;.1</text>
+<text x="52" y="525" font-size="12" text-anchor="start" font-weight="700">ops.log</text>
+<text x="236" y="525" font-size="11.5" text-anchor="start">every applied operation (8 MiB)</text>
+<text x="52" y="547" font-size="12" text-anchor="start" font-weight="700">events.log</text>
+<text x="236" y="547" font-size="11.5" text-anchor="start">every event of every source (32 MiB)</text>
+<text x="52" y="569" font-size="12" text-anchor="start" font-weight="700">transcripts.log</text>
+<text x="236" y="569" font-size="11.5" text-anchor="start">every transcript (8 MiB)</text>
+<rect x="36" y="601" width="568" height="128" rx="8" fill="none" stroke="currentColor" stroke-width="1.1" stroke-dasharray="5 4"/>
+<text x="48" y="621" font-size="11" text-anchor="start" font-weight="700" opacity="0.8">Working files: never back them up</text>
+<text x="52" y="643" font-size="12" text-anchor="start" font-weight="700">serve.lock</text>
+<text x="236" y="643" font-size="11.5" text-anchor="start">the pid of the zeta serve that owns the directory</text>
+<text x="52" y="665" font-size="12" text-anchor="start" font-weight="700">run/</text>
+<text x="236" y="665" font-size="11.5" text-anchor="start">a private folder per program run, for its fifo</text>
+<text x="52" y="687" font-size="12" text-anchor="start" font-weight="700">stt/</text>
+<text x="236" y="687" font-size="11.5" text-anchor="start">audio handed to the speech daemon</text>
+<text x="52" y="709" font-size="12" text-anchor="start" font-weight="700">av-trial.json, av-trial/</text>
+<text x="236" y="709" font-size="11.5" text-anchor="start">the video trials' cached record and sources</text>
+<text x="656" y="108" font-size="10.5" text-anchor="start" font-weight="700" opacity="0.7" letter-spacing="0.07em">WHEN ZETA SERVE STARTS, IN ORDER</text>
+<rect x="700" y="124" width="500" height="49" rx="8" fill="currentColor" fill-opacity="0.045" stroke="currentColor" stroke-width="1.2"/>
+<text x="714" y="144.3" font-size="12" text-anchor="start">Take serve.lock, or exit if a live serve holds it. Check run/. Load the</text>
+<text x="714" y="159.9" font-size="12" text-anchor="start">modes, with modes-checked.json.</text>
+<rect x="662" y="134.5" width="28" height="28" rx="14" fill="currentColor" fill-opacity="0.045" stroke="currentColor" stroke-width="1.2"/>
+<text x="676" y="153.0" font-size="13" text-anchor="middle" font-weight="700">1</text>
+<path d="M 676 162.5 L 676 195" fill="none" stroke="currentColor" stroke-width="1.3" marker-end="url(#arrow)"/>
+<rect x="700" y="187" width="500" height="49" rx="8" fill="currentColor" fill-opacity="0.045" stroke="currentColor" stroke-width="1.2"/>
+<text x="714" y="207.3" font-size="12" text-anchor="start">Read jobs/. Remove leftover temp files and transient records. Mark a</text>
+<text x="714" y="222.9" font-size="12" text-anchor="start">running packets, replay or choose job stopped: it never resumes.</text>
+<rect x="662" y="197.5" width="28" height="28" rx="14" fill="currentColor" fill-opacity="0.045" stroke="currentColor" stroke-width="1.2"/>
+<text x="676" y="216.0" font-size="13" text-anchor="middle" font-weight="700">2</text>
+<path d="M 676 225.5 L 676 258" fill="none" stroke="currentColor" stroke-width="1.3" marker-end="url(#arrow)"/>
+<rect x="700" y="250" width="500" height="49" rx="8" fill="currentColor" fill-opacity="0.045" stroke="currentColor" stroke-width="1.2"/>
+<text x="714" y="270.3" font-size="12" text-anchor="start">Read the station, the policies and sources/. Open bursts/, packets/,</text>
+<text x="714" y="285.9" font-size="12" text-anchor="start">signatures/ and sessions/. Load the sets and set-instances/.</text>
+<rect x="662" y="260.5" width="28" height="28" rx="14" fill="currentColor" fill-opacity="0.045" stroke="currentColor" stroke-width="1.2"/>
+<text x="676" y="279.0" font-size="13" text-anchor="middle" font-weight="700">3</text>
+<path d="M 676 288.5 L 676 321" fill="none" stroke="currentColor" stroke-width="1.3" marker-end="url(#arrow)"/>
+<rect x="700" y="313" width="500" height="49" rx="8" fill="var(--zs-accent)" fill-opacity="0.12" stroke="var(--zs-accent)" stroke-width="1.8"/>
+<text x="714" y="333.3" font-size="12" text-anchor="start">Attach each source. Restore its capture policy, then its input, its gain</text>
+<text x="714" y="348.9" font-size="12" text-anchor="start">and its pin.</text>
+<rect x="662" y="323.5" width="28" height="28" rx="14" fill="currentColor" fill-opacity="0.045" stroke="currentColor" stroke-width="1.2"/>
+<text x="676" y="342.0" font-size="13" text-anchor="middle" font-weight="700">4</text>
+<path d="M 676 351.5 L 676 384" fill="none" stroke="currentColor" stroke-width="1.3" marker-end="url(#arrow)"/>
+<rect x="700" y="376" width="500" height="49" rx="8" fill="currentColor" fill-opacity="0.045" stroke="currentColor" stroke-width="1.2"/>
+<text x="714" y="396.3" font-size="12" text-anchor="start">Tune each source with no pin to one capture window that holds its rigid</text>
+<text x="714" y="411.9" font-size="12" text-anchor="start">jobs.</text>
+<rect x="662" y="386.5" width="28" height="28" rx="14" fill="currentColor" fill-opacity="0.045" stroke="currentColor" stroke-width="1.2"/>
+<text x="676" y="405.0" font-size="13" text-anchor="middle" font-weight="700">5</text>
+<path d="M 676 414.5 L 676 447" fill="none" stroke="currentColor" stroke-width="1.3" marker-end="url(#arrow)"/>
+<rect x="700" y="439" width="500" height="49" rx="8" fill="var(--zs-accent)" fill-opacity="0.12" stroke="var(--zs-accent)" stroke-width="1.8"/>
+<text x="714" y="459.3" font-size="12" text-anchor="start">Relaunch the jobs: rigid ones widest first, then elastic jobs, scans, jobs</text>
+<text x="714" y="474.9" font-size="12" text-anchor="start">on no source, and attached jobs last.</text>
+<rect x="662" y="449.5" width="28" height="28" rx="14" fill="currentColor" fill-opacity="0.045" stroke="currentColor" stroke-width="1.2"/>
+<text x="676" y="468.0" font-size="13" text-anchor="middle" font-weight="700">6</text>
+<path d="M 676 477.5 L 676 510" fill="none" stroke="currentColor" stroke-width="1.3" marker-end="url(#arrow)"/>
+<rect x="700" y="502" width="500" height="49" rx="8" fill="currentColor" fill-opacity="0.045" stroke="currentColor" stroke-width="1.2"/>
+<text x="714" y="522.3" font-size="12" text-anchor="start">Start watching each radio's worker: a source that heals relaunches the</text>
+<text x="714" y="537.9" font-size="12" text-anchor="start">jobs that failed with it.</text>
+<rect x="662" y="512.5" width="28" height="28" rx="14" fill="currentColor" fill-opacity="0.045" stroke="currentColor" stroke-width="1.2"/>
+<text x="676" y="531.0" font-size="13" text-anchor="middle" font-weight="700">7</text>
+<text x="660" y="573" font-size="11" text-anchor="start" opacity="0.85" font-style="italic">A one-shot command reads the same directory and resumes nothing. While serve.lock is live,</text>
+<text x="660" y="587" font-size="11" text-anchor="start" opacity="0.85" font-style="italic">a one-shot that would change the state exits 2.</text>
+<text x="660" y="607" font-size="11" text-anchor="start" opacity="0.85" font-style="italic">A job that fails to relaunch keeps its record, failed, with the reason.</text>
+</svg>

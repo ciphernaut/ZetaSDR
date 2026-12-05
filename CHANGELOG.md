@@ -10,7 +10,7 @@
   set member's own overrides it. A kind with no vocoder speech refuses it
   (`speech_level: <kind> has no vocoder speech`), the job's record keeps it, and its
   `job_context` and the page's job row show the setting and the gain. A record or an operator
-  row from before the field loads and runs on its row's default. This build is a rollback
+  row from before the field loads and runs on its row's default. **Rollback barrier:** This build is a rollback
   barrier: an older build refuses the `level` param in a stored DMR, P25 or M17 graph, so
   clear those jobs before rolling back.
 - A named set started with no radio named goes to the radio in front of the operator.
@@ -95,7 +95,7 @@
   `contradicted` takes 0.15, and a handler file or program block without `version` is probed as
   before, with nothing run. A row or handler file written for this build (`rides`, `version`)
   is refused by an older node.
-- Deploy: no rollback past this build without clearing each watch job whose
+- **Rollback barrier:** Deploy: no rollback past this build without clearing each watch job whose
   `watch.decoding[].attached` is not empty: an older node reads that stored list as one id,
   fails, and drops every decoder that watch had adopted (an empty `attached` is not written, so
   such a watch rolls back). A rider job (`rds_decode` attached to a `wfm_demod`) fails at
@@ -119,7 +119,7 @@
   expires with the others, and is refused beside a running `zeta serve`.
 - Compatibility: a strict older client refuses the new shapes: `modes_list`'s builtin
   demodulator rows and their `role`, the classify answer's `features` and `choice`,
-  FeatureRecord's new members, `job_list`'s `all` and the new ops. A rollback past this branch
+  FeatureRecord's new members, `job_list`'s `all` and the new ops. **Rollback barrier:** A rollback past this branch
   leaves stored FeatureRecords (signatures, identify output) that an older node refuses, and,
   since a job record admits no unknown field, an older node refuses the record of a held job
   (the job is lost) and any transient or `choose` record.
@@ -149,7 +149,7 @@
   input conversion fell behind real time at 4 and 20 MHz.
 - Deploy: install `onair-rx` 0.4.0 before deploying a node with these rows: an older wrapper is
   probed `ready` and the new modes then fail at launch with `onair-rx: no mode <m>`.
-- Deploy: no rollback past this build without clearing jobs: a job it stores whose graph runs a
+- **Rollback barrier:** Deploy: no rollback past this build without clearing jobs: a job it stores whose graph runs a
   program (`external_decode`: dump1090, multimon-ng, OnAir and the other handlers) has
   `bandwidth_hz` in that stage's params, which an older node's graph check refuses under
   `deny_unknown_fields`, so an older node resumes such a job as `failed`.
@@ -232,7 +232,7 @@
   Beast output, which matters to an operator whose own ADS-B row passes dump1090 its ports. An
   older CLI or peer does not know the `no_handler` error or the `handler_policy` result; this
   build's CLI still reads an older node's `modes list` and `modes show` (as no handlers).
-- Rolling back past this build loses state. Once this build has run, the previous build resumes
+- **Rollback barrier:** Rolling back past this build loses state. Once this build has run, the previous build resumes
   no jobs: every job record this build writes carries `handler`, `handler_named` and `needs`
   (every launch, resumes included, rewrites the record), and the previous build skips a record
   with fields it does not know, naming its file. One packet capture whose link type the previous

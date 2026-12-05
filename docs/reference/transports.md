@@ -62,11 +62,9 @@ ls scratch/state/bursts                 # a .sigmf-meta / .sigmf-data pair
 `iq read` writes the span as a stored capture in `<state-dir>/bursts`, a SigMF pair, and prints its path and id. `job retune`
 keeps the job id, and the jobs attached to it follow the retune.
 
-While `zeta serve` runs, it holds `serve.lock` (its pid) in the state directory. The mutating
-one-shot commands (`job start`, `job attach`, `job retune`, `job stop`, `graph put`,
-`source ensure`) then exit 2 with `{"error": "other", "message": "zeta serve (pid N) owns this
-state dir"}`. A lock whose pid is no longer alive is stale. The node checks liveness through
-`/proc/<pid>`, so the check works on Linux only.
+While `zeta serve` runs, it holds `serve.lock`, and a one-shot command that changes the state
+exits 2. [The state directory](state-directory.md#servelock-and-one-shot-commands) lists those
+commands and the error.
 
 `job start ... --then-tail N,MS` starts the job and tails up to N frames from its event stream
 (else its audio stream), waiting up to MS ms. It then stops the job unless you give `--keep`, and

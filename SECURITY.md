@@ -22,6 +22,7 @@ places where a weakness would matter:
   under `/` and `/ui/` are served without it. A secret shorter than 12 characters draws a warning.
   The API is plain HTTP: the secret crosses the network in the clear, so use it only on a network
   you trust, or put the node behind a tunnel or a TLS proxy of your own.
+  [Secure a node](docs/how-to/secure-a-node.md) shows both.
 - **LAN only.** `--listen PORT` binds 127.0.0.1, and `--listen ADDR:PORT` refuses an address that
   is not loopback, private, link-local, CGNAT (100.64.0.0/10) or unspecified. `--source-vrt`
   accepts the same addresses and is unauthenticated by design (VITA 49.2 has no authentication):

@@ -12,12 +12,16 @@ Start with the [README](../README.md) and the tutorial. [SUMMARY.md](SUMMARY.md)
 
 ## How-to
 
+- [Install a node](how-to/install.md): build `zeta` from source on Debian or Ubuntu, add the optional parts, and remove it.
 - [Attach a radio](how-to/attach-a-radio.md): a KiwiSDR, or a SoapySDR radio with the build that drives it.
 - [Transcribe a channel](how-to/transcribe-a-channel.md): the speech chain, a Whisper server, and transcribing only the channels in use.
 - [Start a named set](how-to/start-a-set.md): a daily setup of several jobs as one operation.
 - [Scan a span](how-to/scan-a-span.md): sweep a span wider than one capture, and read its rows.
 - [Identify an unknown signal](how-to/identify-an-unknown-signal.md): the register, burst captures, the bits chain and signatures.
 - [Federate two nodes](how-to/federate-two-nodes.md): use another node's source, or a VITA 49.2 sender.
+- [Secure a node](how-to/secure-a-node.md): the secret, a TLS proxy, an SSH tunnel, and what the node sends outside.
+- [Upgrade and roll back](how-to/upgrade-and-roll-back.md): back up the state directory, read the CHANGELOG, and what a rollback barrier is.
+- [Troubleshoot a node](how-to/troubleshoot.md): the lines and faults a node shows, what each means and what to do.
 - [Connect an MCP client](how-to/connect-an-mcp-client.md): every operation as a tool, and the field guide as a skill.
 - [Write a plugin stage](how-to/write-a-plugin-stage.md): a stage kind as a separate program on the plugin protocol.
 - [Build the vocoder](how-to/build-the-vocoder.md): build `zeta-mbe`, the P25 and DMR speech decoder, and what its patents and licence leave to you.
@@ -31,6 +35,7 @@ Start with the [README](../README.md) and the tutorial. [SUMMARY.md](SUMMARY.md)
 - [Errors](reference/errors.md): each error an operation can return, what it means and what to do.
 - [Sources](reference/sources.md): the source kinds and their flags, and how jobs share, pin and take a source.
 - [Transports](reference/transports.md): the HTTP and websocket API, commands to a running node, and `zeta ask`.
+- [The state directory](reference/state-directory.md): every file and folder a node keeps, the resume order, and what to back up.
 - [The web page](reference/web-page.md): its layouts, the waterfall, the view settings and the menus.
 - [Glossary](reference/glossary.md): each core term with one meaning.
 - [Speech backends](reference/speech-backends.md): the speech backends: install a daemon, write your own, share one, and source separation.

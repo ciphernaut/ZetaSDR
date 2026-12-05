@@ -10,12 +10,16 @@ This page lists every page of the documentation, grouped by page type.
 
 ## How-to
 
+- [Install a node](how-to/install.md)
 - [Attach a radio](how-to/attach-a-radio.md)
 - [Transcribe a channel](how-to/transcribe-a-channel.md)
 - [Start a named set](how-to/start-a-set.md)
 - [Scan a span](how-to/scan-a-span.md)
 - [Identify an unknown signal](how-to/identify-an-unknown-signal.md)
 - [Federate two nodes](how-to/federate-two-nodes.md)
+- [Secure a node](how-to/secure-a-node.md)
+- [Upgrade and roll back](how-to/upgrade-and-roll-back.md)
+- [Troubleshoot a node](how-to/troubleshoot.md)
 - [Connect an MCP client](how-to/connect-an-mcp-client.md)
 - [Write a plugin stage](how-to/write-a-plugin-stage.md)
 - [Build the vocoder for P25 and DMR speech](how-to/build-the-vocoder.md)
@@ -28,6 +32,7 @@ This page lists every page of the documentation, grouped by page type.
 - [Errors](reference/errors.md)
 - [Sources](reference/sources.md)
 - [Transports](reference/transports.md)
+- [The state directory](reference/state-directory.md)
 - [The web page](reference/web-page.md)
 - [Glossary](reference/glossary.md)
 - [Speech backends](reference/speech-backends.md)

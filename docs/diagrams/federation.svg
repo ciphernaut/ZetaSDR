@@ -1,0 +1,60 @@
+<svg xmlns="http://www.w3.org/2000/svg" class="zs" viewBox="0 0 1240 800" width="1240" height="800" role="img" aria-label="Two nodes, one source. Node B names a source of node A with --source-node. At its start B asks A&#x27;s source_list with A&#x27;s secret and copies the source&#x27;s capabilities, capped at 250 kHz. A job on B that needs the source makes B start a passthrough job on A&#x27;s source, which A decides as any job_start. If the band fits, B subscribes to the job&#x27;s IQ stream and receives VITA 49.2 packets; if not, B&#x27;s request fails with A&#x27;s refusal. A stream wider than the cap is stopped. When the last job on B&#x27;s source stops, B stops the passthrough job after 2 s.">
+<title>Two nodes, one source. Node B names a source of node A with --source-node. At its start B asks A's source_list with A's secret and copies the source's capabilities, capped at 250 kHz. A job on B that needs the source makes B start a passthrough job on A's source, which A decides as any job_start. If the band fits, B subscribes to the job's IQ stream and receives VITA 49.2 packets; if not, B's request fails with A's refusal. A stream wider than the cap is stopped. When the last job on B's source stops, B stops the passthrough job after 2 s.</title>
+<style>svg.zs{--zs-ink:#1b1f24;--zs-paper:#fbfbf9;--zs-muted:#5a6270;--zs-accent:#0f766e;--zs-planned:#b7791f;--zs-local:#0f766e;--zs-remote:#1d4ed8;--zs-either:#7c3aed;color:var(--zs-ink);fill:currentColor;font-family:Inter, 'Segoe UI', Helvetica, Arial, sans-serif}@media (prefers-color-scheme: dark){svg.zs{--zs-ink:#e6e8ec;--zs-paper:#14171c;--zs-muted:#9aa3b2;--zs-accent:#2dd4bf;--zs-planned:#e0a84a;--zs-local:#2dd4bf;--zs-remote:#7aa2ff;--zs-either:#b794f6;}}</style>
+<rect x="0" y="0" width="1240" height="800" fill="var(--zs-paper)"/>
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="currentColor"/></marker><marker id="arrow-start" viewBox="0 0 10 10" refX="1" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 10 0 L 0 5 L 10 10 z" fill="currentColor"/></marker></defs>
+<text x="30" y="40" font-size="22" text-anchor="start" font-weight="700">Two nodes, one source</text>
+<text x="30" y="64" font-size="12.5" text-anchor="start" opacity="0.8">Node B uses source tone of node A as its own source a: --source-node a=tone@http://field-host:7979</text>
+<rect x="160" y="86" width="340" height="52" rx="8" fill="var(--zs-accent)" fill-opacity="0.12" stroke="var(--zs-accent)" stroke-width="1.8"/>
+<text x="330.0" y="107.8" font-size="12.0" text-anchor="middle" font-weight="700">node B</text>
+<text x="330.0" y="123.4" font-size="12.0" text-anchor="middle">its source a: remote, push</text>
+<rect x="740" y="86" width="340" height="52" rx="8" fill="var(--zs-accent)" fill-opacity="0.12" stroke="var(--zs-accent)" stroke-width="1.8"/>
+<text x="910.0" y="107.8" font-size="12.0" text-anchor="middle" font-weight="700">node A</text>
+<text x="910.0" y="123.4" font-size="12.0" text-anchor="middle">owns the source tone</text>
+<line x1="330" y1="138" x2="330" y2="770" stroke="currentColor" stroke-width="1.1" stroke-dasharray="4 4" opacity="0.6"/>
+<line x1="910" y1="138" x2="910" y2="770" stroke="currentColor" stroke-width="1.1" stroke-dasharray="4 4" opacity="0.6"/>
+<text x="40" y="166" font-size="10.5" text-anchor="start" font-weight="700" opacity="0.7" letter-spacing="0.07em">WHEN B STARTS</text>
+<path d="M 330 196 L 904 196" fill="none" stroke="currentColor" stroke-width="1.3" marker-end="url(#arrow)"/>
+<text x="620.0" y="173" font-size="12" text-anchor="middle" font-weight="700">source_list</text>
+<text x="620.0" y="188" font-size="11" text-anchor="middle" opacity="0.85">with A's secret, from ZETA_NODE_SECRET_A</text>
+<path d="M 910 240 L 336 240" fill="none" stroke="currentColor" stroke-width="1.3" marker-end="url(#arrow)"/>
+<text x="620.0" y="217" font-size="12" text-anchor="middle" font-weight="700">A's sources</text>
+<text x="620.0" y="232" font-size="11" text-anchor="middle" opacity="0.85">B copies tone's capabilities; max_bandwidth_hz is capped at 250 kHz</text>
+<text x="40" y="284" font-size="10.5" text-anchor="start" font-weight="700" opacity="0.7" letter-spacing="0.07em">A JOB ON B NEEDS A BAND</text>
+<rect x="40" y="294" width="270" height="62" rx="8" fill="currentColor" fill-opacity="0.045" stroke="currentColor" stroke-width="1.2"/>
+<text x="175.0" y="321.0" font-size="11.5" text-anchor="middle">A band wider than the cap fails</text>
+<text x="175.0" y="335.9" font-size="11.5" text-anchor="middle">out_of_range on B. Nothing is sent.</text>
+<path d="M 330 346 L 904 346" fill="none" stroke="currentColor" stroke-width="1.3" marker-end="url(#arrow)"/>
+<text x="620.0" y="323" font-size="12" text-anchor="middle" font-weight="700">job_start: passthrough on tone</text>
+<text x="620.0" y="338" font-size="11" text-anchor="middle" opacity="0.85">centred and as wide as the request</text>
+<rect x="930" y="362" width="280" height="50" rx="8" fill="currentColor" fill-opacity="0.02" stroke="var(--zs-accent)" stroke-width="1.6"/>
+<text x="1070.0" y="383.0" font-size="11.5" text-anchor="middle">A decides it as any job_start, under its</text>
+<text x="1070.0" y="397.9" font-size="11.5" text-anchor="middle">own leases.</text>
+<rect x="60" y="424" width="1140" height="236" rx="6" fill="none" stroke="currentColor" stroke-width="1.1" stroke-dasharray="5 4"/>
+<text x="76" y="446" font-size="11.5" text-anchor="start" font-weight="700" opacity="0.8">the band fits</text>
+<path d="M 910 478 L 336 478" fill="none" stroke="currentColor" stroke-width="1.3" marker-end="url(#arrow)"/>
+<text x="620.0" y="455" font-size="12" text-anchor="middle" font-weight="700">the passthrough job's id</text>
+<text x="620.0" y="470" font-size="11" text-anchor="middle" opacity="0.85">the job holds A's lease: A's source_list names it</text>
+<path d="M 330 522 L 904 522" fill="none" stroke="currentColor" stroke-width="1.3" marker-end="url(#arrow)"/>
+<text x="620.0" y="499" font-size="12" text-anchor="middle" font-weight="700">subscribe to its IQ stream</text>
+<text x="620.0" y="514" font-size="11" text-anchor="middle" opacity="0.85">GET /stream/{id}?format=binary, with credit</text>
+<path d="M 910 566 L 336 566" fill="none" stroke="currentColor" stroke-width="1.3" marker-end="url(#arrow)"/>
+<text x="620.0" y="543" font-size="12" text-anchor="middle" font-weight="700">VITA 49.2 packets</text>
+<text x="620.0" y="558" font-size="11" text-anchor="middle" opacity="0.85">a context packet first, then IQ, one websocket message each</text>
+<rect x="76" y="494" width="236" height="78" rx="8" fill="currentColor" fill-opacity="0.045" stroke="currentColor" stroke-width="1.2"/>
+<text x="194.0" y="521.5" font-size="11.5" text-anchor="middle">B waits up to 10 s for the first</text>
+<text x="194.0" y="536.5" font-size="11.5" text-anchor="middle">packet. A rate above the cap stops</text>
+<text x="194.0" y="551.4" font-size="11.5" text-anchor="middle">the job: out_of_range.</text>
+<line x1="60" y1="590" x2="1200" y2="590" stroke="currentColor" stroke-width="1.1" stroke-dasharray="5 4"/>
+<text x="76" y="610" font-size="11.5" text-anchor="start" font-weight="700" opacity="0.8">it does not fit</text>
+<path d="M 910 640 L 336 640" fill="none" stroke="currentColor" stroke-width="1.3" marker-end="url(#arrow)"/>
+<text x="620.0" y="617" font-size="12" text-anchor="middle" font-weight="700">conflict, naming A's holders</text>
+<text x="620.0" y="632" font-size="11" text-anchor="middle" opacity="0.85">B's request fails: source a: remote node &lt;url&gt;: &lt;A's error&gt;</text>
+<text x="40" y="690" font-size="10.5" text-anchor="start" font-weight="700" opacity="0.7" letter-spacing="0.07em">THE LAST JOB ON B'S SOURCE STOPS</text>
+<rect x="40" y="700" width="270" height="50" rx="8" fill="currentColor" fill-opacity="0.045" stroke="currentColor" stroke-width="1.2"/>
+<text x="175.0" y="721.0" font-size="11.5" text-anchor="middle">B waits 2 s, so a job that restarts keeps</text>
+<text x="175.0" y="735.9" font-size="11.5" text-anchor="middle">the stream.</text>
+<path d="M 330 740 L 904 740" fill="none" stroke="currentColor" stroke-width="1.3" marker-end="url(#arrow)"/>
+<text x="620.0" y="717" font-size="12" text-anchor="middle" font-weight="700">job_stop</text>
+<text x="620.0" y="732" font-size="11" text-anchor="middle" opacity="0.85">the passthrough job</text>
+</svg>

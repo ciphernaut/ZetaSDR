@@ -16,6 +16,8 @@ and stopping it from its row lets the page start an elastic one.
 
 ## Use another node's source
 
+![Node B uses a source of node A: at its start B reads A's source list with A's secret; a job on B makes B start a passthrough job on A's source, which A decides under its own leases; if the band fits, IQ flows back as VITA 49.2 packets, else B's request fails with A's refusal; B stops the passthrough job 2 s after its last job ends.](../diagrams/federation.svg)
+
 A node can use a source of another node. `--source-node ID=SOURCE@URL` (URL is
 `http://HOST:PORT` of the other node's `serve --listen`) registers source `SOURCE` of that node
 as local source `ID`. The other node's secret comes from `ZETA_NODE_SECRET_<ID>` (`ID`
