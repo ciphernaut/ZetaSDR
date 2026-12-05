@@ -4,9 +4,10 @@ Every section moved out of an old user page, its new home and its fate: `kept` (
 was, with new headings, links and a lead), `merged` (the text already lived in its source of
 truth, which keeps it), or `dropped` (with the reason, quoting each token the new pages no longer
 hold). Line numbers are those of the file at the merge base, `ed19b54c`.
-`.superpowers/sdd/2026-12-05-docs-cleanup/doc-coverage.py` checks this ledger against the old
-files: every inline-code token and number with a unit of the old pages is in a new page, or in a
-`dropped` row here.
+A coverage script in the plan's working folder, which is not tracked, checks this ledger section
+by section. Each inline-code token and each number with a unit in an old section must be in the
+pages that section's rows name, or in TODO.md, UAT.md or CHANGELOG.md. Otherwise a `dropped`
+row for that section must quote it.
 
 ## Task 4: `docs/guide.md`
 

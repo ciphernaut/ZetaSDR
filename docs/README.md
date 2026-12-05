@@ -68,7 +68,8 @@ Start with the [README](../README.md) and the tutorial. [SUMMARY.md](SUMMARY.md)
 - [GOVERNANCE.md](../GOVERNANCE.md): who maintains it and how decisions are made.
 - [TODO.md](../TODO.md): open work and ideas not yet scheduled.
 - [CHANGELOG.md](../CHANGELOG.md): what each release contains.
-- [superpowers](superpowers/): the design specifications (`specs/`) and plans (`plans/`), from [the design](superpowers/specs/2026-10-18-zetasdr-design.md) and [the plan series](superpowers/plans/2026-10-18-zetasdr-plan-series.md); kept as written, so later work supersedes some of them.
+- [superpowers](superpowers/): the design specifications (`specs/`) and plans (`plans/`), one pair per feature, from [the design](superpowers/specs/2026-10-18-zetasdr-design.md). Kept as written, so later work supersedes some of them; they refer to features by plan number.
+- [The plan series](superpowers/plans/2026-10-18-zetasdr-plan-series.md): every plan with its status and what was proved live.
 
 ## Contributing
 

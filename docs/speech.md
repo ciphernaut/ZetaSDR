@@ -10,7 +10,7 @@ backend** the operator chose with a global flag:
 - `--stt-node URL` (env `ZETA_STT_NODE`; the secret in `ZETA_STT_NODE_SECRET`): another node's
   `POST /stt`.
 - `--stt-url URL` (env `ZETA_STT_URL`; the bearer, if any, in `ZETA_STT_URL_KEY`): a Whisper
-  server over HTTP, see the guide's speech section.
+  server over HTTP, see [A Whisper server over the network](how-to/transcribe-a-channel.md#a-whisper-server-over-the-network).
 
 The three flags are exclusive (exit 1). Without any, a `transcribe` job fails with a reason
 naming the missing backend. This page has three separable sections: installing the

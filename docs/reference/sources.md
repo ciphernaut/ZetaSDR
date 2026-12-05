@@ -23,7 +23,7 @@ they belong to the serving node and are rejected. Source ids are unique across t
   `origin_lookup`; `--source-position ID=LAT,LON[,ALT_M]` says where a source is when it does not
   report one (one that does overrides it), so a Kiwi's lookups are cut to its own reach, not the
   station's. A `scan` on it is swept by the Kiwi's waterfall, one more user slot while it runs
-  (see [Scan a span](../how-to/scan-a-span.md)).
+  (see [Scan a span: On a KiwiSDR](../how-to/scan-a-span.md#on-a-kiwisdr)).
 - **SoapySDR**, `--source-soapy ID=ARGS` (`ARGS` such as `driver=hackrf,serial=...`): a local
   device, `push` false (the node reads it). Gain starts at the driver's default and is changed
   live with `source gain` (below); `gain=DB` in `ARGS` sets the opening gain (a `DB` outside the
