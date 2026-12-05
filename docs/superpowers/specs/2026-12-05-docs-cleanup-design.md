@@ -1,6 +1,7 @@
 # The documentation, cleaned up end to end
 
-Design doc. **Status: draft for the operator's review, 2026-12-05; not planned, not built.**
+Design doc. **Status: approved by the operator on 2026-12-05 ("can we do it all in one run? fail
+forward"); not built.**
 The operator chose the approach (section 4, approach A) and the scope (section 3). The calls
 made while writing are marked *(my call)*. This doc obeys the rules it sets where it can: short
 sentences, one meaning per word, no "may".
@@ -518,8 +519,9 @@ uses of "may".
   - **Runs:** each case three times on the old guide and three times on the new.
   - **Pass rule:** for every case, the new guide passes at least as many runs as the old. A case
     the old guide fails every time is reported, not held against the new one.
-  - **A gate:** phase 5 does not land until the check passes. A failure is fixed in the text,
-    then the check runs again.
+  - **Fail forward:** a failure is fixed in the text, then the check runs again. A case still
+    worse at the end of the run is reported, and the operator decides on the landing (ruling 2,
+    section 14).
   - **Its own task:** the harness is a task of phase 5 (a script under `scripts/` that starts the
     scratch node, sends the requests through `zeta-agent`, reads the end state from `job_list`
     and `ops.log`). It does not wait for the agent-evidence spec (commit `678d40d3`), which is an
@@ -577,12 +579,15 @@ per case about 0.4M, and the whole-branch review with its fix wave about 0.8M.
 - The ten agent-check requests, within the end states listed in section 10.
 - Which existing orphan SVGs are kept.
 
-## 14. Open for the operator
+## 14. The operator's rulings
 
-1. **How the phases land.** Each phase lands on `main` as it passes its review, or the whole
-   cleanup lands once at the end. My proposal: land each phase on `main` (private), and publish
-   to GitHub only once phase 4 has landed, so the public repository never shows moved pages that
-   are not yet rewritten. Feature work goes on beside it: after phase 2 lands, new doc text
-   follows the new layout, and no doc freeze is needed. Landing once at the end means a branch
-   that lives for weeks and is rebased over every feature that adds an operation, a mode row or
-   `note()` prose.
+1. **One run, one landing (2026-12-05).** The whole cleanup, phases 1 to 5, is built in one
+   subagent-driven run on one branch and lands on `main` once, at the end. The branch lives only
+   for the run, so no doc freeze and no long rebase are needed. Publishing to GitHub follows the
+   landing, on the operator's word, as usual.
+2. **Fail forward (2026-12-05).** A failed check (a review finding, the lint, the diagram check,
+   the agent check) does not stop the run or roll a phase back. It is fixed in place on the
+   branch and the run goes on. Whatever is still failing at the end is listed in the final
+   report with its evidence. So the agent check of section 10 is not a stop: a case where the new
+   guide does worse is fixed in the text and run again; a case that still does worse at the end
+   is reported, and the operator decides whether the branch lands.
