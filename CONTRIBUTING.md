@@ -27,6 +27,9 @@ link a [GitHub gist](https://gist.github.com) holding a patch, a mode row, a the
 recipe. The maintainer may adopt it, in whole or in part, in a commit of their own that credits you
 with a `Suggested-by:` line. A gist that is not adopted is still read, and often shapes what is.
 
+A gist that changes a documentation page follows the [style guide](docs/style.md) and uses the
+terms of the [glossary](docs/reference/glossary.md).
+
 ## Licence of what you send
 
 ZetaSDR is licensed under the Apache License 2.0. Anything you send (an issue, a gist, a patch) is

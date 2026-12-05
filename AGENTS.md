@@ -116,7 +116,7 @@ Regenerate them with `cargo run -q -p zeta -- operating-guide > OPERATING.md` an
 **Sources and the radio.**
 - Sources implement `Port` (`zeta-core/src/port.rs`). There is one crate per kind: `zeta-source-file`, `-kiwi`, `-node` (another node's source), `-vrt`, `-soapy`.
 - SoapySDR devices run in a respawned `zeta soapy-worker` child (`zeta-source-worker`), so a driver crash faults the source rather than the node. `node/recover.rs` relaunches the jobs that failed when the device comes back.
-- `lease.rs` decides who may retune a source, under a per-source gate. Rigid jobs and pins hold a band. Elastic jobs (the page's spectrum) follow the capture. A request that doesn't fit is a `conflict` naming the holders, and `replace` stops them under the same gate.
+- `lease.rs` decides who may retune a source, under a per-source gate. Rigid jobs and pins hold leases. Elastic jobs (the page's spectrum) follow the capture. A request that doesn't fit is a `conflict` naming the holders, and `replace` stops them under the same gate.
 - Channelised jobs share one polyphase channel bank per capture (`bank.rs`, `zeta-dsp/src/pfb.rs`), or filter directly when the bank can't serve them.
 
 **State.**
@@ -132,4 +132,5 @@ Regenerate them with `cargo run -q -p zeta -- operating-guide > OPERATING.md` an
   - `scripts/public-check.sh` must be clean before anything lands on `main`.
 - **Contributions arrive as issues and gists** (`CONTRIBUTING.md`). Pull requests are not merged until after 1.0.0, and CI runs on pushes only.
 - **Design history:** each feature has a spec and a plan in `docs/superpowers/{specs,plans}`, referred to by plan number. `TODO.md` holds open work and ideas; `UAT.md` holds acceptance checks against live radios.
+- **Documentation:** user pages follow [docs/style.md](docs/style.md): page types, templates, sentence limits and the word list. They use the terms of the [glossary](docs/reference/glossary.md).
 - **Private paths:** some paths, such as the field host's deploy helpers, never reach the public export. A commit that touches only them drops out of it.

@@ -113,7 +113,8 @@ receiver gives 12 kHz of HF (0-30 MHz) over the network (put a receiver you may 
   --source kiwi0 --center-hz 7100000 --bandwidth-hz 10000 --then-tail 2,5000
 ```
 
-Pass the same `--source-*` flags on every command, `serve` included; sources are not persisted.
+Pass the same `--source-*` flags on every command, `serve` included. A source's pin and gain persist;
+the source itself is named on the command line.
 [Sources](docs/guide.md#sources) in the guide covers the gain, frequency correction and sample
 rates, and [Federation](docs/guide.md#federation) a radio on another host, such as a Raspberry Pi
 at the antenna.
