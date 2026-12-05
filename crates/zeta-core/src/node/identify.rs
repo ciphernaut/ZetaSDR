@@ -234,7 +234,13 @@ impl Inner {
     /// `job`, `allocations`, `register`, `summary` [`job_summary`]), `center_hz` the
     /// measured centre. A proof (a `mode`) on the band `tuning` (the proved child's)
     /// supersedes the accepted signatures it overlaps ([`Inner::supersede_by`]).
-    fn verdict(&self, r: &Run, verdict: serde_json::Value, center_hz: u64, tuning: Tuning) {
+    fn verdict(
+        self: &Arc<Self>,
+        r: &Run,
+        verdict: serde_json::Value,
+        center_hz: u64,
+        tuning: Tuning,
+    ) {
         let v = &verdict["identify"]["verdict"];
         let label = v["label"].as_str().unwrap_or("unknown");
         let summary = job_summary(v, center_hz);

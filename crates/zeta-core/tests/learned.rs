@@ -994,10 +994,9 @@ fn pocsag_iq() -> Vec<Complex<f32>> {
     iq
 }
 
-#[tokio::test]
-async fn a_proved_classify_supersedes_an_overlapping_learned_signature() {
-    let dir = tempfile::tempdir().unwrap();
-    let node = open_in(dir.path(), &dir.path().join("modes"), None).await;
+/// The POCSAG page ([`pocsag_iq`]) written to the burst store as a capture on
+/// [`POCSAG_HZ`], [`BAND_HZ`] wide, with the feature record layer 1 measures of it.
+async fn pocsag_capture(node: &Node) -> (CaptureRecord, FeatureRecord) {
     let iq = pocsag_iq();
     let measured = {
         let mut set = ClassifierSet::default();
@@ -1030,18 +1029,12 @@ async fn a_proved_classify_supersedes_an_overlapping_learned_signature() {
         trial: false,
     };
     let cap = node.bursts().write(new, &iq).unwrap();
-    // A features-only signature of the page on 148.6375 MHz, 12.5 kHz wide.
-    let f = FeatureRecord {
-        center_hz: Hz(POCSAG_HZ),
-        bandwidth_hz: Hz(BAND_HZ),
-        ..measured
-    };
-    let rec = propose_by_hand(&node, f, None, vec![cap.id.clone()]);
-    let rec = accept(&node, &rec.id).await;
-    assert_eq!(rec.decoder, None);
-    let op = Op::CaptureClassify {
-        capture: cap.id.clone(),
-    };
+    (cap, measured)
+}
+
+/// `capture_classify` the capture `id`, asserting that `pocsag_decode` proves it.
+async fn classify_proves_pocsag(node: &Node, id: &str) {
+    let op = Op::CaptureClassify { capture: id.into() };
     let OpResult::Classification { tried, .. } = node.apply(op).await.unwrap() else {
         panic!("classification")
     };
@@ -1051,6 +1044,23 @@ async fn a_proved_classify_supersedes_an_overlapping_learned_signature() {
         Some(Outcome::Proved),
         "{tried:?}"
     );
+}
+
+#[tokio::test]
+async fn a_proved_classify_supersedes_an_overlapping_learned_signature() {
+    let dir = tempfile::tempdir().unwrap();
+    let node = open_in(dir.path(), &dir.path().join("modes"), None).await;
+    let (cap, measured) = pocsag_capture(&node).await;
+    // A features-only signature of the page on 148.6375 MHz, 12.5 kHz wide.
+    let f = FeatureRecord {
+        center_hz: Hz(POCSAG_HZ),
+        bandwidth_hz: Hz(BAND_HZ),
+        ..measured
+    };
+    let rec = propose_by_hand(&node, f, None, vec![cap.id.clone()]);
+    let rec = accept(&node, &rec.id).await;
+    assert_eq!(rec.decoder, None);
+    classify_proves_pocsag(&node, &cap.id).await;
     let after = node.signatures().get(&rec.id).unwrap();
     assert_eq!(after.state, SignatureState::Superseded, "{after:?}");
     let by = after.provenance.superseded_by.as_deref();
@@ -1061,6 +1071,89 @@ async fn a_proved_classify_supersedes_an_overlapping_learned_signature() {
     assert!(node.signatures().accepted().is_empty());
     let labels = learned(&node, &cap.id).await;
     assert!(labels.is_empty(), "{labels:?}");
+}
+
+/// A framed signature of the POCSAG page's band (so its accept writes a row), proposed
+/// by hand with the capture `cap` and accepted, its row listed: the record and the
+/// row's file.
+async fn accept_framed_page(
+    node: &Node,
+    cap: &str,
+    measured: FeatureRecord,
+) -> (SignatureRecord, PathBuf) {
+    let f = FeatureRecord {
+        center_hz: Hz(POCSAG_HZ),
+        bandwidth_hz: Hz(BAND_HZ),
+        symbol_rate_baud: Some(Baud(1_200)),
+        ..measured
+    };
+    let rec = propose_by_hand(node, f, Some(framing()), vec![cap.to_string()]);
+    let rec = accept(node, &rec.id).await;
+    let id = row_id(&rec);
+    assert_eq!(rec.decoder.as_deref(), Some(id.as_str()), "{rec:?}");
+    assert!(
+        listed(node, &id).await.is_some(),
+        "the row is listed once accepted"
+    );
+    let path = PathBuf::from(rec.decoder_file.clone().expect("the row's file"));
+    assert!(path.exists(), "{path:?} written");
+    (rec, path)
+}
+
+#[tokio::test]
+async fn a_supersede_removes_the_learned_row_the_accept_wrote() {
+    let dir = tempfile::tempdir().unwrap();
+    let node = open_in(dir.path(), &dir.path().join("modes"), None).await;
+    let (cap, measured) = pocsag_capture(&node).await;
+    let (rec, path) = accept_framed_page(&node, &cap.id, measured).await;
+    let id = row_id(&rec);
+    classify_proves_pocsag(&node, &cap.id).await;
+    let after = node.signatures().get(&rec.id).unwrap();
+    assert_eq!(after.state, SignatureState::Superseded, "{after:?}");
+    assert_eq!(
+        (&after.decoder, &after.decoder_file),
+        (&None, &None),
+        "{after:?}"
+    );
+    let note = format!("row {id} removed: the signature was superseded by pocsag_decode");
+    assert_eq!(
+        after.decoder_note.as_deref(),
+        Some(note.as_str()),
+        "{after:?}"
+    );
+    assert!(
+        listed(&node, &id).await.is_none(),
+        "the row left the registry"
+    );
+    assert!(!path.exists(), "{path:?} removed");
+    assert!(warnings(&node, &rec.id).is_empty());
+}
+
+#[tokio::test]
+async fn a_supersede_keeps_a_learned_row_edited_since_the_accept() {
+    let dir = tempfile::tempdir().unwrap();
+    let node = open_in(dir.path(), &dir.path().join("modes"), None).await;
+    let (cap, measured) = pocsag_capture(&node).await;
+    let (rec, path) = accept_framed_page(&node, &cap.id, measured).await;
+    let id = row_id(&rec);
+    let mut row: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    row["name"] = "edited".into();
+    std::fs::write(&path, serde_json::to_string_pretty(&row).unwrap()).unwrap();
+    classify_proves_pocsag(&node, &cap.id).await;
+    let after = node.signatures().get(&rec.id).unwrap();
+    assert_eq!(after.state, SignatureState::Superseded, "{after:?}");
+    assert!(path.exists(), "the operator's edit is kept");
+    let note = format!(
+        "row {id} not removed: it differs from the row the accept wrote; it now outlives its \
+         record"
+    );
+    assert_eq!(
+        after.decoder_note.as_deref(),
+        Some(note.as_str()),
+        "{after:?}"
+    );
+    assert_eq!(after.decoder.as_deref(), Some(id.as_str()), "{after:?}");
+    assert_eq!(warnings(&node, &rec.id), vec![note]);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

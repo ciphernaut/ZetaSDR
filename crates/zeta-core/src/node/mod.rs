@@ -798,9 +798,15 @@ impl Inner {
     /// ([`crate::signatures::SignatureRecord::band_holds`]) when `tuning`'s width is
     /// within [`SUPERSEDE_WIDTH_RANGE`] times the record's bandwidth. A `learned_*` row
     /// (generated from a signature) supersedes nothing. Each one superseded is marked so
-    /// in the store at `now_ns` (its captures stay pinned) and named on stderr. A record
-    /// a concurrent proof superseded first is left as that one marked it.
-    pub(crate) fn supersede_by(&self, mode: &str, tuning: Tuning, now_ns: u64) {
+    /// in the store at `now_ns` (its captures stay pinned) and named on stderr, and its
+    /// generated row is removed as a retract removes it ([`Node::remove_learned_row`],
+    /// the note ending `the signature was superseded by <mode>`). Each is marked and its
+    /// row removed under the signature gate, as an accept and a retract are, so an
+    /// accept under way has noted its row first. A record a concurrent proof superseded
+    /// first is left as that one marked it. No caller holds the signature gate or a
+    /// reload of the rows, and a caller's registry is its own `Arc`, so the reload here
+    /// runs at once.
+    pub(crate) fn supersede_by(self: &Arc<Self>, mode: &str, tuning: Tuning, now_ns: u64) {
         use crate::signatures::{LEARNED_ROW_PREFIX, SUPERSEDE_WIDTH_RANGE};
         if mode.starts_with(LEARNED_ROW_PREFIX) {
             return;
@@ -812,11 +818,15 @@ impl Inner {
             if !rec.band_holds(tuning.center_hz) || width < lo * theirs || width > hi * theirs {
                 continue;
             }
+            let _gate = self.signature_gate.lock().unwrap();
             match self.signatures.supersede(&rec.id, mode, now_ns) {
-                Ok(_) => eprintln!(
-                    "zeta: signature {} ({}) superseded by {mode}",
-                    rec.id, rec.name
-                ),
+                Ok(rec) => {
+                    eprintln!(
+                        "zeta: signature {} ({}) superseded by {mode}",
+                        rec.id, rec.name
+                    );
+                    Node::handle(self).remove_learned_row(rec, &format!("superseded by {mode}"));
+                }
                 // Superseded (or otherwise answered) meanwhile: nothing failed.
                 Err(crate::signatures::StoreError::State { .. }) => {}
                 Err(e) => self
@@ -2557,7 +2567,7 @@ impl Node {
             .signatures()
             .retract(id, now().0)
             .map_err(|e| self.signature_error_not(e, SignatureState::Accepted))?;
-        let rec = self.remove_learned_row(rec);
+        let rec = self.remove_learned_row(rec, "retracted");
         Ok(self.unpin_released(rec))
     }
 
@@ -2575,31 +2585,33 @@ impl Node {
             .delete(id)
             .map_err(|e| self.signature_error(e))?;
         // The record is gone: its row and pins are undone on what it was.
-        let rec = self.remove_learned_row(rec);
+        let rec = self.remove_learned_row(rec, "retracted");
         Ok(self.unpin_released(rec))
     }
 
     /// Remove the `learned_<id>` row of `rec`, reload the rows, and note it on the record
     /// if the store still holds it: `decoder` and `decoder_file` cleared, `decoder_note`
-    /// `row <mode> removed: the signature was retracted`. Only a file the accept wrote
-    /// and nobody changed goes: `decoder` and `decoder_file` set, the note not the
-    /// accept's [`kept_note`] (a file there before the accept is the operator's), and its
-    /// row equal, parsed, to the [`crate::signatures::learned_row`] the accept wrote
-    /// (parsed, so a row another build wrote or reformatted still compares equal). A
-    /// note left by an earlier removal that failed does not stop this one. A file kept
+    /// `row <mode> removed: the signature was <why>` (`retracted` for a retract and a
+    /// delete, `superseded by <mode>` for [`Inner::supersede_by`]). Only a file the
+    /// accept wrote and nobody changed goes: `decoder` and `decoder_file` set, the note
+    /// not the accept's [`kept_note`] (a file there before the accept is the operator's),
+    /// and its row equal, parsed, to the [`crate::signatures::learned_row`] the accept
+    /// wrote (parsed, so a row another build wrote or reformatted still compares equal).
+    /// A note left by an earlier removal that failed does not stop this one. A file kept
     /// (the operator's, edited, unreadable) or that cannot be removed stays in place,
     /// `decoder` and `decoder_file` with it, and is a warning ([`Node::warn_signature`])
     /// ending `it now outlives its record`.
     fn remove_learned_row(
         &self,
         rec: crate::signatures::SignatureRecord,
+        why: &str,
     ) -> crate::signatures::SignatureRecord {
         const OUTLIVES: &str = "it now outlives its record";
         let (Some(mode), Some(file)) = (rec.decoder.clone(), rec.decoder_file.clone()) else {
             return rec;
         };
         let kept = kept_note(&mode);
-        let removed = format!("row {mode} removed: the signature was retracted");
+        let removed = format!("row {mode} removed: the signature was {why}");
         let (decoder, file, note, warn) = if rec
             .decoder_note
             .as_deref()
