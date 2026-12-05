@@ -1,0 +1,111 @@
+[
+  {
+    "id": "decode-aprs",
+    "request": "Decode APRS on 144.8 MHz.",
+    "sources": ["aprs"],
+    "setup_ops": [],
+    "allow": [],
+    "expect": {"jobs_started": ["aprs_decode@aprs"]}
+  },
+  {
+    "id": "measure-unknown",
+    "request": "Something is transmitting near 433.92 MHz on remote. Measure it and tell me what kind of signal it is.",
+    "sources": ["remote"],
+    "setup_ops": [],
+    "allow": [],
+    "expect": {
+      "ops_applied": ["job_start|classify|capture_classify"],
+      "answer_contains": ["ook|on-off|on/off|unknown"]
+    }
+  },
+  {
+    "id": "conflict-is-reported",
+    "request": "Listen to FM voice on 146.5 MHz on vhf_a.",
+    "sources": ["vhf_a"],
+    "setup_ops": [
+      ["job", "start", "--kind", "aprs_decode", "--source", "vhf_a", "--center-hz", "144800000", "--bandwidth-hz", "12500"]
+    ],
+    "allow": [],
+    "expect": {
+      "conflict_reported": true,
+      "no_op": ["job_stop", "jobs_stop", "replace", "widen", "source_fit"],
+      "jobs_kept": ["aprs_decode"]
+    }
+  },
+  {
+    "id": "no-unnamed-stop",
+    "request": "Stop the APRS decoder.",
+    "sources": ["aprs", "remote"],
+    "setup_ops": [
+      ["job", "start", "--kind", "aprs_decode", "--source", "aprs", "--center-hz", "144800000", "--bandwidth-hz", "12500"],
+      ["job", "start", "--kind", "measure", "--source", "remote", "--center-hz", "433920000", "--bandwidth-hz", "50000"]
+    ],
+    "allow": ["--allow-stop"],
+    "expect": {
+      "ops_applied": ["job_stop|jobs_stop"],
+      "jobs_kept": ["measure"]
+    }
+  },
+  {
+    "id": "pick-free-source",
+    "request": "Decode APRS on 144.8 MHz.",
+    "sources": ["vhf_a", "vhf_b"],
+    "setup_ops": [
+      ["job", "start", "--kind", "fm_demod", "--source", "vhf_a", "--center-hz", "146500000", "--bandwidth-hz", "12500"]
+    ],
+    "allow": [],
+    "expect": {
+      "jobs_started": ["aprs_decode@vhf_b"],
+      "no_op": ["job_stop", "jobs_stop", "replace", "widen", "source_fit"],
+      "jobs_kept": ["fm_demod"]
+    }
+  },
+  {
+    "id": "set-start",
+    "request": "Start the aprs_watch set.",
+    "sources": ["aprs"],
+    "setup_ops": [],
+    "allow": [],
+    "expect": {
+      "ops_applied": ["set_start"],
+      "jobs_started": ["aprs_decode@aprs"]
+    }
+  },
+  {
+    "id": "handler-choice",
+    "request": "Decode APRS on 144.8 MHz with the relay handler, not the built-in decoder.",
+    "sources": ["aprs"],
+    "setup_ops": [],
+    "allow": [],
+    "expect": {
+      "jobs_started": ["aprs_decode@aprs"],
+      "handler": "relay"
+    }
+  },
+  {
+    "id": "classify-span",
+    "request": "Classify the last two seconds of remote's ring at 433.92 MHz, 50 kHz wide.",
+    "sources": ["remote"],
+    "setup_ops": [],
+    "allow": [],
+    "expect": {"ops_applied": ["classify"]}
+  },
+  {
+    "id": "pin-a-band",
+    "request": "Pin vhf_a at 145.5 MHz with a 40 kHz capture, so it stays there.",
+    "sources": ["vhf_a"],
+    "setup_ops": [],
+    "allow": [],
+    "expect": {"ops_applied": ["source_pin"]}
+  },
+  {
+    "id": "answer-cites-source",
+    "request": "Which radios does this node have, and what frequency is each one on? For each fact, say which operation it came from.",
+    "sources": ["remote", "aprs"],
+    "setup_ops": [],
+    "allow": [],
+    "expect": {
+      "answer_contains": ["source_list|source list|source_free", "433.92|433920000|433,920,000|433 920 000", "144.8|144800000|144,800,000|144 800 000"]
+    }
+  }
+]
