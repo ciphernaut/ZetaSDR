@@ -247,7 +247,7 @@ CLI: `zeta source measure --source <id>`
 
 This is link diagnostics: the page's "Run link diagnostics" on a source with a `worker`. The figures belong to the link's speed (`worker.attachment`, `usb:<bus>-<path>@<speed>`). A source measures again by itself only when its link speed changed, as when its USB link came back at another speed. So this is for a system that stutters after devices were added around the radio.
 
-It is the operator's call: run it only when asked. Never send `replace` unless the operator agreed to stop those jobs. Report each depth's rate against the one before.
+It is the operator's call: run it only when asked. Send `replace` only when the request names those jobs or the run allows it. Report each depth's rate against the one before.
 
 ### source_free
 
@@ -474,7 +474,7 @@ A source whose `capabilities.sweep` holds the span sweeps for a `scan` itself; a
 
 `method` `stepped` forces the stepped scan; `source` never steps; `null` lets the node choose. `bin_hz` asks the source for that bin width, and the source picks its zoom and step count from it. The default is the coarser of 6000 Hz and the source's `bin_hz_min`. `dwell_ms` and `average` apply to the source's rows as they do to a stepped scan.
 
-`bits` beside `method: source` or beside `bin_hz` is refused: `bits applies to a stepped scan`. A non-empty `replace` beside `method: source` is refused too: `replace applies to a stepped scan`. `replace` on a scan is honoured only if the scan has to step: a scan the source sweeps for itself stops nothing. If a refusal makes the scan step, the named jobs are stopped before it takes the radio. Pass `replace` only when a `conflict` named those holders.
+`bits` beside `method: source` or beside `bin_hz` is refused: `bits applies to a stepped scan`. A non-empty `replace` beside `method: source` is refused too: `replace applies to a stepped scan`. `replace` on a scan is honoured only if the scan has to step: a scan the source sweeps for itself stops nothing. If a refusal makes the scan step, the named jobs are stopped before it takes the radio. Pass `replace` only when the request names those holders or the run allows it; a `conflict` naming them is not enough.
 
 A `source` scan has these `context.scan` keys: `method`, `steps`, `step_hz`, `bin_hz`, `dwell_ms` (`dwell_ms_asked`), `average` (`average_asked`), `alternate`, `mask`, `calibrated`, `waiting` and `timing`. Its `timing` has the stepped scan's keys without tune time, and `rows_per_s`. That is the rows a second since the last write, the figure to read for a one-view sweep. It is rewritten at most once a second, re-aims included. While the scan is `waiting`, it holds only `method`, `mask`, `calibrated` and `waiting`. The plan's keys arrive when the source grants the sweep, and `timing` after its first sweep.
 
@@ -3184,7 +3184,7 @@ Choose the look by what the operator wants to find. The default (`dwell_ms` 20, 
 
 `bits` takes a lossy depth for the scan's run (8 on a B210). A `bits` the source does not carry is refused, naming its depths.
 
-A source that sweeps for itself, such as a KiwiSDR's waterfall, sweeps for a `scan` without the stepping. Read `source_list`: its `capabilities.sweep` is not `null`, and must hold the span. A demodulator on the same source keeps playing. Pass `replace` only when a `conflict` named those holders. Its rows are `calibrated` (absolute dBm at the antenna), which a local radio's rows are not: never compare levels across the two.
+A source that sweeps for itself, such as a KiwiSDR's waterfall, sweeps for a `scan` without the stepping. Read `source_list`: its `capabilities.sweep` is not `null`, and must hold the span. A demodulator on the same source keeps playing. Pass `replace` only when the request names those holders or the run allows it. Its rows are `calibrated` (absolute dBm at the antenna), which a local radio's rows are not: never compare levels across the two.
 
 A span that fits one of the source's views is one step that holds still (`alternate` `null`). A Kiwi then sends a row every frame of its waterfall, about 23 a second. To look elsewhere on such a scan, `job_retune` it; a Kiwi re-aims on its open waterfall socket, with no reconnect.
 

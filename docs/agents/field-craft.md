@@ -703,7 +703,7 @@ Choose the look by what the operator wants to find. The default (`dwell_ms` 20, 
 
 `bits` takes a lossy depth for the scan's run (8 on a B210). A `bits` the source does not carry is refused, naming its depths.
 
-A source that sweeps for itself, such as a KiwiSDR's waterfall, sweeps for a `scan` without the stepping. Read `source_list`: its `capabilities.sweep` is not `null`, and must hold the span. A demodulator on the same source keeps playing. Pass `replace` only when a `conflict` named those holders. Its rows are `calibrated` (absolute dBm at the antenna), which a local radio's rows are not: never compare levels across the two.
+A source that sweeps for itself, such as a KiwiSDR's waterfall, sweeps for a `scan` without the stepping. Read `source_list`: its `capabilities.sweep` is not `null`, and must hold the span. A demodulator on the same source keeps playing. Pass `replace` only when the request names those holders or the run allows it. Its rows are `calibrated` (absolute dBm at the antenna), which a local radio's rows are not: never compare levels across the two.
 
 A span that fits one of the source's views is one step that holds still (`alternate` `null`). A Kiwi then sends a row every frame of its waterfall, about 23 a second. To look elsewhere on such a scan, `job_retune` it; a Kiwi re-aims on its open waterfall socket, with no reconnect.
 
