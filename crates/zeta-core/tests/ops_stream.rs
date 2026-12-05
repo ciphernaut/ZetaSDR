@@ -390,7 +390,7 @@ async fn a_port_added_after_open_has_a_feed() {
     let feed = node.bus().feed_of(&SourceId("second".into()));
     assert!(feed.is_some());
     let OpResult::Streams(s) = node.apply(Op::StreamList {}).await.unwrap() else {
-        panic!()
+        panic!("stream_list answers Streams")
     };
     assert_eq!(feeds_of(&s, "second"), vec![feed.unwrap()]);
 }
