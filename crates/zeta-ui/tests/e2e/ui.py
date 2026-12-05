@@ -15953,6 +15953,14 @@ def main(argv):
                         print(f"  console {line}")
                     return 1
                 finally:
+                    # A route handler still running after its scenario returned
+                    # (a fetch in flight) must not raise TargetClosedError out of
+                    # the harness: take the routes down first, ignoring errors.
+                    for target in (*ctx.pages, ctx):
+                        try:
+                            target.unroute_all(behavior="ignoreErrors")
+                        except Exception:  # noqa: BLE001 - teardown only
+                            pass
                     ctx.close()
                 print(f"PASS {name} ({time.monotonic() - started:.1f} s)")
         finally:
