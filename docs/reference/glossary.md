@@ -174,7 +174,7 @@ Not for: a job row on the page.
 
 ### handler
 
-Any program that decodes a mode, the row's own decoder (`builtin`) included.
+Any program that decodes a mode, the row's own decoder included (`builtin` for a graph or frame row, its program's name for a program row).
 
 API names: the `handler` field of `job_start`; `handlers` in `modes_list`; `handler_policy_set`,
 `handler_policy_get`.

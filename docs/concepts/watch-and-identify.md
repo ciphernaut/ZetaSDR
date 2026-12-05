@@ -25,7 +25,7 @@ and features. It names a learned signature instead when the measurement matches 
 
 Identify tunes each trial on the measured centre, not the one it was asked for. It does so only
 when the shifted band still fits inside the capture window and the label is not `noise`. The
-verdict carries `recentred`.
+verdict carries `recentred`. A row with `identify.as_asked` is tried on the band as asked.
 
 ### How long each row gets
 
@@ -41,7 +41,7 @@ a list of spans `[[lo, hi], ...]` or `null` for anywhere. The POCSAG row lists 1
 
 `zeta job start --kind watch` starts a watch on a band, such as 400-406 MHz for radiosondes.
 The watch holds a rigid lease on its band. Other jobs on that source that need a band outside
-it conflict until the watch stops.
+the capture window conflict until the watch stops.
 
 The watch's graph runs an `fft` and a `detect` stage over the capture window. The detector
 counts a bin as occupied when it stands `threshold_db` (6) over the median bin of the row. It
@@ -68,9 +68,9 @@ window, and the `decoding` event's summary says why.
 The list is a suggestion, not a reservation.
 
 > [!NOTE]
-> A watch skips a new signal that another job already decodes only when that job holds a band
-> on the watch's own source. It does not see a decoder that you started on a second radio, so
-> it can start a second decoder on the same signal.
+> A watch skips a new signal when another running job holds an overlapping band on the watch's
+> own source. It does not see a decoder that you started on a second radio, so it can start a
+> second decoder on the same signal.
 
 ## Unknown signals
 
@@ -89,9 +89,12 @@ signal has gone and the decoder has stayed silent for the `detect` node's `hold_
 default is 120 s. Only events in the decoder row's own `protocol` count against the silence.
 The watch then publishes `lost`, with `why: gone and silent`.
 
-A `job_stop` on the watch stops its identify job and every decoder it keeps. A `graph_put`
-restart or a node restart does not: the next run of the watch takes the decoders back. When the
-watch's radio faults, the decoders in its capture window fail with the same fault. The
+A `job_stop` on the watch stops its identify job and every decoder it keeps. So does a
+`replace` of the watch, or a failure of the watch. A `graph_put` restart or a node restart does
+not: the next run of the watch takes the decoders back. It drops a decoder that no longer runs.
+It stops a decoder whose signal does not come back within the detector's `gone_ms`.
+
+When the watch's radio faults, the decoders in its capture window fail with the same fault. The
 [radio worker's recovery](radio-worker.md#recovery) relaunches them, and the watch takes them
 back.
 
@@ -104,8 +107,9 @@ The `detect` node has two settings that replace identify with another way to pic
 | `modes`: a list of mode ids | It starts the listed row whose width fits the signal best, with no identify (`via: modes`). Rows tied for nearest run an identify limited to them. This is a span watch. |
 | `on_signal: choose` | It starts the node's choice for the signal (`via: choose`), the answer `classify` gives. [Choosing the job](modes-and-handlers.md#choosing-the-job) explains the choice. |
 
-A span watch also learns its known channels, cools a lost channel for `cooldown_ms` and keeps at
-most `max_decoders` (16) decoders. A signal over that cap waits for a free slot.
+Every watch keeps at most the `detect` node's `max_decoders` decoders (16 by default), those on
+free sources included. A signal over that cap is `waiting` until a slot frees. A span watch also
+learns its known channels and cools a lost channel for `cooldown_ms`.
 
 ## What a watch reports
 

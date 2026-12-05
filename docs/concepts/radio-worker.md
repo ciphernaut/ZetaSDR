@@ -1,6 +1,6 @@
 # The radio worker
 
-A node does not talk to a SoapySDR radio itself: a small helper program does, one for each radio. If the radio's driver crashes or the cable comes out, only the helper ends. The node then starts a new one and puts the radio's jobs back.
+A node does not talk to a SoapySDR radio itself: a small helper program does, one for each radio. If the driver crashes or the cable comes out, only the helper ends, and the node starts a new one and puts the jobs back.
 
 ![The worker's three states: Starting, which spawns the child and waits for its hello; Live, while it streams; and Waiting, which holds the fault and waits out a backoff. A hello after a fault heals the source, and the node restores the input, gain and pin and relaunches the jobs that failed.](../diagrams/worker.svg)
 
@@ -41,7 +41,7 @@ its own code for each fault, so the node can name the cause.
 
 | How the worker ended | The fault the source shows |
 |---|---|
-| The device stopped delivering samples for 1 s (exit code 5) | `no samples for 1000 ms (device unplugged?)` |
+| The worker published a fault, then exited (exit code 5). For example, the device stopped delivering samples for 1 s. | The fault it published, for example `no samples for 1000 ms (device unplugged?)` |
 | The driver crashed | `soapy worker for <id> died: signal 11 (SIGSEGV)`, or another signal or exit code |
 | No device matched the arguments (exit code 3) | `device not found: <args>` |
 | The device would not open (exit code 4) | `soapy open failed: <the worker's last stderr line>` |
@@ -70,13 +70,14 @@ A hello after a fault heals the source. The node then puts the source back as it
 1. It sets the input, then the gain, from the source's record.
 2. It restores the [pin](../reference/glossary.md#pin).
 3. It relaunches each job that failed of this fault, under the job's own id.
-4. It logs `zeta: source <id>: recovered:` with the pin, the gain and the number of jobs.
+4. It logs `zeta: source <id>: recovered:` with the pin, the input, the gain and the number of jobs.
 
 The jobs relaunch in the order a node start uses. Rigid jobs go first, the widest first.
 Elastic jobs follow, then scans, then jobs that hold no lease. Attached jobs go last, after the
 jobs they read. A watch takes back the decoders it kept.
 
-Recovery brings back only the jobs that failed during this fault. A job that you stopped stays
+Recovery brings back only the jobs that failed during this fault. It never relaunches a
+`choose` job: ask again instead. A job that you stopped stays
 stopped. A job that failed for its own reason, or during an earlier fault, also stays as it
 is.
 

@@ -1,10 +1,10 @@
 # Modes and handlers
 
-A decoder mode is a row of data, not code, that says how to decode one kind of signal, such as pagers or aircraft. A handler is a program that decodes a mode; a mode can have several, and the node picks one for each job.
+A decoder mode is defined by a row of data, not code, that says how to decode one kind of signal, such as pagers. A handler is a program that decodes a mode; a mode can have several, and the node picks one for each job.
 
 ![How a handler is chosen: a start of a mode lists the mode's handlers, passes over each one that is not ready or lacks an output the start needs, ranks the rest by the policy and runs the first. A named handler and Send to skip the ranking.](../diagrams/handler-choice.svg)
 
-## A mode is a row of data
+## A mode is defined by a row of data
 
 A decoder is a data row, not code. The built-in rows live in `modes/*.json` (embedded in the binary); your own go in `--modes-dir PATH` (default `$XDG_CONFIG_HOME/zetasdr/modes`, else `~/.config/zetasdr/modes`), and a row with a built-in `id` replaces it. A row that does not parse or validate is listed `broken` (with its `file` and the offending field) and logged at startup as `zeta: mode <id> (<file>): <field>: <error>`; it never stops the node.
 
@@ -45,7 +45,7 @@ zeta modes check <id> --handler <handler>            # check one handler against
 
 The row's own handler is `builtin` for a graph or frame row, and its program's name for a
 program row (`dump1090` for `adsb_decode`). A mode is `ready` while any of its handlers is
-ready.
+ready, except that a `broken` row stays `broken`.
 
 Eleven rows have no decoder of their own and run only through a handler, `onair-rx` (a wrapper
 around OnAir the operator installs): `zigbee_decode`, `thread_decode`, `wisun_decode`,
@@ -69,7 +69,8 @@ The policy ranks the handlers that are left, in this order:
 4. the list order, with the row's own handler first.
 
 The node-wide ranking counts only for a handler that gives every output the row's own handler
-gives. So a ranking cannot put an events-only handler in front of every voice job. The policy
+gives. So the node-wide ranking cannot put an events-only handler in front of every voice job.
+The mode's own ranking can. The policy
 is kept across restarts. `zeta modes list` shows the handler a start with nothing named runs
 now.
 
