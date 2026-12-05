@@ -76,7 +76,7 @@ lists the health figures in `source list`, such as `overflows` and `transport_dr
 | `zeta serve (pid N) already owns <dir>` | A second `zeta serve` was started on the same directory | Stop the first one, or give the second its own `--state-dir`. |
 | `zeta: warning: unreadable job record <file>` | A job record could not be read, often one from a newer build | See [Upgrade and roll back](upgrade-and-roll-back.md#troubleshooting). |
 | `zeta: bursts: index unreadable (...); moved aside` | The stored captures' index was damaged. It is kept as `index.json.broken-<id>` and rebuilt from the files. | Nothing. Captures that were pinned are unpinned. |
-| `zeta: packets: index unreadable (...); moved aside` | The packet files' index could not be read, such as by an older build. It is kept as `index.json.broken-<id>`, and the files stay on disk, unlisted. | Go forward to the newer build. With the node stopped, rename the newest `index.json.broken-<id>` to `index.json`. |
+| `zeta: packets: index unreadable (...); moved aside` | The packet files' index could not be read, such as by an older build. It is kept as `index.json.broken-<id>`, and the files stay on disk, unlisted. | Go forward to the newer build. With the node stopped, you can rename the newest `index.json.broken-<id>` to `index.json`. That index no longer lists the packet files written since it was moved aside, though their files stay on disk. This step is untested. |
 | `run directory <path>: not a directory`, or `cannot be written` | `zeta serve` cannot use its run directory | Fix the path, or `--run-dir`. [Transports](../reference/transports.md#the-run-directory) gives its rules. |
 
 ## The network and other nodes

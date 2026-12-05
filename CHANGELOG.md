@@ -10,9 +10,9 @@
   set member's own overrides it. A kind with no vocoder speech refuses it
   (`speech_level: <kind> has no vocoder speech`), the job's record keeps it, and its
   `job_context` and the page's job row show the setting and the gain. A record or an operator
-  row from before the field loads and runs on its row's default. **Rollback barrier:** This build is a rollback
-  barrier: an older build refuses the `level` param in a stored DMR, P25 or M17 graph, so
-  clear those jobs before rolling back.
+  row from before the field loads and runs on its row's default. **Rollback barrier:** an
+  older build refuses the `level` param in a stored DMR, P25 or M17 graph, so clear those jobs
+  before rolling back.
 - A named set started with no radio named goes to the radio in front of the operator.
   `set_start` takes `prefer`, sources to try first for a role mapped to `null`: a role takes
   the first of them that is free for its band beside the roles already on it, so several
@@ -119,10 +119,10 @@
   expires with the others, and is refused beside a running `zeta serve`.
 - Compatibility: a strict older client refuses the new shapes: `modes_list`'s builtin
   demodulator rows and their `role`, the classify answer's `features` and `choice`,
-  FeatureRecord's new members, `job_list`'s `all` and the new ops. **Rollback barrier:** A rollback past this branch
-  leaves stored FeatureRecords (signatures, identify output) that an older node refuses, and,
-  since a job record admits no unknown field, an older node refuses the record of a held job
-  (the job is lost) and any transient or `choose` record.
+  FeatureRecord's new members, `job_list`'s `all` and the new ops. **Rollback barrier:** A
+  rollback past this branch leaves stored FeatureRecords (signatures, identify output) that an
+  older node refuses, and, since a job record admits no unknown field, an older node refuses
+  the record of a held job (the job is lost) and any transient or `choose` record.
 
 - The two wrappers have public homes, and the install pointers name them: `onair-rx` at
   https://github.com/ciphernaut/onair-rx (OnAir's handler file) and `dvbt-rx` at

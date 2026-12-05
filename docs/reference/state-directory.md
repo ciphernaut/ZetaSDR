@@ -12,8 +12,8 @@ This page lists every file and folder in a node's state directory, the order in 
 | The Raspberry Pi service in [deploy/pi](../../deploy/pi/README.md) | `/var/lib/zetasdr` |
 
 The node makes the directory and its folders when they are missing. It writes each JSON file to
-a `.tmp` file first, then renames it over the old one. A leftover `.tmp` file is removed at the
-next start.
+a `.tmp` file first, then renames it over the old one. In `jobs/`, `sources/`, `set-instances/`
+and `signatures/`, a leftover `.json.tmp` file is removed at the next start.
 
 ![Left: the files and folders of the state directory, in four groups. Right: what zeta serve does with them when it starts, in seven steps.](../diagrams/state-dir.svg)
 
@@ -41,7 +41,7 @@ what the operations set, so a source that is not named again leaves its record u
 | `bursts/` | Stored captures, each a SigMF pair `<id>.sigmf-meta` and `<id>.sigmf-data`, with `index.json`. A `capture` job, `iq read` and a `choose` job's trial slices write them. | 256 MiB of unpinned captures and 7 days (`--bursts-keep-mb`, `--bursts-keep-days`); 64 MiB of trial slices (`--bursts-trial-mb`) |
 | `packets/` | Packet files, each `<id>.pcapng`, with `index.json`. A `packets` job writes them. | One file grows to 256 MiB, then a new one starts. The store keeps 4 GiB and the same days as `bursts/`. |
 | `signatures/<id>.json` | One learned signature each | None: `signature_delete` removes one |
-| `sessions/<job id>.json` | What one exploration job (`capture`, `bits`, `graph`, a frame row's job) saw and what came of it | Removed when none of the captures it lists is left in `bursts/` |
+| `sessions/<job id>.json` | What one exploration job (`capture`, `bits`, `graph`, a frame row's job) saw and what came of it | Removed when none of the captures it lists is left in `bursts/`. A session that lists no capture, such as a frame row's job on a radio, is never removed. |
 
 An unreadable `index.json` is moved aside as `index.json.broken-<id>`. The burst store then
 rebuilds its index from the `.sigmf-meta` files, and the pins on captures are lost.
@@ -143,7 +143,7 @@ Stop `zeta serve` before you copy, so no file changes during the copy.
 
 | Back up | Optional | Leave out |
 |---|---|---|
-| `jobs/`, `sources/`, `set-instances/`, `signatures/`, and the JSON files at the top of the directory | `bursts/` and `packets/` for the captures; the logs for an audit trail | `serve.lock`, `run/`, `stt/`, `av-trial.json`, `av-trial/` |
+| `jobs/`, `sources/`, `set-instances/`, `signatures/`, `station.json`, `handler-policy.json`, `choice-policy.json`, `modes-checked.json` | `bursts/`, `packets/` and `sessions/` for the captures and what was seen in them; the logs for an audit trail | `serve.lock`, `run/`, `stt/`, `av-trial.json`, `av-trial/` |
 
 [Upgrade and roll back](../how-to/upgrade-and-roll-back.md) gives the commands, and says when an
 older build cannot read a newer state directory.

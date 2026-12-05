@@ -55,19 +55,6 @@ few minutes.
    install -D -m 755 target/release/zeta-mcp ~/.local/bin/zeta-mcp
    ```
 
-## Check the result
-
-```bash
-zeta --version
-zeta source list
-```
-
-The first command prints the version, such as `zeta 0.2.0`. The second prints
-`{"result": "sources", "value": []}` over four lines: the node has no source yet. It also prints
-one `zeta: handlers: ...` line on stderr for each external decoder, found or missing.
-
-[Your first node](../tutorials/first-node.md) then runs the node on a test recording.
-
 ## Add the optional parts
 
 Each part is separate. Add only the ones you need.
@@ -98,20 +85,56 @@ For example, `sudo apt install multimon-ng` makes `flex_decode` ready at the nex
 ## Run it as a service
 
 [deploy/pi](../../deploy/pi/README.md) has a systemd unit, an environment file and an install
-script. Copy them as a starting point for any Debian or Ubuntu host.
-[Secure a node](secure-a-node.md) says how to reach the service safely from another machine.
+script. They suit any Debian or Ubuntu host. The service runs `/usr/local/bin/zeta` as the user
+`zetasdr`, with its state directory in `/var/lib/zetasdr`.
+
+1. Copy the files of `deploy/pi` to a folder of your own.
+2. Copy `target/release/zeta` and `target/release/zeta-mcp` into that folder.
+3. Choose who can reach the node, and set `--listen` in the copied `zetasdr.service` to match.
+4. Run `sudo ./install.sh` in that folder.
+5. Set `ZETA_SECRET` and `ZETA_SOURCES` in `/etc/zetasdr/env`.
+6. Start the service: `sudo systemctl start zetasdr`.
+
+The unit's `ExecStart` ends in `serve --listen 0.0.0.0:7979`. That serves the API in plain HTTP
+on every network interface of the host, so any machine on the LAN can reach it. Keep it only on
+a network you trust.
+
+To reach the node through a TLS proxy or an SSH tunnel instead, change it to `serve --listen
+7979`. The node then listens on 127.0.0.1 only, and the plain HTTP port is closed to the LAN.
+[Secure a node](secure-a-node.md) sets up the proxy and the tunnel.
+
+Edit the copy in your folder, not only `/etc/systemd/system/zetasdr.service`: `install.sh`
+copies the unit again each time it runs. After an edit, run `sudo ./install.sh` and
+`sudo systemctl restart zetasdr`.
 
 ## Uninstall
 
-1. Stop `zeta serve`. For the systemd unit, run `sudo systemctl disable --now zetasdr`.
-2. Remove the binaries: `rm ~/.local/bin/zeta ~/.local/bin/zeta-mcp`.
-3. Remove the state directory, `~/.local/state/zetasdr` by default, only if you no longer want it.
-4. Remove your own modes, handler files and sets from `~/.config/zetasdr/`, if you made any.
-5. Remove the clone of the repository, with its `target/` folder.
+1. Stop `zeta serve`. For the service, run `sudo systemctl disable --now zetasdr`.
+2. Remove the binaries: `~/.local/bin/zeta` and `~/.local/bin/zeta-mcp`, or `/usr/local/bin/zeta` and `/usr/local/bin/zeta-mcp` for the service.
+3. For the service, also remove `/etc/systemd/system/zetasdr.service` and `/etc/zetasdr/`.
+4. Remove the state directory only if you no longer want it: `~/.local/state/zetasdr`, or `/var/lib/zetasdr` for the service.
+5. Remove your own modes, handler files and sets from `~/.config/zetasdr/`, if you made any.
+6. Remove the clone of the repository, with its `target/` folder.
 
 > [!WARNING]
 > The state directory holds your jobs, pins, stored captures, packet files and logs. Removing it
 > loses them. [The state directory](../reference/state-directory.md) lists what is in it.
+
+## Check the result
+
+```bash
+zeta --version
+zeta source list
+```
+
+The first command prints the version, such as `zeta 0.2.0`. The second prints
+`{"result": "sources", "value": []}` over four lines: the node has no source yet. It also prints
+one `zeta: handlers: ...` line on stderr for each external decoder, found or missing.
+
+For the service, `systemctl status zetasdr` shows it `active (running)`, and
+`ss -ltn` shows the address that `--listen` names.
+
+[Your first node](../tutorials/first-node.md) then runs the node on a test recording.
 
 ## Related
 

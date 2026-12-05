@@ -19,9 +19,15 @@ the clear. [SECURITY.md](../../SECURITY.md) sets out what the node defends and w
 2. Put it in the `ZETA_SECRET` environment variable, not in `--secret`, which shows in `ps`.
 3. For a systemd service, keep it in an environment file of mode 0600, as [deploy/pi](../../deploy/pi/README.md) does.
 4. Start the node on the loopback address only: `zeta serve --listen 7979`.
+5. For the deploy/pi service, change `--listen 0.0.0.0:7979` to `--listen 7979` in its unit's `ExecStart`.
 
 `--listen PORT` binds 127.0.0.1. A secret shorter than 12 characters draws the warning
 `zeta: warning: secret shorter than 12 characters`.
+
+The deploy/pi unit listens on `0.0.0.0:7979`, every interface of the host. With a proxy or a
+tunnel in front, that port still serves plain HTTP to the whole LAN. The secret then crosses it
+in the clear. `--listen 7979` closes it. [Install a node](install.md#run-it-as-a-service) says
+where to edit the unit so that `install.sh` keeps the change.
 
 Each client passes the same secret:
 
@@ -29,7 +35,7 @@ Each client passes the same secret:
 |---|---|
 | The CLI with `--node` | `ZETA_SECRET`, beside `ZETA_NODE` |
 | The web page | You paste it once; the page sends it as `Authorization: Bearer`, or as a websocket subprotocol |
-| Another node's `--source-node ID=...` | `ZETA_NODE_SECRET_<ID>` on that node |
+| A node that uses this one's source, with `--source-node ID=...` | `ZETA_NODE_SECRET_<ID>`, set on that other node, holds this node's secret |
 | `zeta-mcp` | `ZETA_SECRET` in its environment |
 
 ## Put a TLS proxy in front
@@ -92,15 +98,6 @@ curl -s -o /dev/null -w '%{http_code}\n' -H "Authorization: Bearer $ZETA_SECRET"
 The first prints `401` and the second `200`. Add `--cacert` with Caddy's root certificate, or
 `-k`, for a `tls internal` site.
 
-## Troubleshooting
-
-| Symptom | Cause | Fix |
-|---|---|---|
-| `missing or wrong bearer secret`, HTTP 401 | The client sent no secret or another one | Check `ZETA_SECRET` on both ends. |
-| `peer <ip> is not a LAN address`, HTTP 403 | A client outside the LAN reached the node's port directly | Close the port; use the proxy or the tunnel. |
-| `listen address <addr> is not a LAN address; ZetaSDR is LAN only` | `--listen` named a public address | Listen on loopback or a LAN address. |
-| `bad node url "...": expected http://host:port` | An `https://` URL given to the CLI, `zeta-mcp` or `--source-node` | Use the tunnel and an `http://` URL. |
-
 ## What the node sends outside
 
 The node sends nothing to outside services you have not configured. These are the ones you can
@@ -109,12 +106,21 @@ configure:
 | Destination | When | Set by |
 |---|---|---|
 | Map tile servers | While the page shows its map and the browser is online. The browser fetches the tiles, not the node. | The `map_tiles` view setting; OpenStreetMap by default |
-| SondeHub | A radiosonde watch, or a `sink_sondehub` stage, posts telemetry | The watch's `sondehub` param, with your callsign |
+| SondeHub | A radiosonde watch, or a `sink_sondehub` stage, posts telemetry | The watch's `sondehub` param, or its `sink` param naming `sink_sondehub`, with your callsign; or a `sink_sondehub` stage added with `graph put` |
 | A licence register | Lookups of who transmits on a band | `--knowledge-acma URL` |
 | A speech service | Transcripts of voice channels | `--stt-url`, `--stt-node` |
 | A language model | `zeta ask`, and `POST /ask` on `zeta serve` | `--llm-url` |
 | Another node | Its source used as one of yours | `--source-node` |
 | A KiwiSDR | Its receiver used as a source | `--source-kiwi` |
+
+## Troubleshooting
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| `missing or wrong bearer secret`, HTTP 401 | The client sent no secret or another one | Check `ZETA_SECRET` on both ends. |
+| `peer <ip> is not a LAN address`, HTTP 403 | A client outside the LAN reached the node's port directly | Close the port; use the proxy or the tunnel. |
+| `listen address <addr> is not a LAN address; ZetaSDR is LAN only` | `--listen` named a public address | Listen on loopback or a LAN address. |
+| `bad node url "...": expected http://host:port` | An `https://` URL given to the CLI, `zeta-mcp` or `--source-node` | Use the tunnel and an `http://` URL. |
 
 ## Related
 
