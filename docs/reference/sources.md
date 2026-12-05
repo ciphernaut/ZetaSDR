@@ -145,3 +145,31 @@ every decoded frame, detection or transcript, whether or not a page or a `stream
 `job`, `channel`, `center_hz`, `bandwidth_hz`, `start_ns`, `end_ns` and the event itself under
 `event`; rotated to `events.log.1` past 32 MiB); `events tail [--job ID] [--source ID]
 [--protocol NAME]` reads it and is a usage error with `--node`.
+
+## Test recording outputs
+
+The `gen_tone`, `gen_aprs` and `gen_pocsag` examples write test recordings. Run them with
+`cargo run -q -p zeta-source-file --features test-fixtures --example gen_tone -- scratch/fx`
+(`gen_aprs` and `gen_pocsag` live in `zeta-dsp`). The tables give the output of each job on its
+recording, trimmed.
+
+| Recording and job | Output |
+|---|---|
+| `aprs.sigmf-meta`, `aprs_decode`, 144.8 MHz, 12.5 kHz | One event: `src` VK3ABC, `dst` APRS, `info` `>hi`, `fcs_ok` true |
+| `pocsag.sigmf-meta`, `pocsag_decode`, 148.6375 MHz, 12.5 kHz | One event: address 1234567, function 3, kind alpha, text "HELLO ZETA", 1200 baud |
+| `tone.sigmf-meta`, `fm_demod`, 100 MHz, 12.5 kHz | `audio` frames of 4800 samples at 48000 Hz; the first frame peaks at 1.07 (a filter start-up transient), later frames at 0.40 (between 0.3 and 1.0) |
+| `tone.sigmf-meta`, `spectrum`, 100 MHz, 12.5 kHz | One event: `size` 1024, `bin_hz` 46.875, `rows_per_s` 20, `floor_db` -190.63, `step_db` 0.5, `q` `[18, 21, 15, ...]` (the tone clips at 255 in the middle bins) |
+| `tone.sigmf-meta`, `measure`, 100 MHz, 12.5 kHz | The tone is an unmodulated carrier: `label.name` is "carrier" (confidence 0.7, `snr_db` 157.4, `symbol_rate_baud` null) |
+| `aprs.sigmf-meta`, `measure`, 144.8 MHz, 12.5 kHz | `symbol_rate_baud` 1200 in both records. The first second is "fsk" (audio tones 1125 Hz and 2203 Hz under fm), the next "fm" (rms deviation 894 Hz). The packet does not fill the window, so the label depends on the second measured |
+| `aprs.sigmf-meta`, `classify`, 0 to 2 s | Layer 1 "fm" (0.6) and layer 2 "APRS" (1.0, "1 AX.25 frames with valid FCS; first VK3ABC>APRS") |
+
+A broadcast station at 104.9 MHz on a B210 gives the outputs below, trimmed. The B210 sits behind a
+node on the field host (`--node http://field-host:7979`, `ZETA_SECRET` in the environment).
+
+- `job start --kind wfm_demod --source b210 --center-hz 104900000 --bandwidth-hz 200000` makes
+  `audio` frames at 48000 Hz, 786-787 samples each, with a peak of 0.32-0.50. List them with
+  `stream list` and read them with `stream tail --stream <id> --max-frames 3 --timeout-ms 8000`.
+- `classify` over a 2 s span inside the ring's last 10 s gives layer 1 "wfm" (0.9, "... 19 kHz
+  pilot +16.2 dB ..."). It gives layer 2 "FM Broadcast Radio" (1.0) and "CBET" (0.7, bandwidth off).
+- `knowledge lookup --region AU --center-hz 104900000 --bandwidth-hz 200000` lists the signatures
+  FM Broadcast Radio (87.5-108 MHz, 250 kHz, WFM), CBET and HD Radio (FM).

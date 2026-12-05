@@ -42,6 +42,28 @@ the same shape as a `stream_tail` frame (`stream`, `kind`, `source`, `job`, `cha
 `{"type":"lagged","missed":N}` reports dropped frames and `{"type":"closed","reason":...}` ends
 the stream.
 
+## One-shot commands and `zeta serve`
+
+A one-shot command opens the node, applies one operation, persists and exits. It does not resume
+jobs. `zeta serve` resumes the persisted jobs and keeps them running until Ctrl-C.
+
+- A one-shot `iq read` or `classify` waits up to 5 s for the source ring to cover the requested span.
+- A file source plays in real time and loops.
+- `--source-file` is not persisted: pass it on every invocation.
+
+While `zeta serve` runs, it holds `serve.lock` (its pid) in the state directory. The mutating
+one-shot commands (`job start`, `job attach`, `job retune`, `job stop`, `graph put`,
+`source ensure`) then exit 2 with `{"error": "other", "message": "zeta serve (pid N) owns this
+state dir"}`. A lock whose pid is no longer alive is stale. The node checks liveness through
+`/proc/<pid>`, so the check works on Linux only.
+
+`job start ... --then-tail N,MS` starts the job and tails up to N frames from its event stream
+(else its audio stream), waiting up to MS ms. It then stops the job unless you give `--keep`, and
+prints `[job, frames, {"stopped": bool}]`. If the job is not running (for example it failed), it
+prints `[job, job_record]` and exits 2. `zeta stream tail` tails a stream on its own.
+`--then-tail` is not supported with `--node` yet: start the job remotely, then run `stream list`
+and `stream tail`.
+
 ## Serving, and commands to a running node
 
 `zeta serve --listen` runs in the foreground, so run the commands that follow in a second terminal.

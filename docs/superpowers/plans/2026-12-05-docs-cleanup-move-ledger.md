@@ -14,26 +14,26 @@ names them. Otherwise a `dropped` row for that section must quote it.
 | old | new | fate |
 |---|---|---|
 | docs/guide.md#zetasdr-guide (lines 3-6, the guide's lead) | docs/README.md | dropped: the lead of a page that no longer exists; docs/README.md is the map |
-| docs/guide.md#zetasdr-guide (8-15, conventions) | docs/tutorials/first-node.md#conventions | kept |
+| docs/guide.md#zetasdr-guide (8-15, conventions) | docs/tutorials/first-node.md#what-you-need, docs/reference/sources.md#test-recording-outputs | kept: the tutorial keeps the `scratch/` convention; the field-host and fixture facts moved to the sources reference |
 | docs/guide.md#zetasdr-guide (16-19, layers 1-4) | docs/concepts/identifying-signals.md#the-four-layers | kept |
 | docs/guide.md#zetasdr-guide (21-35, contents) | docs/SUMMARY.md | dropped: the table of contents of a page that no longer exists; SUMMARY.md lists the new pages |
 | docs/guide.md#building-and-testing | AGENTS.md#commands, AGENTS.md#build-notes | merged: AGENTS.md is the source of truth for gates (spec 2, "Overlap"). The guide-only facts were added there: the `rustup component add` line, why the dev profile is optimised, that a profile change rebuilds every dependant, and that `target/release` is worth keeping. The profile list now names `Cargo.toml`'s nine packages (spec 9, a stale fact) |
 | docs/guide.md#building-and-testing (49, the disk figure) | AGENTS.md#build-notes | dropped: the stale "20-80 GB"; AGENTS.md's "tens of GB" holds |
-| docs/guide.md#cli-walkthrough (56-78, one-shot commands, `serve.lock`, the first commands) | docs/tutorials/first-node.md#one-shot-commands-and-zeta-serve | kept |
+| docs/guide.md#cli-walkthrough (56-78, one-shot commands, `serve.lock`, the first commands) | docs/reference/transports.md#one-shot-commands-and-zeta-serve, docs/tutorials/first-node.md#steps | kept: the one-shot and lock facts moved to the transports reference; the tutorial runs the first commands |
 | docs/guide.md#cli-walkthrough (80-98, replace, elastic, conflicts, `ops.log`, resume) | docs/reference/sources.md#taking-a-source-from-other-jobs | kept |
 | docs/guide.md#cli-walkthrough (100-144, pin, gain, capture policy, widen and fit, the bank, `transcripts.log`, `events.log`) | docs/reference/sources.md#pins-gain-and-the-capture | kept |
 | docs/guide.md#cli-walkthrough (146-164, voice audio, denoise, squelch) | docs/concepts/signal-path.md#voice-audio-denoise-and-squelch | kept |
 | docs/guide.md#cli-walkthrough (166-174, channel plans and the adjacent-channel guard) | docs/concepts/signal-path.md#channel-plans | kept |
 | docs/guide.md#cli-walkthrough (174-177, short utterances, the speech queue) | docs/how-to/transcribe-a-channel.md#short-utterances-and-the-queue | kept |
 | docs/guide.md#cli-walkthrough (179-188, `cb_watch.py`) | docs/how-to/transcribe-a-channel.md#only-the-channels-in-use | kept |
-| docs/guide.md#cli-walkthrough (190-191, RECIPES.md and OPERATING.md) | docs/tutorials/first-node.md#where-next | kept |
+| docs/guide.md#cli-walkthrough (190-191, RECIPES.md and OPERATING.md) | docs/tutorials/first-node.md#next | kept |
 | docs/guide.md#dsp (195-215, the built-in job kinds) | docs/concepts/signal-path.md#built-in-job-kinds | kept |
-| docs/guide.md#dsp (217-223, `--then-tail`, `classify`) | docs/tutorials/first-node.md#decoding-the-test-recordings | kept |
+| docs/guide.md#dsp (217-223, `--then-tail`, `classify`) | docs/reference/transports.md#one-shot-commands-and-zeta-serve, docs/tutorials/first-node.md#steps | kept |
 | docs/guide.md#dsp (225-230, demodulator audio and the resampler) | docs/concepts/signal-path.md#audio-out-of-every-demodulator | kept |
 | docs/guide.md#dsp (232-242, layer 1 rules) | docs/concepts/identifying-signals.md#layer-1-the-measured-label | kept |
 | docs/guide.md#dsp (244-253, layer 2 catalogue) | docs/concepts/identifying-signals.md#layer-2-the-catalogue | kept |
-| docs/guide.md#dsp (255-295, the fixture examples) | docs/tutorials/first-node.md#decoding-the-test-recordings | kept |
-| docs/guide.md#dsp (297-311, a broadcast station on a B210) | docs/tutorials/first-node.md#a-broadcast-station-on-a-real-radio | kept |
+| docs/guide.md#dsp (255-295, the fixture examples) | docs/reference/sources.md#test-recording-outputs, docs/tutorials/first-node.md#steps | kept: the tutorial runs the APRS and measure examples; the rest are a table in the sources reference |
+| docs/guide.md#dsp (297-311, a broadcast station on a B210) | docs/reference/sources.md#test-recording-outputs | kept |
 | docs/guide.md#gpu | docs/concepts/signal-path.md#gpu | kept |
 | docs/guide.md#speech (325-347, the chain) | docs/how-to/transcribe-a-channel.md#the-speech-chain | kept |
 | docs/guide.md#speech (349-369, `--stt-url`) | docs/how-to/transcribe-a-channel.md#a-whisper-server-over-the-network | kept |

@@ -1,113 +1,288 @@
 # Your first node
 
-This tutorial runs a node on test recordings from the command line, decodes them and reads the results.
+In this tutorial you run a node on a test recording, measure and classify a signal, decode a packet, and open the web page. You need no radio.
 
-## Conventions
+## What you need
 
-- Run the commands from the repository root. `scratch/` is a working directory for state and
-  fixtures (git ignores it); the fixtures are written by the `gen_tone`, `gen_aprs` and
-  `gen_pocsag` examples, as shown where they are first used.
-- `field-host` stands for the maintainer's node with real radios (a USRP B210 and a HackRF), reached
-  with `--node http://field-host:7979`; put your own node's address there. Measured values in those
-  examples come from that node and its antenna.
+- A clone of the repository and Rust. The toolchain is pinned in `rust-toolchain.toml`, and `rustup` fetches it.
+- A C compiler. The first release build takes a few minutes.
+- A browser, for the last steps.
 
-## One-shot commands and `zeta serve`
+Run every command from the repository root. The commands write state and test recordings to
+`scratch/`, which git ignores. Each command also prints `zeta: handlers: ...` lines on stderr, about the
+external decoders it found. The blocks below leave those lines out, and trim the JSON.
 
-One-shot commands open the node, apply one operation, persist and exit; they do not resume jobs.
-`zeta serve` resumes persisted jobs and keeps them running until Ctrl-C. A one-shot `iq read` or
-`classify` waits (up to 5 s) for the source ring to cover the requested span. File sources play in
-real time and loop. `--source-file` is not persisted: pass it on every invocation.
+## Steps
 
-While `zeta serve` runs it holds `serve.lock` (its pid) in the state directory, and the mutating
-one-shot commands (`job start`, `job attach`, `job retune`, `job stop`, `graph put`, `source ensure`) exit 2 with
-`{"error": "other", "message": "zeta serve (pid N) owns this state dir"}`. A lock whose pid is no
-longer alive is treated as stale. Liveness is checked through `/proc/<pid>`, so this is Linux only.
+1. Build the node.
 
-```bash
-cargo build -q -p zeta
-cargo run -q -p zeta-source-file --features test-fixtures --example gen_tone -- scratch/fx
-A="--state-dir scratch/state --source-file tone=scratch/fx/tone.sigmf-meta"
-./target/debug/zeta $A source list
-./target/debug/zeta $A job start --kind passthrough --source tone --center-hz 100000000 --bandwidth-hz 48000
-./target/debug/zeta $A job list
-./target/debug/zeta $A iq read --source tone --start-ns 0 --end-ns 1000000000 --center-hz 100000000 --bandwidth-hz 48000
-ls scratch/state/captures               # a .sigmf-meta / .sigmf-data pair
-./target/debug/zeta $A job retune --job <id> --center-hz 100010000 --bandwidth-hz 10000   # same id; attached jobs follow
-./target/debug/zeta $A job stop --job <id from job start>
-./target/debug/zeta operating-guide            # the agent guide, rendered from the operation schema
-```
+   ```bash
+   cargo build --release -p zeta
+   ```
 
-## Decoding the test recordings
+   The build ends with a line like this:
 
-`--then-tail N,MS` on `job start` starts the job, tails up to N frames from its event (else audio)
-stream, waiting up to MS ms, then stops the job unless `--keep` is given, and prints
-`[job, frames, {"stopped": bool}]`. If the job is not running (for example it failed), it prints
-`[job, job_record]` and exits 2. `zeta stream tail` tails a stream on its own. `--then-tail` is
-not supported with `--node` yet: start the job remotely, then `stream list` and `stream tail`.
-`zeta classify` runs every classifier (layer 1 measurement, layer 2 signature and
-decode-to-identify) over a span of a source ring. Outputs below are trimmed.
+   ```text
+       Finished `release` profile [optimized] target(s) in 2m 10s
+   ```
 
-```bash
-cargo build -q -p zeta
-cargo run -q -p zeta-dsp --features test-fixtures --example gen_aprs -- scratch/fx
-cargo run -q -p zeta-dsp --features test-fixtures --example gen_pocsag -- scratch/fx
-cargo run -q -p zeta-source-file --features test-fixtures --example gen_tone -- scratch/fx
-Z=./target/debug/zeta
-S="--state-dir scratch/state"
+2. Name the test recording, and set the flags that play it as a source.
 
-# APRS: one event, src VK3ABC (dst APRS, info ">hi", fcs_ok true)
-$Z $S --source-file aprs=scratch/fx/aprs.sigmf-meta job start --kind aprs_decode --source aprs \
-    --center-hz 144800000 --bandwidth-hz 12500 --then-tail 1,5000
+   ```bash
+   Z=./target/release/zeta
+   REC=crates/zeta-dsp/tests/data/ook-ev1527-synth-1.sigmf-meta
+   A="--state-dir scratch/state --source-file remote=$REC"
+   ```
 
-# POCSAG: one event, address 1234567, function 3, kind alpha, text "HELLO ZETA", baud 1200
-$Z $S --source-file pocsag=scratch/fx/pocsag.sigmf-meta job start --kind pocsag_decode --source pocsag \
-    --center-hz 148637500 --bandwidth-hz 12500 --then-tail 1,5000
+   The recording is a synthesised key-fob signal at 433.92 MHz, an on-off keyed remote with an invented
+   code. Nothing prints. A file source plays the recording in real time and loops it.
 
-# NBFM audio from the tone: "kind": "audio" frames, 4800 samples at 48000 Hz each. The first
-# frame's peak is a filter start-up transient (1.07); later frames are 0.40 (between 0.3 and 1.0).
-$Z $S --source-file tone=scratch/fx/tone.sigmf-meta job start --kind fm_demod --source tone \
-    --center-hz 100000000 --bandwidth-hz 12500 --then-tail 5,3000
+3. List the sources.
 
-# spectrum: one event, "size": 1024, "bin_hz": 46.875, "rows_per_s": 20, "floor_db": -190.63,
-# "step_db": 0.5, "q": [18, 21, 15, ...] (the tone clips at 255 in the middle bins)
-$Z $S --source-file tone=scratch/fx/tone.sigmf-meta job start --kind spectrum --source tone \
-    --center-hz 100000000 --bandwidth-hz 12500 --then-tail 1,3000
+   ```bash
+   $Z $A source list
+   ```
 
-# measure on the tone: the tone is an unmodulated carrier, so label.name is "carrier"
-# (confidence 0.7, snr_db 157.4, symbol_rate_baud null)
-$Z $S --source-file tone=scratch/fx/tone.sigmf-meta job start --kind measure --source tone \
-    --center-hz 100000000 --bandwidth-hz 12500 --then-tail 1,5000
+   You see one source, `remote`, and the size of its ring (the node's store of recent samples):
 
-# measure on the APRS fixture: symbol_rate_baud 1200 in both records. The first second is labelled
-# "fsk" (audio tones 1125 Hz and 2203 Hz under fm), the next "fm" (rms deviation 894 Hz); the
-# packet does not fill the whole window, so the label depends on the second measured.
-$Z $S --source-file aprs=scratch/fx/aprs.sigmf-meta job start --kind measure --source aprs \
-    --center-hz 144800000 --bandwidth-hz 12500 --then-tail 2,5000
+   ```text
+   zeta: ring for remote: 10.00 s at 51200 Hz (4.1 MB)
+   {
+     "result": "sources",
+     "value": [
+       {
+         "id": "remote",
+         "capabilities": { "tune_min_hz": { "asserted": 433894400 }, ... "max_bandwidth_hz": { "asserted": 51200 }, ... },
+         "current": { "center_hz": 433920000, "bandwidth_hz": 51200 },
+         "holders": [],
+         ...
+       }
+     ]
+   }
+   ```
 
-# classify: layer 1 "fm" (0.6) plus layer 2 "APRS" (1.0, "1 AX.25 frames with valid FCS; first VK3ABC>APRS")
-$Z $S --source-file aprs=scratch/fx/aprs.sigmf-meta classify --source aprs \
-    --start-ns 0 --end-ns 2000000000 --center-hz 144800000 --bandwidth-hz 12500
-```
+4. Measure the signal.
 
-## A broadcast station on a real radio
+   ```bash
+   $Z $A job start --kind measure --source remote --center-hz 433920000 --bandwidth-hz 50000 --then-tail 1,3000
+   ```
 
-A broadcast station on a B210 (104.9 MHz, a node on the field host serving it; outputs trimmed):
+   The command starts a `measure` job, waits up to 3 s for its first event, and stops the job. You see the job id, the event and `"stopped": true`:
 
-```bash
-N="--node http://field-host:7979"   # ZETA_SECRET in the environment
-# audio frames at 48000 Hz, 786-787 samples each, peak 0.32-0.50
-$Z $N job start --kind wfm_demod --source b210 --center-hz 104900000 --bandwidth-hz 200000
-$Z $N stream list                        # the job's "audio" stream
-$Z $N stream tail --stream <id> --max-frames 3 --timeout-ms 8000
-$Z $N job stop --job <id>
-# classify a 2 s span inside the ring's last 10 s: L1 "wfm" (0.9, "... 19 kHz pilot +16.2 dB ..."),
-# L2 "FM Broadcast Radio" (1.0) and "CBET" (0.7, bandwidth off)
-$Z $N classify --source b210 --center-hz 104900000 --bandwidth-hz 200000 --start-ns <t-2s> --end-ns <t>
-# signatures: FM Broadcast Radio (87.5-108 MHz, 250 kHz, WFM), CBET, HD Radio (FM)
-$Z $N knowledge lookup --region AU --center-hz 104900000 --bandwidth-hz 200000
-```
+   ```text
+   [
+     { "result": "job", "value": "01M923MGNG9YWCSTY8ZCBP43BZ" },
+     {
+       "result": "frames",
+       "value": {
+         "frames": [
+           {
+             "kind": "event",
+             "source": "remote",
+             "channel": "433920000/50000",
+             "payload": {
+               "bandwidth_hz": 30450,
+               "burst_ms": 30.87890625,
+               "bursts": 27,
+               "label": {
+                 "confidence": 0.6000000238418579,
+                 "evidence": "two envelope levels whose on and off runs are whole chips; snr_db 39.8 dB, bandwidth_hz 30450 Hz, symbol_rate_baud 3188 Bd (runs), ...",
+                 "layer": 1,
+                 "name": "ook"
+               },
+               "snr_db": 39.76324462890625,
+               "symbol_rate_baud": 3188,
+               ...
+             }
+           }
+         ],
+         "missed": 0
+       }
+     },
+     { "stopped": true }
+   ]
+   ```
 
-## Where next
+   The signal is 30 kHz wide and about 40 dB over the noise. The measurement labels it `ook` at about 3190 Bd.
+   The values vary a little from run to run.
 
-The [recipes](../how-to/recipes.md) hold the named job setups (airband data links as a set, the UHF CB plan with transcribers, the sonde watch) as the JSON ops to send in order, for an operator or an agent to copy rather than re-derive. [OPERATING.md](../../OPERATING.md) is generated from the operation schema by `zeta operating-guide`; `zeta operating-guide --check`
-fails if the committed file has drifted.
+5. Classify one second of the recording.
+
+   ```bash
+   $Z $A classify --source remote --start-ns 1767225600100000000 --end-ns 1767225601100000000 \
+       --center-hz 433920000 --bandwidth-hz 50000
+   ```
+
+   The start and end are nanoseconds since the UNIX epoch. A recording's clock starts at its `core:datetime`,
+   2026-01-01T00:00:00Z, so this span is the second after 0.1 s.
+
+   `zeta classify` runs every classifier over the span: the layer 1 measurement, the layer 2 signature and decode-to-identify.
+
+   You see the layer 1 label, catalogue names that fit the band, and the decoders the node tried:
+
+   ```text
+   choice: cannot tell: no row serves ook
+   {
+     "result": "classification",
+     "value": {
+       "labels": [
+         { "layer": 1, "name": "ook", "confidence": 0.6, "evidence": "two envelope levels ..." },
+         { "layer": 2, "name": "ISM Device (433 MHz EU)", "confidence": 0.7, "evidence": "catalogue ism-433-eu: freq in range, bandwidth ok, ..." },
+         ...
+       ],
+       "tried": [
+         { "mode": "dvbt_decode", "score": 0.4, "outcome": "skipped_quick" },
+         ...
+         { "mode": "aprs_decode", "score": 0.0, "outcome": "no_frame" }
+       ],
+       "choice": { "job": null, "settled": "cannot_tell", "reason": "no row serves ook", ... },
+       ...
+     }
+   }
+   ```
+
+   No decoder proved the signal, so the node names no protocol. The `choice` says so.
+
+6. Write a recording that holds a decodable packet.
+
+   ```bash
+   cargo run --release -q -p zeta-dsp --features test-fixtures --example gen_aprs -- scratch/fx
+   ```
+
+   The example prints the path of the file it wrote:
+
+   ```text
+   scratch/fx/aprs.sigmf-meta
+   ```
+
+7. Decode the packet.
+
+   ```bash
+   $Z --state-dir scratch/state --source-file aprs=scratch/fx/aprs.sigmf-meta job start \
+       --kind aprs_decode --source aprs --center-hz 144800000 --bandwidth-hz 12500 --then-tail 1,5000
+   ```
+
+   You see one event. It is one AX.25 packet from `VK3ABC`, and its checksum (FCS) is good:
+
+   ```text
+   [
+     { "result": "job", "value": "01M923MW42XY65T1GZ0RTDQFYF" },
+     {
+       "result": "frames",
+       "value": {
+         "frames": [
+           {
+             "kind": "event",
+             "source": "aprs",
+             "payload": {
+               "data_type": "status",
+               "dst": "APRS",
+               "fcs_ok": true,
+               "handler": "builtin",
+               "info": ">hi",
+               "src": "VK3ABC",
+               "summary": "VK3ABC > APRS: >hi",
+               ...
+             }
+           }
+         ],
+         "missed": 0
+       }
+     },
+     { "stopped": true }
+   ]
+   ```
+
+8. Start the node with a secret. Keep this terminal open.
+
+   ```bash
+   export ZETA_SECRET=change-me-to-a-long-secret
+   $Z $A --source-file aprs=scratch/fx/aprs.sigmf-meta serve --listen 127.0.0.1:7979
+   ```
+
+   The node prints the rings of both sources and then waits:
+
+   ```text
+   zeta: ring for remote: 10.00 s at 51200 Hz (4.1 MB)
+   zeta: ring for aprs: 10.00 s at 48000 Hz (3.8 MB)
+   zeta: listening on 127.0.0.1:7979
+   ```
+
+   Other lines can follow while the node starts. `zeta serve` runs until you press Ctrl-C.
+
+9. Open the web page in a browser at <http://127.0.0.1:7979/ui/>.
+
+   The page asks for the secret. Paste it, and pick the `remote` tab to see its waterfall.
+   From a second terminal, `curl -s -o /dev/null -w "%{http_code}\n" http://127.0.0.1:7979/ui/` prints `200`.
+
+10. In a second terminal, point the commands at the running node, and start a measure job.
+
+    ```bash
+    export ZETA_NODE=http://127.0.0.1:7979 ZETA_SECRET=change-me-to-a-long-secret
+    ./target/release/zeta job start --kind measure --source remote --center-hz 433920000 --bandwidth-hz 50000
+    ```
+
+    The command prints the new job id:
+
+    ```text
+    {
+      "result": "job",
+      "value": "01M923N81TMP815P9ZJ753P3CW"
+    }
+    ```
+
+    The page shows the operation as the node applies it. The measurement appears as a label on the waterfall.
+
+11. List the jobs.
+
+    ```bash
+    ./target/release/zeta job list
+    ```
+
+    The list holds each job the state directory has recorded. The job you started has the state `running`:
+
+    ```text
+    {
+      "result": "jobs",
+      "value": [
+        { "id": "01M923MGNG9YWCSTY8ZCBP43BZ", "kind": "measure", ..., "state": { "status": "stopped" } },
+        { "id": "01M923MW42XY65T1GZ0RTDQFYF", "kind": "aprs_decode", ..., "state": { "status": "stopped" } },
+        { "id": "01M923N81TMP815P9ZJ753P3CW", "kind": "measure", ..., "state": { "status": "running" } }
+      ]
+    }
+    ```
+
+12. Stop the job with its id from the list.
+
+    ```bash
+    ./target/release/zeta job stop --job 01M923N81TMP815P9ZJ753P3CW
+    ```
+
+    You see the answer below. The job row on the page shows the job as stopped.
+
+    ```text
+    {
+      "result": "ok"
+    }
+    ```
+
+13. Press Ctrl-C in the first terminal to stop the node.
+
+    The node exits. Its state stays in `scratch/state`.
+
+## What you did
+
+You played a test recording as a source and measured it. You classified a span of its ring, and
+decoded an APRS packet from a second recording. Then you ran the node as a server, and drove it
+from a second terminal while the page showed each operation.
+
+While the node runs, the mutating one-shot commands such as `job start` refuse to open its state
+directory. That is why steps 10 to 12 send the operations to the node with `ZETA_NODE`.
+
+## Next
+
+- [Recipes](../how-to/recipes.md): the named job setups, as the operations to send in order.
+- [Replay a stored capture](../how-to/replay-a-stored-capture.md): play a stored capture back through a decoder.
+- [Transports](../reference/transports.md): the full command and API reference.
+- [The test recording outputs](../reference/sources.md#test-recording-outputs): what each job prints on each fixture.
+- [OPERATING.md](../../OPERATING.md): the agent guide, generated from the operation schema by `zeta operating-guide`. `zeta operating-guide --check` fails if the committed file drifts.
