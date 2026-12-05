@@ -16,6 +16,7 @@ import sys
 FONT = "Inter, 'Segoe UI', Helvetica, Arial, sans-serif"
 
 # The date stamp names a date and a release, never a commit hash.
+# AS_OF is bumped by hand: no script updates it.
 AS_OF = "2026-12-01, v0.2.0 plus unreleased work"
 
 PALETTE = {

@@ -3,7 +3,8 @@
 
     python3 docs/diagrams/build.py            write the figures and pages here
     python3 docs/diagrams/build.py --check    write them to a temp dir; exit 1 naming any
-                                              committed file that differs
+                                              committed file that differs, and any
+                                              committed SVG that no generator makes
 
 Every `*.py` here is a generator except style.py (the shared style), build.py and
 render_check.py. A generator takes `--out DIR`. With `uv` on the PATH, a normal run also
@@ -57,10 +58,16 @@ def main() -> int:
             run_all(tmp)
             bad = sorted(f.name for f in tmp.iterdir()
                          if not (HERE / f.name).exists() or not filecmp.cmp(f, HERE / f.name, shallow=False))
+            orphans = sorted(f.name for f in HERE.glob("*.svg") if not (tmp / f.name).exists())
         for name in bad:
             print(f"differs from its generator's output: docs/diagrams/{name}", file=sys.stderr)
+        for name in orphans:
+            print(f"no generator makes it: docs/diagrams/{name}", file=sys.stderr)
         if bad:
             print("run: python3 docs/diagrams/build.py", file=sys.stderr)
+        if orphans:
+            print("add a generator that draws it, or remove it", file=sys.stderr)
+        if bad or orphans:
             return 1
         print("clean")
         return 0

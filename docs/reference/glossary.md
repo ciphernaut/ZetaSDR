@@ -94,7 +94,7 @@ Not for: an amateur band. Write "the 2 m amateur band".
 
 A range wider than one capture window, which a job sweeps or decodes in parts.
 
-API names: the job kind `scan`, with its `sweep` field (`stepped` or `source`);
+API names: the job kind `scan`, with its `method` field (`stepped` or `source`);
 `capabilities.sweep` in `source_list`; `job_retune` on a scan. The `span` field of `classify` and
 `choose` is a time range (`start_ns`, `end_ns`), not a span of frequencies.
 

@@ -1,12 +1,12 @@
 # AGENTS.md
 
-Guidance for an agent, or a person, working on the code in this repository: the commands, how
-the code is laid out and the repository's rules.
+This page guides an agent, or a person, working on the code in this repository. It gives the
+commands, how the code is laid out and the repository's rules.
 
 ZetaSDR is a Rust software-defined radio node. It is driven through one typed operation set from
 a CLI, HTTP/websocket, MCP, an LLM agent and a web page. To **operate** a node (the operations,
-the stage kinds and the field craft) read [OPERATING.md](OPERATING.md), which is generated and is
-also what the node gives its own model and its MCP clients. [CONTRIBUTING.md](CONTRIBUTING.md)
+the stage kinds and the field craft) read [OPERATING.md](OPERATING.md). It is generated, and the
+node gives the same text to its own model and its MCP clients. [CONTRIBUTING.md](CONTRIBUTING.md)
 says how to send feedback and gists.
 
 ## Commands
@@ -16,9 +16,9 @@ The toolchain is pinned in `rust-toolchain.toml` (1.97). Install `rustfmt` and `
 
 ### Testing scope
 
-Before landing, run `scripts/gates.sh`: it plans only the touched crates' tests (with the
-features their targets need), fmt and clippy, plus the quick checks (operating guide,
-public check, doc links). `--dry-run` shows the plan; `--ui a,b` runs the page scenarios a
+Before landing, run `scripts/gates.sh`. It plans only the touched crates' tests (with the
+features their targets need), fmt and clippy. It adds the quick checks: the operating guide, the
+public check, the doc links and the doc lint. `--dry-run` shows the plan; `--ui a,b` runs the page scenarios a
 change touches, and none without it. Per fix, run only its test and its neighbours.
 
 The whole workspace and UI suites are for the end of a plan-sized feature, or when the
@@ -65,8 +65,8 @@ It runs the scenarios in five shards at once, each with its own nodes (ui.py's `
 `ZETA_UI_PROFILE=<file>` writes the slowest lines of each scenario there.
 A shard is killed after ui.rs's `DEADLINE`, or `ZETA_UI_DEADLINE_S` seconds.
 
-CI's `ui` job runs only a smoke set (`SMOKE` in `ci.yml`) on a push, because on the hosted
-runner the whole suite is CPU-bound and failed on load. The whole suite is a local gate before
+On a push, CI's `ui` job runs only a smoke set (`SMOKE` in `ci.yml`). On the hosted runner the
+whole suite is CPU-bound, and it failed on load. The whole suite is a local gate before
 landing; on GitHub it runs only from "Run workflow". A renamed smoke scenario fails the job
 (`no scenario`), so update `SMOKE` along with the rename.
 
@@ -124,7 +124,7 @@ rows, the handler files and the doc comments on `OpError`:
 **Sources and the radio.**
 - Sources implement `Port` (`zeta-core/src/port.rs`). There is one crate per kind: `zeta-source-file`, `-kiwi`, `-node` (another node's source), `-vrt`, `-soapy`.
 - SoapySDR devices run in a respawned `zeta soapy-worker` child (`zeta-source-worker`), so a driver crash faults the source rather than the node. `node/recover.rs` relaunches the jobs that failed when the device comes back.
-- `lease.rs` decides who may retune a source, under a per-source gate. Rigid jobs and pins hold leases. Elastic jobs (the page's spectrum) follow the capture. A request that doesn't fit is a `conflict` naming the holders, and `replace` stops them under the same gate.
+- `lease.rs` decides who may retune a source, under a per-source gate. Rigid jobs and pins hold leases. Elastic jobs (the page's spectrum) follow the capture window. A request that doesn't fit is a `conflict` naming the holders, and `replace` stops them under the same gate.
 - Channelised jobs share one polyphase channel bank per capture (`bank.rs`, `zeta-dsp/src/pfb.rs`), or filter directly when the bank can't serve them.
 
 **State.**
@@ -135,7 +135,7 @@ rows, the handler files and the doc comments on `OpError`:
 ## Repository rules
 
 - **This repository is public**, and the history is published through a sanitising export.
-  - In tracked files and commit messages, use roles, never private host names, LAN addresses or real positions: "the field host" in prose, `field-host` in URLs and paths.
+  - In tracked files and commit messages, use roles. Never write private host names, LAN addresses or real positions: write "the field host" in prose, `field-host` in URLs and paths.
   - The demo station is Brisbane Airport (-27.3842, 153.1175, 4 m).
   - `scripts/public-check.sh` must be clean before anything lands on `main`.
 - **Contributions arrive as issues and gists** (`CONTRIBUTING.md`). Pull requests are not merged until after 1.0.0, and CI runs on pushes only.

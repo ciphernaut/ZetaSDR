@@ -17,7 +17,7 @@ Start with the [README](../README.md) and the tutorial. [SUMMARY.md](SUMMARY.md)
 - [Transcribe a channel](how-to/transcribe-a-channel.md): the speech chain, a Whisper server, and transcribing only the channels in use.
 - [Set up a speech backend](how-to/set-up-a-speech-backend.md): install `local-voice` on a node's host, run your own daemon, or share one between nodes.
 - [Start a named set](how-to/start-a-set.md): a daily setup of several jobs as one operation.
-- [Scan a span](how-to/scan-a-span.md): sweep a span wider than one capture, and read its rows.
+- [Scan a span](how-to/scan-a-span.md): sweep a span wider than one capture window, and read its rows.
 - [Identify an unknown signal](how-to/identify-an-unknown-signal.md): the register, burst captures, the bits chain and signatures.
 - [Federate two nodes](how-to/federate-two-nodes.md): use another node's source, or a VITA 49.2 sender.
 - [Secure a node](how-to/secure-a-node.md): the secret, a TLS proxy, an SSH tunnel, and what the node sends outside.
@@ -77,7 +77,7 @@ Start with the [README](../README.md) and the tutorial. [SUMMARY.md](SUMMARY.md)
 - [Decode the modes only OnAir runs](how-to/decode-modes-only-onair-runs.md): the eleven network and cell modes.
 - [Decode APRS on 2 m](how-to/decode-aprs-on-2-m.md): stations as subjects, positions on the map.
 - [Track vessels with AIS](how-to/track-vessels-with-ais.md): both AIS channels in one capture.
-- [Sweep a span wider than one capture](how-to/sweep-a-span-with-a-scan.md): a scan wider than one capture.
+- [Sweep a span wider than one capture](how-to/sweep-a-span-with-a-scan.md): a scan wider than one capture window.
 - [Make your own theme](how-to/make-your-own-theme.md): a theme folder from a built-in one.
 
 ## How it is built

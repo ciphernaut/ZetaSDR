@@ -100,13 +100,13 @@ A stepped scan sweeps a [span](../reference/glossary.md#span) wider than one win
 the whole source with a time-shared lease and tunes the window across the span, step by step.
 
 At the source's own sample depth, a stepped scan gives way to any other request. The scan then
-waits, and takes the source back once nothing rigid, no pin and no other scan holds it. At a lossy depth, or
-any depth other than the one in force, the scan changes what every job receives. It then holds
-the whole source, and every other request is a conflict that names it.
+waits, and takes the source back once nothing rigid, no pin and no other scan holds it. At a lossy
+depth, or any depth other than the one in force, the scan changes what every job receives. It
+then holds the whole source, and every other request is a conflict that names it.
 
 Under a scan that does not give way, a conflict offers one way out only: `stop the scan holding
-the source`. A scan that the source sweeps for itself (`method: source`) takes no lease. It runs beside the
-other jobs on the source. [Scan a span](../how-to/scan-a-span.md) gives the steps.
+the source`. A scan that the source sweeps for itself (`method: source`) takes no lease. It runs
+beside the other jobs on the source. [Scan a span](../how-to/scan-a-span.md) gives the steps.
 
 ## Related
 

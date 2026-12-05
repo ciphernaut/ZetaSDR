@@ -1,7 +1,5 @@
 # Summary
 
-This page lists every page of the documentation, grouped by page type.
-
 [ZetaSDR documentation](README.md)
 
 ## Tutorials

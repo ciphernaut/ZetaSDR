@@ -102,7 +102,7 @@ add modes-page quick "" cargo run -q -p zeta -- operating-guide --page modes --c
 add errors-page quick "" cargo run -q -p zeta -- operating-guide --page errors --check
 add public-check quick "" bash scripts/public-check.sh
 add doc-links quick "" bash scripts/check-doc-links.sh
-add doc-lint quick "" python3 -I scripts/doc-lint.py
+add doc-lint quick "" python3 -I scripts/doc-lint.py --strict
 add doc-lint-test quick "" bash scripts/tests/doc-lint.sh
 if [ "$full" = 1 ] || [ "$diagrams" = 1 ]; then add diagrams quick "" python3 docs/diagrams/build.py --check; fi
 

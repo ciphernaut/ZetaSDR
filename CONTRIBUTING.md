@@ -2,8 +2,8 @@
 
 At this stage ZetaSDR takes feedback and gists, not pull requests. Pull requests will open after 1.0.0.
 
-The project is young and still changing shape, so the most useful thing you can send is an account
-of what you tried and what happened, or an idea with the reason behind it. Code is welcome too, as
+The project is young and still changing shape. The most useful thing you can send is an account of
+what you tried and what happened, or an idea with its reason. Code is welcome too, as
 a gist the maintainer can read and adopt; pull requests are not merged for now. Thank you for
 taking the time either way.
 
@@ -14,17 +14,17 @@ A useful report has:
 
 - the version or commit (`zeta --version`, or `git rev-parse --short HEAD`);
 - the source kind (a recording, a SoapySDR device and which one, a KiwiSDR, another node);
-- the exact command or operation, and the JSON it printed (errors carry the offending `field` and
-  the acceptable range, which usually says most of what is wrong);
+- the exact command or operation, and the JSON it printed. Errors carry the offending `field` and
+  the acceptable range, which usually says most of what is wrong;
 - what you expected instead, and anything from the node's stderr that looks related.
 
 Leave out anything private: secrets, your exact position, host names you would rather not publish.
 
 ## Sending a gist
 
-Open an issue with the **Gist** form for an idea: what it is and why it would help. A gist may
+Open an issue with the **Gist** form for an idea: what it is and why it would help. A gist can
 link a [GitHub gist](https://gist.github.com) holding a patch, a mode row, a theme, a plugin or a
-recipe. The maintainer may adopt it, in whole or in part, in a commit of their own that credits you
+recipe. The maintainer can adopt it, in whole or in part, in a commit of their own that credits you
 with a `Suggested-by:` line. A gist that is not adopted is still read, and often shapes what is.
 
 A gist that changes a documentation page follows the [style guide](docs/style.md) and uses the
@@ -71,9 +71,9 @@ python -m playwright install chromium   # the browser goes to ~/.cache/ms-playwr
 cargo test -p zeta --test ui
 ```
 
-The test is skipped, printing `ui e2e skipped: <reason>` and passing, when that `python3` cannot
-`import playwright.sync_api` or there is no `chromium*` directory under `~/.cache/ms-playwright`,
-so check for that line.
+The test is skipped when that `python3` cannot `import playwright.sync_api`, or when there is no
+`chromium*` directory under `~/.cache/ms-playwright`. It then prints `ui e2e skipped: <reason>`
+and passes, so check for that line.
 
 `OPERATING.md` and `skills/zetasdr/SKILL.md` are generated: edit the operation docs in the code or
 [docs/agents/field-craft.md](docs/agents/field-craft.md), then regenerate them with

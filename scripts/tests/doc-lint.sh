@@ -138,6 +138,19 @@ strict_exits_1() {
   pass strict_exits_1
 }
 
+pending_page_does_not_fail_strict() {
+  local d
+  d=$(dir pending)
+  printf '%s\n' "# A" "" "Lead sentence here." "" "The probe may fail." >"$d/OPERATING.md"
+  run "$d" --strict OPERATING.md
+  [ $rc -eq 0 ] || fail pending_page_does_not_fail_strict "a pending page failed: rc=$rc $out"
+  has "OPERATING.md:5: word: may" || fail pending_page_does_not_fail_strict "not reported: $out"
+  cp "$d/OPERATING.md" "$d/p.md"
+  run "$d" --strict OPERATING.md p.md
+  [ $rc -eq 1 ] || fail pending_page_does_not_fail_strict "other page passed: rc=$rc $out"
+  pass pending_page_does_not_fail_strict
+}
+
 report_exits_0() {
   local d
   d=$(dir report)
@@ -323,6 +336,7 @@ plan_number
 opt_out_needs_reason
 contributor_page_exempt
 strict_exits_1
+pending_page_does_not_fail_strict
 report_exits_0
 lead_missing
 lead_skips_comments_and_status_line
