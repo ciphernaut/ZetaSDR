@@ -111,8 +111,8 @@ Line numbers are those of `RECIPES.md` at `ed19b54c`.
 | RECIPES.md#rds-with-the-station-you-listen-to (the first line's reference) | docs/how-to/play-rds-with-a-station.md | dropped: "`UAT.md` 49.4 and 49.5", a build-history reference; the status line and UAT.md "Recipes not yet run live" hold it |
 | RECIPES.md#make-your-own-theme (the two path mentions) | docs/how-to/make-your-own-theme.md | dropped: `docs/themes.md`, the page moved; the recipe links to docs/reference/themes.md |
 | docs/kiwi-waterfall.md#what-was-built-plan-362 (the last bullet) | docs/reference/kiwi-waterfall.md | dropped: "(`UAT.md` \"Plan 36.2\")", a build-history reference; the bullet says the pairing, `no_dup_ip` and the settle are not yet checked on a live Kiwi, and the checks are in UAT.md |
-| docs/agents/field-craft.md#transcribing-a-channel (the pointer to the speech page) | docs/agents/field-craft.md#transcribing-a-channel | dropped: `docs/speech.md`, the page moved; field craft now names docs/reference/speech-backends.md |
-| docs/agents/field-craft.md#decoding-digital-voice (the pointer to the vocoder page) | docs/agents/field-craft.md#decoding-digital-voice | dropped: `docs/vocoders.md`, the page moved; field craft now names docs/how-to/build-the-vocoder.md |
+| docs/agents/field-craft.md#transcribing-a-channel (the pointer to the speech page) | docs/agents/field-craft.md#transcribing-a-channel | dropped: `docs/speech.md`, the page moved; field craft now names the speech-backend how-to page in words (Task 17: the model cannot follow a link) |
+| docs/agents/field-craft.md#decoding-digital-voice (the pointer to the vocoder page) | docs/agents/field-craft.md#decoding-digital-voice | dropped: `docs/vocoders.md`, the page moved; field craft now names the vocoder how-to page in words (Task 17) |
 | docs/guide.md#ui (the themes pointer) | docs/reference/web-page.md | dropped: `docs/themes.md`, the page moved; the web-page reference links docs/reference/themes.md |
 | docs/guide.md#wideband (the Kiwi waterfall pointer) | docs/concepts/wideband.md | dropped: `docs/kiwi-waterfall.md`, the page moved; the scan how-to links docs/reference/kiwi-waterfall.md |
 
@@ -185,3 +185,33 @@ on a fate whose first word is `dropped`, so these rows read "dropped, generalise
 | docs/guide.md#dsp (195-215: the spectrum row's formula) | docs/concepts/wideband.md#spectrum-rows | dropped: `db = floor_db + q * step_db`, the same formula that wideband.md writes as `dB = floor_db + q * step_db` |
 | docs/guide.md#decoder-modes (the families: video, DVB-T, digital voice, radiosondes, the decoder wave 2 rows, the Map and Subjects tabs; Task 4's "Notes on some modes") | docs/concepts/modes-and-handlers.md#what-some-families-need-and-give | kept: reworked from notes into explanation, by what families have in common: programs outside the node, speech through a vocoder, positions on the map, and pictures. Every fact stays on the page; the section links docs/reference/modes.md for each row's bandwidth and handlers. No reference page was made: the text explains why families behave as they do, and the row facts already live in the generated modes.md |
 | docs/guide.md#aircraft-data-links | docs/concepts/modes-and-handlers.md#programs-outside-the-node, docs/concepts/modes-and-handlers.md#positions-on-the-map | kept: the programs went to the programs table, `subject.merge` and the `Via` column to the positions section |
+
+## Task 17: field craft
+
+Field craft repeated many operation notes. The repeats were removed; the note holds each fact,
+in OPERATING.md, which also carries field craft. Each `dropped` row quotes a token whose note
+spells it another way, or a live observation made generic.
+
+| old | new | fate |
+|---|---|---|
+| docs/agents/field-craft.md#where-to-look | OPERATING.md#origin_lookup, OPERATING.md#knowledge_lookup, OPERATING.md#classify | merged: the `origin_lookup` band form, refusals, remote position (`remote source without a position`) and `bits` events, and the register's `as_of`, `assumptions` and `from_note`, are in the notes; field craft keeps how to report them |
+| docs/agents/field-craft.md#where-to-look (the expected level) | OPERATING.md#classify | dropped: `expected.level_dbm`, held by the classify and identify notes as the `expected` reception's `level_dbm`, with "expected about -95 dBm" |
+| docs/agents/field-craft.md#decoding-modes | OPERATING.md#job_start | merged: the `unknown` error's `field` and `known` list |
+| docs/agents/field-craft.md#decoding-modes (the subject fields) | docs/agents/field-craft.md#decoding-modes | dropped: `{key, name, waterfall, columns, heading, label, track_points, track_min_m}`, now a table with one row per field |
+| docs/agents/field-craft.md#more-than-one-decoder-for-a-mode | OPERATING.md#capture_decode, OPERATING.md#running-the-node | merged: `job_context.replay` and `replay: <capture>` are in the capture_decode note; the `handlers/README.md` pointer stays only in the `--handlers-dir` flag |
+| docs/agents/field-craft.md#channel-plans | OPERATING.md#channel_plans | merged: `zeta plans`, the channel numbers and naming a channel by its number |
+| docs/agents/field-craft.md#channel-plans (the example frequency) | OPERATING.md#channel_plans | dropped: "476.9 MHz", the frequency a channel is not named by; the note says "ch20" |
+| docs/agents/field-craft.md#starting-a-whole-plan | OPERATING.md#plan_start, OPERATING.md#channel_plans | merged: groups (`upper40_voice`, `repeater_outputs`) and `attach_error` |
+| docs/agents/field-craft.md#starting-a-whole-plan (the worked example) | OPERATING.md#plan_start | dropped: `group: "lower40_voice"` and `plan: "uhf_cb_au"`; the note names the group `lower40_voice`, and its JSON line the plan `uhf_cb_au` |
+| docs/agents/field-craft.md#starting-a-named-set | OPERATING.md#set_start | merged: `options[0]` and the null-role conflict |
+| docs/agents/field-craft.md#starting-a-named-set (the conflict text) | OPERATING.md#set_start | dropped: `radios.<role>: no free source covers ...; busy: ...`, held by the note in full, with the centre and half-width |
+| docs/agents/field-craft.md#listening-to-many-channels | OPERATING.md#mix_start | merged: what a mix takes, holds and plays |
+| docs/agents/field-craft.md#listening-to-many-channels (the sources field) | OPERATING.md#mix_start | dropped: `sources: null`, held by the note as "`null`: every source" |
+| docs/agents/field-craft.md#sweeping-a-span | OPERATING.md#job_start, OPERATING.md#job_retune, OPERATING.md#source_free, OPERATING.md#running-the-node | merged: the pace, `step_hz`, `usable=F`, the look (`dwell_ms_asked`, `average_asked`, `320 ms`, `8 bits`), `method: stepped`, `context.scan.method`, `context.scan.fallback`, `context.scan.waiting`, `scans_waiting`, the source sweep (`min_hz`, `max_hz`, `bin_hz_min`, `rows_per_s_max`, `--bin-hz`, `16 s`) and its refusals |
+| docs/agents/field-craft.md#sweeping-a-span (two field paths) | OPERATING.md#job_start, OPERATING.md#source_list | dropped: `context.scan.rate_hz` and `source_list[].sweeps`, held as the job_start note's `scan.rate_hz` and the source_list note's `sweeps` |
+| docs/agents/field-craft.md#watching-analog-video | OPERATING.md#job_attach | merged: `role: composite` and why a composite is not audio |
+| docs/agents/field-craft.md#open-decoded-frames-in-wireshark | OPERATING.md#job_attach | merged: the refusals, the `256 MiB` roll and `packet capture does not resume: attach again` |
+| docs/agents/field-craft.md#open-decoded-frames-in-wireshark (the comment) | OPERATING.md#job_attach | dropped: `job=<decoder job> handler=<its handler> source=<source> freq_hz=<centre>`, held by the note with `source=<id>` |
+| docs/agents/field-craft.md#exploring-an-unknown-signal (the unknown example) | docs/agents/field-craft.md#exploring-an-unknown-signal | dropped: `16 kHz` and `1.0 s`, with the old frequency and distance, which were a live observation and are not quoted here (the public-repository rule); the example now uses invented values in a plausible band, with the same licensee and site placeholders |
+| docs/agents/field-craft.md#working-layer-4 | OPERATING.md#bits_start | merged: the chain, its resampling (`8 samples`, `2000 Hz`, `psk_demod`) and its refusals |
+| docs/agents/field-craft.md#working-layer-4 (three spellings) | OPERATING.md#bits_start | dropped: `symbol_rate_baud <r> needs <4r> Hz; the capture holds <rate> Hz`, `job_context.bits.shift_hz` and `realtime: true`; the note holds them as `needs <n> Hz`, `job_context.bits`'s `shift_hz` and a replay that "loops, paced" |

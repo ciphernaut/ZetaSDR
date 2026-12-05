@@ -35,7 +35,7 @@ pub fn op_sections(md: &str) -> BTreeMap<String, String> {
     out
 }
 
-/// The title and intro, then the `## Rules` and `## Field craft` sections.
+/// The title and intro, then the `## Rules`, `## Errors` and `## Field craft` sections.
 pub fn system_prompt(md: &str) -> String {
     let mut intro = Vec::new();
     let mut rules = Vec::new();
@@ -44,7 +44,8 @@ pub fn system_prompt(md: &str) -> String {
     for line in md.lines() {
         if line.starts_with("## ") {
             target = match line.trim_end() {
-                "## Rules" => 1,
+                // The errors follow the rules: what to do on each refusal.
+                "## Rules" | "## Errors" => 1,
                 "## Field craft" => 2,
                 _ => 3,
             };

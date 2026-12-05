@@ -522,6 +522,37 @@ fn errors_page_covers_every_variant() {
     assert!(section(&md, "graph").contains("`unknown_stage`"), "{md}");
 }
 
+/// The guide's `## Errors` section sits between the rules and the running notes, with one
+/// line per error tag: its description's first sentence, then what to do.
+#[test]
+fn the_guide_lists_every_error_after_the_rules() {
+    let md = zeta()
+        .arg("operating-guide")
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let md = String::from_utf8(md).unwrap();
+    let rules = md.find("\n## Rules\n").expect("rules");
+    let errors = md.find("\n## Errors\n").expect("errors section");
+    let running = md.find("\n## Running the node\n").expect("running");
+    assert!(rules < errors && errors < running, "errors out of place");
+    let block = &md[errors..running];
+    assert!(block.contains("`suggested`"), "{block}");
+    let schema = error_schema();
+    for (tag, v) in ERROR_TAGS.iter().zip(schema["oneOf"].as_array().unwrap()) {
+        let line = block
+            .lines()
+            .find(|l| l.starts_with(&format!("- `{tag}`: ")))
+            .unwrap_or_else(|| panic!("no line for {tag}\n{block}"));
+        let d = v["description"].as_str().unwrap();
+        let first: String = d.split_whitespace().take(4).collect::<Vec<_>>().join(" ");
+        assert!(line.contains(&first), "{tag}: {line}");
+        assert!(!line.contains("What to do:"), "{tag}: {line}");
+    }
+}
+
 #[test]
 fn every_error_variant_has_a_description() {
     let schema = error_schema();

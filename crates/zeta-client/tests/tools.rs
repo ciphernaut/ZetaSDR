@@ -115,6 +115,9 @@ fn system_prompt_keeps_rules_and_field_craft_only() {
     assert!(p.contains("# ZetaSDR agent guide"));
     assert!(p.contains("## Rules"));
     assert!(p.contains("Call operations, do not explain."));
+    // The errors section rides with the rules: what to do on each refusal.
+    assert!(p.contains("## Errors"));
+    assert!(p.contains("- `conflict`: "));
     assert!(p.contains("## Field craft"));
     assert!(!p.contains("## Operations"));
     assert!(!p.contains("## Running the node"));
