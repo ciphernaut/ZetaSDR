@@ -6,8 +6,8 @@ truth, which keeps it), or `dropped` (with the reason, quoting each token the ne
 hold). Line numbers are those of the file at the merge base, `ed19b54c`.
 A coverage script in the plan's working folder, which is not tracked, checks this ledger section
 by section. Each inline-code token and each number with a unit in an old section must be in the
-pages that section's rows name, or in TODO.md, UAT.md or CHANGELOG.md. Otherwise a `dropped`
-row for that section must quote it.
+pages that section's rows name. TODO.md, UAT.md and CHANGELOG.md count only for a row that
+names them. Otherwise a `dropped` row for that section must quote it.
 
 ## Task 4: `docs/guide.md`
 
