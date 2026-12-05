@@ -34,7 +34,7 @@ The source is held at `current`, and the request does not fit inside that captur
 | `current` | object (Tuning: center_hz, bandwidth_hz) | The capture window that the source holds now. |
 | `options` | list of string | The ways out, in words, such as `choose a band inside current`, `unpin source <id> (source_unpin)` or `retry with replace: [<job>, ...]`. |
 
-**What to do:** read `options`, the ways out that the node offers. Choose a band inside `current`, or another source. Stop a holder or send `replace` only when the operator asks.
+**What to do:** read `options`, the ways out that the node offers. Choose a band inside `current`, or another source. Stop a holder (`job_stop`), or name it in `replace`, only when the request names that job or the run allows it. `job_stop` also takes a job you started in this run. Otherwise report the conflict and its holders; the operator decides.
 
 ### unknown
 
@@ -110,7 +110,7 @@ A start matches the running job `job`. A rigid start matches when the source, th
 | `job` | string | The running job that the start matches. |
 | `message` | string | The match, in words. |
 
-**What to do:** use the running job. Stop `job` and start again only when the operator asks.
+**What to do:** use the running job. Stop `job`, or name it in `replace`, only when the request names that job or the run allows it. `job_stop` also takes a job you started in this run.
 
 ### no_handler
 

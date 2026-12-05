@@ -451,7 +451,7 @@ A P25 packet data unit gives a `type: packet` event from its header block, wheth
 - When the data blocks decode and the packet CRC-32 checks: `bytes`, `payload` (hex), and `message`, an IPv4 line where the packet carries IP.
 - `encrypted` (an encryption-sync header; the node holds no keys), `format`, `confirm`, `mfid` and `blocks` (the data blocks after the header).
 
-The data blocks are not read, so nothing of a packet's payload is shown. A header that fails its check is only counted; `job_context.p25.packet_units` counts both.
+A packet whose data blocks or CRC-32 fail still gives the header event, without the payload fields. A header that fails its check is only counted; `job_context.p25.packet_units` counts both.
 
 **Their speech.** It is ordinary job audio, as M17's: the page plays it, and `job attach --kind transcribe --job THAT_ID` transcribes it. It needs `zeta-mbe`, a small program the operator builds on the node's host. Build it with `bash tools/install-vocoders.sh` from a source checkout. The how-to page on building the vocoder gives the steps, and what the build leaves to the operator.
 
@@ -731,7 +731,7 @@ A digital video link never locks; see the verdict under "Where to look". The aud
 
 ### Reading a DVB-T multiplex
 
-A DVB-T multiplex is a flat-topped block 5 to 8 MHz wide, usually the strongest thing in a broadcast band. `dvbt_decode` (family `tv`) reads its signalling only: there is no picture, sound or service list yet. It needs the external `dvbt-rx` on the node's `PATH`; without it the row is `unavailable`. `dvbt-rx` is a small wrapper the operator builds around SDRangel's `modemdvb`, which `modes_show` points at. `identify` and `classify` offer the row only between 174 and 862 MHz; started by hand, it runs anywhere.
+A DVB-T multiplex is a flat-topped block 5 to 8 MHz wide, usually the strongest thing in a broadcast band. `dvbt_decode` (family `tv`) reads its signalling only through its own handler: that handler gives no picture, sound or service list. With OnAir's handler (`needs: ["ts"]`) the job also lists the multiplex's services, and `job_attach` of `service` decodes one, picture and sound. The row's own handler needs the external `dvbt-rx` on the node's `PATH`; without it the row is `unavailable`. `dvbt-rx` is a small wrapper the operator builds around SDRangel's `modemdvb`, which `modes_show` points at. `identify` and `classify` offer the row only between 174 and 862 MHz; started by hand, it runs anywhere.
 
 Centre the job on the measured middle of the block (`classify`, or the waterfall's box), never on a channel raster. Give it a band that covers the block; the default is 8 MHz. The capture window must be at least that wide, so a narrow radio refuses it `insufficient bandwidth`. The channel width is not a parameter. The receiver tries 8, 7, 6 and 5 MHz in turn, and reports the one that locks as `bandwidth_hz`.
 

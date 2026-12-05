@@ -26,12 +26,12 @@ ZetaSDR is an agentic SDR runtime. You drive it through a small typed operation 
 A failed operation answers with one error object. Errors carry `error` and, where it applies, the offending `field`, the acceptable range and `suggested`, which is set when the value looks like dropped zeros. Use them. Each error below gives what it means, then what to do.
 
 - `out_of_range`: A number is outside the range that its field accepts. Send a number from `min` to `max`, or `suggested` when it is set. When `why` starts `insufficient bandwidth`, the source cannot stream that wide. Narrow the request or use a wider source.
-- `conflict`: The source is held at `current`, and the request does not fit inside that capture window. Read `options`, the ways out that the node offers. Choose a band inside `current`, or another source. Stop a holder or send `replace` only when the operator asks.
+- `conflict`: The source is held at `current`, and the request does not fit inside that capture window. Read `options`, the ways out that the node offers. Choose a band inside `current`, or another source. Stop a holder (`job_stop`), or name it in `replace`, only when the request names that job or the run allows it. `job_stop` also takes a job you started in this run. Otherwise report the conflict and its holders; the operator decides.
 - `unknown`: A name or an id matches nothing that the node knows, such as a source, a job, a mode or a channel plan. Choose a value from `known`. Ids come from the operations that list them, such as `source_list` and `job_list`. Never invent an id.
 - `ring`: A read of a source's recent samples, its IQ history, cannot be served. Read `detail.cause`, then ask for a span inside the history that the source keeps.
 - `graph`: A graph does not validate. Read `detail.cause`, then fix the node or the edge that it names. The stage kinds and their params are in `schema`.
 - `other`: Any other refusal or failure. Read `message` and act on it. Report it to the operator when it names a fault of the node, a source or the host.
-- `duplicate`: A start matches the running job `job`. Use the running job. Stop `job` and start again only when the operator asks.
+- `duplicate`: A start matches the running job `job`. Use the running job. Stop `job`, or name it in `replace`, only when the request names that job or the run allows it. `job_stop` also takes a job you started in this run.
 - `no_handler`: No handler of `mode` can serve the start. Read each `why`. Install a missing program, name another handler in `handler`, or change the policy with `handler_policy_set`. `modes_list` shows what this node can run.
 
 ## Running the node
@@ -143,7 +143,34 @@ Every event of every job on a source is appended to `events.log` in the state di
 
 ### source_list
 
-List the sources: id, capabilities, `current` band, `holders` (the rigid lease holders' job ids), `elastic` (the jobs following the capture, see `job_start`), `pin` (the band `source_pin` holds the source at, `null` for none), `fault`, the source's unrecoverable failure (`null` when healthy; a healed fault stays until recovery has seen the jobs end, normally up to one poll after the worker's hello, and a `job_start` in that hold is accepted, its job possibly failing and being relaunched under its id), `bank`, the channel bank shared by the capture's channels (`bin_hz`, `consumers`, `dropped`, the input blocks it dropped because it could not keep up; `null` for none), `gain`, the overall receive gain (`db`, `null` while automatic; `min_db`, `max_db`, `automatic`, `automatic_available`; `null` for a source without adjustable gain), `input`, the receive input (`current` and `options`, each a `channel` and an `antenna`; `null` for a source with one), and `stats`, the stream's counters since it opened (`measured_rate_hz`, the rate delivered over the last 10 s, `null` before any; `overflows`, `timeouts`, `restarts`, streams reopened because their samples ran ahead of the clock, or for an input change on another channel, which does not count toward the limit on restarts; `tune_gaps`, overflows the reader's own blocked tune caused, which are not in `overflows`; `null` for a source that keeps none), and `depth`, the sample depth in force on a link that carries more than one (`bits`, `lossless`, `max_bandwidth_hz`, one of `capabilities.depths`; `null` for a source with one), and `worker`, the child process the source runs in (`pid`, `restarts`, `since_ns`; `transport`, how its blocks reach the node: `path` `shm` or `pipe`, `format`, `ring_bytes`, `null` while none runs or from an older worker; and `transport_dropped`, what it could not hand over: ring pieces (2 MiB) the node had not released, or whole blocks its own pump could not take (pipe queue full, broadcast lagging); `attachment`, where its device is attached (`usb:<bus>-<path>@<speed>`, `null` where it cannot tell); and `link_measure`, the figures the latest hello measured (`max_bandwidth_hz`, `depths`) with the link speed they were measured at (`at_speed`), cached for the next start (see `source_measure`); and `starting`, what a worker not yet live is doing (`what` `measuring`, `detail`, `step` of `of`, `eta_ms`: the most time left), `null` otherwise; `null` for a source that runs in the node), and `ring`, the IQ history (`seconds` sized to, `held_s` held now, `run_s` of it in the newest run, `gaps` in it; `null` before the first block; a `classify` or `iq_read` span older than it fails `too_old`, one across a gap in the capture `gap`), and `position` `{lat, lon, alt_m, from}` (`from` `status` when the source reported it, `configured` from `--source-position`) where the source knows where it is, `null` otherwise, and `sweeps`, the scans the source is sweeping for by its own means, which hold no band and are never among `holders` (`sweeps` is always an array, empty when none). A source can sweep when `capabilities.sweep` is set: `min_hz`, `max_hz`, `bin_hz_min`, `rows_per_s_max` and `calibrated` (the levels in dBm); `capabilities.sweep` is `null` for a source that cannot sweep for itself. Jobs on a faulted source fail with `source ID: FAULT` as their reason; a successful tune (`source_ensure`, `job_start`) clears it. A channelised job's `job_context` holds `channel.path`: `bank` (with `bin_hz`) or `direct` (with `reason`, why not the bank).
+List the sources. Each source has these fields:
+
+| Field | What it holds |
+|---|---|
+| `id`, `capabilities` | The source's id, and what it can do. `capabilities.sweep` is set when the source can sweep for itself: `min_hz`, `max_hz`, `bin_hz_min`, `rows_per_s_max` and `calibrated` (the levels in dBm). It is `null` for a source that cannot sweep for itself. |
+| `current` | The band the source is tuned to now. |
+| `holders` | The rigid lease holders' job ids. |
+| `elastic` | The jobs that follow the capture window (see `job_start`). |
+| `pin` | The band `source_pin` holds the source at; `null` for none. |
+| `fault` | The source's unrecoverable failure; `null` when healthy. A healed fault stays until recovery has seen the jobs end, normally up to one poll after the worker's hello. A `job_start` in that hold is accepted: its job can fail, and is then relaunched under its id. |
+| `bank` | The channel bank the capture window's channels share: `bin_hz`, `consumers`, and `dropped`, the input blocks it dropped because it could not keep up. `null` for none. |
+| `gain` | The overall receive gain: `db` (`null` while automatic), `min_db`, `max_db`, `automatic` and `automatic_available`. `null` for a source without adjustable gain. |
+| `input` | The receive input: `current` and `options`, each a `channel` and an `antenna`. `null` for a source with one input. |
+| `stats` | The stream's counters since it opened; `null` for a source that keeps none. `measured_rate_hz` is the rate delivered over the last 10 s, `null` before any. `overflows` and `timeouts` count those events. `restarts` counts streams reopened because their samples ran ahead of the clock, or for an input change on another channel; an input change does not count toward the limit on restarts. `tune_gaps` counts the overflows the reader's own blocked tune caused, which are not in `overflows`. |
+| `depth` | The sample depth in force on a link that carries more than one: `bits`, `lossless` and `max_bandwidth_hz`, one of `capabilities.depths`. `null` for a source with one depth. |
+| `worker` | The child process the source runs in; `null` for a source that runs in the node. Its fields are below. |
+| `ring` | The IQ history: `seconds` (its size), `held_s` (held now), `run_s` (the part in the newest run) and `gaps`. `null` before the first block. A `classify` or `iq_read` span older than the ring fails `too_old`, and one across a gap in the capture fails `gap`. |
+| `position` | `{lat, lon, alt_m, from}` where the source knows where it is, else `null`. `from` is `status` when the source reported it, and `configured` when it came from `--source-position`. |
+| `sweeps` | The scans the source sweeps for by its own means. They hold no band, and are never among `holders`. Always an array, empty when none. |
+
+`worker` holds `pid`, `restarts` and `since_ns`, and these:
+- `transport`: how its blocks reach the node: `path` (`shm` or `pipe`), `format` and `ring_bytes`. `null` while no worker runs, or from an older worker.
+- `transport_dropped`: what the worker could not hand over. That is ring pieces (2 MiB) the node had not released, or whole blocks its own pump could not take (pipe queue full, broadcast lagging).
+- `attachment`: where its device is attached, `usb:<bus>-<path>@<speed>`; `null` where it cannot tell.
+- `link_measure`: the figures the latest hello measured (`max_bandwidth_hz`, `depths`), with the link speed they were measured at (`at_speed`). They are cached for the next start (see `source_measure`).
+- `starting`: what a worker not yet live is doing: `what` (`measuring`), `detail`, `step` of `of`, and `eta_ms`, the most time left. `null` otherwise.
+
+Jobs on a faulted source fail with `source ID: FAULT` as their reason. A successful tune (`source_ensure`, `job_start`) clears the fault. A channelised job's `job_context` holds `channel.path`: `bank` (with `bin_hz`), or `direct` (with `reason`, why not the bank).
 
 JSON: `{"op":"source_list"}`
 
@@ -151,7 +178,7 @@ CLI: `zeta source list`
 
 ### source_ensure
 
-Check a band against the source and tune it if no job holds it. Takes no lease: an unheld source is tuned directly (a later `job_start` may retune it); a held source is not retuned without `widen`, and the request either fits the current band (`Tuning`) or is a `Conflict`. Runs under the lease manager's per-source gate, so it never interleaves with a job's lease-and-tune. Elastic jobs do not hold the source: a tune relaunches them on the new capture.
+Check a band against the source, and tune the source when no job holds it. It takes no lease. An unheld source is tuned directly, and a later `job_start` can retune it. A held source is not retuned without `widen`: the request either fits the current band (`Tuning`) or is a `Conflict`. It runs under the lease manager's per-source gate, so it never interleaves with a job's lease-and-tune. Elastic jobs do not hold the source: a tune relaunches them on the new capture window.
 
 - source: string; an id from `source list`
 - center_hz: integer (Hz)
@@ -163,11 +190,17 @@ JSON: `{"op":"source_ensure","source":"<id>","center_hz":144800000,"bandwidth_hz
 
 CLI: `zeta source ensure --source <id> --center-hz 144800000 --bandwidth-hz 12500`
 
-`replace`: job ids that hold the source and may be stopped to make room; they are stopped under the source's gate right before the request, so nothing can take the radio in between. A `conflict` lists the holders; decide whether those jobs may stop, then retry with `replace`. The page's elastic job is never a holder, and a stepped scan never makes a conflict (it gives way and waits, see `scan` below), so there is no need to name one. `widen: true` moves a held source's capture to the band (wider, or shifted) when every holder's band and the pin's still lie inside it: a `conflict` lists `widen the capture to <centre>/<width> Hz` when the radio could capture both the request and what it holds. The source is retuned and every job holding it restarts on the new capture under its id: a short gap in each stream, each decoder's state lost, an external decoder's process started again, a transcription or other attached job relaunched on its input. That is the operator's decision, as a stop is: through `ask` it needs the run to allow stops, else it is refused as `not_allowed`; report the option, do not retry. A widened capture lasts until the node restarts (the jobs resume on their own capture); `source_set_capture` makes the wide capture the source's habit. On the CLI, `--widen`.
+`replace` names job ids that hold the source and can be stopped to make room. They are stopped under the source's gate right before the request, so nothing can take the radio in between. A `conflict` lists the holders: decide whether those jobs can stop, then retry with `replace`. The page's elastic job is never a holder. A stepped scan never makes a conflict, because it gives way and waits (see `scan` under `job_start`). So there is no need to name one.
+
+`widen: true` moves a held source's capture window to the band, wider or shifted. It does so when every holder's band, and the pin's, still lie inside the new one. A `conflict` lists `widen the capture to <centre>/<width> Hz` when the radio could capture both the request and what it holds. The source is retuned, and every job holding it restarts on the new capture window under its id. Each stream has a short gap, and each decoder loses its state. An external decoder's process starts again, and a transcription or other attached job is relaunched on its input.
+
+A widen is the operator's decision, as a stop is. Through `ask` the run must allow stops, else the call is refused as `not_allowed`: report the option, do not retry. A widened capture window lasts until the node restarts; the jobs then resume on their own capture window. `source_set_capture` makes the wide capture window the source's habit. On the CLI, `--widen`.
 
 ### source_pin
 
-Pin the source at a band: a rigid lease held by no job (`source_list` shows it as `pin`, never among `holders`), granted like a rigid `job_start`: inside the capture other rigid jobs hold it is leased without a tune, elsewhere it tunes when only elastic jobs hold the source (they are relaunched on the new capture), else it is a `conflict`. Replaces any pin the source had (a conflict keeps the old one). Persisted in the state directory and restored before any job resumes. The result is the capture.
+Pin the source at a band: a rigid lease held by no job. `source_list` shows it as `pin`, never among `holders`. It is granted like a rigid `job_start`. Inside the capture window other rigid jobs hold, it is leased without a tune. Elsewhere it tunes when only elastic jobs hold the source, and they are relaunched on the new capture window. Otherwise it is a `conflict`.
+
+A pin replaces any pin the source had; a conflict keeps the old one. It is persisted in the state directory. On a restart it is restored before anything else, any job included. The result is the capture window.
 
 - source: string; an id from `source list`
 - center_hz: integer (Hz)
@@ -178,11 +211,11 @@ JSON: `{"op":"source_pin","source":"<id>","center_hz":144800000,"bandwidth_hz":1
 
 CLI: `zeta source pin --source <id> --center-hz 144800000 --bandwidth-hz 12500`
 
-Hold the source at a band without a job: a rigid holder that is not a job, so `replace` cannot name it and a `conflict` offers `unpin source <id> (source_unpin)`. A pin retunes the source to its band (the page's spectrum follows) unless a decoder holds the source inside that band, when it joins the current capture. Persisted; restored before anything else on a restart. Put `center_hz` between two channels of the grid you listen to so the receiver's DC spike falls in a guard band (the UHF CB plan's midpoint 476918750 Hz with 1000000 Hz holds all 80 channels).
+A pin is a rigid holder that is not a job. So `replace` cannot name it, and a `conflict` offers `unpin source <id> (source_unpin)`. A pin retunes the source to its band, and the page's spectrum follows. When a decoder holds the source inside that band, the pin joins the current capture window instead. Put `center_hz` between two channels of the grid you listen to, so the receiver's DC spike falls in a guard band. For example, the UHF CB plan's midpoint 476918750 Hz with 1000000 Hz holds all 80 channels.
 
 ### source_unpin
 
-Release the source's pin (see `source_pin`).
+Release the source's pin (see `source_pin`). The source idles if nothing else holds it.
 
 - source: string; an id from `source list`
 
@@ -190,11 +223,13 @@ JSON: `{"op":"source_unpin","source":"<id>"}`
 
 CLI: `zeta source unpin --source <id>`
 
-Release the pin; the source idles if nothing else holds it.
-
 ### source_measure
 
-Drop the source's cached rate figures and measure its link again: the worker is ended and respawned to probe each sample depth's clean rate, as at a first start (up to a minute or more, the host busy meanwhile; `source_list` shows `worker.starting` while it lasts and faults the source until the new worker's hello, which heals it). The new figures govern tunes at once (`depth`), show in `worker.link_measure` and are cached for the next start; `capabilities` is set once a run: the first hello of the run that differs from it replaces it, and later ones leave it. A source measures again by itself only when its link speed changed; this is the operator's choice after devices were added around the radio. A source with no worker is refused; one held by a rigid or time-shared job or a pin is a `conflict` naming them (elastic jobs never hold it: they fail with the fault and are relaunched at the heal). The result is `ok` once the respawn is under way.
+Drop the source's cached rate figures, and measure its link again. The worker is ended and respawned to probe each sample depth's clean rate, as at a first start. That takes about a minute or more, and the host is busy meanwhile. While it runs, the source is faulted `measuring the link again`, and `source_list` shows `worker.starting` with the probe's steps. The new worker's hello heals the source, and relaunches what failed. The result is `ok` once the respawn is under way.
+
+The new figures govern tunes at once (`depth`). They show in `worker.link_measure` (`max_bandwidth_hz`, `depths`, `at_speed`), and are cached for the next start. `capabilities` is set once a run: the first hello of the run that differs from it replaces it, and later hellos leave it. So read `depth` and `worker.link_measure` for the figures in force.
+
+A source with no worker (a recording, a KiwiSDR, another node) is refused: `source <id> has no worker`. A source that a rigid or time-shared job (a decoder, a scan) or a pin holds is a `conflict` naming them. Elastic jobs, such as the page's spectrum, never hold it: they fail with the fault, and are relaunched at the heal.
 
 - source: string; an id from `source list`
 - replace: array; ids from `job list` (strings), `[]` for none
@@ -203,11 +238,17 @@ JSON: `{"op":"source_measure","source":"<id>","replace":[]}`
 
 CLI: `zeta source measure --source <id>`
 
-Link diagnostics (the page's "Run link diagnostics" on a source with a `worker`): drop the source's cached rate figures and measure what its link sustains again, each sample depth probed as at a first start, about a minute with the host busy meanwhile. The figures belong to the link's speed (`worker.attachment`, `usb:<bus>-<path>@<speed>`): a radio whose USB link came back at another speed measures again by itself, so this is for a system that stutters after devices were added around the radio. It is the operator's call: run it only when asked, never with `replace` unless the operator agreed to stop those jobs. While it runs the source is faulted `measuring the link again` and `worker.starting` reports the probe's steps; the new worker's hello heals it and relaunches what failed. The new figures govern tunes at once (`depth`), show in `worker.link_measure` (`max_bandwidth_hz`, `depths`, `at_speed`) and are cached for the next start; `capabilities` is set once a run: the first hello of the run that differs from it replaces it, and later ones leave it, so read `depth` and `worker.link_measure` for the figures in force. Report each depth's rate against the one before. A source without a worker (a recording, a KiwiSDR, another node) answers `source <id> has no worker`; a source a decoder, a scan or a pin holds is a `conflict` naming them (the page's elastic spectrum never holds it).
+This is link diagnostics: the page's "Run link diagnostics" on a source with a `worker`. The figures belong to the link's speed (`worker.attachment`, `usb:<bus>-<path>@<speed>`). A radio whose USB link came back at another speed measures again by itself. So this is for a system that stutters after devices were added around the radio.
+
+It is the operator's call: run it only when asked. Never send `replace` unless the operator agreed to stop those jobs. Report each depth's rate against the one before.
 
 ### source_free
 
-The sources that could take the band now: `free` lists, in id order, every source whose `tune_min_hz..=tune_max_hz` holds both edges of the band and whose `max_bandwidth_hz` its width, with no rigid holder, no fault, and no pin unless the pin's band holds the whole band (a pin admits jobs inside it; elastic jobs never make a source busy); `busy` lists every other source that covers the band with why: `holders`, `elastic`, `pin` and `fault` as `source_list` gives them. A source that cannot cover the band is in neither list. Takes no lease.
+The sources that could take the band now. It takes no lease.
+- `free` lists, in id order, every source that covers the band and is not busy. A source covers the band when its `tune_min_hz..=tune_max_hz` holds both edges of the band, and its `max_bandwidth_hz` holds the width. It is not busy when it has no rigid holder, no fault, and no pin unless the pin's band holds the whole band. A pin admits jobs inside it. Elastic jobs never make a source busy.
+- `busy` lists every other source that covers the band, with why: `holders`, `elastic`, `pin` and `fault`, as `source_list` gives them.
+
+A source that cannot cover the band is in neither list.
 
 - center_hz: integer (Hz)
 - bandwidth_hz: integer (Hz)
@@ -216,11 +257,13 @@ JSON: `{"op":"source_free","center_hz":144800000,"bandwidth_hz":12500}`
 
 CLI: `zeta source free --center-hz 144800000 --bandwidth-hz 12500`
 
-Ask which radio could take a band before starting a job on it, then start the job on one of the `free` ids. For a `scan`, a source whose `capabilities.sweep` holds the span can be used while a job holds it, whatever `source_free` says. A source a stepped scan holds is free: the scan gives way. A free source is a suggestion, not a reservation: nothing is leased, and the next `job_start` may still conflict. Its `free` list is in id order, which is no preference: the request's default radio and preference order (`## This request`) come first. A source on another node (`--source-node`) can look free here while that node runs its own jobs on it; that surfaces as a `conflict` on `job_start`.
+Ask which radio could take a band before you start a job on it. Then start the job on one of the `free` ids. The id order is no preference: the request's default radio and preference order (`## This request`) come first. A free source is a suggestion, not a reservation. Nothing is leased, and the next `job_start` can still conflict.
+
+A source that a stepped scan holds is free, because the scan gives way. For a `scan`, a source whose `capabilities.sweep` holds the span can be used while a job holds it, whatever `source_free` says. A source on another node (`--source-node`) can look free here while that node runs its own jobs on it. That surfaces as a `conflict` on `job_start`.
 
 ### source_set_gain
 
-Set the source's overall receive gain live; the result is the gain after the change (`source_list` shows it as `gain`). Persisted in the state directory and re-applied when the node opens.
+Set the source's overall receive gain, live. The result is the gain after the change, which `source_list` shows as `gain`. The gain is persisted in the state directory, and re-applied when the node opens.
 
 - source: string; an id from `source list`
 - gain_db: number or null (dB)
@@ -229,11 +272,11 @@ JSON: `{"op":"source_set_gain","source":"<id>","gain_db":null}`
 
 CLI: `zeta source gain --source <id> --db 40`
 
-Set the source's overall receive gain live (`gain_db` in dB within `source list`'s `gain.min_db..=max_db`), or `null` for the driver's automatic gain where `gain.automatic_available`. Persisted: it is re-applied when the node restarts and wins over `gain=` in the device args. A source without adjustable gain (a recording, a KiwiSDR, another node) answers `source has no adjustable gain`. On the CLI, `--auto` passes `null`.
+`gain_db` is in dB, within `source list`'s `gain.min_db..=max_db`. `null` turns on the driver's automatic gain, where `gain.automatic_available` is set. The persisted gain wins over `gain=` in the device args. A source without adjustable gain (a recording, a KiwiSDR, another node) answers `source has no adjustable gain`. On the CLI, `--auto` passes `null`.
 
 ### source_set_input
 
-Set which receive channel and antenna port the source listens on, live; one of `source_list`'s `input.options`. Every job on the source hears the new input after a short gap; none is restarted. Persisted and re-applied when the node opens.
+Set which receive channel and antenna port the source listens on, live: one of `source_list`'s `input.options`. `input` is `null` for a source with no choice. Every job on the source hears the new input after a short gap; none is restarted. The input is persisted, and re-applied when the node opens.
 
 - source: string; an id from `source list`
 - channel: integer
@@ -243,11 +286,13 @@ JSON: `{"op":"source_set_input","source":"<id>","channel":0,"antenna":"<id>"}`
 
 CLI: `zeta source input --source <id> --channel 1 --antenna RX2`
 
-Set which receive channel and antenna port a radio listens on, live: one of `source list`'s `input.options` (`input` is `null` for a source with no choice). Use it when a signal is expected and absent on a radio with a second input, or when the operator names a port. Every job on the source hears the new input after a short gap; none restarts. Persisted. Note the input before changing it, and set it back when the signal does not appear: the change stays and every job on the radio hears it.
+Use it when a signal is expected and absent on a radio with a second input, or when the operator names a port. Note the input before you change it. Set it back when the signal does not appear: the change stays, and every job on the radio hears it.
 
 ### source_fit
 
-Narrow a held source's capture to the jobs holding it: the source is retuned to its narrowest rate that holds the band bounding every holder and its pin, and each holder restarts on that capture under its id, as after a `source_ensure` with `widen` (the same gap in every stream). The way back from a widened capture, and less work for the host. When the source already runs at that capture nothing restarts. A source nothing holds is refused; one under a scan that does not give way is a `conflict`. The result is the capture.
+Narrow a held source's capture window to the jobs holding it. The source is retuned to its narrowest rate that holds the band bounding every holder and its pin. Each holder restarts on that capture window under its id, as after a `source_ensure` with `widen`. Every stream has the same short gap, and each decoder loses its state.
+
+It is the way back from a widened capture window, and less work for the host. When the source already runs at that capture window, nothing restarts. A source nothing holds is refused. A source under a scan that does not give way is a `conflict`. The result is the capture window.
 
 - source: string; an id from `source list`
 
@@ -255,11 +300,15 @@ JSON: `{"op":"source_fit","source":"<id>"}`
 
 CLI: `zeta source fit --source <id>`
 
-The way back from a widened capture: the source is retuned to the narrowest rate that holds the jobs on it (and its pin) and each of them restarts on it under its id, with the same short gap and lost decoder state as a widen. Use it when the wide view is no longer wanted and the host should work less. Restarting the holders is the operator's decision: through `ask` it needs the run to allow stops, else it is refused as `not_allowed`; report that, do not retry. On the CLI, `zeta source fit --source <id>`.
+Use it when the wide view is no longer wanted, and the host should work less. Restarting the holders is the operator's decision. Through `ask` the run must allow stops, else the call is refused as `not_allowed`: report that, do not retry. On the CLI, `zeta source fit --source <id>`.
 
 ### source_set_capture
 
-Set how the source's capture is chosen when a rigid job (or a set) tunes it free: `fit` (the default) takes the narrowest rate that holds the job or the set's bounding band; `widest` takes the source's whole `max_bandwidth_hz` about the same centre, so later jobs and a wider view fit beside it without a retune, the source running at its full rate throughout (more CPU and memory). It never moves a capture already held: it applies from the next tune of the free source (also at a restart's resume). An elastic job, a pin, `source_ensure` and a scan's steps tune to their own band whatever it says. Persisted in the state directory; `source_list` shows it as `capture_policy`.
+Set how the source's capture window is chosen when a rigid job, or a set, tunes the free source.
+- `fit`, the default, takes the narrowest rate that holds the job's or the set's bounding band. It costs the least CPU and memory.
+- `widest` takes the source's whole `max_bandwidth_hz` about the same centre. The page can then zoom out to the radio's full instantaneous width beside the running jobs. A later job megahertz away, and a wider view, fit beside it without a retune or a restart. The source then runs at its full rate all the time. That costs CPU (the channel bank) and memory (the IQ history) in proportion.
+
+It never moves a capture window that jobs hold; `source_ensure` with `widen` does that. It applies from the next tune of the free source for a job, a restart's resume included. So stop and start the set, or restart the node. An elastic job, a pin, `source_ensure` and a scan's steps tune to their own band, whatever it says. It is persisted in the state directory, and `source_list` shows it as `capture_policy`.
 
 - source: string; an id from `source list`
 - policy: string (CapturePolicy: fit|widest)
@@ -268,7 +317,7 @@ JSON: `{"op":"source_set_capture","source":"<id>","policy":"fit"}`
 
 CLI: `zeta source capture --source <id> --policy fit`
 
-How wide the source's capture is when a job or a set tunes it free. `fit` (the default) takes the narrowest rate that holds the job or the set's bounding band: the least CPU and memory. `widest` takes the source's whole `max_bandwidth_hz` about the same centre, so the page can zoom out to the radio's full instantaneous width beside the running jobs and a later job megahertz away fits without a restart; the source then runs at its full rate all the time, which costs CPU (the channel bank) and memory (the IQ history) in proportion. It applies from the next time the free source is tuned for a job (stop and start the set, or restart the node); it never moves a capture jobs hold (`source_ensure` with `widen` does that). Persisted. On the CLI, `zeta source capture --source <id> --policy widest`.
+On the CLI, `zeta source capture --source <id> --policy widest`.
 
 ### job_start
 
@@ -289,19 +338,403 @@ How wide the source's capture is when a job or a set tunes it free. `fit` (the d
 - elastic: boolean
 - replace: array; ids from `job list` (strings), `[]` for none
 - handler: string or null; a mode row's kind only: a handler id of the mode (`modes list`'s `handlers[].id`); `null` for the handler policy's choice
-- needs: array; a mode row's kind only: the stream kinds the job must output, among `event`, `packet` and `audio` (`["packet"]` for a job to capture); `[]` for none
-- beside: string or null; a running job of a mode row (`job_list`): start a sibling on its band by another `handler` (required); `kind`, `source`, `center_hz` and `bandwidth_hz` must equal that job's; `null` for an ordinary start
+- needs: array; a mode row's kind only: the stream kinds to output (`event`, `packet`, `audio`); `["packet"]` for a job to capture, `[]` for none
+- beside: string or null; a running job of a mode row (`job_list`), to start a sibling on its band by another `handler` (required). `kind`, `source`, `center_hz` and `bandwidth_hz` must equal that job's; `null` for an ordinary start
 - choose: object or null; `choose` only: `{up_to, surface, start, transient}`; `null` for any other kind, and for a `choose` asking its surface's default
 
 JSON: `{"op":"job_start","kind":"passthrough","source":"<id>","center_hz":144800000,"bandwidth_hz":12500,"deviation_hz":null,"sideband":null,"dwell_ms":null,"average":null,"bits":null,"method":null,"bin_hz":null,"audio_policy":null,"speech_level":null,"dwell_scale":null,"elastic":false,"replace":[],"handler":null,"needs":[],"beside":null,"choose":null}`
 
 CLI: `zeta job start --kind passthrough --source <id> --center-hz 144800000 --bandwidth-hz 12500`
 
-`fm_demod` is narrowband FM voice; `wfm_demod` is wideband broadcast FM (50 us de-emphasis, 15 kHz audio; give it a band of about 200000 Hz). It is mono by default; `stereo: true` on its `wfm_demod` node, set with `graph put` and kept through a retune, makes its audio two channels, L and R, for the whole run: decoded L and R while the 19 kHz pilot is present and strong, both carrying the mono L+R otherwise, as receivers fall back (stereo needs about 20 dB more signal than mono for the same audio SNR). `job_context.wfm` holds `pilot_db` (the locked pilot's power against the multiplex's: over -30 dB the pilot is present, under -36 it is gone; a clean station reads -24 or more), `pilot_snr_db` (the pilot's power against the noise beside it: it falls dB for dB as the station weakens; stereo needs it over 35 dB and drops to mono under 30) and `stereo` (true while L and R are decoded); the two figures are `null` when the band is too narrow to carry stereo. It is noted when `stereo` switches and every 5 s, and cleared (`wfm: null`) by a run without `stereo`. Read them together: `stereo: false` with a low `pilot_db` means no pilot (a mono station, or nothing received); with `pilot_db` over -30 and a low `pilot_snr_db` it means a pilot too weak for clean stereo, so the job plays mono until the signal improves. `am_demod` is AM voice (envelope detector, 5 kHz audio, slow AGC; give it a band of about 10000 Hz). `ssb_demod` is SSB voice (2800 Hz audio, slow AGC; `center_hz` is the suppressed-carrier (dial) frequency, not the middle of the voice band, and the band must cover both sides of it: give it about 6000 Hz). All four output 48 kHz audio, mono unless a `wfm_demod` has `stereo: true`: an audio frame's payload is `{"sample_rate_hz", "channels", "samples": N, "peak"}`, `channels` 1 here (2 for a stereo `wfm_demod`; an attached `transcribe` downmixes it, a `mix` skips it and lists it in `job_context.mix.skipped`), the samples interleaved and `samples` the per-channel count (a frame without `channels` means 1). `fm_demod` shapes its audio as a voice receiver does (a 3.4 kHz low-pass and a 530 us de-emphasis after the discriminator: `audio_lowpass_hz` and `deemphasis_us` on its node, `null` for the flat audio a decoder wants), and every voice demodulator (`fm_demod`, `am_demod`, `ssb_demod`) takes `denoise: true` on its node to run RNNoise on its audio output (off by default; speech only; one 10 ms frame of delay the frames' spans account for; set with `graph put`, kept through a retune; a `transcribe` attached to such a job skips its own `denoise` stage). `fm_demod` and `am_demod` carry an automatic squelch: it opens 6 dB over the channel's tracked noise floor (never taken above -40 dBFS: with no fixed threshold `floor_db` reads at most -40) and closes after 300 ms under it. While closed the job publishes no audio (an attached transcriber idles; `--then-tail` tails the audio, so an idle channel's tail is empty) and the first block and each change publish a `squelch` event (`open`, `power_db`, `floor_db`) on the job's event stream. The demod node's params set it with `graph get` and `graph put`: `squelch_db` is an absolute threshold in dBFS, -120..=0 (`null`, the default, is the automatic one; a value outside the range fails the job with `squelch_db <v> out of range -120..=0`), and `squelch: false` turns it off. `aprs_decode`'s demodulator runs with the squelch off. `fm_demod` on a channel of a plan (`channel_plans`) carries an adjacent-channel guard: its squelch stays closed while a channel `guard_hz` away is more than `guard_db` (12) dB stronger, so a transmission on ch20 does not open ch59 or ch60. The `squelch` event carries `adjacent_db` and `guarded`; once guarded, the gate stays held until the neighbour falls 2 dB under `guard_db`. The job's `job_context` keeps the last `squelch` event under `squelch` (removed when a run has the squelch off), so a client that subscribes after the gate changed reads it there. `graph put` with `guard_hz: null` on the demod node turns it off. `pocsag_decode` decodes POCSAG pagers (512, 1200 and 2400 baud detected automatically) from a 12.5 kHz FM channel into one event per message (`address`, `function`, `kind`, `text`). `flex_decode` runs multimon-ng on the node's host over a 25 000 Hz channel at the measured centre, one event per page like POCSAG; its events carry `access: 'restricted'`. `rds_decode` reads the RDS data of a broadcast FM station (give it the same 200000 Hz band as `wfm_demod`) into events carrying `pi`, `ps` (station name) and `rt` (radio text) as they complete; the first event takes a few seconds. `adsb_decode` decodes Mode S / ADS-B at 1090000000 Hz with `bandwidth_hz` 2400000 (anything under 2000000 is refused) by running dump1090 on the node's host; one event per decoded message (`icao`, `callsign`, `altitude_ft`, `lat`, `lon`, `ground_speed_kt`, `track_deg`), position and identity arriving in separate messages. When the host has no dump1090 the node's startup handler report names it (`zeta: handlers: dump1090: missing (apt install dump1090-fa; <url>) — modes: adsb_decode`; the one command is chosen by the package managers on the host's `PATH`, in the order `apt`, `dnf`, `brew`, `snap`, `flatpak`, from the row's `install` entries, and a row's `script` comes first), `modes_list` shows `adsb_decode` `unavailable` with that line as its `reason`, and `job_start` fails with `mode adsb_decode is unavailable: <reason>`. `acars_decode` decodes ACARS (VHF, AM, 2400 baud MSK) from a 10000 Hz channel on 131550000 Hz (worldwide primary), 131725000 / 131825000 (Europe), 130025000 / 130450000 / 131125000 (North America), 131450000 (Asia) into one event per CRC-clean block (`reg`, `flight`, `label`, `text`, `downlink`: true for a downlink); a downlink whose text is a position report (labels H1, 80, 16, 3L, QQ) also carries `lat`, `lon`, sometimes `alt_ft`, and `position`. `vdl2_decode` decodes VDL Mode 2 (VHF data link, D8PSK) from a 25000 Hz channel on 136975000 Hz worldwide (136725000 / 136775000 / 136825000 / 136875000 in Europe) by running dumpvdl2 on the node's host: one event per AVLC frame keyed on the ICAO address `icao` (`addr_type` tells an aircraft from a ground station), with the ACARS fields (`reg`, `flight`, `label`, `text`) and a `position` on ADS-C reports; pin the radio first beside the ACARS jobs (`source_pin`, then `plan_start`, then the job, or it is a `conflict` naming them). `hfdl_decode` decodes HFDL (HF data link) on an HF source such as a KiwiSDR by running dumphfdl on the node's host: `center_hz` is the listed dial frequency from the operator's frequency list (dumphfdl's `etc/systable.conf` upstream), not a raster, `bandwidth_hz` 6000, the signal 1440 Hz above it; a ground-station squitter within 40 s proves the channel. `ais_decode` hears one AIS channel (A or B) and emits one event per message, vessels as subjects by MMSI; `plan_start ais_vhf` runs both. `rs41_decode` decodes a Vaisala RS41 radiosonde anywhere in 400050000-406000000 Hz (`dfm_decode` and `m20_decode` a Graw DFM and a Meteomodem M20 alike) by running the rs1729 decoder on the node's host over NBFM audio: start it on the sonde's measured centre (its frequency varies by flight; never a raster) with `bandwidth_hz` 12500, one sonde per job, and each event carries `id`, `position` and the frame's GPS time as `t_ns`. `deviation_hz` is the FM peak deviation for `fm_demod` and `wfm_demod` (100-75000 Hz; `null` means the kind's default: 5000 Hz for `fm_demod`, right for standard voice FM, use 2500 for narrow 12.5 kHz channels, and a channel plan that carries a `deviation_hz` (`channel_plans`; UHF CB 2500) gives `plan_start`'s `fm_demod` that one when you pass `null`; 75000 Hz for `wfm_demod`, right for broadcast FM). Every other kind takes `null`. `sideband` is `usb` or `lsb` for `ssb_demod` (`null` means `usb`; amateur convention is `lsb` below 10 MHz, `usb` above); every other kind takes `null`. On the CLI, omit `--deviation-hz` and `--sideband` for `null`. `scan` sweeps a band wider than one capture: the node steps the source across it in captures of its whole `max_bandwidth_hz`, each step advancing by the capture's usable part (`usable_fraction` in the source's capabilities: 0.9 on a SoapySDR device, `usable=F` in its args to change it; a `--source-node` takes its remote's; 1.0 on the other kinds), takes `dwell_ms` of samples on each (20 ms unless `job_start` asks otherwise, 1-5000; at least four FFT frames and never more than the source's ring holds; `scan.dwell_ms` in its context is the dwell in force, `scan.dwell_ms_asked` the one asked when they differ), and emits `spectrum` rows whose `center_hz` is that step's (frame `channel` `scan/<step index>`), wrapping until stopped. With `average` N (1-64, default 1) each row is the mean power of its step's last N sweeps of the same grid (an even step with the even sweeps of its centre; N is lowered to what an eighth of the node's ring budget holds for every step's rows, and then `scan.average` is the one in force and `scan.average_asked` the one asked), and every row carries `sweeps`, how many it averages so far (1 without averaging; the averages start over when the scan restarts or its grid changes). The look is the operator's choice: many quick looks averaged (20 ms × 16) lower the noise ripple as one 320 ms dwell does while each step is still revisited every sweep; a long look (250 ms × 1) sees a faint steady signal in one dwell; the default (20 ms × 1) is the fastest sweep. With `bits` (one of the source's `capabilities.depths[].bits`; `null`, the default, is the source's own `depth`) the scan holds the source's link at that sample depth for its run, steps at that depth's `max_bandwidth_hz`, and puts the source's own depth back before anything else is granted the source; `scan.bits` and every row's `bits` say the depth in force (on a source with depths). Such a scan does not give way (below). A lossy depth (8 bits on a B210) sweeps faster, but a weak signal beside a strong one in the same capture is lost in its quantisation noise: it is for a coarse survey of occupancy, never for faint signals, and never the default. A `bits` the source does not carry is refused naming its depths. Alternate sweeps shift the step grid down by a quarter of the stride, `step_hz` (the odd sweep has at most one more step), so a step's centre and edges in one sweep fall a quarter of the way into a row of the next and every frequency is seen clean in one of two sweeps, whatever edge mask is under `(1 - u) / 2 + u / 8` for the usable fraction `u` (0.1625 at 0.9, 0.125 at 1.0); `scan.alternate` in the job context gives `shift_hz` and `steps_shifted` (`null` for a one-step span). A scan on a local hardware receiver masks each row's centre notch (`notch_hz`, 50000 Hz), and every scan masks each row's outer edges that the usable fraction leaves unused (`edge_mask`, `(1 - usable_fraction) / 2` of the bins each side: 0.05 on a SoapySDR device, none where the whole capture is usable), never less whatever `edge_mask` its stored node says. A row with masked bins carries `masked: [[lo, hi], ...]` (bin index ranges, `lo` inclusive, `hi` exclusive): those bins are no data, not low power; their `q` is still present. `scan.mask` reports the values in force (a step narrower than four notches gets no notch; a span no wider than one capture's usable part is one step, asking for the span divided by the usable fraction so the unused edges it masks lie outside the span; it does not alternate and masks no more than those edges, since nothing could fill a wider mask in), and `graph get`, edit the `fft` node's `notch_hz`/`edge_mask`, `graph put` changes them (keep `edge_mask` under that bound, 0.1625 on a SoapySDR device, or the two grids' masks overlap). Of the scan's stored `fft` node only `notch_hz`, `edge_mask`, `dwell_ms`, `average` and `bits` are read (`graph put` changes the look as it changes the mask; the scan restarts): its `size`, `window` and `rows_per_s` are information only (the scan derives them per step), and a `graph put` whose graph has no `fft` node is re-expanded with the default mask on the next launch rather than refused. A stepped scan time-shares the radio but never blocks anything: it is secondary and gives way. While it steps, `source_list` lists it among `holders` and shows the step it is on as `current`; any other request on the source (a rigid or elastic `job_start`, `source_ensure`, `source_pin`, `job_retune`, `plan_start`, `set_start`, `source_measure`, another stepped scan) is granted as if the scan were not there, and the scan stops tuning and waits, no job stopped: it stays `running`, `job_context.scan.waiting` says who holds the source (`source <id> is held by <kind> <id>, ...`, `pin` for a pin; `null` while it steps), `timing` keeps its last figures, and `source_list` lists it under `scans_waiting`, not `holders`. It takes the source back by itself, starting a new sweep, once no rigid job, no pin and no other scan holds it, and then stops the source's elastic jobs as its start does (so an elastic job started beside a running scan is granted and ends at once). A stepped scan started on a source a rigid job or a pin holds returns its id and waits the same way; with `replace` naming the holders it stops them and steps at once. To decode where a scan runs, start the decoder: never stop or `replace` the scan for it. The exception is a scan whose `bits` is a lossy depth (or another depth than the one in force): it changes the samples every holder gets, so it is still the source's sole holder, refused as a `conflict` naming the holders on a held source, and a job started beside it is a `conflict` naming it. A source that sweeps for itself is the exception (next paragraph). A stepped scan's `job_context` holds `scan.steps` (how many captures one sweep takes), `scan.step_hz` (the stride), `scan.rate_hz` (each capture's width; both rewritten at a sweep's start when the source's capture, usable fraction or depth changed, a rate cap measured after the scan started, or a scan's `bits` taking another depth's width), `scan.dwell_ms`, `scan.average`, `scan.bits`, `scan.alternate` and `scan.mask`: report step counts from it, never from guesswork. `scan.timing` is the cost of the pace, rewritten about once a second: `sweep_ms` (the last whole sweep), `step_ms` (the median step), `tune_ms` (`median` and `max`), `slow_tunes` (tunes over ten times the median: the AD9361's calibrating tunes on a B210), `skipped` (steps whose samples did not arrive; both counted since the last write), `fft_wait_ms` (time the loop waited on the FFT), `hz_per_s` (the span over the sweep) and `at_ns`. Report how long a sweep takes from `scan.timing.sweep_ms`, never from step counts or the dwell: the radio sets the pace (a step is its tune and the dwell's samples, the FFT running beside the next tune, and the step is the source's whole capture, not a fixed width), and a scan started before the source's rate cap was measured sweeps at the asserted width until the cap arrives. A source delivers only settled samples after a tune (the first block of a new centre is taken after the radio settled), so a step's first row is as good as its later ones; a `--source-node` source takes its far node's, and a KiwiSDR drops the frames still in flight at the old frequency. A source whose `capabilities.sweep` holds the span (`source_list`: `null` for a source that cannot sweep for itself, else `min_hz`, `max_hz`, `bin_hz_min`, `rows_per_s_max`, `calibrated`; a KiwiSDR's waterfall is the first) sweeps for a `scan` itself: `context.scan.method` is `source`, the scan takes no lease and no IQ, leaves the source's capture and its holders alone, runs beside any demodulator on it, and is listed under `sweeps` in `source_list`, never under `holders`. `method` `stepped` forces the stepped scan; `source` never steps; `null` lets the node choose. `bin_hz` asks the source for that bin width (the source picks its zoom and step count from it; the default is the coarser of 6000 Hz and the source's `bin_hz_min`); `dwell_ms` and `average` apply to the source's rows as they do to a stepped scan. `bits` beside `method: source` or beside `bin_hz` is refused (`bits applies to a stepped scan`), and so is a non-empty `replace` beside `method: source` (`replace applies to a stepped scan`). `replace` on a scan is honoured only if the scan has to step: a scan the source sweeps for itself stops nothing; if a refusal makes the scan step, the named jobs are stopped before it takes the radio. Pass `replace` only when a `conflict` named those holders. A stepped scan's `context.scan.waiting` is the reason it waits for its source, `null` while it steps. A `source` scan has `context.scan` keys `method`, `steps`, `step_hz`, `bin_hz`, `dwell_ms` (`dwell_ms_asked`), `average` (`average_asked`), `alternate`, `mask`, `calibrated`, `waiting` and `timing` (the stepped scan's keys, no tune time, and `rows_per_s`: the rows a second since the last write, the figure to read for a one-view sweep; rewritten at most once a second, re-aims included); while it is `waiting` it holds only `method`, `mask`, `calibrated` and `waiting` (the plan's keys arrive when the source grants the sweep, `timing` after its first sweep); it has no `rate_hz` and no `bits`, and the source masks its own rows (the first pixels of each view are masked as `masked`). Its rows carry `calibrated`: true means absolute dBm at the antenna, which a local radio's rows are not (never compare levels across the two). A sweep the source refuses at a first start makes the scan step instead and `context.scan.fallback` says why; when the source's IQ channel is held that is the usual `conflict` carrying the source's reason, as the stepped scan cannot have the radio. A refusal while another scan already sweeps the source (a KiwiSDR has one waterfall connection, so the page's own scan of its tab holds it) is the start's error instead, naming that scan: re-aim it with `job_retune`, or ask `method: stepped` to step the source's IQ channel. A scan that ran as `source` and is restarted (a node restart, a `graph_put`, a look change) never falls back: if the source refuses then, it stays up with `context.scan.waiting` set to the reason, asks again after 1, 2, 4, 8 and 16 s (then every 16 s), and clears `waiting` when granted. A source's sweep start is bounded at 5 s (`sweep start timed out` reads as a refusal). On a KiwiSDR a sweep takes one more user slot while it runs (its waterfall socket) and none otherwise, and paints the whole band about once a second at the default; a second scan on one KiwiSDR runs stepped or is a `conflict` (one waterfall connection). A `--source-node` source does not forward a far source's sweep, so a scan on it steps; run the same version on both ends of a `--source-node` pair and upgrade them together. `identify` is the thorough answer to "what is this?": started like a decoder (`job_start` with `kind: identify` on the box's centre and band), it holds a rigid lease on that band, measures it for 1000 ms (layer 1), scores every mode row against it and tries each ready row that fits, one at a time in score order, as an ordinary child job on the same band (`job_list` shows it, `source_list.holders` shows both while it runs) for the row's `identify.dwell_ms` (5000 ms for APRS, POCSAG and the sonde rows, 10000 for RDS and ACARS, 15000 for ADS-B and VDL2, 40000 for HFDL). Each row it considers publishes one `candidate` event on its event stream: `mode`, `score`, `outcome` (`proved`, `no_frame`, `skipped_band` for a row wider than the band, `unavailable` for a row whose program is missing or whose job would not start), `evidence`, `summary` (`<mode>: <outcome>`) and `job` (the child's id, `null` when none ran). A proof ends the job `stopped` with `job_context.identify` = `{"verdict": {"mode", "label", "summary", "evidence", "job"}, "attempts": n}` and leaves that mode's job running under the id in `verdict.job`, already decoding; stop it with `job_stop` when done. A list exhausted with no proof ends it `stopped` with `verdict` `{"mode": null, "label": <layer-1 name>, "features": <the layer-1 record>}`: report that as unknown with those measured features. Either way the verdict is also the stream's last event, one `verdict` (`mode`, `label`, `center_hz` the measured centre, `job`, `allocations`, `summary`: `<label> at <MHz>: <the decoder's summary>`, or `unknown at <MHz>: <label> <features>; register says ...` as a watch's `unknown` reads). Both verdicts and that event also carry `register`, the register's whole answer for the measured band (`null` when no provider describes it, as without `--knowledge-acma`), asked once per run: `allocations` and `origins` are read from the same answer, and with one an unknown's summary ends with the register verdict's `summary` in place of `register says ...`. `register` holds `provider`, `region`, `status` (`state` `ok`; `partial`, with the queries that failed in `failed`; or `unreachable`, with its `reason`), `as_of` (the register's data date: quote it), `plan` (the band plan segments and their services), `candidates` in rank order (each a `device`, its `site`, `licence` and `holder`, the `geometry` from where it was heard (`distance_km`, `bearing_deg`, `horizon_km`) and the `expected` reception (path `mode`, `level_dbm`, `in_range` `yes`, `no` or `possible`, and the `unknown` inputs), with `related` channels for the top three, and `network_sites`, how many of the answer's sites send the same thing on the frequency: over 1 is a same-frequency network, whose sites the register cannot tell apart, so name the count and the site's `polarisation` instead of naming one site as the source), `area_candidates` (area-wide licences), `matched`, `truncated`, the `assumptions` the estimate used, and `verdict`, the node's reading of the answer against the measurement: `kind` `agrees` (a candidate in range fits the measured width and modulation), `disagrees` (candidates are in range and none fits; the summary names what is licensed and what was measured; in an `identify` verdict whose decoder proved, the comparison is with what was decoded instead: the row's `modulation`, and the width the proving event names as `bandwidth_hz` when it has one, since the first-layer measurement has no label for many signals and under-reads a wide flat one), `unlicensed` (no candidate in range; the summary gives the band's primary services and how many area-wide licences cover it) or `unknown` (the register could not be asked: nothing is known, which is not the same as nothing licensed); `weak` is true when range cannot be bounded (a skywave band, or no position to measure from), and `summary` is one plain line. An `expected` level is the register's estimate from its records and the `assumptions`, never a measurement: say "expected about -95 dBm". The node measures only a signal-to-noise ratio, so the verdict does not compare levels. A row's `power_w` is the transmitter's power and `eirp_w` its radiated power, each `null` when the register holds none (a broadcast licence holds only the EIRP: say "50 kW EIRP", never "0 W"); `knowledge_lookup` and `origin_lookup` rows carry both, with `expected_level_dbm`, and sites that tie on score are ordered by it, strongest first. Stopping an `identify` job stops the child it is trying; a source that faults fails it with the fault as its reason. `dwell_scale` (`identify` only, 1-6, `null` is 1) multiplies each tried row's `identify.dwell_ms`, for a signal whose frames come only now and then (a weak sonde gives one in tens of seconds); no row then waits over 60 s unless its own dwell is longer, and the run takes as many times longer for every row it tries. A `watch` passes 1, 3 and 6 on its first, second and later tries of one signal; it identifies one signal at a time and starts nothing else meanwhile, so a long retry holds back every other new signal until it ends. With `--then-tail`, an `identify` that ends with a verdict during the tail is a success: the candidates are printed and the proved job (`verdict.job`) is stopped, or left running with `--keep` (`{"stopped": false}`). `watch` keeps an eye on a band and decodes what appears in it (with `modes` on its `detect` node it decodes every channel of the span; `modes`, `max_decoders`, `hold_ms`, `cooldown_ms`, `confirm_ms`, `seed_known` and a `lost` event's `why`, one of `gone and silent`, `not seen again`, `unproven`, `relaunch failed`, are described in "Decoding every channel of a band" in the field craft; `on_signal: choose`, `attach` (`transcribe` and the rows that ride with a demodulator) and `probation`, a watch that starts the node's choice for each signal, held on probation while its own `choose` settles, in "A watch that chooses each signal's job"): `job_start` with `kind: watch` on the band (400-406 MHz is `center_hz: 403025000`, `bandwidth_hz: 5950000`; put the centre off any channel of interest, the receiver's DC spike sits there). It holds a rigid lease on the band like `identify` and runs `fft → detect` over the capture: `detect` publishes a `signal` event (`state` `new` or `gone`, `center_hz`, `bandwidth_hz`, `snr_db`, `first_ns`, `last_ns`) for each run of bins that persists (at most 10 `signal` events a second, the rest delayed), and each new signal no other job's band overlaps gets an `identify` run on its measured centre, one at a time, best-scoring first, on the band the best-scoring fitting row expects (12500 Hz for the sondes). A proof leaves the decoder running: inside the watch's capture with `decode_on: capture` (the default; one radio does both), or with `decode_on: free` on a free source other than the watch's (`source_free`), the ids in `prefer` first, back in the capture when none takes it. `on_unknown: capture` (with `capture: {bursts, window_ms, pre_ms, post_ms, timeout_ms}`) captures an unknown signal's bursts once per run as a `capture` child, publishing `capturing` and `captured`; `job_context.watch.signals[].captures` lists them. A signal no row proves is identified again after 60000 ms while it persists, at most 3 times; a decoder whose signal is `gone` and that has sent no event for 120000 ms is stopped (a landed sonde). The watch's own events, `protocol: watch`, go on the same event stream: `state` `identifying` (`signal`, `job` the identify run), `decoding` (`mode`, `job`, `source`, `placed` `capture` or `free`; the `summary` says why it fell back to the capture), `unknown` (`features`, the layer-1 record: report it as unknown with them), `choosing` (`signal`, `job` the watch's own `choose`, `source`, `rows`: with `on_signal: choose`, a signal the choice cannot tell whose `could_prove` rows that `choose` tries, nothing kept meanwhile) and `lost`, each with `summary` and `t_ns`. `job_context.watch` holds `signals` (each with `tries`, `next_retry_ns`, `handled`), `decoding` (`mode`, `job`, `source`, `signal`, `since_ns`, `placed`; with `on_signal: choose` also `attached`, a list of job ids, absent when none), `choosing` (the signals its `choose` children try with nothing kept, each holding a decoder slot) and `current` (the identify run in progress, else `null`). `detect` also honours a row's `masked` ranges (those bins take no part in a run) and keeps to the watch's own band: in a wider capture (a pin, a shared one) the bins outside it take no part either, so a narrow watch announces only signals inside its box. Tune it with `graph get`, edit the `detect` node's params, `graph put`: `threshold_db` (6, over the row's median bin), `energy_db` (30, the least sum over a run's bins of dB over that median), `persist_ms` (3000; a signal also needs 3 sighting rows before `new`), `width_hz` (`[4000, 30000]`), `dc_mask_hz` (25000), `edge_mask` (0.05), `spurs_hz` (`[]`), `gone_ms` (30000), and the policy `decode_on`, `prefer`, `sink`, `sondehub`, `on_unknown` (`report`, the default, or `capture`) and `capture`. `sink` (`{kind, params}`, or a list of them) appends a node of stage `kind` with `params` to every decoder the watch keeps, fed by its events: `kind` is a stage with one `event` input and no outputs (`sink_sondehub` today; the schema's `stages` lists every stage's inputs and outputs), each sink its own node (its id the kind, `<kind>_1` and on for more of one kind); without one nothing leaves the node. `sondehub` (`{callsign, lat, lon, alt_m, batch_ms, url}`, the last two optional: 5000 ms and SondeHub's telemetry endpoint) is shorthand for `sink: {kind: sink_sondehub, params: <it>}`; giving both is refused. Each sink is checked like the detect params: a bad one is refused at `job_start` and `graph put`, before anything starts or restarts, naming `sink.kind` (not a registered stage, or not a sink) or `sink.params.<field>` (`sink[<i>].` in a list; the `sondehub` shorthand's errors read `sink.params.<field>` too). If the sinks cannot be added to a kept decoder it runs without them (they restart and fall back as one set; the `decoding` event's `summary` says `sink refused: <why>` and its `decoding` entry carries `sink_error`); one that cannot be relaunched at all is `lost`. `sink_sondehub` can be put on any sonde job with `graph put` (an `event` edge from the decoder's event node): it sends the `rs41`, `dfm` and `m20` events that carry a `position` (with a numeric altitude), a `datetime` and a `frame` to SondeHub in a `PUT` every `batch_ms` (and what it holds when the job stops or restarts), and `job_context.sondehub` holds `sent`, `failed` and `last_error` (a failed batch is counted and dropped, not retried). The identify runs and their trial jobs are the watch's (`owner` is its id in `job_list`) and leave no history; the decoders it keeps are ordinary jobs. `job_stop` on the watch stops its identify run and every decoder it keeps, and so does a watch that ends `failed`; a `graph put` on it or a node restart re-adopts them instead, stopping any whose signal does not reappear within `gone_ms`; a re-adopted decoder whose sinks differ from the watch's (a `graph put` that changed `sink` or `sondehub`) is restarted with the watch's. A kept decoder stays its row's expansion, its sinks stored beside it, so a retune or another capture rate re-expands it with them. A `job_start` or `graph put` with an `edge_mask` outside 0..0.5, a `width_hz` not ordered `[min, max]`, a bad `sink`, `sondehub` (naming `sink.params.<field>`) or `capture` (naming `capture.<field>`) or a `prefer` naming a source not in `source_list` (`prefer[<i>]: unknown source <id>`) is refused naming the field, before anything starts or restarts. `transcribe` is not started on the radio: `job_start` refuses it; use `job_attach`. `capture` writes a signal's bursts to disk as SigMF windows (`burst_capture`: `bursts`, `window_ms`, `pre_ms`, `post_ms`, `timeout_ms`, `whole`; a signal already on when it starts, which makes no burst edge, is cut into back-to-back windows after 500 ms, `job_context.capture.whole_auto` true) and ends `stopped` with `job_context.capture`; one started by hand classifies its first window at its end into `job_context.capture.classified` (`labels`, `tried`, `allocations`). When the job ends with a features-only signature proposed from its captures (confidence 0.3), `job_context.capture.proposal` holds the proposal's id (`signature_show` gives its name, confidence and evidence): it waits for the operator (`signature_list`, `signature_accept`). `kind` also takes the id of any ready mode row (`modes_list`), an operator's own rows included; an id that is neither a built-in kind nor a row's fails with an `unknown` error (`field: "kind"`, `known` the built-in kinds and every row id), a row that is not ready with `mode <id> is <state>: <reason>`. `elastic: true` (spectrum only) makes the job follow the source's capture instead of holding it: it never conflicts, is relaunched on every retune and is listed under `elastic` in `source_list`; a rigid request inside the capture elastic jobs follow is granted on it without a retune, one outside it retunes the source; the web page's own spectrum job is elastic. `replace`: job ids that hold the source and may be stopped to make room; they are stopped under the source's gate right before the request, so nothing can take the radio in between. A `conflict` lists the holders; decide whether those jobs may stop, then retry with `replace`. The page's elastic job is never a holder. An identical rigid start (same source, kind, band, `deviation_hz`, `sideband` and handler) on a running job is refused as `duplicate` naming that job; stop it or use it. The same mode on the band with another handler is another job. `m17_decode` decodes M17 digital voice (4FSK 4800 baud) on any 2 m or 70 cm channel at the measured centre, 12 500 Hz band; its audio is ordinary job audio (play it, or `job_attach` transcribe), its events name the stream's callsigns; it needs `c2dec` (package codec2) on the node's host. A mode whose row lists `voices` (`modes_list`: a DMR row's `slot1` and `slot2`, two conversations on one channel) decodes every voice at once, each on an audio stream of its own with the voice's role, beside the job's main audio stream (no role), which the play button, the mix and a plain `job_attach` read. `audio_policy` says what the main stream carries: `first_active` (the call that started first, until it ends; a call that began meanwhile never joins it; `null` is this), `follow` (that call, then whichever is still going when it ends, from that moment) or `all` (every call, mixed). It is set at the start only: the job's record keeps it as `audio_policy`, so a restart or a retune resumes it. A second start on the same channel with another policy is refused as identical: to change it, start the job again with `replace` naming the running one. On any other kind a policy is refused, `audio_policy: <kind> has one voice`. A set's `job_start` member takes the same `audio_policy` (its `set_list` summary ends `audio_policy <name>`). On the CLI, `--audio-policy first_active|follow|all`. `speech_level` (`auto` or `off`) says whether the vocoder seat levels the speech it publishes, on a mode whose row lists one (`modes_list`'s `speech_level` is the row's default, `null` on a row without vocoder speech): `auto` scales each 20 ms frame so a call's loud frames sit near the level AM and SSB are given, `off` publishes the vocoder's speech as the program wrote it; `null` is the row's default. It is set at the start only and the job's record keeps it, so a restart or a retune resumes it; `job_context` shows it per mode as `speech_level: {setting, gain_db}`, `gain_db` being the gain the leveller held when the last call ended. It is decided per row, so on a mode run by an external events-only handler (`handler`) it is accepted and has no effect. On any other kind it is refused, `speech_level: <kind> has no vocoder speech`. A set takes it at the top level and on a member: a member's own value wins over the set's, and the set's top-level value applies only to members whose row takes it (the others start untouched). On the CLI, `--speech-level auto|off`. A mode may have more than one handler (`modes_list`'s `handlers`: the row's own, `builtin` or its program, and each handler file's), all decoding into the row's events; a row with no decoder of its own (`decoder_kind` `null`) has only its handler files'. `handler` names the one to run, an id from the mode's `handlers`; `null` takes the handler policy's choice (`modes_list`'s `handler`; `handler_policy_set`). A row with no decoder of its own and no ready handler is refused as `mode <id> is unavailable: <reason>`, its `modes_list` reason. Name one only when the operator asks for it or two jobs must differ (the same mode on one band by two handlers is two jobs); otherwise leave it `null`. `needs` lists the stream kinds the job must output, among `event`, `packet` and `audio`: `["packet"]` is how a job to capture is asked for, and the policy passes over a handler without them before it reads any ranking. A named handler lacking a needed output is refused as `<mode>: handler <id> outputs no <kind>`. Read which handler a job runs from its record's `handler` (`handler_named` says whether it was asked for), and what it outputs from that handler's `outputs`, never the mode's. Its events carry `handler`, and a packet capture of it records `handler` in its `packets_list` entry and in each packet's comment (`handler=<id>`). On the CLI, `--handler ID` and `--needs packet[,audio]`. `beside` names a running job of a mode and starts a sibling on the same band by another handler, to compare two decoders on one signal or to capture packets from a handler that gives them when the running one gives none. `kind`, `source`, `center_hz` and `bandwidth_hz` must equal that job's (its record's `tuning`), `deviation_hz` and `sideband` must be `null`, `elastic` false and `replace` empty, and `handler` is required: without one the start is refused naming the free ids, `beside needs a handler: one of <ids>`. The named job must be running, not attached, not owned by a controller, not elastic, and of a mode row. A handler the group already runs is a `duplicate` naming that member, `handler <h> already runs beside job <beside> as job <member>`; a job outside the group running that handler on the band is the ordinary `duplicate`. Nothing is tuned and nothing is stopped. Both records carry `group`, the id of the job the first start was beside (the first job gets it once its sibling has launched), so `job_list` shows who runs together. `job_stop` stops one job and leaves the others. Read each job's events and compare. On the CLI, `--beside JOB --handler ID`: the kind, `--source`, `--center-hz` and `--bandwidth-hz` are read from that job when left out, and a value given is sent as given. A node rolled back past this build resumes no jobs, as its records carry `group`. `choose` climbs the proof ladder for its band and takes no lease, so `replace` must be `[]` and `beside` `null`: step 1 classifies the band over the newest `budget.slice_s` seconds of its `span` that the source's ring still holds (else of the ring) at once, as `classify` does, and step 2 writes that same slice into the burst store as a trial capture (`capture_list` shows `trial: true`; pinned while the job runs; a slice a trial settled carries `training`, `{sources: [{source, guess, confidence}], settled: {row, step, settled}}`, each source's guess and the answer, and expires under the trial quota) and replays it through the answer's `could_prove` rows, each at its own trial band (the row's width on the measured centre, or the selection as asked for an `as_asked` row), within `budget.trial_s` (`choice_policy_get`), at most `budget.concurrent` trials running at once across all the node's chooses (step 3's live trials count too, but hold at most every slot but one, and at least one; a waiting replay is served before a waiting live trial; a trial waits for a slot, and one the budget's time runs out on is `not tried: budget`), each judged by its row's identify rule; the first decode that passes settles it, `settled: proved`, `step: 2`, the step-1 answer its `runner_up`. The slice is cut before it is written: to the smallest band that holds every `could_prove` row's trial band, at the lowest rate the ring's rate divides into that holds it, centred on that band, so a wide capture still gives a slice of `slice_s` seconds (a row as wide as the capture gains nothing). A proved row that rides with a demodulator (`modes_list`'s `rides`) answers the demodulator instead, at any step, as `classify`'s `choice` says. Step 3 tries the rows still in `could_prove` on the live band, one at a time in score order within what is left of `budget.trial_s`, each as its row's job on the measured centre for the row's dwell: under the lease setting `share` only where a running capture already holds the row's band untuned (else `not tried: no running capture covers it`), under `widen` also, for a band outside the capture, after growing a capture rigid jobs hold to hold it, the holders keeping their bands and restarting on it (the answer's `evidence` says `widened the capture to <centre>/<width> Hz for a trial` when the capture moved), and then also tries the rows step 1 set aside as `not tried: the capture does not hold <row>'s <width> Hz here`; it never stops a job, retunes a held radio away or tunes an unheld one. A live trial gives way: its lease is no holder a request must respect, and any foreground request that changes the capture (a `job_start`, a `job_retune`, a `source_ensure`, a pin, the page moving its view, a scan) is granted as if it were not there, the trial job stopped and its row noted `not tried: a foreground request took the capture`. Its `choose` field (`zeta job start --kind choose --up-to N --start --transient --span-start-ns NS --span-end-ns NS`): `up_to` (1-3, `null` the surface's default, cut to the surface's cap with `not tried: capped at step <n> for <surface>` in `not_tried`), `surface` (`menu`, `watch`, `agent` or `client`; `null` is the caller's; over the agent transport it is always `agent`, a surface named there noted in `job_context.choose.surface_note`), `start` (start the final answer's job on the source when it ends) and `transient` (a short-lived job: never resumed after a restart, its record dropped as soon as it stops, and left out of `job_list` unless it is asked with `all: true`, `zeta job list --all`; `job_context` and `job_stop` still take its id) and `span` (`{start_ns, end_ns}`, the selection's span, as the page sends its box; `null` is the ring's newest; a span the ring no longer holds answers `cannot_tell` with `the ring no longer holds the span`, one under 1 s skips step 2 with `not tried: the selection's span is under 1 s`). A policy `slice_s` under 1 s skips step 2 with `not tried: the policy's slice_s is under 1 s`, a ring holding under 1 s once its oldest 100 ms are set aside with `not tried: the ring holds under 1 s once its oldest 100 ms are set aside`, a slice the trial quota cannot hold a second of beside the slices other running chooses have pinned (the slice is shortened to what it can hold) `not tried: the slice exceeds the trial quota`, and a row the budget leaves no time for `not tried: budget`; layer 1 measuring nothing skips the trials with `not tried: layer 1 did not measure the band`. A step skipped whole is a `not_tried` entry with `row: null`. The answer's `steps_run` lists the steps of which at least one trial started (`[1]`, `[1, 2]`, `[1, 3]` or `[1, 2, 3]`), so a verdict says whether step 2 ran and proved nothing or never ran; `step` stays the step that settled it. Its trial jobs (replays and live trials) are its own (`owner`): `job_stop` of one is refused while it runs, stopping the `choose` stops them, and they leave `job_list` once they end; with `start`, a step-3 proof's job is kept running as the started job, an ordinary job from then on (a proved rider's trial job is stopped and its demodulator started). Its events are `choice` (`step`, `choice`) when step 1 answers and whenever the answer changes, then `verdict` (`choice`); `job_context.choose` holds `choice`, `slice`, `trials` (`{step, row, job, outcome, evidence}`, `outcome` one of `proved`, `no_frame`, `unavailable` or `stopped`) and `verdict`, and with `start` `started` (the job) or `start_error`, then each of the answer's `job.attach` rows attached to the started job with `job_attach`: `attached` (the riders' job ids) or `attach_error` (`<row> did not attach: <why>`, one string, joined with `; `; the job keeps running). It ends `stopped`, a `cannot_tell` too (a source with no ring: `source <id> is not capturing`). A `choose` never resumes after a restart: one left running is `stopped` with the note `a choose does not resume: ask again`, and its trial jobs are forgotten; ask again. Report a `best_guess` as what to listen with, never as an identification.
+#### Voice demodulators
+
+- `fm_demod` is narrowband FM voice.
+- `wfm_demod` is wideband broadcast FM: 50 us de-emphasis and 15 kHz audio. Give it a band of about 200000 Hz.
+- `am_demod` is AM voice: an envelope detector, 5 kHz audio and a slow AGC. Give it a band of about 10000 Hz.
+- `ssb_demod` is SSB voice: 2800 Hz audio and a slow AGC. `center_hz` is the suppressed-carrier (dial) frequency, not the middle of the voice band. The band must cover both sides of it: give it about 6000 Hz.
+
+All four output 48 kHz audio, mono unless a `wfm_demod` has `stereo: true`. An audio frame's payload is `{"sample_rate_hz", "channels", "samples": N, "peak"}`. `channels` is 1 here, and 2 for a stereo `wfm_demod`; a frame without `channels` means 1. The samples are interleaved, and `samples` is the per-channel count. An attached `transcribe` downmixes a stereo stream. A `mix` skips it, and lists it in `job_context.mix.skipped`.
+
+`wfm_demod` is mono by default. `stereo: true` on its `wfm_demod` node makes its audio two channels, L and R, for the whole run. Set it with `graph put`; it is kept through a retune. The channels carry decoded L and R while the 19 kHz pilot is present and strong. Otherwise both carry the mono L+R, as receivers fall back. Stereo needs about 20 dB more signal than mono for the same audio SNR.
+
+`job_context.wfm` holds these, noted when `stereo` switches and every 5 s:
+- `pilot_db`: the locked pilot's power against the multiplex's. Over -30 dB the pilot is present; under -36 it is gone. A clean station reads -24 or more.
+- `pilot_snr_db`: the pilot's power against the noise beside it. It falls dB for dB as the station weakens. Stereo needs it over 35 dB, and drops to mono under 30.
+- `stereo`: true while L and R are decoded.
+
+The two figures are `null` when the band is too narrow to carry stereo. A run without `stereo` clears the record (`wfm: null`). Read them together. `stereo: false` with a low `pilot_db` means no pilot: a mono station, or nothing received. With `pilot_db` over -30 and a low `pilot_snr_db`, the pilot is too weak for clean stereo. The job then plays mono until the signal improves.
+
+`fm_demod` shapes its audio as a voice receiver does: a 3.4 kHz low-pass and a 530 us de-emphasis after the discriminator. They are `audio_lowpass_hz` and `deemphasis_us` on its node; `null` gives the flat audio a decoder wants.
+
+Every voice demodulator (`fm_demod`, `am_demod`, `ssb_demod`) takes `denoise: true` on its node, to run RNNoise on its audio output. It is off by default, and for speech only. It adds one 10 ms frame of delay, which the frames' spans account for. Set it with `graph put`; it is kept through a retune. A `transcribe` attached to such a job skips its own `denoise` stage.
+
+#### Squelch
+
+`fm_demod` and `am_demod` carry an automatic squelch. It opens 6 dB over the channel's tracked noise floor, and closes after 300 ms under it. The floor is never taken above -40 dBFS: with no fixed threshold, `floor_db` reads at most -40. While the squelch is closed, the job publishes no audio. An attached transcriber idles, and `--then-tail` tails the audio, so an idle channel's tail is empty. The first block and each change publish a `squelch` event (`open`, `power_db`, `floor_db`) on the job's event stream.
+
+Set it in the demod node's params, with `graph get` and `graph put`. `squelch_db` is an absolute threshold in dBFS, -120..=0; `null`, the default, is the automatic one. A value outside the range fails the job with `squelch_db <v> out of range -120..=0`. `squelch: false` turns the squelch off. `aprs_decode`'s demodulator runs with the squelch off.
+
+`fm_demod` on a channel of a plan (`channel_plans`) carries an adjacent-channel guard. Its squelch stays closed while a channel `guard_hz` away is more than `guard_db` (12) dB stronger. So a transmission on ch20 does not open ch59 or ch60. The `squelch` event carries `adjacent_db` and `guarded`. Once guarded, the gate stays held until the neighbour falls 2 dB under `guard_db`. `graph put` with `guard_hz: null` on the demod node turns the guard off.
+
+The job's `job_context` keeps the last `squelch` event under `squelch`, so a client that subscribes after the gate changed reads it there. A run with the squelch off removes it.
+
+#### Deviation and sideband
+
+`deviation_hz` is the FM peak deviation for `fm_demod` and `wfm_demod`, 100-75000 Hz. Every other kind takes `null`. `null` means the kind's default:
+- 5000 Hz for `fm_demod`, right for standard voice FM. Use 2500 for narrow 12.5 kHz channels. A channel plan that carries a `deviation_hz` (`channel_plans`; UHF CB 2500) gives `plan_start`'s `fm_demod` that one when you pass `null`.
+- 75000 Hz for `wfm_demod`, right for broadcast FM.
+
+`sideband` is `usb` or `lsb` for `ssb_demod`; `null` means `usb`. The amateur convention is `lsb` below 10 MHz, and `usb` above. Every other kind takes `null`. On the CLI, omit `--deviation-hz` and `--sideband` for `null`.
+
+#### Decoders
+
+- `pocsag_decode` decodes POCSAG pagers from a 12.5 kHz FM channel; 512, 1200 and 2400 baud are detected automatically. It gives one event per message: `address`, `function`, `kind`, `text`.
+- `flex_decode` runs multimon-ng on the node's host over a 25 000 Hz channel at the measured centre. It gives one event per page, like POCSAG. Its events carry `access: 'restricted'`.
+- `rds_decode` reads the RDS data of a broadcast FM station: give it the same 200000 Hz band as `wfm_demod`. Its events carry `pi`, `ps` (station name) and `rt` (radio text) as they complete. The first event takes a few seconds.
+- `adsb_decode` decodes Mode S / ADS-B at 1090000000 Hz with `bandwidth_hz` 2400000, by running dump1090 on the node's host. Anything under 2000000 is refused. It gives one event per decoded message: `icao`, `callsign`, `altitude_ft`, `lat`, `lon`, `ground_speed_kt`, `track_deg`. Position and identity arrive in separate messages.
+- `acars_decode` decodes ACARS (VHF, AM, 2400 baud MSK) from a 10000 Hz channel. The channels are 131550000 Hz (worldwide primary), 131725000 / 131825000 (Europe), 130025000 / 130450000 / 131125000 (North America) and 131450000 (Asia). It gives one event per CRC-clean block: `reg`, `flight`, `label`, `text`, and `downlink`, true for a downlink. A downlink whose text is a position report (labels H1, 80, 16, 3L, QQ) also carries `lat`, `lon`, sometimes `alt_ft`, and `position`.
+- `vdl2_decode` decodes VDL Mode 2 (VHF data link, D8PSK) from a 25000 Hz channel, by running dumpvdl2 on the node's host. The channel is 136975000 Hz worldwide, and 136725000 / 136775000 / 136825000 / 136875000 in Europe. It gives one event per AVLC frame, keyed on the ICAO address `icao`; `addr_type` tells an aircraft from a ground station. Events carry the ACARS fields (`reg`, `flight`, `label`, `text`), and a `position` on ADS-C reports. Pin the radio first beside the ACARS jobs: `source_pin`, then `plan_start`, then the job. Otherwise it is a `conflict` naming them.
+- `hfdl_decode` decodes HFDL (HF data link) on an HF source such as a KiwiSDR, by running dumphfdl on the node's host. `center_hz` is the listed dial frequency from the operator's frequency list (dumphfdl's `etc/systable.conf` upstream), not a raster. `bandwidth_hz` is 6000, and the signal is 1440 Hz above the dial. A ground-station squitter within 40 s proves the channel.
+- `ais_decode` hears one AIS channel (A or B), and emits one event per message, with vessels as subjects by MMSI. `plan_start ais_vhf` runs both.
+- `rs41_decode` decodes a Vaisala RS41 radiosonde anywhere in 400050000-406000000 Hz, by running the rs1729 decoder on the node's host over NBFM audio. `dfm_decode` and `m20_decode` decode a Graw DFM and a Meteomodem M20 alike. Start it on the sonde's measured centre with `bandwidth_hz` 12500, one sonde per job. Its frequency varies by flight, so never use a raster. Each event carries `id`, `position`, and the frame's GPS time as `t_ns`.
+- `m17_decode` decodes M17 digital voice (4FSK 4800 baud) on any 2 m or 70 cm channel, at the measured centre. Its band is 12 500 Hz. Its audio is ordinary job audio: play it, or `job_attach` transcribe. Its events name the stream's callsigns. It needs `c2dec` (package codec2) on the node's host.
+
+When the host has no dump1090, the node's startup handler report names it: `zeta: handlers: dump1090: missing (apt install dump1090-fa; <url>) — modes: adsb_decode`. The one command comes from the row's `install` entries, chosen by the package managers on the host's `PATH`. The order is `apt`, `dnf`, `brew`, `snap`, `flatpak`, and a row's `script` comes first. `modes_list` then shows `adsb_decode` `unavailable`, with that line as its `reason`. `job_start` fails with `mode adsb_decode is unavailable: <reason>`.
+
+`kind` also takes the id of any ready mode row (`modes_list`), an operator's own rows included. Any other id fails with an `unknown` error: `field: "kind"`, with `known` the built-in kinds and every row id. A row that is not ready fails with `mode <id> is <state>: <reason>`.
+
+#### Scans
+
+`scan` sweeps a span wider than one capture window. The node steps the source across it in captures of its whole `max_bandwidth_hz`. Each step advances by the capture's usable part, `usable_fraction` in the source's capabilities:
+- 0.9 on a SoapySDR device; `usable=F` in its args changes it;
+- a `--source-node` takes its remote's;
+- 1.0 on the other kinds.
+
+Each step takes `dwell_ms` of samples: 20 ms unless `job_start` asks otherwise, 1-5000. The dwell is at least four FFT frames, and never more than the source's ring holds. `scan.dwell_ms` in its context is the dwell in force, and `scan.dwell_ms_asked` the one asked when they differ. The scan emits `spectrum` rows whose `center_hz` is that step's (frame `channel` `scan/<step index>`), wrapping until stopped.
+
+With `average` N (1-64, default 1), each row is the mean power of its step's last N sweeps of the same grid. An even step averages with the even sweeps of its centre. N is lowered to what an eighth of the node's ring budget holds for every step's rows. Then `scan.average` is the one in force, and `scan.average_asked` the one asked. Every row carries `sweeps`, how many it averages so far: 1 without averaging. The averages start over when the scan restarts or its grid changes.
+
+The look is the operator's choice:
+- Many quick looks averaged (20 ms × 16) lower the noise ripple as one 320 ms dwell does, while each step is still revisited every sweep.
+- A long look (250 ms × 1) sees a faint steady signal in one dwell.
+- The default (20 ms × 1) is the fastest sweep.
+
+`bits` is one of the source's `capabilities.depths[].bits`; `null`, the default, is the source's own `depth`. With it, the scan holds the source's link at that sample depth for its run, and steps at that depth's `max_bandwidth_hz`. It puts the source's own depth back before anything else is granted the source. `scan.bits` and every row's `bits` say the depth in force, on a source with depths. A `bits` the source does not carry is refused, naming its depths.
+
+Such a scan does not give way (below). A lossy depth (8 bits on a B210) sweeps faster. But a weak signal beside a strong one in the same capture window is lost in its quantisation noise. So it is for a coarse survey of occupancy, never for faint signals, and never the default.
+
+Alternate sweeps shift the step grid down by a quarter of the stride, `step_hz`; the odd sweep has at most one more step. So a step's centre and edges in one sweep fall a quarter of the way into a row of the next. Every frequency is then seen clean in one of two sweeps, whatever edge mask is under `(1 - u) / 2 + u / 8` for the usable fraction `u`. That bound is 0.1625 at 0.9, and 0.125 at 1.0. `scan.alternate` in the job context gives `shift_hz` and `steps_shifted`; it is `null` for a one-step span.
+
+A scan on a local hardware receiver masks each row's centre notch (`notch_hz`, 50000 Hz). Every scan masks each row's outer edges that the usable fraction leaves unused: `edge_mask`, `(1 - usable_fraction) / 2` of the bins each side. That is 0.05 on a SoapySDR device, and none where the whole capture is usable. The mask is never less, whatever `edge_mask` its stored node says. A row with masked bins carries `masked: [[lo, hi], ...]`: bin index ranges, `lo` inclusive, `hi` exclusive. Those bins are no data, not low power; their `q` is still present.
+
+`scan.mask` reports the values in force. A step narrower than four notches gets no notch. A span no wider than one capture's usable part is one step. It asks for the span divided by the usable fraction, so the unused edges it masks lie outside the span. It does not alternate, and masks no more than those edges, since nothing could fill a wider mask in.
+
+To change the masks, `graph get`, edit the `fft` node's `notch_hz`/`edge_mask`, and `graph put`. Keep `edge_mask` under that bound, 0.1625 on a SoapySDR device, or the two grids' masks overlap. Of the scan's stored `fft` node, only `notch_hz`, `edge_mask`, `dwell_ms`, `average` and `bits` are read. `graph put` changes the look as it changes the mask, and the scan restarts. The node's `size`, `window` and `rows_per_s` are information only: the scan derives them per step. A `graph put` whose graph has no `fft` node is not refused: it is re-expanded with the default mask on the next launch.
+
+A stepped scan time-shares the radio, but never blocks anything: it is secondary, and gives way. While it steps, `source_list` lists it among `holders`, and shows the step it is on as `current`. Any other request on the source is granted as if the scan were not there. That is a rigid or elastic `job_start`, `source_ensure`, `source_pin`, `job_retune`, `plan_start`, `set_start`, `source_measure` or another stepped scan. The scan then stops tuning and waits, and no job is stopped. It stays `running`, `timing` keeps its last figures, and `source_list` lists it under `scans_waiting`, not `holders`.
+
+`job_context.scan.waiting` says who holds the source: `source <id> is held by <kind> <id>, ...`, or `pin` for a pin. It is `null` while the scan steps.
+
+The scan takes the source back by itself, starting a new sweep, once no rigid job, no pin and no other scan holds it. It then stops the source's elastic jobs, as its start does. So an elastic job started beside a running scan is granted, and ends at once. A stepped scan started on a source that a rigid job or a pin holds returns its id, and waits the same way. With `replace` naming the holders, it stops them and steps at once.
+
+To decode where a scan runs, start the decoder: never stop or `replace` the scan for it. The exception is a scan whose `bits` is a lossy depth, or another depth than the one in force. It changes the samples every holder gets, so it is still the source's sole holder. On a held source it is refused as a `conflict` naming the holders, and a job started beside it is a `conflict` naming it. A source that sweeps for itself is the other exception (below).
+
+A stepped scan's `job_context` holds these keys:
+
+| Key | What it holds |
+|---|---|
+| `scan.steps` | How many captures one sweep takes. |
+| `scan.step_hz` | The stride. |
+| `scan.rate_hz` | Each capture's width. `step_hz` and `rate_hz` are rewritten at a sweep's start when the source's capture window, usable fraction or depth changed: a rate cap measured after the scan started, or a scan's `bits` taking another depth's width. |
+| `scan.dwell_ms`, `scan.average`, `scan.bits`, `scan.alternate`, `scan.mask` | As above. |
+| `scan.timing` | The cost of the pace, rewritten about once a second (below). |
+
+Report step counts from it, never from guesswork. `scan.timing` holds these:
+- `sweep_ms`: the last whole sweep;
+- `step_ms`: the median step;
+- `tune_ms`: `median` and `max`;
+- `slow_tunes`: tunes over ten times the median, such as the AD9361's calibrating tunes on a B210;
+- `skipped`: steps whose samples did not arrive. `slow_tunes` and `skipped` count since the last write.
+- `fft_wait_ms`: the time the loop waited on the FFT;
+- `hz_per_s`: the span over the sweep;
+- `at_ns`.
+
+Report how long a sweep takes from `scan.timing.sweep_ms`, never from step counts or the dwell. The radio sets the pace. A step is its tune and the dwell's samples, with the FFT running beside the next tune. The step is the source's whole capture window, not a fixed width. A scan started before the source's rate cap was measured sweeps at the asserted width until the cap arrives.
+
+A source delivers only settled samples after a tune: the first block of a new centre is taken after the radio settled. So a step's first row is as good as its later ones. A `--source-node` source takes its far node's settling, and a KiwiSDR drops the frames still in flight at the old frequency.
+
+A source whose `capabilities.sweep` holds the span sweeps for a `scan` itself; a KiwiSDR's waterfall is the first. `capabilities.sweep` (`source_list`) is `null` for a source that cannot sweep for itself. Else it holds `min_hz`, `max_hz`, `bin_hz_min`, `rows_per_s_max` and `calibrated`. Such a scan has `context.scan.method` `source`. It takes no lease and no IQ, and leaves the source's capture window and its holders alone. It runs beside any demodulator on the source, and is listed under `sweeps` in `source_list`, never under `holders`.
+
+`method` `stepped` forces the stepped scan; `source` never steps; `null` lets the node choose. `bin_hz` asks the source for that bin width, and the source picks its zoom and step count from it. The default is the coarser of 6000 Hz and the source's `bin_hz_min`. `dwell_ms` and `average` apply to the source's rows as they do to a stepped scan.
+
+`bits` beside `method: source` or beside `bin_hz` is refused: `bits applies to a stepped scan`. A non-empty `replace` beside `method: source` is refused too: `replace applies to a stepped scan`. `replace` on a scan is honoured only if the scan has to step: a scan the source sweeps for itself stops nothing. If a refusal makes the scan step, the named jobs are stopped before it takes the radio. Pass `replace` only when a `conflict` named those holders.
+
+A `source` scan has these `context.scan` keys: `method`, `steps`, `step_hz`, `bin_hz`, `dwell_ms` (`dwell_ms_asked`), `average` (`average_asked`), `alternate`, `mask`, `calibrated`, `waiting` and `timing`. Its `timing` has the stepped scan's keys without tune time, and `rows_per_s`. That is the rows a second since the last write, the figure to read for a one-view sweep. It is rewritten at most once a second, re-aims included. While the scan is `waiting`, it holds only `method`, `mask`, `calibrated` and `waiting`. The plan's keys arrive when the source grants the sweep, and `timing` after its first sweep.
+
+A `source` scan has no `rate_hz` and no `bits`. The source masks its own rows: the first pixels of each view are masked as `masked`. Its rows carry `calibrated`. True means absolute dBm at the antenna, which a local radio's rows are not: never compare levels across the two.
+
+A sweep the source refuses at a first start makes the scan step instead, and `context.scan.fallback` says why. When the source's IQ channel is held, that is the usual `conflict` carrying the source's reason, as the stepped scan cannot have the radio. A refusal while another scan already sweeps the source is the start's error instead, naming that scan. A KiwiSDR has one waterfall connection, so the page's own scan of its tab holds it. Re-aim that scan with `job_retune`, or ask `method: stepped` to step the source's IQ channel.
+
+A scan that ran as `source` never falls back when it is restarted, by a node restart, a `graph_put` or a look change. If the source refuses then, the scan stays up with `context.scan.waiting` set to the reason. It asks again after 1, 2, 4, 8 and 16 s, then every 16 s, and clears `waiting` when granted. A source's sweep start is bounded at 5 s; `sweep start timed out` reads as a refusal.
+
+On a KiwiSDR, a sweep takes one more user slot while it runs (its waterfall socket), and none otherwise. It paints the whole band about once a second at the default. A second scan on one KiwiSDR runs stepped, or is a `conflict` (one waterfall connection). A `--source-node` source does not forward a far source's sweep, so a scan on it steps. Run the same version on both ends of a `--source-node` pair, and upgrade them together.
+
+#### Identify
+
+`identify` is the thorough answer to "what is this?". Start it like a decoder: `job_start` with `kind: identify` on the box's centre and band. It holds a rigid lease on that band, and measures it for 1000 ms (layer 1). It scores every mode row against the band. It tries each ready row that fits, one at a time in score order, as an ordinary child job on the same band. `job_list` shows the child, and `source_list.holders` shows both while it runs.
+
+Each try lasts the row's `identify.dwell_ms`. That is 5000 ms for APRS, POCSAG and the sonde rows, and 10000 for RDS and ACARS. It is 15000 for ADS-B and VDL2, and 40000 for HFDL. Each row it considers publishes one `candidate` event on its event stream: `mode`, `score`, `outcome`, `evidence`, `summary` (`<mode>: <outcome>`) and `job`. `job` is the child's id, `null` when none ran. `outcome` is `proved`, `no_frame`, `skipped_band` (a row wider than the band) or `unavailable` (a row whose program is missing, or whose job would not start).
+
+A proof ends the job `stopped` with `job_context.identify` = `{"verdict": {"mode", "label", "summary", "evidence", "job"}, "attempts": n}`. It leaves that mode's job running under the id in `verdict.job`, already decoding: stop it with `job_stop` when done. A list exhausted with no proof ends the job `stopped`, with `verdict` `{"mode": null, "label": <layer-1 name>, "features": <the layer-1 record>}`. Report that as unknown, with those measured features.
+
+Either way the verdict is also the stream's last event: one `verdict`, with `mode`, `label`, `center_hz` (the measured centre), `job`, `allocations` and `summary`. The summary reads `<label> at <MHz>: <the decoder's summary>`. For an unknown it reads `unknown at <MHz>: <label> <features>; register says ...`, as a watch's `unknown` reads.
+
+Both verdicts and that event also carry `register`: the register's whole answer for the measured band, asked once per run. It is `null` when no provider describes the band, as without `--knowledge-acma`. `allocations` and `origins` are read from the same answer. With one, an unknown's summary ends with the register verdict's `summary`, in place of `register says ...`.
+
+`register` holds these fields:
+
+| Field | What it holds |
+|---|---|
+| `provider`, `region` | The provider that answered, and the region. |
+| `status` | `state` `ok`; `partial`, with the queries that failed in `failed`; or `unreachable`, with its `reason`. |
+| `as_of` | The register's data date: quote it. |
+| `plan` | The band plan segments and their services. |
+| `candidates` | The candidates in rank order (below). |
+| `area_candidates` | Area-wide licences. |
+| `matched`, `truncated` | How many assignments matched, before the cap, and whether the list was cut to it. |
+| `assumptions` | The assumptions the estimate used. |
+| `verdict` | The node's reading of the answer against the measurement (below). |
+
+Each candidate holds:
+- a `device`, its `site`, `licence` and `holder`;
+- the `geometry` from where it was heard: `distance_km`, `bearing_deg` and `horizon_km`;
+- the `expected` reception: path `mode`, `level_dbm`, `in_range` (`yes`, `no` or `possible`) and the `unknown` inputs;
+- `related` channels, for the top three;
+- `network_sites`: how many of the answer's sites send the same thing on the frequency. Over 1 is a same-frequency network, whose sites the register cannot tell apart. Name the count and the site's `polarisation`, instead of naming one site as the source.
+
+The verdict's `kind` is one of these:
+
+| `kind` | Meaning |
+|---|---|
+| `agrees` | A candidate in range fits the measured width and modulation. |
+| `disagrees` | Candidates are in range, and none fits. The summary names what is licensed and what was measured. In an `identify` verdict whose decoder proved, the comparison is with what was decoded instead: the row's `modulation`, and the width the proving event names as `bandwidth_hz` when it has one. The first-layer measurement has no label for many signals, and under-reads a wide flat one. |
+| `unlicensed` | No candidate is in range. The summary gives the band's primary services, and how many area-wide licences cover it. |
+| `unknown` | The register could not be asked. Nothing is known, which is not the same as nothing licensed. |
+
+The verdict's `weak` is true when range cannot be bounded: a skywave band, or no position to measure from. Its `summary` is one plain line.
+
+An `expected` level is the register's estimate from its records and the `assumptions`, never a measurement: say "expected about -95 dBm". The node measures only a signal-to-noise ratio, so the verdict does not compare levels. A row's `power_w` is the transmitter's power, and `eirp_w` its radiated power. Each is `null` when the register holds none. A broadcast licence holds only the EIRP: say "50 kW EIRP", never "0 W". `knowledge_lookup` and `origin_lookup` rows carry both, with `expected_level_dbm`; sites that tie on score are ordered by it, strongest first.
+
+Stopping an `identify` job stops the child it is trying. A source that faults fails it, with the fault as its reason.
+
+`dwell_scale` (`identify` only, 1-6, `null` is 1) multiplies each tried row's `identify.dwell_ms`. It is for a signal whose frames come only now and then: a weak sonde gives one in tens of seconds. No row then waits over 60 s unless its own dwell is longer. The run takes as many times longer for every row it tries. A `watch` passes 1, 3 and 6 on its first, second and later tries of one signal. It identifies one signal at a time, and starts nothing else meanwhile, so a long retry holds back every other new signal until it ends.
+
+With `--then-tail`, an `identify` that ends with a verdict during the tail is a success. The candidates are printed. The proved job (`verdict.job`) is stopped, or left running with `--keep` (`{"stopped": false}`).
+
+#### Watch
+
+`watch` keeps an eye on a band, and decodes what appears in it. Start it with `job_start` and `kind: watch` on the band: 400-406 MHz is `center_hz: 403025000`, `bandwidth_hz: 5950000`. Put the centre off any channel of interest: the receiver's DC spike sits there. The field craft describes the rest:
+- "Decoding every channel of a band": `modes` on its `detect` node, to decode every channel of the span. Then `max_decoders`, `hold_ms`, `cooldown_ms`, `confirm_ms`, `seed_known`, and a `lost` event's `why`. That is one of `gone and silent`, `not seen again`, `unproven` and `relaunch failed`.
+- "A watch that chooses each signal's job": `on_signal: choose`, `attach` (`transcribe` and the rows that ride with a demodulator) and `probation`. Such a watch starts the node's choice for each signal, held on probation while its own `choose` settles.
+
+The watch holds a rigid lease on the band like `identify`, and runs `fft → detect` over the capture window. `detect` publishes a `signal` event for each run of bins that persists: `state` (`new` or `gone`), `center_hz`, `bandwidth_hz`, `snr_db`, `first_ns` and `last_ns`. At most 10 `signal` events go out a second, and the rest are delayed. Each new signal that no other job's band overlaps gets an `identify` run on its measured centre. The runs go one at a time, best-scoring first. Each is on the band the best-scoring fitting row expects (12500 Hz for the sondes).
+
+A proof leaves the decoder running. With `decode_on: capture`, the default, it runs inside the watch's capture window, so one radio does both. With `decode_on: free` it runs on a free source other than the watch's (`source_free`), the ids in `prefer` first. When no source takes it, it runs back in the capture window.
+
+`on_unknown: capture` (with `capture: {bursts, window_ms, pre_ms, post_ms, timeout_ms}`) captures an unknown signal's bursts once per run, as a `capture` child. It publishes `capturing` and `captured`, and `job_context.watch.signals[].captures` lists the captures. A signal no row proves is identified again after 60000 ms while it persists, at most 3 times. A decoder whose signal is `gone`, and that has sent no event for 120000 ms, is stopped (a landed sonde).
+
+The watch's own events, `protocol: watch`, go on the same event stream. Each has a `state`, a `summary` and `t_ns`. The states:
+- `identifying`: `signal`, and `job`, the identify run.
+- `decoding`: `mode`, `job`, `source`, and `placed` (`capture` or `free`). The `summary` says why it fell back to the capture window.
+- `unknown`: `features`, the layer-1 record. Report it as unknown, with them.
+- `choosing`: `signal`, `job` (the watch's own `choose`), `source` and `rows`. With `on_signal: choose`, this is a signal the choice cannot tell, whose `could_prove` rows that `choose` tries. Nothing is kept meanwhile.
+- `lost`.
+
+`job_context.watch` holds these:
+- `signals`, each with `tries`, `next_retry_ns` and `handled`;
+- `decoding`: `mode`, `job`, `source`, `signal`, `since_ns` and `placed`. With `on_signal: choose` it also has `attached`, a list of job ids, absent when none.
+- `choosing`: the signals its `choose` children try with nothing kept, each holding a decoder slot;
+- `current`: the identify run in progress, else `null`.
+
+`detect` also honours a row's `masked` ranges: those bins take no part in a run. It keeps to the watch's own band. In a wider capture window (a pin, a shared one) the bins outside it take no part either. So a narrow watch announces only signals inside its box.
+
+Tune it with `graph get`, an edit of the `detect` node's params, and `graph put`:
+
+| Param | Default and meaning |
+|---|---|
+| `threshold_db` | 6, over the row's median bin. |
+| `energy_db` | 30: the least sum over a run's bins of dB over that median. |
+| `persist_ms` | 3000. A signal also needs 3 sighting rows before `new`. |
+| `width_hz` | `[4000, 30000]`. |
+| `dc_mask_hz` | 25000. |
+| `edge_mask` | 0.05. |
+| `spurs_hz` | `[]`. |
+| `gone_ms` | 30000. |
+| `decode_on`, `prefer`, `sink`, `sondehub`, `capture` | The policy. |
+| `on_unknown` | `report`, the default, or `capture`. |
+
+`sink` (`{kind, params}`, or a list of them) appends a node of stage `kind` with `params` to every decoder the watch keeps, fed by its events. `kind` is a stage with one `event` input and no outputs: `sink_sondehub` today. The schema's `stages` lists every stage's inputs and outputs. Each sink is its own node: its id is the kind, then `<kind>_1` and on for more of one kind. Without a sink, nothing leaves the node.
+
+`sondehub` (`{callsign, lat, lon, alt_m, batch_ms, url}`) is shorthand for `sink: {kind: sink_sondehub, params: <it>}`; giving both is refused. Its last two fields are optional: 5000 ms, and SondeHub's telemetry endpoint. Each sink is checked like the detect params. A bad one is refused at `job_start` and `graph put`, before anything starts or restarts. The refusal names `sink.kind` (not a registered stage, or not a sink) or `sink.params.<field>`. In a list it reads `sink[<i>].`; the `sondehub` shorthand's errors read `sink.params.<field>` too.
+
+If the sinks cannot be added to a kept decoder, it runs without them; they restart and fall back as one set. The `decoding` event's `summary` then says `sink refused: <why>`, and its `decoding` entry carries `sink_error`. A decoder that cannot be relaunched at all is `lost`.
+
+`sink_sondehub` can be put on any sonde job with `graph put`, with an `event` edge from the decoder's event node. It sends the `rs41`, `dfm` and `m20` events that carry a `position` (with a numeric altitude), a `datetime` and a `frame` to SondeHub. It sends them in a `PUT` every `batch_ms`, and sends what it holds when the job stops or restarts. `job_context.sondehub` holds `sent`, `failed` and `last_error`. A failed batch is counted and dropped, not retried.
+
+The identify runs and their trial jobs are the watch's: `owner` is its id in `job_list`, and they leave no history. The decoders it keeps are ordinary jobs. `job_stop` on the watch stops its identify run and every decoder it keeps, and so does a watch that ends `failed`. A `graph put` on it, or a node restart, re-adopts them instead, and stops any whose signal does not reappear within `gone_ms`. A re-adopted decoder whose sinks differ from the watch's is restarted with the watch's; that follows a `graph put` that changed `sink` or `sondehub`. A kept decoder stays its row's expansion, its sinks stored beside it, so a retune or another capture rate re-expands it with them.
+
+These are refused at `job_start` or `graph put`, naming the field, before anything starts or restarts:
+- an `edge_mask` outside 0..0.5;
+- a `width_hz` not ordered `[min, max]`;
+- a bad `sink`, or a bad `sondehub` (naming `sink.params.<field>`);
+- a bad `capture` (naming `capture.<field>`);
+- a `prefer` naming a source not in `source_list` (`prefer[<i>]: unknown source <id>`).
+
+#### Transcribe and capture
+
+`transcribe` is not started on the radio: `job_start` refuses it, so use `job_attach`.
+
+`capture` writes a signal's bursts to disk as SigMF windows (`burst_capture`: `bursts`, `window_ms`, `pre_ms`, `post_ms`, `timeout_ms`, `whole`). A signal already on when it starts makes no burst edge. It is cut into back-to-back windows after 500 ms, and `job_context.capture.whole_auto` is true. The job ends `stopped` with `job_context.capture`. One started by hand classifies its first window at its end, into `job_context.capture.classified` (`labels`, `tried`, `allocations`).
+
+The job can end with a features-only signature proposed from its captures (confidence 0.3). `job_context.capture.proposal` then holds the proposal's id; `signature_show` gives its name, confidence and evidence. It waits for the operator (`signature_list`, `signature_accept`).
+
+#### Elastic jobs, replace and duplicates
+
+`elastic: true` (spectrum only) makes the job follow the source's capture window instead of holding it. It never conflicts, is relaunched on every retune, and is listed under `elastic` in `source_list`. A rigid request inside the capture window that elastic jobs follow is granted on it without a retune; one outside it retunes the source. The web page's own spectrum job is elastic.
+
+`replace` names job ids that hold the source and can be stopped to make room. They are stopped under the source's gate right before the request, so nothing can take the radio in between. A `conflict` lists the holders: decide whether those jobs can stop, then retry with `replace`. The page's elastic job is never a holder.
+
+An identical rigid start on a running job is refused as `duplicate`, naming that job. Identical means the same source, kind, band, `deviation_hz`, `sideband` and handler. Stop it or use it. The same mode on the band with another handler is another job.
+
+#### Voices and speech level
+
+A mode whose row lists `voices` decodes every voice at once (`modes_list`: a DMR row's `slot1` and `slot2`, two conversations on one channel). Each voice is on an audio stream of its own, with the voice's role. Beside them is the job's main audio stream (no role), which the play button, the mix and a plain `job_attach` read. `audio_policy` says what the main stream carries:
+- `first_active`: the call that started first, until it ends. A call that began meanwhile never joins it. `null` is this.
+- `follow`: that call, then whichever is still going when it ends, from that moment.
+- `all`: every call, mixed.
+
+The policy is set at the start only. The job's record keeps it as `audio_policy`, so a restart or a retune resumes it. A second start on the same channel with another policy is refused as identical. To change it, start the job again with `replace` naming the running one. On any other kind, a policy is refused: `audio_policy: <kind> has one voice`. A set's `job_start` member takes the same `audio_policy`; its `set_list` summary ends `audio_policy <name>`.
+
+On the CLI, `--audio-policy first_active|follow|all`.
+
+`speech_level` (`auto` or `off`) says whether the vocoder seat levels the speech it publishes, on a mode whose row lists one. `modes_list`'s `speech_level` is the row's default, and `null` on a row without vocoder speech. `auto` scales each 20 ms frame so a call's loud frames sit near the level AM and SSB are given. `off` publishes the vocoder's speech as the program wrote it. `null` is the row's default.
+
+It is set at the start only, and the job's record keeps it, so a restart or a retune resumes it. `job_context` shows it per mode as `speech_level: {setting, gain_db}`. `gain_db` is the gain the leveller held when the last call ended. It is decided per row: on a mode run by an external events-only handler (`handler`), it is accepted and has no effect. On any other kind it is refused: `speech_level: <kind> has no vocoder speech`.
+
+A set takes it at the top level and on a member. A member's own value wins over the set's. The set's top-level value applies only to members whose row takes it; the others start untouched. On the CLI, `--speech-level auto|off`.
+
+#### Handlers
+
+A mode can have more than one handler (`modes_list`'s `handlers`): the row's own, `builtin` or its program, and each handler file's. All decode into the row's events. A row with no decoder of its own (`decoder_kind` `null`) has only its handler files'. `handler` names the one to run, an id from the mode's `handlers`. `null` takes the handler policy's choice (`modes_list`'s `handler`; `handler_policy_set`). A row with no decoder of its own and no ready handler is refused as `mode <id> is unavailable: <reason>`, its `modes_list` reason.
+
+Name a handler only when the operator asks for it, or when two jobs must differ. The same mode on one band by two handlers is two jobs. Otherwise leave it `null`.
+
+`needs` lists the stream kinds the job must output, among `event`, `packet` and `audio`. `["packet"]` is how a job to capture is asked for. The policy passes over a handler without them before it reads any ranking. A named handler lacking a needed output is refused as `<mode>: handler <id> outputs no <kind>`.
+
+Read which handler a job runs from its record's `handler`; `handler_named` says whether it was asked for. Read what it outputs from that handler's `outputs`, never the mode's. Its events carry `handler`. A packet capture of it records `handler` in its `packets_list` entry, and in each packet's comment (`handler=<id>`). On the CLI, `--handler ID` and `--needs packet[,audio]`.
+
+#### Beside
+
+`beside` names a running job of a mode, and starts a sibling on the same band by another handler. Use it to compare two decoders on one signal. Or use it to capture packets from a handler that gives them, when the running one gives none. The start must match the named job:
+- `kind`, `source`, `center_hz` and `bandwidth_hz` must equal that job's (its record's `tuning`);
+- `deviation_hz` and `sideband` must be `null`, `elastic` false and `replace` empty;
+- `handler` is required. Without one, the start is refused naming the free ids: `beside needs a handler: one of <ids>`.
+
+The named job must be running, not attached, not owned by a controller, not elastic, and of a mode row. A handler the group already runs is a `duplicate` naming that member: `handler <h> already runs beside job <beside> as job <member>`. A job outside the group running that handler on the band is the ordinary `duplicate`. Nothing is tuned, and nothing is stopped.
+
+Both records carry `group`, the id of the job the first start was beside. The first job gets it once its sibling has launched. So `job_list` shows who runs together. `job_stop` stops one job, and leaves the others. Read each job's events and compare.
+
+On the CLI, `--beside JOB --handler ID`. The kind, `--source`, `--center-hz` and `--bandwidth-hz` are read from that job when left out, and a value given is sent as given. A node rolled back past this build resumes no jobs, as its records carry `group`.
+
+#### Choose
+
+`choose` climbs the proof ladder for its band, and takes no lease. So `replace` must be `[]` and `beside` `null`.
+
+Step 1 classifies the band at once, as `classify` does. It reads the newest `budget.slice_s` seconds of its `span` that the source's ring still holds, else of the ring.
+
+Step 2 writes that same slice into the burst store as a trial capture. `capture_list` shows it with `trial: true`, and it is pinned while the job runs. A slice a trial settled carries `training`: `{sources: [{source, guess, confidence}], settled: {row, step, settled}}`, each source's guess and the answer. It expires under the trial quota.
+
+Step 2 replays the slice through the answer's `could_prove` rows, each at its own trial band. That is the row's width on the measured centre, or the selection as asked for an `as_asked` row. Each replay is judged by its row's identify rule.
+
+The first decode that passes settles it: `settled: proved`, `step: 2`, and the step-1 answer is its `runner_up`. The slice is cut before it is written, to the smallest band that holds every `could_prove` row's trial band. It takes the lowest rate the ring's rate divides into that holds that band, centred on it. So a wide capture window still gives a slice of `slice_s` seconds. A row as wide as the capture window gains nothing.
+
+Trials run within `budget.trial_s` (`choice_policy_get`). At most `budget.concurrent` trials run at once, across all the node's chooses. Step 3's live trials count too, but hold at most every slot but one, and at least one. A waiting replay is served before a waiting live trial. A trial waits for a slot, and one the budget's time runs out on is `not tried: budget`.
+
+A proved row that rides with a demodulator (`modes_list`'s `rides`) answers the demodulator instead, at any step, as `classify`'s `choice` says.
+
+Step 3 tries the rows still in `could_prove` on the live band, one at a time in score order, within what is left of `budget.trial_s`. Each runs as its row's job on the measured centre, for the row's dwell.
+
+Under the lease setting `share`, it runs only where a running capture already holds the row's band untuned. Otherwise the row is `not tried: no running capture covers it`. Under `widen` it also runs for a band outside the capture window. It first grows a capture window that rigid jobs hold to hold the band, the holders keeping their bands and restarting on it. The answer's `evidence` then says `widened the capture to <centre>/<width> Hz for a trial` when the capture moved.
+
+Under `widen`, step 3 also tries the rows step 1 set aside as `not tried: the capture does not hold <row>'s <width> Hz here`. Step 3 never stops a job, retunes a held radio away or tunes an unheld one. A live trial gives way: its lease is no holder a request must respect. Any foreground request that changes the capture window is granted as if the trial were not there. That is a `job_start`, a `job_retune`, a `source_ensure`, a pin, the page moving its view or a scan. The trial job is then stopped, and its row noted `not tried: a foreground request took the capture`.
+
+The `choose` field is set on the CLI with `zeta job start --kind choose --up-to N --start --transient --span-start-ns NS --span-end-ns NS`:
+
+| Field | Meaning |
+|---|---|
+| `up_to` | 1-3; `null` is the surface's default. It is cut to the surface's cap, with `not tried: capped at step <n> for <surface>` in `not_tried`. |
+| `surface` | `menu`, `watch`, `agent` or `client`; `null` is the caller's. Over the agent transport it is always `agent`, and a surface named there is noted in `job_context.choose.surface_note`. |
+| `start` | Start the final answer's job on the source when the choose ends. |
+| `transient` | A short-lived job. It is never resumed after a restart, and its record is dropped as soon as it stops. It is left out of `job_list` unless that is asked with `all: true` (`zeta job list --all`). `job_context` and `job_stop` still take its id. |
+| `span` | `{start_ns, end_ns}`, the selection's span, as the page sends its box; `null` is the ring's newest. A span the ring no longer holds answers `cannot_tell` with `the ring no longer holds the span`. One under 1 s skips step 2 with `not tried: the selection's span is under 1 s`. |
+
+These cases skip a step or a row, with these entries in `not_tried`:
+
+| Case | Entry |
+|---|---|
+| A policy `slice_s` under 1 s skips step 2. | `not tried: the policy's slice_s is under 1 s` |
+| A ring holding under 1 s once its oldest 100 ms are set aside skips step 2. | `not tried: the ring holds under 1 s once its oldest 100 ms are set aside` |
+| The trial quota cannot hold a second of the slice, beside the slices other running chooses have pinned. Otherwise the slice is shortened to what the quota can hold. | `not tried: the slice exceeds the trial quota` |
+| The budget leaves no time for a row. | `not tried: budget` |
+| Layer 1 measures nothing, which skips the trials. | `not tried: layer 1 did not measure the band` |
+
+A step skipped whole is a `not_tried` entry with `row: null`. The answer's `steps_run` lists the steps of which at least one trial started: `[1]`, `[1, 2]`, `[1, 3]` or `[1, 2, 3]`. So a verdict says whether step 2 ran and proved nothing, or never ran. `step` stays the step that settled it.
+
+Its trial jobs (replays and live trials) are its own (`owner`). `job_stop` of one is refused while it runs, and stopping the `choose` stops them. They leave `job_list` once they end. With `start`, a step-3 proof's job is kept running as the started job, an ordinary job from then on. A proved rider's trial job is stopped, and its demodulator started.
+
+Its events are `choice` (`step`, `choice`), when step 1 answers and whenever the answer changes, then `verdict` (`choice`). `job_context.choose` holds `choice`, `slice`, `trials` and `verdict`. Each trial is `{step, row, job, outcome, evidence}`, with `outcome` one of `proved`, `no_frame`, `unavailable` or `stopped`.
+
+With `start` it also holds `started` (the job) or `start_error`. Then each of the answer's `job.attach` rows is attached to the started job with `job_attach`. That gives `attached` (the riders' job ids), or `attach_error`: `<row> did not attach: <why>`, one string, joined with `; `. The job keeps running.
+
+A choose ends `stopped`, a `cannot_tell` too. A source with no ring answers `source <id> is not capturing`. A `choose` never resumes after a restart. One left running is `stopped` with the note `a choose does not resume: ask again`, and its trial jobs are forgotten: ask again. Report a `best_guess` as what to listen with, never as an identification.
 
 ### job_attach
 
-Attach a job of an attachable `kind` (`transcribe`, `packets`, or a decoder row that rides with a demodulator) to the running job `job`. It reads one of that job's output streams instead of the radio, holds no lease, copies the job's `source` and `tuning`, and records it as its `input`. It follows its input through a `job_retune` or a `graph_put` restart: it is relaunched under its own id on the input's new stream once the input runs again (`failed` with the reason when it cannot be). It ends `stopped` when the input job stops or fails for its own reason.  `transcribe` reads the audio of a job whose kind emits audio: the voice demodulators and any mode row whose `outputs` lists `audio` (the last audio output in its graph order when it has several; audio passed between two of its stages does not count). On a node restart it resumes after its input, or is `failed` with `input job <id> not running` when the input does not run.  `packets` captures the frames of a decoder job whose row's `outputs` lists `packet` (`aprs_decode`, a frame row) into a pcapng file Wireshark opens: one packet per decoded frame (link type `ax25_kiss` for APRS, `user0` for a frame row), stamped with the frame's start, its comment `job=<decoder job> handler=<its handler> source=<id> freq_hz=<centre>` (no `handler=` for a kind of no mode row). The job's context names the file as `capture` (with `packets` and `bytes` so far), and `packets_list` lists it with its `handler`; fetch it, also while it is written, at `GET /captures/<id>.pcapng`. A retune of the input closes the file and opens a fresh one at the new centre. `language` is ignored and `stream` must be `null` (`packets reads the job's packet stream: pass stream null`). Refused, nothing started: a job with no packet stream (`job <id> has no packet stream: its kind's outputs list no packet (modes_list)`; `...: handler <id> outputs none (<other> does)` when another handler of its mode gives packets: start that one with `needs: ["packet"]`), an attached job (`packets: job <id> is an attached job: attach to its input <input>`), a job whose row cannot be read now, say after a modes reload (`packets: <kind> has no readable mode row: its access cannot be checked`), a row with `access: restricted` (`packets: <row> is restricted: its capture waits on access control`) and a job already captured (`job <id> is already captured by <packets job>`). A row edited to restricted or made unreadable after the attach (and a modes reload) ends a running capture at its next relaunch (the input's retune, graph put or heal): the `packets` job is `failed` with the same reason, and its input runs on. A capture of a restricted row is never served (`404`, as an unknown id). It does not resume across a node restart: it is listed `stopped` with the note `packet capture does not resume: attach again`, its file kept.  A rider, a decoder row whose `rides.with` names the job's demodulator (`rds_decode` on a `wfm_demod`, or on a variant row of it; `modes_list` gives each row's `rides`), runs the row's own in-process graph on the IQ the demodulator's channel already cuts: the stream leaving the root `channel` node of the job's graph, at the job's centre, width and channel rate. Its record has kind the row's id, `input` the job and `handler` the row's own (`builtin`); its events are the row's. The demodulator's audio is untouched. A retune of the job or a capture change that relaunches it relaunches the rider under its id on the new channel (at the new rate when the width changed); a stop of the job ends it `stopped`; it resumes after the job on a node restart. A rider never stops, retunes or replaces its job. A rider slower than the job loses the frames it could not read in time (a gap, not a reset; the count is in its context as `stream_in.lagged_frames`). A row's handler files (an external program) never ride: started as its own job they run as before. `language` is ignored and `stream` must be `null` (`<row> reads the job's channel IQ: pass stream null`). Refused, nothing started, each `<row> cannot ride on job <id>: ...`: the row is not ready (`mode <row> is <state>: <reason>`), the job runs a kind it does not ride with (`it rides with <kinds>, and the job runs <kind>`), the job's band is under the row's `min_hz` (`it needs a band of at least <min> Hz, and the job's is <bw> Hz`), and a running job of the row already rides on it (`<row> job <id> already rides on it`), a job whose graph has no root channel (`its graph has no root channel node`, an operator's graph), one whose root channel gives no output rate (`its root channel node gives no out_rate_hz`) and one whose channel is between runs (`it has no channel stream now`: attach again once it runs); also a job not running. A relaunch after a retune under the row's `min_hz`, a graph put without a root channel, the row no longer ready, or no longer riding (`mode <row> no longer rides with a demodulator`: its `rides` dropped or its file removed) ends the rider `failed` with the same words.
+Attach a job of an attachable `kind` to the running job `job`: `transcribe`, `packets`, or a decoder row that rides with a demodulator. It reads one of that job's output streams instead of the radio, and holds no lease. It copies the job's `source` and `tuning`, and records the job as its `input`. It follows its input through a `job_retune` or a `graph_put` restart. Once the input runs again, it is relaunched under its own id on the input's new stream, or is `failed` with the reason. It ends `stopped` when the input job stops, or fails for its own reason.
+
+`transcribe` reads the audio of a job whose kind emits audio: the voice demodulators, and any mode row whose `outputs` lists `audio`. With several audio outputs, it reads the last in graph order; audio passed between two of the row's stages does not count. On a node restart it resumes after its input. It is `failed` with `input job <id> not running` when the input does not run.
+
+`packets` captures the frames of a decoder job whose row's `outputs` lists `packet` (`aprs_decode`, a frame row). It writes them into a pcapng file that Wireshark opens, one packet per decoded frame:
+- the link type is `ax25_kiss` for APRS, and `user0` for a frame row;
+- each packet is stamped with the frame's start;
+- its comment is `job=<decoder job> handler=<its handler> source=<id> freq_hz=<centre>`, with no `handler=` for a kind of no mode row.
+
+The job's context names the file as `capture`, with `packets` and `bytes` so far. `packets_list` lists it with its `handler`. Fetch it at `GET /captures/<id>.pcapng`, also while it is written. A retune of the input closes the file, and opens a fresh one at the new centre. `language` is ignored, and `stream` must be `null` (`packets reads the job's packet stream: pass stream null`).
+
+A `packets` attach is refused, and nothing started, for:
+- a job with no packet stream: `job <id> has no packet stream: its kind's outputs list no packet (modes_list)`. When another handler of its mode gives packets, it reads `...: handler <id> outputs none (<other> does)`: start that one with `needs: ["packet"]`.
+- an attached job: `packets: job <id> is an attached job: attach to its input <input>`;
+- a job whose row cannot be read now, say after a modes reload: `packets: <kind> has no readable mode row: its access cannot be checked`;
+- a row with `access: restricted`: `packets: <row> is restricted: its capture waits on access control`;
+- a job already captured: `job <id> is already captured by <packets job>`.
+
+A row can be edited to restricted, or made unreadable, after the attach (and a modes reload). That ends a running capture at its next relaunch: the input's retune, graph put or heal. The `packets` job is then `failed` with the same reason, and its input runs on. A capture of a restricted row is never served: it answers `404`, as an unknown id does. A capture does not resume across a node restart. It is listed `stopped` with the note `packet capture does not resume: attach again`, and its file is kept.
+
+A rider is a decoder row whose `rides.with` names the job's demodulator: `rds_decode` on a `wfm_demod`, or on a variant row of it. `modes_list` gives each row's `rides`. A rider runs the row's own in-process graph on the IQ that the demodulator's channel already cuts. That is the stream leaving the root `channel` node of the job's graph, at the job's centre, width and channel rate. Its record has the row's id as its kind, the job as its `input`, and the row's own `handler` (`builtin`). Its events are the row's, and the demodulator's audio is untouched.
+
+A retune of the job, or a capture change that relaunches it, relaunches the rider under its id on the new channel. It runs at the new rate when the width changed. A stop of the job ends the rider `stopped`, and it resumes after the job on a node restart. A rider never stops, retunes or replaces its job. A rider slower than the job loses the frames it could not read in time: a gap, not a reset. The count is in its context as `stream_in.lagged_frames`.
+
+A row's handler files (an external program) never ride: started as its own job, they run as before. `language` is ignored, and `stream` must be `null` (`<row> reads the job's channel IQ: pass stream null`). A rider is refused, nothing started, as `<row> cannot ride on job <id>: ...` when:
+- the row is not ready: `mode <row> is <state>: <reason>`;
+- the job runs a kind it does not ride with: `it rides with <kinds>, and the job runs <kind>`;
+- the job's band is under the row's `min_hz`: `it needs a band of at least <min> Hz, and the job's is <bw> Hz`;
+- a running job of the row already rides on it: `<row> job <id> already rides on it`;
+- the job's graph has no root channel, as an operator's graph can: `its graph has no root channel node`;
+- its root channel gives no output rate: `its root channel node gives no out_rate_hz`;
+- its channel is between runs: `it has no channel stream now`. Attach again once it runs.
+- the job is not running.
+
+A relaunch ends the rider `failed`, with the same words, after a retune under the row's `min_hz`. So do a graph put without a root channel, and the row no longer ready. So does a row that no longer rides: `mode <row> no longer rides with a demodulator`, when its `rides` was dropped or its file removed.
 
 - kind: string (JobKind: passthrough|spectrum|fm_demod|wfm_demod|am_demod|ssb_demod|aprs_decode|pocsag_decode|rds_decode|acars_decode|adsb_decode|measure|scan|identify|choose|watch|transcribe|mix|capture|packets|service|ais_decode|ble_decode|dfm_decode|dmr_decode|dvbs_ip_decode|dvbt_decode|flex_decode|gsmr_decode|hfdl_decode|lorawan_decode|lte_decode|m17_decode|m20_decode|p25_decode|rs41_decode|tetra_decode|thread_decode|vdl2_decode|video_decode|wifi_decode|wisun_decode|zigbee_decode|zwave_decode; the built-in kinds and the embedded mode rows, a node's own `schema` adds its operator rows)
 - job: string; an id from `job list`
@@ -315,11 +748,107 @@ JSON: `{"op":"job_attach","kind":"transcribe","job":"<id>","language":null,"stre
 
 CLI: `zeta job attach --kind transcribe --job <id>`
 
-Attach a processing chain to a running job's output instead of the radio: `transcribe` reads the audio of a job whose kind emits audio: the voice demodulators and any mode row whose `outputs` lists `audio` (`m17_decode`). It cleans it (denoise, voice gate) and emits one `transcript` event per utterance (`text`, `language`, `start_ns`, `end_ns`) plus `vad` events as speech starts and stops; it holds no lease, follows its input through a `job_retune` or a `graph_put` (relaunched under its own id) and ends when the input job stops. `language` is a BCP-47 code (`null` means `en`; the backend's languages are in `GET /stt/languages`). To transcribe a station: `job_start` a `wfm_demod` on it, then `job_attach` with `kind: transcribe` and that job's id. The attached job fails with a reason naming the speech backend when the node has none or it cannot serve the language. Every other kind (`identify`, `watch`, the demodulators and the decoders that do not ride) runs on the radio and is refused here as `<kind> is not attachable`. A decoder row whose `rides` (`modes_list`) names the job's demodulator is attached as a rider: on a broadcast station, attach `rds_decode` to the running `wfm_demod` (`language: null`, `stream: null`) rather than starting a second job on the station; it reads the demodulator's channel IQ and stops with it. A stage output marked `role: composite` (a video demodulator's composite) is never a job's audio: `job_attach`, the mix and `--then-tail` skip it (a `stream tail` on it still reads it). `stream` names the voice to read of a job whose row lists `voices` (`modes_list`: `slot1`, `slot2`), each on an audio stream with its role; `null` reads the job's main stream as above. To transcribe both slots of a DMR channel, attach twice, once per slot. A role the job lacks is refused naming those it has, `stream: <job> has no voice <role> (it has: slot1, slot2)`, or `stream: <job> has one voice` for a job with none. The attached job's record keeps it as `stream`, each `transcript` event and `transcripts.log` line carries it (`null` for the main stream), and a relaunch (a retune, a restart) reads the same voice. On the CLI, `--stream ROLE`. `packets` captures a decoder's frames for Wireshark: `job_start` an `aprs_decode` (or a frame row) on the channel, then `job_attach` with `kind: packets`, that job's id, `language: null` and `stream: null`; the job's context `capture` (or `packets_list`) gives the id to fetch at `GET /captures/<id>.pcapng`. The file rolls at 256 MiB into a fresh capture, is downloadable while it is written, and does not resume after a node restart (attach again). Stop the `packets` job to close the file; the decoder runs on. `service` decodes one programme of a digital television multiplex on the node, with the node's ffmpeg: `job_start` a `dvbt_decode` with a handler that gives its transport stream (`needs: ["ts"]`; OnAir's, with `onair-rx` 0.5.0), wait for its context's `ts.services` (each with `id`, `name`, `scrambled`, `video`, `audio` (each track's `pid`, `codec`, `language`), `decodable` and `why`), then `job_attach` with `kind: service`, that job's id, `language: null`, `stream: null` and `service` the chosen one's `id` (a number, `1`) or `name` (a string, `"Test One"`: exact, else ignoring case). `picture` is `null` (640 pixels wide, its rate and row the node's) or `{width, rate, pipeline}`: `width` 2 to 4096 pixels; give a `rate` only to hold it (`full`, `half`: every second frame, `keys`: key frames only, or `off`: no picture), else leave it out (or `null`): the full rate, stepped down when the host cannot keep it; and `pipeline` left out or `null` (placed by the node: the first row of its trial's order that passed for the service's codec and has room on its device, `jpeg` while the trials run at start, the order `--av-prefer` then `jpeg` with `--av-no-trial`) or the name of a picture pipeline, a row of the decoder's `av` file (`handlers/ffmpeg.json`, with the operator's rows from `--handlers-dir` over it), held as named even when its trial failed; a named row whose devices the operator reserved (`--av-reserve`), or a device row that cannot name its device while any device is reserved, fails at start saying so, and opens nothing. The job's context `pipeline` (`row`, `device`) says where its picture runs; a picture whose program exits never ends the job or stops its sound (only the sound's program exiting fails the job): each exit is noted as `pipeline_failed` (`row`, `device`, `reason`, the program's words) and published on the job's event stream as `{type: picture, row, device, state: failed, why}` (`state: started` at each start), and the context's `picture` says what follows: the same row starts again after 1, 2 then 4 s (a run of 30 s starts the count again); a placed picture moves to the next row in the order after its third restart dies, at once when its card fails it within two seconds (no `pipeline_failed` when other services on that card show it full) or when its card was lost (`context is lost` and the like: every row on that card is then not `ok` in the record, and none is placed there, until the next trial); when `jpeg` too keeps exiting the picture is given up (`picture: none (jpeg exited: ...)`, `state: none`) and the sound plays on; a named `pipeline` is never moved, only started again every 4 s, and never on a lost card: it waits (`picture: <row> waits for <device> (lost: ...; a new trial clears it)`, `state: waiting`) and starts again once a trial has cleared the card. A picture also follows its load: once a second the node measures the media time of the pictures it published and its program's CPU; under real time for 3 s it steps down (`full`, `half`, `keys`), then moves to a row the trial measured at least a quarter cheaper for the service's codec (never to a dearer row, a lost or a reserved card), and stays at its lowest step when there is none; after a minute on time with its program under half a core it tries back up, and an Up that falls behind is undone and not tried again for ten minutes. A held `rate` never steps and a named `pipeline` never changes row (`picture: <row> at <rate>, held, dropping pictures (<r> of real time)`; once it keeps real time again the words are `<row> at <rate>, held; fell behind at times in the last minute (<r> of real time at worst)`, until a minute has passed without). A picture program that runs and is fed but publishes no picture for 15 s after its own start, with its input clean, counts as one that exited (`pipeline_failed` reason `no picture in 15 s ...`, restarted and moved as above); with its input damaged it waits (`picture: <row> at <rate>, waiting for a key picture (reception damaged)`). A program is judged, and blamed, only while it is fed the picture's packets in clear (a feed in lumps a second apart is a feed): when they stop, nothing is blamed on the picture: it is not stepped or moved, and only a program that exits is started again; the words are `picture: <row> at <rate>, no input from the multiplex`, `... the service is sending no picture` when only the picture's packets are missing, or `... the picture is scrambled`, and the picture goes on by itself when they come again. A second whose input was damaged (packets flagged or lost) is not judged: the context's `reception` is `damaged` while that lasts, and `picture_missing` is `true` while no picture has been published for 4 s. The context's `sound_start` says once what the service's first sound waited for before it played: `waited 200 ms for even sound`, or, when its input came in lumps, `waited 1.2 s for even sound (it came in lumps); the service plays that much later`: its picture and sound then play that much behind the broadcast for as long as the job runs. Services placed while the trials ran move once to a row they measured cheaper when they finish. Each step or move restarts the picture's program alone (its sound plays on), the context's `pipeline` gains `rate`, events say `state` `stepped`, `moved` or `held` (with `rate` and `why`), and the context's `picture` says, whenever the picture is not on its first row at the full rate, where it is and why: `x264 at half rate (vaapi on /dev/dri/renderD129 kept 0.70 of real time)`, `jpeg at full rate (x264 on the CPU kept 0.60 of real time at key pictures only)`, `x264 at key pictures only, no cheaper row, dropping pictures (...)`; it is removed when the picture is back. Say these words as they are. `sound` is `null` (the first audio track), a track's `language` (`"en"`) or `off`. Refused, nothing started: no list yet (`waiting for the multiplex service list`), no `service` (`choose a service from <id> <name>, ...`), one that matches none or several (`unknown or ambiguous service; choose an ID from ...`), a scrambled one, one this ffmpeg cannot decode (its `why`), a `sound` language no track has (`no audio track for <lang>`), a width out of range, a `pipeline` that is no row (`unknown picture.pipeline "<name>"; known: jpeg, ...`), and a choice with neither picture nor sound. The service job's picture, its thumbnails and its sound are its streams, as a `video_decode` job's picture is: the picture as the row gives it (JPEG frames on `jpeg`, compressed video, `format` `fmp4`, on `x264`, `vp9` and `vaapi`), the thumbnails always JPEG, 120 pixels wide and two a second, on a second video stream whose role is `thumb`; the page's Video pane lists each multiplex's services to watch. Two services of one multiplex are two attachments. `service`, `picture` and `sound` on any other kind are refused: `service, picture and sound apply to service attachments`.
+#### Transcribe
+
+`transcribe` reads the job's audio, such as `m17_decode`'s. It cleans it (denoise, voice gate), and emits one `transcript` event per utterance: `text`, `language`, `start_ns`, `end_ns`. It also emits `vad` events as speech starts and stops. `language` is a BCP-47 code: `null` means `en`, and the backend's languages are in `GET /stt/languages`. To transcribe a station, `job_start` a `wfm_demod` on it, then `job_attach` with `kind: transcribe` and that job's id. The attached job fails with a reason naming the speech backend, when the node has none or it cannot serve the language.
+
+Every other kind runs on the radio, and is refused here as `<kind> is not attachable`: `identify`, `watch`, the demodulators, and the decoders that do not ride. On a broadcast station, attach `rds_decode` to the running `wfm_demod` as a rider (`language: null`, `stream: null`). Do not start a second job on the station. The rider reads the demodulator's channel IQ, and stops with it.
+
+A stage output marked `role: composite` (a video demodulator's composite) is never a job's audio. `job_attach`, the mix and `--then-tail` skip it; a `stream tail` on it still reads it.
+
+`stream` names the voice to read of a job whose row lists `voices` (`modes_list`: `slot1`, `slot2`). Each voice is on an audio stream with its role; `null` reads the job's main stream. To transcribe both slots of a DMR channel, attach twice, once per slot. A role the job lacks is refused, naming those it has: `stream: <job> has no voice <role> (it has: slot1, slot2)`. A job with no voices answers `stream: <job> has one voice`.
+
+The attached job's record keeps the role as `stream`. Each `transcript` event and `transcripts.log` line carries it, `null` for the main stream. A relaunch, after a retune or a restart, reads the same voice. On the CLI, `--stream ROLE`.
+
+#### Packets
+
+`packets` captures a decoder's frames for Wireshark. `job_start` an `aprs_decode`, or a frame row, on the channel. Then `job_attach` with `kind: packets`, that job's id, `language: null` and `stream: null`. The job's context `capture`, or `packets_list`, gives the id to fetch at `GET /captures/<id>.pcapng`.
+
+The file rolls at 256 MiB into a fresh capture, and is downloadable while it is written. It does not resume after a node restart: attach again. Stop the `packets` job to close the file; the decoder runs on.
+
+#### Services
+
+`service` decodes one programme of a digital television multiplex on the node, with the node's ffmpeg:
+1. `job_start` a `dvbt_decode` with a handler that gives its transport stream (`needs: ["ts"]`): OnAir's, with `onair-rx` 0.5.0.
+2. Wait for its context's `ts.services`.
+3. `job_attach` with `kind: service`, that job's id, `language: null`, `stream: null`, and `service`.
+
+Each entry of `ts.services` has `id`, `name`, `scrambled`, `video`, `audio`, `decodable` and `why`; `audio` gives each track's `pid`, `codec` and `language`. `service` is the chosen one's `id`, a number (`1`), or its `name`, a string (`"Test One"`). A name matches exactly, else ignoring case. `sound` is `null` (the first audio track), a track's `language` (`"en"`) or `off`.
+
+`picture` is `null` or `{width, rate, pipeline}`. `null` means 640 pixels wide, with the node's rate and row.
+- `width` is 2 to 4096 pixels.
+- Give a `rate` only to hold it: `full`, `half` (every second frame), `keys` (key frames only) or `off` (no picture). Else leave it out, or `null`: the full rate, stepped down when the host cannot keep it.
+- `pipeline` left out or `null` is placed by the node. It takes the first row of its trial's order that passed for the service's codec, and has room on its device. It is `jpeg` while the trials run at start. With `--av-no-trial` the order is `--av-prefer`, then `jpeg`.
+- Otherwise `pipeline` names a picture pipeline: a row of the decoder's `av` file. That is `handlers/ffmpeg.json`, with the operator's rows from `--handlers-dir` over it. A named row is held as named, even when its trial failed.
+- A named row whose devices the operator reserved (`--av-reserve`) fails at start saying so, and opens nothing. So does a device row that cannot name its device while any device is reserved.
+
+The job's context `pipeline` (`row`, `device`) says where its picture runs. A picture whose program exits never ends the job or stops its sound; only the sound's program exiting fails the job. Each exit is noted as `pipeline_failed` (`row`, `device`, `reason`, the program's words). It is published on the job's event stream as `{type: picture, row, device, state: failed, why}`, with `state: started` at each start. The context's `picture` says what follows:
+- The same row starts again after 1, 2, then 4 s; a run of 30 s starts the count again.
+- A placed picture moves to the next row in the order after its third restart dies. It moves at once when its card fails it within two seconds. There is no `pipeline_failed` when other services on that card show it full.
+- It also moves at once when its card was lost (`context is lost` and the like). Every row on that card is then not `ok` in the record, and none is placed there, until the next trial.
+- When `jpeg` too keeps exiting, the picture is given up (`picture: none (jpeg exited: ...)`, `state: none`), and the sound plays on.
+- A named `pipeline` is never moved, only started again every 4 s, and never on a lost card. It waits (`picture: <row> waits for <device> (lost: ...; a new trial clears it)`, `state: waiting`). It starts again once a trial has cleared the card.
+
+A picture also follows its load. Once a second the node measures the media time of the pictures it published, and its program's CPU. Under real time for 3 s, it steps down (`full`, `half`, `keys`).
+
+Then it moves to a row the trial measured at least a quarter cheaper for the service's codec. It never moves to a dearer row, a lost card or a reserved card, and stays at its lowest step when there is none. After a minute on time with its program under half a core, it tries back up. An Up that falls behind is undone, and not tried again for ten minutes.
+
+A held `rate` never steps, and a named `pipeline` never changes row. Its words are then `picture: <row> at <rate>, held, dropping pictures (<r> of real time)`. Once it keeps real time again, they are `<row> at <rate>, held; fell behind at times in the last minute (<r> of real time at worst)`, until a minute has passed without.
+
+A picture program can run and be fed, with its input clean, and publish no picture for 15 s after its own start. It then counts as one that exited. Its `pipeline_failed` reason is `no picture in 15 s ...`, and it is restarted and moved as above. With its input damaged it waits: `picture: <row> at <rate>, waiting for a key picture (reception damaged)`.
+
+A program is judged, and blamed, only while it is fed the picture's packets in clear. A feed in lumps a second apart is a feed. When the packets stop, nothing is blamed on the picture: it is not stepped or moved, and only a program that exits is started again. The words are `picture: <row> at <rate>, no input from the multiplex`. They are `... the service is sending no picture` when only the picture's packets are missing, or `... the picture is scrambled`. The picture goes on by itself when the packets come again.
+
+A second whose input was damaged (packets flagged or lost) is not judged. The context's `reception` is `damaged` while that lasts. `picture_missing` is `true` while no picture has been published for 4 s.
+
+The context's `sound_start` says once what the service's first sound waited for before it played: `waited 200 ms for even sound`. When its input came in lumps, it says `waited 1.2 s for even sound (it came in lumps); the service plays that much later`. Its picture and sound then play that much behind the broadcast, for as long as the job runs.
+
+Services placed while the trials ran move once, to a row they measured cheaper, when the trials finish. Each step or move restarts the picture's program alone, and its sound plays on. The context's `pipeline` gains `rate`. Events say `state` `stepped`, `moved` or `held`, with `rate` and `why`.
+
+Whenever the picture is not on its first row at the full rate, the context's `picture` says where it is and why. For example: `x264 at half rate (vaapi on /dev/dri/renderD129 kept 0.70 of real time)`, `jpeg at full rate (x264 on the CPU kept 0.60 of real time at key pictures only)`, or `x264 at key pictures only, no cheaper row, dropping pictures (...)`. It is removed when the picture is back. Say these words as they are.
+
+A service attach is refused, nothing started, for:
+- no list yet: `waiting for the multiplex service list`;
+- no `service`: `choose a service from <id> <name>, ...`;
+- one that matches none or several: `unknown or ambiguous service; choose an ID from ...`;
+- a scrambled service, or one this ffmpeg cannot decode (its `why`);
+- a `sound` language no track has: `no audio track for <lang>`;
+- a width out of range;
+- a `pipeline` that is no row: `unknown picture.pipeline "<name>"; known: jpeg, ...`;
+- a choice with neither picture nor sound.
+
+The service job's picture, its thumbnails and its sound are its streams, as a `video_decode` job's picture is. The picture comes as the row gives it: JPEG frames on `jpeg`, and compressed video (`format` `fmp4`) on `x264`, `vp9` and `vaapi`. The thumbnails are always JPEG, 120 pixels wide and two a second, on a second video stream whose role is `thumb`. The page's Video pane lists each multiplex's services to watch. Two services of one multiplex are two attachments. `service`, `picture` and `sound` on any other kind are refused: `service, picture and sound apply to service attachments`.
 
 ### job_retune
 
-Retune a running job on the radio to a new band under the same id: under the source's gate its lease is moved to `center_hz`/`bandwidth_hz` (inside the current capture it is granted without a tune, whether or not another rigid job's band overlaps it; outside it the source is tuned when no other rigid job or pin holds it, else it is a `conflict` naming the holders and the job is left as it was), its graph is expanded again for the new band at the capture's rate and the job relaunched, `tuning` updated. Applies to a `running` job the node expanded and can re-expand: the four demodulators, the decoders, `measure`, `passthrough` and the mode rows. Refused naming the kind for a stepped `scan` (a `scan` its source sweeps is re-aimed, below), `watch`, `identify`, `spectrum` (elastic or rigid), `mix` (it has no band), a `graph_start` job (it runs on no radio) and `transcribe` (attached: retune its input), and for a job whose graph an operator `graph_put` replaced (it launches as stored: put a new graph or start a new job). A job a controller started (its `owner`: a watch's identify run or its trial) is refused naming the owner, `job <id> is run by <kind> <owner>: stop that job, or start a new one` (once the owner has ended, `job <id> was started by <kind> <owner>, which is not running: stop it, or start a new job`); a `replace` naming one while its owner runs is refused as `job <id> is run by <kind> <owner>: stop that job`. A job that is not running is `job <id> is <state>`; an unknown id is `unknown`. The result is the job's id, as `job_start` answers.  A job of a Send to group (its `group`, from `job_start` with `beside`) with another member running moves with the whole group, as one lease move under the source's gate: every member's handler is settled first (a member whose named handler is no longer ready refuses the retune naming it, `job <id>, a member of the retuned job's group: <reason>`, and nothing moves), then every member's lease moves to the band together (one tune at most; a `conflict` names only the holders outside the group, and every lease is put back), then each member is relaunched on it, the job named first. A member whose relaunch fails is `failed` with its reason and the others run on; each member's attached jobs follow it. A `replace` naming a member is refused, `replace names job <id>, a member of the retuned job's group`, and so is a group with a member whose graph an operator `graph_put` replaced. The result is the id of the job named.  A `scan` its source sweeps for itself (`job_context.scan.method` `source`) is re-aimed instead: under the source's gate the source's running sweep moves to the new span (and `bin_hz`, when given) on what it already holds, the Kiwi's open waterfall socket, without ending it; the job keeps its id, its event stream and its sweep claim, `tuning` and `job_context.scan` follow the source's new plan (`steps`, `step_hz`, `bin_hz`, `alternate`; `timing` is kept) and the averages start afresh (each row's `sweeps` from 1). A source that cannot re-aim has its sweep ended and a new one asked for under the same id. A span the source's `capabilities.sweep` does not hold is refused naming its range, the scan running on as it was; a non-empty `replace` is refused (`replace applies to a stepped scan`: the sweep takes no lease). A stepped scan is `scan is not retunable`.
+Retune a running job on the radio to a new band, under the same id. Under the source's gate, its lease moves to `center_hz`/`bandwidth_hz`:
+- inside the current capture window it is granted without a tune, whether or not another rigid job's band overlaps it;
+- outside it, the source is tuned when no other rigid job or pin holds it;
+- otherwise it is a `conflict` naming the holders, and the job is left as it was.
+
+The job's graph is then expanded again for the new band at the capture window's rate. The job is relaunched, and `tuning` updated. The result is the job's id, as `job_start` answers.
+
+It applies to a `running` job the node expanded and can re-expand: the four demodulators, the decoders, `measure`, `passthrough` and the mode rows. It is refused, naming the kind, for:
+- a stepped `scan`; a `scan` its source sweeps is re-aimed (below);
+- `watch`, `identify`, `spectrum` (elastic or rigid), and `mix` (it has no band);
+- a `graph_start` job, which runs on no radio;
+- `transcribe`, which is attached: retune its input;
+- a job whose graph an operator `graph_put` replaced. It launches as stored: put a new graph, or start a new job.
+
+A job a controller started (its `owner`: a watch's identify run or its trial) is refused naming the owner: `job <id> is run by <kind> <owner>: stop that job, or start a new one`. Once the owner has ended, it reads `job <id> was started by <kind> <owner>, which is not running: stop it, or start a new job`. A `replace` naming such a job while its owner runs is refused as `job <id> is run by <kind> <owner>: stop that job`. A job that is not running is `job <id> is <state>`; an unknown id is `unknown`.
+
+A job of a Send to group (its `group`, from `job_start` with `beside`) moves with the whole group, when another member is running. That is one lease move under the source's gate:
+- Every member's handler is settled first. A member whose named handler is no longer ready refuses the retune, naming it: `job <id>, a member of the retuned job's group: <reason>`. Nothing moves.
+- Every member's lease moves to the band together, with one tune at most. A `conflict` names only the holders outside the group, and every lease is put back.
+- Each member is relaunched on the band, the job named first.
+
+A member whose relaunch fails is `failed` with its reason, and the others run on. A relaunch never puts two members on one handler. Each member's attached jobs follow it. A `replace` naming a member is refused: `replace names job <id>, a member of the retuned job's group`. So is a group with a member whose graph an operator `graph_put` replaced. The result is the id of the job named.
+
+A `scan` its source sweeps for itself (`job_context.scan.method` `source`) is re-aimed instead, not restarted. Under the source's gate, the source's running sweep moves to the new span, without ending it. It moves on what it already holds: the Kiwi's open waterfall socket. `bin_hz` (`--bin-hz`) asks the source for a new bin width with it; `null` keeps the scan's. The job keeps its id, its event stream and its sweep claim.
+
+`tuning` and `job_context.scan` follow the source's new plan (`steps`, `step_hz`, `bin_hz`, `alternate`; `timing` is kept). The rows of the old span are gone, and the averages start afresh: each row's `sweeps` counts from 1.
+
+A source that cannot re-aim has its sweep ended, and a new one asked for under the same id. A span the source's `capabilities.sweep` does not hold is refused naming its range, and the scan runs on as it was. A non-empty `replace` is refused (`replace applies to a stepped scan`), as the sweep takes no lease. `bin_hz` is refused on any other job. A stepped scan is `scan is not retunable`: stop it and start a new one.
 
 - job: string; an id from `job list`
 - center_hz: integer (Hz)
@@ -331,11 +860,21 @@ JSON: `{"op":"job_retune","job":"<id>","center_hz":144800000,"bandwidth_hz":1250
 
 CLI: `zeta job retune --job <id> --center-hz 144800000 --bandwidth-hz 12500`
 
-`replace`: as on `job_start`, the holders that may be stopped to make room, stopped under the gate right before the request; a `conflict` offers `retry with replace: [<ids>]` and the page shows the same retry buttons. A demodulator keeps its `squelch`, `squelch_db`, `deviation_hz` and `sideband` through a retune; its adjacent-channel guard (`guard_hz`, `guard_db`, `channel_hz`, the channel node's `wide_hz`) is derived again from the channel plan at the new band, never carried, so a width preset changes what the filter passes and a move to a neighbouring channel takes that channel's geometry; a guard turned off with `graph_put` (`guard_hz: null`) comes back on a retune onto a plan channel. Every attached job (`job_attach`) reading the retuned job is relaunched under its own id once the input runs again (one that cannot relaunch is `failed` with the reason; the retune still succeeds). A job started beside another (`job_start`'s `beside`; its record's `group`) retunes with its group: `job_retune` of any member moves every member to the new band under one gate. A `conflict` names only holders outside the group, and `replace` may not name a member. A member whose relaunch fails is `failed` with the reason and the others stand; a relaunch never puts two members on one handler. Centre the band on the signal's measured centre (`measure`, `classify`), never on a raster: see Fitting a demod to a signal under Field craft. A one-shot `zeta job retune` cannot reach a job `zeta serve` runs (`job <id> is not running in this node`): use `--node`. On the CLI, `--replace ID[,ID]`. A `scan` its source sweeps for itself (`job_context.scan.method` `source`) is re-aimed rather than restarted: the same id and event stream, `tuning` and `job_context.scan` (`steps`, `step_hz`, `bin_hz`, `alternate`) following the source's new plan, the rows of the old span gone and each row's `sweeps` counting from 1 again; `bin_hz` (`--bin-hz`) asks a new bin width with it (`null` keeps the scan's), and is refused on any other job. A span outside the source's `capabilities.sweep` is refused naming its range, `replace` is refused (`replace applies to a stepped scan`), and a stepped scan stays `scan is not retunable`: stop it and start a new one.
+`replace` works as on `job_start`: the holders that can be stopped to make room, stopped under the gate right before the request. A `conflict` offers `retry with replace: [<ids>]`, and the page shows the same retry buttons. On the CLI, `--replace ID[,ID]`.
+
+A demodulator keeps its `squelch`, `squelch_db`, `deviation_hz` and `sideband` through a retune. Its adjacent-channel guard is derived again from the channel plan at the new band, never carried: `guard_hz`, `guard_db`, `channel_hz`, and the channel node's `wide_hz`. So a width preset changes what the filter passes, and a move to a neighbouring channel takes that channel's geometry. A guard turned off with `graph_put` (`guard_hz: null`) comes back on a retune onto a plan channel.
+
+Every attached job (`job_attach`) reading the retuned job is relaunched under its own id, once the input runs again. One that cannot relaunch is `failed` with the reason, and the retune still succeeds.
+
+Centre the band on the signal's measured centre (`measure`, `classify`), never on a raster: see Fitting a demod to a signal under Field craft. A one-shot `zeta job retune` cannot reach a job that `zeta serve` runs (`job <id> is not running in this node`): use `--node`.
 
 ### mix_start
 
-Start a mix: a job that sums the audio of every other job with an audio output on `sources` and plays it as one stream, so whatever is talking is heard. It takes no lease, tunes nothing and blocks no job (its record's source is `node`, its band 0); jobs started or stopped later join and leave by themselves within a second. It outputs `audio` and `event` streams; each change of who is talking publishes `{"protocol": "mix", "active": [{"job", "source", "center_hz"}], "t_ns", "summary"}`. Attached jobs, a `watch`'s or `identify`'s own jobs, other mixes and jobs centred on a plan channel that carries no voice (UHF CB ch22 and ch23) are not mixed. With a mix of the same set of sources already running the result is its id; `null` matches only `null`, so a list naming every source is another mix. It runs until stopped, and a node restart resumes it after the jobs it mixes.
+Start a mix: a job that sums the audio of every other job with an audio output on `sources`, and plays it as one stream. So whatever is talking is heard. It takes no lease, tunes nothing and blocks no job: its record's source is `node`, and its band is 0. Jobs started or stopped later join and leave by themselves, within a second.
+
+It outputs `audio` and `event` streams. Each change of who is talking publishes `{"protocol": "mix", "active": [{"job", "source", "center_hz"}], "t_ns", "summary"}`, with a hangover after a channel falls silent. Attached jobs, a `watch`'s or `identify`'s own jobs and other mixes are not mixed. Nor are jobs centred on a plan channel that carries no voice (UHF CB ch22 and ch23).
+
+With a mix of the same set of sources already running, the result is its id. `null` matches only `null`, so a list naming every source is another mix. A mix runs until stopped, and a node restart resumes it after the jobs it mixes.
 
 - sources: array or null; ids from `source list` (strings), `null` for every source
 
@@ -343,11 +882,15 @@ JSON: `{"op":"mix_start","sources":null}`
 
 CLI: `zeta mix start`
 
-Starts one `mix` job that plays the audio of every job on `sources` (`null`: every source) as one stream, so whatever is talking is heard. It holds no lease, tunes nothing and blocks no job; jobs started or stopped later join and leave by themselves. Its `event` stream publishes `active` (who is talking: `job`, `source`, `center_hz`) when it changes, with a hangover after a channel falls silent. It is idempotent on the same set of sources: a mix of that set already running answers its id (`null` matches only `null`). To mute a channel, `graph get` the mix, edit `muted` on the `mix` node (a list of `{source, center_hz}`), `graph put`, which restarts it under its id.
+To mute a channel, `graph get` the mix, and edit `muted` on the `mix` node: a list of `{source, center_hz}`. Then `graph put`, which restarts the mix under its id.
 
 ### station_set
 
-Set the node's station: its position, region and antennas, persisted in `station.json`. A node-level record, set once; the ACMA provider's distance and reach, `sink_sondehub`'s defaults and the page's home read it. `antennas` is `null` for the defaults (a 0-30 MHz dipole and a 30 MHz-6 GHz discone, both 5 m up). Validated before anything is written: `lat` -90..=90, `lon` -180..=180, each antenna `min_hz` < `max_hz`, `azimuth_deg` 0..360, `elevation_deg` 0..=90, ids unique. The result is the station as stored.
+Set the node's station: its position, region and antennas, persisted in `station.json`. It is a node-level record, set once: where the node listens from. The ACMA provider's distance and reach, `sink_sondehub`'s defaults and the page's home read it. The result is the station as stored.
+
+`antennas` is `null` for the defaults: a 0-30 MHz dipole and a 30 MHz-6 GHz discone, both 5 m up. An antenna is `{id, kind, min_hz, max_hz, height_m, azimuth_deg, elevation_deg}`. `kind` is one of `discone`, `dipole`, `skyloop`, `vertical`, `yagi`, `dish` and `other`. The two angles are `null` for an omnidirectional antenna.
+
+Values are checked before anything is written: `lat` -90..=90, `lon` -180..=180, each antenna's `min_hz` < `max_hz`, `azimuth_deg` 0..360, `elevation_deg` 0..=90, and unique ids. A bad value is refused naming the field (`lat`, `antennas[<i>].<field>`), with nothing written.
 
 - lat: number
 - lon: number
@@ -359,7 +902,7 @@ JSON: `{"op":"station_set","lat":null,"lon":null,"alt_m":null,"region":"AU","ant
 
 CLI: `zeta station set --lat -27.38 --lon 153.12 --alt-m 4 [--region AU] [--antenna KIND=MIN_HZ-MAX_HZ[,height_m=N,azimuth_deg=N,elevation_deg=N]]...`
 
-A node-level record, set once: the position, region and antennas the node listens from. The ACMA provider's distance and reach, `sink_sondehub`'s defaults and the page's home read it. `antennas: null` takes the defaults (a 0-30 MHz dipole and a 30 MHz-6 GHz discone, both 5 m up); an antenna is `{id, kind, min_hz, max_hz, height_m, azimuth_deg, elevation_deg}` with `kind` one of `discone`, `dipole`, `skyloop`, `vertical`, `yagi`, `dish`, `other` and the two angles `null` for an omnidirectional one. A bad value is refused naming the field (`lat`, `antennas[<i>].<field>`), with nothing written. On the CLI, `--region` defaults to `AU` and each `--antenna KIND=MIN_HZ-MAX_HZ[,height_m=N,azimuth_deg=N,elevation_deg=N]` adds one to the defaults (its id is the kind, numbered when taken); a declared antenna wins over a default on its own band. `station_get` answers the station or `null`; `station_clear` forgets it.
+On the CLI, `--region` defaults to `AU`. Each `--antenna KIND=MIN_HZ-MAX_HZ[,height_m=N,azimuth_deg=N,elevation_deg=N]` adds one antenna to the defaults; its id is the kind, numbered when taken. A declared antenna wins over a default on its own band. `station_get` answers the station or `null`; `station_clear` forgets it.
 
 ### station_get
 
@@ -379,7 +922,9 @@ CLI: `zeta station clear`
 
 ### capture_list
 
-The captures the node's burst store holds, newest first, each a record (`id`, `source`, `center_hz`, `bandwidth_hz`, `sample_rate_hz`, `start_ns`, `end_ns`, `bytes`, `features`, `signal`, `job`, `watch`, `allocations`, `pinned`). `signal` narrows the list to the captures whose band overlaps that band; `null` lists all.
+The stored captures in the node's burst store, written by `capture` jobs, newest first. Each record has `id`, `source`, `center_hz`, `bandwidth_hz`, `sample_rate_hz`, `start_ns`, `end_ns`, `bytes`, `features`, `signal`, `job`, `watch`, `allocations`, `pinned`, and the two paths on the node's host. `features` is the window's layer-1 record. The record's `signal` is the signal as a watch detected it, else `null`.
+
+The request's `signal` (`{center_hz, bandwidth_hz}`) narrows the list to the captures whose band overlaps that band; `null` lists every capture.
 
 - signal: object or null
 
@@ -387,11 +932,11 @@ JSON: `{"op":"capture_list","signal":null}`
 
 CLI: `zeta capture list [--center-hz C --bandwidth-hz B]`
 
-The captures the node's burst store holds (written by `capture` jobs), newest first: each record has `id`, `source`, `center_hz`, `bandwidth_hz`, `sample_rate_hz`, `start_ns`, `end_ns`, `bytes`, `features` (the window's layer-1 record), `signal` (as a watch detected it, else `null`), `job`, `watch`, `allocations`, `pinned` and the two paths on the node's host. `signal` narrows the list to the captures whose band overlaps that band (`{center_hz, bandwidth_hz}`); `null` lists every capture. On the CLI, give `--center-hz` and `--bandwidth-hz` together to narrow. Through `ask` (the agent transport) only the newest 20 are returned, each without `allocations` and the two paths (`capture_show` has them), with `count`, how many the store holds.
+On the CLI, give `--center-hz` and `--bandwidth-hz` together to narrow. Through `ask` (the agent transport) only the newest 20 are returned, each without `allocations` and the two paths; `capture_show` has them. The answer then has `count`, how many the store holds.
 
 ### capture_show
 
-One capture's record and its SigMF meta (`meta`, the `.sigmf-meta` as written). The record's `meta_path` and `data_path` are the node's own files; a remote caller fetches them at `GET /captures/<id>.sigmf-meta` and `.sigmf-data`.
+One stored capture's record, and its SigMF `meta` (the `.sigmf-meta` as written). An unknown `capture` is an `unknown` error (`field: "capture"`, `known` the store's ids): take ids from `capture_list`, never invent them.
 
 - capture: string
 
@@ -399,11 +944,15 @@ JSON: `{"op":"capture_show","capture":"<id>"}`
 
 CLI: `zeta capture show --capture <id>`
 
-One capture's record and its SigMF `meta` as written. `meta_path` and `data_path` are files on the node's host, for a local caller; a remote caller fetches the same files from the node's HTTP port, with the bearer, at `GET /captures/<id>.sigmf-meta` (`application/json`) and `GET /captures/<id>.sigmf-data` (`application/octet-stream`, `cf32_le`); another name or an unknown id is 404. An unknown `capture` is an `unknown` error (`field: "capture"`, `known` the store's ids): take ids from `capture_list`, never invent them.
+The record's `meta_path` and `data_path` are the node's own files, on its host, for a local caller. A remote caller fetches the same files from the node's HTTP port, with the bearer:
+- `GET /captures/<id>.sigmf-meta` (`application/json`);
+- `GET /captures/<id>.sigmf-data` (`application/octet-stream`, `cf32_le`).
+
+Another name or an unknown id is 404.
 
 ### capture_classify
 
-Run the classifiers over a capture's whole window (the stored allocations included) as `classify` does over the ring: `{labels, tried, allocations}`.
+Run the classifiers over a stored capture's whole window, as `classify` does over the ring. The record's stored `allocations` take part. The answer is `{labels, tried, allocations, origins}`. `origins` is `origin_lookup`'s answer for the capture's band and source, scored on the measured layer-1 label. A hand `capture` job's `job_context.capture.classified` carries the same.
 
 - capture: string
 
@@ -411,11 +960,11 @@ JSON: `{"op":"capture_classify","capture":"<id>"}`
 
 CLI: `zeta capture classify --capture <id>`
 
-Run the classifiers over the capture's whole window as `classify` does over the ring (the record's stored `allocations` take part): `{labels, tried, allocations, origins}` (`origins` is `origin_lookup`'s answer for the capture's band and source, scored on the measured layer-1 label; a hand `capture` job's `job_context.capture.classified` carries the same). A `no_frame` does not prove the protocol absent. A window shorter than a row's `identify.min_span_ms` is `skipped_span`.
+A `no_frame` does not prove the protocol absent. A window shorter than a row's `identify.min_span_ms` is `skipped_span`.
 
 ### capture_delete
 
-Delete a capture and its files. A pinned capture is refused. Deleting is the operator's decision: through `ask` it needs `allow.delete_captures`.
+Delete a stored capture and its files. A pinned capture is refused: `capture <id> is pinned`.
 
 - capture: string
 
@@ -423,21 +972,27 @@ JSON: `{"op":"capture_delete","capture":"<id>"}`
 
 CLI: `zeta capture delete --capture <id>`
 
-Delete a capture and its files. A pinned capture is refused (`capture <id> is pinned`). Deleting is the operator's decision: through `ask` the run needs `allow.delete_captures` (`zeta ask --allow-delete`; on the page, `allow deletes on`), else the call is refused as `not_allowed`: report that, do not retry. Never delete a capture the request did not name.
+Deleting is the operator's decision. Through `ask` the run needs `allow.delete_captures` (`zeta ask --allow-delete`; on the page, `allow deletes on`). Else the call is refused as `not_allowed`: report that, do not retry. Never delete a capture the request did not name.
 
 ### packets_list
 
-The packet captures the node's packet store holds (written by `packets` jobs), newest first, each a record (`id`, `job` the decoder job captured, `source`, `center_hz`, `link_type`, `mode` its row, `access`, `created_ns`, `last_ns` its last packet, `bytes`, `packets`, `writing` while a job appends to it). Fetch one at `GET /captures/<id>.pcapng`. A file rolls to a fresh id at 256 MiB; the store keeps 4 GiB of captures, its own budget apart from `capture_list`'s, and drops the closed ones written longest ago first, then any not written to for the burst store's `keep_days` (7 by default). One being written is never dropped.
+The packet files that `packets` jobs wrote (`job_attach` with `kind: packets`), newest first. Each record has `id`, `job` (the decoder job captured), `source`, `center_hz`, `link_type` and `mode` (its row). It also has `access`, `created_ns`, `last_ns` (its last packet), `bytes`, `packets`, and `writing` while a job appends to it.
+
+A file is a pcapng that Wireshark opens, one packet per decoded frame. `link_type` is `ax25_kiss` for APRS, and `user0` for a frame row. Each packet is stamped with its frame's start, and commented `job=<decoder job> source=<id> freq_hz=<centre>`. A mode row's job adds `handler=<its handler>` after the job.
+
+Fetch one with the bearer at `GET /captures/<id>.pcapng` (`application/vnd.tcpdump.pcap`), also while it is written (`writing: true`). The download holds every whole packet so far. A file rolls to a fresh id at 256 MiB: it is closed, and a fresh one opened, as on a retune of the decoder.
+
+The store keeps 4 GiB of packet files, a fixed budget of its own, apart from `capture_list`'s; `--bursts-keep-mb` does not change it. The closed files written longest ago go first. Then any not written to for the burst store's `keep_days` go: `--bursts-keep-days`, 7 by default, each aged by its last packet. One being written is never expired.
+
+A capture does not resume across a node restart. Its file is kept and listed, closed, and the `packets` job is listed `stopped` with the note `packet capture does not resume: attach again`. Attach again to go on.
 
 JSON: `{"op":"packets_list"}`
 
 CLI: `zeta packets list`
 
-The packet captures `packets` jobs wrote (`job_attach` with `kind: packets`), newest first. One capture file is a pcapng that Wireshark opens: one packet per decoded frame (`link_type` `ax25_kiss` for APRS, `user0` for a frame row), each stamped with its frame's start and commented `job=<decoder job> source=<id> freq_hz=<centre>`. A file rolls at 256 MiB: it is closed and a fresh one (a new id) opened, as on a retune of the decoder. Fetch one with the bearer at `GET /captures/<id>.pcapng` (`application/vnd.tcpdump.pcap`), also while it is written (`writing: true`): the download holds every whole packet so far. The store keeps 4 GiB of captures, a fixed budget of its own (`--bursts-keep-mb` does not change it): the closed captures written longest ago go first, then any not written to for `--bursts-keep-days` (7 by default), each aged by its last packet; one being written is never expired. A capture does not resume across a node restart: the file is kept and listed, closed, and the `packets` job is listed `stopped` with the note `packet capture does not resume: attach again`; attach again to go on.
-
 ### packets_delete
 
-Delete a packet capture and its file. One being written is refused, `capture <id> is being written by job <packets job>: stop the packets job first`. Deleting is the operator's decision: through `ask` it needs `allow.delete_captures`.
+Delete a packet capture and its file. One being written is refused: `capture <id> is being written by job <packets job>: stop the packets job first`. An unknown id is `unknown`, with the ids the store holds.
 
 - capture: string
 
@@ -445,11 +1000,19 @@ JSON: `{"op":"packets_delete","capture":"<id>"}`
 
 CLI: `zeta packets delete --capture <id>`
 
-Delete a packet capture and its file. One being written is refused (`capture <id> is being written by job <packets job>: stop the packets job first`); an unknown id is `unknown` with the ids the store holds. Deleting is the operator's decision: through `ask` the run needs `allow.delete_captures` (`zeta ask --allow-delete`; on the page, `allow deletes on`), else the call is refused as `not_allowed`: report that, do not retry. Never delete a capture the request did not name.
+Deleting is the operator's decision. Through `ask` the run needs `allow.delete_captures` (`zeta ask --allow-delete`; on the page, `allow deletes on`). Else the call is refused as `not_allowed`: report that, do not retry. Never delete a capture the request did not name.
 
 ### signature_list
 
-The learned signatures (`state_dir/signatures`), newest first, narrowed to `state` (`proposed`, `accepted`, `rejected`, `superseded`; `null` for all). Each record has `id`, `name`, `state`, the waveform (`min_hz`, `max_hz`, `bandwidth_hz`, `modulation`, `order`, `symbol_rate_baud`, `tone_spacing_hz`, `burst` `{duty, burst_ms, period_ms}`), `framing` (`null`, or the `frame_decode` params that checked), `decoder`, `decoder_file`, `decoder_note`, `confidence` (0.3 for features only, 0.6 with a framing, 0.9 with a CRC that checks on at least 5 frames), `evidence`, `provenance` (`source`, `station`, `captures`, `jobs`, `allocation`, `proposed_ns`, `proposed_by`, `accepted_ns`, `accepted_by`, `superseded_by`, `superseded_ns`), `matches` and `last_matched_ns`.
+The learned signatures (`state_dir/signatures`), newest first, narrowed to `state`: `proposed`, `accepted`, `rejected`, `superseded`, or `null` for all. Each record has these fields:
+- `id`, `name` and `state`;
+- the waveform: `min_hz`, `max_hz`, `bandwidth_hz`, `modulation`, `order`, `symbol_rate_baud`, `tone_spacing_hz`, `burst` `{duty, burst_ms, period_ms}`;
+- `framing`: `null`, or the `frame_decode` params that checked;
+- `decoder`, `decoder_file` and `decoder_note`;
+- `confidence`: 0.3 for features only, 0.6 with a framing, 0.9 with a CRC that checks on at least 5 frames;
+- `evidence`;
+- `provenance`: `source`, `station`, `captures`, `jobs`, `allocation`, `proposed_ns`, `proposed_by`, `accepted_ns`, `accepted_by`, `superseded_by`, `superseded_ns`;
+- `matches` and `last_matched_ns`.
 
 - state: string or null
 
@@ -457,7 +1020,7 @@ JSON: `{"op":"signature_list","state":null}`
 
 CLI: `zeta signature list [--state S]`
 
-A learned signature is what the node, or the operator by hand (`signature_propose`), proposes about a signal no mode row knows; it waits as `proposed` until the operator accepts or rejects it. `state` `null` lists every record. Take ids from here, never invent them.
+A learned signature is what the node, or the operator by hand (`signature_propose`), proposes about a signal no mode row knows. It waits as `proposed` until the operator accepts or rejects it. `state` `null` lists every record. Take ids from here, never invent them.
 
 ### signature_show
 
@@ -473,7 +1036,7 @@ One record by `id`. An unknown `id` is an `unknown` error (`field: "id"`, `known
 
 ### signature_propose
 
-Propose a signature by hand from a capture: its feature record and layer-1 label (a `noise` capture is refused), every capture of its set, the nearest `tx` assignment it kept and the station. `name` `null` gives the node's `<modulation> <width> kHz at <MHz>`; `framing` is the `frame_decode` params that checked (refused when the stage refuses them), `null` for none. The record is `proposed`; a proposal is harmless: it waits for the operator.
+Propose a signature by hand from a capture. The record draws on its feature record and layer-1 label; a `noise` capture is refused. It also draws on every capture of its set, the nearest `tx` assignment it kept, and the station. `name` `null` gives the node's `<modulation> <width> kHz at <MHz>`. `framing` is the `frame_decode` params that checked, `null` for none; it is refused when the stage refuses them. The record is `proposed`; a proposal is harmless: it waits for the operator.
 
 - capture: string
 - name: string or null
@@ -483,11 +1046,15 @@ JSON: `{"op":"signature_propose","capture":"<id>","name":null,"framing":null}`
 
 CLI: `zeta signature propose --capture <id> [--name NAME] [--framing-file FILE]`
 
-On the CLI, `--framing-file FILE` holds the `framing` JSON, the params of the `frame_decode` stage (under Stage kinds), e.g. `{"sync": {"hex": "2dd4", "bits": 16}, "length": {"fixed_bits": 272}, "crc": "crc16-ccitt"}`; a framing the stage refuses is `other` with `framing: <reason>` naming the field. An unknown `capture` is `unknown`; a capture without a feature record (`capture <id> has no feature record`) or labelled `noise` (`capture <id> is noise: nothing to propose`) proposes nothing. The confidence is 0.3 without a framing and 0.6 with one. Report the proposal's `id`, `name` and `confidence`.
+On the CLI, `--framing-file FILE` holds the `framing` JSON: the params of the `frame_decode` stage (under Stage kinds). For example `{"sync": {"hex": "2dd4", "bits": 16}, "length": {"fixed_bits": 272}, "crc": "crc16-ccitt"}`. A framing the stage refuses is `other`, with `framing: <reason>` naming the field.
+
+An unknown `capture` is `unknown`. These propose nothing: a capture without a feature record (`capture <id> has no feature record`), or one labelled `noise` (`capture <id> is noise: nothing to propose`). The confidence is 0.3 without a framing, and 0.6 with one. Report the proposal's `id`, `name` and `confidence`.
 
 ### signature_accept
 
-Accept a proposed signature; `name` `null` keeps the proposed one. Its provenance captures are pinned. A record not `proposed` is refused (`signature <id> is <state>, not proposed`). Accepting or rejecting is the operator's decision: through `ask` the run needs `allow.accept_signatures` (`zeta ask --allow-signatures`; on the page, `allow signatures on`), else `not_allowed`: report the proposal, do not retry.
+Accept a proposed signature: `name` `null` keeps the proposed one. Its provenance captures are pinned. A record not `proposed` is refused: `signature <id> is <state>, not proposed`. Accepting or rejecting is the operator's decision.
+
+Through `ask` the run needs `allow.accept_signatures` (`zeta ask --allow-signatures`; on the page, `allow signatures on`), else `not_allowed`: report the proposal, do not retry.
 
 - id: string; an id from `signature list`
 - name: string or null
@@ -496,11 +1063,19 @@ JSON: `{"op":"signature_accept","id":"<id>","name":null}`
 
 CLI: `zeta signature accept --id <id> [--name NAME]`
 
-Through `ask` without `allow.accept_signatures` the call is refused as `not_allowed`: report the proposal (its `id`, `name`, `confidence` and `evidence`), do not retry. Never accept a proposal the request did not name. The captures it was learned from are pinned: never expired nor deleted. A record not `proposed` is `other` (`signature <id> is accepted, not proposed`). Accepting a framed signature (a `framing` with a `crc`, and a `symbol_rate_baud`) also writes its decoder row, `learned_<id>` (the id lowercased), to `learned_<id>.json` in the operator's modes directory (`--modes-dir`, else `$XDG_CONFIG_HOME/zetasdr/modes` or `~/.config/zetasdr/modes`) and reloads the rows: a frame row of the signature's band, demodulator and framing with the `opaque` parser, proved by one CRC-clean frame, listed by `modes_list` at once. The record's `decoder` names the row and `decoder_file` its file: start it as `kind` the record's `decoder` (use that field; never build the id). A file already there is never overwritten (`decoder_note`: `row learned_<id> already present: kept as is`), so the operator may edit the row freely (a parser, a subject); with no modes directory (`no modes directory: row not written`) or a failed write (`row not written: <error>`) the signature is still accepted and `decoder` stays `null`. A features-only signature writes no row. When a built-in or operator row later proves its band (a `proved` in `classify` or `capture_classify`, an `identify` verdict, or a mode job's first proof), an accepted signature whose band holds the proved centre, the proved band 0.5 to 2 times its bandwidth, is `superseded` (`superseded_by` the row's id; its captures stay pinned) and no longer labels matches; a `learned_*` row never supersedes.
+Through `ask` without `allow.accept_signatures` the call is refused as `not_allowed`. Report the proposal (its `id`, `name`, `confidence` and `evidence`), and do not retry. Never accept a proposal the request did not name. The captures it was learned from are pinned: never expired nor deleted. A record not `proposed` is `other` (`signature <id> is accepted, not proposed`).
+
+Accepting a framed signature (a `framing` with a `crc`, and a `symbol_rate_baud`) also writes its decoder row, `learned_<id>`, the id lowercased. It goes to `learned_<id>.json` in the operator's modes directory: `--modes-dir`, else `$XDG_CONFIG_HOME/zetasdr/modes` or `~/.config/zetasdr/modes`. The rows are reloaded. The row is a frame row of the signature's band, demodulator and framing, with the `opaque` parser. One CRC-clean frame proves it, and `modes_list` lists it at once.
+
+The record's `decoder` names the row, and `decoder_file` its file. Start it as `kind` the record's `decoder`: use that field, never build the id. A file already there is never overwritten (`decoder_note`: `row learned_<id> already present: kept as is`). So the operator is free to edit the row, adding a parser or a subject. The signature is still accepted, and `decoder` stays `null`, in two cases: with no modes directory (`no modes directory: row not written`), or after a failed write (`row not written: <error>`). A features-only signature writes no row.
+
+A built-in or operator row can later prove its band: a `proved` in `classify` or `capture_classify`, an `identify` verdict, or a mode job's first proof. An accepted signature is then `superseded` when its band holds the proved centre, and the proved band is 0.5 to 2 times its bandwidth. `superseded_by` is the row's id, and its captures stay pinned. It no longer labels matches. A `learned_*` row never supersedes.
 
 ### signature_reject
 
-Reject a proposed signature (the record stays, `rejected`). A record not `proposed` is refused (`signature <id> is <state>, not proposed`). Accepting or rejecting is the operator's decision: through `ask` the run needs `allow.accept_signatures` (`zeta ask --allow-signatures`; on the page, `allow signatures on`), else `not_allowed`: report the proposal, do not retry.
+Reject a proposed signature: the record stays, `rejected`. A record not `proposed` is refused: `signature <id> is <state>, not proposed`. Accepting or rejecting is the operator's decision.
+
+Through `ask` the run needs `allow.accept_signatures` (`zeta ask --allow-signatures`; on the page, `allow signatures on`), else `not_allowed`: report the proposal, do not retry.
 
 - id: string; an id from `signature list`
 
@@ -508,11 +1083,16 @@ JSON: `{"op":"signature_reject","id":"<id>"}`
 
 CLI: `zeta signature reject --id <id>`
 
-Through `ask` without `allow.accept_signatures` the call is refused as `not_allowed`: report the proposal, do not retry. Never reject a proposal the request did not name. The record stays, `rejected`; its captures are not pinned.
+Through `ask` without `allow.accept_signatures` the call is refused as `not_allowed`: report the proposal, do not retry. Never reject a proposal the request did not name. The record stays, `rejected`, and its captures are not pinned.
 
 ### signature_retract
 
-Take back an accept: the accepted record becomes `retracted` (it stays, with its provenance and `retracted_ns`), and on the running node its `learned_<id>` row leaves the registry (the file the accept wrote is removed, unless it was there before the accept or has been edited since), the next classify no longer labels with it, and its captures are unpinned unless another accepted (or superseded) record lists them. Once the record is retracted nothing fails the op: a row file kept or that cannot be removed, or a capture that cannot be unpinned, is a warning in the answer's `decoder_note` (a kept row file `... it now outlives its record`). A record not `accepted` is refused (`signature <id> is <state>, not accepted`); a retracted record cannot be accepted again, only deleted. Gated as `signature_accept` is: through `ask` the run needs `allow.accept_signatures`, else `not_allowed`.
+Take back an accept. The accepted record becomes `retracted`: it stays, with its provenance and `retracted_ns`. On the running node, these follow:
+- its `learned_<id>` row leaves the registry. The file the accept wrote is removed, unless it was there before the accept or has been edited since.
+- the next classify no longer labels with it;
+- its captures are unpinned, unless another accepted (or superseded) record lists them.
+
+Once the record is retracted, nothing fails the op. A row file kept or that cannot be removed, or a capture that cannot be unpinned, is a warning in the answer's `decoder_note`. A kept row file reads `... it now outlives its record`. A record not `accepted` is refused: `signature <id> is <state>, not accepted`. A retracted record cannot be accepted again, only deleted. It is gated as `signature_accept` is: through `ask` the run needs `allow.accept_signatures`, else `not_allowed`.
 
 - id: string; an id from `signature list`
 
@@ -520,11 +1100,15 @@ JSON: `{"op":"signature_retract","id":"<id>"}`
 
 CLI: `zeta signature retract --id <id>`
 
-Takes back a wrong accept on the running node, no restart: the record stays, `retracted` (its provenance kept, `retracted_ns` set), labels no later classify, and its `learned_<id>` row leaves `modes_list` (`decoder_note`: `row learned_<id> removed: the signature was retracted`). A row file that was there before the accept, or that has been edited since, is the operator's and stays, and so does one that cannot be removed: the call still succeeds, and `decoder_note` warns that the row `now outlives its record`; a capture that cannot be unpinned is a warning there too. Its captures are unpinned unless another accepted or superseded record lists them. A record not `accepted` is `other` (`signature <id> is proposed, not accepted`); a retracted one is never accepted again, only deleted. Through `ask` without `allow.accept_signatures` the call is refused as `not_allowed`: report it, do not retry. Never retract a signature the request did not name.
+It takes back a wrong accept on the running node, with no restart. The record stays, `retracted`, with its provenance kept and `retracted_ns` set. It labels no later classify. Its `learned_<id>` row leaves `modes_list` (`decoder_note`: `row learned_<id> removed: the signature was retracted`).
+
+A row file that was there before the accept, or that has been edited since, is the operator's and stays. So does one that cannot be removed. The call still succeeds, and `decoder_note` warns that the row `now outlives its record`. A capture that cannot be unpinned is a warning there too. Its captures are unpinned unless another accepted or superseded record lists them.
+
+A record not `accepted` is `other` (`signature <id> is proposed, not accepted`). A retracted one is never accepted again, only deleted. Through `ask` without `allow.accept_signatures` the call is refused as `not_allowed`: report it, do not retry. Never retract a signature the request did not name.
 
 ### signature_delete
 
-Delete a signature record in any state, its file with it; for an accepted (or superseded) one, what the accept did is undone as `signature_retract` undoes it, and what a retract of it could not undo is tried again. The answer is the record as it stood, but for its `decoder_note`, which says what became of its row and carries any warning, as `signature_retract`'s does. Gated as `signature_accept` is.
+Delete a signature record in any state, its file with it. For an accepted (or superseded) one, what the accept did is undone as `signature_retract` undoes it. What a retract of it could not undo is tried again. The answer is the record as it stood, but for its `decoder_note`. That says what became of its row, and carries any warning (a row that `now outlives its record`), as `signature_retract`'s does. It is gated as `signature_accept` is.
 
 - id: string; an id from `signature list`
 
@@ -532,11 +1116,27 @@ JSON: `{"op":"signature_delete","id":"<id>"}`
 
 CLI: `zeta signature delete --id <id>`
 
-Removes a record in any state; an accepted or superseded one's row and pins are undone as `signature_retract` undoes them, and what a retract of it could not undo is tried again. The answer is the record as it stood, but for `decoder_note`, which says what became of its row and carries any warning (a row that `now outlives its record`). Prefer `signature_retract` to take back an accept (it keeps the record). Through `ask` without `allow.accept_signatures` the call is refused as `not_allowed`: report it, do not retry. Never delete a signature the request did not name.
+Prefer `signature_retract` to take back an accept: it keeps the record. Through `ask` without `allow.accept_signatures` the call is refused as `not_allowed`: report it, do not retry. Never delete a signature the request did not name.
 
 ### plan_start
 
-Start `kind` on every channel of the channel plan `plan` (`channel_plans`), or on the channels numbered in `channels`, each at its channel's `center_hz` with the plan's `bandwidth_hz`, and attach `attach` to each started job. Under the source's gate, in this order: everything is checked first (an unknown `plan` or channel is `unknown`, a channel listed twice, a kind that does not run per channel — `spectrum`, `scan`, `watch`, `identify`, `mix`, an attachable kind — and a non-attachable `attach` are `other`; nothing has happened yet); a channel where an identical rigid job already runs is `existing` and skipped; with `attach`, its stage must be ready, else the op is refused with the stage's reason; the `replace` jobs are stopped; then one lease decision for the band bounding the channels to start (lowest channel edge to highest), checked as a rigid `job_start` of that band would be: inside the capture no tune, outside it a tune when only elastic jobs hold the source, else a `conflict` naming the holders and nothing starts; a band wider than the source is `out_of_range` on `bandwidth_hz`. Each channel is then started in channel-number order inside that capture: one that fails is listed under `refused` with its error and the rest go on. With `attach`, each started job (and each `existing` one without one) gets one attached, except on a channel that carries no voice (UHF CB ch22 and ch23, every ACARS channel), which a warning names; a failure is that channel's `attach_error`, the job kept. The result: `capture`, `started` (`channel`, `center_hz`, `job`, `attached`, `attach_error`), `existing` (`channel`, `center_hz`, `job`, `attached`), `refused` (`channel`, `center_hz`, `error`) and `warnings` (strings to repeat to the operator; empty when there is nothing to say). The jobs are ordinary jobs; running the same request twice starts only what is missing.
+Start `kind` on every channel of the channel plan `plan` (`channel_plans`), or on the channels numbered in `channels`, or on a named `group` of them. Each starts at its channel's `center_hz`, with the plan's `bandwidth_hz`, and `attach` is attached to each started job. Under the source's gate, the steps run in this order:
+- Everything is checked first, and nothing has happened yet. An unknown `plan` or channel is `unknown`. A channel listed twice is `other`, and so is a non-attachable `attach`. So is a kind that does not run per channel: `spectrum`, `scan`, `watch`, `identify`, `mix`, an attachable kind.
+- A channel where an identical rigid job already runs is `existing`, and skipped.
+- With `attach`, its stage must be ready, else the op is refused with the stage's reason.
+- The `replace` jobs are stopped.
+- One lease decision is taken for the band bounding the channels to start, from the lowest channel edge to the highest. It is checked as a rigid `job_start` of that band would be: inside the capture window, no tune. Outside it, the source is tuned when only elastic jobs hold it. Otherwise it is a `conflict` naming the holders, and nothing starts. A band wider than the source is `out_of_range` on `bandwidth_hz`.
+- Each channel is started in channel-number order, inside that capture window. One that fails is listed under `refused` with its error, and the rest go on.
+
+With `attach`, each started job gets one attached, and so does each `existing` one without one. A channel that carries no voice gets none: UHF CB ch22 and ch23, and every ACARS and AIS channel. Its demodulator starts, untranscribed, and a warning names it. A failed attach is that channel's `attach_error`, and the job is kept.
+
+The result has `capture`, and these lists:
+- `started`: `channel`, `center_hz`, `job`, `attached`, `attach_error`;
+- `existing`: `channel`, `center_hz`, `job`, `attached`;
+- `refused`: `channel`, `center_hz`, `error`;
+- `warnings`: strings to repeat to the operator, empty when there is nothing to say.
+
+The jobs are ordinary jobs. Running the same request twice starts only what is missing, so nothing doubles.
 
 - plan: string; an id from `channel_plans`
 - channels: array or null; channel numbers of the plan (integers), `null` for all (or for `group`'s)
@@ -545,7 +1145,7 @@ Start `kind` on every channel of the channel plan `plan` (`channel_plans`), or o
 - source: string; an id from `source list`
 - deviation_hz: integer or null (Hz)
 - sideband: string or null
-- speech_level: string or null; as on `job_start`, applied to every channel: `auto` or `off` for a mode whose row has vocoder speech; `null` is the row's default
+- speech_level: string or null; as on `job_start`, for every channel: `auto` or `off` on a mode with vocoder speech; `null` is the row's default
 - attach: string or null
 - language: string or null
 - replace: array; ids from `job list` (strings), `[]` for none
@@ -554,7 +1154,18 @@ JSON: `{"op":"plan_start","plan":"uhf_cb_au","channels":null,"group":null,"kind"
 
 CLI: `zeta plan start --plan uhf_cb_au --kind fm_demod --source <id> [--channels 1,2,5-8 | --group lower40_voice] [--attach transcribe] [--language de] [--replace ID,ID]`
 
-Starts `kind` on the channels of a plan (`channels`, `null` for all of them, or a named `group` of them from `channel_plans` in place of `channels`) at each channel's `center_hz` with the plan's `bandwidth_hz`, under one lease decision for the band that bounds them: inside the current capture nothing retunes, otherwise the source is tuned when only elastic jobs hold it, and a scan or a rigid holder elsewhere is a `conflict` naming the holders with nothing started. Check `source_list` first. `kind` must run on the radio (not `transcribe`, `spectrum`, `scan`, `watch` or `identify`). `deviation_hz` and `sideband` are passed to every start as on `job_start` (`null` is the kind's default; give 2500 for `fm_demod` on 12.5 kHz channels). `attach` is `null` or `transcribe`, attached to every channel started or already running except the data channels (UHF CB ch22 and ch23, every ACARS and AIS channel: their demodulators start, untranscribed, and a warning names them), and needs a ready stage (a speech backend for `transcribe`), else the op is refused with the stage's reason: start without `attach`. `language` must be `null` without `attach`. `replace`: as on `job_start`. The result lists `started` (channel, `center_hz`, `job`, `attached`, `attach_error`), `existing` (channels an identical running job already holds, skipped), `refused` (channels whose own start failed, with the error; the others went on) and `warnings`: repeat the `warnings` to the operator. Run it again to complete a partial set: running channels are `existing`, so nothing doubles. Name a group, never a list: "transcribe the lower 40" is `group: lower40_voice` with `channels: null` and `attach: transcribe` (UHF CB's groups: `lower40_voice` 1-40 less the data channels 22 and 23, `upper40_voice` 41-80 less the reserved 61-63, `voice` both, `repeater_outputs` 1-8 and 41-48, `data` 22 and 23). `channels` and `group` together are refused naming the plan's groups, and an unknown group is `unknown` listing them.
+Check `source_list` first. A scan or a rigid holder elsewhere is a `conflict` naming the holders, with nothing started. `kind` must run on the radio: not `transcribe`, `spectrum`, `scan`, `watch` or `identify`. `deviation_hz` and `sideband` are passed to every start as on `job_start`: `null` is the kind's default, so give 2500 for `fm_demod` on 12.5 kHz channels. `replace` works as on `job_start`.
+
+`attach` is `null` or `transcribe`. It needs a ready stage (a speech backend for `transcribe`): when it is refused, start without `attach`. `language` must be `null` without `attach`. Repeat the `warnings` to the operator. Run the request again to complete a partial set: running channels are `existing`.
+
+Name a group, never a list: "transcribe the lower 40" is `group: lower40_voice`, with `channels: null` and `attach: transcribe`. UHF CB's groups:
+- `lower40_voice`: 1-40, less the data channels 22 and 23;
+- `upper40_voice`: 41-80, less the reserved 61-63;
+- `voice`: both;
+- `repeater_outputs`: 1-8 and 41-48;
+- `data`: 22 and 23.
+
+`channels` and `group` together are refused, naming the plan's groups. An unknown group is `unknown`, listing them.
 
 ### job_list
 
@@ -566,7 +1177,7 @@ JSON: `{"op":"job_list","all":false}`
 
 CLI: `zeta job list`
 
-Stopped and failed jobs are kept as history, newest 50 only (older ones are forgotten with their files); a re-run (the same kind on the same source and band) takes its predecessor's place rather than a slot of its own; a running job is never dropped. Through `ask` (the agent transport) each record is returned without its `graph`; `graph_get` fetches one.
+Stopped and failed jobs are kept as history, newest 50 only, and older ones are forgotten with their files. A re-run (the same kind on the same source and band) takes its predecessor's place, rather than a slot of its own. A running job is never dropped. Through `ask` (the agent transport) each record is returned without its `graph`: `graph_get` fetches one.
 
 ### job_stop
 
@@ -576,11 +1187,17 @@ JSON: `{"op":"job_stop","job":"<id>"}`
 
 CLI: `zeta job stop --job <id>`
 
-Stopping a job is the operator's decision: never `job_stop` a job the request did not name, except one you started in this run (`job_start`, `plan_start`, `job_attach`, `graph_start`, `bits_start`, or the `verdict.job` of your own `identify` once you have read it): stop your own `measure` and `identify` leftovers when done. Through `ask` any other stop needs the run to allow stops, else it is refused as `not_allowed`: report that, do not retry. A job a running controller started (its `owner`: a watch's identify run or its trial) is refused naming the owner, `job <id> is run by <kind> <owner>: stop that job`; it ends with its owner.
+Stopping a job is the operator's decision: never `job_stop` a job the request did not name, except one you started in this run. That is a job from `job_start`, `plan_start`, `job_attach`, `graph_start` or `bits_start`, or the `verdict.job` of your own `identify` once you have read it. Stop your own `measure` and `identify` leftovers when done.
+
+Through `ask` any other stop needs the run to allow stops, else it is refused as `not_allowed`: report that, do not retry. A job a running controller started (its `owner`: a watch's identify run or its trial) is refused naming the owner: `job <id> is run by <kind> <owner>: stop that job`. It ends with its owner.
 
 ### jobs_stop
 
-Stop every running job that matches all the filters given, in one operation: `source`, `kind` and `plan` (`null` for any; all three `null` is every job). A job's filter on `plan` is its centre lying on one of that plan's channels (with `group`, one of that group's channels); a job on no radio (`graph_start`, `bits_start`, a mix) never matches a `plan`. Elastic jobs (the page's spectrum) and jobs another job owns (a `watch`'s or an `identify`'s trial jobs) are never named: they follow the capture or their owner. Jobs on a radio are stopped first, then those attached to them; an attached job that ended with its input counts as stopped. The result lists `stopped` (ids) and `failed` (`job`, `error`; the others go on). No match is an empty `stopped`, not an error.
+Stop every running job that matches all the filters given, in one operation: `source`, `kind` and `plan`. Each is `null` for any, and all three `null` is every job. A job matches `plan` when its centre lies on one of that plan's channels; with `group`, on one of that group's channels. A job on no radio (`graph_start`, `bits_start`, a mix) never matches a `plan`.
+
+Elastic jobs (the page's spectrum) are never named: they follow the capture. Nor are jobs another job owns, a `watch`'s or an `identify`'s trial jobs: they follow their owner. Jobs on a radio are stopped first, then those attached to them. An attached job that ended with its input counts as stopped.
+
+The result lists `stopped` (ids) and `failed` (`job`, `error`; the others go on). No match is an empty `stopped`, not an error.
 
 - source: string or null; an id from `source list`
 - kind: string or null
@@ -591,11 +1208,17 @@ JSON: `{"op":"jobs_stop","source":null,"kind":null,"plan":null,"group":null}`
 
 CLI: `zeta jobs stop [--source ID] [--kind KIND] [--plan ID [--group ID]]`
 
-One call however many jobs match; the page's elastic spectrum keeps running. `group` (with `plan`) narrows a plan to one of its `channel_plans` groups: "stop the data channels" is `plan: uhf_cb_au, group: data`. Stopping jobs is the operator's decision: use it only when the request asks for all of them, or names the source, kind, plan or group. Through `ask` the run must allow stops, else the call is refused as `not_allowed`: report that, do not retry. Report how many stopped and any `failed`. A mix stops only with no filter or `kind: mix`.
+One call stops however many jobs match, and the page's elastic spectrum keeps running. `group` (with `plan`) narrows a plan to one of its `channel_plans` groups: "stop the data channels" is `plan: uhf_cb_au, group: data`.
+
+Stopping jobs is the operator's decision. Use it only when the request asks for all of them, or names the source, kind, plan or group. Through `ask` the run must allow stops, else the call is refused as `not_allowed`: report that, do not retry. Report how many stopped, and any `failed`. A mix stops only with no filter, or with `kind: mix`.
 
 ### job_context
 
-A job's record: what it is doing now, kept by the job itself (`scan`, `watch`, `identify`, `squelch`, `channel`, ...). A `scan`'s `scan` key holds `method` (`stepped` or `source`), `steps`, `step_hz`, `dwell_ms` (`dwell_ms_asked`), `average` (`average_asked`), `alternate`, `mask` and `timing`; a stepped scan adds `rate_hz`, `bits` and `fallback` (why a source's own sweep was refused at the start); a `source` scan adds `bin_hz`, `calibrated` and `waiting` (the source's reason while it refuses a restarted sweep, `null` otherwise), and has no `rate_hz` and no `bits`.
+A job's record: what it is doing now, kept by the job itself (`scan`, `watch`, `identify`, `squelch`, `channel`, ...).
+
+A `scan`'s `scan` key holds `method` (`stepped` or `source`), `steps`, `step_hz`, `dwell_ms` (`dwell_ms_asked`), `average` (`average_asked`), `alternate`, `mask` and `timing`.
+- A stepped scan adds `rate_hz`, `bits` and `fallback`: why a source's own sweep was refused at the start.
+- A `source` scan adds `bin_hz`, `calibrated` and `waiting`. `waiting` is the source's reason while it refuses a restarted sweep, `null` otherwise. It has no `rate_hz` and no `bits`.
 
 - job: string; an id from `job list`
 
@@ -605,7 +1228,7 @@ CLI: `zeta job context --job <id>`
 
 ### iq_read
 
-Save a selection into the burst store: writes the whole ring bandwidth over the span as a SigMF pair and a `capture_list` record (`capture` in the answer) whose band is the selection's, so `capture_classify` and `capture_decode` read the selection from it. It expires under the burst policy (`--bursts-keep-mb`, `--bursts-keep-days`) unless pinned. The file is labelled with the ring's centre, and the selection band must lie inside the ring's band.
+Save a selection into the burst store. It writes the whole ring bandwidth over the span as a SigMF pair. It also writes a `capture_list` record (`capture` in the answer), whose band is the selection's. So `capture_classify` and `capture_decode` read the selection from it. It expires under the burst policy (`--bursts-keep-mb`, `--bursts-keep-days`) unless pinned. The file is labelled with the ring's centre, and the selection band must lie inside the ring's band.
 
 - selection: object (Selection: source, span{start_ns,end_ns: integer (ns since epoch)}, center_hz, bandwidth_hz)
 
@@ -613,11 +1236,15 @@ JSON: `{"op":"iq_read","selection":{"source":"<id>","span":{"start_ns":176000000
 
 CLI: `zeta iq read --source <id> --start-ns 1760000000000000000 --end-ns 1760000001000000000 --center-hz 144800000 --bandwidth-hz 12500`
 
-Its recording goes into the burst store and counts against `--bursts-keep-mb` like any capture: a long span on a wide capture (it writes the ring's whole width, whatever the selection's band) expires the oldest unpinned captures to make room, the operator's included, so read only the span you need.
+Its recording goes into the burst store, and counts against `--bursts-keep-mb` like any capture. It writes the ring's whole width, whatever the selection's band. So a long span on a wide capture expires the oldest unpinned captures to make room, the operator's included. Read only the span you need.
 
 ### stream_list
 
-List the streams: id, kind and provenance. One is always the node's own `ops` event stream (provenance source `node` and no `job`; a mix's streams have source `node` too, with their `job`): one event per applied operation with its outcome and caller (`transport`: `local`, `http`, `ui` or `agent`), logged after the operation completes. One more per source is its feed (kind `event`, provenance that source and no `job`): every event frame of every job on the source, each with its own `job`, `channel` and span, spectrum rows excepted. `stream_tail` a feed to see what a radio is doing in one call.
+List the streams: id, kind and provenance.
+
+One is always the node's own `ops` event stream, with provenance source `node` and no `job`. A mix's streams have source `node` too, with their `job`. The `ops` stream holds one event per applied operation, with its outcome and caller (`transport`: `local`, `http`, `ui` or `agent`). It is logged after the operation completes.
+
+One more per source is its feed: kind `event`, provenance that source, and no `job`. It holds every event frame of every job on the source, each with its own `job`, `channel` and span, spectrum rows excepted. `stream_tail` a feed to see what a radio is doing in one call.
 
 JSON: `{"op":"stream_list"}`
 
@@ -654,11 +1281,23 @@ JSON: `{"op":"graph_put","job":"<id>","graph":{"id":"<id>","nodes":[{"id":"<node
 
 CLI: `zeta graph put --job <id> --file graph.json`
 
-Fetch the current graph with `graph get`, edit it, and put it back; stage kinds and their params are listed under Stage kinds below and by `schema`. A put that changes only a demodulator's `squelch`/`squelch_db`, its guard's `guard_hz`/`guard_db`/`channel_hz`, its audio (`denoise`, `audio_lowpass_hz`, `deemphasis_us`, `wfm_demod`'s `stereo`), the channel node's `wide_hz` (or `deviation_hz`/`sideband`) keeps the job re-expandable: a later capture change (another rate after a restart) re-expands it with those values carried. Any other change launches the graph as stored from then on.
+Fetch the current graph with `graph get`, edit it, and put it back. Stage kinds and their params are listed under Stage kinds below, and by `schema`.
+
+Some puts keep the job re-expandable: a later capture change (another rate after a restart) re-expands it, with the new values carried. Those are the puts that change only these:
+- a demodulator's `squelch`/`squelch_db`;
+- its guard's `guard_hz`/`guard_db`/`channel_hz`;
+- its audio: `denoise`, `audio_lowpass_hz`, `deemphasis_us`, `wfm_demod`'s `stereo`;
+- the channel node's `wide_hz` (or `deviation_hz`/`sideband`).
+
+Any other change launches the graph as stored from then on.
 
 ### graph_start
 
-Start a job from a graph whose first node has no inputs (`capture_in`, `stream_in`, `mix`): the record's kind is `graph`, its source `node`, its band the first `capture_in`'s first capture's (0/0 without one, so the page can place it), and it takes no lease and tunes nothing. A first node that takes input, and a node with an unfed input (no edge into it), are refused (`other`, naming the node); a `capture_in` whose capture is not in the store is `unknown` naming `captures[<i>]`. It launches the graph as stored (as after a `graph_put`); it is persisted and resumed like any job, after the jobs on a radio, and a `capture_in` job whose capture was expired since fails `capture <id> not found`. It has no band to retune. The result is the job's id, as `job_start` answers.
+Start a job from a graph whose first node has no inputs: `capture_in`, `stream_in` or `mix`. The record's kind is `graph`, and its source `node`. Its band is the first `capture_in`'s first capture's, or 0/0 without one, so the page can place it. It takes no lease, and tunes nothing.
+
+A first node that takes input is refused, and so is a node with an unfed input (no edge into it): `other`, naming the node. A `capture_in` whose capture is not in the store is `unknown`, naming `captures[<i>]`.
+
+It launches the graph as stored, as after a `graph_put`. It is persisted and resumed like any job, after the jobs on a radio. A `capture_in` job whose capture was expired since fails `capture <id> not found`. It has no band to retune. The result is the job's id, as `job_start` answers.
 
 - graph: object (Graph: id, nodes[Node: id, kind, params], edges[Edge: from, to, kind])
 
@@ -668,7 +1307,33 @@ CLI: `zeta graph start --file graph.json`
 
 ### bits_start
 
-Work a capture's bits: takes every capture of the named capture's `set`, in time order, and starts `capture_in → resample → <demod> → clock_recover → slicer → bit_view` from the named capture's feature record, each `null` taken from the features (`modulation`, one of `fsk`, `psk` and `ook`, from the layer-1 label: `fsk` and `fm` give `fsk`, `psk` and `ook` themselves; `symbol_rate_baud` and `order` from the record, `order` 2 when it has none; fsk takes 2 or 4, psk 2, 4 or 8, ook 2). The capture is resampled to about 8 samples per symbol for fsk and ook, and for psk to the smallest multiple of 4 times the baud that also covers a carrier offset of 2000 Hz (the coarse estimate is unambiguous only within the rate over twice the order), moved to a rate the resampler serves exactly. A signal off the capture's centre whose recorded band reaches past the resampler's passband (its offset plus half its `bandwidth_hz` over 0.45 times that rate) is shifted to its recorded `center_hz` first, unless layer 1 labels the capture `noise`: `capture_in → channel [→ resample] → <demod> → ...`, the `channel` stage at the measured centre with the measured bandwidth × 1.25 (at least 4 × the baud, at most what the capture holds about that centre: its rate less twice the shift) and an output rate the capture rate over a whole divisor (the resampler follows unless that is already the chain rate). 4-fsk and ook take the `early_late` clock; fsk's demodulator is given the record's measured `tone_spacing_hz` (it tracks the tones itself when the record has none); `capture_in` loops, paced, with a 500 ms pause between passes, and the job runs until stopped. Refused with `other`: a field neither the request nor the features give (`no symbol rate measured; give symbol_rate_baud`, `no modulation measured (label <x>); give modulation`), a rate the capture cannot hold (`symbol_rate_baud <r> needs <n> Hz; the capture holds <rate> Hz`, 4 samples per symbol at least; a rate of 0 is `symbol_rate_baud: at least 1`), a measured centre the capture holds under 4 × the baud about (`the measured centre <c> Hz leaves <room> Hz of the capture <lo>..=<hi> Hz about it, under the <floor> Hz the chain needs (4 x <baud> Bd)`), and a set whose captures differ in rate or centre (`capture <id>: <rate> Hz differs from <first>'s <rate> Hz`); an unknown `capture` is `unknown`. The record's kind is `bits`, its source `node`, its band the capture's, `job_context.bits` the plan (`captures`, `modulation`, `symbol_rate_baud`, `order`, `tone_spacing_hz`, `rate_hz`, `center_hz` the centre the chain runs on and `shift_hz` its offset from the capture's, `bandwidth_hz`, `padded_bandwidth_hz` the channel band uncut and `clamped` whether it was cut to the capture, and `channel_rate_hz`, `null` (and `padded_bandwidth_hz` `null`) when the chain does not shift); the slicer's `bits` events are on `job_context.slicer.stream` and `bit_view`'s latest hypotheses in `job_context.bit_view`. Change a running chain with `graph_get`, edit, `graph_put`. The result is the job's id, as `job_start` answers; one-shot `--then-tail` tails the `bits` events. The agent's own `bits_start` jobs count as jobs it started.
+Work a capture's bits. It takes every capture of the named capture's `set`, in time order, and starts `capture_in → resample → <demod> → clock_recover → slicer → bit_view`. The chain comes from the named capture's feature record, and each `null` is taken from the features:
+- `modulation` is one of `fsk`, `psk` and `ook`, from the layer-1 label: `fsk` and `fm` give `fsk`, and `psk` and `ook` give themselves.
+- `symbol_rate_baud` and `order` come from the record. `order` is 2 when it has none: fsk takes 2 or 4, psk 2, 4 or 8, and ook 2.
+
+The capture is resampled to about 8 samples per symbol for fsk and ook. For psk it is resampled to the smallest multiple of 4 times the baud that also covers a carrier offset of 2000 Hz. The coarse estimate is unambiguous only within the rate over twice the order. The rate is moved to one the resampler serves exactly.
+
+A signal off the capture's centre can have a recorded band reaching past the resampler's passband. That is its offset plus half its `bandwidth_hz`, over 0.45 times that rate. It is then shifted to its recorded `center_hz` first, unless layer 1 labels the capture `noise`. The chain is then `capture_in → channel [→ resample] → <demod> → ...`.
+
+The `channel` stage sits at the measured centre, with the measured bandwidth × 1.25. That is at least 4 × the baud, and at most what the capture holds about that centre: its rate less twice the shift. Its output rate is the capture rate over a whole divisor, and the resampler follows unless that is already the chain rate.
+
+4-fsk and ook take the `early_late` clock. fsk's demodulator is given the record's measured `tone_spacing_hz`, and tracks the tones itself when the record has none. `capture_in` loops, paced, with a 500 ms pause between passes, and the job runs until stopped.
+
+These are refused with `other`:
+- a field neither the request nor the features give: `no symbol rate measured; give symbol_rate_baud`, `no modulation measured (label <x>); give modulation`;
+- a rate the capture cannot hold, at least 4 samples per symbol: `symbol_rate_baud <r> needs <n> Hz; the capture holds <rate> Hz`. A rate of 0 is `symbol_rate_baud: at least 1`.
+- a measured centre the capture holds under 4 × the baud about: `the measured centre <c> Hz leaves <room> Hz of the capture <lo>..=<hi> Hz about it, under the <floor> Hz the chain needs (4 x <baud> Bd)`;
+- a set whose captures differ in rate or centre: `capture <id>: <rate> Hz differs from <first>'s <rate> Hz`.
+
+An unknown `capture` is `unknown`.
+
+The record's kind is `bits`, its source `node`, and its band the capture's. `job_context.bits` is the plan:
+- `captures`, `modulation`, `symbol_rate_baud`, `order`, `tone_spacing_hz`, `rate_hz` and `bandwidth_hz`;
+- `center_hz`, the centre the chain runs on, and `shift_hz`, its offset from the capture's;
+- `padded_bandwidth_hz`, the channel band uncut, and `clamped`, whether it was cut to the capture;
+- `channel_rate_hz`. It is `null`, and `padded_bandwidth_hz` `null` too, when the chain does not shift.
+
+The slicer's `bits` events are on `job_context.slicer.stream`, and `bit_view`'s latest hypotheses in `job_context.bit_view`. Change a running chain with `graph_get`, edit, `graph_put`. The result is the job's id, as `job_start` answers. One-shot `--then-tail` tails the `bits` events. The agent's own `bits_start` jobs count as jobs it started.
 
 - capture: string
 - modulation: string or null
@@ -681,7 +1346,24 @@ CLI: `zeta bits start --capture <id> [--modulation fsk|psk|ook] [--symbol-rate-b
 
 ### capture_decode
 
-Replay a stored IQ capture into a decoder mode's graph: check a decoder against a recording, or compare two handlers on the same one. The whole set of `capture` is replayed, once and paced in real time, each capture in start order, into the mode row `kind` expanded for the capture's centre, width and sample rate (no channel bank) behind a `capture_in` node. The job is leaseless: it holds no lease, tunes no radio and its record's source is `node`; its kind is the mode's id, its band the first capture's, `handler` and `handler_named` as `job_start` writes them, its `replay` field the capture named, and `job_context.replay` gives `capture`, `captures` (the set's ids by start time), `source` (the radio that recorded it), `start_ns` (the first capture's start) and `end_ns` (the last one's end). Every decoded event (each event a decoder gives in the mode's envelope) carries `replay: <capture>`, and its events carry the recording's own times (`t_ns`) and go only to the `replay` feed (the event feed of the source `replay`, which no radio may be named), never to a radio's feed or `events.log`. It ends `stopped` once the set has played and the decoder has drained, and never resumes. A job attached to it (`job_attach`) is a replay too: its `replay` is its input's, its events go only to the `replay` feed, no transcript of it reaches `transcripts.log`, no mix reads it, and it never resumes. The result is the job's id, as `job_start` answers.  Refused, nothing started: an unknown `capture` is `unknown`, naming the known ones; a `kind` that is no mode row is `<kind> has no handlers`; a handler that is not ready or lacks packets when asked is refused as by `job_start` (`<mode>: handler <id> is unavailable: <reason>`, `<mode>: handler <id> outputs no packet`, `no_handler`); a mode the recording cannot hold is refused by its expansion (`out_of_range` on `bandwidth_hz` for a band narrower than the mode's handler needs, or wider than its channel rate), and one whose band meets none of the mode's `band.range_hz` is `<kind> works <lo>–<hi>[, …] MHz; the recording is <lo>–<hi> MHz` (a recording cannot be moved); and a replay of the same recording (any capture of its set), mode and handler while one runs is a `duplicate` naming the capture asked for: `capture <id> is already replaying as <kind> via <handler>: job <job>`.
+Replay a stored IQ capture into a decoder mode's graph: check a decoder against a recording, or compare two handlers on the same one. The whole set of `capture` is replayed once, paced in real time, each capture in start order. It goes into the mode row `kind`, expanded for the capture's centre, width and sample rate (no channel bank), behind a `capture_in` node.
+
+The job is leaseless: it holds no lease, tunes no radio, and its record's source is `node`. Its kind is the mode's id and its band the first capture's. `handler` and `handler_named` are as `job_start` writes them, and its `replay` field is the capture named. `job_context.replay` gives these:
+- `capture`, and `captures`, the set's ids by start time;
+- `source`, the radio that recorded it;
+- `start_ns`, the first capture's start, and `end_ns`, the last one's end.
+
+Every decoded event (each event a decoder gives in the mode's envelope) carries `replay: <capture>`, and the recording's own times (`t_ns`). Its events go only to the `replay` feed, never to a radio's feed or `events.log`. That is the event feed of the source `replay`, a name no radio can take. The job ends `stopped` once the set has played and the decoder has drained, and never resumes.
+
+A job attached to it (`job_attach`) is a replay too. Its `replay` is its input's, and its events go only to the `replay` feed. No transcript of it reaches `transcripts.log`, no mix reads it, and it never resumes. The result is the job's id, as `job_start` answers.
+
+These are refused, with nothing started:
+- an unknown `capture` is `unknown`, naming the known ones;
+- a `kind` that is no mode row is `<kind> has no handlers`;
+- a handler that is not ready, or lacks packets when asked, is refused as by `job_start`: `<mode>: handler <id> is unavailable: <reason>`, `<mode>: handler <id> outputs no packet`, `no_handler`;
+- a mode the recording cannot hold is refused by its expansion. That is `out_of_range` on `bandwidth_hz`, for a band narrower than the mode's handler needs, or wider than its channel rate.
+- a mode whose band meets none of its `band.range_hz` is `<kind> works <lo>–<hi>[, …] MHz; the recording is <lo>–<hi> MHz`. A recording cannot be moved.
+- a replay of the same recording (any capture of its set), mode and handler while one runs is a `duplicate`. It names the capture asked for: `capture <id> is already replaying as <kind> via <handler>: job <job>`.
 
 - capture: string; an id from `capture list`: its whole set is replayed, from the first capture
 - kind: string; a mode row's id (`modes list`), not a built-in job kind
@@ -704,11 +1386,29 @@ JSON: `{"op":"knowledge_lookup","region":"AU","center_hz":144800000,"bandwidth_h
 
 CLI: `zeta knowledge lookup --region AU --center-hz 144800000 --bandwidth-hz 12500`
 
-Three providers answer: the built-in seed signatures; `catalogue`, the 594-signal iNTERCEPT catalogue (Apache-2.0; one signature per frequency range of each signal overlapping the band, `bandwidth_hz` its widest bandwidth, `modulation` the first it lists); and `learned`, the operator's accepted signatures (`signature_accept`) whose band overlaps, with `tier: learned`. Every signature also carries `order`, `tone_spacing_hz`, `burst` (`duty`, `burst_ms`, `period_ms`), `sync` (the framing's sync word, hex), `encoding`, `crc`, `confidence` and `tier`, each `null` for the seed and the catalogue (and for what a learned record lacks: a features-only one has no `sync`, `encoding`, `crc` or `decoder`). A learned signature is the operator's own description of a signal heard before, not a decode: `classify` and `identify` label a later match `learned <name>` (layer 2, confidence the record's times its score), which is consistent with that signal, never proof of it. A signature's `decoder` is the id of the mode (`modes_list`) that proves it, the `kind` to start on the band to decode it; `null` means no mode row proves it yet. `classify` runs only the modes with a quick attempt (APRS, POCSAG, ACARS, RDS, AIS, and frame rows with `identify.quick: frame`) as decode-to-identify. The built-in three have no allocations. With `--knowledge-acma` a fourth provider, `acma`, answers: the register's plan services and assignments overlapping the band, each with licensee, site, distance and bearing from the station, power, role, the decoded emission designator and `reach` (whether a signal from that site can plausibly arrive here). It needs the station (`station set`): without one it gives no distances. One register lookup gives the rows, the reach and the answer's `status` and `as_of` (the register data's date): `status` is `ok` (every register query answered, so no assignment means nothing is licensed there), `partial` (`failed` names each register query that failed and why; with `candidates` among them the licences could not be listed, which is not "nothing licensed") or `unreachable` with its `reason` (no allocations at all, which says nothing about the band); `status` and `as_of` are `null` when no provider describes the band.
+Three providers answer:
+- the built-in seed signatures;
+- `catalogue`, the 594-signal iNTERCEPT catalogue (Apache-2.0). It gives one signature per frequency range of each signal overlapping the band. Its `bandwidth_hz` is the signal's widest bandwidth, and `modulation` the first it lists.
+- `learned`: the operator's accepted signatures (`signature_accept`) whose band overlaps, with `tier: learned`.
+
+Every signature also carries `order`, `tone_spacing_hz`, `burst` (`duty`, `burst_ms`, `period_ms`), `sync` (the framing's sync word, hex), `encoding`, `crc`, `confidence` and `tier`. Each is `null` for the seed and the catalogue. So is what a learned record lacks: a features-only one has no `sync`, `encoding`, `crc` or `decoder`.
+
+A learned signature is the operator's own description of a signal heard before, not a decode. `classify` and `identify` label a later match `learned <name>`, at layer 2, with confidence the record's times its score. That is consistent with that signal, never proof of it.
+
+A signature's `decoder` is the id of the mode (`modes_list`) that proves it: the `kind` to start on the band to decode it. `null` means no mode row proves it yet. `classify` runs only the modes with a quick attempt as decode-to-identify: APRS, POCSAG, ACARS, RDS, AIS, and frame rows with `identify.quick: frame`.
+
+The built-in three have no allocations. With `--knowledge-acma` a fourth provider, `acma`, answers with the register's plan services and assignments overlapping the band. Each has licensee, site, distance and bearing from the station, power, role, the decoded emission designator and `reach`. `reach` says whether a signal from that site can plausibly arrive here. It needs the station (`station set`): without one it gives no distances.
+
+One register lookup gives the rows, the reach, and the answer's `status` and `as_of` (the register data's date). `status` is one of these:
+- `ok`: every register query answered, so no assignment means nothing is licensed there;
+- `partial`: `failed` names each register query that failed, and why. With `candidates` among them, the licences could not be listed, which is not "nothing licensed".
+- `unreachable`, with its `reason`: no allocations at all, which says nothing about the band.
+
+`status` and `as_of` are `null` when no provider describes the band.
 
 ### origin_lookup
 
-The licensed transmitters a signal may come from, scored against the band and modulation, seen from the source's vantage. Give `job`, or `source`, `center_hz` and `bandwidth_hz`, never both. By job: the band is the job's (a `bits` job's is its capture's, the capture's source the vantage), `modulation` `null` is read from the job (a decoder row's labels, a demodulator's kind, a `bits` chain's demodulator); the answer is published as one `origin` event on the job's event stream and kept as `job_context.origins`. By band: returned only, `modulation` `null` is unknown. A `mix`, `spectrum` or `scan` job has no band.
+The licensed transmitters a signal can come from, scored against the band and modulation, seen from the source's vantage. Give `job`, or `source`, `center_hz` and `bandwidth_hz`, never both.
 
 - job: string or null; an id from `job list`
 - source: string or null; an id from `source list`
@@ -720,7 +1420,61 @@ JSON: `{"op":"origin_lookup","job":"<id>","source":null,"center_hz":null,"bandwi
 
 CLI: `zeta origin lookup --job ID | --source S --center-hz N --bandwidth-hz N [--modulation fm,fsk]`
 
-Which licensed transmitters a signal may come from. Two forms, never both: `job` alone, or `source`, `center_hz` and `bandwidth_hz` together (anything else is refused `origin_lookup: give job, or source, center_hz and bandwidth_hz`). By job: the band is the job's (an attached job's is its input's; a `bits` job's is its capture's, from the capture's source), and `modulation: null` is read from the job: a decoder row's `modulation` labels (`modes_list`), a demodulator's kind (`fm_demod` reads `fm`, `am_demod` `am`, `ssb_demod` `ssb`, `wfm_demod` `wfm`), a `bits` chain's demodulator (`fsk`, `psk`, `ook`), else none. The answer is also published as one `origin` event on the job's event stream (so on its source's feed and in `events.log`) and kept as `job_context.origins` (the last answer only); a `bits` job's `origin` event stays on the job's own stream, not on a radio's feed or in `events.log`. A `mix`, `spectrum` or `scan` job has no band and is refused naming the kind. By band: a band of no width is refused (`origin_lookup: a band of no width`), the answer is returned only, nothing is published or kept, and `modulation: null` reads as unknown; the op never measures, so run `classify` on the band to score against a measurement. The answer: `origins`, at most 50 lit sites best first, each `{allocation, score, agree, terms, confirmed, heard}`: `allocation` the register row as `knowledge_lookup` gives it; `score` 0..1, the sum of `terms` (`width` 0.4 when the row's width is 0.5-1.5 times the band's, 0.2 within 0.25-4, 0.1 for a row with no width, each scaled by how far inside the band the row's centre sits: in full on the band's centre, falling to 0 for a row that only overlaps the band's edge, so the on-channel site scores above its neighbours; `modulation` 0.4 when the designator fits a label, 0 when it disagrees, 0.2 unknown; `reach` 0.2 at the station falling linearly to 0.1 at the reach limit, so the nearer of two otherwise equal sites scores higher, 0 beyond, 0.1 with no distance), 1 once `confirmed` by a decoded identity; `agree` `fits`, `disagrees` or `unknown` (no designator, or no label). `from` is where the query was made from: `{lat, lon, kind: station}` for a local radio or a recording, and for a remote source (a KiwiSDR) with a `position` (`source_list`) `{lat, lon, kind: source, source}`: the rows are cut to the reach around that receiver and the distances and bearings are from it, not the station. `from` is `null` with `from_note` saying why (`no station set`, or `remote source without a position`: no reach cut, the rows nearest in frequency across the region). `providers` names the providers asked, `register_rows` the rows the register returned (`null` with no register attached), `receivers` and `plans` the rows seen and not scored, and `register_status` the status of the register answer the origins were scored from (`{state, reason, failed}`: `ok`, `partial` naming the failed register queries, or `unreachable` with the reason; `null` when no provider describes the band, and in an answer kept before it was carried). The `origin` event carries the answer's fields with `job` and a `summary`: `<n> sites on <MHz> MHz: <licensee>, <site> <d> km <agree> <score>; ...`, or, with no site lit, `register unreachable: <reason>`, `register could not list licences: <reason>; partial answer: <query>, ... failed` (its `candidates` query failed), `no licensed transmitter on <MHz> MHz`, `register gave no rows`, `no register provider`. A job whose mode row declares `subject.identity` (`aprs_decode`: `src` against the `callsign`, the SSID stripped) confirms a lit site itself: when one of its events carries a callsign equal to a kept origin's (trimmed, case ignored), that origin gets `confirmed` `{field, value}` and score 1, `job_context.origins` is updated and the `origin` event is published again with `summary` `confirmed <value>: <licensee>, <site>`; a callsign matching no origin changes nothing (many stations share a channel), and only origins already kept are matched, so look the job up first. `heard` is `null` or `{last_ns, grade}` and is set only for a job whose mode row declares `subject.station` (`vdl2_decode`: a ground station's own frames, named by `icao`, and any other frame's `dst` names the station it is sent to; `acars_decode`: an uplink is a station's own frame, anonymous `*`). `grade` is `from` when any station's own frame was heard on the channel, else `to` (an aircraft heard here is talking to a station of that address). A heard site means the register's transmitter is on air on this channel, or an aircraft heard here is talking to a station of that address; the site is consistent; which co-sited transmitter it is stays unknown; it is still not `confirmed`, and the score is never changed by it. `from` is stronger evidence than `to`: the station itself was received, not only an aircraft addressing it. The answer and the `origin` event also carry `stations`, the job's tally `{key: {from, to, first_ns, last_ns}}` (frames the station sent, frames addressed to it; `last_ns` is stream time, the wall time on a live radio), and the `summary` then reads like `2 ground stations on <MHz> MHz: <key> heard <n> frames, <key> addressed by <n> frames; <sites>`; the anonymous station `*` (a row whose uplinks carry no station identity, ACARS) reads `uplinks heard <n> frames`, and a count of one reads `1 frame`. The tally is flushed at the run's end and seeded at launch, so a restart continues the counts. The same tally is kept as `job_context.stations`, written at once on a new station or a station's first own frame and otherwise about once a minute, whether or not a lookup has run, and a fresh `origin_lookup` with `job` answers `heard` and `stations` at once; the band form has no job and reports neither. A lit site is a hypothesis, not an identification: report it as "consistent with Example Water Authority at Example Hill", never "it is", unless `confirmed`.
+Anything but the two forms is refused: `origin_lookup: give job, or source, center_hz and bandwidth_hz`.
+
+By job, the band is the job's. An attached job's is its input's, and a `bits` job's is its capture's, seen from the capture's source. `modulation: null` is read from the job:
+- a decoder row's `modulation` labels (`modes_list`);
+- a demodulator's kind: `fm_demod` reads `fm`, `am_demod` `am`, `ssb_demod` `ssb`, `wfm_demod` `wfm`;
+- a `bits` chain's demodulator (`fsk`, `psk`, `ook`);
+- else none.
+
+The answer is also published as one `origin` event on the job's event stream, so on its source's feed and in `events.log`. It is kept as `job_context.origins`, the last answer only. A `bits` job's `origin` event stays on the job's own stream, not on a radio's feed or in `events.log`. A `mix`, `spectrum` or `scan` job has no band, and is refused naming the kind.
+
+By band, a band of no width is refused (`origin_lookup: a band of no width`). The answer is returned only: nothing is published or kept, and `modulation: null` reads as unknown. The op never measures, so run `classify` on the band to score against a measurement.
+
+The answer's `origins` holds at most 50 lit sites, best first, each `{allocation, score, agree, terms, confirmed, heard}`:
+- `allocation`: the register row, as `knowledge_lookup` gives it;
+- `score`: 0..1, the sum of `terms`, or 1 once `confirmed` by a decoded identity;
+- `agree`: `fits`, `disagrees` or `unknown` (no designator, or no label).
+
+The `terms`:
+
+| Term | Score |
+|---|---|
+| `width` | 0.4 when the row's width is 0.5-1.5 times the band's, 0.2 within 0.25-4, and 0.1 for a row with no width. Each is scaled by how far inside the band the row's centre sits: in full on the band's centre, falling to 0 for a row that only overlaps the band's edge. So the on-channel site scores above its neighbours. |
+| `modulation` | 0.4 when the designator fits a label, 0 when it disagrees, 0.2 unknown. |
+| `reach` | 0.2 at the station, falling linearly to 0.1 at the reach limit, and 0 beyond; 0.1 with no distance. So the nearer of two otherwise equal sites scores higher. |
+
+`from` is where the query was made from. It is `{lat, lon, kind: station}` for a local radio or a recording. For a remote source (a KiwiSDR) with a `position` (`source_list`), it is `{lat, lon, kind: source, source}`. The rows are then cut to the reach around that receiver, and the distances and bearings are from it, not the station. `from` is `null` with `from_note` saying why: `no station set`, or `remote source without a position`. There is then no reach cut: the rows are the nearest in frequency across the region.
+
+The answer also has:
+- `providers`: the providers asked;
+- `register_rows`: the rows the register returned, `null` with no register attached;
+- `receivers` and `plans`: the rows seen and not scored;
+- `register_status`: the status of the register answer the origins were scored from, `{state, reason, failed}`. It is `ok`, `partial` naming the failed register queries, or `unreachable` with the reason. It is `null` when no provider describes the band, and in an answer kept before it was carried.
+
+The `origin` event carries the answer's fields, with `job` and a `summary`. The summary reads `<n> sites on <MHz> MHz: <licensee>, <site> <d> km <agree> <score>; ...`. With no site lit, it is one of these:
+- `register unreachable: <reason>`;
+- `register could not list licences: <reason>; partial answer: <query>, ... failed`, when its `candidates` query failed;
+- `no licensed transmitter on <MHz> MHz`;
+- `register gave no rows`;
+- `no register provider`.
+
+A job whose mode row declares `subject.identity` confirms a lit site itself: `aprs_decode` matches `src` against the `callsign`, the SSID stripped. One of its events can carry a callsign equal to a kept origin's, trimmed and case ignored. That origin then gets `confirmed` `{field, value}` and score 1, and `job_context.origins` is updated. The `origin` event is published again, with `summary` `confirmed <value>: <licensee>, <site>`. A callsign matching no origin changes nothing, as many stations share a channel. Only origins already kept are matched, so look the job up first.
+
+`heard` is `null` or `{last_ns, grade}`. It is set only for a job whose mode row declares `subject.station`:
+- `vdl2_decode`: a ground station's own frames, named by `icao`; any other frame's `dst` names the station it is sent to.
+- `acars_decode`: an uplink is a station's own frame, anonymous `*`.
+
+`grade` is `from` when any station's own frame was heard on the channel. Else it is `to`: an aircraft heard here is talking to a station of that address.
+
+A heard site means the register's transmitter is on air on this channel. Or it means an aircraft heard here is talking to a station of that address. The site is consistent, but which co-sited transmitter it is stays unknown. It is still not `confirmed`, and the score is never changed by it. `from` is stronger evidence than `to`: the station itself was received, not only an aircraft addressing it.
+
+The answer and the `origin` event also carry `stations`, the job's tally: `{key: {from, to, first_ns, last_ns}}`. It counts the frames the station sent, and the frames addressed to it; `last_ns` is stream time, the wall time on a live radio. The `summary` then reads like `2 ground stations on <MHz> MHz: <key> heard <n> frames, <key> addressed by <n> frames; <sites>`. The anonymous station `*` (a row whose uplinks carry no station identity, ACARS) reads `uplinks heard <n> frames`. A count of one reads `1 frame`.
+
+The tally is flushed at the run's end and seeded at launch, so a restart continues the counts. The same tally is kept as `job_context.stations`. It is written at once on a new station, or on a station's first own frame. Otherwise it is written about once a minute, whether or not a lookup has run. So a fresh `origin_lookup` with `job` answers `heard` and `stations` at once. The band form has no job, and reports neither.
+
+A lit site is a hypothesis, not an identification. Report it as "consistent with Example Water Authority at Example Hill", never "it is", unless `confirmed`.
 
 ### register_site
 
@@ -733,7 +1487,17 @@ JSON: `{"op":"register_site","provider":"acma","site_id":"<id>"}`
 
 CLI: `zeta register site <provider> <site_id>`
 
-The answer holds `provider`, `site_id`, `channels` by frequency (each `channel` (`center_hz`, `bandwidth_hz`, `role` `tx` or `rx`, `emission` as the register stores it), `licence_no` and `licensee`, `null` where the register holds none) and `as_of` (the register's data date). It reads the register live, every call, so it costs a register lookup and needs the register attached (`--knowledge-acma`, provider `acma`). `site_id` is an allocation's `site_id` (from `knowledge_lookup`, `origin_lookup`, or a register answer's candidate `site.id`); never invent one. An empty `channels` means the register holds nothing at that id, not that the register failed. A provider the node does not have is `unknown` (field `provider`, `known` listing the registers it has); an id that is not a register id (1-64 letters, digits, `/`, `_`, `.` or `-`) is `other` beginning `site_id:`, refused before the register is asked; a register that fails or does not answer is `other` beginning `register_site: <provider>:` with the reason: report it as the register being unreachable, never as an empty site.
+The answer holds these:
+- `provider` and `site_id`;
+- `channels`, by frequency. Each has a `channel`, `licence_no` and `licensee`, `null` where the register holds none. The `channel` holds `center_hz`, `bandwidth_hz`, `role` (`tx` or `rx`) and `emission`, as the register stores it.
+- `as_of`: the register's data date.
+
+It reads the register live, every call, so it costs a register lookup. It needs the register attached: `--knowledge-acma`, provider `acma`. `site_id` is an allocation's `site_id`, from `knowledge_lookup`, `origin_lookup`, or a register answer's candidate `site.id`; never invent one. An empty `channels` means the register holds nothing at that id, not that the register failed.
+
+These are refused:
+- a provider the node does not have is `unknown`: field `provider`, with `known` listing the registers it has;
+- an id that is not a register id (1-64 letters, digits, `/`, `_`, `.` or `-`) is `other`, beginning `site_id:`. It is refused before the register is asked.
+- a register that fails or does not answer is `other`, beginning `register_site: <provider>:` with the reason. Report it as the register being unreachable, never as an empty site.
 
 ### channel_plans
 
@@ -743,11 +1507,16 @@ JSON: `{"op":"channel_plans"}`
 
 CLI: `zeta plans [--plan ID]`
 
-`channel_plans` lists the channel plans the node knows (`uhf_cb_au`: Australian UHF CB, 80 channels, two rasters 12.5 kHz apart; `acars_vhf`: the seven VHF ACARS channels, 130.025-131.825 MHz, 10 kHz each; `ais_vhf`: the two AIS channels, 161.975 and 162.025 MHz, 25 kHz each). Name a channel by its number to the user ("ch20") and start jobs at its `center_hz` with the plan's `bandwidth_hz`.
+The plans:
+- `uhf_cb_au`: Australian UHF CB, 80 channels, two rasters 12.5 kHz apart;
+- `acars_vhf`: the seven VHF ACARS channels, 130.025-131.825 MHz, 10 kHz each;
+- `ais_vhf`: the two AIS channels, 161.975 and 162.025 MHz, 25 kHz each.
+
+Name a channel by its number to the user ("ch20"). Start jobs at its `center_hz`, with the plan's `bandwidth_hz`.
 
 ### modes_list
 
-The decoder modes the node knows, one row each (`modes/*.json` built in, then the operator's `--modes-dir`), sorted by id, narrowed to `family` and `state` when given (`null` for any).
+The decoder modes the node knows, one row each: `modes/*.json` built in, then the operator's `--modes-dir`. They are sorted by id, and narrowed to `family`, `state` and `role` when given (`null` for any). A request without `role` reads as `null`.
 
 - family: string or null
 - state: string or null
@@ -757,9 +1526,78 @@ JSON: `{"op":"modes_list","family":null,"state":null,"role":null}`
 
 CLI: `zeta modes list [--family F] [--state S] [--role decoder|demodulator]`
 
-The decoder modes the node knows, one row each: `id` (the `kind` a decoder job starts with), `name`, `label` (the row's short label: the layer-2 label its proof produces, `RDS`, `APRS`; a demodulator row's is its layer-1 label, `wfm`; `""` from an older node), `builtin` (for a demodulator row the built-in kind it runs, `wfm_demod` for the built-in row and every variant of it, which a riding row's `rides.with` names; `null` for a decoder row), `family`, `band` (`bandwidth_hz` the decoder expects, well-known `centers_hz`, `min_hz` the narrowest band it accepts or `null`, `range_hz` where identify and classify try it, one span `[lo, hi]` or a list of spans `[[lo, hi], ...]` (a row of one span is always written `[lo, hi]`), or `null` for anywhere), `modulation` (the layer-1 labels it presents as), `decoder_kind` (`graph`, run in-process, `program`, an external decoder, `frame`, an in-process frame chain, or `builtin`, a demodulator the node runs itself; `null` for a row with no decoder of its own, which only a handler file's entry runs), `file` (`modes/<id>.json` for a built-in row, the path for an operator row), `program`, `checked` (UNIX seconds at which `zeta modes check` last passed the row on this host with every handler found; `null` if never, or for a graph or frame row with no handlers), `subject` (the event field naming what events are about, its table columns and how the page folds it; `null` for none), `role` (`decoder`, or `demodulator` for a built-in `fm_demod`, `wfm_demod`, `am_demod` or `ssb_demod` row, which carries no decoder and a `width_rule`), and `state` ready|broken|unavailable with `reason` (`null` when ready). `modes_list`'s `role` narrows to one role (`null` for both; a request without it reads as `null`). A broken row's `file` is the file to fix and its `reason` names the field (`<field>: <error>`); an unavailable one names the program it lacks. A ready row may list `missing`: the optional programs it runs without, each `<program>: missing (<hint>; <url>) — <what is lost>` (`voice silent` for a vocoder), `[]` when it lacks none. `outputs` lists the stream kinds a job of the row emits (`event`, `audio`, `packet`; a row listing `audio` gets play and Transcribe on the page, and `job_attach` may attach `transcribe` to its job; a row listing `packet` publishes each frame it decodes as a packet beside its event (an AX.25 frame for `aprs_decode`, the frame's bytes for a frame row), the frames a `job_attach` of `packets` captures; a graph row's are its terminal stages', a program row's `event`, a frame row's `event` and `packet`; empty for a broken row). `handlers` lists every handler of the mode, the row's own first (`builtin` for a graph or frame row, named `built-in`; a program row's first program's file name, `dump1090`; no own handler for a row with no decoder of its own), then each handler file's (`--handlers-dir`) by id: each has `id` (what `job_start`'s `handler` and `handler_policy_set` take), `name`, `in_process`, `outputs`, `state` with `reason`, `missing`, `program`, `checked` (a handler file's from `zeta modes check --handler <id>`), `file` and `extra` (the event fields that handler adds beside the row's). `handler` is the one the policy would pick now (`null` when none is ready). With more than one handler the mode's own fields summarise them: `state` is `ready` when any handler is, `program`, `reason` and `missing` describe the handler `handler` names (the row's own when none is ready), `outputs` is the union over the ready handlers (a capture is possible on the mode, not on every job of it: a job's outputs are its own handler's), and `checked` is the row's own. A row with no decoder of its own (`decoder_kind` `null`) is `ready` while one of its handler files' handlers is, and is otherwise `unavailable` with `reason` `no decoder of its own, and no handler for it is ready` followed by `; <id>: <reason>` for each of its handlers (the missing program, say); its `outputs` are its ready handlers' (`[]` with none), and a start of it always runs, and records, one of them. On the CLI, `zeta handlers list` prints one line per handler of each mode, `<mode> <id> <state> <outputs>`, then `checked=<UNIX seconds>` when a check passed it: this machine's rows and handler files, or with `--node` the serving node's (its programs and checks). `voices` lists the voices a job of the row has beside its main audio stream, each on an audio stream of its own (a DMR row's `slot1` and `slot2`): what `job_attach`'s `stream` may name, and the rows `job_start`'s `audio_policy` applies to; `[]` for a row with one voice. `access` is `'restricted'` on a row whose events carry content a later access control may gate (pager text); such events carry `access: 'restricted'`. `rides` is `{with, stream}` on a decoder row that can ride with a demodulator (`rds_decode`: `{with: ["wfm_demod"], stream: "iq"}`) and `null` on the rest: `with` names built-in demodulator kinds, each matching the built-in row and every operator variant whose `builtin` is that kind; `stream` is `iq`, the demodulator's channelised IQ at its centre, width and rate (`audio` is reserved, and refused until a row needs it). A riding row needs an in-process graph whose root `channel` node has one leaving edge, of kind `iq`; a demodulator row, a program row or any other graph is broken naming `rides`. Its proof answers the demodulator with the row in `choice.job.attach`, a job of it attaches to a running demodulator (`job_attach`), and started by hand it runs as its own job, as before; its handler files never ride. `content` is `'network_traffic'` on a row that carries data-network traffic and `null` on the rest: it says what the row carries, nothing reads it yet, and it is not put on events; a job of such a row has `content` in its `job_context` from launch, and a packet capture of its job records it. `family` (and the `family` filter) is one of `tv`, `broadcast`, `aviation`, `maritime`, `satellite`, `two_way`, `cellular_rail`, `pagers`, `iot`, `weather_science`, `amateur_digital`, `amateur_voice`, `hf_utility`, `general`. On the CLI, `--family` and `--state` narrow the list. `zeta modes check [ID] [--strict] [--handler H]` (local only, not with `--node`) runs each row's test on a node over a synthesised capture and prints `<id>: ok`, `<id>: fail: <reason>` or `<id>: skipped: <reason>` (no test, or the program missing: `--strict` makes that a fail); it exits 0 when no row failed. With `--handler H` it runs the test of each mode that has handler `H` (of `ID` only, when given) by a job of that handler, a handler file's printed and recorded as `<id>@<H>`. A row with no decoder of its own is checked by the handler the policy picks, printed and recorded the same way, and is `<id>: skipped: no decoder of its own and no handler ready` when none is ready.
+Each row has these fields:
 
-Frame rows: a row with `decoder.kind: frame` decodes framed bursts in-process, with no program. Its `decoder` names the demodulator, `demod: {modulation, symbol_rate_baud, order, tone_spacing_hz}` (`modulation` `fsk`, `psk` or `ook`; `order` 2 when left out, 2 or 4 for fsk, 2, 4 or 8 for psk, 2 for ook; `tone_spacing_hz` `null` for the demodulator's own estimate), the `framing` (the `frame_decode` stage's params, under Stage kinds: sync, length, CRC, line code, whitening, bit order) and the `parser` (`opaque`, the default: the frame's bytes as they are). A job of the row runs `channel → resample → <demod> → clock_recover → slicer → frame_decode` on a band no narrower than `band.min_hz` (else `band.bandwidth_hz`) and publishes one event per cut frame (`sync`, `length_bytes`, `bytes` in hex, `crc_ok`, `payload`) under the row's `protocol` and `summary`; `clock_recover`'s `timing` events go on a separate output. With `identify: {proof: field, field: crc_ok, quick: frame}` a CRC-clean frame proves the row: `classify` runs the chain over the span (evidence `frame <n> B, <crc> ok (<ok>/<frames>)`; a framing without a `crc` never proves) and `identify` runs the row as a child job. `quick: frame` is refused on any other row, and a frame row's `quick` is `frame` or `null`. A bad framing leaves the row broken naming `decoder.framing.<field>`. `zeta modes check` checks a frame row over the `framing` synthesiser family (`test: {kind: synth, family: framing, modulation, symbol_rate_baud, deviation_hz, frames, body_bytes, framing, repeat, expect: {crc_ok: true}, within_ms}`).
+| Field | What it holds |
+|---|---|
+| `id` | The `kind` a decoder job starts with. |
+| `name` | The row's name. |
+| `label` | The row's short label: the layer-2 label its proof produces (`RDS`, `APRS`). A demodulator row's is its layer-1 label (`wfm`). `""` from an older node. |
+| `builtin` | For a demodulator row, the built-in kind it runs: `wfm_demod` for the built-in row and every variant of it. A riding row's `rides.with` names it. `null` for a decoder row. |
+| `family` | One of `tv`, `broadcast`, `aviation`, `maritime`, `satellite`, `two_way`, `cellular_rail`, `pagers`, `iot`, `weather_science`, `amateur_digital`, `amateur_voice`, `hf_utility`, `general`. The `family` filter takes the same. |
+| `band` | `bandwidth_hz`, the band the decoder expects; well-known `centers_hz`; `min_hz`, the narrowest band it accepts, or `null`; `range_hz`, where identify and classify try it. `range_hz` is one span `[lo, hi]`, a list of spans `[[lo, hi], ...]`, or `null` for anywhere. A row of one span is always written `[lo, hi]`. |
+| `modulation` | The layer-1 labels it presents as. |
+| `decoder_kind` | `graph` (run in-process), `program` (an external decoder), `frame` (an in-process frame chain) or `builtin` (a demodulator the node runs itself). `null` for a row with no decoder of its own, which only a handler file's entry runs. |
+| `file` | `modes/<id>.json` for a built-in row, the path for an operator row. A broken row's `file` is the file to fix. |
+| `program` | The program a program row runs. |
+| `checked` | UNIX seconds at which `zeta modes check` last passed the row on this host, with every handler found. `null` if never, or for a graph or frame row with no handlers. |
+| `subject` | The event field naming what events are about, its table columns, and how the page folds it. `null` for none. |
+| `role` | `decoder`, or `demodulator` for a built-in `fm_demod`, `wfm_demod`, `am_demod` or `ssb_demod` row. A demodulator row carries no decoder, and a `width_rule`. |
+| `state`, `reason` | `state` is ready, broken or unavailable; `reason` is `null` when ready. A broken row's `reason` names the field (`<field>: <error>`); an unavailable one names the program it lacks. |
+| `missing` | On a ready row: the optional programs it runs without, each `<program>: missing (<hint>; <url>) — <what is lost>` (`voice silent` for a vocoder). `[]` when it lacks none. |
+| `outputs` | The stream kinds a job of the row emits: `event`, `audio`, `packet`. Empty for a broken row. |
+| `handlers` | Every handler of the mode (below). |
+| `handler` | The handler the policy would pick now; `null` when none is ready. |
+| `voices` | The voices a job of the row has beside its main audio stream, each on an audio stream of its own (a DMR row's `slot1` and `slot2`). `[]` for a row with one voice. |
+| `access` | `'restricted'` on a row whose events carry content a later access control can gate (pager text). Such events carry `access: 'restricted'`. |
+| `rides` | `{with, stream}` on a decoder row that can ride with a demodulator, `null` on the rest (below). |
+| `content` | `'network_traffic'` on a row that carries data-network traffic, `null` on the rest (below). |
+
+A row listing `audio` in `outputs` gets play and Transcribe on the page, and `job_attach` can attach `transcribe` to its job. A row listing `packet` publishes each frame it decodes as a packet, beside its event. That is an AX.25 frame for `aprs_decode`, and the frame's bytes for a frame row. Those are the frames a `job_attach` of `packets` captures. A graph row's outputs are its terminal stages'. A program row's are `event`, and a frame row's `event` and `packet`.
+
+`handlers` lists the row's own handler first. That is `builtin` for a graph or frame row, named `built-in`. For a program row it is its first program's file name, such as `dump1090`. A row with no decoder of its own has no own handler. Then come each handler file's handlers (`--handlers-dir`), by id. Each handler has:
+- `id`: what `job_start`'s `handler` and `handler_policy_set` take;
+- `name`, `in_process`, `outputs`, `state` with `reason`, `missing`, `program` and `file`;
+- `checked`: for a handler file's handler, from `zeta modes check --handler <id>`;
+- `extra`: the event fields that handler adds beside the row's.
+
+With more than one handler, the mode's own fields summarise them:
+- `state` is `ready` when any handler is.
+- `program`, `reason` and `missing` describe the handler that `handler` names, or the row's own when none is ready.
+- `outputs` is the union over the ready handlers. A capture is possible on the mode, but not on every job of it: a job's outputs are its own handler's.
+- `checked` is the row's own.
+
+A row with no decoder of its own (`decoder_kind` `null`) is `ready` while one of its handler files' handlers is. Otherwise it is `unavailable`, with `reason` `no decoder of its own, and no handler for it is ready`. Then comes `; <id>: <reason>` for each of its handlers, such as the missing program. Its `outputs` are its ready handlers' (`[]` with none). A start of it always runs, and records, one of them.
+
+`voices` is what `job_attach`'s `stream` can name, and marks the rows that `job_start`'s `audio_policy` applies to.
+
+`rds_decode` has `rides` `{with: ["wfm_demod"], stream: "iq"}`. `with` names built-in demodulator kinds. Each matches the built-in row and every operator variant whose `builtin` is that kind. `stream` is `iq`: the demodulator's channelised IQ at its centre, width and rate. `audio` is reserved, and refused until a row needs it.
+
+A riding row needs an in-process graph whose root `channel` node has one leaving edge, of kind `iq`. A demodulator row, a program row or any other graph is broken, naming `rides`.
+
+A riding row's proof answers the demodulator, with the row in `choice.job.attach`. A job of it attaches to a running demodulator (`job_attach`). Started by hand, it runs as its own job, as before. Its handler files never ride.
+
+`content` says what the row carries. Nothing reads it yet, and it is not put on events. A job of such a row has `content` in its `job_context` from launch, and a packet capture of its job records it.
+
+On the CLI:
+- `--family` and `--state` narrow the list.
+- `zeta handlers list` prints one line per handler of each mode, `<mode> <id> <state> <outputs>`, then `checked=<UNIX seconds>` when a check passed it. It lists this machine's rows and handler files, or with `--node` the serving node's (its programs and checks).
+- `zeta modes check [ID] [--strict] [--handler H]` runs each row's test on a node, over a synthesised capture. It is local only, not with `--node`. It prints `<id>: ok`, `<id>: fail: <reason>` or `<id>: skipped: <reason>`. A row with no test, or with its program missing, is skipped; `--strict` makes that a fail. It exits 0 when no row failed.
+- With `--handler H`, it runs the test of each mode that has handler `H` (of `ID` only, when given), by a job of that handler. A handler file's result is printed and recorded as `<id>@<H>`.
+- A row with no decoder of its own is checked by the handler the policy picks, printed and recorded the same way. It is `<id>: skipped: no decoder of its own and no handler ready` when none is ready.
+
+#### Frame rows
+
+A row with `decoder.kind: frame` decodes framed bursts in-process, with no program. Its `decoder` names these:
+- the demodulator, `demod: {modulation, symbol_rate_baud, order, tone_spacing_hz}`. `modulation` is `fsk`, `psk` or `ook`. `order` is 2 when left out: 2 or 4 for fsk, 2, 4 or 8 for psk, and 2 for ook. `tone_spacing_hz` is `null` for the demodulator's own estimate.
+- the `framing`: the `frame_decode` stage's params (under Stage kinds), that is sync, length, CRC, line code, whitening and bit order;
+- the `parser`: `opaque`, the default, gives the frame's bytes as they are.
+
+A job of the row runs `channel → resample → <demod> → clock_recover → slicer → frame_decode`, on a band no narrower than `band.min_hz` (else `band.bandwidth_hz`). It publishes one event per cut frame (`sync`, `length_bytes`, `bytes` in hex, `crc_ok`, `payload`), under the row's `protocol` and `summary`. `clock_recover`'s `timing` events go on a separate output.
+
+With `identify: {proof: field, field: crc_ok, quick: frame}`, a CRC-clean frame proves the row. `classify` runs the chain over the span, with evidence `frame <n> B, <crc> ok (<ok>/<frames>)`; a framing without a `crc` never proves. `identify` runs the row as a child job. `quick: frame` is refused on any other row, and a frame row's `quick` is `frame` or `null`. A bad framing leaves the row broken, naming `decoder.framing.<field>`.
+
+`zeta modes check` checks a frame row over the `framing` synthesiser family: `test: {kind: synth, family: framing, modulation, symbol_rate_baud, deviation_hz, frames, body_bytes, framing, repeat, expect: {crc_ok: true}, within_ms}`.
 
 ### themes_list
 
@@ -769,21 +1607,61 @@ JSON: `{"op":"themes_list"}`
 
 CLI: `zeta themes list`
 
-The themes the page can use, one row each: `id`, `name`, `description`, `color_scheme` (`dark` or `light`; `null` for a broken theme), `builtin`, `replaces_builtin` (an operator theme with a built-in's id), `file` (`themes/<id>` for a built-in, the folder's path for an operator theme) and `state` ready|broken with `reason` (`null` when ready; a broken theme's `reason` names the field, `<field>: <error>`). A theme is a folder holding `theme.json`, an optional `style.css` and the fonts and images it names. On the CLI, `zeta themes list`.
+Each row has these fields:
+- `id`, `name`, `description` and `builtin`;
+- `color_scheme`: `dark` or `light`, `null` for a broken theme;
+- `replaces_builtin`: an operator theme with a built-in's id;
+- `file`: `themes/<id>` for a built-in, the folder's path for an operator theme;
+- `state`, ready or broken, with `reason`: `null` when ready. A broken theme's `reason` names the field, `<field>: <error>`.
+
+A theme is a folder holding `theme.json`, an optional `style.css`, and the fonts and images it names. On the CLI, `zeta themes list`.
 
 ### set_list
 
-The named sets the node knows (`sets/*.json` built in, then the operator's `--sets-dir`), sorted by id. A set names the jobs of a daily setup by radio role (`radios`: each role with a `note` saying what radio it needs), never by source: each `members` entry is a `job_start` or `plan_start` (`op`) of a `kind` on a role, with a one-line `summary`. A set that does not parse or validate is `broken` with its `reason` (`<field>: <error>`, e.g. `members[0].params.hold_ms: ...`) and never stops the node; an operator set with a built-in's `id` replaces it, and a broken one that meant to is listed as `<id>@<file name>`, the built-in staying in force. A member's kind need not be a ready row here (a set may name a decoder this host lacks). `running` is the set's running instance, `null` when it does not run: `radios` (the source each role runs on), `since_ns`, and one `members` entry per job it started (`id` the member, `job`, `state`: the job's state, `ended` once it no longer runs). An instance none of whose jobs runs reads `null`.
+The named sets the node knows (`sets/*.json` built in, then the operator's `--sets-dir`), sorted by id. A set names the jobs of a daily setup by radio role, never by source. `radios` holds each role, with a `note` saying what radio it needs. Each `members` entry is a `job_start` or `plan_start` (`op`) of a `kind` on a role, with a one-line `summary`.
+
+A set that does not parse or validate is `broken`, with its `reason`: `<field>: <error>`, such as `members[0].params.hold_ms: ...`. It never stops the node. An operator set with a built-in's `id` replaces it. A broken one that meant to is listed as `<id>@<file name>`, and the built-in stays in force. A member's kind need not be a ready row here: a set can name a decoder this host lacks.
+
+`running` is the set's running instance, `null` when it does not run. It holds `radios` (the source each role runs on), `since_ns`, and one `members` entry per job it started. Each entry has `id` (the member), `job`, and `state`: the job's state, `ended` once it no longer runs. An instance none of whose jobs runs reads `null`.
 
 JSON: `{"op":"set_list"}`
 
 CLI: `zeta sets`
 
-Read it before naming a set: set ids, their roles (`radios`, each with a `note` saying what radio it needs) and members come from here, and it only reads. A set that does not load is `broken` and names the field: report it, never work round it. `running` says whether a set runs, on which sources, and each of its jobs' state (`ended` for one stopped or failed since).
+Read it before naming a set: set ids, their roles and members come from here, and it only reads. A set that does not load is `broken`, and names the field: report it, never work round it. `running` says whether a set runs, on which sources, and each of its jobs' state (`ended` for one stopped or failed since).
 
 ### set_start
 
-Start a named set from `set_list`: each member on the source its role is mapped to, as `plan_start` does for one source, under one lease decision per source. In this order: (1) everything is checked first (an unknown `set` or member id is `unknown`; a broken set, a role a chosen member uses left out of `radios` (`radios.<role>: unmapped`), or two roles on one source whose members that source cannot capture at once are `other`; an unknown source is `unknown` on `radios.<role>`; a set that already runs on another mapping is `other`: `set_stop` it first); a role mapped to `null` gets, roles in the file's order, the first source in `source_list` order that `source_free` lists for the band bounding the role's members and no other role of the request names (while the set runs, the source it runs that role on), none being a `conflict` (`source` the first source covering the band, `holders` every covering source's holders, `options` first `radios.<role>: no free source covers <center> Hz ± <half> Hz; busy: <id> (holders [...]), ...`, then `unpin source <id> (source_unpin)` for each pinned one), or `other` with that text when no source covers the band at all; a member whose kind is a mode row that is not ready (`refused` `other`, `<state>: <reason>`), or a kind this node does not know (`refused` `unknown` on `members[<i>].kind`), or a `watch` member whose `params.modes` names a row this node cannot run or one wider than its band (`refused` `other`, `members[<i>].params.modes[<j>]: ...`), is set aside and the rest go on (a role left with no member is neither tuned nor in the result); a `plan_start` member whose `attach` stage is not ready starts without it and a warning says so (`members[<i>]: <attach>: <reason>; started without attach`); (2) the band bounding each source's members is checked against the source's ranges (`out_of_range` on `radios.<role>`); (3) the gates of every source in use are taken in source-id order and held to the end; (4) a member (a `plan_start` member's channel) whose identical rigid job already runs is `existing`, a `watch` member only when that watch's `detect` params are the member's `params` (a key either leaves out compared at its default), a watch on its band with another policy being `other` (`watch <id> holds this band with other policy; stop it or graph_put it`) with nothing started; a `watch` member starts with its `params` on its `detect` node, with no restart; (5) the `replace` jobs, each holding one of the sources in use, are stopped; (6) every source is decided before any is tuned: a `conflict` on any source is the whole answer, naming the role and the source (`radios.<role> (<source>) is held by [...]`), with nothing tuned or started anywhere; then each source is leased (and tuned when needed) for its bounding band; (7) the members start source by source in the set's role order, each inside its capture, a member's own failure being its `refused` entry; (8) the instance is recorded (`set_list.running`), and `attach` follows each started channel. The result: `radios` (each role's `source` and `capture`), `started` (`member`, `channel` for a plan member, `center_hz`, `job`, `attached`, `attach_error`), `existing` (`member`, `channel`, `center_hz`, `job`, `attached`), `refused` (`member`, `channel`, `error`) and `warnings`. Running the same request twice starts only what is missing.
+Start a named set from `set_list`: each member on the source its role is mapped to. There is one lease decision per source, as `plan_start` takes for one source. The steps run in this order.
+
+First, everything is checked. An unknown `set` or member id is `unknown`. A broken set is `other`, and so is a role a chosen member uses that `radios` leaves out (`radios.<role>: unmapped`). So are two roles on one source whose members that source cannot capture at once. An unknown source is `unknown` on `radios.<role>`. A set that already runs on another mapping is `other`: `set_stop` it first.
+
+A role mapped to `null` gets a source, roles in the file's order. It gets the first source, in `source_list` order, that `source_free` lists for the band bounding the role's members. No other role of the request can name that source. While the set runs, that is the source the set runs that role on.
+
+When none is free, it is a `conflict`: `source` is the first source covering the band, and `holders` every covering source's holders. Its `options` first holds `radios.<role>: no free source covers <center> Hz ± <half> Hz; busy: <id> (holders [...]), ...`. Then comes `unpin source <id> (source_unpin)` for each pinned one. When no source covers the band at all, it is `other` with that text.
+
+These members are set aside, and the rest go on; a role left with no member is neither tuned nor in the result:
+- a member whose kind is a mode row that is not ready: `refused` `other`, `<state>: <reason>`;
+- a member whose kind this node does not know: `refused` `unknown` on `members[<i>].kind`;
+- a `watch` member whose `params.modes` names a row this node cannot run, or one wider than its band: `refused` `other`, `members[<i>].params.modes[<j>]: ...`.
+
+A `plan_start` member whose `attach` stage is not ready starts without it, and a warning says so: `members[<i>]: <attach>: <reason>; started without attach`.
+
+Second, the band bounding each source's members is checked against the source's ranges (`out_of_range` on `radios.<role>`). Third, the gates of every source in use are taken in source-id order, and held to the end.
+
+Fourth, a member whose identical rigid job already runs is `existing`; for a `plan_start` member, that is per channel. A `watch` member is `existing` only when that watch's `detect` params are the member's `params`. A key either leaves out is compared at its default. A watch on its band with another policy is `other` (`watch <id> holds this band with other policy; stop it or graph_put it`), with nothing started. A `watch` member starts with its `params` on its `detect` node, with no restart.
+
+Fifth, the `replace` jobs, each holding one of the sources in use, are stopped. Sixth, every source is decided before any is tuned. A `conflict` on any source is the whole answer, naming the role and the source (`radios.<role> (<source>) is held by [...]`). Nothing is then tuned or started anywhere. Otherwise each source is leased, and tuned when needed, for its bounding band.
+
+Seventh, the members start source by source, in the set's role order, each inside its capture window. A member's own failure is its `refused` entry. Eighth, the instance is recorded (`set_list.running`), and `attach` follows each started channel.
+
+The result has `radios` (each role's `source` and `capture`), and these lists:
+- `started`: `member`, `channel` for a plan member, `center_hz`, `job`, `attached`, `attach_error`;
+- `existing`: `member`, `channel`, `center_hz`, `job`, `attached`;
+- `refused`: `member`, `channel`, `error`;
+- `warnings`.
+
+Running the same request twice starts only what is missing.
 
 - set: string; an id from `set_list`
 - radios: object; each role of the set (from `set_list`) to an id from `source list`
@@ -795,11 +1673,25 @@ JSON: `{"op":"set_start","set":"airband","radios":{"second":"<id>","wide":"<id>"
 
 CLI: `zeta set start --set airband [--radio wide=<id>,second=<id>] [--members acars,adsb] [--replace ID,ID] [--prefer ID,ID] (no --radio: every role null, the node picks, trying --prefer first)`
 
-One call starts a whole set; never start its members by hand. Map every role the chosen members use to a source from `source_list` that can capture the role's band (the role's `note` says what it needs), or to `null` to let the node pick, and report the picks from the result's `radios`. A `null` role goes first to the sources `prefer` lists, in order: it takes the first that is free for its band beside the roles already on that source, so several roles share one preferred radio's capture when their bands fit it; a role none of them can take gets the first free source. Through `ask` the run fills `prefer` with the request's default radio and then its radios in preference order, and completes `radios` with the set's own roles, so send every role as `null` unless the request names a radio for it. A watch member on a band another watch holds with another policy is `other` naming that watch: report it, never stop or `graph_put` that watch unasked. A `conflict` names the role and the source with the holders, and nothing started anywhere (a `null` role the node could not fill too, `options[0]` `radios.<role>: no free source covers ...`): report it; the operator decides, and `members` narrows the next request to what is free. `replace`: as on `job_start`, never a job the request did not name. A `null` role keeps the source it picked while the set runs. Read the four lists: `started`, `existing` (already running, skipped), `refused` (a member this node cannot run, `unavailable` or `unknown`, such as a decoder whose program is missing, or a start that failed; the others went on) and `warnings` (repeat them). A set's watch member decodes every channel of a span: its `job_context.watch` (`cap`, `known`, `cooled`) and `decoding` events say how, see "Decoding every channel of a band" in the field craft. Run it again to complete a partial set: running members are `existing`.
+One call starts a whole set: never start its members by hand. Map every role the chosen members use to a source from `source_list` that can capture the role's band; the role's `note` says what it needs. Or map it to `null` to let the node pick, and report the picks from the result's `radios`. A `null` role keeps the source it picked while the set runs.
+
+A `null` role goes first to the sources `prefer` lists, in order. It takes the first that is free for its band beside the roles already on that source. So several roles share one preferred radio's capture window when their bands fit it. A role none of them can take gets the first free source. Through `ask` the run fills `prefer` with the request's default radio, then its radios in preference order. It completes `radios` with the set's own roles, so send every role as `null` unless the request names a radio for it.
+
+A watch member on a band another watch holds with another policy is `other`, naming that watch. Report it: never stop or `graph_put` that watch unasked. A `conflict` names the role and the source with the holders, and nothing started anywhere. A `null` role the node could not fill is a `conflict` too, with `options[0]` `radios.<role>: no free source covers ...`. Report it: the operator decides, and `members` narrows the next request to what is free. `replace` works as on `job_start`: never a job the request did not name.
+
+Read the four lists:
+- `started`;
+- `existing`: already running, skipped;
+- `refused`: a member this node cannot run (`unavailable` or `unknown`, such as a decoder whose program is missing), or a start that failed. The others went on.
+- `warnings`: repeat them.
+
+A set's watch member decodes every channel of a span. Its `job_context.watch` (`cap`, `known`, `cooled`) and `decoding` events say how: see "Decoding every channel of a band" in the field craft. Run the set again to complete a partial set: running members are `existing`.
 
 ### set_stop
 
-Stop the jobs of a set's running instance that still run, those on a radio first and then those attached to them, and drop the instance. Jobs the instance did not start are left alone. The result lists `stopped`, `ended` (jobs that no longer ran when asked, such as one stopped by hand) and `failed` (`job`, `error`; the others go on). When a stop fails the instance is kept, so a second `set_stop` can finish it. A set that does not run stops nothing.
+Stop the jobs of a set's running instance that still run, and drop the instance. Those on a radio stop first, then those attached to them. Jobs the instance did not start are left alone.
+
+The result lists `stopped`, `ended` and `failed`. `ended` holds jobs that no longer ran when asked, such as one stopped by hand. `failed` holds `job` and `error`, and the others go on. When a stop fails the instance is kept, so a second `set_stop` can finish it. A set that does not run stops nothing.
 
 - set: string; an id from `set_list`
 
@@ -807,7 +1699,7 @@ JSON: `{"op":"set_stop","set":"airband"}`
 
 CLI: `zeta set stop --set airband`
 
-Stops only the jobs the set's instance started; jobs started by hand on the same radios keep running. Stopping a set is the operator's decision: use it only when the request names the set, or you started it whole in this run (a `set_start` that answered `existing` members leaves `set_stop` to the operator). Through `ask` the run must allow stops, else the call is refused as `not_allowed`: report that, do not retry. Report how many stopped, those that had already `ended`, and any `failed`; a failed stop keeps the instance, so a second `set_stop` finishes it.
+Jobs started by hand on the same radios keep running. Stopping a set is the operator's decision. Use it only when the request names the set, or you started it whole in this run. A `set_start` that answered `existing` members leaves `set_stop` to the operator. Through `ask` the run must allow stops, else the call is refused as `not_allowed`: report that, do not retry. Report how many stopped, those that had already `ended`, and any `failed`.
 
 ### modes_show
 
@@ -819,11 +1711,48 @@ JSON: `{"op":"modes_show","id":"<id>"}`
 
 CLI: `zeta modes show <id>`
 
-One mode's full row as loaded (`row`: band, decoder graph or program block (an audio program row adds its `demod` and `input.container`; `decoder` is `null` for a row with no decoder of its own, whose handler files' entries decode it), event schema and `summary` template (`{field:.N}` and `{field:+.N}` format numbers), `identify` rule, catalogue ids, `decoder.args` placeholders (`$port`, `$rate_hz`, `$center_hz`, `$center_khz` the centre in kHz, an integer when it divides, else up to three decimals, `$fifo`, `$packet_port` the port of a `packets` block's `tcp` output, `$bandwidth_hz` the job's band width in Hz, a whole number), `decoder.output.fields` (each event field <- the JSON pointer(s) into the program's JSON line it is read from; unmapped rows emit the line as is) and `subject.merge` (the event fields whose equal values mean the same subject across rows sharing `subject.name`, so the page draws one table: `[]` for none) and `subject.merge_skip` (field = value pairs naming the subjects that keep a row of their own, a VDL2 ground station: `{}` for none) and `subject.station` (`{when, key, addressed}`: an event matching every `when` pair is a data link's fixed station's own frame, named by its `key` field (`null`: the anonymous `*`); any other event's `addressed` field names the station it is sent to, so it should be a station identity, never a per-aircraft field, since every distinct value becomes a key of the tally; `null` for no stations; `origin_lookup` reads it), `position` (the event fields of a fix, added to each event as `position: {lat, lon, alt_m}`; `alt_unit` `ft` converts a feet field), `derive` (a list of `{when, from, extract, into}`: the event fields `into` filled from the text of field `from` by the named extractor, only on events matching every `when` pair, and skipped whole when any `into` field already holds a value, so a decoder's structured fix always wins; `acars_position` is the one extractor, giving `lat`, `lon`, `alt_ft`; `[]` for none), `subject` (`key`, `name`, `waterfall` `summary` or `fold`, `columns` of `field`, `label` and `unit`, `heading`, `label`, `identity`: how a subject matches the licence register, `{field, register, strip}`, the event `field` whose value, after `strip` (`ssid` removes an AX.25 `-N`; `null` for nothing), confirms a kept origin whose `register` field (only `callsign`) equals it; `null` for none) and `time` (the event field whose ISO 8601 UTC time becomes `t_ns`), each `null` for none) with its `state`, `reason`, `file`, `program`, `checked`, `missing` (the optional programs a ready row runs without; `[]` for none), `voices`, `outputs`, `handlers` and `handler`, each as in `modes_list`. An unknown id is an `unknown` error (`field: "id"`) listing the known ids in `known`; take ids from `modes list`, never invent them.
+The answer's `row` is the full row:
+
+| Field | What it holds |
+|---|---|
+| `band` | As in `modes_list`. |
+| `decoder` | The decoder graph or program block. An audio program row adds its `demod` and `input.container`. `null` for a row with no decoder of its own, whose handler files' entries decode it. |
+| `decoder.args` | Placeholders: `$port`; `$rate_hz`; `$center_hz`; `$center_khz`, the centre in kHz, an integer when it divides, else up to three decimals; `$fifo`; `$packet_port`, the port of a `packets` block's `tcp` output; `$bandwidth_hz`, the job's band width in Hz, a whole number. |
+| `decoder.output.fields` | Each event field <- the JSON pointer(s) into the program's JSON line it is read from. Unmapped rows emit the line as is. |
+| event schema, `summary` | The `summary` template: `{field:.N}` and `{field:+.N}` format numbers. |
+| `identify` | The identify rule. |
+| catalogue ids | The catalogue entries the row lists. |
+| `subject` | `key`, `name`, `waterfall` (`summary` or `fold`), `columns` (of `field`, `label` and `unit`), `heading`, `label` and `identity`. |
+| `subject.identity` | How a subject matches the licence register: `{field, register, strip}`. The event `field`'s value, after `strip` (`ssid` removes an AX.25 `-N`; `null` for nothing), confirms a kept origin whose `register` field (only `callsign`) equals it. `null` for none. |
+| `subject.merge` | The event fields whose equal values mean the same subject across rows sharing `subject.name`, so the page draws one table. `[]` for none. |
+| `subject.merge_skip` | Field = value pairs naming the subjects that keep a row of their own, such as a VDL2 ground station. `{}` for none. |
+| `subject.station` | `{when, key, addressed}`, below. `null` for no stations. `origin_lookup` reads it. |
+| `position` | The event fields of a fix, added to each event as `position: {lat, lon, alt_m}`. `alt_unit` `ft` converts a feet field. |
+| `derive` | A list of `{when, from, extract, into}`, below. `[]` for none. |
+| `time` | The event field whose ISO 8601 UTC time becomes `t_ns`. |
+
+Each is `null` for none, unless the table says otherwise.
+
+In `subject.station`, an event matching every `when` pair is a data link's fixed station's own frame. It is named by its `key` field (`null`: the anonymous `*`). Any other event's `addressed` field names the station it is sent to. So it should be a station identity, never a per-aircraft field, since every distinct value becomes a key of the tally.
+
+In `derive`, the event fields `into` are filled from the text of field `from` by the named extractor. That happens only on events matching every `when` pair. It is skipped whole when any `into` field already holds a value, so a decoder's structured fix always wins. `acars_position` is the one extractor, giving `lat`, `lon` and `alt_ft`.
+
+Beside `row`, the answer has its `state`, `reason`, `file`, `program`, `checked`, `missing`, `voices`, `outputs`, `handlers` and `handler`, each as in `modes_list`. `missing` is the optional programs a ready row runs without, `[]` for none.
+
+An unknown id is an `unknown` error (`field: "id"`), listing the known ids in `known`. Take ids from `modes list`, never invent them.
 
 ### handler_policy_set
 
-Rank the handlers of mode `mode`, or with `mode: null` of every mode (the node-wide ranking), for the policy that picks a mode's handler (`modes_list`'s `handler`): among the mode's ready handlers, one lacking an output the start needs is passed over; then the mode's ranking leads, then the node-wide one (only for a handler giving every output the row's own decoder gives: one giving less, an events-only handler on a voice mode, is ordered as if it did not name it), then an in-process handler goes before a program, then the row's own before the handler files' (by id). `order` lists handler ids (`modes_list`'s `handlers[].id`), first preferred; an id it leaves out goes after those it names, and an empty `order` clears that ranking. A ranked handler that is not ready is passed over, never an error. Checked before anything is written: `mode` naming no mode is `unknown` on `mode`, and an id the mode (with `mode: null`, every mode) has no handler of is `unknown` on `order`, listing the ids it has. Kept in `handler-policy.json` in the state directory across restarts. The result is the whole policy as stored.
+Rank the handlers of mode `mode`, or with `mode: null` of every mode (the node-wide ranking). The ranking feeds the policy that picks a mode's handler (`modes_list`'s `handler`). Among the mode's ready handlers, the policy orders them so:
+- one lacking an output the start needs is passed over;
+- then the mode's ranking leads;
+- then the node-wide one, only for a handler giving every output the row's own decoder gives. One giving less (an events-only handler on a voice mode) is ordered as if the ranking did not name it.
+- then an in-process handler goes before a program;
+- then the row's own goes before the handler files' (by id).
+
+`order` lists handler ids (`modes_list`'s `handlers[].id`), first preferred. An id it leaves out goes after those it names, and an empty `order` clears that ranking. A ranked handler that is not ready is passed over, never an error.
+
+It is checked before anything is written. A `mode` naming no mode is `unknown` on `mode`. An id the mode has no handler of (with `mode: null`, every mode) is `unknown` on `order`, listing the ids it has. The policy is kept in `handler-policy.json` in the state directory across restarts. The result is the whole policy as stored.
 
 - mode: string or null; a mode id from `modes list`; `null` for the node-wide ranking
 - order: array; handler ids of the mode (`modes list`'s `handlers[].id`), first preferred; `[]` clears the ranking
@@ -832,7 +1761,9 @@ JSON: `{"op":"handler_policy_set","mode":"adsb_decode","order":["dump1090"]}`
 
 CLI: `zeta handlers policy set --mode adsb_decode dump1090 [HANDLER]... (no --mode: the node-wide ranking; no handlers: clears it)`
 
-The ranking is the operator's choice, as a job is: set it only when the request asks for it, read the ids from `modes_list`'s `handlers` first, and report the policy it leaves. It changes which handler a later start with `handler: null` runs (a set's, a watch's and an identify's decoders included), never a running job's. The node-wide ranking does not prefer a handler that lacks an output the row's own decoder gives (a handler with events but no audio, on a voice mode): it orders that handler as if the ranking did not name it. Rank such a handler for the mode, or name it in `job_start`'s `handler`, to run it; nothing is excluded, and it still runs when it is the only one ready. Nothing says a node-wide ranking was passed over: the result is the policy as stored, so report what a plain start runs from `modes_list`'s `handler`, not from the ranking. A capture needs no ranking: start the job with `needs: ["packet"]`.
+The ranking is the operator's choice, as a job is. Set it only when the request asks for it. Read the ids from `modes_list`'s `handlers` first, and report the policy it leaves. It changes which handler a later start with `handler: null` runs: a set's, a watch's and an identify's decoders included. It never changes a running job's.
+
+Rank such a handler (one lacking an output the row's own decoder gives) for the mode, or name it in `job_start`'s `handler`, to run it. Nothing is excluded, and it still runs when it is the only one ready. Nothing says a node-wide ranking was passed over: the result is the policy as stored. So report what a plain start runs from `modes_list`'s `handler`, not from the ranking. A capture needs no ranking: start the job with `needs: ["packet"]`.
 
 ### handler_policy_get
 
@@ -842,11 +1773,21 @@ JSON: `{"op":"handler_policy_get"}`
 
 CLI: `zeta handlers policy get`
 
-What `modes_list`'s `handler` is chosen from. A mode with no ranking of its own and no node-wide ranking runs an in-process handler before a program, the row's own before a handler file's.
+What `modes_list`'s `handler` is chosen from. A mode with no ranking of its own, and no node-wide ranking, runs an in-process handler before a program. It runs the row's own before a handler file's.
 
 ### choice_policy_set
 
-Change the choice policy; give exactly one of `lease` and `policy` (both, or neither, is `other`). `lease` (`share` or `widen`) changes only step 3's lease setting and keeps every other value: the node merges it into its current policy. `policy` replaces the whole value: how far a `choose` goes for each surface (`menu`, `watch`, `agent`, `client`: `default` step when none is asked for, never past `cap`, both 1 to 3 with `default` at most `cap`), whether step 3 may `widen` a held capture or only `share` a running one, the trial `budget` (`trial_s` and `concurrent` at least 1, `slice_s` above 0) and `confidence_stop` (`null` for none, else 0 to 1). A surface left out takes its built-in ceiling. Checked before anything is written: a value that fails is `other`, naming the surface or field. Kept in `choice-policy.json` in the state directory across restarts. The result is the policy as stored.
+Change the choice policy. Give exactly one of `lease` and `policy`: both, or neither, is `other`.
+- `lease` (`share` or `widen`) changes only step 3's lease setting, and keeps every other value. The node merges it into its current policy.
+- `policy` replaces the whole value.
+
+The value holds these:
+- per surface (`menu`, `watch`, `agent`, `client`), how far a `choose` goes: the `default` step when none is asked for, never past `cap`. Both are 1 to 3, with `default` at most `cap`. A surface left out takes its built-in ceiling.
+- `lease`: whether step 3 can `widen` a held capture, or only `share` a running one;
+- the trial `budget`: `trial_s` and `concurrent` at least 1, and `slice_s` above 0;
+- `confidence_stop`: `null` for none, else 0 to 1.
+
+It is checked before anything is written: a value that fails is `other`, naming the surface or field. The policy is kept in `choice-policy.json` in the state directory across restarts. The result is the policy as stored.
 
 - policy: object (ChoicePolicy: budget{concurrent,slice_s,trial_s}, confidence_stop, lease, surfaces{}) or null
 - lease: string (LeaseSetting: share|widen) or null
@@ -855,7 +1796,11 @@ JSON: `{"op":"choice_policy_set","policy":null,"lease":"widen"}`
 
 CLI: `zeta choice policy set --lease share|widen (the lease alone), or --file policy.json (the whole policy)`
 
-The operator's choice, as a job is: set it only on the operator's word, never to get a deeper trial for yourself. Give `lease` alone for the common change: it sets only step 3's lease and keeps every other value. Give `policy` alone to replace the whole value, so read `choice_policy_get` first and send it back with the one change; both, or neither, is refused. Per surface (`menu` the page's box menu, `watch`, `agent` you, `client` the CLI, HTTP and MCP) `default` is the step taken when none is asked for and `cap` the deepest step it may ask for, 1 to 3 with `default` at most `cap`; a request past the cap runs to the cap and says `not tried: capped at step <n> for <surface>`. `lease` `share` lets step 3 use only a running capture that covers the band; `widen` also lets it grow a held capture without moving any holder's band. `budget`: `trial_s` seconds in all, `concurrent` trials at once, `slice_s` seconds of the ring one trial replays. `confidence_stop` is `null` or 0 to 1. A value that fails is refused naming the surface or field, and nothing is written.
+The policy is the operator's choice, as a job is. Set it only on the operator's word, never to get a deeper trial for yourself. Give `lease` alone for the common change. Give `policy` alone to replace the whole value: read `choice_policy_get` first, and send it back with the one change.
+
+The surfaces are `menu` (the page's box menu), `watch`, `agent` (you) and `client` (the CLI, HTTP and MCP). For each, `default` is the step taken when none is asked for, and `cap` the deepest step it can ask for. A request past the cap runs to the cap and says `not tried: capped at step <n> for <surface>`.
+
+`lease` `share` lets step 3 use only a running capture that covers the band. `widen` also lets it grow a held capture without moving any holder's band. `budget` holds `trial_s`, the seconds in all; `concurrent`, the trials at once; and `slice_s`, the seconds of the ring one trial replays. A value that fails is refused naming the surface or field, and nothing is written.
 
 ### choice_policy_get
 
@@ -877,11 +1822,127 @@ JSON: `{"op":"classify","selection":{"source":"<id>","span":{"start_ns":17600000
 
 CLI: `zeta classify --source <id> --start-ns 1760000000000000000 --end-ns 1760000001000000000 --center-hz 144800000 --bandwidth-hz 12500`
 
-Layer 1 labels the measured band (`wfm`, `fm`, `am`, `ssb`, `fsk`, `psk`, `ook`, `carrier`, `noise` or `unknown`; an `ssb` label's evidence gives the dial frequency). A window whose carrier is off for part of it (a key-up, a key-down, a drop-out) is labelled over the on-time it was measured over (`features.duty` is the on share, and the evidence ends `over <on> s of <window> s`), and the channel noise's share is taken out of the envelope (`<cv> beyond the noise's at <snr> dB`): a keyed FM over reads `fm` (or `fsk`), an over in a pause with no modulation `carrier`, and a weak or fading one `unknown`, none of them `am`. Layer 2 first sweeps the decoder modes (`modes_list`; the demodulator rows, `role: demodulator`, are never in it) as decode-to-identify: each ready or unavailable row is scored against the layer-1 measurement (0.4 for the measured centre within `band.bandwidth_hz` of one of its `band.centers_hz`, or, for a row that lists no centres, inside one of its `band.range_hz` spans, or always when it has neither; a row with a `range_hz` is not tried at a centre outside every span and away from its centres; 0.3 for a measured bandwidth within 0.5-1.5 times its `band.bandwidth_hz`; 0.3 for the layer-1 label in its `modulation`; plus its best catalogue score, below) and the best 5 are considered in score order (ties by `identify.priority`, highest first, then `family`, then `id`); a graph row with no quick attempt (`m17_decode`) is not considered at all, since only `identify` can try it. A row whose `identify.when_named` is true (`dvbs_ip_decode`) is passed over by this sweep, by `identify`'s own choice of rows and by a `watch` with default modes, unless the caller names it (a `watch`'s `modes`, a set or plan member, or the `candidates` a watch hands its identify run); a job started by hand is unchanged. The result is `{labels, tried, allocations, origins, register, features, choice}`; `origins` is `origin_lookup`'s answer for the band, scored on the measured layer-1 label (`[]` when none), and `register` the register's whole answer for the band (`null` when no provider describes it), all three read from one register lookup per run. `register` holds `provider`, `region`, `status` (`state` `ok`; `partial`, with the queries that failed in `failed`; or `unreachable`, with its `reason`), `as_of` (the register's data date: quote it), `plan` (the band plan segments and their services), `candidates` in rank order (each a `device`, its `site`, `licence` and `holder`, the `geometry` from where it was heard (`distance_km`, `bearing_deg`, `horizon_km`) and the `expected` reception (path `mode`, `level_dbm`, `in_range` `yes`, `no` or `possible`, and the `unknown` inputs), with `related` channels for the top three, and `network_sites`, how many of the answer's sites send the same thing on the frequency: over 1 is a same-frequency network, whose sites the register cannot tell apart, so name the count and the site's `polarisation` instead of naming one site as the source), `area_candidates` (area-wide licences), `matched`, `truncated`, the `assumptions` the estimate used, and `verdict`, the node's reading of the answer against the measurement: `kind` `agrees` (a candidate in range fits the measured width and modulation), `disagrees` (candidates are in range and none fits; the summary names what is licensed and what was measured; in an `identify` verdict whose decoder proved, the comparison is with what was decoded instead: the row's `modulation`, and the width the proving event names as `bandwidth_hz` when it has one, since the first-layer measurement has no label for many signals and under-reads a wide flat one), `unlicensed` (no candidate in range; the summary gives the band's primary services and how many area-wide licences cover it) or `unknown` (the register could not be asked: nothing is known, which is not the same as nothing licensed); `weak` is true when range cannot be bounded (a skywave band, or no position to measure from), and `summary` is one plain line. An `expected` level is the register's estimate from its records and the `assumptions`, never a measurement: say "expected about -95 dBm". The node measures only a signal-to-noise ratio, so the verdict does not compare levels. A row's `power_w` is the transmitter's power and `eirp_w` its radiated power, each `null` when the register holds none (a broadcast licence holds only the EIRP: say "50 kW EIRP", never "0 W"); `knowledge_lookup` and `origin_lookup` rows carry both, with `expected_level_dbm`, and sites that tie on score are ordered by it, strongest first. `tried` lists those 5 as `{mode, score, outcome}`, `outcome` one of `proved` (its quick decode passed its CRC/BCH check), `no_frame` (tried, nothing decoded), `skipped_span` (the span is shorter than the row's `identify.min_span_ms`, 1000 ms for the built-in rows), `skipped_quick` (the row has no quick attempt: a program row such as `adsb_decode` is tried only by identify, never by `classify`; use `adsb_decode`), `skipped_band` (the selection is narrower than the row's `band.min_hz`, else its `band.bandwidth_hz`: `rds_decode` needs 150000 Hz, `adsb_decode` 2000000; on a whole block the measured occupied band counts, read as 150000 Hz once it reaches 100000) or `unavailable` (its program is missing). A proof adds a layer-2 label named by the row's `label` (`APRS`, `POCSAG`, `ACARS`, `RDS`, `AIS`) at confidence 1.0, evidence `decode <mode>: ...`; a protocol is labelled only then. A `no_frame` does not prove the protocol absent: the span may have held no frame. Layer 2 also adds up to three signal names from the catalogue (evidence `catalogue <id>: ...`), scored 0.4 for the measured centre lying in one of the signal's frequency ranges (required), 0.3 for a matching bandwidth (required for signals wider than 50 kHz) and 0.3 for a matching layer-1 modulation. Layer 3 is an empty slot. `features` is layer 1's measurement as fields (`bandwidth_hz`, `center_hz`, `snr_db`, the burst shape, `symbol_rate_baud`, and when measured `power99_hz`, the width holding 99 % of the power, `audio_rms_hz`, the audio's rms deviation, and `ssb: {sideband, dial_hz}`); `null` when layer 1 could not measure the band. `choice` is the one job the band answers, `{job, row, step, settled, evidence, runner_up, could_prove, not_tried, reason, steps_run}`: `job` is `{kind, center_hz, bandwidth_hz, params, attach}`, what to `job_start` (`kind`, centre and width as given; `params` holds `deviation_hz`, `sideband` and the row's other defaults; `attach` the rows to `job_attach` to it once it runs, `[]` but for a proved rider), `row` the mode row it is of, `step` 1, `steps_run` `[1]`, and `settled` one of `proved`, `best_guess` or `cannot_tell`. A row a quick decode proved wins (`settled: proved`; the row's own width, on the measured centre). A proved row that rides with a demodulator (`modes_list`'s `rides`: `rds_decode` with `wfm_demod`) answers that demodulator instead, `settled: proved`, sized by its width rule on the measured centre and no narrower than the rider's `min_hz`, with `job.attach: [<rider>]` and the rider's `decode <rider>: <summary>` line (a station's name) in `evidence`; the rider is never its demodulator's runner-up and stays in `could_prove`. Start the job, then `job_attach` each `attach` row to it: on a broadcast station, start the answer's `wfm_demod` and attach `rds_decode`, never `rds_decode` alone. Only a proved rider is in `attach`: attach another ready rider to a running demodulator by hand (`job_attach`). Otherwise the demodulator row whose `modulation` holds the label is the job (`settled: best_guess`): `fm_demod` for `fm` and for an `fsk` no wider than 25000 Hz, `wfm_demod`, `am_demod`, `ssb_demod`, each sized and centred by its `band.width_rule` and given its `decoder.params` (`modes_show <id>`). The emission expected at the measured centre weighs against the label: the register's `tx` licences whose band holds the centre (by their designator's letter) and a voice channel of an FM plan (one with a `deviation_hz`; not one of its `no_voice` data channels) of the station's region at the centre. A demodulator row that serves an expected emission is a candidate though it does not serve the label (only where it fits the measured width), and when no expectation at the centre agrees with the label, the label's term counts at `contradicted` of itself (`weights.json`, a factor from 0 to 1, 0.15 embedded; a file without the key takes that): `am`, `carrier` or `unknown` on a channel licensed or planned as FM answers `fm_demod` (an `am` read on a channel licensed as AM still answers `am_demod`), with `register: <designator> expected here (layer 1 read <label>)` or `plan: <id> is an FM plan (layer 1 read <label>)` in its evidence. The register and a plan only rank: the answer is still `best_guess`, and decoder rows rank as before. With no demodulator for the label (`ook`, `psk`, a wider `fsk`), the best ready decoder row that fits is the job, still `best_guess`: say it is not proved. Otherwise it cannot tell: `job: null`, and `reason` says why (`the band holds noise only`, `no row serves <label>`, `no row the capture holds serves <label>` when the rows that would serve it reach past the capture, `layer 1 did not measure the band`). The centre is the measured one (the dial for `ssb_demod`), never a channel raster's; a channel plan of the station's region at the centre gives `fm_demod` its deviation, and the channel's width when the measured width is under the row's floor and not trusted. `evidence` holds `<source>: <line>` lines: `layer 1: <label> <width> Hz`, `plan: <id> deviation <d>`, `register: <designator> expected here (layer 1 read <label>)`, `plan: <id> is an FM plan (layer 1 read <label>)`, `decode <row>: <summary>`, `catalogue: <name>` for a catalogue entry the row lists (a catalogue name only ranks: it never proves a row nor overturns the label). `could_prove` lists, in score order, the ready decoder rows that fit the label and the measured width, whose own trial band (the row's width on the measured centre) the capture holds, and that could still prove it (start one, or `identify`, to try); the selection need not be as wide as a row's channel. For `unknown` the label is waived: a ready decoder row is listed when its width window holds the occupied width, `power99_hz` or the selection's width, and is tried, never made the `best_guess` job, so the answer stays `cannot_tell` (or a demodulator by the expected emission) with `could_prove` filled; `runner_up` (`{job, row, evidence}`, or `null`) is the first of them when it scores within the weights table's margin of the demodulator, else the next demodulator row; `not_tried` lists `{row, reason}`, a fitting row that is not ready as `not tried: <row> is not ready: <reason>`, and one whose band the capture does not hold as `not tried: the capture does not hold <row>'s <width> Hz here`. Report a `best_guess` as what to listen with, never as an identification. `capture_classify` answers `choice: null`. On the CLI, `zeta classify` prints `choice: <kind> <center> Hz <width> Hz (<settled>, step 1)` or `choice: cannot tell: <reason>` on stderr, before the JSON answer (a job that attaches riders adds ` + <row>` for each of its `attach` rows: `zeta job attach --kind <row> --job <id>` once the job runs), and a second line `step 2 did not run: <reason>` when the answer holds a step skipped whole. A span older than the source's ring fails `ring` with `detail.cause` `too_old` and `detail.earliest_ns`, the ring's first retained sample (`source_list` gives its `ring.seconds`): re-issue on a span at or after it, never guess. A span that crosses a gap in the capture fails `ring` with `detail.cause` `gap` and `detail.gap_start_ns`, `detail.gap_end_ns`: re-issue on one side of it.
+#### Layer 1
+
+Layer 1 labels the measured band: `wfm`, `fm`, `am`, `ssb`, `fsk`, `psk`, `ook`, `carrier`, `noise` or `unknown`. An `ssb` label's evidence gives the dial frequency. A window whose carrier is off for part of it (a key-up, a key-down, a drop-out) is labelled over the on-time it was measured over.
+
+`features.duty` is the on share, and the evidence ends `over <on> s of <window> s`. The channel noise's share is taken out of the envelope (`<cv> beyond the noise's at <snr> dB`). So a keyed FM over reads `fm` (or `fsk`), and an over in a pause with no modulation `carrier`. A weak or fading one reads `unknown`, and none of them reads `am`.
+
+`features` is layer 1's measurement as fields: `bandwidth_hz`, `center_hz`, `snr_db`, the burst shape and `symbol_rate_baud`. When measured, it also has `power99_hz` (the width holding 99 % of the power), `audio_rms_hz` (the audio's rms deviation) and `ssb: {sideband, dial_hz}`. It is `null` when layer 1 could not measure the band.
+
+#### Layer 2
+
+Layer 2 first sweeps the decoder modes (`modes_list`) as decode-to-identify; the demodulator rows (`role: demodulator`) are never in it. Each ready or unavailable row is scored against the layer-1 measurement:
+- 0.4 for the measured centre within `band.bandwidth_hz` of one of its `band.centers_hz`. For a row that lists no centres, the centre must be inside one of its `band.range_hz` spans. A row with neither always scores it. A row with a `range_hz` is not tried at a centre outside every span and away from its centres.
+- 0.3 for a measured bandwidth within 0.5-1.5 times its `band.bandwidth_hz`;
+- 0.3 for the layer-1 label in its `modulation`;
+- plus its best catalogue score (below).
+
+The best 5 are considered in score order; ties go by `identify.priority` (highest first), then `family`, then `id`. A graph row with no quick attempt (`m17_decode`) is not considered at all, since only `identify` can try it. A row whose `identify.when_named` is true (`dvbs_ip_decode`) is passed over unless the caller names it. That holds for this sweep, for `identify`'s own choice of rows, and for a `watch` with default modes. A caller names it in a `watch`'s `modes`, a set or plan member, or the `candidates` a watch hands its identify run. A job started by hand is unchanged.
+
+`tried` lists those 5 as `{mode, score, outcome}`. `outcome` is one of these:
+
+| `outcome` | Meaning |
+|---|---|
+| `proved` | Its quick decode passed its CRC/BCH check. |
+| `no_frame` | Tried, nothing decoded. |
+| `skipped_span` | The span is shorter than the row's `identify.min_span_ms`, 1000 ms for the built-in rows. |
+| `skipped_quick` | The row has no quick attempt. A program row such as `adsb_decode` is tried only by identify, never by `classify`: use `adsb_decode`. |
+| `skipped_band` | The selection is narrower than the row's `band.min_hz`, else its `band.bandwidth_hz`: `rds_decode` needs 150000 Hz, `adsb_decode` 2000000. On a whole block the measured occupied band counts, read as 150000 Hz once it reaches 100000. |
+| `unavailable` | Its program is missing. |
+
+A proof adds a layer-2 label named by the row's `label` (`APRS`, `POCSAG`, `ACARS`, `RDS`, `AIS`), at confidence 1.0, with evidence `decode <mode>: ...`. A protocol is labelled only then. A `no_frame` does not prove the protocol absent: the span can have held no frame.
+
+Layer 2 also adds up to three signal names from the catalogue, with evidence `catalogue <id>: ...`. Each scores 0.4 for the measured centre lying in one of the signal's frequency ranges, which is required. It adds 0.3 for a matching bandwidth (required for signals wider than 50 kHz), and 0.3 for a matching layer-1 modulation. Layer 3 is an empty slot.
+
+#### The answer
+
+The result is `{labels, tried, allocations, origins, register, features, choice}`. `origins` is `origin_lookup`'s answer for the band, scored on the measured layer-1 label (`[]` when none). `register` is the register's whole answer for the band (`null` when no provider describes it). `allocations`, `origins` and `register` are read from one register lookup per run.
+
+`register` holds these fields:
+
+| Field | What it holds |
+|---|---|
+| `provider`, `region` | The provider that answered, and the region. |
+| `status` | `state` `ok`; `partial`, with the queries that failed in `failed`; or `unreachable`, with its `reason`. |
+| `as_of` | The register's data date: quote it. |
+| `plan` | The band plan segments and their services. |
+| `candidates` | The candidates in rank order (below). |
+| `area_candidates` | Area-wide licences. |
+| `matched`, `truncated` | How many assignments matched, before the cap, and whether the list was cut to it. |
+| `assumptions` | The assumptions the estimate used. |
+| `verdict` | The node's reading of the answer against the measurement (below). |
+
+Each candidate holds:
+- a `device`, its `site`, `licence` and `holder`;
+- the `geometry` from where it was heard: `distance_km`, `bearing_deg` and `horizon_km`;
+- the `expected` reception: path `mode`, `level_dbm`, `in_range` (`yes`, `no` or `possible`) and the `unknown` inputs;
+- `related` channels, for the top three;
+- `network_sites`: how many of the answer's sites send the same thing on the frequency. Over 1 is a same-frequency network, whose sites the register cannot tell apart. Name the count and the site's `polarisation`, instead of naming one site as the source.
+
+The verdict's `kind` is one of these:
+
+| `kind` | Meaning |
+|---|---|
+| `agrees` | A candidate in range fits the measured width and modulation. |
+| `disagrees` | Candidates are in range, and none fits. The summary names what is licensed and what was measured. In an `identify` verdict whose decoder proved, the comparison is with what was decoded instead: the row's `modulation`, and the width the proving event names as `bandwidth_hz` when it has one. The first-layer measurement has no label for many signals, and under-reads a wide flat one. |
+| `unlicensed` | No candidate is in range. The summary gives the band's primary services, and how many area-wide licences cover it. |
+| `unknown` | The register could not be asked. Nothing is known, which is not the same as nothing licensed. |
+
+The verdict's `weak` is true when range cannot be bounded: a skywave band, or no position to measure from. Its `summary` is one plain line.
+
+An `expected` level is the register's estimate from its records and the `assumptions`, never a measurement: say "expected about -95 dBm". The node measures only a signal-to-noise ratio, so the verdict does not compare levels. A row's `power_w` is the transmitter's power, and `eirp_w` its radiated power. Each is `null` when the register holds none. A broadcast licence holds only the EIRP: say "50 kW EIRP", never "0 W". `knowledge_lookup` and `origin_lookup` rows carry both, with `expected_level_dbm`; sites that tie on score are ordered by it, strongest first.
+
+#### The choice
+
+`choice` is the one job the band answers: `{job, row, step, settled, evidence, runner_up, could_prove, not_tried, reason, steps_run}`.
+- `job` is `{kind, center_hz, bandwidth_hz, params, attach}`, what to `job_start`: `kind`, and centre and width as given. `params` holds `deviation_hz`, `sideband` and the row's other defaults. `attach` holds the rows to `job_attach` to it once it runs: `[]` but for a proved rider.
+- `row` is the mode row it is of, `step` 1, and `steps_run` `[1]`.
+- `settled` is one of `proved`, `best_guess` or `cannot_tell`.
+
+A row a quick decode proved wins (`settled: proved`), with the row's own width on the measured centre. A proved row that rides with a demodulator (`modes_list`'s `rides`: `rds_decode` with `wfm_demod`) answers that demodulator instead, `settled: proved`. It is sized by the demodulator's width rule on the measured centre, and no narrower than the rider's `min_hz`. `job.attach` is then `[<rider>]`, and `evidence` holds the rider's `decode <rider>: <summary>` line (a station's name). The rider is never its demodulator's runner-up, and stays in `could_prove`.
+
+Start the job, then `job_attach` each `attach` row to it. On a broadcast station, start the answer's `wfm_demod` and attach `rds_decode`, never `rds_decode` alone. Only a proved rider is in `attach`: attach another ready rider to a running demodulator by hand (`job_attach`).
+
+Otherwise the demodulator row whose `modulation` holds the label is the job (`settled: best_guess`). That is `fm_demod` for `fm`, and for an `fsk` no wider than 25000 Hz; or `wfm_demod`, `am_demod` or `ssb_demod`. Each is sized and centred by its `band.width_rule`, and given its `decoder.params` (`modes_show <id>`).
+
+The emission expected at the measured centre weighs against the label. The register expects one through its `tx` licences whose band holds the centre, by their designator's letter. A plan expects one through a voice channel of an FM plan of the station's region at the centre. An FM plan is one with a `deviation_hz`, and its `no_voice` data channels do not count. A demodulator row that serves an expected emission is a candidate though it does not serve the label, only where it fits the measured width.
+
+When no expectation at the centre agrees with the label, the label's term counts at `contradicted` of itself. `contradicted` is in `weights.json`: a factor from 0 to 1, 0.15 embedded, which a file without the key takes. So `am`, `carrier` or `unknown` on a channel licensed or planned as FM answers `fm_demod`. An `am` read on a channel licensed as AM still answers `am_demod`. The evidence then has `register: <designator> expected here (layer 1 read <label>)` or `plan: <id> is an FM plan (layer 1 read <label>)`. The register and a plan only rank: the answer is still `best_guess`, and decoder rows rank as before.
+
+With no demodulator for the label (`ook`, `psk`, a wider `fsk`), the best ready decoder row that fits is the job. It is still `best_guess`: say it is not proved. Otherwise it cannot tell: `job: null`, and `reason` says why. The reasons are `the band holds noise only`, `no row serves <label>`, `layer 1 did not measure the band`, and `no row the capture holds serves <label>`. The last comes when the rows that would serve it reach past the capture.
+
+The centre is the measured one (the dial for `ssb_demod`), never a channel raster's. A channel plan of the station's region at the centre gives `fm_demod` its deviation. It also gives the channel's width, when the measured width is under the row's floor and not trusted.
+
+`evidence` holds `<source>: <line>` lines: `layer 1: <label> <width> Hz`, `plan: <id> deviation <d>`, `register: <designator> expected here (layer 1 read <label>)`, `plan: <id> is an FM plan (layer 1 read <label>)`, `decode <row>: <summary>`, and `catalogue: <name>`. A `catalogue:` line is for a catalogue entry the row lists. A catalogue name only ranks: it never proves a row, nor overturns the label.
+
+`could_prove` lists, in score order, the ready decoder rows that could still prove the band: start one, or `identify`, to try. Each fits the label and the measured width, and the capture holds its own trial band (the row's width on the measured centre). The selection need not be as wide as a row's channel. For `unknown` the label is waived. A ready decoder row is listed when its width window holds the occupied width, `power99_hz` or the selection's width. It is tried, but never made the `best_guess` job, so the answer stays `cannot_tell` (or a demodulator by the expected emission) with `could_prove` filled.
+
+`runner_up` (`{job, row, evidence}`, or `null`) is the first of them when it scores within the weights table's margin of the demodulator, else the next demodulator row. `not_tried` lists `{row, reason}`. A fitting row that is not ready is `not tried: <row> is not ready: <reason>`. One whose band the capture does not hold is `not tried: the capture does not hold <row>'s <width> Hz here`.
+
+Report a `best_guess` as what to listen with, never as an identification. `capture_classify` answers `choice: null`.
+
+On the CLI, `zeta classify` prints a line on stderr before the JSON answer: `choice: <kind> <center> Hz <width> Hz (<settled>, step 1)`, or `choice: cannot tell: <reason>`. A job that attaches riders adds ` + <row>` for each of its `attach` rows: `zeta job attach --kind <row> --job <id>` once the job runs. A second line, `step 2 did not run: <reason>`, comes when the answer holds a step skipped whole.
+
+#### Ring errors
+
+A span older than the source's ring fails `ring`, with `detail.cause` `too_old` and `detail.earliest_ns`, the ring's first retained sample. `source_list` gives its `ring.seconds`. Re-issue on a span at or after it, never guess. A span that crosses a gap in the capture fails `ring` with `detail.cause` `gap`, `detail.gap_start_ns` and `detail.gap_end_ns`: re-issue on one side of it.
 
 ### host
 
-The node's measured view of its host. `cpu`: `model`, `cores`, `threads` and `features` (of `sse4_2`, `avx`, `avx2`, `fma`, `avx512f`, `neon`, those present). `av`: what the trials found of the picture pipelines a service's picture runs on (`null` on a node with no trials): `program` and its version, `probed` (when the trials last finished; `null` while they run again, or with `--av-no-trial`), `devices` (each render node's `device` path, `driver` and `state`: `free`, `busy`, `reserved by the operator`, or why the node may not open it), `pipelines` (each row on each device it may use, or on the CPU: `ok`, `reason`, `output`, `sources` with `speed` and `cpu` per generated source, `proven`, `running`, `full_at`), `order` (the rows a service is placed on, best first) and `notes` (an `--av-reserve` entry that matches no device; that the record was read from the cache, on a one-shot command). The record names devices by path and driver; it holds nothing about the network or the station.
+The node's measured view of its host.
+
+`cpu` holds `model`, `cores`, `threads` and `features`: those present of `sse4_2`, `avx`, `avx2`, `fma`, `avx512f` and `neon`.
+
+`av` is what the trials found of the picture pipelines a service's picture runs on, `null` on a node with no trials. It holds these:
+- `program`, and its version;
+- `probed`: when the trials last finished. It is `null` while they run again, or with `--av-no-trial`.
+- `devices`: each render node's `device` path, `driver` and `state`. The state is `free`, `busy`, `reserved by the operator`, or why the node cannot open it.
+- `pipelines`: each row on each device it can use, or on the CPU. A row has `ok`, `reason`, `output`, `sources` (with `speed` and `cpu` per generated source), `proven`, `running` and `full_at`.
+- `order`: the rows a service is placed on, best first;
+- `notes`: an `--av-reserve` entry that matches no device, or that the record was read from the cache, on a one-shot command.
+
+The record names devices by path and driver. It holds nothing about the network or the station.
 
 - probe: boolean
 
@@ -889,7 +1950,21 @@ JSON: `{"op":"host","probe":false}`
 
 CLI: `zeta host [--probe]`
 
-Read it before starting several services (`job_attach` of `service`) at once: `av.order` is where each new picture goes, first the row with room, and a row's `running` and `full_at` say how many it holds. Say what it says in words, with device paths as given: the first rows of `order` and where they run, a device `reserved by the operator` (never opened, by the node or by you), and a device's `state` or a row's `reason` as it stands, such as `the node's account may not open <device> (permission denied; ...)` (pictures then go to the CPU rows; when it adds that the process was started before the account joined the group, the operator restarts the node's service, nothing else), or `its device was lost under a service (...)` (no service is placed there until the next trial). Repeat every `notes` entry: an `--av-reserve` entry that matches no device holds nothing. `probed` `null` with rows `not tried: the node runs with --av-no-trial` is a node that never measures (`order` is the operator's `--av-prefer`, then `jpeg`); `probed` `null` otherwise is a trial running (at start, or because a reload changed the picture rows): services are placed by the last record meanwhile. `probe: true` runs the trials again and waits for them (tens of seconds with the host busy; after 25 s it answers with `probed` `null` and the trials go on: read `host` again later): only when the operator asks, or after a card was freed or its group changed. On the CLI without `--node` the record is read from the state directory's cache when it holds (a note says so) and `av` is `null` otherwise; `--probe` there is refused (the trials must run in the serving node's own process).
+Read it before starting several services (`job_attach` of `service`) at once. `av.order` is where each new picture goes: first the row with room. A row's `running` and `full_at` say how many it holds.
+
+Say what it says in words, with device paths as given:
+- the first rows of `order`, and where they run;
+- a device `reserved by the operator`: never opened, by the node or by you;
+- a device's `state` or a row's `reason` as it stands, such as `the node's account may not open <device> (permission denied; ...)`. Pictures then go to the CPU rows. When it adds that the process was started before the account joined the group, the operator restarts the node's service, nothing else.
+- `its device was lost under a service (...)`: no service is placed there until the next trial.
+
+Repeat every `notes` entry: an `--av-reserve` entry that matches no device holds nothing.
+
+`probed` `null` with rows `not tried: the node runs with --av-no-trial` is a node that never measures. Its `order` is the operator's `--av-prefer`, then `jpeg`. `probed` `null` otherwise is a trial running, at start or because a reload changed the picture rows. Services are placed by the last record meanwhile.
+
+`probe: true` runs the trials again, and waits for them: tens of seconds with the host busy. After 25 s it answers with `probed` `null`, and the trials go on: read `host` again later. Probe only when the operator asks, or after a card was freed or its group changed.
+
+On the CLI without `--node`, the record is read from the state directory's cache when it holds one, and a note says so. `av` is `null` otherwise. `--probe` there is refused, because the trials must run in the serving node's own process.
 
 ### schema
 
@@ -1281,7 +2356,7 @@ The built-in decoder rows with notes (`modes_show` has every row in full; an ope
 - `dfm_decode`: Graw DFM-06/09/17 radiosondes anywhere in 400.05-406 MHz; start the job on the measured centre. One job decodes one sonde. dfm09mod 1.8.1 (sonde-decoders) takes --json and --ecc (Hamming ECC on the frames, wanted); it has no --crc (an unknown option is read as the input file, error: open), and no --dist/--auto, so the id comes from the frames as decoded.
 - `dmr_decode`: DMR digital voice (4FSK, 4800 baud, AMBE+2) on any 12500 Hz channel, a repeater's two time slots or a handheld's bursts; start it on the measured centre. Each call gives two events, one when its link control is in hand (at its header, or within a superframe when the job joins mid-call) and one at its end (`eot`), naming the calling radio (`src`), the talkgroup or called radio (`dst`), the call type, the colour code (`color_code`), the slot (`slot`, null for a handheld) and `origin`; an idle or control-only repeater gives one `type: channel` event instead. Both slots are decoded at once and the job has two voices, `slot1` and `slot2` (a handheld's speech is on `slot1`): attach transcribe to one with `stream`. Its main audio stream, what play, the mix and a plain attach hear, follows the job's `audio_policy`: `first_active` (the default) the call that started first, until it ends; `follow` that call, then the one still going when it ends; `all` both mixed. Each call event's `stream` names its slot's voice and `program` says whether it is on the main stream. The speech needs zeta-mbe, which the operator builds with `bash tools/install-vocoders.sh` from a source checkout; without it the calls are still reported with `audio: false` and `silent: no_vocoder`, and `job_context.dmr.vocoder` says how to install it. Encrypted calls are reported (`silent: encrypted`), never decoded. The speech is levelled by default (`speech_level` `auto`, `off` to publish it as the vocoder wrote it), set at the job's start.
 - `dvbs_ip_decode`: IP carried over DVB-S and DVB-S2 satellite links, decoded by OnAir's receiver through the onair-rx handler; the row has no decoder of its own, so only a handler runs it. It is a status row, as DVB-T's: one job locks to the carrier nearest the centre of its band (an intermediate frequency from a dish's LNB, which is the operator's) and reports its state; the IP datagrams it carries are the packets. An event comes at first lock (or after 2 s), then when a member changes and at least every 2 s: `locked` (the error correction delivers), and while locked `standard` (`dvbs`, `dvbs2`, or `dvbs2x` when OnAir sees S2X signalling), `symbol_rate` (symbols a second, to 1 ksym/s), `modcod` (as OnAir spells it, for example `QPSK 2/3`, with short or medium frames, pilots and VCM added), `snr_db` (Es/N0 from the symbols) and `datagrams` (the IP datagrams so far; `snr_db` and `datagrams` make no event of their own). The job's band is passed to the wrapper as `--width`: what lies outside it is filtered off before the receiver, because OnAir cannot bound its symbol rate search, so the carrier it can take has a symbol rate of at most the band's width; give a band that holds the whole carrier (a wider carrier is narrowed and does not lock). The handler takes 10 MHz of IQ; 4 MHz is enough for MPE and ULE, and DVB-S2X beyond OnAir's own is not decoded. GSE is read from the DVB-S2 frames; MPE and ULE from the transport stream. Each whole IP datagram goes to a packet capture as it is (link type 101); a transport stream with no IP is decoded and dropped (no service list), encrypted payloads are given as received and nothing is decrypted. OnAir prints one line on stderr that its GPU decoder is switched off (the wrapper runs the decoders on the CPU): expected. Ranges and bands: none; DVB-S and DVB-S2 (ETSI EN 300 421 and EN 302 307) are carried on a dish's intermediate frequency, which the operator's LNB and radio decide, so no radio-frequency range is given. Identify, classify and a watch's default modes pass over the row (`identify.when_named`): an eight-second trial with a heavy decoder is worth it only when asked, so name it in identify's `candidates`, a watch's `modes` or a set or plan; a job started by hand runs anywhere. Its identify rule is DVB-T's (`min_span_ms` 0: the dwell is what a lock needs). Listing bar: measured on the build host (12 cores) through a scratch node's release build, 30 s of the generated capture looping on a file source and fed in real time; the job skipped no input, onair-rx used 1.02 of a core and the node 0.25 of a core (load average 4.3 to 4.1). Measured with the band 10 MHz wide on OnAir's 5 Msym/s DVB-S2 test carrier carrying GSE.
-- `dvbt_decode`: DVB-T terrestrial television, signalling only: the external dvbt-rx (a separate GPL program the operator builds from the install pointer: a small wrapper around the modemdvb receiver of SDRangel) locks to one multiplex and reports what it signals about itself: the channel width it locked at (8, 7, 6 and 5 MHz are tried in turn), 2K or 8K carriers, guard interval, constellation, code rate, hierarchy and the cell id when the multiplex sends one (many do not: cell_id is then null). No picture, sound or service names yet. Identify and classify offer the row between 174 and 862 MHz, the broadcast bands DVB-T is used in across regions; a job started by hand runs anywhere. Start the job with a band that covers the whole multiplex; it need not be centred exactly (the program finds the multiplex within a tenth of the channel width and recentres itself, offset_hz saying by how much), and identify tries the row on the band as it was asked, not on its measured centre. The capture must be at least as wide. An event comes when lock is gained or lost and every 2 s while locked; locked false means no DVB-T multiplex was found at any width (DVB-T2 is not looked for). offset_hz is the multiplex's carrier offset from the job's centre and clock_ppm the sample clock error, both as the receiver measured them; snr_db is the mean error of the equalised pilot carriers, unweighted, so carriers in a fade drag it down: a strong multiplex with multipath reads low, even below 0 dB while locked, and it is not the level over the noise floor. ripple_db is the spread of the channel's response across the multiplex (a few dB is flat, tens is multipath or a second site of a same-frequency network). resyncs counts timing jumps recovered without losing lock since the last acquisition, usually samples lost on the way in. The node hands the program the capture unfiltered when the band is most of it (the job's context says filter none); dvbt-rx low-passes to the width it tries itself, so neighbouring multiplexes do not reach the receiver.
+- `dvbt_decode`: DVB-T terrestrial television, signalling only: the external dvbt-rx (a separate GPL program the operator builds from the install pointer: a small wrapper around the modemdvb receiver of SDRangel) locks to one multiplex and reports what it signals about itself: the channel width it locked at (8, 7, 6 and 5 MHz are tried in turn), 2K or 8K carriers, guard interval, constellation, code rate, hierarchy and the cell id when the multiplex sends one (many do not: cell_id is then null). This row's own handler gives no picture, sound or service names. With OnAir's handler (needs ts), the job also lists the multiplex's services, and job_attach of service decodes one, picture and sound. Identify and classify offer the row between 174 and 862 MHz, the broadcast bands DVB-T is used in across regions; a job started by hand runs anywhere. Start the job with a band that covers the whole multiplex; it need not be centred exactly (the program finds the multiplex within a tenth of the channel width and recentres itself, offset_hz saying by how much), and identify tries the row on the band as it was asked, not on its measured centre. The capture must be at least as wide. An event comes when lock is gained or lost and every 2 s while locked; locked false means no DVB-T multiplex was found at any width (DVB-T2 is not looked for). offset_hz is the multiplex's carrier offset from the job's centre and clock_ppm the sample clock error, both as the receiver measured them; snr_db is the mean error of the equalised pilot carriers, unweighted, so carriers in a fade drag it down: a strong multiplex with multipath reads low, even below 0 dB while locked, and it is not the level over the noise floor. ripple_db is the spread of the channel's response across the multiplex (a few dB is flat, tens is multipath or a second site of a same-frequency network). resyncs counts timing jumps recovered without losing lock since the last acquisition, usually samples lost on the way in. The node hands the program the capture unfiltered when the band is most of it (the job's context says filter none); dvbt-rx low-passes to the width it tries itself, so neighbouring multiplexes do not reach the receiver.
 - `flex_decode`: FLEX pagers at 1600, 3200 or 6400 bps (2- or 4-level FSK, ±4800 Hz), 25000 Hz band; 929-932 MHz in the US, 151.8-153.4 MHz elsewhere per the catalogue. Identify tries it only in the catalogue's two ranges, 151.837-153.363 MHz and 927.278-936.598 MHz (`band.range_hz`); start it on the measured centre. One event per page, like POCSAG. It runs multimon-ng on the node's host.
 - `fm_demod`: The narrow FM demodulator a choice falls back to when no decoder is proved: it turns the signal to audio and proves nothing.
 - `gsmr_decode`: GSM-R base stations (GSM for railways, 3GPP GSM), decoded by OnAir's receiver through the onair-rx handler; the row has no decoder of its own, so only a handler runs it. It reads what each cell broadcasts on its BCCH, not calls: a job takes 2 MHz of IQ (the receiver reads 1 MHz at the least) and searches it for 200 kHz carriers (the strongest 12, outside 4 percent of each edge). Each event is a cell, first when it is read and again when a member changes (`snr_db` and a measured `freq_hz` change without a new event): `freq_hz` (the carrier as measured, off the raster), `arfcn` (when the carrier is on the raster of GSM 850, 900, DCS 1800 or PCS 1900), `bsic` (NCC times 8 plus BCC), `mcc`, `mnc`, `lac` and `cell_id` (from System Information 3 or 4; null until read) and `snr_db`. The receiver decodes a stretch of 2.2 s at a time, so an event comes up to one stretch after the signal. Paging and access blocks are counted and not published; traffic is not decoded. Each BCCH block goes to a packet capture as GSMTAP (type 1, Um) in IPv4 and UDP to port 4729 (link type 101). Ranges and bands: GSM-R's downlink 921 to 925 MHz (R-GSM, the railway band at 876 to 880 MHz uplink) is 3GPP TS 45.005's; other railway allocations exist, the receiver reads any GSM 850, 900, 1800 or 1900 MHz carrier, and a job started by hand runs anywhere. The scene the check uses has two cells 1.6 MHz apart, so its centre is 923.0 MHz. Listing bar: measured on the build host (12 cores) through a scratch node's release build, 30 s of the generated capture looping on a file source and fed in real time; the job skipped no input, onair-rx used 0.51 of a core and the node 0.08 of a core (load average 6.1 to 4.8).
@@ -1290,7 +2365,7 @@ The built-in decoder rows with notes (`modes_show` has every row in full; an ope
 - `lte_decode`: LTE base stations (E-UTRA downlink), decoded by OnAir's receiver through the onair-rx handler; the row has no decoder of its own, so only a handler runs it. It reads what each cell broadcasts, not traffic: the cell search, the MIB and the system information. Each event is a cell, first when it is found and again when a member changes: `freq_hz` (the raster frequency: the nearest channel of TS 36.101's table, else the 100 kHz grid), `pci` (the physical cell id; a cell whose MIB is not read yet has `freq_hz` and `pci` only), `bandwidth_hz` (the MIB's), `mcc`, `mnc` (numbers), `tac` and `cell_id` (once SIB1 is read), `sibs` (the SIB numbers decoded so far) and `snr_db`. Nothing is decrypted. The handler takes 20 MHz of IQ, OnAir's usual: it holds a carrier of any width whole, so the system information of a 20 MHz cell is read as well as a 5 MHz one's (a 5 MHz cell needs 4.6 MHz of input at the least), and a job on a narrower band is resampled up to it. Each system information message goes to a packet capture as GSMTAP (type 13, LTE RRC) in IPv4 and UDP to port 4729 (link type 101). Ranges and bands: the spans are downlinks of E-UTRA operating bands in 3GPP TS 36.101 (Table 5.5-1), across regions, neighbouring bands merged: 460 to 470 MHz (bands 31, 72 and 73), 617 to 652 MHz (71), 728 to 821 MHz (12, 13, 14, 17, 20 and 28), 852 to 894 MHz (5, 18, 19, 26 and 27), 925 to 960 MHz (8), 1452 to 1559 MHz (11, 21, 24 and 32), 1805 to 1995 MHz (2, 3, 25, 33, 35, 36, 37 and 39), 2010 to 2025 MHz (34), 2110 to 2200 MHz (1, 4, 10, 23, 65 and 66), 2300 to 2400 MHz (30 and 40), 2496 to 2690 MHz (7, 38 and 41) and 3400 to 3800 MHz (22, 42, 43 and 48). The table has other bands these spans leave out (29, 52 and 53 among them): identify does not try the row there, and a job started by hand runs there as anywhere. Carriers are 1.4 to 20 MHz wide. **The entry runs onair-rx with `--drop`, so a replay can miss**: OnAir's LTE search takes about 2.8 s for each 0.2 s of input at 20 MHz on the build host (0.8 s at 4.6 MHz), so without `--drop` the job would fall behind real time; with it the receiver decodes the blocks it has time for (about one in fourteen) and reads a cell that stays on the air within a few blocks. `capture_decode` replays paced in real time, in blocks of 50 ms: measured on the build host, a replay of the row's generated 20 MHz capture (0.9 s, and 7.2 s of it looped) gave one event, the cell whole (MCC, MNC, TAC, cell identity, SIBs 1 to 5), with no input dropped by the wrapper. A short replay is read from its first 0.2 s block, since the blocks that come while it is decoded are skipped; a feed faster than real time loses most of its input under `--drop`. Listing bar: measured on the build host (12 cores) through a scratch node's release build, 30 s of the generated capture looping on a file source and fed in real time; the job skipped no input, onair-rx used 1.08 of a core and the node 0.45 of a core (load average 4.8 to 4.2). Measured on OnAir's 5 MHz cell and on its 20 MHz cell (1.08 of a core each, load 4.1 to 4.2), both input at 20 MHz, with `--drop` (without it the receiver cannot keep real time here).
 - `m17_decode`: M17 (4FSK, 4800 baud, Codec 2) on any 2 m or 70 cm simplex or repeater channel, 12500 Hz band; start it on the measured centre. Its audio is ordinary job audio: listen to it or attach transcribe. Encrypted streams are reported, not decoded. Its speech needs c2dec (package codec2) on the node's host; without it the row still runs and every stream is reported, with no audio. The speech level is `off` by default, until its speech has been heard on the air; `speech_level` `auto` levels it, set at the job's start.
 - `m20_decode`: Meteomodem M20 radiosondes anywhere in 400.05-406 MHz; start the job on the measured centre. One job decodes one sonde. m20mod 1.8.1 (sonde-decoders) takes --json only: it has no --ecc or --crc (an unknown option is read as the input file, error: open).
-- `p25_decode`: P25 phase 1 digital voice (C4FM, 4800 baud, IMBE) on any 12500 Hz channel; start it on the measured centre. Each call gives two events, one when its link control is in hand (at the first link control after its header, or within a superframe when the job joins mid-call) and one at its end (`eot`), naming the calling radio (`src`), the talkgroup or called radio (`dst`), the network access code (`nac`) and the call type; a control channel gives one `type: channel` event instead. A packet data unit gives a `type: packet` event from its header: the radio (`llid`), the direction (`outbound`) and what it carries (`sap`, `service`), or for a response the answer and the packet number it acknowledges (`response`, `status`). A confirmed packet's data blocks are decoded and checked, and when they pass the payload is read: `bytes`, `payload` (hex), `message` (an IPv4 reading where the packet carries IP) and `encrypted` (an encryption-sync header). The node accepts no keys; an encrypted payload is marked, never decoded. Its audio is ordinary job audio: listen to it or attach transcribe. The speech needs zeta-mbe, which the operator builds with `bash tools/install-vocoders.sh` from a source checkout; without it the calls are still reported with `audio: false` and `silent: no_vocoder`, and `job_context.p25.vocoder` says how to install it. Encrypted calls are reported (`silent: encrypted`), never decoded. The speech is levelled by default (`speech_level` `auto`, `off` to publish it as the vocoder wrote it), set at the job's start.
+- `p25_decode`: P25 phase 1 digital voice (C4FM, 4800 baud, IMBE) on any 12500 Hz channel; start it on the measured centre. Each call gives two events, one when its link control is in hand (at the first link control after its header, or within a superframe when the job joins mid-call) and one at its end (`eot`), naming the calling radio (`src`), the talkgroup or called radio (`dst`), the network access code (`nac`) and the call type; a control channel gives one `type: channel` event instead. A packet data unit gives a `type: packet` event from its header: the radio (`llid`), the direction (`outbound`) and what it carries (`sap`, `service`), or for a response the answer and the packet number it acknowledges (`response`, `status`). A packet's data blocks, confirmed or unconfirmed, are decoded and checked, and when they pass the payload is read: `bytes`, `payload` (hex), `message` (an IPv4 reading where the packet carries IP) and `encrypted` (an encryption-sync header). The node accepts no keys; an encrypted payload is marked, never decoded. Its audio is ordinary job audio: listen to it or attach transcribe. The speech needs zeta-mbe, which the operator builds with `bash tools/install-vocoders.sh` from a source checkout; without it the calls are still reported with `audio: false` and `silent: no_vocoder`, and `job_context.p25.vocoder` says how to install it. Encrypted calls are reported (`silent: encrypted`), never decoded. The speech is levelled by default (`speech_level` `auto`, `off` to publish it as the vocoder wrote it), set at the job's start.
 - `rs41_decode`: Vaisala RS41 radiosondes (GFSK, 4800 baud, one frame a second) anywhere in 400.05-406 MHz; the frequency varies by flight, so start the job on the measured centre, not a raster. One job decodes one sonde.
 - `ssb_demod`: The single-sideband demodulator a choice falls back to when no decoder is proved: it turns the signal to audio and proves nothing.
 - `tetra_decode`: TETRA base stations (ETSI EN 300 392, voice plus data), decoded by OnAir's receiver through the onair-rx handler; the row has no decoder of its own, so only a handler runs it. It reads what each cell broadcasts in the clear on its downlink, not calls: a job takes 2 MHz of IQ (the handler's rate; the receiver reads 200 kHz at the least) and searches the middle 72 percent of it for 25 kHz carriers, each its own cell. Each event is a cell, first when it is read and again when a member of it changes (a measured value, `snr_db`, `freq_hz` as measured, or the network time's value, changes without a new event): `freq_hz` (the main carrier the cell announces, else the carrier as measured), `mcc`, `mnc` (numbers: a leading zero is lost) and `colour_code` (from the synchronisation burst), `la` (location area), `network_time` (OnAir's text of the network time, when the neighbour broadcast carries one), `neighbours` (how many neighbour cells it has broadcast) and `snr_db`. The receiver decodes a stretch of 2.3 s at a time, so an event comes up to one stretch after the signal. Nothing addressed to a terminal is decoded, encrypted signalling is given as received and no key is loaded. Each synchronisation burst and signalling block goes to a packet capture as GSMTAP (type 5, TETRA I1) in IPv4 and UDP to port 4729 (link type 101). Ranges and bands: the TETRA bands 380 to 400, 410 to 430, 450 to 470, 870 to 876 and 915 to 921 MHz are those of ETSI's TETRA standards (EN 300 392 series), across regions; carriers are 25 kHz wide, so a job may be as narrow as 25 kHz of the 2 MHz the handler reads. Listing bar: measured on the build host (12 cores) through a scratch node's release build, 30 s of the generated capture looping on a file source and fed in real time; the job skipped no input, onair-rx used 0.10 of a core and the node 0.08 of a core (load average 9.2 to 6.5).
@@ -1758,7 +2833,7 @@ A P25 packet data unit gives a `type: packet` event from its header block, wheth
 - When the data blocks decode and the packet CRC-32 checks: `bytes`, `payload` (hex), and `message`, an IPv4 line where the packet carries IP.
 - `encrypted` (an encryption-sync header; the node holds no keys), `format`, `confirm`, `mfid` and `blocks` (the data blocks after the header).
 
-The data blocks are not read, so nothing of a packet's payload is shown. A header that fails its check is only counted; `job_context.p25.packet_units` counts both.
+A packet whose data blocks or CRC-32 fail still gives the header event, without the payload fields. A header that fails its check is only counted; `job_context.p25.packet_units` counts both.
 
 **Their speech.** It is ordinary job audio, as M17's: the page plays it, and `job attach --kind transcribe --job THAT_ID` transcribes it. It needs `zeta-mbe`, a small program the operator builds on the node's host. Build it with `bash tools/install-vocoders.sh` from a source checkout. The how-to page on building the vocoder gives the steps, and what the build leaves to the operator.
 
@@ -2038,7 +3113,7 @@ A digital video link never locks; see the verdict under "Where to look". The aud
 
 ### Reading a DVB-T multiplex
 
-A DVB-T multiplex is a flat-topped block 5 to 8 MHz wide, usually the strongest thing in a broadcast band. `dvbt_decode` (family `tv`) reads its signalling only: there is no picture, sound or service list yet. It needs the external `dvbt-rx` on the node's `PATH`; without it the row is `unavailable`. `dvbt-rx` is a small wrapper the operator builds around SDRangel's `modemdvb`, which `modes_show` points at. `identify` and `classify` offer the row only between 174 and 862 MHz; started by hand, it runs anywhere.
+A DVB-T multiplex is a flat-topped block 5 to 8 MHz wide, usually the strongest thing in a broadcast band. `dvbt_decode` (family `tv`) reads its signalling only through its own handler: that handler gives no picture, sound or service list. With OnAir's handler (`needs: ["ts"]`) the job also lists the multiplex's services, and `job_attach` of `service` decodes one, picture and sound. The row's own handler needs the external `dvbt-rx` on the node's `PATH`; without it the row is `unavailable`. `dvbt-rx` is a small wrapper the operator builds around SDRangel's `modemdvb`, which `modes_show` points at. `identify` and `classify` offer the row only between 174 and 862 MHz; started by hand, it runs anywhere.
 
 Centre the job on the measured middle of the block (`classify`, or the waterfall's box), never on a channel raster. Give it a band that covers the block; the default is 8 MHz. The capture window must be at least that wide, so a narrow radio refuses it `insufficient bandwidth`. The channel width is not a parameter. The receiver tries 8, 7, 6 and 5 MHz in turn, and reports the one that locks as `bandwidth_hz`.
 
