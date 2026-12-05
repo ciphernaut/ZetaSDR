@@ -2,45 +2,70 @@
 
 Verified: test captures only
 
-This page shows how to store the Mode S frames an ADS-B job decodes, by dump1090 or by OnAir,
-as a pcapng file and open it in Wireshark with the node's dissector. It needs a radio that holds
-2.4 MHz at 1090 MHz.
+This page stores the Mode S frames of an ADS-B job as a packet file, and opens it in Wireshark.
+
+The ADS-B job can decode by dump1090 or by OnAir. Wireshark reads the frames with the node's
+dissector. You need a radio that holds 2.4 MHz at 1090 MHz.
 
 ## Before you start
 
-`modes_show adsb_decode`: `handlers` lists `dump1090` and `onair` with their `state`, and the `outputs` of each list `packet` (dump1090's is its Beast output; OnAir's is the pcap stream `onair-rx` serves, installed by the operator). `source_list` and `job_list`: no rigid holder of the radio whose band the 2.4 MHz capture at 1090 MHz cannot share, and no `adsb_decode` job already there with the handler wanted (a second start is a `duplicate`).
+- `modes_show adsb_decode`: `handlers` lists `dump1090` and `onair` with their `state`.
+- The `outputs` of each handler list `packet`. dump1090's is its Beast output. OnAir's is the pcap stream that `onair-rx` serves, which the operator installs.
+- `source_list` and `job_list`: no rigid holder of the radio has a band that the 2.4 MHz capture window at 1090 MHz cannot share.
+- No `adsb_decode` job with the handler you want runs there already. A second start is a `duplicate`.
 
-**Start** the decoder with `needs: ["packet"]`, so the policy passes over any handler without packets. `handler: null` runs the policy's pick; `"onair"` or `"dump1090"` runs that one (a job of each can run at once on one band).
+## Steps
 
-```json
-{"op":"job_start","kind":"adsb_decode","source":"<source>","center_hz":1090000000,"bandwidth_hz":2400000,"deviation_hz":null,"sideband":null,"dwell_ms":null,"average":null,"bits":null,"method":null,"bin_hz":null,"audio_policy":null,"dwell_scale":null,"elastic":false,"replace":[],"handler":null,"needs":["packet"]}
-```
+1. Start the decoder with `needs: ["packet"]`, so the policy passes over any handler without packets.
 
-On the CLI: `zeta job start --kind adsb_decode --source <source> --center-hz 1090000000 --bandwidth-hz 2400000 --needs packet [--handler onair]`.
+   ```json
+   {"op":"job_start","kind":"adsb_decode","source":"<source>","center_hz":1090000000,"bandwidth_hz":2400000,"deviation_hz":null,"sideband":null,"dwell_ms":null,"average":null,"bits":null,"method":null,"bin_hz":null,"audio_policy":null,"dwell_scale":null,"elastic":false,"replace":[],"handler":null,"needs":["packet"]}
+   ```
 
-## Attach
+   `handler: null` runs the policy's pick. `"onair"` or `"dump1090"` runs that handler. A job of
+   each can run at once on one band. On the CLI: `zeta job start --kind adsb_decode --source <source> --center-hz 1090000000 --bandwidth-hz 2400000 --needs packet [--handler onair]`.
 
-One op on the decoder's id; the record's `handler` says which handler runs.
+2. Attach a `packets` job to the decoder's id. The record's `handler` says which handler runs.
 
-```json
-{"op":"job_attach","kind":"packets","job":"<adsb job id>","language":null,"stream":null}
-```
+   ```json
+   {"op":"job_attach","kind":"packets","job":"<adsb job id>","language":null,"stream":null}
+   ```
+
+3. Install the dissector once, on the machine that runs Wireshark.
+4. Download the packet file, and open it in Wireshark.
+
+   ```bash
+   mkdir -p ~/.local/lib/wireshark/plugins && cp docs/wireshark/zetasdr.lua ~/.local/lib/wireshark/plugins/
+   curl -O -H "Authorization: Bearer $ZETA_SECRET" http://<node>/captures/<id>.pcapng
+   ```
 
 ## Check the result
 
-`packets_list`: the capture's `link_type` is `mode_s` and `packets` climbs as aircraft are heard. Install the dissector once on the machine that runs Wireshark, then download and open:
+`packets_list`: the packet file's `link_type` is `mode_s`. Its `packets` count climbs as aircraft
+are heard.
 
-```bash
-mkdir -p ~/.local/lib/wireshark/plugins && cp docs/wireshark/zetasdr.lua ~/.local/lib/wireshark/plugins/
-curl -O -H "Authorization: Bearer $ZETA_SECRET" http://<node>/captures/<id>.pcapng
-```
+In Wireshark, each packet is one Mode S frame under `DLT_USER 148` (USER1). It is dissected as
+ZetaSDR Mode S: downlink format, capability, address, ME and type code, and parity. The info
+column reads `DF17 <address>`. The packet comment names the job and its handler.
 
-Each packet is one Mode S frame under `DLT_USER 148` (USER1), dissected as ZetaSDR Mode S: downlink format, capability, address, ME and type code, parity; the info column reads `DF17 <address>`. `tshark -X lua_script:docs/wireshark/zetasdr.lua -r <id>.pcapng -T fields -e zetasdr_modes.df -e zetasdr_modes.aa` lists them without installing it. The comment names the job and its handler.
+To list the frames without installing the dissector, run
+`tshark -X lua_script:docs/wireshark/zetasdr.lua -r <id>.pcapng -T fields -e zetasdr_modes.df -e zetasdr_modes.aa`.
 
 ## Stop
 
-`job_stop` on the packets job, then on the decoder if it is done.
+`job_stop` on the packets job, then on the decoder if you no longer need it.
 
 ## Troubleshooting
 
-A packet takes the time the handler's events take, the start of the latest block of samples fed to it, so frames heard within one block share a time. dump1090's Mode A/C replies are read and dropped; only Mode S frames are captured. OnAir writes Mode S as `USER0`, and its handler file names that `mode_s`: both handlers' captures read alike. Without `needs`, a policy that ranks a handler with no packets first runs it, and the attach is refused naming the handler that has them.
+| Symptom | Cause | Fix |
+|---|---|---|
+| Frames heard within one block share a time | A packet takes the time of the handler's events: the start of the latest block of samples fed to it | Nothing. This is how the time is set. |
+| No Mode A/C replies in the packet file | dump1090's Mode A/C replies are read and dropped. Only Mode S frames are captured. | Nothing. |
+| The two handlers' packet files look alike | OnAir writes Mode S as `USER0`, and its handler file names that `mode_s` | Nothing: both read the same way. |
+| The attach is refused, naming the handler that has packets | The job started without `needs`, and the policy ranked a handler with no packets first | Start the decoder again with `needs: ["packet"]`. |
+
+## Related
+
+- [Capture packets for Wireshark](capture-packets-for-wireshark.md): the packet file of any decoder job.
+- [Compare two decoders](compare-two-decoders.md): run dump1090 and OnAir side by side.
+- [Modes and handlers](../concepts/modes-and-handlers.md): how the policy picks a handler.

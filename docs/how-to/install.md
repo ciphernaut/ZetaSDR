@@ -55,6 +55,22 @@ few minutes.
    install -D -m 755 target/release/zeta-mcp ~/.local/bin/zeta-mcp
    ```
 
+## Check the result
+
+```bash
+zeta --version
+zeta source list
+```
+
+The first command prints the version, such as `zeta 0.2.0`. The second prints
+`{"result": "sources", "value": []}` over four lines: the node has no source yet. It also prints
+one `zeta: handlers: ...` line on stderr for each external decoder, found or missing.
+
+For the service, `systemctl status zetasdr` shows it `active (running)`, and
+`ss -ltn` shows the address that `--listen` names.
+
+[Your first node](../tutorials/first-node.md) then runs the node on a test recording.
+
 ## Add the optional parts
 
 Each part is separate. Add only the ones you need.
@@ -119,22 +135,6 @@ copies the unit again each time it runs. After an edit, run `sudo ./install.sh` 
 > [!WARNING]
 > The state directory holds your jobs, pins, stored captures, packet files and logs. Removing it
 > loses them. [The state directory](../reference/state-directory.md) lists what is in it.
-
-## Check the result
-
-```bash
-zeta --version
-zeta source list
-```
-
-The first command prints the version, such as `zeta 0.2.0`. The second prints
-`{"result": "sources", "value": []}` over four lines: the node has no source yet. It also prints
-one `zeta: handlers: ...` line on stderr for each external decoder, found or missing.
-
-For the service, `systemctl status zetasdr` shows it `active (running)`, and
-`ss -ltn` shows the address that `--listen` names.
-
-[Your first node](../tutorials/first-node.md) then runs the node on a test recording.
 
 ## Related
 

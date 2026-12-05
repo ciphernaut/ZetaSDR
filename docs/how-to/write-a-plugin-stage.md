@@ -1,36 +1,23 @@
 # Write a plugin stage
 
-This page shows how to add a stage kind as a separate program that speaks the plugin protocol.
+This page adds a stage kind as a separate program that speaks the plugin protocol.
 
-## The plugin protocol
+`--plugin KIND=/abs/path` registers a program as stage kind `KIND`. You can use it in any graph
+(`graph put`), like a built-in stage.
 
-`--plugin KIND=/abs/path` registers a program as stage kind `KIND`, usable in any graph
-(`graph put`) like a built-in stage. The program is a separate process speaking plugin protocol 1
-on its stdio (`crates/zeta-plugin/src/wire.rs` has the full definition):
+## Before you start
 
-- control messages are one line of JSON; data frames are a 0x00 byte, a length-prefixed JSON
-  header (the websocket's frame message) and a length-prefixed body (`iq`: interleaved `f32` LE,
-  SigMF `cf32_le`; `audio`: `f32` LE; `event` and `text`: no body);
-- the plugin's first message is `hello` (kind, its one input stream kind, output stream kinds,
-  params schema), within 5 s; a `hello` with more than one input kind is refused; the host
-  answers `run` with the params and output stream ids, then streams frames, `lagged` and
-  `closed`, and ends with `stop`. stderr is copied to the node's stderr prefixed `[plugin KIND]`.
+- A program that speaks plugin protocol 1 on its stdio. `crates/zeta-plugin/src/wire.rs` has the full definition.
+- For Python: `sdk/python/zeta_plugin`, a Python SDK that uses only the standard library.
 
-The node probes every `--plugin` at startup (one-shot commands too, so each costs a process
-start); a failed probe, or a `hello` whose kind differs from `KIND`, exits 1 naming the flag.
-Each job run spawns a fresh process. Plugins are untrusted: the path must be absolute (no `PATH`
-lookup, no shell), the process leads its own process group and the whole group is killed when
-the stage ends, its output frames are checked against the run's output streams and get the run's
-`source` and `job`, and its environment is cleared except `PATH`, `HOME`, `LANG`, `LC_ALL`,
-`LC_CTYPE`, `TERM` and `PYTHONPATH` (plus `PYTHONUNBUFFERED=1`). To hand a plugin a variable,
-set `ZETA_PLUGIN_ENV_<NAME>`; it arrives as `<NAME>`. Nothing else reaches it, `ZETA_SECRET`
-included.
+## Steps
 
-## A Python plugin
+1. Write the plugin. In Python, call `zeta_plugin.run(kind, inputs, outputs, params_schema, on_frame)`.
+2. Start the node with `--plugin KIND=/abs/path`, an absolute path to the program.
+3. Start a job, and put a graph that uses the stage kind with `graph put`.
+4. List the job's streams, and tail the plugin's output stream.
 
-`sdk/python/zeta_plugin` is a standard-library-only Python SDK: a plugin calls
-`zeta_plugin.run(kind, inputs, outputs, params_schema, on_frame)`. `examples/python/gain.py`
-(iq in, iq out, every sample times `params.factor`) is the example:
+`examples/python/gain.py` is the example: iq in, iq out, and every sample times `params.factor`.
 
 ```bash
 A="--state-dir scratch/st --source-file tone=scratch/fx/tone.sigmf-meta"
@@ -45,3 +32,56 @@ echo '{"id":"gain-graph","nodes":[{"id":"g","kind":"gain","params":{"factor":0.5
 ./target/debug/zeta stream list                     # the job's two iq streams: source and gain
 ./target/debug/zeta stream tail --stream <STREAM> --max-frames 3 --timeout-ms 3000
 ```
+
+## Check the result
+
+`stream list` shows the job's two iq streams: the source's and the plugin's. `stream tail` prints
+the plugin's frames.
+
+The node probes every `--plugin` at startup, one-shot commands too. So each plugin costs a process
+start. A failed probe exits 1, naming the flag. So does a `hello` whose kind differs from `KIND`.
+
+## The plugin protocol
+
+| Message | Form |
+|---|---|
+| A control message | One line of JSON. |
+| A data frame | A 0x00 byte, a length-prefixed JSON header (the websocket's frame message) and a length-prefixed body. |
+
+The body of a data frame depends on the stream kind:
+
+| Stream kind | Body |
+|---|---|
+| `iq` | Interleaved `f32` LE, SigMF `cf32_le` |
+| `audio` | `f32` LE |
+| `event`, `text` | No body |
+
+The exchange runs in this order:
+
+| Order | Sender | Message |
+|---|---|---|
+| 1 | The plugin | `hello`, within 5 s: its kind, its one input stream kind, its output stream kinds and its params schema. The host refuses a `hello` with more than one input kind. |
+| 2 | The host | `run`, with the params and the output stream ids. |
+| 3 | The host | The frames, `lagged` and `closed`. |
+| 4 | The host | `stop`, at the end. |
+
+The node copies the plugin's stderr to its own stderr, prefixed `[plugin KIND]`.
+
+## What the node does to a plugin
+
+Plugins are untrusted. Each job run spawns a fresh process.
+
+- The path must be absolute: no `PATH` lookup, and no shell.
+- The process leads its own process group. The node kills the whole group when the stage ends.
+- The node checks the plugin's output frames against the run's output streams. The frames get the run's `source` and `job`.
+- The node clears the plugin's environment, except `PATH`, `HOME`, `LANG`, `LC_ALL`, `LC_CTYPE`, `TERM` and `PYTHONPATH`.
+- It also sets `PYTHONUNBUFFERED=1`.
+
+To hand a plugin a variable, set `ZETA_PLUGIN_ENV_<NAME>`. It arrives as `<NAME>`. Nothing else
+reaches the plugin, `ZETA_SECRET` included.
+
+## Related
+
+- [Jobs and stages](../concepts/jobs-and-stages.md): graphs, stages and streams.
+- [Transports](../reference/transports.md): the websocket's frame message.
+- [Glossary: stage kind](../reference/glossary.md#stage-kind).

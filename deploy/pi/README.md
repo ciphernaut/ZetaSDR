@@ -1,52 +1,88 @@
 # ZetaSDR on a Raspberry Pi 5
 
-A Pi at the antenna runs `zeta serve`; the laptop attaches it with `--source-node`.
+This page builds a node for a Raspberry Pi 5 at the antenna, installs it there, and uses its source from a laptop.
+
+The Pi runs `zeta serve`. The laptop attaches it with `--source-node`.
+
+## Before you start
+
+- On the dev box: docker and rustup.
+- A Raspberry Pi 5 with Raspberry Pi OS bookworm or newer, reachable over SSH.
 
 ## Build (dev box)
 
-Needs docker and rustup. `build-pi.sh` installs `cross` if absent, builds `zeta` and
-`zeta-mcp` for `aarch64-unknown-linux-gnu` (release) and copies them to `deploy/pi/out/`
-(gitignored), printing sizes and sha256.
+1. Run `build-pi.sh` to cross-build the binaries.
+2. Run `smoke.sh` to test them offline, under qemu-aarch64-static.
 
-    deploy/pi/build-pi.sh
-    deploy/pi/smoke.sh        # offline: runs the binary under qemu-aarch64-static
+```bash
+deploy/pi/build-pi.sh
+deploy/pi/smoke.sh        # offline: runs the binary under qemu-aarch64-static
+```
 
-The binary is linked against the cross image's glibc (2.31), so it runs on Raspberry Pi OS
-bookworm and newer. `smoke.sh` checks `zeta schema` is JSON with an `op` key and that
-`--help` lists `--source-node`; for a dynamic aarch64 binary under qemu it needs a sysroot
-(`QEMU_LD_PREFIX`, `/usr/aarch64-linux-gnu`, or it copies one from the cross image into
-`out/sysroot`).
+`build-pi.sh` installs `cross` if it is absent. It builds `zeta` and `zeta-mcp` for
+`aarch64-unknown-linux-gnu` (release), and copies them to `deploy/pi/out/`, which git ignores. It
+prints their sizes and sha256.
 
-Soapy is not built: nothing is attached to the Pi yet. To drive an SDR on the Pi later,
-build on the Pi itself: `sudo apt install libsoapysdr-dev` plus the device's SoapySDR module,
-then `RUSTFLAGS="--cfg soapy" cargo build --release -p zeta` (see [Attach a radio](../../docs/how-to/attach-a-radio.md#a-soapysdr-radio)).
+The binary is linked against the cross image's glibc (2.31). So it runs on Raspberry Pi OS bookworm
+and newer.
+
+`smoke.sh` checks that `zeta schema` is JSON with an `op` key, and that `--help` lists
+`--source-node`. For a dynamic aarch64 binary under qemu, it needs a sysroot. It takes
+`QEMU_LD_PREFIX`, or `/usr/aarch64-linux-gnu`, or else copies one from the cross image into
+`out/sysroot`.
+
+SoapySDR is not built, because nothing is attached to the Pi yet. To drive an SDR on the Pi later,
+build on the Pi itself. Run `sudo apt install libsoapysdr-dev`, and install the device's SoapySDR
+module. Then run `RUSTFLAGS="--cfg soapy" cargo build --release -p zeta`. See
+[Attach a radio](../../docs/how-to/attach-a-radio.md#a-soapysdr-radio).
 
 ## Install (Pi)
 
-    scp deploy/pi/out/zeta deploy/pi/out/zeta-mcp deploy/pi/install.sh deploy/pi/zetasdr-check-env \
-        deploy/pi/zetasdr.service deploy/pi/zetasdr.env.example pi@pi.local:
-    ssh pi@pi.local
-    sudo ./install.sh
-    sudo editor /etc/zetasdr/env        # set ZETA_SECRET (openssl rand -hex 16) and ZETA_SOURCES, e.g. --source-kiwi kiwi=HOST:8073
-    sudo systemctl start zetasdr       # refuses to start while the secret is empty or the placeholder
-    systemctl status zetasdr
+1. Copy the binaries and the deploy files to the Pi, and log in.
+2. Run `install.sh`.
+3. Set `ZETA_SECRET` and `ZETA_SOURCES` in `/etc/zetasdr/env`.
+4. Start the service, and check its status.
 
-`install.sh` puts the binaries in `/usr/local/bin`, creates the `zetasdr` user with state in
-`/var/lib/zetasdr`, writes `/etc/zetasdr/env` (mode 0600) only if absent, and enables the unit.
+```bash
+scp deploy/pi/out/zeta deploy/pi/out/zeta-mcp deploy/pi/install.sh deploy/pi/zetasdr-check-env \
+    deploy/pi/zetasdr.service deploy/pi/zetasdr.env.example pi@pi.local:
+ssh pi@pi.local
+sudo ./install.sh
+sudo editor /etc/zetasdr/env        # set ZETA_SECRET (openssl rand -hex 16) and ZETA_SOURCES, e.g. --source-kiwi kiwi=HOST:8073
+sudo systemctl start zetasdr       # refuses to start while the secret is empty or the placeholder
+systemctl status zetasdr
+```
 
-`serve` binds LAN addresses only (loopback, private, link-local, CGNAT, unspecified). The unit
-listens on `0.0.0.0:7979`, which is accepted because the unspecified address counts as LAN.
-Do not forward the port to the internet; the secret is the only authentication.
+`install.sh` puts the binaries in `/usr/local/bin`. It creates the `zetasdr` user, with its state
+in `/var/lib/zetasdr`. It writes `/etc/zetasdr/env` (mode 0600) only if that file is absent. It
+then enables the unit.
+
+`serve` binds LAN addresses only: loopback, private, link-local, CGNAT and unspecified. The unit
+listens on `0.0.0.0:7979`. The node accepts that, because the unspecified address counts as LAN.
+
+> [!WARNING]
+> Do not forward the port to the internet. The secret is the only authentication.
+> [Secure a node](../../docs/how-to/secure-a-node.md) says when to change the listen address.
 
 ## Use (laptop)
 
-    ZETA_NODE_SECRET_PI=<the secret> zeta --source-node pi=kiwi@http://pi.local:7979 source list
+```bash
+ZETA_NODE_SECRET_PI=<the secret> zeta --source-node pi=kiwi@http://pi.local:7979 source list
+```
 
-`pi` is the local id, `kiwi` the source id on the Pi (here a `--source-kiwi kiwi=...` in
-`ZETA_SOURCES`), and `ZETA_NODE_SECRET_<ID>` carries the secret.
+- `pi` is the local id.
+- `kiwi` is the source id on the Pi: here a `--source-kiwi kiwi=...` in `ZETA_SOURCES`.
+- `ZETA_NODE_SECRET_<ID>` carries the secret.
 
 ## WiFi budget
 
-A remote source ships at most 250 kHz of IQ by default. As ci16 that is 250 000 x 4 bytes
-= 1 MB/s, about 8 Mbit/s, which a healthy WiFi link carries. Wider tunings need
-`max_bandwidth_hz=N` on the flag and a wired link; a slow link drops blocks.
+A remote source ships at most 250 kHz of IQ by default. As ci16, that is 250 000 x 4 bytes = 1 MB/s,
+about 8 Mbit/s. A healthy WiFi link carries that.
+
+Wider tunings need `max_bandwidth_hz=N` on the flag, and a wired link. A slow link drops blocks.
+
+## Related
+
+- [Federate two nodes](../../docs/how-to/federate-two-nodes.md): `--source-node` in full.
+- [Install a node](../../docs/how-to/install.md#run-it-as-a-service): the same unit on any Debian or Ubuntu host.
+- [Secure a node](../../docs/how-to/secure-a-node.md): the secret, a TLS proxy and an SSH tunnel.

@@ -2,44 +2,202 @@
 
 Verified: test captures only
 
-This page shows how to run a mode's other handler (OnAir, through `onair-rx` 0.5.0 installed by the operator) beside a job of the same mode, and read its frames in Wireshark for the modes that give them. The modes OnAir serves are `adsb_decode`, `pocsag_decode`, `flex_decode`, `acars_decode`, `aprs_decode`, `ais_decode`, `vdl2_decode`, `hfdl_decode`, `rs41_decode`, `dfm_decode` and `m20_decode`, and, events only, `rds_decode`, `dmr_decode`, `p25_decode`, `m17_decode` and `dvbt_decode`. `video_decode` has no OnAir handler: no one input rate both locked a full FPV swing and kept real time on an empty channel.
+This page runs a mode's other handler, OnAir, beside a job of the same mode, and reads its frames in Wireshark.
+
+OnAir runs through `onair-rx` 0.5.0, which the operator installs. Only some modes give frames for
+Wireshark.
+
+| OnAir serves | Modes |
+|---|---|
+| Events, and packets where its `outputs` say so | `adsb_decode`, `pocsag_decode`, `flex_decode`, `acars_decode`, `aprs_decode`, `ais_decode`, `vdl2_decode`, `hfdl_decode`, `rs41_decode`, `dfm_decode` and `m20_decode` |
+| Events only | `rds_decode`, `dmr_decode`, `p25_decode`, `m17_decode` and `dvbt_decode` |
+
+`video_decode` has no OnAir handler. No one input rate both locked a full FPV swing and kept real
+time on an empty channel.
 
 ## Before you start
 
-`modes_show <mode>` (CLI `zeta modes show <mode>`, or `zeta handlers list`): `handlers` lists `onair` with its `state`, and its `outputs`. `ready` needs `onair-rx` 0.5.0 (the least version `handlers/onair.json` names) on `PATH` or named by `ZETA_HANDLER_ONAIR_RX`. The node asks the wrapper its version at startup: an older one is `unavailable` with `onair-rx <version> is older than 0.5.0`, and one whose version cannot be read with `onair-rx: its version could not be read (<what happened>)`, so the policy passes over it and no job by it ends at launch with `onair-rx: no mode <m>`. For RDS and DVB-T OnAir gives as much as the row's own decoder, so a node-wide ranking naming `onair` picks it once the wrapper is ready; install the wrapper, then restart the node, which probes it again. Only ADS-B, APRS and AIS list `packet`.
+- `modes_show <mode>`, or on the CLI `zeta modes show <mode>` or `zeta handlers list`.
+- `handlers` lists `onair` with its `state` and its `outputs`. Only ADS-B, APRS and AIS list `packet`.
+- `ready` needs `onair-rx` 0.5.0 on `PATH`, or named by `ZETA_HANDLER_ONAIR_RX`. 0.5.0 is the least version that `handlers/onair.json` names.
 
-**Start** by OnAir beside a running job of the mode, which leaves the radio where it is:
+The node asks the wrapper its version at startup:
 
-```json
-{"op":"job_start","beside":"<job id>","handler":"onair"}
-```
+| The wrapper | The handler's state |
+|---|---|
+| Older than 0.5.0 | `unavailable`, with `onair-rx <version> is older than 0.5.0` |
+| Its version cannot be read | `unavailable`, with `onair-rx: its version could not be read (<what happened>)` |
 
-Or on its own band, `{"op":"job_start","kind":"pocsag_decode", ... ,"handler":"onair"}` (the other fields as in [Capture aircraft frames for Wireshark](capture-aircraft-frames-for-wireshark.md)). On the CLI: `zeta job start --beside <job id> --handler onair`. Read the two as in [Compare two decoders](compare-two-decoders.md).
+So the policy passes over it, and no job by it ends at launch with `onair-rx: no mode <m>`. Install
+the wrapper, then restart the node, which probes it again.
 
-## The wide input costs CPU
+For RDS and DVB-T, OnAir gives as much as the mode row's own decoder. So a node-wide ranking that
+names `onair` picks it once the wrapper is ready.
 
-OnAir's receivers need more rate than the row's channel has: the node resamples the narrow channel up to what the entry asks for, 1 MHz for POCSAG, FLEX and ACARS, 2 MHz for the sondes, 250 kHz for AIS and VDL2, 240 kHz for APRS, 24 kHz for HFDL. The only figure measured is one `zeta modes check pocsag_decode` run: 0.36 s of user CPU by OnAir against 0.06 s by the row's own decoder, over about 1.4 s of wall time, with the check feeding faster than real time. That is a total of one run, not a rate; the live cost is not measured. Watch `job_list`'s rows and the node's CPU before leaving a 1 MHz sibling running.
+## Steps
 
-The entries for RDS, DMR, P25, M17 and DVB-T ask 500 kHz, 48 kHz, 250 kHz, 250 kHz and 10 MHz (DVB-T's is the row's own rate). Measured through a scratch node on the build host (12 cores, a release build, 30 s of a looping capture fed in real time), `onair-rx` took, per second: RDS 0.23 s, DMR and P25 0.02 s, M17 0.04 s, on the checks' captures; DVB-T 0.87 s locked on a generated 8 MHz multiplex (spread over OnAir's worker threads, 0.63 s on the thread that reads the input) and 0.63 s searching on noise. The node's own share was 0.24 s beside DVB-T (the 10 MHz conversion) and at most 0.02 s beside the others, and no job skipped any input. How much margin DVB-T leaves on a host with two cores is unmeasured. A handler entry has no notes field, so these figures live here.
+1. Start OnAir beside a running job of the mode. This leaves the radio where it is.
+
+   ```json
+   {"op":"job_start","beside":"<job id>","handler":"onair"}
+   ```
+
+2. Read the two jobs as in [Compare two decoders](compare-two-decoders.md).
+
+On the CLI: `zeta job start --beside <job id> --handler onair`.
+
+To start OnAir on its own band instead, name it in a full `job_start`:
+`{"op":"job_start","kind":"pocsag_decode", ... ,"handler":"onair"}`. The other fields are as in
+[Capture aircraft frames for Wireshark](capture-aircraft-frames-for-wireshark.md).
+
+## Check the result
+
+`job_list`: the two jobs share a `group`, and the OnAir job is `running`. Its events appear on its
+feed. Watch `job_list`'s rows and the node's CPU before you leave a 1 MHz sibling running.
 
 ## Packets for AIS and APRS
 
-Start with `needs: ["packet"]` (CLI `--needs packet`) and attach as in [Capture packets for Wireshark](capture-packets-for-wireshark.md). AIS arrives as NMEA 0183, each sentence in raw IP and UDP to port 10110 (link type 101): Wireshark opens it as IP and UDP with the sentence readable in the payload (Wireshark 4.2 has no NMEA dissector; whether a newer one decodes it is unverified); APRS arrives as AX.25 (link type 3), read by Wireshark's own AX.25 dissector (the node's Lua dissector is not involved). A digipeater's copy of an APRS frame is a packet with no event.
+1. Start the OnAir job with `needs: ["packet"]` (CLI `--needs packet`).
+2. Attach a `packets` job, as in [Capture packets for Wireshark](capture-packets-for-wireshark.md).
+
+| Mode | How the packets arrive | How Wireshark reads them |
+|---|---|---|
+| AIS | NMEA 0183, each sentence in raw IP and UDP to port 10110 (link type 101) | As IP and UDP, with the sentence readable in the payload. Wireshark 4.2 has no NMEA dissector; whether a newer one decodes it is unverified. |
+| APRS | AX.25 (link type 3) | Wireshark's own AX.25 dissector. The node's Lua dissector is not involved. |
+
+A digipeater's copy of an APRS frame is a packet with no event.
 
 ## No speech and no picture
 
-A handler job outputs events, and packets where its `outputs` say so, never audio, pictures or a transport stream: a DMR, P25 or M17 call by OnAir is listed, not heard, and a DVB-T multiplex is described, not shown. Attaching a transcriber to such a job is refused (`job <id> has no audio stream`); a start with `needs: ["audio"]` passes over OnAir, and one that also names it is refused (`dmr_decode: handler onair outputs no audio`). OnAir's DMR and P25 events carry `audio: false`, and `silent` only as `encrypted` on an encrypted call. `onair-rx` decodes no speech at all (its own voice monitor refuses every call), so it needs neither mbelib nor Codec 2. To listen, run the row's own decoder: the node-wide ranking does not prefer a handler that lacks an output the row's own decoder gives (`handlers/README.md`), while a ranking for the mode or a named `handler` still runs OnAir.
+A handler job outputs events, and packets where its `outputs` say so. It never outputs audio,
+pictures or a transport stream. So a DMR, P25 or M17 call by OnAir is listed, not heard. A DVB-T
+multiplex is described, not shown.
+
+- Attaching a transcriber to such a job is refused: `job <id> has no audio stream`.
+- A start with `needs: ["audio"]` passes over OnAir.
+- A start that also names OnAir is refused: `dmr_decode: handler onair outputs no audio`.
+- OnAir's DMR and P25 events carry `audio: false`. They carry `silent` only as `encrypted`, on an encrypted call.
+
+`onair-rx` decodes no speech at all: its own voice monitor refuses every call. So it needs neither
+mbelib nor Codec 2.
+
+To listen, run the mode row's own decoder. The node-wide ranking does not prefer a handler that lacks
+an output the mode row's own decoder gives (`handlers/README.md`). A ranking for the mode, or a named
+`handler`, still runs OnAir.
 
 ## What RDS, DMR, P25, M17 and DVB-T give by OnAir
 
-- RDS: an event per group whose block B and PI came with a right checkword (a group OnAir had to correct is skipped, so a weak station can give fewer events than by the row's own decoder): `pi`, `group`, `pty`, `tp`, and `ps` and `rt` once each is complete, in UTF-8.
-- DMR, P25 and M17: an event for a call once its source, destination and colour code (DMR) or NAC (P25) are known (M17: its source, destination and type), another when a field of it changes (a talker alias that comes late), and a last one with `eot` true. DMR's talker alias is `alias`, a field the row has not. A direct-mode handheld's call has `slot: 1` from OnAir, where the row's own gives `slot` null for a handheld. DMR also gives a `channel` event when a channel is on the air with no call (a repeater between calls), P25 when a control channel is: written when it first holds, and again only if what it says changes, as the row's own does. Not given: DMR's `origin` and `fid`, P25's `mfid`, M17's `codec`, and the frame and error counts.
-- DVB-T: an event on lock and on any change of signalling, and one at least every 2 s: `locked`, `lock`, and while locked `bandwidth_hz`, `mode`, `guard`, `constellation`, `code_rate`, `hierarchy`, `lp_code_rate` and `snr_db`, with `services`, the multiplex's services by `id`, `name` and `kind` (`tv`, `radio`, `data`), which the row's own program does not give. Not given: `cell_id`, the offset, clock and ripple figures and `resyncs`. The job's bandwidth does not reach the wrapper, so it finds the channel width itself, 8, 7, 6 then 5 MHz for 2 s of input each: a multiplex that is not 8 MHz wide gives `locked: false` as its first event and is first locked seconds in (see the gotchas).
+### RDS
 
-## What differs from the row's own decoder
+OnAir gives an event per group whose block B and PI came with a right checkword. It skips a group
+that it had to correct. So a weak station can give fewer events than by the mode row's own decoder.
 
-ACARS position and `alt_ft` come from the row's `derive` on the text; `crc_ok` is always true (OnAir publishes only messages whose CRC fitted). AIS listens on the channels AIS 1 and AIS 2 only, not the long-range channels 75 and 76; every message type on them decodes (type 5 included). VDL2 has no text, registration, flight or label from OnAir, so those fields are empty, and `frame_type` is OnAir's word (`I`, `GSIF`). Of the row's fields HFDL gives only `icao` and `pdu` (plus its own `snr_db` and `uplink`), and OnAir's `pdu` words differ from dumphfdl's (`Logon request` against `Logon request (normal)`). APRS has no `data_type`, course, speed, altitude, symbol or comment; non-UI AX.25 frames also give events; an object's, item's or third-party packet's position is left out (it is not the sender's); a repaired frame has `fcs_ok` false. The sondes have no `frame`, `datetime` or `heading`, so their events carry the receive time; OnAir gives one event per sonde per 5 s. `onair-rx` writes these modes' text above 0x7e as Latin-1 characters, so a UTF-8 comment shows garbled; RDS's, DMR's and DVB-T's text is UTF-8.
+The events carry `pi`, `group`, `pty` and `tp`, and `ps` and `rt` once each is complete, in UTF-8.
+
+### DMR, P25 and M17
+
+OnAir gives three kinds of event for a call:
+
+- one once the call's source, destination and colour code (DMR) or NAC (P25) are known (M17: its source, destination and type);
+- another when a field of it changes, such as a talker alias that comes late;
+- a last one with `eot` true.
+
+DMR's talker alias is `alias`, a field the mode row has not. A direct-mode handheld's call has
+`slot: 1` from OnAir. The mode row's own decoder gives `slot` null for a handheld.
+
+DMR also gives a `channel` event when a channel is on the air with no call, such as a repeater
+between calls. P25 gives one when a control channel is on the air. The event is written when it
+first holds, and again only if what it says changes, as the mode row's own decoder does.
+
+Not given: DMR's `origin` and `fid`, P25's `mfid`, M17's `codec`, and the frame and error counts.
+
+### DVB-T
+
+OnAir gives an event on lock, on any change of signalling, and one at least every 2 s. The events
+carry `locked` and `lock`. While locked, they also carry:
+
+- `bandwidth_hz`, `mode`, `guard`, `constellation`, `code_rate`, `hierarchy`, `lp_code_rate` and `snr_db`;
+- `services`, the multiplex's services by `id`, `name` and `kind` (`tv`, `radio`, `data`). The mode row's own program does not give these.
+
+Not given: `cell_id`, the offset, clock and ripple figures, and `resyncs`.
+
+The job's bandwidth does not reach the wrapper. So the wrapper finds the channel width itself: 8,
+7, 6 then 5 MHz, for 2 s of input each. A multiplex that is not 8 MHz wide gives `locked: false` as
+its first event. It is first locked seconds in. See the troubleshooting below.
+
+## What differs from the mode row's own decoder
+
+| Mode | What differs by OnAir |
+|---|---|
+| ACARS | The position and `alt_ft` come from the mode row's `derive` on the text. `crc_ok` is always true: OnAir publishes only messages whose CRC fitted. |
+| AIS | It listens on the channels AIS 1 and AIS 2 only, not the long-range channels 75 and 76. Every message type on them decodes, type 5 included. |
+| VDL2 | No text, registration, flight or label, so those fields are empty. `frame_type` is OnAir's word (`I`, `GSIF`). |
+| HFDL | Of the mode row's fields, only `icao` and `pdu`, plus its own `snr_db` and `uplink`. OnAir's `pdu` words differ from dumphfdl's: `Logon request` against `Logon request (normal)`. |
+| APRS | No `data_type`, course, speed, altitude, symbol or comment. Non-UI AX.25 frames also give events. The position of an object, an item or a third-party packet is left out: it is not the sender's. A repaired frame has `fcs_ok` false. |
+| The sondes | No `frame`, `datetime` or `heading`, so their events carry the receive time. OnAir gives one event per sonde per 5 s. |
+
+`onair-rx` writes these modes' text above 0x7e as Latin-1 characters. So a UTF-8 comment shows
+garbled. RDS's, DMR's and DVB-T's text is UTF-8.
+
+## The wide input costs CPU
+
+OnAir's receivers need more rate than the mode row's channel has. The node resamples the narrow
+channel up to the rate the entry asks for:
+
+| Modes | Rate the entry asks for |
+|---|---|
+| POCSAG, FLEX and ACARS | 1 MHz |
+| The sondes | 2 MHz |
+| AIS and VDL2 | 250 kHz |
+| APRS | 240 kHz |
+| HFDL | 24 kHz |
+| RDS | 500 kHz |
+| DMR | 48 kHz |
+| P25 and M17 | 250 kHz |
+| DVB-T | 10 MHz, the mode row's own rate |
+
+For the first five rows, the only figure measured is one `zeta modes check pocsag_decode` run. OnAir
+took 0.36 s of user CPU, against 0.06 s by the mode row's own decoder. The run took about 1.4 s of
+wall time, with the check feeding faster than real time. That is a total of one run, not a rate.
+The live cost is not measured.
+
+The last four rows were measured through a scratch node on the build host. It had 12 cores and a
+release build, and was fed 30 s of looping input in real time.
+
+| Mode | `onair-rx` CPU per second | Input |
+|---|---|---|
+| RDS | 0.23 s | the check's test recording |
+| DMR and P25 | 0.02 s | the check's test recording |
+| M17 | 0.04 s | the check's test recording |
+| DVB-T, locked | 0.87 s, spread over OnAir's worker threads; 0.63 s on the thread that reads the input | a generated 8 MHz multiplex |
+| DVB-T, searching | 0.63 s | noise |
+
+The node's own share was 0.24 s beside DVB-T, for the 10 MHz conversion. Beside the others it was at
+most 0.02 s. No job skipped any input. How much margin DVB-T leaves on a host with two cores is
+unmeasured. A handler entry has no notes field, so these figures live here.
 
 ## Troubleshooting
 
-`hfdl_decode` and `dfm_decode` entries are validated but were not checked against a capture. `dvbt_decode` has no check on the node (its row has no synthesised capture): a test pins its field map against two recorded lines of the wrapper, and the wrapper's own test locks it on OnAir's generator. A short replay (`capture_decode`) can lose the last message, since `onair-rx` does not flush at the end of its input; RDS, DMR, P25, M17 and DVB-T are read once more at the end instead (DVB-T: a replay shorter than 2 s that never locks gets its one `locked: false` event there). A DVB-T multiplex that is not 8 MHz wide gives `locked: false` as its first event and needs more than about 2.3 s (7 MHz) or 4.3 s (6 MHz) of capture to show a lock that is there, measured on the wrapper's generated multiplexes at 10 MHz (5 MHz was not measured): a `capture_decode` replay of a few seconds can miss it. The entries take `cs16`, which clamps at full scale: a radio's samples fit, but a file capture recorded above full scale (a synthesised one at unit power) is clipped on the way in, and DVB-T then locks with a low `snr_db` and no `services`. The node counts no dropped input for a handler: one that falls behind shows only as `input lagged, N frames skipped` on the node's stderr.
+| Symptom | Cause | Fix |
+|---|---|---|
+| A short replay (`capture_decode`) lost the last message | `onair-rx` does not flush at the end of its input | Replay a longer stored capture. RDS, DMR, P25, M17 and DVB-T are read once more at the end instead. |
+| A DVB-T replay shorter than 2 s gives one `locked: false` event | The replay never locked, and the final read gives that one event | Replay a longer stored capture. |
+| A DVB-T multiplex that is not 8 MHz wide shows no lock in a short replay | It gives `locked: false` first. It needs more than about 2.3 s (7 MHz) or 4.3 s (6 MHz) of a stored capture to show a lock that is there. | Replay more than a few seconds. |
+| DVB-T locks with a low `snr_db` and no `services` | The entries take `cs16`, which clamps at full scale. A file recorded above full scale, such as a synthesised one at unit power, is clipped on the way in. | Use a radio's samples, which fit, or a file recorded below full scale. |
+| A handler falls behind with no dropped count | The node counts no dropped input for a handler | Look for `input lagged, N frames skipped` on the node's stderr. |
+
+The DVB-T lock times were measured on the wrapper's generated multiplexes at 10 MHz. 5 MHz was not
+measured.
+
+### Limits
+
+- The `hfdl_decode` and `dfm_decode` entries are validated, but were not checked against a stored capture.
+- `dvbt_decode` has no check on the node: its mode row has no synthesised test recording.
+- A test pins `dvbt_decode`'s field map against two recorded lines of the wrapper.
+- The wrapper's own test locks it on OnAir's generator.
+
+## Related
+
+- [Decode the modes only OnAir runs](decode-modes-only-onair-runs.md): the eleven OnAir-only modes.
+- [Compare two decoders](compare-two-decoders.md): read two handlers side by side.
+- [Modes and handlers](../concepts/modes-and-handlers.md): the policy and the rankings.

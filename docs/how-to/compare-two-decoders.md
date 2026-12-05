@@ -2,36 +2,58 @@
 
 Verified: test captures only
 
-This page shows how to run two handlers of one mode on one band, side by side. It needs a mode
-with more than one ready handler (`modes_show <mode>`: `handlers` with their `state`), such as
-`adsb_decode` with `dump1090` and `onair`, and a radio on the mode's band.
+This page runs two handlers of one mode on one band, side by side.
 
 ## Before you start
 
-`job_list`: a running job of the mode, with a handler of its own. The sibling needs the other handler `ready` and none of the mode's jobs already on it (a second start is a `duplicate`).
+- A mode with more than one ready handler. `modes_show <mode>` lists `handlers` with their `state`. An example is `adsb_decode`, with `dump1090` and `onair`.
+- A radio on the mode's band.
+- `job_list`: a running job of the mode, with a handler of its own.
+- The other handler is `ready`, and none of the mode's jobs runs on it already. A second start is a `duplicate`.
 
-## Start the sibling
+## Steps
 
-One op; kind, source and band come from the running job, and nothing is retuned or stopped.
+1. Start the sibling beside the running job. It takes the job kind, source and band from that job.
 
-```json
-{"op":"job_start","beside":"<job id>","handler":"onair"}
-```
+   ```json
+   {"op":"job_start","beside":"<job id>","handler":"onair"}
+   ```
 
-On the CLI: `zeta job start --beside <job id> --handler onair [--needs packet]`. On the page: the job's menu, **Send to** and the handler's name (unavailable handlers are greyed with their reason).
+   Nothing is retuned or stopped. On the CLI: `zeta job start --beside <job id> --handler onair [--needs packet]`.
+   On the page: the job's menu, **Send to** and the handler's name. Handlers that cannot run are
+   greyed, with their reason.
+
+2. Leave both jobs running for the same length of time.
+3. Read each job row's `N/min` and `N subjects` side by side.
+4. Count the subjects that only one handler heard.
+
+The page never compares the numbers for you.
 
 ## Check the result
 
-`job_list`: both records carry the same `group`. On the page the two fold as one group, each row with its handler, `N/min` (events in the last 60 s) and `N subjects`. In Subjects an aircraft both hear is one row and one marker; a field only one handler gave is drawn in that handler's mark, a field they give differently carries the `differs` mark, and a legend under the heading names the sources.
+`job_list`: both records carry the same `group`. On the page the two fold as one group. Each job
+row shows its handler, `N/min` (events in the last 60 s) and `N subjects`.
 
-## Compare
+In Subjects, an aircraft that both hear is one row and one marker:
 
-Leave both running for the same span, then read each row's `N/min` and `N subjects`, and count the subjects only one heard. Numbers are never compared by the page; read them side by side.
+- a field that only one handler gave is drawn in that handler's mark;
+- a field the two give differently carries the `differs` mark;
+- a legend under the heading names the sources.
 
 ## Move or stop
 
-A retune from either member's menu moves the whole group, ids kept. Stopping is per job: the stopped job's rows and marks stay.
+A retune from either member's menu moves the whole group, and keeps the ids. You stop each job on
+its own. The stopped job's rows and marks stay.
 
 ## Troubleshooting
 
-A node rolled back past this build resumes no jobs (the records carry `group`). The marks' colours and styles come from the theme: `--c-handler-1..4`, `--handler-style-1..4`, and `handlers` in `theme.json` pins a handler to a slot.
+| Symptom | Cause | Fix |
+|---|---|---|
+| No jobs resume after a rollback | A node rolled back past this build cannot read the records, which carry `group` | Go forward to the newer build. See [Upgrade and roll back](upgrade-and-roll-back.md). |
+| You want other marks | The marks' colours and styles come from the theme: `--c-handler-1..4` and `--handler-style-1..4` | Set them in a theme. `handlers` in `theme.json` pins a handler to a slot. |
+
+## Related
+
+- [Run a second decoder beside a job](run-a-second-decoder.md): what OnAir gives for each mode.
+- [Replay a stored capture](replay-a-stored-capture.md): compare two handlers on one recording.
+- [Themes](../reference/themes.md): the handler marks.

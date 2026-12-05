@@ -1,13 +1,19 @@
 # About the recipes
 
-This page says what a recipe is, how the recipe pages are laid out and how to add one.
+This page says what a recipe is, how the recipe pages are laid out, and how to add one.
 
-A recipe is a named, repeatable setup of the node: which radio, which band, which jobs, how to
-check it took, how to take it down. Sets (`sets/*.json`, `set_list`, `set_start`) are the stored
-form of a recipe the node can check: they name roles, never sources. A setup that is not a set yet
-lives on a recipe page as text. An agent driving the node (`zeta ask`, the MCP tools, a Claude Code
-session) copies the ops from the page instead of re-deriving the setup from field craft each time,
-so two runs by two models give the same jobs.
+## What a recipe is
+
+A recipe is a named, repeatable setup of the node. It says which radio, which band and which jobs
+to use. It also says how to check that the setup took, and how to take it down.
+
+A set (`sets/*.json`, `set_list`, `set_start`) is the stored form of a recipe that the node can
+check. A set names roles, never sources. A setup that is not a set yet lives on a recipe page as
+text.
+
+An agent that drives the node copies the operations from the recipe page. It does not derive the
+setup from the field craft again each time. So two runs by two models give the same jobs. The agent
+can be `zeta ask`, the MCP tools, or a Claude Code session.
 
 ## The recipes
 
@@ -28,32 +34,40 @@ so two runs by two models give the same jobs.
 
 ## Conventions
 
-- Ops are the JSON forms the node takes ([OPERATING.md](../../OPERATING.md)), in the order to send
-  them. Prose stays around the blocks, never inside them, so a later loader can lift the blocks
-  unchanged.
-- `<source>` is an id from `source_list`. The examples name the field host's radios (`b210`,
-  `hackrf`) where the recipe was verified there. Job ids come from the node's answers, never from
-  the page.
-- Every recipe starts with its check (read `source_list` and `job_list`; a rigid holder outside the
-  recipe's band is a `conflict` and the operator decides), ends with the result to look for and
-  how to stop (one `jobs_stop` where the set has a filter). Running a recipe twice must not double anything: `plan_start` skips `existing`
-  channels, and a repeated `job_start` with the same band and kind is refused as `duplicate`
-  naming the job, which is the right answer.
-- Stopping or replacing a job the recipe did not start is the operator's call. A recipe never
-  carries `replace` ids; a `conflict` is reported with its holders.
+- The operations are the JSON forms the node takes ([OPERATING.md](../../OPERATING.md)), in the order to send them.
+- Prose stays around the JSON blocks, never inside them. So a later loader can lift the blocks unchanged.
+- `<source>` is an id from `source_list`. The examples name the field host's radios (`b210`, `hackrf`) where the recipe was verified there.
+- Job ids come from the node's answers, never from the page.
+- Every recipe starts with its check: read `source_list` and `job_list`.
+- A rigid holder outside the recipe's band is a `conflict`, and the operator decides.
+- Every recipe ends with the result to look for, and how to stop. Where the set has a filter, that is one `jobs_stop`.
+- Running a recipe twice must not double anything. `plan_start` skips `existing` channels.
+- A repeated `job_start` with the same band and job kind is refused as `duplicate`, naming the job. That is the right answer.
+- To stop or replace a job that the recipe did not start is the operator's call.
+- A recipe never carries `replace` ids. It reports a `conflict` with its holders.
 
-The frequencies in a recipe are the mode rows' well-known centres or a plan's channels. A signal
-found by hand is still fitted on its measured centre (field craft, "Fitting a demod to a signal"),
-never on a raster.
+The frequencies in a recipe are the mode rows' well-known centres, or the channels of a channel
+plan. A signal found by hand is still fitted on its measured centre, never on a raster. The field
+craft covers this under "Fitting a demod to a signal".
 
 Each recipe page carries a status line under its title: `Verified: live radio` or `Verified: test
-captures only`. The detail of what has not run on air is in `UAT.md`, under "Recipes not yet run
+captures only`. `UAT.md` holds the detail of what has not run on air, under "Recipes not yet run
 live".
 
 ## Add a recipe
 
-Write one page in `docs/how-to/` and add it to [SUMMARY.md](../SUMMARY.md) and the list above.
-Open with a one-line intent and the status line. Then give a check, the ops as JSON blocks with a
-sentence each on why, the result to look for, how to stop, and the troubleshooting. Take
-frequencies from `modes_show` or `channel_plans` and say so, so a row change does not strand the
-recipe. A recipe that cannot run live says so in its status line and in `UAT.md`.
+1. Write one page in `docs/how-to/`, from the how-to template of the [style guide](../style.md#how-to).
+2. Add it to [SUMMARY.md](../SUMMARY.md) and to the list above.
+3. Open with the status line and a one-line lead that names the task.
+4. Give the check, then the operations as JSON blocks, each with a sentence on why.
+5. Give the result to look for, how to stop, and the troubleshooting.
+6. Take frequencies from `modes_show` or `channel_plans`, and say so.
+7. If the recipe cannot run live, say so in its status line and in `UAT.md`.
+
+Step 6 means a change to a mode row does not strand the recipe.
+
+## Related
+
+- [The documentation style guide](../style.md#recipes): the recipe status line and template.
+- [Start a named set](start-a-set.md): the stored form of a recipe.
+- [Glossary: recipe](../reference/glossary.md#recipe).
