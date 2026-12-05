@@ -17,8 +17,11 @@
 //         a plain GET of the same /stream/{id} URL with the bearer is probed: the node answers
 //         401, 404 or 503 before it looks for an upgrade (otherwise 4xx, ignored). The
 //         subscription keeps its normal backoff either way.
-//     api.op(obj) -> Promise<result JSON>              POST /op with `X-Zeta-Client: ui` (its
-//         ops-stream record carries transport "ui"); throws OpError (with .json)
+//     api.op(obj, { timeoutMs = 0 }) -> Promise<result JSON>   POST /op with `X-Zeta-Client: ui`
+//         (its ops-stream record carries transport "ui"); throws OpError (with .json). With
+//         `timeoutMs` over 0 the request is aborted after that long and the promise rejects
+//         with OpError {error: "timeout", message: "no answer in <n> ms"} (status 0); by
+//         default there is no timeout, since some ops are slow by design
 //     api.ask(text, maxTurns = 32, allow = {stop_jobs: false, replace: false, delete_captures: false, accept_signatures: false}, context = null)
 //         -> Promise<Transcript>  POST /ask {request, max_turns, allow, page_tools: true,
 //         context} (the page applies the agent's `view_set` calls); `context` is the page's
@@ -133,15 +136,30 @@ export class Api {
   }
 
   // `body` is sent as JSON, or as is when `type` names its Content-Type.
-  async #request(method, path, body, type = null, extra = {}) {
+  // `timeoutMs` over 0 aborts the request (headers and body) after that long.
+  async #request(method, path, body, type = null, extra = {}, timeoutMs = 0) {
     const headers = { Authorization: "Bearer " + this.secret, ...extra };
     if (body !== undefined) headers["Content-Type"] = type || "application/json";
-    const resp = await fetch(this.base + path, {
-      method,
-      headers,
-      body: body === undefined || type ? body : JSON.stringify(body),
-    });
-    const json = await replyJson(resp);
+    const ctl = timeoutMs > 0 ? new AbortController() : null;
+    const timer = ctl ? setTimeout(() => ctl.abort(), timeoutMs) : null;
+    let resp;
+    let json;
+    try {
+      resp = await fetch(this.base + path, {
+        method,
+        headers,
+        body: body === undefined || type ? body : JSON.stringify(body),
+        signal: ctl?.signal,
+      });
+      json = await replyJson(resp);
+    } catch (e) {
+      if (e?.name === "AbortError" && ctl?.signal.aborted) {
+        throw new OpError({ error: "timeout", message: `no answer in ${timeoutMs} ms` }, 0);
+      }
+      throw e;
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
     if (resp.status === 401) {
       if (this.onUnauthorized) this.onUnauthorized();
       throw new Unauthorized();
@@ -150,8 +168,8 @@ export class Api {
     return json;
   }
 
-  op(obj) {
-    return this.#request("POST", "/op", obj, null, { "X-Zeta-Client": "ui" });
+  op(obj, { timeoutMs = 0 } = {}) {
+    return this.#request("POST", "/op", obj, null, { "X-Zeta-Client": "ui" }, timeoutMs);
   }
 
   ask(text, maxTurns = 32, allow = {

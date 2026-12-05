@@ -4565,6 +4565,40 @@ def scenario_job_row_two_lines(page, url, secret):
         stop_job(url, secret, job)
 
 
+def scenario_a_hung_job_list_does_not_hold_the_jobs_pane(page, url, secret):
+    # The first job_list the page sends is never answered. The refresh gives up on it after
+    # REFRESH_OP_TIMEOUT_MS (10 s), so a job started meanwhile still gets its row.
+    held = []
+
+    def route(r):
+        body = r.request.post_data or ""
+        if '"job_list"' in body and not held:
+            held.append(body)
+            return None  # neither continued nor fulfilled: it never answers
+        return r.continue_()
+
+    select_source(page, url, secret, "tone")
+    cur = current_capture(url, secret, "tone")["center_hz"]
+    page.route("**/op", route)
+    job = None
+    try:
+        # Not awaited: the poll's promise is the hung refresh.
+        page.evaluate("() => { window.zetaTest.poll(); }")
+        # page.wait_for_timeout, not time.sleep: only Playwright calls run the route handler.
+        for _ in range(50):
+            if held:
+                break
+            page.wait_for_timeout(200)
+        assert held, "the page never sent a job_list"
+        job = start_job(url, secret, "fm_demod", "tone", cur, 12_500, deviation_hz=5000)
+        row = page.locator(f'#jobs .job[data-id="{job}"]')
+        expect(row).to_be_visible(timeout=10_000 + 6_000)
+    finally:
+        page.unroute("**/op", route)
+        if job:
+            stop_job(url, secret, job)
+
+
 def scenario_job_rows_fold_idle_plan_channels(page, url, secret):
     # `cb` plays its own 48 kHz only (476.876-476.924 MHz), which holds three uhf_cb_au channels
     # (ch20, ch59, ch60): three passthrough jobs on each, told apart by their widths so no start

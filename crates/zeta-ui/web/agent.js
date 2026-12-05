@@ -198,6 +198,8 @@ import { bandText } from "./units.js";
 
 
 export const JOBS_POLL_MS = 2000;
+// How long a jobs refresh waits for one of its reads before it gives that op up.
+export const REFRESH_OP_TIMEOUT_MS = 10000;
 // Idle plan channels fold into one group row (spec 4.7): more than JOBS_FOLD_MIN running
 // jobs on one plan's channels, each with its squelch closed (or no squelch) and no event
 // for JOBS_FOLD_IDLE_MS.
@@ -1188,7 +1190,7 @@ export function startJobs(
   // the old params back unflagged.
   const reread = new Set();
   const readScan = async (id) => {
-    const c = await api.op({ op: "job_context", job: id }).catch(() => null);
+    const c = await api.op({ op: "job_context", job: id }, { timeoutMs: REFRESH_OP_TIMEOUT_MS }).catch(() => null);
     const ctx = c?.value?.scan ?? {};
     let params = scans.get(id)?.params ?? null;
     const stale =
@@ -1199,7 +1201,7 @@ export function startJobs(
         (params.bits != null && params.bits !== ctx.bits));
     if (!params || stale || reread.has(id)) {
       reread.delete(id); // before the read: a put flagged during it is read next time
-      const g = await api.op({ op: "graph_get", job: id }).catch(() => null);
+      const g = await api.op({ op: "graph_get", job: id }, { timeoutMs: REFRESH_OP_TIMEOUT_MS }).catch(() => null);
       params = g?.value?.nodes?.find((n) => n.kind === "fft")?.params ?? null;
     }
     scans.set(id, { sweep_ms: ctx.timing?.sweep_ms ?? null, params });
@@ -1647,8 +1649,8 @@ export function startJobs(
   const refreshOnce = async () => {
     try {
       const [r, s] = await Promise.all([
-        api.op({ op: "job_list" }),
-        api.op({ op: "set_list" }).catch(() => null),
+        api.op({ op: "job_list" }, { timeoutMs: REFRESH_OP_TIMEOUT_MS }),
+        api.op({ op: "set_list" }, { timeoutMs: REFRESH_OP_TIMEOUT_MS }).catch(() => null),
       ]);
       if (s) sets = s.value || [];
       const running = (r.value || []).filter((j) => j.kind === "scan" && !isFinished(j));
