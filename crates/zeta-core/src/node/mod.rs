@@ -132,9 +132,9 @@ pub struct NodeConfig {
     pub resume: bool,
     /// This process owns the state directory: `zeta serve`, or a one-shot while no
     /// serve holds it. When false (a read-only one-shot beside a running serve) the
-    /// packet store is opened read-only: its index is read as it is (a capture serve
-    /// writes stays `writing`), and nothing in `state_dir/packets` is recovered,
-    /// trimmed, rewritten or expired.
+    /// packet and burst stores are opened read-only: their indexes are read as they are
+    /// (a capture serve writes stays `writing`), and nothing in `state_dir/packets` or
+    /// `state_dir/bursts` is recovered, trimmed, rewritten, moved aside or expired.
     pub owns_state_dir: bool,
     /// The default dwell of a `scan` step, ms: the time's worth of settled
     /// samples each step takes (not a time waited), unless `job_start` asks for
@@ -1709,8 +1709,13 @@ impl Node {
         let (source_records, source_errors) = load_sources(&sources_dir);
         load_errors.extend(source_errors);
         let resume = cfg.resume;
-        let bursts =
-            crate::bursts::BurstStore::open(&cfg.state_dir, cfg.burst_policy).map_err(io)?;
+        // Only the state dir's owner opens the store to write it; a one-shot beside serve
+        // reads it (its index is neither rewritten nor moved aside).
+        let bursts = if cfg.owns_state_dir {
+            crate::bursts::BurstStore::open(&cfg.state_dir, cfg.burst_policy).map_err(io)?
+        } else {
+            crate::bursts::BurstStore::open_read_only(&cfg.state_dir, cfg.burst_policy)
+        };
         if cfg.burst_policy.expire_at_open {
             bursts.expire();
         }

@@ -1155,7 +1155,6 @@ From the plan's run (spec `docs/superpowers/specs/2026-11-25-choice-follow-throu
 - **`rides_on` ignores the proved job's kind.**
 - **The evidence can print equal numbers** (`451 Hz below 451 Hz`).
 - **One page op that never answers holds every queued job-row refresh:** the refreshes now run one at a time, and `api.op` has no timeout.
-- **A read-only open can still rewrite the burst-store index:** `BurstStore::open` persists the index when it is corrupt or a record's files are missing, also in a one-shot beside `serve`, through the same `index.json.tmp` name (older than plan 49). Open it read-only when the process does not own the state directory, as the packet store is.
 
 ## Left from the DVB-T first slice (2026-11-27)
 

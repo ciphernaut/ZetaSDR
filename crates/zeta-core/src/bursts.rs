@@ -1,6 +1,7 @@
 //! The burst store: SigMF windows a `capture` job's `burst_capture` stage cuts from a
 //! channel, under `state_dir/bursts/` with an `index.json` of one [`CaptureRecord`]
-//! each, kept within the node's [`BurstPolicy`].
+//! each, kept within the node's [`BurstPolicy`]. A process that does not own the state
+//! directory opens it with [`BurstStore::open_read_only`] and never writes it.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -161,6 +162,14 @@ pub struct BurstStore {
     /// The trial bytes [`TrialReservation`]s hold now. Added to only under the index
     /// lock, beside the pinned trial bytes it is checked with.
     reserved: Arc<AtomicU64>,
+    /// Opened by a process that does not own the state directory
+    /// ([`BurstStore::open_read_only`]): nothing is written, renamed or removed.
+    read_only: bool,
+}
+
+/// The error a change to a read-only store returns.
+fn read_only_error() -> std::io::Error {
+    std::io::Error::other("the burst store is read-only: another process owns the state directory")
 }
 
 /// Bytes of the trial quota held for a trial slice while it is written
@@ -224,11 +233,46 @@ impl BurstStore {
             policy,
             index: Mutex::new(kept),
             reserved: Arc::new(AtomicU64::new(0)),
+            read_only: false,
         };
         if rebuilt || store.index.lock().unwrap().len() != n {
             store.persist(&store.index.lock().unwrap())?;
         }
         Ok(Arc::new(store))
+    }
+
+    /// Open `state_dir/bursts` read-only, for a process that does not own the state
+    /// directory while another (`zeta serve`) writes it: the index is read as it is, a
+    /// record whose files are gone is left out of the listing only, and no file, index or
+    /// directory is made, renamed or rewritten. A missing or unreadable index reads as
+    /// empty (an unreadable one is left in place). Every change ([`write`](Self::write),
+    /// [`pin`](Self::pin), [`delete`](Self::delete) and the rest) is refused, and
+    /// [`expire`](Self::expire) removes nothing.
+    pub fn open_read_only(state_dir: &Path, policy: BurstPolicy) -> Arc<Self> {
+        let dir = state_dir.join(BURSTS_DIR);
+        let read: Vec<CaptureRecord> = match std::fs::read(dir.join(INDEX_FILE)) {
+            Err(_) => Vec::new(),
+            Ok(b) => serde_json::from_slice(&b).unwrap_or_else(|e| {
+                eprintln!("zeta: bursts: index unreadable ({e}); listed as empty");
+                Vec::new()
+            }),
+        };
+        let kept: Vec<CaptureRecord> = read
+            .into_iter()
+            .map(|mut r| {
+                r.meta_path = resolve(&dir, &r.meta_path);
+                r.data_path = resolve(&dir, &r.data_path);
+                r
+            })
+            .filter(|r| r.data_path.is_file() && r.meta_path.is_file())
+            .collect();
+        Arc::new(Self {
+            dir,
+            policy,
+            index: Mutex::new(kept),
+            reserved: Arc::new(AtomicU64::new(0)),
+            read_only: true,
+        })
     }
 
     /// Unpin every pinned trial slice and rewrite the index: a trial's pin is its running
@@ -237,6 +281,9 @@ impl BurstStore {
     /// only: a one-shot beside a running `serve` would unpin the slices serve's chooses hold
     /// and write serve's index. How many were unpinned; a failed write keeps them pinned.
     pub fn unpin_trials(&self) -> std::io::Result<usize> {
+        if self.read_only {
+            return Err(read_only_error());
+        }
         let mut index = self.index.lock().unwrap();
         let stale: Vec<usize> = (0..index.len())
             .filter(|&i| index[i].trial && index[i].pinned)
@@ -289,6 +336,9 @@ impl BurstStore {
         samples: &[Complex<f32>],
         reservation: TrialReservation,
     ) -> std::io::Result<CaptureRecord> {
+        if self.read_only {
+            return Err(read_only_error());
+        }
         if samples.len() as u64 * 8 > reservation.bytes {
             return Err(std::io::Error::other(format!(
                 "the slice ({} bytes) is larger than its reservation ({} bytes)",
@@ -311,6 +361,9 @@ impl BurstStore {
         samples: &[Complex<f32>],
         reservation: Option<TrialReservation>,
     ) -> std::io::Result<CaptureRecord> {
+        if self.read_only {
+            return Err(read_only_error());
+        }
         let id = ulid::Ulid::generate().to_string();
         let half = rec.bandwidth_hz.0 / 2;
         let mut annotation = serde_json::json!({
@@ -399,6 +452,9 @@ impl BurstStore {
 
     /// Remove the capture `id` and its files; a pinned one is refused.
     pub fn delete(&self, id: &str) -> Result<CaptureRecord, StoreError> {
+        if self.read_only {
+            return Err(StoreError::Io(read_only_error().to_string()));
+        }
         let mut index = self.index.lock().unwrap();
         let i = index
             .iter()
@@ -418,6 +474,9 @@ impl BurstStore {
 
     /// Pin the capture `id`: it is never expired nor deleted from then on.
     pub fn pin(&self, id: &str) -> Result<(), StoreError> {
+        if self.read_only {
+            return Err(StoreError::Io(read_only_error().to_string()));
+        }
         let mut index = self.index.lock().unwrap();
         let rec = index
             .iter_mut()
@@ -441,6 +500,9 @@ impl BurstStore {
     /// leaves the previous record in memory and in the meta. The capture's expiry is
     /// unchanged.
     pub fn annotate(&self, id: &str, training: Value) -> Result<(), StoreError> {
+        if self.read_only {
+            return Err(StoreError::Io(read_only_error().to_string()));
+        }
         let mut index = self.index.lock().unwrap();
         let rec = index
             .iter_mut()
@@ -462,6 +524,9 @@ impl BurstStore {
     /// Unpin the capture `id` ([`pin`](Self::pin) undone): expiry and delete may take it
     /// again.
     pub fn unpin(&self, id: &str) -> Result<(), StoreError> {
+        if self.read_only {
+            return Err(StoreError::Io(read_only_error().to_string()));
+        }
         let mut index = self.index.lock().unwrap();
         let rec = index
             .iter_mut()
@@ -491,6 +556,9 @@ impl BurstStore {
     /// [`expire`](Self::expire) sparing the record `keep` (the one just written, whose
     /// id its job has yet to publish); it still counts against the budget.
     fn expire_except(&self, keep: Option<&str>) -> Vec<String> {
+        if self.read_only {
+            return Vec::new();
+        }
         let mut index = self.index.lock().unwrap();
         index.sort_by(|a, b| (a.age_from_ns(), &a.id).cmp(&(b.age_from_ns(), &b.id)));
         // Pinned captures are the operator's: they count against no budget. Trials and
@@ -574,6 +642,9 @@ impl BurstStore {
     /// pinned trial captures and the reservations held. Taken under the index lock, so
     /// two slices reserved at once never both pass the quota.
     pub fn reserve_trial(&self, bytes: u64) -> Option<TrialReservation> {
+        if self.read_only {
+            return None;
+        }
         let index = self.index.lock().unwrap();
         if bytes > self.room(&index) {
             return None;
@@ -606,7 +677,11 @@ impl BurstStore {
     /// Write `index` to `index.json` atomically (a temp file, then a rename), compact,
     /// each record's files named relative to the store's directory (resolved against it
     /// again at [`open`](Self::open), so a moved state directory keeps its captures).
+    /// A read-only store refuses before touching the disk.
     fn persist(&self, index: &[CaptureRecord]) -> std::io::Result<()> {
+        if self.read_only {
+            return Err(read_only_error());
+        }
         let relative: Vec<CaptureRecord> = index
             .iter()
             .map(|r| {
@@ -797,6 +872,81 @@ mod tests {
             },
         )
         .unwrap()
+    }
+
+    #[test]
+    fn a_read_only_open_leaves_a_broken_index_in_place() {
+        let dir = tempfile::tempdir().unwrap();
+        let bursts = dir.path().join(BURSTS_DIR);
+        std::fs::create_dir_all(&bursts).unwrap();
+        std::fs::write(bursts.join(INDEX_FILE), b"not json").unwrap();
+        let s = BurstStore::open_read_only(dir.path(), BurstPolicy::default());
+        assert!(s.list().is_empty());
+        assert_eq!(std::fs::read(bursts.join(INDEX_FILE)).unwrap(), b"not json");
+        let broken = std::fs::read_dir(&bursts)
+            .unwrap()
+            .filter_map(Result::ok)
+            .any(|e| e.file_name().to_string_lossy().contains(".broken-"));
+        assert!(!broken);
+        // And it makes no directory.
+        let none = tempfile::tempdir().unwrap();
+        BurstStore::open_read_only(none.path(), BurstPolicy::default());
+        assert!(!none.path().join(BURSTS_DIR).exists());
+    }
+
+    #[test]
+    fn a_read_only_open_keeps_a_record_whose_files_are_gone_in_the_index() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = store(dir.path(), u64::MAX);
+        let a = s.write(new_capture(t(0)), &samples()).unwrap();
+        let b = s.write(new_capture(t(1)), &samples()).unwrap();
+        std::fs::remove_file(&a.data_path).unwrap();
+        let index = dir.path().join(BURSTS_DIR).join(INDEX_FILE);
+        let before = std::fs::read(&index).unwrap();
+        let r = BurstStore::open_read_only(dir.path(), BurstPolicy::default());
+        let ids: Vec<String> = r.list().into_iter().map(|c| c.id).collect();
+        assert_eq!(ids, [b.id]);
+        assert_eq!(std::fs::read(&index).unwrap(), before);
+    }
+
+    #[test]
+    fn a_read_only_store_refuses_writes() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = store(dir.path(), u64::MAX);
+        let a = s.write(new_capture(t(0)), &samples()).unwrap();
+        let old = s.write(new_capture(0), &samples()).unwrap();
+        drop(s);
+        let bursts = dir.path().join(BURSTS_DIR);
+        let snapshot = || {
+            let mut v: Vec<_> = std::fs::read_dir(&bursts)
+                .unwrap()
+                .filter_map(Result::ok)
+                .map(|e| (e.file_name(), std::fs::read(e.path()).unwrap()))
+                .collect();
+            v.sort();
+            v
+        };
+        let before = snapshot();
+        let r = BurstStore::open_read_only(
+            dir.path(),
+            BurstPolicy {
+                keep_bytes: 0,
+                keep_days: 1,
+                trial_keep_bytes: u64::MAX,
+                expire_at_open: true,
+            },
+        );
+        assert!(r.write(new_capture(t(2)), &samples()).is_err());
+        assert!(r.reserve_trial(8).is_none());
+        assert!(r.pin(&a.id).is_err());
+        assert!(r.unpin(&a.id).is_err());
+        assert!(r.annotate(&a.id, serde_json::json!({})).is_err());
+        assert!(r.delete(&a.id).is_err());
+        assert!(r.unpin_trials().is_err());
+        assert!(r.expire().is_empty());
+        assert_eq!(r.list().len(), 2);
+        assert!(old.data_path.is_file());
+        assert_eq!(snapshot(), before);
     }
 
     #[test]
