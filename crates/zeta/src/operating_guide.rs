@@ -856,8 +856,8 @@ pub fn render_modes() -> String {
          in `handlers/`. A node also loads the operator's mode rows (`--modes-dir`) and \
          handler files (`--handlers-dir`), which this page does not list.\n\n\
          The handler `builtin` runs as stages inside the node. Every other handler runs an \
-         external program, which the host must have. An optional program adds to its \
-         handler, and the handler runs without it. A start can name a handler in its \
+         external program, which the host must have. An optional program adds a \
+         feature; the handler runs without it. A start can name a handler in its \
          `handler` field.\n\n## Modes\n",
     );
     for m in reg.all() {
@@ -1079,9 +1079,17 @@ pub fn run(check: bool, skill: bool, page: Option<GuidePage>, file: Option<&Path
         print!("{text}");
         return ExitCode::SUCCESS;
     }
-    let (path, name) = match file {
-        Some(f) => (f, f.display().to_string()),
-        None => (Path::new(committed), name.to_string()),
+    // With `file`, the hint regenerates that file, not the committed one.
+    let (path, name, regen) = match file {
+        Some(f) => {
+            let command = regen.split(" > ").next().unwrap_or(regen);
+            (
+                f,
+                f.display().to_string(),
+                format!("{command} > {}", f.display()),
+            )
+        }
+        None => (Path::new(committed), name.to_string(), regen.to_string()),
     };
     match std::fs::read_to_string(path) {
         Ok(on_disk) if on_disk == text => ExitCode::SUCCESS,

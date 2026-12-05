@@ -6,7 +6,7 @@ This page lists every decoder mode built into ZetaSDR: what it decodes, its band
 
 Each [mode row](glossary.md#mode-row) comes from `modes/*.json`. Each extra [handler](glossary.md#handler) comes from a [handler file](glossary.md#handler-file) in `handlers/`. A node also loads the operator's mode rows (`--modes-dir`) and handler files (`--handlers-dir`), which this page does not list.
 
-The handler `builtin` runs as stages inside the node. Every other handler runs an external program, which the host must have. An optional program adds to its handler, and the handler runs without it. A start can name a handler in its `handler` field.
+The handler `builtin` runs as stages inside the node. Every other handler runs an external program, which the host must have. An optional program adds a feature; the handler runs without it. A start can name a handler in its `handler` field.
 
 ## Modes
 

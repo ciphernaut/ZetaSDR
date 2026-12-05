@@ -554,6 +554,28 @@ fn every_error_variant_has_a_description() {
     }
 }
 
+/// The causes a `detail` lists (`RingError`, `GraphError`) each have a description: an
+/// empty Meaning cell on the errors page fails here.
+#[test]
+fn every_error_cause_has_a_description() {
+    let schema = error_schema();
+    for def in ["RingError", "GraphError"] {
+        let causes = schema["$defs"][def]["oneOf"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{def}: no oneOf"));
+        assert!(!causes.is_empty(), "{def}: no causes");
+        for c in causes {
+            let cause = c["properties"]["cause"]["const"].as_str().unwrap();
+            assert!(
+                c["description"]
+                    .as_str()
+                    .is_some_and(|d| !d.trim().is_empty()),
+                "{def}.{cause}: no description"
+            );
+        }
+    }
+}
+
 #[test]
 fn committed_pages_match_rendering() {
     for name in ["modes", "errors"] {
@@ -581,6 +603,12 @@ fn page_check_fails_on_drift() {
     let out = check().assert().code(1).get_output().stderr.clone();
     let err = String::from_utf8(out).unwrap();
     assert!(err.contains("first difference at line"), "{err}");
+    // The hint regenerates the file that was checked, not the committed page.
+    let hint = format!(
+        "regenerate with `zeta operating-guide --page modes > {}`",
+        path.display()
+    );
+    assert!(err.contains(&hint), "{err}");
 }
 
 #[test]
