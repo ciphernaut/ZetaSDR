@@ -1688,7 +1688,13 @@ fn then_tail_on_a_proving_identify_with_keep_leaves_the_child_running() {
     let (v, jobs) = identify_on_pocsag(dir.path(), true);
     assert_eq!(v[1]["result"], "frames", "{v}");
     assert_eq!(v[2], serde_json::json!({"stopped": false}));
-    assert_eq!(running_kinds(&jobs), ["pocsag_decode"], "{jobs:?}");
+    // The one-shot can exit before the identify records its verdict, so its own record may
+    // still read running; only the child decoder is asserted.
+    let decoders: Vec<_> = running_kinds(&jobs)
+        .into_iter()
+        .filter(|k| k != "identify")
+        .collect();
+    assert_eq!(decoders, ["pocsag_decode"], "{jobs:?}");
 }
 
 /// A one-shot `watch` with `--then-tail` over a 1.024 MHz recording carrying the POCSAG
