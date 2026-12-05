@@ -19,7 +19,7 @@ names them. Otherwise a `dropped` row for that section must quote it.
 | docs/guide.md#zetasdr-guide (21-35, contents) | docs/SUMMARY.md | dropped: the table of contents of a page that no longer exists; SUMMARY.md lists the new pages |
 | docs/guide.md#building-and-testing | AGENTS.md#commands, AGENTS.md#build-notes | merged: AGENTS.md is the source of truth for gates (spec 2, "Overlap"). The guide-only facts were added there: the `rustup component add` line, why the dev profile is optimised, that a profile change rebuilds every dependant, and that `target/release` is worth keeping. The profile list now names `Cargo.toml`'s nine packages (spec 9, a stale fact) |
 | docs/guide.md#building-and-testing (49, the disk figure) | AGENTS.md#build-notes | dropped: the stale "20-80 GB"; AGENTS.md's "tens of GB" holds |
-| docs/guide.md#cli-walkthrough (56-78, one-shot commands, `serve.lock`, the first commands) | docs/reference/transports.md#one-shot-commands-and-zeta-serve, docs/tutorials/first-node.md#steps | kept: the one-shot and lock facts moved to the transports reference; the tutorial runs the first commands |
+| docs/guide.md#cli-walkthrough (56-78, one-shot commands, `serve.lock`, the first commands) | docs/reference/transports.md#one-shot-commands-and-zeta-serve, docs/tutorials/first-node.md#steps | kept: the one-shot and lock facts, and the `iq read`, `job retune` and `job stop` examples, moved to the transports reference; the tutorial runs the first commands. The old `ls scratch/state/captures` check was stale (a run writes `scratch/state/bursts`) and now says so |
 | docs/guide.md#cli-walkthrough (80-98, replace, elastic, conflicts, `ops.log`, resume) | docs/reference/sources.md#taking-a-source-from-other-jobs | kept |
 | docs/guide.md#cli-walkthrough (100-144, pin, gain, capture policy, widen and fit, the bank, `transcripts.log`, `events.log`) | docs/reference/sources.md#pins-gain-and-the-capture | kept |
 | docs/guide.md#cli-walkthrough (146-164, voice audio, denoise, squelch) | docs/concepts/signal-path.md#voice-audio-denoise-and-squelch | kept |
@@ -32,7 +32,7 @@ names them. Otherwise a `dropped` row for that section must quote it.
 | docs/guide.md#dsp (225-230, demodulator audio and the resampler) | docs/concepts/signal-path.md#audio-out-of-every-demodulator | kept |
 | docs/guide.md#dsp (232-242, layer 1 rules) | docs/concepts/identifying-signals.md#layer-1-the-measured-label | kept |
 | docs/guide.md#dsp (244-253, layer 2 catalogue) | docs/concepts/identifying-signals.md#layer-2-the-catalogue | kept |
-| docs/guide.md#dsp (255-295, the fixture examples) | docs/reference/sources.md#test-recording-outputs, docs/tutorials/first-node.md#steps | kept: the tutorial runs the APRS and measure examples; the rest are a table in the sources reference |
+| docs/guide.md#dsp (255-295, the fixture examples) | docs/reference/sources.md#test-recording-outputs, docs/tutorials/first-node.md#steps | kept: the tutorial runs the APRS and measure examples; every fixture command and the output table are in the sources reference |
 | docs/guide.md#dsp (297-311, a broadcast station on a B210) | docs/reference/sources.md#test-recording-outputs | kept |
 | docs/guide.md#gpu | docs/concepts/signal-path.md#gpu | kept |
 | docs/guide.md#speech (325-347, the chain) | docs/how-to/transcribe-a-channel.md#the-speech-chain | kept |

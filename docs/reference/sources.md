@@ -151,10 +151,33 @@ every decoded frame, detection or transcript, whether or not a page or a `stream
 
 ## Test recording outputs
 
-The `gen_tone`, `gen_aprs` and `gen_pocsag` examples write test recordings. Run them with
-`cargo run -q -p zeta-source-file --features test-fixtures --example gen_tone -- scratch/fx`
-(`gen_aprs` and `gen_pocsag` live in `zeta-dsp`). The tables give the output of each job on its
-recording, trimmed.
+The `gen_tone`, `gen_aprs` and `gen_pocsag` examples write the test recordings. Run each job below
+and compare its output with the table.
+
+```bash
+cargo build -q -p zeta
+cargo run -q -p zeta-dsp --features test-fixtures --example gen_aprs -- scratch/fx
+cargo run -q -p zeta-dsp --features test-fixtures --example gen_pocsag -- scratch/fx
+cargo run -q -p zeta-source-file --features test-fixtures --example gen_tone -- scratch/fx
+Z=./target/debug/zeta
+S="--state-dir scratch/state"
+
+# aprs_decode, pocsag_decode, fm_demod, spectrum, measure on the tone, measure on the APRS fixture
+$Z $S --source-file aprs=scratch/fx/aprs.sigmf-meta job start --kind aprs_decode --source aprs \
+    --center-hz 144800000 --bandwidth-hz 12500 --then-tail 1,5000
+$Z $S --source-file pocsag=scratch/fx/pocsag.sigmf-meta job start --kind pocsag_decode --source pocsag \
+    --center-hz 148637500 --bandwidth-hz 12500 --then-tail 1,5000
+$Z $S --source-file tone=scratch/fx/tone.sigmf-meta job start --kind fm_demod --source tone \
+    --center-hz 100000000 --bandwidth-hz 12500 --then-tail 5,3000
+$Z $S --source-file tone=scratch/fx/tone.sigmf-meta job start --kind spectrum --source tone \
+    --center-hz 100000000 --bandwidth-hz 12500 --then-tail 1,3000
+$Z $S --source-file tone=scratch/fx/tone.sigmf-meta job start --kind measure --source tone \
+    --center-hz 100000000 --bandwidth-hz 12500 --then-tail 1,5000
+$Z $S --source-file aprs=scratch/fx/aprs.sigmf-meta job start --kind measure --source aprs \
+    --center-hz 144800000 --bandwidth-hz 12500 --then-tail 2,5000
+$Z $S --source-file aprs=scratch/fx/aprs.sigmf-meta classify --source aprs \
+    --start-ns 0 --end-ns 2000000000 --center-hz 144800000 --bandwidth-hz 12500
+```
 
 | Recording and job | Output |
 |---|---|
@@ -167,9 +190,19 @@ recording, trimmed.
 | `aprs.sigmf-meta`, `classify`, 0 to 2 s | Layer 1 "fm" (0.6) and layer 2 "APRS" (1.0, "1 AX.25 frames with valid FCS; first VK3ABC>APRS") |
 
 A broadcast station at 104.9 MHz on a B210 gives the outputs below, trimmed. The B210 sits behind a
-node on the field host (`--node http://field-host:7979`, `ZETA_SECRET` in the environment).
+node on the field host. Put your own node's address in `N`.
 
-- `job start --kind wfm_demod --source b210 --center-hz 104900000 --bandwidth-hz 200000` makes
+```bash
+N="--node http://field-host:7979"   # ZETA_SECRET in the environment
+$Z $N job start --kind wfm_demod --source b210 --center-hz 104900000 --bandwidth-hz 200000
+$Z $N stream list
+$Z $N stream tail --stream <id> --max-frames 3 --timeout-ms 8000
+$Z $N job stop --job <id>
+$Z $N classify --source b210 --center-hz 104900000 --bandwidth-hz 200000 --start-ns <t-2s> --end-ns <t>
+$Z $N knowledge lookup --region AU --center-hz 104900000 --bandwidth-hz 200000
+```
+
+- `job start --kind wfm_demod` makes
   `audio` frames at 48000 Hz, 786-787 samples each, with a peak of 0.32-0.50. List them with
   `stream list` and read them with `stream tail --stream <id> --max-frames 3 --timeout-ms 8000`.
 - `classify` over a 2 s span inside the ring's last 10 s gives layer 1 "wfm" (0.9, "... 19 kHz

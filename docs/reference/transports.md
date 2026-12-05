@@ -51,6 +51,17 @@ jobs. `zeta serve` resumes the persisted jobs and keeps them running until Ctrl-
 - A file source plays in real time and loops.
 - `--source-file` is not persisted: pass it on every invocation.
 
+```bash
+A="--state-dir scratch/state --source-file tone=scratch/fx/tone.sigmf-meta"
+./target/debug/zeta $A iq read --source tone --start-ns 0 --end-ns 1000000000 --center-hz 100000000 --bandwidth-hz 48000
+ls scratch/state/bursts                 # a .sigmf-meta / .sigmf-data pair
+./target/debug/zeta $A job retune --job <id> --center-hz 100010000 --bandwidth-hz 10000   # same id; attached jobs follow
+./target/debug/zeta $A job stop --job <id from job start>
+```
+
+`iq read` writes the span as a stored capture in `<state-dir>/bursts`, a SigMF pair, and prints its path and id. `job retune`
+keeps the job id, and the jobs attached to it follow the retune.
+
 While `zeta serve` runs, it holds `serve.lock` (its pid) in the state directory. The mutating
 one-shot commands (`job start`, `job attach`, `job retune`, `job stop`, `graph put`,
 `source ensure`) then exit 2 with `{"error": "other", "message": "zeta serve (pid N) owns this

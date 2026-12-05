@@ -149,6 +149,8 @@ external decoders it found. The blocks below leave those lines out, and trim the
    cargo run --release -q -p zeta-dsp --features test-fixtures --example gen_aprs -- scratch/fx
    ```
 
+   The first run compiles `zeta-dsp` in release mode, which takes a while.
+
    The example prints the path of the file it wrote:
 
    ```text
@@ -213,7 +215,7 @@ external decoders it found. The blocks below leave those lines out, and trim the
 9. Open the web page in a browser at <http://127.0.0.1:7979/ui/>.
 
    The page asks for the secret. Paste it, and pick the `remote` tab to see its waterfall.
-   From a second terminal, `curl -s -o /dev/null -w "%{http_code}\n" http://127.0.0.1:7979/ui/` prints `200`.
+   Open a second terminal to check without a browser: `curl -s -o /dev/null -w "%{http_code}\n" http://127.0.0.1:7979/ui/` prints `200`.
 
 10. In a second terminal, point the commands at the running node, and start a measure job.
 
