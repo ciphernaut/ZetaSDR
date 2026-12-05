@@ -1,0 +1,69 @@
+<svg xmlns="http://www.w3.org/2000/svg" class="zs" viewBox="0 0 1240 600" width="1240" height="600" role="img" aria-label="How a handler is chosen. A mode has the mode row&#x27;s own handler and one per handler file entry that lists it. A handler that is not ready is passed over with its reason, and so is one without an output the start needs. The policy ranks the rest: the mode&#x27;s ranking, the node-wide ranking, in-process before a program, then list order. job_start runs the first. A start that names a handler skips the ranking, and Send to starts a named handler beside a running job.">
+<title>How a handler is chosen. A mode has the mode row's own handler and one per handler file entry that lists it. A handler that is not ready is passed over with its reason, and so is one without an output the start needs. The policy ranks the rest: the mode's ranking, the node-wide ranking, in-process before a program, then list order. job_start runs the first. A start that names a handler skips the ranking, and Send to starts a named handler beside a running job.</title>
+<style>svg.zs{--zs-ink:#1b1f24;--zs-paper:#fbfbf9;--zs-muted:#5a6270;--zs-accent:#0f766e;--zs-planned:#b7791f;--zs-local:#0f766e;--zs-remote:#1d4ed8;--zs-either:#7c3aed;color:var(--zs-ink);fill:currentColor;font-family:Inter, 'Segoe UI', Helvetica, Arial, sans-serif}@media (prefers-color-scheme: dark){svg.zs{--zs-ink:#e6e8ec;--zs-paper:#14171c;--zs-muted:#9aa3b2;--zs-accent:#2dd4bf;--zs-planned:#e0a84a;--zs-local:#2dd4bf;--zs-remote:#7aa2ff;--zs-either:#b794f6;}}</style>
+<rect x="0" y="0" width="1240" height="600" fill="var(--zs-paper)"/>
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="currentColor"/></marker><marker id="arrow-start" viewBox="0 0 10 10" refX="1" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 10 0 L 0 5 L 10 10 z" fill="currentColor"/></marker></defs>
+<text x="30" y="40" font-size="22" text-anchor="start" font-weight="700">How a handler is chosen</text>
+<text x="30" y="64" font-size="12.5" text-anchor="start" opacity="0.8">A start of a mode with no handler named. The node asks the same questions of every handler of the mode.</text>
+<rect x="20" y="110" width="190" height="150" rx="8" fill="var(--zs-accent)" fill-opacity="0.12" stroke="var(--zs-accent)" stroke-width="1.8"/>
+<text x="115.0" y="166.0" font-size="11.5" text-anchor="middle" font-weight="700">job_start of a mode</text>
+<text x="115.0" y="181.0" font-size="11.5" text-anchor="middle">handler: null</text>
+<text x="115.0" y="195.9" font-size="11.5" text-anchor="middle">needs: the outputs the job</text>
+<text x="115.0" y="210.9" font-size="11.5" text-anchor="middle">must give</text>
+<rect x="240" y="110" width="220" height="150" rx="8" fill="currentColor" fill-opacity="0.045" stroke="currentColor" stroke-width="1.2"/>
+<text x="350.0" y="158.6" font-size="11.5" text-anchor="middle" font-weight="700">The mode's handlers</text>
+<text x="350.0" y="173.5" font-size="11.5" text-anchor="middle">The row's own: builtin, or its</text>
+<text x="350.0" y="188.5" font-size="11.5" text-anchor="middle">program (dump1090). Then one for</text>
+<text x="350.0" y="203.4" font-size="11.5" text-anchor="middle">each handler file entry that</text>
+<text x="350.0" y="218.4" font-size="11.5" text-anchor="middle">lists the mode.</text>
+<rect x="490" y="110" width="190" height="150" rx="18" fill="currentColor" fill-opacity="0.02" stroke="var(--zs-accent)" stroke-width="1.6"/>
+<text x="585.0" y="158.6" font-size="11.5" text-anchor="middle" font-weight="700">Is it ready?</text>
+<text x="585.0" y="173.5" font-size="11.5" text-anchor="middle">It is not broken, and the</text>
+<text x="585.0" y="188.5" font-size="11.5" text-anchor="middle">programs it needs are found,</text>
+<text x="585.0" y="203.4" font-size="11.5" text-anchor="middle">at the least version its</text>
+<text x="585.0" y="218.4" font-size="11.5" text-anchor="middle">block names.</text>
+<rect x="710" y="110" width="190" height="150" rx="18" fill="currentColor" fill-opacity="0.02" stroke="var(--zs-accent)" stroke-width="1.6"/>
+<text x="805.0" y="166.0" font-size="11.5" text-anchor="middle" font-weight="700">Outputs it needs?</text>
+<text x="805.0" y="181.0" font-size="11.5" text-anchor="middle">Does it give each kind in</text>
+<text x="805.0" y="195.9" font-size="11.5" text-anchor="middle">needs: event, packet or</text>
+<text x="805.0" y="210.9" font-size="11.5" text-anchor="middle">audio?</text>
+<rect x="930" y="110" width="290" height="150" rx="8" fill="currentColor" fill-opacity="0.045" stroke="currentColor" stroke-width="1.2"/>
+<text x="1075.0" y="158.6" font-size="11.5" text-anchor="middle" font-weight="700">Rank the handlers left</text>
+<text x="1075.0" y="173.5" font-size="11.5" text-anchor="middle">1. the mode's own ranking</text>
+<text x="1075.0" y="188.5" font-size="11.5" text-anchor="middle">2. the node-wide ranking</text>
+<text x="1075.0" y="203.4" font-size="11.5" text-anchor="middle">3. in-process before a program</text>
+<text x="1075.0" y="218.4" font-size="11.5" text-anchor="middle">4. list order: the row's own first</text>
+<path d="M 210 185.0 L 240 185.0" fill="none" stroke="currentColor" stroke-width="1.3" marker-end="url(#arrow)"/>
+<path d="M 460 185.0 L 490 185.0" fill="none" stroke="currentColor" stroke-width="1.3" marker-end="url(#arrow)"/>
+<path d="M 680 185.0 L 710 185.0" fill="none" stroke="currentColor" stroke-width="1.3" marker-end="url(#arrow)"/>
+<text x="695" y="177.0" font-size="10.5" text-anchor="middle" opacity="0.85" font-style="italic">yes</text>
+<path d="M 900 185.0 L 930 185.0" fill="none" stroke="currentColor" stroke-width="1.3" marker-end="url(#arrow)"/>
+<text x="915" y="177.0" font-size="10.5" text-anchor="middle" opacity="0.85" font-style="italic">yes</text>
+<path d="M 585 260 L 585 300" fill="none" stroke="currentColor" stroke-width="1.3" marker-end="url(#arrow)"/>
+<text x="595" y="282" font-size="10.5" text-anchor="start" opacity="0.85" font-style="italic">no</text>
+<path d="M 805 260 L 805 300" fill="none" stroke="currentColor" stroke-width="1.3" marker-end="url(#arrow)"/>
+<text x="815" y="282" font-size="10.5" text-anchor="start" opacity="0.85" font-style="italic">no</text>
+<rect x="490" y="300" width="410" height="56" rx="8" fill="currentColor" fill-opacity="0.045" stroke="currentColor" stroke-width="1.2"/>
+<text x="695.0" y="324.0" font-size="11.5" text-anchor="middle">Passed over, with why: its reason (unavailable or broken), or</text>
+<text x="695.0" y="338.9" font-size="11.5" text-anchor="middle">outputs no &lt;kind&gt;</text>
+<path d="M 1075 260 L 1075 300" fill="none" stroke="currentColor" stroke-width="1.3" marker-end="url(#arrow)"/>
+<rect x="930" y="300" width="290" height="56" rx="8" fill="var(--zs-accent)" fill-opacity="0.12" stroke="var(--zs-accent)" stroke-width="1.8"/>
+<text x="1075.0" y="324.0" font-size="11.5" text-anchor="middle">job_start runs the first. The job's record</text>
+<text x="1075.0" y="338.9" font-size="11.5" text-anchor="middle">names its handler.</text>
+<rect x="930" y="386" width="290" height="74" rx="8" fill="currentColor" fill-opacity="0.045" stroke="currentColor" stroke-width="1.2"/>
+<text x="1075.0" y="419.0" font-size="11.5" text-anchor="middle">None left: the start fails with no_handler,</text>
+<text x="1075.0" y="433.9" font-size="11.5" text-anchor="middle">naming each handler and why.</text>
+<path d="M 695 356 L 695 423 L 930 423" fill="none" stroke="currentColor" stroke-width="1.3" marker-end="url(#arrow)"/>
+<text x="704" y="446" font-size="10.5" text-anchor="start" opacity="0.85" font-style="italic">when every handler is passed over</text>
+<rect x="20" y="300" width="440" height="160" rx="10" fill="currentColor" fill-opacity="0.02" stroke="currentColor" stroke-width="0.8"/>
+<text x="36" y="324" font-size="10.5" text-anchor="start" font-weight="700" opacity="0.7" letter-spacing="0.07em">TWO STARTS THAT SKIP THE RANKING</text>
+<text x="36" y="348" font-size="11.5" text-anchor="start" font-weight="700">A named handler.</text>
+<text x="36" y="364" font-size="11.5" text-anchor="start">handler: &lt;id&gt; runs that handler. The start is refused if it is not</text>
+<text x="36" y="379" font-size="11.5" text-anchor="start">ready or lacks an output in needs.</text>
+<text x="36" y="404" font-size="11.5" text-anchor="start" font-weight="700">Send to.</text>
+<text x="36" y="420" font-size="11.5" text-anchor="start">beside: &lt;job&gt; with a named handler starts a second job on the</text>
+<text x="36" y="435" font-size="11.5" text-anchor="start">running job's band. It tunes nothing, and both share a group.</text>
+<text x="30" y="500" font-size="11.5" text-anchor="start" opacity="0.9">The node-wide ranking counts only for a handler that gives every output the row's own handler gives. An events-only handler cannot take the speech away from every voice job.</text>
+<text x="30" y="518" font-size="11.5" text-anchor="start" opacity="0.9">A mode is ready while any of its handlers is ready. modes_list shows the handler a start with nothing named runs now.</text>
+<text x="30" y="536" font-size="11.5" text-anchor="start" opacity="0.9">A row with no decoder of its own has no handler of its own. It runs only through a handler file's entry.</text>
+</svg>

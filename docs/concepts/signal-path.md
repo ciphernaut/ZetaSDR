@@ -1,10 +1,10 @@
 # The signal path
 
-This page explains the built-in job kinds and what the demodulators do to a signal on its way to audio or events.
+Each built-in job kind turns its slice of the spectrum into something: sound, decoded messages or a picture of the spectrum. This page follows the signal through each of them, from the channel to the audio or events that come out.
 
 ## Built-in job kinds
 
-Sixteen built-in job kinds (`transcribe` is attached with `job attach`, not started; `identify` and `watch` are described under [Decoder modes](modes-and-handlers.md#decoder-modes); mode rows add more), chosen with `job start --kind` (`zeta job start --help` lists them):
+Sixteen built-in job kinds (`transcribe` is attached with `job attach`, not started; `identify` and `watch` are in [Watches and identify](watch-and-identify.md); mode rows add more), chosen with `job start --kind` (`zeta job start --help` lists them):
 
 - `passthrough` copies the channel IQ through unchanged.
 - `spectrum` emits spectrum rows at 20 per second of signal time, each the power average of every FFT since the previous row (spectrum event v2): `size` (the smallest power of two at least `bandwidth_hz / 6000`, 1024 to 8192), `bin_hz`, `rows_per_s`, `center_hz`, and the row quantised as `q` (one 0-255 level per bin, lowest frequency first) with `floor_db` and `step_db` (0.5): `db = floor_db + q * step_db`. `floor_db` is the row's 2nd-percentile bin minus 5 dB, so levels more than 127.5 dB above it clip at 255.
@@ -59,7 +59,7 @@ launched as stored from then on.
 
 ## Channel plans
 
-Channel plans. `zeta plans` (op `channel_plans`) lists the plans the node knows; `uhf_cb_au` is
+`zeta plans` (op `channel_plans`) lists the plans the node knows; `uhf_cb_au` is
 Australian UHF CB, 80 channels on two rasters 12.5 kHz apart (the 40 channels of 25 kHz spacing
 and the 40 interleaved ones, ch41-80, between them). An `fm_demod` whose centre is within 1 kHz of a
 plan channel gets an adjacent-channel guard: its channel is widened to 37.5 kHz, the centre is
@@ -78,3 +78,12 @@ scheduler then prefers it; without one the CPU FFT runs, so a missing GPU never 
 `gpu_matches_cpu_within_0_1_db` must be run on a GPU host to count as verification (no GPU host has run it yet): elsewhere it prints `skipped: no adapter` and passes. Software adapters (lavapipe, llvmpipe) are ignored unless `ZETA_GPU_ALLOW_SOFTWARE=1`;
 `software_adapter_allowed_by_env` sets it, so a GPU-less box with Mesa still runs the GPU path. A
 GPU failure at run time is logged to stderr and that spectrum is computed on the CPU.
+
+## Related
+
+- [Jobs and stages](jobs-and-stages.md): how a job kind expands into a graph of stages.
+- [Modes and handlers](modes-and-handlers.md): the decoder modes beside the built-in job kinds.
+- [Watches and identify](watch-and-identify.md): the `identify` and `watch` job kinds.
+- [Wideband](wideband.md): the channel bank and the spectrum rows in detail.
+- [Transcribe a channel](../how-to/transcribe-a-channel.md): the `transcribe` job on a demodulator's audio.
+- [Glossary](../reference/glossary.md): each term on this page, with its one meaning.

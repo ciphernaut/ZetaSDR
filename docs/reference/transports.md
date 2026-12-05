@@ -1,6 +1,6 @@
 # Transports
 
-This page lists how a node is reached: the HTTP and websocket API, remote CLI commands and the agent.
+This page lists how a node is reached and served: the HTTP and websocket API, remote CLI commands, the run directory and the agent.
 
 ## The HTTP and websocket API
 
@@ -93,6 +93,10 @@ curl -s -H "Authorization: Bearer $ZETA_SECRET" $ZETA_NODE/health
 running node instead of opening a local one. This is the way to change a node that `zeta serve`
 owns. `--state-dir`, the `--source-*` flags and `--plugin` belong to the serving node and are
 rejected.
+
+## The run directory
+
+A program row that reads IQ through a fifo (`input.via` `fifo`) makes one subdirectory of its own for each run, `external-<random>`, mode 0700 and created exclusively (an existing name is never reused), and removes it when the run ends. They go under `<state-dir>/run` unless `--run-dir PATH` (or `ZETA_RUN_DIR`) names another directory. The default is never guessed from where the binary lives: a packaged install passes the flag or sets the variable in its unit file, for example `/opt/<package>/var/run`, or the system temp directory. A missing run directory is made with mode 0700; an existing one keeps its mode (the system temp directory is shared), and the run's own subdirectory inside it stays 0700. A run directory other users can write to should carry the sticky bit (mode 1777, as the system temp directory does) or be private to the node's user: without it, another user can rename or delete the node's subdirectories, though not read them. `zeta serve` checks the directory at startup and exits naming it when it exists but is not a directory, or cannot be created or written; `zeta modes check` honours the flag and the variable too. A node that crashes leaves its subdirectories behind: nothing clears them at startup, under either the default or another directory, so remove stale `external-*` ones by hand.
 
 ## Websocket authentication
 

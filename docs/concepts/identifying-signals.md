@@ -1,6 +1,6 @@
 # Identifying signals
 
-This page explains the four layers a node uses to say what a signal is, and the rules of the first two.
+A node says what a signal is in layers: first it measures the signal, then it compares the measurement with what it knows. The strongest proof is a decoder that reads the signal cleanly, and the last resort is a person who works the bits by hand.
 
 ## The four layers
 
@@ -35,3 +35,10 @@ bandwidth (required when that maximum is above 50 kHz, so a 12.5 kHz channel in 
 band is not "FM Broadcast Radio"), and 0.3 when the layer-1 label maps to one of its modulations;
 ties go to the entry with the narrower frequency range. A band layer 1 calls noise gets no
 catalogue label.
+
+## Related
+
+- [Watches and identify](watch-and-identify.md): `classify`, `identify` and the watch, which put the layers to work.
+- [Identify an unknown signal](../how-to/identify-an-unknown-signal.md): what to do when no layer names a signal.
+- [Modes and handlers](modes-and-handlers.md): the mode rows that decode-to-identify tries.
+- [Glossary](../reference/glossary.md): each term on this page, with its one meaning.

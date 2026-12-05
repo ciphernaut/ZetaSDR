@@ -1,0 +1,62 @@
+<svg xmlns="http://www.w3.org/2000/svg" class="zs" viewBox="0 0 1240 820" width="1240" height="820" role="img" aria-label="A watch and its children. The watch&#x27;s detect stage reports a new signal. The watch starts an identify job it owns on the signal, one at a time. Identify measures the band and tries each fitting mode row as a child job in score order. A row that proves keeps its child running, and identify ends with the verdict. The watch keeps that decoder in its capture, or starts the mode on a free source and stops the child. A signal no row proves is unknown and tried again after a minute, three times at most. When the signal has gone and the decoder stays silent for hold_ms, the watch stops it.">
+<title>A watch and its children. The watch's detect stage reports a new signal. The watch starts an identify job it owns on the signal, one at a time. Identify measures the band and tries each fitting mode row as a child job in score order. A row that proves keeps its child running, and identify ends with the verdict. The watch keeps that decoder in its capture, or starts the mode on a free source and stops the child. A signal no row proves is unknown and tried again after a minute, three times at most. When the signal has gone and the decoder stays silent for hold_ms, the watch stops it.</title>
+<style>svg.zs{--zs-ink:#1b1f24;--zs-paper:#fbfbf9;--zs-muted:#5a6270;--zs-accent:#0f766e;--zs-planned:#b7791f;--zs-local:#0f766e;--zs-remote:#1d4ed8;--zs-either:#7c3aed;color:var(--zs-ink);fill:currentColor;font-family:Inter, 'Segoe UI', Helvetica, Arial, sans-serif}@media (prefers-color-scheme: dark){svg.zs{--zs-ink:#e6e8ec;--zs-paper:#14171c;--zs-muted:#9aa3b2;--zs-accent:#2dd4bf;--zs-planned:#e0a84a;--zs-local:#2dd4bf;--zs-remote:#7aa2ff;--zs-either:#b794f6;}}</style>
+<rect x="0" y="0" width="1240" height="820" fill="var(--zs-paper)"/>
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="currentColor"/></marker><marker id="arrow-start" viewBox="0 0 10 10" refX="1" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 10 0 L 0 5 L 10 10 z" fill="currentColor"/></marker></defs>
+<text x="30" y="40" font-size="22" text-anchor="start" font-weight="700">A watch and its children</text>
+<text x="30" y="64" font-size="12.5" text-anchor="start" opacity="0.8">The default watch, which runs identify on each new signal. Time runs down the page.</text>
+<rect x="30" y="92" width="200" height="50" rx="8" fill="var(--zs-accent)" fill-opacity="0.12" stroke="var(--zs-accent)" stroke-width="1.8"/>
+<text x="130.0" y="113.0" font-size="11.5" text-anchor="middle" font-weight="700">detect stage</text>
+<text x="130.0" y="127.9" font-size="11.5" text-anchor="middle">in the watch's graph</text>
+<line x1="130" y1="142" x2="130" y2="740" stroke="currentColor" stroke-width="1" stroke-dasharray="4 4" opacity="0.6"/>
+<rect x="330" y="92" width="200" height="50" rx="8" fill="var(--zs-accent)" fill-opacity="0.12" stroke="var(--zs-accent)" stroke-width="1.8"/>
+<text x="430.0" y="113.0" font-size="11.5" text-anchor="middle" font-weight="700">watch job</text>
+<text x="430.0" y="127.9" font-size="11.5" text-anchor="middle">holds its band</text>
+<line x1="430" y1="142" x2="430" y2="516" stroke="currentColor" stroke-width="1" stroke-dasharray="4 4" opacity="0.6"/>
+<line x1="430" y1="656" x2="430" y2="740" stroke="currentColor" stroke-width="1" stroke-dasharray="4 4" opacity="0.6"/>
+<rect x="630" y="92" width="200" height="50" rx="8" fill="var(--zs-accent)" fill-opacity="0.12" stroke="var(--zs-accent)" stroke-width="1.8"/>
+<text x="730.0" y="113.0" font-size="11.5" text-anchor="middle" font-weight="700">identify job</text>
+<text x="730.0" y="127.9" font-size="11.5" text-anchor="middle">owned by the watch</text>
+<line x1="730" y1="142" x2="730" y2="516" stroke="currentColor" stroke-width="1" stroke-dasharray="4 4" opacity="0.6"/>
+<line x1="730" y1="656" x2="730" y2="740" stroke="currentColor" stroke-width="1" stroke-dasharray="4 4" opacity="0.6"/>
+<rect x="960" y="92" width="200" height="50" rx="8" fill="var(--zs-accent)" fill-opacity="0.12" stroke="var(--zs-accent)" stroke-width="1.8"/>
+<text x="1060.0" y="113.0" font-size="11.5" text-anchor="middle" font-weight="700">row trials and</text>
+<text x="1060.0" y="127.9" font-size="11.5" text-anchor="middle">the kept decoder</text>
+<line x1="1060" y1="142" x2="1060" y2="516" stroke="currentColor" stroke-width="1" stroke-dasharray="4 4" opacity="0.6"/>
+<line x1="1060" y1="656" x2="1060" y2="740" stroke="currentColor" stroke-width="1" stroke-dasharray="4 4" opacity="0.6"/>
+<path d="M 134 176 L 426.0 176" fill="none" stroke="currentColor" stroke-width="1.3" marker-end="url(#arrow)"/>
+<text x="280.0" y="169" font-size="11" text-anchor="middle" opacity="0.9" font-style="italic">signal: new</text>
+<text x="440" y="192" font-size="10.5" text-anchor="start" opacity="0.85">a run of bins over the median persists</text>
+<path d="M 434 226 L 726.0 226" fill="none" stroke="currentColor" stroke-width="1.3" marker-end="url(#arrow)"/>
+<text x="580.0" y="219" font-size="11" text-anchor="middle" opacity="0.9" font-style="italic">start on the signal's centre</text>
+<text x="440" y="242" font-size="10.5" text-anchor="start" opacity="0.85">event identifying; one identify at a time</text>
+<rect x="625.0" y="262" width="210" height="40" rx="8" fill="currentColor" fill-opacity="0.045" stroke="currentColor" stroke-width="1.2"/>
+<text x="730.0" y="278.1" font-size="11" text-anchor="middle">measure the band for 1 s, score</text>
+<text x="730.0" y="292.4" font-size="11" text-anchor="middle">the rows that fit</text>
+<path d="M 734 334 L 1056.0 334" fill="none" stroke="currentColor" stroke-width="1.3" marker-end="url(#arrow)"/>
+<text x="895.0" y="327" font-size="11" text-anchor="middle" opacity="0.9" font-style="italic">try each row as a child job, in score order</text>
+<text x="740" y="350" font-size="10.5" text-anchor="start" opacity="0.85">a candidate event per row</text>
+<path d="M 1056 384 L 734.0 384" fill="none" stroke="currentColor" stroke-width="1.3" stroke-dasharray="5 4" marker-end="url(#arrow)"/>
+<text x="895.0" y="377" font-size="11" text-anchor="middle" opacity="0.9" font-style="italic">a row proves: its own proof event</text>
+<path d="M 726 434 L 434.0 434" fill="none" stroke="currentColor" stroke-width="1.3" stroke-dasharray="5 4" marker-end="url(#arrow)"/>
+<text x="580.0" y="427" font-size="11" text-anchor="middle" opacity="0.9" font-style="italic">verdict: the mode and its job</text>
+<text x="740" y="450" font-size="10.5" text-anchor="start" opacity="0.85">identify ends; the proving child runs on</text>
+<path d="M 434 484 L 1056.0 484" fill="none" stroke="currentColor" stroke-width="1.3" marker-end="url(#arrow)"/>
+<text x="745" y="477" font-size="11" text-anchor="middle" opacity="0.9" font-style="italic">keep it: in the capture, or on a free source</text>
+<text x="440" y="500" font-size="10.5" text-anchor="start" opacity="0.85">event decoding, placed: capture | free</text>
+<rect x="330" y="516" width="880" height="64" rx="8" fill="none" stroke="currentColor" stroke-width="1.1" stroke-dasharray="5 4"/>
+<text x="342" y="534" font-size="11" text-anchor="start" font-weight="700" opacity="0.85">decode_on: free</text>
+<text x="342" y="552" font-size="11" text-anchor="start">The watch starts the mode on a free source, then stops the proving child. When no source takes it, the child stays in the capture and the summary</text>
+<text x="342" y="567" font-size="11" text-anchor="start">says why.</text>
+<rect x="330" y="592" width="880" height="64" rx="8" fill="none" stroke="currentColor" stroke-width="1.1" stroke-dasharray="5 4"/>
+<text x="342" y="610" font-size="11" text-anchor="start" font-weight="700" opacity="0.85">no row proves</text>
+<text x="342" y="628" font-size="11" text-anchor="start">The verdict has no mode. The watch publishes unknown with the layer-1 features, and tries the signal again after 60 s, three times at most, each</text>
+<text x="342" y="643" font-size="11" text-anchor="start">run dwelling longer.</text>
+<path d="M 134 690 L 426.0 690" fill="none" stroke="currentColor" stroke-width="1.3" marker-end="url(#arrow)"/>
+<text x="280.0" y="683" font-size="11" text-anchor="middle" opacity="0.9" font-style="italic">signal: gone</text>
+<path d="M 434 724 L 1056.0 724" fill="none" stroke="currentColor" stroke-width="1.3" marker-end="url(#arrow)"/>
+<text x="745" y="717" font-size="11" text-anchor="middle" opacity="0.9" font-style="italic">stop it once it stays silent for hold_ms</text>
+<text x="440" y="738" font-size="10.5" text-anchor="start" opacity="0.85">event lost</text>
+<text x="30" y="770" font-size="11.5" text-anchor="start" opacity="0.9">The watch holds a rigid lease on its band. Its identify runs and their trials share that capture. A job_stop on the watch stops everything it started.</text>
+<text x="30" y="788" font-size="11.5" text-anchor="start" opacity="0.9">hold_ms defaults to 120 s. A restart re-adopts the kept decoders instead of stopping them.</text>
+</svg>

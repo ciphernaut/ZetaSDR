@@ -1,0 +1,68 @@
+<svg xmlns="http://www.w3.org/2000/svg" class="zs" viewBox="0 0 1240 640" width="1240" height="640" role="img" aria-label="The radio worker&#x27;s life. The node spawns a zeta soapy-worker child for each SoapySDR radio. Its supervisor has three states: Starting (the child opens the device, measures its link when it has no figures, and says hello), Live (it streams), and Waiting (the source is faulted and the next spawn waits out a backoff). source_measure ends a live worker and starts one with no figures. A hello after a fault heals the source: the node restores the input, gain and pin and relaunches the jobs that failed.">
+<title>The radio worker's life. The node spawns a zeta soapy-worker child for each SoapySDR radio. Its supervisor has three states: Starting (the child opens the device, measures its link when it has no figures, and says hello), Live (it streams), and Waiting (the source is faulted and the next spawn waits out a backoff). source_measure ends a live worker and starts one with no figures. A hello after a fault heals the source: the node restores the input, gain and pin and relaunches the jobs that failed.</title>
+<style>svg.zs{--zs-ink:#1b1f24;--zs-paper:#fbfbf9;--zs-muted:#5a6270;--zs-accent:#0f766e;--zs-planned:#b7791f;--zs-local:#0f766e;--zs-remote:#1d4ed8;--zs-either:#7c3aed;color:var(--zs-ink);fill:currentColor;font-family:Inter, 'Segoe UI', Helvetica, Arial, sans-serif}@media (prefers-color-scheme: dark){svg.zs{--zs-ink:#e6e8ec;--zs-paper:#14171c;--zs-muted:#9aa3b2;--zs-accent:#2dd4bf;--zs-planned:#e0a84a;--zs-local:#2dd4bf;--zs-remote:#7aa2ff;--zs-either:#b794f6;}}</style>
+<rect x="0" y="0" width="1240" height="640" fill="var(--zs-paper)"/>
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="currentColor"/></marker><marker id="arrow-start" viewBox="0 0 10 10" refX="1" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 10 0 L 0 5 L 10 10 z" fill="currentColor"/></marker></defs>
+<text x="30" y="40" font-size="22" text-anchor="start" font-weight="700">The radio worker's life</text>
+<text x="30" y="64" font-size="12.5" text-anchor="start" opacity="0.8">A SoapySDR radio runs in a child process. A crash in its driver ends the child, never the node.</text>
+<rect x="20" y="84" width="880" height="420" rx="10" fill="currentColor" fill-opacity="0.02" stroke="currentColor" stroke-width="0.8"/>
+<text x="36" y="108" font-size="10.5" text-anchor="start" font-weight="700" opacity="0.7" letter-spacing="0.07em">THE SUPERVISOR'S STATES, ONE PER RADIO</text>
+<rect x="40" y="196" width="130" height="70" rx="8" fill="currentColor" fill-opacity="0.045" stroke="currentColor" stroke-width="1.2"/>
+<text x="105.0" y="227.0" font-size="11.5" text-anchor="middle">the node attaches</text>
+<text x="105.0" y="241.9" font-size="11.5" text-anchor="middle">the source</text>
+<rect x="214" y="150" width="250" height="162" rx="10" fill="var(--zs-accent)" fill-opacity="0.12" stroke="var(--zs-accent)" stroke-width="1.8"/>
+<text x="339.0" y="176" font-size="15" text-anchor="middle" font-weight="700">Starting</text>
+<text x="339.0" y="233.5" font-size="11.5" text-anchor="middle">Spawn zeta soapy-worker. It opens the</text>
+<text x="339.0" y="248.4" font-size="11.5" text-anchor="middle">device, measures its link if it has no</text>
+<text x="339.0" y="263.4" font-size="11.5" text-anchor="middle">figures, then says hello within 150 s.</text>
+<rect x="624" y="150" width="250" height="162" rx="10" fill="var(--zs-accent)" fill-opacity="0.12" stroke="var(--zs-accent)" stroke-width="1.8"/>
+<text x="749.0" y="176" font-size="15" text-anchor="middle" font-weight="700">Live</text>
+<text x="749.0" y="233.5" font-size="11.5" text-anchor="middle">The worker streams IQ blocks to the</text>
+<text x="749.0" y="248.4" font-size="11.5" text-anchor="middle">node and writes a status every second.</text>
+<text x="749.0" y="263.4" font-size="11.5" text-anchor="middle">Jobs on the source run.</text>
+<rect x="419" y="370" width="250" height="118" rx="10" fill="currentColor" fill-opacity="0.045" stroke="currentColor" stroke-width="1.2"/>
+<text x="544.0" y="394" font-size="15" text-anchor="middle" font-weight="700">Waiting</text>
+<text x="544.0" y="430.5" font-size="11.5" text-anchor="middle">The source is faulted. The next spawn</text>
+<text x="544.0" y="445.4" font-size="11.5" text-anchor="middle">waits 1 s, doubling to 5 s, and every</text>
+<text x="544.0" y="460.4" font-size="11.5" text-anchor="middle">5 s while the device is absent.</text>
+<path d="M 170 231 L 214 231" fill="none" stroke="currentColor" stroke-width="1.3" marker-end="url(#arrow)"/>
+<path d="M 464 231 L 624 231" fill="none" stroke="currentColor" stroke-width="1.3" marker-end="url(#arrow)"/>
+<text x="544.0" y="224" font-size="10.5" text-anchor="middle" opacity="0.85" font-style="italic">hello</text>
+<path d="M 684 150 L 684 124 L 404 124 L 404 150" fill="none" stroke="currentColor" stroke-width="1.3" marker-end="url(#arrow)"/>
+<text x="544.0" y="140" font-size="10.5" text-anchor="middle" opacity="0.85" font-style="italic">source_measure: end it, spawn one with no figures</text>
+<path d="M 274 312 L 274 410 L 419 410" fill="none" stroke="currentColor" stroke-width="1.3" marker-end="url(#arrow)"/>
+<text x="40" y="344" font-size="10.5" text-anchor="start" opacity="0.85" font-style="italic">Ended before its hello:</text>
+<text x="40" y="360" font-size="10.5" text-anchor="start" opacity="0.85" font-style="italic">no device (exit 3), open failed</text>
+<text x="40" y="374" font-size="10.5" text-anchor="start" opacity="0.85" font-style="italic">(exit 4), a crash, no hello in 150 s</text>
+<path d="M 694 312 L 694 410 L 669 410" fill="none" stroke="currentColor" stroke-width="1.3" marker-end="url(#arrow)"/>
+<text x="712" y="344" font-size="10.5" text-anchor="start" opacity="0.85" font-style="italic">The worker ended:</text>
+<text x="712" y="360" font-size="10.5" text-anchor="start" opacity="0.85" font-style="italic">device lost (exit 5), a crash,</text>
+<text x="712" y="374" font-size="10.5" text-anchor="start" opacity="0.85" font-style="italic">no status for 10 s</text>
+<path d="M 489 370 L 489 336 L 364 336 L 364 312" fill="none" stroke="currentColor" stroke-width="1.3" marker-end="url(#arrow)"/>
+<text x="499" y="356" font-size="10.5" text-anchor="start" opacity="0.85" font-style="italic">the wait is over: spawn again</text>
+<rect x="920" y="84" width="300" height="420" rx="10" fill="currentColor" fill-opacity="0.02" stroke="currentColor" stroke-width="0.8"/>
+<text x="936" y="108" font-size="10.5" text-anchor="start" font-weight="700" opacity="0.7" letter-spacing="0.07em">WHEN A HELLO ENDS A FAULT</text>
+<text x="938" y="130" font-size="11.5" text-anchor="start" font-weight="700">1.</text>
+<text x="958" y="130" font-size="11.5" text-anchor="start">The fault ends. The source heals.</text>
+<text x="938" y="155" font-size="11.5" text-anchor="start" font-weight="700">2.</text>
+<text x="958" y="155" font-size="11.5" text-anchor="start">The node sets the input, then the gain,</text>
+<text x="958" y="170" font-size="11.5" text-anchor="start">from the source's record.</text>
+<text x="938" y="195" font-size="11.5" text-anchor="start" font-weight="700">3.</text>
+<text x="958" y="195" font-size="11.5" text-anchor="start">It restores the pin.</text>
+<text x="938" y="220" font-size="11.5" text-anchor="start" font-weight="700">4.</text>
+<text x="958" y="220" font-size="11.5" text-anchor="start">It relaunches the jobs that failed of</text>
+<text x="958" y="235" font-size="11.5" text-anchor="start">this fault, each under its own id.</text>
+<text x="938" y="260" font-size="11.5" text-anchor="start" font-weight="700">5.</text>
+<text x="958" y="260" font-size="11.5" text-anchor="start">Order: widest first, elastic after rigid,</text>
+<text x="958" y="275" font-size="11.5" text-anchor="start">scans after both, attached jobs last.</text>
+<text x="938" y="300" font-size="11.5" text-anchor="start" font-weight="700">6.</text>
+<text x="958" y="300" font-size="11.5" text-anchor="start">It logs: recovered: pin, gain, n jobs</text>
+<text x="958" y="315" font-size="11.5" text-anchor="start">relaunched.</text>
+<rect x="936" y="404" width="268" height="84" rx="8" fill="currentColor" fill-opacity="0.045" stroke="currentColor" stroke-width="1.2"/>
+<text x="1070.0" y="435.0" font-size="11" text-anchor="middle">Jobs you stopped, jobs that failed for</text>
+<text x="1070.0" y="449.3" font-size="11" text-anchor="middle">their own reason and jobs from an earlier</text>
+<text x="1070.0" y="463.6" font-size="11" text-anchor="middle">fault stay as they are.</text>
+<text x="30" y="536" font-size="11.5" text-anchor="start" opacity="0.9">The backoff starts again from 1 s after a worker that lived 60 s. A worker that keeps dying young keeps backing off.</text>
+<text x="30" y="554" font-size="11.5" text-anchor="start" opacity="0.9">The figures a probe measured are cached. A respawn skips the probe unless the link now runs at another speed.</text>
+<text x="30" y="572" font-size="11.5" text-anchor="start" opacity="0.9">While the source is faulted, every job on it fails with the fault and job_start is refused with it.</text>
+</svg>

@@ -45,6 +45,8 @@ This page lists every page of the documentation, grouped by page type.
 - [Identifying signals](concepts/identifying-signals.md)
 - [Modes and handlers](concepts/modes-and-handlers.md)
 - [Wideband](concepts/wideband.md)
+- [The radio worker](concepts/radio-worker.md)
+- [Watches and identify](concepts/watch-and-identify.md)
 
 ## Recipes
 

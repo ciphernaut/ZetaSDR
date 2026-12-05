@@ -51,8 +51,10 @@ Start with the [README](../README.md) and the tutorial. [SUMMARY.md](SUMMARY.md)
 - [Jobs and stages](concepts/jobs-and-stages.md): a job as a graph of stages, the stream bus, attached jobs and the channel bank.
 - [The signal path](concepts/signal-path.md): the built-in job kinds and what the demodulators do to a signal.
 - [Identifying signals](concepts/identifying-signals.md): the four layers, and the rules of the first two.
-- [Modes and handlers](concepts/modes-and-handlers.md): decoder modes as data rows, handlers, and how a job is chosen.
+- [Modes and handlers](concepts/modes-and-handlers.md): decoder modes as data rows, handlers, how a handler is chosen and how a job is chosen.
 - [Wideband](concepts/wideband.md): the shared channel bank, spectrum rows, the waterfall's view and the IQ ring.
+- [The radio worker](concepts/radio-worker.md): the child process that owns a SoapySDR radio, its faults and how the node recovers.
+- [Watches and identify](concepts/watch-and-identify.md): how identify names a signal, and how a watch keeps a decoder on each new one.
 
 ## Recipes
 

@@ -115,3 +115,13 @@ Line numbers are those of `RECIPES.md` at `ed19b54c`.
 | docs/agents/field-craft.md#decoding-digital-voice (the pointer to the vocoder page) | docs/agents/field-craft.md#decoding-digital-voice | dropped: `docs/vocoders.md`, the page moved; field craft now names docs/how-to/build-the-vocoder.md |
 | docs/guide.md#ui (the themes pointer) | docs/reference/web-page.md | dropped: `docs/themes.md`, the page moved; the web-page reference links docs/reference/themes.md |
 | docs/guide.md#wideband (the Kiwi waterfall pointer) | docs/concepts/wideband.md | dropped: `docs/kiwi-waterfall.md`, the page moved; the scan how-to links docs/reference/kiwi-waterfall.md |
+
+## Task 8: the concept pages shaped
+
+| old | new | fate |
+|---|---|---|
+| docs/guide.md#decoder-modes (classify, identify, `--dwell-scale`, `band.range_hz`) | docs/concepts/watch-and-identify.md#identify-try-the-decoders-that-fit | kept: identify has its own concept page now; modes-and-handlers.md links it |
+| docs/guide.md#decoder-modes (the watch: `zeta job start --kind watch`, `zeta source free`, `decode_on: free`, the outline on the waterfall) | docs/concepts/watch-and-identify.md#watch-a-detector-and-one-identify-at-a-time, docs/concepts/watch-and-identify.md#where-the-decoder-runs | kept: the watch's facts moved to its concept page; the radiosonde rows, SondeHub and the map stay in modes-and-handlers.md |
+| docs/guide.md#decoder-modes (the run directory paragraph) | docs/reference/transports.md#the-run-directory | kept: flags, modes and cleanup are reference facts, not a concept; Task 9's state-directory page can take it over |
+| docs/guide.md#decoder-modes (the `--themes-dir` sentence) | docs/reference/themes.md#where-themes-live | merged: the themes reference holds the flag and both defaults; the sentence was a seam on a page about modes |
+| docs/guide.md#decoder-modes ("Decoder wave 2 added rows on the same frameworks.") | docs/concepts/modes-and-handlers.md#notes-on-some-modes | dropped: build history; the rows it introduced are each kept under their family |

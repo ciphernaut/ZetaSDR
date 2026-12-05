@@ -1,10 +1,12 @@
 # Wideband
 
-This page explains how a node shares one wide capture between jobs: the channel bank, the spectrum rows, the waterfall's view and the IQ ring.
+A wide capture window holds many signals at once, and a node shares it between its jobs instead of copying it for each one. This page explains the parts that make that work: the channel bank, the spectrum rows, the waterfall's view and the IQ ring.
+
+![One polyphase channel bank per source splits the capture window into bins. Jobs A and B share bin 2, job C reads bin 4, and job D, wider than a bin, takes the direct path.](../diagrams/channel-bank.svg)
 
 ## The shared channel bank
 
-[Jobs and stages](jobs-and-stages.md#for-contributors-the-channel-bank) draws the bank, its bins
+[Jobs and stages](jobs-and-stages.md#for-contributors-the-channel-bank) explains the bank, its bins
 and the direct path.
 
 A wide capture is shared, not copied per job. For every source running at 2 Msps or more
@@ -51,3 +53,11 @@ to 1..10 s and recomputed on every retune (a retune to a higher rate shrinks the
 first wide block arrives). The budget defaults to a quarter of `MemTotal` capped at 4 GiB (1 GiB
 when `/proc/meminfo` cannot be read); `--ring-budget-mb MB` (or `ZETA_RING_BUDGET_MB`) sets it.
 The node logs each sizing, e.g. `zeta: ring for b210: 10.00 s at 16000000 Hz (1280.0 MB)`.
+
+## Related
+
+- [Jobs and stages](jobs-and-stages.md): channels, the bank path and the direct path.
+- [Sources and leases](sources-and-leases.md): how the capture window is set and shared.
+- [Scan a span](../how-to/scan-a-span.md): a view wider than one capture window.
+- [The web page](../reference/web-page.md#the-waterfall-and-its-scans): the waterfall and its two layers.
+- [Glossary](../reference/glossary.md): each term on this page, with its one meaning.
