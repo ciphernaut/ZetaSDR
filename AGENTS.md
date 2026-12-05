@@ -11,7 +11,8 @@ says how to send feedback and gists.
 
 ## Commands
 
-The toolchain is pinned in `rust-toolchain.toml` (1.97).
+The toolchain is pinned in `rust-toolchain.toml` (1.97). Install `rustfmt` and `clippy` for it:
+`rustup component add rustfmt clippy --toolchain 1.97`.
 
 ### Testing scope
 
@@ -79,8 +80,8 @@ Poll for the end state (several suites have an `until` helper) instead of readin
 
 ### Build notes
 
-- **Profile:** the dev profile optimises `zeta-dsp`, `zeta-ext`, `rustfft`, `num-complex` and `nnnoiseless`, because the tests run sources in real time.
-- **Disk:** `target/debug` grows to tens of GB. When the disk fills, delete it or old `target/debug/deps` files.
+- **Profile:** the dev profile optimises `zeta-dsp`, `zeta-ext`, `zeta-vrt`, `rustfft`, `num-complex`, `nnnoiseless`, `png`, `fdeflate` and `crc32fast` (see `Cargo.toml`). The tests run sources in real time, and an unoptimised demodulate-and-transcribe chain falls behind on a loaded host. A profile change rebuilds every dependant.
+- **Disk:** `target/debug` grows to tens of GB. When the disk fills, delete it or old `target/debug/deps` files. `target/release` is small and worth keeping.
 - **Shared target dir:** with one `CARGO_TARGET_DIR` shared between worktrees, cargo can serve a stale artifact of a path crate. Use a private `CARGO_TARGET_DIR` for gate runs, or `touch crates/*/src/lib.rs`.
 - **Real SoapySDR hardware:** build with `RUSTFLAGS="--cfg soapy"` and `libsoapysdr-dev` installed. `crates/zeta-source-soapy-driver` links libSoapySDR and stays outside the workspace.
 

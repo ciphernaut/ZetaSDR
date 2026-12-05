@@ -1,0 +1,37 @@
+# Identifying signals
+
+This page explains the four layers a node uses to say what a signal is, and the rules of the first two.
+
+## The four layers
+
+Layer 1 is measurement (occupied band, SNR, burst timing, symbol rate, a modulation label);
+layer 2 is knowledge: catalogue signatures, the licence register and decode-to-identify, where a
+CRC-clean decode proves a protocol; layer 3 is reserved for a trained classifier and is empty;
+layer 4 is working an unknown signal's bits by hand.
+
+## Layer 1: the measured label
+
+Layer 1 (`measure`, and the first label of `classify`) names a band from its occupied bandwidth,
+envelope coefficient of variation (cv) and discriminator audio, and its evidence names the
+measurements it used. `wfm` at 0.9 is a band 40-250 kHz wide with a 19 kHz pilot line at least 10 dB
+above the surrounding audio spectrum, quoted ("19 kHz pilot +16.3 dB"), whatever the envelope
+(multipath ripples a real station's); without a pilot, `wfm` at 0.6 is a band 60-250 kHz wide with
+cv below 0.45 and rms deviation above 5 kHz. `am` is cv at least 0.25 with a carrier line at the
+centre, or, for low-index AM, cv at least 0.1 (also within the occupied band) with that line and
+less rms phase deviation (rad per sample) than cv; `ssb` is cv at least 0.25, no carrier line, a
+1.5-4 kHz band and 80 % of its power on one side of the centre, and its evidence gives the dial
+frequency to hand to `ssb_demod`. `fm` and `carrier` remain the narrowband rules (band at most 25
+kHz, cv below 0.2), checked after these.
+
+## Layer 2: the catalogue
+
+Layer 2 adds a catalogue: iNTERCEPT's `signals.json` (594 known signals, Apache-2.0, copied
+unchanged into `crates/zeta-dsp/data` with its `NOTICE`). It is a knowledge provider, so
+`knowledge lookup` returns the signatures whose frequency ranges overlap the band, and a
+classifier, so `classify` returns up to three layer-2 labels with catalogue names after the
+layer-1 label. An entry scores 0.4 when one of its frequency ranges holds the measured centre
+(required), 0.3 when the measured bandwidth lies within half its minimum to 1.5 times its maximum
+bandwidth (required when that maximum is above 50 kHz, so a 12.5 kHz channel in the broadcast
+band is not "FM Broadcast Radio"), and 0.3 when the layer-1 label maps to one of its modulations;
+ties go to the entry with the narrower frequency range. A band layer 1 calls noise gets no
+catalogue label.

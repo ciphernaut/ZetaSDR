@@ -5,7 +5,7 @@ a separate process (`--plugin KIND=/abs/path`) and exchanges frames with it over
 stdout, in plugin protocol 1. The SDK is one file, uses the standard library only, and has
 nothing to install: a plugin puts `sdk/python` on its `sys.path` and imports it.
 
-[External stages](../../docs/guide.md#external-stages) in the guide says how the node registers,
+[Write a plugin stage](../../docs/how-to/write-a-plugin-stage.md) says how the node registers,
 probes and confines a plugin, and what the protocol's messages are. The definition of the
 protocol is the docstring at the top of [`zeta_plugin/__init__.py`](zeta_plugin/__init__.py),
 the same text as `crates/zeta-plugin/src/wire.rs`.

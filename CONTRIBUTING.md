@@ -78,7 +78,7 @@ so check for that line.
 `OPERATING.md` and `skills/zetasdr/SKILL.md` are generated: edit the operation docs in the code or
 [docs/agents/field-craft.md](docs/agents/field-craft.md), then regenerate them with
 `cargo run -q -p zeta -- operating-guide > OPERATING.md` and
-`cargo run -q -p zeta -- operating-guide --skill > skills/zetasdr/SKILL.md`. The [guide](docs/guide.md#building-and-testing)
+`cargo run -q -p zeta -- operating-guide --skill > skills/zetasdr/SKILL.md`. [AGENTS.md](AGENTS.md#build-notes)
 has notes on build profiles and disk use.
 
 ## Conduct and security

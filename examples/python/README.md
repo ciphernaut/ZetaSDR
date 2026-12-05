@@ -4,7 +4,7 @@ Four small programs, standard library only. Each file's docstring is its full de
 
 - [`gain.py`](gain.py): a plugin stage, IQ in and IQ out, every sample multiplied by
   `params.factor`. The shortest complete use of the [plugin SDK](../../sdk/python/README.md);
-  [External stages](../../docs/guide.md#external-stages) in the guide runs it.
+  [Write a plugin stage](../../docs/how-to/write-a-plugin-stage.md) runs it.
 - [`separate_stub.py`](separate_stub.py): a plugin stage for the source-separation slot, audio
   in and audio out. It passes audio through unchanged and marks where a vocal-stem model goes.
   [speech.md](../../docs/speech.md) says how it replaces the `denoise` node of a transcription

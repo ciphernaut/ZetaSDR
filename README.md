@@ -120,25 +120,21 @@ receiver gives 12 kHz of HF (0-30 MHz) over the network (put a receiver you may 
 
 Pass the same `--source-*` flags on every command, `serve` included. A source's pin and gain persist;
 the source itself is named on the command line.
-[Sources](docs/guide.md#sources) in the guide covers the gain, frequency correction and sample
-rates, and [Federation](docs/guide.md#federation) a radio on another host, such as a Raspberry Pi
-at the antenna.
+[Sources](docs/reference/sources.md) covers the gain, frequency correction and sample rates.
+[Federate two nodes](docs/how-to/federate-two-nodes.md) covers a radio on another host, such as a
+Raspberry Pi at the antenna.
 
 To let an LLM drive the node, `zeta ask "what sources are there?"` talks to any OpenAI-compatible
 endpoint (`--llm-url`, `--llm-model`), and `zeta-mcp` offers every operation as an MCP tool; see
-[Transports](docs/guide.md#transports).
+[Transports](docs/reference/transports.md).
 
 ## Documentation
 
 [docs/README.md](docs/README.md) lists every document. The main ones:
 
-- [The guide](docs/guide.md): building and testing, a [CLI walkthrough](docs/guide.md#cli-walkthrough),
-  [DSP](docs/guide.md#dsp), [speech](docs/guide.md#speech), [sources](docs/guide.md#sources),
-  [decoder modes](docs/guide.md#decoder-modes),
-  [exploring unknown signals](docs/guide.md#exploring-unknown-signals),
-  [external stages](docs/guide.md#external-stages), [transports](docs/guide.md#transports), the
-  [web page](docs/guide.md#ui), [wideband](docs/guide.md#wideband) and
-  [federation](docs/guide.md#federation).
+- [Your first node](docs/tutorials/first-node.md): a tutorial on test recordings.
+- The [how-to pages](docs/SUMMARY.md#how-to), the [reference](docs/SUMMARY.md#reference) and the
+  [concepts](docs/SUMMARY.md#concepts): every page by type, listed in [SUMMARY.md](docs/SUMMARY.md).
 - [OPERATING.md](OPERATING.md): every operation with its fields, and the field craft an agent (or a
   person) needs to operate well. It is generated from the operation schema.
 - [RECIPES.md](RECIPES.md): named job setups (airband data links as a set, UHF CB with

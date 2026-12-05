@@ -502,4 +502,4 @@ The 900 MHz band carries both POCSAG and FLEX. The FLEX decoder (`flex_decode`) 
 POCSAG, 25 kHz for FLEX) is nearest its measured width. Report it as its own results block, and
 mark it FLEX. The same privacy rules apply.
 
-More about the node: [README](../../README.md), [the guide](../guide.md).
+More about the node: [README](../../README.md), [the documentation](../README.md).

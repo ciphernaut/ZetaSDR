@@ -24,7 +24,7 @@ lacks() { # NAME PATTERN
 }
 
 # docs only: the quick checks and nothing else.
-plan 'docs/guide.md
+plan 'docs/how-to/scan-a-span.md
 README.md'
 [ $rc -eq 0 ] && ok docs-rc || fail docs-rc "rc=$rc"
 has docs-guide "PLAN operating-guide: cargo run -q -p zeta -- operating-guide --check"
