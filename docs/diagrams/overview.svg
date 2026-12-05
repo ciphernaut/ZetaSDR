@@ -1,12 +1,11 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 690" width="1200" height="690" role="img" aria-label="ZetaSDR at a glance: a node in the middle; the web page, the CLI and an MCP agent ask it for operations; it calls an LLM server, a speech-to-text service and a licence register; its signal comes from a USB radio, a radio on another node or a KiwiSDR, and decoder programs run beside it." font-family="Inter, 'Segoe UI', Helvetica, Arial, sans-serif" fill="currentColor" style="color:#1b1f24">
-<defs>
-<marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="currentColor"/></marker>
-<marker id="arrow-start" viewBox="0 0 10 10" refX="1" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 10 0 L 0 5 L 10 10 z" fill="currentColor"/></marker>
-</defs>
-<rect x="0" y="0" width="1200" height="690" fill="#fbfbf9"/>
+<svg xmlns="http://www.w3.org/2000/svg" class="zs" viewBox="0 0 1200 690" width="1200" height="690" role="img" aria-label="ZetaSDR at a glance: a node in the middle; the web page, the CLI and an MCP agent ask it for operations; it calls an LLM server, a speech-to-text service and a licence register; its signal comes from a USB radio, a radio on another node or a KiwiSDR, and decoder programs run beside it.">
+<title>ZetaSDR at a glance: a node in the middle; the web page, the CLI and an MCP agent ask it for operations; it calls an LLM server, a speech-to-text service and a licence register; its signal comes from a USB radio, a radio on another node or a KiwiSDR, and decoder programs run beside it.</title>
+<style>svg.zs{--zs-ink:#1b1f24;--zs-paper:#fbfbf9;--zs-muted:#5a6270;--zs-accent:#0f766e;--zs-planned:#b7791f;--zs-local:#0f766e;--zs-remote:#1d4ed8;--zs-either:#7c3aed;color:var(--zs-ink);fill:currentColor;font-family:Inter, 'Segoe UI', Helvetica, Arial, sans-serif}@media (prefers-color-scheme: dark){svg.zs{--zs-ink:#e6e8ec;--zs-paper:#14171c;--zs-muted:#9aa3b2;--zs-accent:#2dd4bf;--zs-planned:#e0a84a;--zs-local:#2dd4bf;--zs-remote:#7aa2ff;--zs-either:#b794f6;}}</style>
+<rect x="0" y="0" width="1200" height="690" fill="var(--zs-paper)"/>
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="currentColor"/></marker><marker id="arrow-start" viewBox="0 0 10 10" refX="1" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 10 0 L 0 5 L 10 10 z" fill="currentColor"/></marker></defs>
 <text x="30" y="40" font-size="24" font-weight="800">ZetaSDR at a glance</text>
 <text x="30" y="62" font-size="12.5" opacity="0.8">One node owns the radios. People and agents ask it for operations; it calls out for a model, for speech and for the licence register.</text>
-<rect x="400" y="190" width="400" height="190" rx="9" fill="#0f766e" fill-opacity="0.12" stroke="#0f766e" stroke-width="2.2"/>
+<rect x="400" y="190" width="400" height="190" rx="9" fill="var(--zs-accent)" fill-opacity="0.12" stroke="var(--zs-accent)" stroke-width="2.2"/>
 <text x="600.0" y="220" font-size="19" font-weight="700" text-anchor="middle">ZetaSDR node</text>
 <text x="600.0" y="244.0" font-size="12.5" text-anchor="middle" opacity="0.85">zeta serve: one process that leases each radio's tuning</text>
 <text x="600.0" y="260.0" font-size="12.5" text-anchor="middle" opacity="0.85">to jobs. A job is a graph of stages: channelise,</text>

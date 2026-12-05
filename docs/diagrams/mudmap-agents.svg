@@ -1,9 +1,8 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1440 664" width="1440" height="664" role="img" aria-label="How a model drives the node: a configured LLM proposes calls that zeta-agent executes behind an allowance gate; an external coding agent runs its own loop and reaches the node through zeta-mcp, the CLI or raw HTTP with no gate, or hands the request to the node's own agent through POST /ask." font-family="Inter, 'Segoe UI', Helvetica, Arial, sans-serif" fill="currentColor" style="color:#1b1f24">
-<defs>
-<marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="currentColor"/></marker>
-<marker id="arrow-start" viewBox="0 0 10 10" refX="1" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 10 0 L 0 5 L 10 10 z" fill="currentColor"/></marker>
-</defs>
-<rect x="0" y="0" width="1440" height="664" fill="#fbfbf9"/>
+<svg xmlns="http://www.w3.org/2000/svg" class="zs" viewBox="0 0 1440 664" width="1440" height="664" role="img" aria-label="How a model drives the node: a configured LLM proposes calls that zeta-agent executes behind an allowance gate; an external coding agent runs its own loop and reaches the node through zeta-mcp, the CLI or raw HTTP with no gate, or hands the request to the node&#x27;s own agent through POST /ask.">
+<title>How a model drives the node: a configured LLM proposes calls that zeta-agent executes behind an allowance gate; an external coding agent runs its own loop and reaches the node through zeta-mcp, the CLI or raw HTTP with no gate, or hands the request to the node's own agent through POST /ask.</title>
+<style>svg.zs{--zs-ink:#1b1f24;--zs-paper:#fbfbf9;--zs-muted:#5a6270;--zs-accent:#0f766e;--zs-planned:#b7791f;--zs-local:#0f766e;--zs-remote:#1d4ed8;--zs-either:#7c3aed;color:var(--zs-ink);fill:currentColor;font-family:Inter, 'Segoe UI', Helvetica, Arial, sans-serif}@media (prefers-color-scheme: dark){svg.zs{--zs-ink:#e6e8ec;--zs-paper:#14171c;--zs-muted:#9aa3b2;--zs-accent:#2dd4bf;--zs-planned:#e0a84a;--zs-local:#2dd4bf;--zs-remote:#7aa2ff;--zs-either:#b794f6;}}</style>
+<rect x="0" y="0" width="1440" height="664" fill="var(--zs-paper)"/>
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="currentColor"/></marker><marker id="arrow-start" viewBox="0 0 10 10" refX="1" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 10 0 L 0 5 L 10 10 z" fill="currentColor"/></marker></defs>
 <text x="18" y="32" font-size="22" text-anchor="start" opacity="1" font-weight="700">How a model drives the node</text>
 <text x="330" y="32" font-size="12" text-anchor="start" opacity="0.8">who runs the loop (A: zeta, B: the agent), the doors in, what can refuse a call, and how the ops log records it</text>
 <rect x="20" y="58" width="680" height="470" rx="10" fill="currentColor" fill-opacity="0.025"/>
@@ -19,8 +18,8 @@
 </text>
 <rect x="40" y="196" width="350" height="162" rx="7" fill="currentColor" fill-opacity="0.05" stroke="currentColor" stroke-width="1.2"/>
 <text x="49" y="214" font-size="12.5" font-weight="700">zeta-agent: the tool loop</text>
-<rect x="331.4" y="202" width="51.599999999999994" height="15" rx="7.5" fill="#7c3aed"/>
-<text x="357.2" y="213" font-size="9" font-weight="700" letter-spacing="0.06em" text-anchor="middle" fill="#ffffff">EITHER</text>
+<rect x="331.4" y="202" width="51.599999999999994" height="15" rx="7.5" fill="var(--zs-either)"/>
+<text x="357.2" y="213" font-size="9" font-weight="700" letter-spacing="0.06em" text-anchor="middle" fill="var(--zs-paper)">EITHER</text>
 <text x="49" y="231" font-size="10.2">
 <tspan x="49" dy="0">Runs inside zeta serve for POST /ask, inside the zeta process</tspan>
 <tspan x="49" dy="12.7">for zeta ask. Builds the tool list and guide from the schema</tspan>
@@ -35,8 +34,8 @@
 </text>
 <rect x="480" y="196" width="200" height="150" rx="7" fill="currentColor" fill-opacity="0.05" stroke="currentColor" stroke-width="1.2"/>
 <text x="489" y="214" font-size="12.5" font-weight="700">LLM server</text>
-<rect x="621.4" y="202" width="51.599999999999994" height="15" rx="7.5" fill="#7c3aed"/>
-<text x="647.2" y="213" font-size="9" font-weight="700" letter-spacing="0.06em" text-anchor="middle" fill="#ffffff">EITHER</text>
+<rect x="621.4" y="202" width="51.599999999999994" height="15" rx="7.5" fill="var(--zs-either)"/>
+<text x="647.2" y="213" font-size="9" font-weight="700" letter-spacing="0.06em" text-anchor="middle" fill="var(--zs-paper)">EITHER</text>
 <text x="489" y="231" font-size="10.2">
 <tspan x="489" dy="0">Any OpenAI-compatible server</tspan>
 <tspan x="489" dy="12.7">(llama.cpp, vLLM, a gateway). Sees</tspan>
@@ -67,8 +66,8 @@
 </text>
 <rect x="760" y="196" width="350" height="150" rx="7" fill="currentColor" fill-opacity="0.05" stroke="currentColor" stroke-width="1.2"/>
 <text x="769" y="214" font-size="12.5" font-weight="700">A coding agent (any MCP or shell-capable one)</text>
-<rect x="1051.4" y="202" width="51.599999999999994" height="15" rx="7.5" fill="#7c3aed"/>
-<text x="1077.2" y="213" font-size="9" font-weight="700" letter-spacing="0.06em" text-anchor="middle" fill="#ffffff">EITHER</text>
+<rect x="1051.4" y="202" width="51.599999999999994" height="15" rx="7.5" fill="var(--zs-either)"/>
+<text x="1077.2" y="213" font-size="9" font-weight="700" letter-spacing="0.06em" text-anchor="middle" fill="var(--zs-paper)">EITHER</text>
 <text x="769" y="231" font-size="10.2">
 <tspan x="769" dy="0">Its own loop on its own host (the node's host or another</tspan>
 <tspan x="769" dy="12.7">machine). Reads OPERATING.md as the MCP server's</tspan>
@@ -79,8 +78,8 @@
 </text>
 <rect x="1200" y="196" width="200" height="150" rx="7" fill="currentColor" fill-opacity="0.05" stroke="currentColor" stroke-width="1.2"/>
 <text x="1209" y="214" font-size="12.5" font-weight="700">Its model</text>
-<rect x="1341.4" y="202" width="51.599999999999994" height="15" rx="7.5" fill="#7c3aed"/>
-<text x="1367.2" y="213" font-size="9" font-weight="700" letter-spacing="0.06em" text-anchor="middle" fill="#ffffff">EITHER</text>
+<rect x="1341.4" y="202" width="51.599999999999994" height="15" rx="7.5" fill="var(--zs-either)"/>
+<text x="1367.2" y="213" font-size="9" font-weight="700" letter-spacing="0.06em" text-anchor="middle" fill="var(--zs-paper)">EITHER</text>
 <text x="1209" y="231" font-size="10.2">
 <tspan x="1209" dy="0">Whatever the agent is set up with:</tspan>
 <tspan x="1209" dy="12.7">a hosted API or a local model. The</tspan>
@@ -138,8 +137,8 @@
 <path d="M 1162 361 L 1162 376" fill="none" stroke="currentColor" stroke-width="1.4" marker-end="url(#arrow)"/>
 <rect x="20" y="556" width="1400" height="92" rx="7" fill="currentColor" fill-opacity="0.1" stroke="currentColor" stroke-width="1.8"/>
 <text x="29" y="574" font-size="14" font-weight="700">zeta serve: Node::apply(op), the same typed operations for every route</text>
-<rect x="1368.0" y="562" width="45.0" height="15" rx="7.5" fill="#0f766e"/>
-<text x="1390.5" y="573" font-size="9" font-weight="700" letter-spacing="0.06em" text-anchor="middle" fill="#ffffff">LOCAL</text>
+<rect x="1368.0" y="562" width="45.0" height="15" rx="7.5" fill="var(--zs-local)"/>
+<text x="1390.5" y="573" font-size="9" font-weight="700" letter-spacing="0.06em" text-anchor="middle" fill="var(--zs-paper)">LOCAL</text>
 <text x="29" y="591" font-size="10.5">
 <tspan x="29" dy="0">A arrives in-process: POST /ask logs ops as transport agent; zeta ask logs local (one-shot) or http (with --node), not agent. B's doors 1-3 arrive over HTTP /op and log http (ui when the caller sends X-Zeta-Client: ui, a label it chooses, not a</tspan>
 <tspan x="29" dy="13.0">credential): the log cannot tell a coding agent from curl, nor which request caused a call. Door 4 runs path A inside the node, gate included. Over HTTP the bearer is the whole of the authority: no gate refuses a job_stop or replace sent through</tspan>

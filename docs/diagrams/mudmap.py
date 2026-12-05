@@ -6,37 +6,15 @@ node's host and what must sit on it, the services the node calls and the radios 
 each marked LOCAL (on the node's host), REMOTE (another host) or EITHER, each wire labelled
 with its protocol and the flag that sets it up.
 
-Edit the data below, run `python3 docs/architecture/mudmap.py`, commit the outputs.
+Edit the data below, run `python3 docs/diagrams/mudmap.py`, commit the outputs.
 """
 from __future__ import annotations
-import html, pathlib, sys
+import pathlib, sys
+
+from style import AS_OF, FONT, PAPER, WHERE, esc, markers, out_dir, page_css, svg_close, svg_open, wrap
 
 HERE = pathlib.Path(__file__).parent
-AS_OF = "2026-12-01"
-FONT = "Inter, 'Segoe UI', Helvetica, Arial, sans-serif"
 W, H = 1440, 784
-WHERE = {
-    "LOCAL": "#0f766e",   # must run on the node's host
-    "REMOTE": "#1d4ed8",  # runs on another host
-    "EITHER": "#7c3aed",  # the same host or another, by URL
-}
-
-def wrap(text: str, width_px: float, size: float) -> list[str]:
-    maxc = max(8, int((width_px - 16) / (size * 0.53)))
-    out: list[str] = []
-    for para in text.split("\n"):
-        line = ""
-        for w in para.split():
-            cand = (line + " " + w).strip()
-            if len(cand) > maxc and line:
-                out.append(line); line = w
-            else:
-                line = cand
-        out.append(line)
-    return out
-
-def esc(s: str) -> str:
-    return html.escape(s, quote=False)
 
 parts: list[str] = []
 def emit(s: str): parts.append(s)
@@ -44,7 +22,7 @@ def emit(s: str): parts.append(s)
 def chip(x, y, where):
     w = len(where) * 6.6 + 12
     emit(f'<rect x="{x - w}" y="{y}" width="{w}" height="15" rx="7.5" fill="{WHERE[where]}"/>')
-    emit(f'<text x="{x - w / 2}" y="{y + 11}" font-size="9" font-weight="700" letter-spacing="0.06em" text-anchor="middle" fill="#ffffff">{where}</text>')
+    emit(f'<text x="{x - w / 2}" y="{y + 11}" font-size="9" font-weight="700" letter-spacing="0.06em" text-anchor="middle" fill="{PAPER}">{where}</text>')
 
 def box(x, y, w, h, title, body, where=None, size=10.5, strong=False):
     emit(f'<rect x="{x}" y="{y}" width="{w}" height="{h}" rx="7" fill="currentColor" fill-opacity="{0.10 if strong else 0.05}" stroke="currentColor" stroke-width="{1.8 if strong else 1.2}"/>')
@@ -165,16 +143,10 @@ for y, h, t, b, w in radios:
     line([(NX1, 292), (RX, y + h / 2)], both=True)
 text(1420, 778, "To use a USB radio on another host, run a node there and attach it with --source-node.", size=10, anchor="end", italic=True, op=0.8)
 
-svg = [f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {H}" width="{W}" height="{H}" role="img" '
-       f'aria-label="ZetaSDR mudmap: clients on the left reach one node over HTTP; on the node\'s host sit the Soapy worker and USB radios, decoder and handler programs, plugins and the speech daemon; to the right the LLM, the ACMA register, SondeHub and the remote radios." '
-       f'font-family="{FONT}" fill="currentColor" style="color:#1b1f24">',
-       '<defs>',
-       '<marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="currentColor"/></marker>',
-       '<marker id="arrow-start" viewBox="0 0 10 10" refX="1" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 10 0 L 0 5 L 10 10 z" fill="currentColor"/></marker>',
-       '</defs>',
-       f'<rect x="0" y="0" width="{W}" height="{H}" fill="#fbfbf9"/>'] + parts + ['</svg>']
-svg_text = "\n".join(svg)
-(HERE / "mudmap.svg").write_text(svg_text)
+OUT = out_dir(sys.argv, HERE)
+title1 = "ZetaSDR mudmap: clients on the left reach one node over HTTP; on the node\'s host sit the Soapy worker and USB radios, decoder and handler programs, plugins and the speech daemon; to the right the LLM, the ACMA register, SondeHub and the remote radios."
+svg_text = "\n".join([svg_open(W, H, title1), markers()] + parts + [svg_close()]) + "\n"
+(OUT / "mudmap.svg").write_text(svg_text)
 
 # --- second figure: who runs the loop -------------------------------------------
 # A configured LLM only proposes calls; zeta's own loop (zeta-agent) executes them behind
@@ -238,12 +210,9 @@ for x, *_, lab in doors:
     line([(x + DW / 2, DY + DH), (x + DW / 2, 556)])
     text(x + DW / 2 + 5, DY + DH + 26, lab, size=9.2)
 
-asvg = [f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {AW} {AH}" width="{AW}" height="{AH}" role="img" '
-        f'aria-label="How a model drives the node: a configured LLM proposes calls that zeta-agent executes behind an allowance gate; an external coding agent runs its own loop and reaches the node through zeta-mcp, the CLI or raw HTTP with no gate, or hands the request to the node\'s own agent through POST /ask." '
-        f'font-family="{FONT}" fill="currentColor" style="color:#1b1f24">'] + svg[1:5] + \
-       [f'<rect x="0" y="0" width="{AW}" height="{AH}" fill="#fbfbf9"/>'] + parts + ['</svg>']
-agents_svg = "\n".join(asvg)
-(HERE / "mudmap-agents.svg").write_text(agents_svg)
+title2 = "How a model drives the node: a configured LLM proposes calls that zeta-agent executes behind an allowance gate; an external coding agent runs its own loop and reaches the node through zeta-mcp, the CLI or raw HTTP with no gate, or hands the request to the node\'s own agent through POST /ask."
+agents_svg = "\n".join([svg_open(AW, AH, title2), markers()] + parts + [svg_close()]) + "\n"
+(OUT / "mudmap-agents.svg").write_text(agents_svg)
 
 AGENT_TABLE = [
     ("Who runs the tool loop", "zeta-agent, in the node (<code>/ask</code>) or the <code>zeta ask</code> process", "the coding agent, on its own host"),
@@ -289,8 +258,9 @@ page = f"""<!DOCTYPE html>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>ZetaSDR mudmap</title>
 <style>
-:root {{ color-scheme: light dark; --fg: #1b1f24; --bg: #fbfbf9; --muted: #5a6270; --line: #d9dcd6; }}
-@media (prefers-color-scheme: dark) {{ :root {{ --fg: #e6e8ec; --bg: #14171c; --muted: #9aa3b2; --line: #2c323b; }} }}
+{page_css()}
+:root {{ --line: #d9dcd6; }}
+@media (prefers-color-scheme: dark) {{ :root {{ --line: #2c323b; }} }}
 html, body {{ margin: 0; background: var(--bg); color: var(--fg); font-family: {FONT}; line-height: 1.45; }}
 main {{ max-width: 1460px; margin: 0 auto; padding: 20px 16px 48px; }}
 h1 {{ font-size: 22px; margin: 0 0 4px; }}
@@ -298,13 +268,13 @@ h2 {{ font-size: 16px; margin: 28px 0 8px; }}
 p {{ max-width: 1000px; }}
 p.lede {{ margin: 0 0 14px; color: var(--muted); font-size: 14px; }}
 figure {{ margin: 0; overflow-x: auto; }}
-figure svg {{ min-width: 900px; max-width: 100%; height: auto; display: block; border: 1px solid var(--line); border-radius: 8px; color: #1b1f24; }}
+figure svg {{ min-width: 900px; max-width: 100%; height: auto; display: block; border: 1px solid var(--line); border-radius: 8px; }}
 table {{ border-collapse: collapse; font-size: 13.5px; width: 100%; max-width: 1200px; }}
 th, td {{ text-align: left; vertical-align: top; padding: 6px 10px; border-bottom: 1px solid var(--line); }}
 th {{ font-size: 12px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); }}
 .wrap {{ overflow-x: auto; }}
 code {{ font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.9em; }}
-.chip {{ display: inline-block; padding: 1px 8px; border-radius: 9px; color: #fff; font-size: 11px; font-weight: 700; letter-spacing: 0.05em; }}
+.chip {{ display: inline-block; padding: 1px 8px; border-radius: 9px; color: var(--bg); font-size: 11px; font-weight: 700; letter-spacing: 0.05em; }}
 .chip.local {{ background: {WHERE["LOCAL"]}; }} .chip.remote {{ background: {WHERE["REMOTE"]}; }} .chip.either {{ background: {WHERE["EITHER"]}; }}
 ul {{ max-width: 1000px; }}
 </style>
@@ -312,9 +282,9 @@ ul {{ max-width: 1000px; }}
 <body>
 <main>
 <h1>ZetaSDR mudmap</h1>
-<p class="lede">The short version of the <a href="index.html">architecture map</a>: what plugs into a node, over which wire, set up by which flag, and whether it has to sit on the node's host. As of {AS_OF}. Generated by <code>docs/architecture/mudmap.py</code>. For the picture without the flags, see <a href="overview.svg">the overview</a>.</p>
+<p class="lede">The short version of the <a href="architecture.html">architecture map</a>: what plugs into a node, over which wire, set up by which flag, and whether it has to sit on the node's host. As of {AS_OF}. Generated by <code>docs/diagrams/mudmap.py</code>. For the picture without the flags, see <a href="overview.svg">the overview</a>.</p>
 <figure>
-{svg_text.replace('style="color:#1b1f24"', '')}
+{svg_text}
 </figure>
 
 <h2>Local, remote or either</h2>
@@ -329,7 +299,7 @@ ul {{ max-width: 1000px; }}
 <h2>How a model drives the node: who runs the loop, and the doors in</h2>
 <p>A configured LLM never touches the node. It answers with tool calls, and zeta's own loop executes each one behind a gate that code enforces. An external coding agent is a client with the secret. It runs its own loop, calls the node over HTTP the way any script does, and is held only by the guide's rules and the operator's approval of its tool calls.</p>
 <figure>
-{agents_svg.replace('style="color:#1b1f24"', '')}
+{agents_svg}
 </figure>
 <div class="wrap"><table>
 <thead><tr><th></th><th>A. Configured LLM (<code>POST /ask</code>, <code>zeta ask</code>)</th><th>B. External coding agent (<code>zeta-mcp</code>, CLI)</th></tr></thead>
@@ -350,5 +320,5 @@ ul {{ max-width: 1000px; }}
 </body>
 </html>
 """
-(HERE / "mudmap.html").write_text(page)
-print("wrote", HERE / "mudmap.svg", "and", HERE / "mudmap.html")
+(OUT / "mudmap.html").write_text(page)
+print("wrote", OUT / "mudmap.svg", "and", OUT / "mudmap.html")

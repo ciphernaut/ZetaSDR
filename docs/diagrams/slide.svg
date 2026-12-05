@@ -1,38 +1,37 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 900" width="1600" height="900" role="img" aria-label="ZetaSDR in five boxes: people and agents ask the node; the node calls a language model, speech to text and a licence register; it listens to and tunes a USB radio, a remote LimeSDR or a KiwiSDR." font-family="Inter, 'Segoe UI', Helvetica, Arial, sans-serif">
-<defs>
-<marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#1b1f24"/></marker>
-<marker id="arrow-start" viewBox="0 0 10 10" refX="1" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 10 0 L 0 5 L 10 10 z" fill="#1b1f24"/></marker>
-</defs>
-<rect x="0" y="0" width="1600" height="900" fill="#fbfbf9"/>
-<text x="800.0" y="86" font-size="56" font-weight="800" text-anchor="middle" fill="#1b1f24">ZetaSDR</text>
-<text x="800.0" y="134" font-size="30" text-anchor="middle" fill="#5a6270">A radio node that people and AI agents can ask: what is on the air, what is it, decode it</text>
-<rect x="540" y="250" width="520" height="300" rx="18" fill="#0f766e" fill-opacity="0.13" stroke="#0f766e" stroke-width="4"/>
-<text x="800.0" y="324" font-size="50" font-weight="800" text-anchor="middle" fill="#0f766e">ZetaSDR node</text>
-<text x="800.0" y="382" font-size="30" text-anchor="middle" fill="#1b1f24">finds signals</text>
-<text x="800.0" y="426" font-size="30" text-anchor="middle" fill="#1b1f24">identifies them</text>
-<text x="800.0" y="470" font-size="30" text-anchor="middle" fill="#1b1f24">decodes and transcribes</text>
-<rect x="50" y="285" width="400" height="230" rx="18" fill="#1b1f24" fill-opacity="0.045" stroke="#1b1f24" stroke-width="2"/>
-<text x="250.0" y="341" font-size="34" font-weight="800" text-anchor="middle" fill="#1b1f24">People and agents</text>
-<text x="250.0" y="389" font-size="27" text-anchor="middle" fill="#1b1f24">web page</text>
-<text x="250.0" y="429" font-size="27" text-anchor="middle" fill="#1b1f24">command line</text>
-<text x="250.0" y="469" font-size="27" text-anchor="middle" fill="#1b1f24">AI agents (MCP)</text>
-<rect x="1150" y="285" width="400" height="230" rx="18" fill="#1b1f24" fill-opacity="0.045" stroke="#1b1f24" stroke-width="2"/>
-<text x="1350.0" y="341" font-size="34" font-weight="800" text-anchor="middle" fill="#1b1f24">AI and services</text>
-<text x="1350.0" y="389" font-size="27" text-anchor="middle" fill="#1b1f24">language model (LLM)</text>
-<text x="1350.0" y="429" font-size="27" text-anchor="middle" fill="#1b1f24">speech to text (Whisper)</text>
-<text x="1350.0" y="469" font-size="27" text-anchor="middle" fill="#1b1f24">licence register</text>
-<rect x="270.0" y="670" width="1060" height="190" rx="18" fill="#1b1f24" fill-opacity="0.045" stroke="#1b1f24" stroke-width="2"/>
-<text x="800.0" y="726" font-size="34" font-weight="800" text-anchor="middle" fill="#1b1f24">Radios</text>
-<text x="446.66666666666663" y="782" font-size="30" font-weight="700" text-anchor="middle" fill="#1b1f24">USB radio</text>
-<text x="446.66666666666663" y="820" font-size="25" text-anchor="middle" fill="#5a6270">at the node</text>
-<text x="800.0" y="782" font-size="30" font-weight="700" text-anchor="middle" fill="#1b1f24">Remote LimeSDR</text>
-<text x="800.0" y="820" font-size="25" text-anchor="middle" fill="#5a6270">on another host</text>
-<text x="1153.3333333333333" y="782" font-size="30" font-weight="700" text-anchor="middle" fill="#1b1f24">KiwiSDR</text>
-<text x="1153.3333333333333" y="820" font-size="25" text-anchor="middle" fill="#5a6270">over the internet</text>
-<line x1="458" y1="400.0" x2="532" y2="400.0" stroke="#1b1f24" stroke-width="4" marker-end="url(#arrow)"/>
-<text x="495.0" y="382.0" font-size="27" font-style="italic" text-anchor="middle" fill="#5a6270">ask</text>
-<line x1="1068" y1="400.0" x2="1142" y2="400.0" stroke="#1b1f24" stroke-width="4" marker-end="url(#arrow)"/>
-<text x="1105.0" y="382.0" font-size="27" font-style="italic" text-anchor="middle" fill="#5a6270">calls</text>
-<line x1="800.0" y1="644" x2="800.0" y2="564" stroke="#1b1f24" stroke-width="4" marker-end="url(#arrow)" marker-start="url(#arrow-start)"/>
-<text x="950.0" y="619.0" font-size="27" font-style="italic" text-anchor="middle" fill="#5a6270">listens and tunes</text>
+<svg xmlns="http://www.w3.org/2000/svg" class="zs" viewBox="0 0 1600 900" width="1600" height="900" role="img" aria-label="ZetaSDR in five boxes: people and agents ask the node; the node calls a language model, speech to text and a licence register; it listens to and tunes a USB radio, a remote LimeSDR or a KiwiSDR.">
+<title>ZetaSDR in five boxes: people and agents ask the node; the node calls a language model, speech to text and a licence register; it listens to and tunes a USB radio, a remote LimeSDR or a KiwiSDR.</title>
+<style>svg.zs{--zs-ink:#1b1f24;--zs-paper:#fbfbf9;--zs-muted:#5a6270;--zs-accent:#0f766e;--zs-planned:#b7791f;--zs-local:#0f766e;--zs-remote:#1d4ed8;--zs-either:#7c3aed;color:var(--zs-ink);fill:currentColor;font-family:Inter, 'Segoe UI', Helvetica, Arial, sans-serif}@media (prefers-color-scheme: dark){svg.zs{--zs-ink:#e6e8ec;--zs-paper:#14171c;--zs-muted:#9aa3b2;--zs-accent:#2dd4bf;--zs-planned:#e0a84a;--zs-local:#2dd4bf;--zs-remote:#7aa2ff;--zs-either:#b794f6;}}</style>
+<rect x="0" y="0" width="1600" height="900" fill="var(--zs-paper)"/>
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="currentColor"/></marker><marker id="arrow-start" viewBox="0 0 10 10" refX="1" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 10 0 L 0 5 L 10 10 z" fill="currentColor"/></marker></defs>
+<text x="800.0" y="86" font-size="56" font-weight="800" text-anchor="middle" fill="var(--zs-ink)">ZetaSDR</text>
+<text x="800.0" y="134" font-size="30" text-anchor="middle" fill="var(--zs-muted)">A radio node that people and AI agents can ask: what is on the air, what is it, decode it</text>
+<rect x="540" y="250" width="520" height="300" rx="18" fill="var(--zs-accent)" fill-opacity="0.13" stroke="var(--zs-accent)" stroke-width="4"/>
+<text x="800.0" y="324" font-size="50" font-weight="800" text-anchor="middle" fill="var(--zs-accent)">ZetaSDR node</text>
+<text x="800.0" y="382" font-size="30" text-anchor="middle" fill="var(--zs-ink)">finds signals</text>
+<text x="800.0" y="426" font-size="30" text-anchor="middle" fill="var(--zs-ink)">identifies them</text>
+<text x="800.0" y="470" font-size="30" text-anchor="middle" fill="var(--zs-ink)">decodes and transcribes</text>
+<rect x="50" y="285" width="400" height="230" rx="18" fill="var(--zs-ink)" fill-opacity="0.045" stroke="var(--zs-ink)" stroke-width="2"/>
+<text x="250.0" y="341" font-size="34" font-weight="800" text-anchor="middle" fill="var(--zs-ink)">People and agents</text>
+<text x="250.0" y="389" font-size="27" text-anchor="middle" fill="var(--zs-ink)">web page</text>
+<text x="250.0" y="429" font-size="27" text-anchor="middle" fill="var(--zs-ink)">command line</text>
+<text x="250.0" y="469" font-size="27" text-anchor="middle" fill="var(--zs-ink)">AI agents (MCP)</text>
+<rect x="1150" y="285" width="400" height="230" rx="18" fill="var(--zs-ink)" fill-opacity="0.045" stroke="var(--zs-ink)" stroke-width="2"/>
+<text x="1350.0" y="341" font-size="34" font-weight="800" text-anchor="middle" fill="var(--zs-ink)">AI and services</text>
+<text x="1350.0" y="389" font-size="27" text-anchor="middle" fill="var(--zs-ink)">language model (LLM)</text>
+<text x="1350.0" y="429" font-size="27" text-anchor="middle" fill="var(--zs-ink)">speech to text (Whisper)</text>
+<text x="1350.0" y="469" font-size="27" text-anchor="middle" fill="var(--zs-ink)">licence register</text>
+<rect x="270.0" y="670" width="1060" height="190" rx="18" fill="var(--zs-ink)" fill-opacity="0.045" stroke="var(--zs-ink)" stroke-width="2"/>
+<text x="800.0" y="726" font-size="34" font-weight="800" text-anchor="middle" fill="var(--zs-ink)">Radios</text>
+<text x="446.66666666666663" y="782" font-size="30" font-weight="700" text-anchor="middle" fill="var(--zs-ink)">USB radio</text>
+<text x="446.66666666666663" y="820" font-size="25" text-anchor="middle" fill="var(--zs-muted)">at the node</text>
+<text x="800.0" y="782" font-size="30" font-weight="700" text-anchor="middle" fill="var(--zs-ink)">Remote LimeSDR</text>
+<text x="800.0" y="820" font-size="25" text-anchor="middle" fill="var(--zs-muted)">on another host</text>
+<text x="1153.3333333333333" y="782" font-size="30" font-weight="700" text-anchor="middle" fill="var(--zs-ink)">KiwiSDR</text>
+<text x="1153.3333333333333" y="820" font-size="25" text-anchor="middle" fill="var(--zs-muted)">over the internet</text>
+<line x1="458" y1="400.0" x2="532" y2="400.0" stroke="var(--zs-ink)" stroke-width="4" marker-end="url(#arrow)"/>
+<text x="495.0" y="382.0" font-size="27" font-style="italic" text-anchor="middle" fill="var(--zs-muted)">ask</text>
+<line x1="1068" y1="400.0" x2="1142" y2="400.0" stroke="var(--zs-ink)" stroke-width="4" marker-end="url(#arrow)"/>
+<text x="1105.0" y="382.0" font-size="27" font-style="italic" text-anchor="middle" fill="var(--zs-muted)">calls</text>
+<line x1="800.0" y1="644" x2="800.0" y2="564" stroke="var(--zs-ink)" stroke-width="4" marker-end="url(#arrow)" marker-start="url(#arrow-start)"/>
+<text x="950.0" y="619.0" font-size="27" font-style="italic" text-anchor="middle" fill="var(--zs-muted)">listens and tunes</text>
 </svg>

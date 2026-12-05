@@ -96,6 +96,8 @@ Poll for the end state (several suites have an `until` helper) instead of readin
 
 `zeta-client` is the typed client the CLI's `--node`, the agent and `zeta-mcp` share.
 
+![How a model drives the node: the node's own agent loop runs behind an allowance gate, and an external coding agent reaches the same operations through zeta-mcp, the CLI or HTTP with no gate](docs/diagrams/mudmap-agents.svg)
+
 A new operation or field goes into `ops.rs`. Its prose for agents goes into
 `crates/zeta/src/operating_guide.rs` (per-operation notes) or `docs/agents/field-craft.md`.
 

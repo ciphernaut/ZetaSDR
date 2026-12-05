@@ -66,6 +66,7 @@ else
 fi
 
 crates=() pkgs=() feats=() notes=() uifiles=()
+diagrams=0
 if [ "$full" = 0 ]; then
   while IFS= read -r p; do
     [ -n "$p" ] || continue
@@ -83,6 +84,7 @@ if [ "$full" = 0 ]; then
           fi ;;
         esac
         case $p in crates/zeta-ui/*|crates/zeta/tests/ui.rs) uifiles+=("$p") ;; esac ;;
+      docs/diagrams/*) diagrams=1 ;;
       Cargo.toml|Cargo.lock|rust-toolchain.toml)
         notes+=("$p changed: workspace-wide; this run covers only the touched crates") ;;
     esac
@@ -99,6 +101,7 @@ add public-check quick "" bash scripts/public-check.sh
 add doc-links quick "" bash scripts/check-doc-links.sh
 add doc-lint quick "" python3 -I scripts/doc-lint.py
 add doc-lint-test quick "" bash scripts/tests/doc-lint.sh
+if [ "$full" = 1 ] || [ "$diagrams" = 1 ]; then add diagrams quick "" python3 docs/diagrams/build.py --check; fi
 
 skip_ui=(--skip ui_scenarios_pass_in_headless_chromium)
 if [ "$full" = 1 ]; then

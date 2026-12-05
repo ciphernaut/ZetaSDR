@@ -4,31 +4,21 @@
 The mudmap (mudmap.py) carries every flag and wire, and gen.py every crate. This figure
 carries neither: a dozen boxes, one line each, for a reader meeting the project.
 
-Edit the data below, run `python3 docs/architecture/overview.py`, commit the output.
+Edit the data below, run `python3 docs/diagrams/overview.py`, commit the output.
 """
 from __future__ import annotations
-import html, pathlib, sys
+import pathlib, sys
+
+from style import ACCENT, esc, markers, out_dir, svg_close, svg_open, wrap as _wrap
 
 HERE = pathlib.Path(__file__).parent
-FONT = "Inter, 'Segoe UI', Helvetica, Arial, sans-serif"
 W, H = 1200, 690
-ACCENT = "#0f766e"
 
 parts: list[str] = []
 def emit(s: str): parts.append(s)
-def esc(s: str) -> str: return html.escape(s, quote=False)
 
 def wrap(text: str, width_px: float, size: float) -> list[str]:
-    maxc = max(8, int((width_px - 24) / (size * 0.53)))
-    out, line = [], ""
-    for w in text.split():
-        cand = (line + " " + w).strip()
-        if len(cand) > maxc and line:
-            out.append(line); line = w
-        else:
-            line = cand
-    out.append(line)
-    return out
+    return _wrap(text, width_px, size, pad=24)
 
 def box(x, y, w, h, title, body, strong=False):
     size = 12.5 if strong else 11.5
@@ -112,13 +102,9 @@ for (x, _, _, lab), tx in zip(below, (470, 560, 640, 730)):
     wire(cx, BY, tx, NY + NH, lab, both=(lab != "stdio"), lx=mx + (-12 if left else 12), ly=my + 4,
          anchor="end" if left else "start")
 
-svg = [f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {H}" width="{W}" height="{H}" role="img" '
-       f'aria-label="ZetaSDR at a glance: a node in the middle; the web page, the CLI and an MCP agent ask it for operations; it calls an LLM server, a speech-to-text service and a licence register; its signal comes from a USB radio, a radio on another node or a KiwiSDR, and decoder programs run beside it." '
-       f'font-family="{FONT}" fill="currentColor" style="color:#1b1f24">',
-       '<defs>',
-       '<marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="currentColor"/></marker>',
-       '<marker id="arrow-start" viewBox="0 0 10 10" refX="1" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 10 0 L 0 5 L 10 10 z" fill="currentColor"/></marker>',
-       '</defs>',
-       f'<rect x="0" y="0" width="{W}" height="{H}" fill="#fbfbf9"/>'] + parts + ['</svg>']
-(HERE / "overview.svg").write_text("\n".join(svg))
-print("wrote", HERE / "overview.svg")
+title = ("ZetaSDR at a glance: a node in the middle; the web page, the CLI and an MCP agent ask it for operations; "
+         "it calls an LLM server, a speech-to-text service and a licence register; its signal comes from a USB radio, "
+         "a radio on another node or a KiwiSDR, and decoder programs run beside it.")
+out = out_dir(sys.argv, HERE)
+(out / "overview.svg").write_text("\n".join([svg_open(W, H, title), markers()] + parts + [svg_close()]) + "\n")
+print("wrote", out / "overview.svg")

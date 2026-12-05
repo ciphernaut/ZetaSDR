@@ -4,19 +4,18 @@
 overview.py is the figure for a reader; this is the one for a room. Large type, one idea a
 box, three verbs on the arrows.
 
-Edit the data below, run `python3 docs/architecture/slide.py`, commit the output.
+Edit the data below, run `python3 docs/diagrams/slide.py`, commit the output.
 """
 from __future__ import annotations
-import html, pathlib
+import pathlib, sys
+
+from style import ACCENT, INK, MUTED, esc, markers, out_dir, svg_close, svg_open
 
 HERE = pathlib.Path(__file__).parent
-FONT = "Inter, 'Segoe UI', Helvetica, Arial, sans-serif"
 W, H = 1600, 900
-INK, ACCENT, MUTED, PAPER = "#1b1f24", "#0f766e", "#5a6270", "#fbfbf9"
 
 parts: list[str] = []
 def emit(s: str): parts.append(s)
-def esc(s: str) -> str: return html.escape(s, quote=False)
 
 def box(x, y, w, h, title, items, strong=False):
     emit(f'<rect x="{x}" y="{y}" width="{w}" height="{h}" rx="18" fill="{ACCENT if strong else INK}" '
@@ -62,13 +61,8 @@ arrow(50 + SW + 8, MY, NX - 8, MY, "ask", (50 + SW + NX) / 2, MY - 18)
 arrow(NX + NW + 8, MY, W - 50 - SW - 8, MY, "calls", (NX + NW + W - 50 - SW) / 2, MY - 18)
 arrow(W / 2, RY_ - 26, W / 2, NY + NH + 14, "listens and tunes", W / 2 + 150, (RY_ + NY + NH) / 2 + 9, both=True)
 
-svg = [f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {H}" width="{W}" height="{H}" role="img" '
-       f'aria-label="ZetaSDR in five boxes: people and agents ask the node; the node calls a language model, speech to text and a licence register; it listens to and tunes a USB radio, a remote LimeSDR or a KiwiSDR." '
-       f'font-family="{FONT}">',
-       '<defs>',
-       f'<marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="{INK}"/></marker>',
-       f'<marker id="arrow-start" viewBox="0 0 10 10" refX="1" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 10 0 L 0 5 L 10 10 z" fill="{INK}"/></marker>',
-       '</defs>',
-       f'<rect x="0" y="0" width="{W}" height="{H}" fill="{PAPER}"/>'] + parts + ['</svg>']
-(HERE / "slide.svg").write_text("\n".join(svg))
-print("wrote", HERE / "slide.svg")
+title = ("ZetaSDR in five boxes: people and agents ask the node; the node calls a language model, speech to text "
+         "and a licence register; it listens to and tunes a USB radio, a remote LimeSDR or a KiwiSDR.")
+out = out_dir(sys.argv, HERE)
+(out / "slide.svg").write_text("\n".join([svg_open(W, H, title), markers(6)] + parts + [svg_close()]) + "\n")
+print("wrote", out / "slide.svg")

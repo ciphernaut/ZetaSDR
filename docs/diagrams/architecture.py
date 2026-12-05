@@ -1,46 +1,26 @@
 #!/usr/bin/env python3
 """Generate the ZetaSDR architecture diagram (SVG) and the page around it.
 
-Edit the data below, run `python3 docs/architecture/gen.py`, commit the outputs.
+Edit the data below, run `python3 docs/diagrams/architecture.py`, commit the outputs.
 Solid boxes are shipped; amber dashed boxes are pencilled-in plans (TODO.md and
 the plan series). Numbered discs point at the notes under the figure.
 """
 from __future__ import annotations
-import html, pathlib
+import pathlib, sys
+
+from style import AS_OF, FONT, PAPER, PLANNED, esc, markers, out_dir, page_css, svg_close, svg_open, wrap
 
 HERE = pathlib.Path(__file__).parent
-AS_OF = "2026-12-01, main 7a76815d, v0.2.0 plus unreleased work"
 SHIPPED = "shipped (on main: v0.2.0 and the unreleased work)"
 PLANNED = "planned (open in TODO.md and ROADMAP.md)"
-AMBER = "#b7791f"
-FONT = "Inter, 'Segoe UI', Helvetica, Arial, sans-serif"
 W = 1660
-
-# --- text helpers -----------------------------------------------------------
-def wrap(text: str, width_px: float, size: float) -> list[str]:
-    cw = size * 0.53
-    maxc = max(8, int((width_px - 16) / cw))
-    out: list[str] = []
-    for para in text.split("\n"):
-        words, line = para.split(), ""
-        for w in words:
-            cand = (line + " " + w).strip()
-            if len(cand) > maxc and line:
-                out.append(line); line = w
-            else:
-                line = cand
-        out.append(line)
-    return out
-
-def esc(s: str) -> str:
-    return html.escape(s, quote=False)
 
 # --- drawing primitives -----------------------------------------------------
 parts: list[str] = []
 def emit(s: str): parts.append(s)
 
 def box(x, y, w, h, title, body="", planned=False, note=None, title_size=12.5, body_size=10.5, tag=None):
-    stroke = AMBER if planned else "currentColor"
+    stroke = PLANNED if planned else "currentColor"
     dash = ' stroke-dasharray="6 4"' if planned else ""
     fill_op = "0.03" if planned else "0.07"
     emit(f'<rect x="{x}" y="{y}" width="{w}" height="{h}" rx="6" fill="currentColor" fill-opacity="{fill_op}" stroke="{stroke}" stroke-width="{1.6 if planned else 1.2}"{dash}/>')
@@ -48,7 +28,7 @@ def box(x, y, w, h, title, body="", planned=False, note=None, title_size=12.5, b
     style = ' font-style="italic"' if planned else ""
     emit(f'<text x="{x+8}" y="{ty}" font-size="{title_size}" font-weight="700"{style}>{esc(title)}</text>')
     if planned:
-        emit(f'<text x="{x+w-8}" y="{ty}" font-size="9" font-weight="700" text-anchor="end" fill="{AMBER}" letter-spacing="0.08em">{esc(tag or "PLANNED")}</text>')
+        emit(f'<text x="{x+w-8}" y="{ty}" font-size="9" font-weight="700" text-anchor="end" fill="{PLANNED}" letter-spacing="0.08em">{esc(tag or "PLANNED")}</text>')
     elif tag:
         emit(f'<text x="{x+w-8}" y="{ty}" font-size="9" text-anchor="end" opacity="0.7" letter-spacing="0.06em">{esc(tag)}</text>')
     if body:
@@ -82,14 +62,14 @@ def row(y, items, xs, w, min_h=0):
 def callout(x, y, n, planned=False):
     # a numbered disc on the box's top-left corner
     emit(f'<circle cx="{x}" cy="{y}" r="9" fill="currentColor" fill-opacity="{0.9}"/>')
-    emit(f'<text x="{x}" y="{y+3.6}" font-size="10.5" font-weight="700" text-anchor="middle" fill="#ffffff" stroke="none">{n}</text>')
+    emit(f'<text x="{x}" y="{y+3.6}" font-size="10.5" font-weight="700" text-anchor="middle" fill="{PAPER}" stroke="none">{n}</text>')
 
 def band(y, h, label, planned=False):
     emit(f'<rect x="112" y="{y}" width="{W-112-4}" height="{h}" rx="8" fill="currentColor" fill-opacity="0.025"/>')
     emit(f'<text x="18" y="{y+16}" font-size="10.5" font-weight="700" letter-spacing="0.12em" opacity="0.75">{esc(label)}</text>')
 
 def arrow(x1, y1, x2, y2, label=None, planned=False, dash=False, anchor="middle", lx=None, ly=None, both=False):
-    stroke = AMBER if planned else "currentColor"
+    stroke = PLANNED if planned else "currentColor"
     d = ' stroke-dasharray="5 4"' if (planned or dash) else ""
     ms = ' marker-start="url(#arrow-start)"' if both else ""
     emit(f'<line x1="{x1}" y1="{y1}" x2="{x2}" y2="{y2}" stroke="{stroke}" stroke-width="1.3"{d} marker-end="url(#arrow)"{ms}/>')
@@ -112,7 +92,7 @@ label(300, 34, f"as it stands {AS_OF}; planned work pencilled in amber", size=12
 # legend
 emit(f'<rect x="18" y="48" width="26" height="12" rx="3" fill="currentColor" fill-opacity="0.07" stroke="currentColor" stroke-width="1.2"/>')
 label(50, 58, SHIPPED, size=10.5)
-emit(f'<rect x="350" y="48" width="26" height="12" rx="3" fill="currentColor" fill-opacity="0.03" stroke="{AMBER}" stroke-width="1.6" stroke-dasharray="6 4"/>')
+emit(f'<rect x="350" y="48" width="26" height="12" rx="3" fill="currentColor" fill-opacity="0.03" stroke="{PLANNED}" stroke-width="1.6" stroke-dasharray="6 4"/>')
 label(382, 58, PLANNED, size=10.5)
 callout(840, 54, "n"); label(854, 58, "see note n under the figure", size=10.5)
 emit(f'<line x1="1010" y1="54" x2="1050" y2="54" stroke="currentColor" stroke-width="1.3" marker-end="url(#arrow)"/>'); label(1056, 58, "data or control flow (label says which)", size=10.5)
@@ -308,20 +288,16 @@ for i in range(5):
     arrow(x, r6y, x, s5y + h5, None)
 
 # planned
-emit(f'<text x="{CX0}" y="{Y7+18}" font-size="12" font-weight="800" font-style="italic" fill="{AMBER}">Pencilled in: where each open piece lands (gists from TODO.md, the Now list and funding tracks of ROADMAP.md)</text>')
+emit(f'<text x="{CX0}" y="{Y7+18}" font-size="12" font-weight="800" font-style="italic" fill="{PLANNED}">Pencilled in: where each open piece lands (gists from TODO.md, the Now list and funding tracks of ROADMAP.md)</text>')
 draw_row(p_y, planned_a, xp, pw, hp1); draw_row(p2_y, planned_b, xp, pw, hp2)
 
 p2_h = hp2
 H = p2_y + p2_h + 20
 
-svg = [f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {H}" width="{W}" height="{H}" role="img" aria-label="ZetaSDR architecture: clients over transports over one core node that runs jobs as graphs of stages fed by sources, with external services beside it and planned work pencilled in." font-family="{FONT}" fill="currentColor" style="color:#1b1f24">',
-       '<defs>',
-       '<marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="currentColor"/></marker>',
-       '<marker id="arrow-start" viewBox="0 0 10 10" refX="1" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 10 0 L 0 5 L 10 10 z" fill="currentColor"/></marker>',
-       '</defs>',
-       f'<rect x="0" y="0" width="{W}" height="{H}" fill="#fbfbf9"/>'] + parts + ['</svg>']
-svg_text = "\n".join(svg)
-(HERE / "zetasdr-architecture.svg").write_text(svg_text)
+OUT = out_dir(sys.argv, HERE)
+title = "ZetaSDR architecture: clients over transports over one core node that runs jobs as graphs of stages fed by sources, with external services beside it and planned work pencilled in."
+svg_text = "\n".join([svg_open(W, H, title), markers()] + parts + [svg_close()]) + "\n"
+(OUT / "architecture.svg").write_text(svg_text)
 
 # --- the page ----------------------------------------------------------------
 PLANNED_NOTES = {20, 21, 22}
@@ -360,14 +336,13 @@ page = f"""<!DOCTYPE html>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>ZetaSDR architecture</title>
 <style>
-:root {{ color-scheme: light dark; --fg: #1b1f24; --bg: #fbfbf9; --muted: #5a6270; --amber: {AMBER}; }}
-@media (prefers-color-scheme: dark) {{ :root {{ --fg: #e6e8ec; --bg: #14171c; --muted: #9aa3b2; }} }}
+{page_css()}
 html, body {{ margin: 0; background: var(--bg); color: var(--fg); font-family: {FONT}; line-height: 1.45; }}
 main {{ max-width: 1680px; margin: 0 auto; padding: 20px 20px 48px; }}
 h1 {{ font-size: 22px; margin: 0 0 4px; }}
 p.lede {{ margin: 0 0 14px; color: var(--muted); font-size: 14px; }}
 figure {{ margin: 0; }}
-figure svg {{ max-width: 100%; height: auto; display: block; border: 1px solid color-mix(in srgb, var(--fg) 15%, transparent); border-radius: 8px; color: #1b1f24; }}
+figure svg {{ max-width: 100%; height: auto; display: block; border: 1px solid color-mix(in srgb, var(--fg) 15%, transparent); border-radius: 8px; }}
 figcaption {{ font-size: 13px; color: var(--muted); margin: 8px 0 0; }}
 details {{ margin: 6px 0 14px; font-size: 13px; color: var(--muted); }}
 h2 {{ font-size: 16px; margin: 26px 0 8px; }}
@@ -383,10 +358,10 @@ code {{ font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; f
 <body>
 <main>
 <h1>ZetaSDR architecture</h1>
-<p class="lede">As it stands on {AS_OF}, with the planned work pencilled in. One Rust workspace of 18 crates, plus the Soapy driver crate built on its own; the diagram groups them by the layer they belong to. For the short version, how the radios, the LLM, the ACMA register and the speech daemon plug in and which of them may live on another host, see the <a href="mudmap.html">mudmap</a>. Generated by <code>docs/architecture/gen.py</code>; the same picture is in <code>docs/architecture/zetasdr-architecture.svg</code>.</p>
+<p class="lede">As it stands on {AS_OF}, with the planned work pencilled in. One Rust workspace of 18 crates, plus the Soapy driver crate built on its own; the diagram groups them by the layer they belong to. For the short version, how the radios, the LLM, the ACMA register and the speech daemon plug in and which of them may live on another host, see the <a href="mudmap.html">mudmap</a>. Generated by <code>docs/diagrams/architecture.py</code>; the same picture is in <code>docs/diagrams/architecture.svg</code>.</p>
 <div class="row"><span><span class="sw"></span>{SHIPPED}</span><span><span class="sw planned"></span>{PLANNED}</span><span>numbered discs point at the notes below</span></div>
 <figure>
-{svg_text.replace('style="color:#1b1f24"', '')}
+{svg_text}
 <figcaption>Clients call one operation set over one transport layer; the core node turns operations into leased jobs that run graphs of stages over IQ pushed in by the sources; services outside the process sit to the right. Amber dashed boxes are not built yet.</figcaption>
 </figure>
 
@@ -405,5 +380,5 @@ code {{ font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; f
 </body>
 </html>
 """
-(HERE / "index.html").write_text(page)
-print("wrote", HERE / "zetasdr-architecture.svg", "and", HERE / "index.html", "height", H)
+(OUT / "architecture.html").write_text(page)
+print("wrote", OUT / "architecture.svg", "and", OUT / "architecture.html", "height", H)

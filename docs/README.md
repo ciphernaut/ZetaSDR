@@ -41,14 +41,15 @@ attach one.
 
 - [AGENTS.md](../AGENTS.md): working on the code, for a coding agent or a person. The
   gates CI runs, running one test, the architecture in a page and the repository's rules.
-- [architecture/overview.svg](architecture/overview.svg): a node, who asks it, what it calls and
+- [diagrams/overview.svg](diagrams/overview.svg): a node, who asks it, what it calls and
   where its signal comes from, in a dozen boxes (the figure on the front page).
-- [architecture/slide.svg](architecture/slide.svg): the same in five boxes and large type, for a
-  projector ([PNG](architecture/slide.png)).
-- [architecture/mudmap.html](architecture/mudmap.html): what plugs into a node, over which wire
-  and by which flag, where each piece may run, and how a model drives the node.
-- [architecture/index.html](architecture/index.html): every crate, what it holds and how they
-  depend on each other.
+- [diagrams/slide.svg](diagrams/slide.svg): the same in five boxes and large type, for a
+  projector ([PNG](diagrams/slide.png)).
+- [diagrams/mudmap.svg](diagrams/mudmap.svg): what plugs into a node, over which wire
+  and by which flag, and where each piece runs. Its notes are in
+  [mudmap.html](diagrams/mudmap.html) (open the file locally).
+- [diagrams/architecture.svg](diagrams/architecture.svg): every crate and how they depend on
+  each other. Its notes are in [architecture.html](diagrams/architecture.html) (open the file locally).
 - [ROADMAP.md](../ROADMAP.md): where the project is going, and the tracks that need funding.
 - [GOVERNANCE.md](../GOVERNANCE.md): who maintains it and how decisions are made.
 - [licensing.md](licensing.md): the project's licence, what is bundled and how GPL decoders are
