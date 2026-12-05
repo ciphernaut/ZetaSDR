@@ -228,6 +228,93 @@ default_scope_skips_excluded() {
   pass default_scope_skips_excluded
 }
 
+step_rules_apply_to_the_first_sentence() {
+  local d
+  d=$(dir stepfirst)
+  printf '%s\n' "# A" "" "Lead sentence here." "" "1. Set $(words 10) end. Then $(words 13) end." >"$d/p.md"
+  run "$d" p.md
+  has "doc-lint: 0 findings" || fail step_rules_apply_to_the_first_sentence "12 + 15 words: $out"
+  printf '%s\n' "# A" "" "Lead sentence here." "" "1. Set $(words 19) end. Ok." >"$d/p.md"
+  run "$d" p.md
+  has "p.md:5: step-long" || fail step_rules_apply_to_the_first_sentence "21-word first: $out"
+  printf '%s\n' "# A" "" "Lead sentence here." "" "1. Set it. Then $(words 24) end." >"$d/p.md"
+  run "$d" p.md
+  has "p.md:5: sentence-long" || fail step_rules_apply_to_the_first_sentence "26-word second: $out"
+  has "step-long" && fail step_rules_apply_to_the_first_sentence "$out"
+  pass step_rules_apply_to_the_first_sentence
+}
+
+real_link_ends_a_sentence() {
+  local d
+  d=$(dir reallink)
+  printf '%s\n' "# A" "" "Lead here." "" "See the docs. [next one](y.md) goes on. Also see CODE. [more](z.md) here. A. B. C." >"$d/p.md"
+  run "$d" p.md
+  has "paragraph-long" || fail real_link_ends_a_sentence "links did not split: $out"
+  pass real_link_ends_a_sentence
+}
+
+field_craft_needs_no_lead() {
+  local d
+  d=$(dir fragment)
+  mkdir -p "$d/docs/agents"
+  printf '%s\n' "## Section" "" "Text here." >"$d/docs/agents/field-craft.md"
+  run "$d" docs/agents/field-craft.md
+  has "lead-missing" && fail field_craft_needs_no_lead "$out"
+  cp "$d/docs/agents/field-craft.md" "$d/other.md"
+  run "$d" other.md
+  has "lead-missing" || fail field_craft_needs_no_lead "other pages still need one: $out"
+  pass field_craft_needs_no_lead
+}
+
+abbreviations_do_not_split() {
+  local d
+  d=$(dir abbrev)
+  printf '%s\n' "# A" "" "Lead here." "" "Dr. Smith went to St. Kilda, approx. ten km, Fig. 3 shows it, No. 5 too. Mr. X said so." >"$d/p.md"
+  run "$d" p.md
+  has "doc-lint: 0 findings" || fail abbreviations_do_not_split "$out"
+  printf '%s\n' "# A" "" "Lead here." "" "Dr. Smith went there. One. Two. Three. Four. Five. Six." >"$d/p.md"
+  run "$d" p.md
+  has "(limit 6)" && has "7 sentences" || fail abbreviations_do_not_split "Dr. split: $out"
+  pass abbreviations_do_not_split
+}
+
+snake_case_survives_emphasis() {
+  local d
+  d=$(dir snake)
+  printf '%s\n' "# A" "" "Lead here." "" "Use foo_bar and baz_qux so you may go." >"$d/p.md"
+  run "$d" p.md
+  has "word: may" || fail snake_case_survives_emphasis "$out"
+  printf '%s\n' "# A" "" "Lead here." "" "Set speech_level_just_so to one." >"$d/p.md"
+  run "$d" p.md
+  has "word" && fail snake_case_survives_emphasis "snake_case mangled: $out"
+  pass snake_case_survives_emphasis
+}
+
+fenced_opt_out_is_not_counted() {
+  local d
+  d=$(dir fencedopt)
+  {
+    printf '%s\n' "# A" "" "Lead here." "" '```markdown'
+    echo "<!-- lint: allow may — an example -->"
+    printf '%s\n' '```'
+  } >"$d/p.md"
+  run "$d" p.md
+  has "doc-lint: 0 findings, 0 opt-outs" || fail fenced_opt_out_is_not_counted "$out"
+  pass fenced_opt_out_is_not_counted
+}
+
+month_may_is_not_a_word() {
+  local d
+  d=$(dir month)
+  printf '%s\n' "# A" "" "Lead here." "" "Released on 4 May and May 2026 alike." >"$d/p.md"
+  run "$d" p.md
+  has "word" && fail month_may_is_not_a_word "$out"
+  printf '%s\n' "# A" "" "Lead here." "" "May the probe fail." >"$d/p.md"
+  run "$d" p.md
+  has "p.md:5: word: may" || fail month_may_is_not_a_word "$out"
+  pass month_may_is_not_a_word
+}
+
 long_sentence_found
 step_limit_is_20
 code_is_not_counted
@@ -243,4 +330,11 @@ sentence_ends_before_a_link
 paragraph_long
 not_in_summary
 default_scope_skips_excluded
+step_rules_apply_to_the_first_sentence
+real_link_ends_a_sentence
+field_craft_needs_no_lead
+abbreviations_do_not_split
+snake_case_survives_emphasis
+fenced_opt_out_is_not_counted
+month_may_is_not_a_word
 echo "all doc-lint tests passed"

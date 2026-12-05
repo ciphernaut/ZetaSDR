@@ -35,13 +35,15 @@ EXCLUDE = [
 CONTRIBUTOR = ["AGENTS.md", "ROADMAP.md", "CONTRIBUTING.md"]
 # Pages reported but never failing --strict (Task 14 fills it, Task 19 empties it).
 PENDING = []
+# Fragments that another page includes: no H1 or lead of their own.
+LEAD_EXEMPT = ["docs/agents/field-craft.md"]
 
 STEP_WORDS = 20
 SENTENCE_WORDS = 25
 PARAGRAPH_SENTENCES = 6
 
 WORDS = [
-    ("may", r"\bmay\b"),
+    ("may", r"(?<!\d )\b(?:may|May(?!\s+\d))\b"),
     ("simply", r"\bsimply\b"),
     ("just", r"\bjust\b"),
     ("easy", r"\beasy\b"),
@@ -57,7 +59,7 @@ WORDS = [
     ("not verified", r"\bnot verified\b"),
     ("to decide", r"\bto decide\b"),
 ]
-WORD_RES = [(n, re.compile(p, 0 if n == "UAT" else re.I)) for n, p in WORDS]
+WORD_RES = [(n, re.compile(p, 0 if n in ("UAT", "may") else re.I)) for n, p in WORDS]
 
 FENCE = re.compile(r"^\s*(`{3,}|~{3,})")
 HEADING = re.compile(r"^\s{0,3}#{1,6}\s")
@@ -65,30 +67,50 @@ LIST_ITEM = re.compile(r"^(\s*)([-*+]|\d+[.)])\s+(.*)$")
 ORDERED = re.compile(r"^\d+[.)]$")
 OPTOUT = re.compile(r"<!--\s*lint:\s*allow\b(.*?)-->", re.S)
 COMMENT = re.compile(r"<!--.*?-->")
-ABBREV = re.compile(r"\b(e\.g|i\.e|vs|cf)\.", re.I)
+ABBREV = re.compile(r"\b(e\.g|i\.e|vs|cf|etc|approx|Dr|Mr|Mrs|Ms|St|No|Fig)\.")
 
 
 def clean(text):
     """Inline code to one token, links to their text, markup away."""
     text = re.sub(r"(`+)(.+?)\1", "CODE", text, flags=re.S)
     text = re.sub(r"!\[[^\]]*\]\([^)]*\)", " ", text)
-    text = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", text)
-    text = re.sub(r"\[([^\]]*)\]\[[^\]]*\]", r"\1", text)
+    # \x01 marks where a link starts, so a sentence can end before a link.
+    text = re.sub(r"\[([^\]]*)\]\([^)]*\)", "\x01\\1", text)
+    text = re.sub(r"\[([^\]]*)\]\[[^\]]*\]", "\x01\\1", text)
     text = re.sub(r"<https?://[^>]*>|https?://\S+", "URL", text)
     text = re.sub(r"</?[A-Za-z][^>]*>", " ", text)
-    text = re.sub(r"[*_]{1,3}(\S(?:.*?\S)?)[*_]{1,3}", r"\1", text)
+    text = re.sub(r"(?<!\w)[*_]{1,3}(\S(?:.*?\S)?)[*_]{1,3}(?!\w)", r"\1", text)
     return re.sub(r"\s+", " ", text).strip()
 
 
 def sentences(text):
     """Split at ./!/? followed by whitespace and a capital, ( or [."""
     text = ABBREV.sub(lambda m: m.group(0).replace(".", "\x00"), text)
-    parts = re.split(r"(?<=[.!?])\s+(?=[A-Z(\[])", text)
-    return [p.replace("\x00", ".") for p in parts if p.strip()]
+    parts = re.split(r"(?<=[.!?])\s+(?=[A-Z(\[\x01])", text)
+    return [p.replace("\x00", ".").replace("\x01", "") for p in parts if p.strip()]
 
 
 def nwords(s):
     return sum(1 for w in s.split() if re.search(r"[A-Za-z0-9]", w))
+
+
+def unfenced(text):
+    """The text with fenced code blanked out (newlines kept)."""
+    out = []
+    fence = None
+    for line in text.split("\n"):
+        m = FENCE.match(line)
+        if fence:
+            if m and m.group(1)[0] == fence[0] and len(m.group(1)) >= len(fence) \
+                    and not line.strip().strip(fence[0]):
+                fence = None
+            out.append("")
+        elif m:
+            fence = m.group(1)
+            out.append("")
+        else:
+            out.append(line)
+    return "\n".join(out)
 
 
 def parse(lines):
@@ -189,7 +211,7 @@ def lint(path, root):
     findings = []
     optouts = []  # (line, key)
     n_opt = 0
-    for m in OPTOUT.finditer(text):
+    for m in OPTOUT.finditer(unfenced(text)):
         line = text.count("\n", 0, m.start()) + 1
         parts = re.split(r"\s+(?:—|–|--)\s+", m.group(1).strip(), maxsplit=1)
         key = parts[0].strip()
@@ -211,7 +233,9 @@ def lint(path, root):
 
     # Lead: the first paragraph after the H1. The parser drops comments; a
     # recipe's `Verified:` status line is skipped here.
-    if not blocks or blocks[0]["kind"] != "heading" or not re.match(r"^#\s", blocks[0]["lines"][0][1]):
+    if rel in LEAD_EXEMPT:
+        pass
+    elif not blocks or blocks[0]["kind"] != "heading" or not re.match(r"^#\s", blocks[0]["lines"][0][1]):
         findings.append((rel, blocks[0]["line"] if blocks else 1, "lead-missing",
                          "the page does not open with an H1"))
     else:
@@ -227,28 +251,27 @@ def lint(path, root):
 
     for b in blocks:
         txt = clean(" ".join(t for _, t in b["lines"]))
+        plain = txt.replace("\x01", "")
         if b["kind"] in ("para", "item", "ostep"):
             sents = sentences(txt)
-            if b["kind"] == "ostep":
-                n = nwords(txt)
-                if n > STEP_WORDS:
-                    add(b["line"], b["line"], "step-long", f"{n} words (limit {STEP_WORDS})")
-            else:
-                for s in sents:
-                    n = nwords(s)
-                    if n > SENTENCE_WORDS:
-                        add(b["line"], b["line"], "sentence-long",
-                            f"{n} words (limit {SENTENCE_WORDS}): {s[:50]}")
+            for i, s in enumerate(sents):
+                n = nwords(s)
+                if b["kind"] == "ostep" and i == 0:
+                    if n > STEP_WORDS:
+                        add(b["line"], b["line"], "step-long", f"{n} words (limit {STEP_WORDS})")
+                elif n > SENTENCE_WORDS:
+                    add(b["line"], b["line"], "sentence-long",
+                        f"{n} words (limit {SENTENCE_WORDS}): {s[:50]}")
             if len(sents) > PARAGRAPH_SENTENCES:
                 add(b["line"], b["line"], "paragraph-long",
                     f"{len(sents)} sentences (limit {PARAGRAPH_SENTENCES})")
         if contributor:
             continue
         for name, rx in WORD_RES:
-            m = rx.search(txt)
+            m = rx.search(plain)
             if not m:
                 continue
-            line = next((no for no, t in b["lines"] if rx.search(clean(t))), b["line"])
+            line = next((no for no, t in b["lines"] if rx.search(clean(t).replace("\x01", ""))), b["line"])
             add(b["line"], line, "word", m.group(0).lower() if name == "plan" else name)
     return findings, n_opt
 
