@@ -1389,9 +1389,9 @@ fn cannot_tell(reason: String, not_tried: Vec<NotTried>) -> Choice {
 /// `prev` settled at `step` by a decode of `row` (`evidence` what the trial noted, its
 /// `decode <row>: ...` line last), answered `job` of the row `answer` ([`job_for_proof`]:
 /// `row` itself, or the demodulator `row` rides with): `proved` at `step` with layer 1's
-/// line and `evidence`, `row` out of `could_prove`. Its runner-up is `prev`'s answer;
-/// for a rider's proof (`answer` is not `row`), `prev`'s runner-up when `prev` answered
-/// `answer` already, and never `answer` itself nor a row that rides with it.
+/// line and `evidence`, `row` out of `could_prove`. Its runner-up is `prev`'s answer, or
+/// `prev`'s runner-up when `prev` answered `answer` already; never `answer` itself, and
+/// for a rider's proof (`answer` is not `row`) not a row that rides with it.
 fn proved_at(
     modes: &crate::modes::ModeRegistry,
     prev: &Choice,
@@ -1418,16 +1418,13 @@ fn proved_at(
         };
         rides_with(modes, rider, demod)
     };
-    let runner_up = match answer == row {
-        // The row's own job: the old answer, as for every proof before riding.
-        true => before,
-        // A rider's proof answered its demodulator, often the old answer itself.
-        false => match before {
-            Some(b) if b.row == answer => prev.runner_up.clone(),
-            b => b,
-        }
-        .filter(|b| b.row != answer && !rides(&b.row)),
-    };
+    // The old answer, or step 1's runner-up when the old answer is the proved row itself.
+    let runner_up = match before {
+        Some(b) if b.row == answer => prev.runner_up.clone(),
+        b => b,
+    }
+    // Never the answer; for a rider's proof, nor a row that rides with it.
+    .filter(|b| b.row != answer && (answer == row || !rides(&b.row)));
     Choice {
         job: Some(job),
         row: Some(answer),
@@ -1810,6 +1807,45 @@ mod tests {
             confidence: 0.5,
             evidence: evidence.into(),
         }
+    }
+
+    /// A plain row step 1 guessed and step 2 proved keeps step 1's runner-up, never
+    /// itself; when step 1 guessed another row, that row is the runner-up.
+    #[test]
+    fn a_row_step_1_guessed_and_step_2_proved_is_not_its_own_runner_up() {
+        let modes = crate::modes::ModeRegistry::load(&crate::stage::StageRegistry::new(), None);
+        let job = |kind: &str| ChoiceJob {
+            kind: kind.into(),
+            center_hz: Hz(1_000_000),
+            bandwidth_hz: Hz(12_500),
+            params: Default::default(),
+            attach: vec![],
+        };
+        let alt = |row: &str| Alternative {
+            job: job(row),
+            row: row.into(),
+            evidence: vec![],
+        };
+        let prev = |row: &str, runner_up: Option<&str>| Choice {
+            job: Some(job(row)),
+            row: Some(row.into()),
+            step: 1,
+            settled: Settled::BestGuess,
+            evidence: vec![],
+            runner_up: runner_up.map(alt),
+            could_prove: vec![],
+            not_tried: vec![],
+            reason: None,
+            steps_run: vec![1],
+        };
+        let proof =
+            |p: &Choice, row: &str| proved_at(&modes, p, (2, row, (job(row), row.into())), vec![]);
+        let same = proof(&prev("pocsag_decode", Some("fm_demod")), "pocsag_decode");
+        assert_eq!(same.runner_up.map(|a| a.row), Some("fm_demod".into()));
+        let none = proof(&prev("pocsag_decode", None), "pocsag_decode");
+        assert!(none.runner_up.is_none());
+        let other = proof(&prev("fm_demod", None), "pocsag_decode");
+        assert_eq!(other.runner_up.map(|a| a.row), Some("fm_demod".into()));
     }
 
     /// Each layer's labels keep their source; a layer-2 label of neither convention is

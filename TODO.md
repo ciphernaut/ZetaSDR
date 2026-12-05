@@ -1122,7 +1122,6 @@ From the plan's run (spec `docs/superpowers/specs/2026-11-25-choice-follow-throu
 - **The cutter's last stage:** a last decimation of 2 or 3 loses more than 6 dB at a full-rate band's edge, and only one stage plan is tested.
 - **A proved rider near the capture's edge** may answer a demodulator whose band (1.25 times the occupied width, at least the rider's `min_hz`) the capture does not hold; nothing tests the demodulator's band against the capture.
 - **A step-3 proof of a rider stops its trial job before the demodulator starts:** a short gap in RDS, and under `widen` the capture may give way meanwhile; start before stop.
-- **A plain decoder proved at step 2 or 3 that step 1 named as its best guess becomes its own runner-up** (an old quirk; a one-line fix).
 - **The training record of a slice a rider proved names the demodulator,** not the rider that proved it: which a classifier should learn is the operator's call.
 - **`context.choose.attach_error` is one joined string,** not a list.
 - **A set file's watch member `attach` is checked only at the start,** no longer at load; and the `detect` stage alone no longer refuses an `attach` entry, so a graph checked offline passes any.
