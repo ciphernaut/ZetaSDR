@@ -7,9 +7,7 @@ From the operator, 2026-12-05: the docs feel "vibe coded"; make them polished an
 - Move the explanation sections of scan-a-span, transcribe-a-channel and run-a-second-decoder into concepts; merge the two span pages (scan-a-span and sweep-a-span-with-a-scan overlap). From the final review: scan-a-span is 243 lines, and transcribe-a-channel holds "The speech chain".
 - The agent check's handler-choice case passes 1 of 3 on the new guide against 3 of 3 on the old (`scripts/agent-check.py`, gemma-4-12b). The failed runs copy the mode's `outputs` into `needs`, then loop on a refused call (`job_start` without `kind`, or `modes_list`). Two fix rounds and the final review's text did not lift it. Next: read a failed transcript against the `#### Handlers` text, or try a larger model to tell a guide fault from a model limit.
 - On this model the allow gate, not the model, holds the job-ownership rule: with the old guide the conflict cases never reached a stop; with the new one some runs tried `job_stop` or `replace` before the field-craft fix, and the gate refused every one.
-- `set_start`'s op note says `replace` takes "never a job the request did not name", stricter than RULES (which also allow the run's allowance). Kept as it was; the operator decides which is meant.
 - The CLI, `zeta-mcp` and `--source-node` take only `http://` URLs, so they cannot reach a node behind a TLS proxy; `docs/how-to/secure-a-node.md` sends them through an SSH tunnel. An `https://` client is the fix.
-- `deploy/pi/zetasdr.service` listens on `0.0.0.0:7979`. The how-tos now say to change it to `--listen 7979` when a proxy or tunnel is in front; whether the unit should default to localhost is the operator's call.
 
 ## Alternative handlers for a mode (plans 42 to 47)
 

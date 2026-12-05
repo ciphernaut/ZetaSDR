@@ -6,10 +6,11 @@ Wants=network-online.target
 [Service]
 User=zetasdr
 EnvironmentFile=/etc/zetasdr/env
-# serve binds LAN addresses only; 0.0.0.0 (unspecified) passes the LAN check.
+# `--listen 7979` serves this host only (127.0.0.1). To serve the LAN, use `--listen 0.0.0.0:7979`
+# with ZETA_SECRET set, or keep it local behind a proxy or tunnel.
 # ZETA_SOURCES is deliberately unquoted so it splits into --source-* arguments.
 ExecStartPre=/usr/local/bin/zetasdr-check-env
-ExecStart=/usr/local/bin/zeta --state-dir /var/lib/zetasdr $ZETA_SOURCES serve --listen 0.0.0.0:7979
+ExecStart=/usr/local/bin/zeta --state-dir /var/lib/zetasdr $ZETA_SOURCES serve --listen 7979
 Restart=on-failure
 RestartSec=3
 MemoryMax=1G

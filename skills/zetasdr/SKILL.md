@@ -1709,7 +1709,7 @@ One call starts a whole set: never start its members by hand. Map every role the
 
 A `null` role goes first to the sources `prefer` lists, in order. It takes the first that is free for its band beside the roles already on that source. So several roles share one preferred radio's capture window when their bands fit it. A role none of them can take gets the first free source. Through `ask` the run fills `prefer` with the request's default radio, then its radios in preference order. It completes `radios` with the set's own roles, so send every role as `null` unless the request names a radio for it.
 
-A watch member on a band another watch holds with another policy is `other`, naming that watch. Report it: never stop or `graph_put` that watch unasked. A `conflict` names the role and the source with the holders, and nothing started anywhere. A `null` role the node could not fill is a `conflict` too, with `options[0]` `radios.<role>: no free source covers ...`. Report it: the operator decides, and `members` narrows the next request to what is free. `replace` works as on `job_start`: never a job the request did not name.
+A watch member on a band another watch holds with another policy is `other`, naming that watch. Report it: never stop or `graph_put` that watch unasked. A `conflict` names the role and the source with the holders, and nothing started anywhere. A `null` role the node could not fill is a `conflict` too, with `options[0]` `radios.<role>: no free source covers ...`. Report it: the operator decides, and `members` narrows the next request to what is free. `replace` works as on `job_start`: only jobs the request names, or any the run allows.
 
 Read the four lists:
 - `started`;

@@ -19,15 +19,15 @@ the clear. [SECURITY.md](../../SECURITY.md) sets out what the node defends and w
 2. Put it in the `ZETA_SECRET` environment variable, not in `--secret`, which shows in `ps`.
 3. For a systemd service, keep it in an environment file of mode 0600, as [deploy/pi](../../deploy/pi/README.md) does.
 4. Start the node on the loopback address only: `zeta serve --listen 7979`.
-5. For the deploy/pi service, change `--listen 0.0.0.0:7979` to `--listen 7979` in its unit's `ExecStart`.
 
 `--listen PORT` binds 127.0.0.1. A secret shorter than 12 characters draws the warning
 `zeta: warning: secret shorter than 12 characters`.
 
-The deploy/pi unit listens on `0.0.0.0:7979`, every interface of the host. With a proxy or a
-tunnel in front, that port still serves plain HTTP to the whole LAN. The secret then crosses it
-in the clear. `--listen 7979` closes it. [Install a node](install.md#run-it-as-a-service) says
-where to edit the unit so that `install.sh` keeps the change.
+The deploy/pi unit already uses `--listen 7979`. If you changed it to `0.0.0.0:7979`, every
+interface of the host serves plain HTTP to the whole LAN. The secret crosses it in the
+clear, also with a proxy or a tunnel in front. Set `--listen 7979` again to close it.
+[Install a node](install.md#run-it-as-a-service) says where to edit the unit so that
+`install.sh` keeps the change.
 
 Each client passes the same secret:
 

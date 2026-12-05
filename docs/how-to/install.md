@@ -111,13 +111,13 @@ script. They suit any Debian or Ubuntu host. The service runs `/usr/local/bin/ze
 5. Set `ZETA_SECRET` and `ZETA_SOURCES` in `/etc/zetasdr/env`.
 6. Start the service: `sudo systemctl start zetasdr`.
 
-The unit's `ExecStart` ends in `serve --listen 0.0.0.0:7979`. That serves the API in plain HTTP
-on every network interface of the host, so any machine on the LAN can reach it. Keep it only on
-a network you trust.
+The unit's `ExecStart` ends in `serve --listen 7979`. The node then listens on 127.0.0.1 only,
+and the plain HTTP port is closed to the LAN. [Secure a node](secure-a-node.md) sets up a TLS
+proxy and an SSH tunnel to reach it.
 
-To reach the node through a TLS proxy or an SSH tunnel instead, change it to `serve --listen
-7979`. The node then listens on 127.0.0.1 only, and the plain HTTP port is closed to the LAN.
-[Secure a node](secure-a-node.md) sets up the proxy and the tunnel.
+To serve the LAN directly, change it to `serve --listen 0.0.0.0:7979` and set `ZETA_SECRET`.
+That serves the API in plain HTTP on every network interface of the host, so any machine on the
+LAN can reach it. Keep it only on a network you trust.
 
 Edit the copy in your folder, not only `/etc/systemd/system/zetasdr.service`: `install.sh`
 copies the unit again each time it runs. After an edit, run `sudo ./install.sh` and

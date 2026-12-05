@@ -57,7 +57,7 @@ in `/var/lib/zetasdr`. It writes `/etc/zetasdr/env` (mode 0600) only if that fil
 then enables the unit.
 
 `serve` binds LAN addresses only: loopback, private, link-local, CGNAT and unspecified. The unit
-listens on `0.0.0.0:7979`. The node accepts that, because the unspecified address counts as LAN.
+listens on `127.0.0.1:7979` (`--listen 7979`). For the LAN, change it to `0.0.0.0:7979`, which the node accepts because the unspecified address counts as LAN.
 
 > [!WARNING]
 > Do not forward the port to the internet. The secret is the only authentication.
