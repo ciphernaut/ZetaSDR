@@ -6,6 +6,8 @@ Denies, unless the command text contains ZETA_FULL_GATES=1:
   - the UI suite run whole: `cargo test ... --test ui` without ZETA_UI_ONLY, or
     `cargo test -p zeta` without `--skip ui_scenarios_pass_in_headless_chromium` and
     without a target selection (--test X, --lib, --bins, --doc, --bin X);
+  - a bare `cargo test` (no -p/--package/--manifest-path) in a directory whose Cargo.toml
+    has a [workspace] table (the input's cwd, moved by an earlier `cd` in the command);
   - `scripts/gates.sh --full`.
 A command that runs a script file (`bash X`, `sh X`, `./X`, `X.sh`, `source X`) has the
 file's text checked by the same rules; scripts/gates.sh itself is exempt (it guards --full).
@@ -59,13 +61,25 @@ def words(seg: str):
         return seg.split()
 
 
-def violation(text: str, whole: str):
-    """The first rule `text` breaks, or None. `whole` is the command it came from."""
+def is_workspace_root(d: str) -> bool:
+    try:
+        with open(os.path.join(d, "Cargo.toml"), encoding="utf-8", errors="replace") as f:
+            return re.search(r"^\s*\[workspace\]", f.read(), re.M) is not None
+    except OSError:
+        return False
+
+
+def violation(text: str, whole: str, cwd: str):
+    """The first rule `text` breaks, or None. `whole` is the command it came from; `cwd`
+    is the directory `text` starts in (a `cd` earlier in `text` moves it)."""
     ui_only = "ZETA_UI_ONLY" in whole or "ZETA_UI_ONLY" in text
     for seg in segments(text):
         w = words(seg)
         rest = [t for t in w if not re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", t)]
         if rest and os.path.basename(rest[0]) in TEXT_ONLY:
+            continue
+        if rest and rest[0] in ("cd", "pushd") and len(rest) > 1:
+            cwd = os.path.normpath(os.path.join(cwd, os.path.expanduser(rest[1])))
             continue
         if re.search(r"scripts/gates\.sh\b", seg) and re.search(r"(?:^|\s)--full\b", seg):
             return "scripts/gates.sh --full"
@@ -75,6 +89,13 @@ def violation(text: str, whole: str):
         args = shlex_safe(m.group(1))
         if "--workspace" in args or "--all" in args:
             return "cargo test over the whole workspace"
+        selects_pkg = any(
+            a in ("-p", "--package", "--manifest-path")
+            or a.startswith(("--package=", "--manifest-path="))
+            for a in args
+        )
+        if not selects_pkg and is_workspace_root(cwd):
+            return "a bare cargo test at the workspace root runs every member"
         tests = [args[i + 1] for i, a in enumerate(args[:-1]) if a == "--test"]
         tests += [a[len("--test="):] for a in args if a.startswith("--test=")]
         if "ui" in tests and not ui_only:
@@ -127,16 +148,16 @@ def main() -> None:
         cmd = (data.get("tool_input") or {}).get("command") or ""
         if not isinstance(cmd, str) or OVERRIDE in cmd:
             return
-        what = violation(cmd, cmd)
+        base = data.get("cwd") or os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()
+        what = violation(cmd, cmd, base)
         if what:
             deny(what)
-        base = data.get("cwd") or os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()
         for p in script_files(cmd, base):
             with open(p, encoding="utf-8", errors="replace") as f:
                 text = f.read()
             if OVERRIDE in text:
                 continue
-            what = violation(text, cmd)
+            what = violation(text, cmd, base)
             if what:
                 deny("%s, in %s" % (what, p))
     except SystemExit:

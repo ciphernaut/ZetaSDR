@@ -20,7 +20,7 @@ fails=0
 # call CMD: runs the hook on CMD in cwd $base; sets out and rc.
 call() {
   local json
-  json=$(python3 -I -c 'import json,sys; print(json.dumps({"cwd": sys.argv[2], "tool_input": {"command": sys.argv[1]}}))' "$1" "$base")
+  json=$(python3 -I -c 'import json,sys; print(json.dumps({"cwd": sys.argv[2], "tool_input": {"command": sys.argv[1]}}))' "$1" "${CALL_CWD:-$base}")
   out=$(printf '%s' "$json" | python3 -I "$hook")
   rc=$?
 }
@@ -74,6 +74,24 @@ printf '#!/usr/bin/env bash\n%s\n' "ZETA_FULL_GATES=1 $ct $ws" >"$base/ok.sh"
 allow script-with-override "bash ok.sh"
 printf '#!/usr/bin/env bash\necho fine\n' >"$base/fine.sh"
 allow script-fine "bash fine.sh"
+
+# A bare run at a workspace root is every member; inside one crate it is that crate.
+mkdir -p "$base/ws/crates/x"
+printf '[workspace]\nmembers = ["crates/x"]\n' >"$base/ws/Cargo.toml"
+printf '[package]\nname = "x"\n' >"$base/ws/crates/x/Cargo.toml"
+CALL_CWD="$base/ws" deny bare-at-root "$ct"
+CALL_CWD="$base/ws" deny bare-at-root-args "$ct --no-fail-fast -- --skip y"
+CALL_CWD="$base" deny cd-root-then-bare "cd $base/ws && $ct"
+CALL_CWD="$base/ws/crates/x" deny cd-up-then-bare "cd ../.. && $ct"
+printf '#!/usr/bin/env bash\ncd %s\n%s\n' "$base/ws" "$ct" >"$base/bare.sh"
+CALL_CWD="$base" deny script-cd-root-bare "bash bare.sh"
+printf '#!/usr/bin/env bash\n%s\n' "$ct" >"$base/bare2.sh"
+CALL_CWD="$base/ws" deny script-bare-input-cwd "bash ../bare2.sh"
+CALL_CWD="$base/ws/crates/x" allow bare-in-crate "$ct"
+CALL_CWD="$base" allow cd-crate-then-bare "cd $base/ws/crates/x && $ct"
+CALL_CWD="$base/ws" allow pkg-at-root "$ct -p x"
+CALL_CWD="$base/ws" allow package-at-root "$ct --package x"
+CALL_CWD="$base/ws" allow manifest-at-root "$ct --manifest-path crates/x/Cargo.toml"
 
 # Malformed input fails open.
 for bad in '' 'not json' '{"tool_input": 3}' '{"tool_input": {"command": 7}}' '[]'; do
