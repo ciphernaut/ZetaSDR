@@ -8,8 +8,8 @@
 
 Each SVG is drawn at 1x, light and dark, in three font stacks: the file's own, the same
 without Inter, and the generic sans-serif alone. A `<text>` fails when its bounding box
-leaves the canvas, or leaves the smallest outlined `<rect>` (or opaque chip) that holds its centre; the
-unoutlined layer bands are backdrops that arrow labels may straddle. It needs one
+leaves the canvas, or leaves the smallest `<rect>` that holds its centre. Only a rect marked
+`class="band"` (a layer backdrop that arrow labels may straddle) is exempt. It needs one
 Chromium: `uv run --with playwright python -m playwright install chromium`.
 """
 from __future__ import annotations
@@ -27,9 +27,9 @@ JS = r"""
 (tol) => {
   const svg = document.documentElement;
   const vb = svg.viewBox.baseVal;
-  const rects = [...svg.querySelectorAll('rect[stroke], rect[fill^="var(--zs-"]:not([fill-opacity])')].map(r => ({
+  const rects = [...svg.querySelectorAll('rect:not(.band)')].map(r => ({
     x: +r.getAttribute('x'), y: +r.getAttribute('y'), w: +r.getAttribute('width'), h: +r.getAttribute('height'),
-    solid: !r.hasAttribute('fill-opacity') && !r.hasAttribute('stroke') ? getComputedStyle(r).fill : null}))
+    solid: !r.hasAttribute('fill-opacity') && getComputedStyle(r).fill !== 'none' ? getComputedStyle(r).fill : null}))
     .filter(r => r.w < vb.width - 1 || r.h < vb.height - 1);
   const bad = [];
   const rgb = c => (c.match(/[\d.]+/g) || [0, 0, 0]).slice(0, 3).map(Number);

@@ -4,6 +4,9 @@ This page explains how a node shares one wide capture between jobs: the channel 
 
 ## The shared channel bank
 
+[Jobs and stages](jobs-and-stages.md#for-contributors-the-channel-bank) draws the bank, its bins
+and the direct path.
+
 A wide capture is shared, not copied per job. For every source running at 2 Msps or more
 (`PFB_MIN_RATE_HZ`) the node keeps one polyphase filter bank (`zeta-dsp` `PfbBank`, run on its
 own thread per source and fed like the ring). The bank splits the capture into `bins` coarse

@@ -47,6 +47,8 @@ Start with the [README](../README.md) and the tutorial. [SUMMARY.md](SUMMARY.md)
 
 ## Concepts
 
+- [Sources and leases](concepts/sources-and-leases.md): the capture window, leases, pins and how the node decides a request for a band.
+- [Jobs and stages](concepts/jobs-and-stages.md): a job as a graph of stages, the stream bus, attached jobs and the channel bank.
 - [The signal path](concepts/signal-path.md): the built-in job kinds and what the demodulators do to a signal.
 - [Identifying signals](concepts/identifying-signals.md): the four layers, and the rules of the first two.
 - [Modes and handlers](concepts/modes-and-handlers.md): decoder modes as data rows, handlers, and how a job is chosen.

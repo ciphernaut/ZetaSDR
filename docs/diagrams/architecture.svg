@@ -14,19 +14,19 @@
 <text x="854" y="58" font-size="10.5" text-anchor="start" opacity="0.8">see note n under the figure</text>
 <line x1="1010" y1="54" x2="1050" y2="54" stroke="currentColor" stroke-width="1.3" marker-end="url(#arrow)"/>
 <text x="1056" y="58" font-size="10.5" text-anchor="start" opacity="0.8">data or control flow (label says which)</text>
-<rect x="112" y="84" width="1544" height="529.0" rx="8" fill="currentColor" fill-opacity="0.025"/>
+<rect class="band" x="112" y="84" width="1544" height="529.0" rx="8" fill="currentColor" fill-opacity="0.025"/>
 <text x="18" y="100" font-size="10.5" font-weight="700" letter-spacing="0.12em" opacity="0.75">CLIENTS</text>
-<rect x="112" y="627.0" width="1544" height="139.0" rx="8" fill="currentColor" fill-opacity="0.025"/>
+<rect class="band" x="112" y="627.0" width="1544" height="139.0" rx="8" fill="currentColor" fill-opacity="0.025"/>
 <text x="18" y="643.0" font-size="10.5" font-weight="700" letter-spacing="0.12em" opacity="0.75">TRANSPORTS</text>
-<rect x="112" y="794.0" width="1544" height="925.0" rx="8" fill="currentColor" fill-opacity="0.025"/>
+<rect class="band" x="112" y="794.0" width="1544" height="925.0" rx="8" fill="currentColor" fill-opacity="0.025"/>
 <text x="18" y="810.0" font-size="10.5" font-weight="700" letter-spacing="0.12em" opacity="0.75">CORE NODE</text>
-<rect x="112" y="1747.0" width="1544" height="344.0" rx="8" fill="currentColor" fill-opacity="0.025"/>
+<rect class="band" x="112" y="1747.0" width="1544" height="344.0" rx="8" fill="currentColor" fill-opacity="0.025"/>
 <text x="18" y="1763.0" font-size="10.5" font-weight="700" letter-spacing="0.12em" opacity="0.75">STAGES</text>
-<rect x="112" y="2119.0" width="1544" height="282.0" rx="8" fill="currentColor" fill-opacity="0.025"/>
+<rect class="band" x="112" y="2119.0" width="1544" height="282.0" rx="8" fill="currentColor" fill-opacity="0.025"/>
 <text x="18" y="2135.0" font-size="10.5" font-weight="700" letter-spacing="0.12em" opacity="0.75">SOURCES</text>
-<rect x="112" y="2415.0" width="1544" height="113.0" rx="8" fill="currentColor" fill-opacity="0.025"/>
+<rect class="band" x="112" y="2415.0" width="1544" height="113.0" rx="8" fill="currentColor" fill-opacity="0.025"/>
 <text x="18" y="2431.0" font-size="10.5" font-weight="700" letter-spacing="0.12em" opacity="0.75">RADIOS, FILES</text>
-<rect x="112" y="2546.0" width="1544" height="291.0" rx="8" fill="currentColor" fill-opacity="0.025"/>
+<rect class="band" x="112" y="2546.0" width="1544" height="291.0" rx="8" fill="currentColor" fill-opacity="0.025"/>
 <text x="18" y="2562.0" font-size="10.5" font-weight="700" letter-spacing="0.12em" opacity="0.75">PLANNED</text>
 <rect x="1404" y="84" width="236" height="2317.0" rx="8" fill="none" stroke="currentColor" stroke-width="1" stroke-dasharray="2 4" opacity="0.6"/>
 <text x="1414" y="78" font-size="10.5" text-anchor="start" opacity="0.75" font-weight="700">OUTSIDE THE NODE: services it talks to</text>

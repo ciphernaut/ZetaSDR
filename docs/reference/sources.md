@@ -2,6 +2,9 @@
 
 This page lists the source kinds and their flags, and how jobs share, pin and take a source.
 
+[Sources and leases](../concepts/sources-and-leases.md) explains the model: the capture window,
+leases, pins and how the node decides a request.
+
 ## Source kinds and their flags
 
 Every command takes the source flags of the node it opens (`zeta serve` included); with `--node`

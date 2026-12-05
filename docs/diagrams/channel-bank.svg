@@ -1,0 +1,81 @@
+<svg xmlns="http://www.w3.org/2000/svg" class="zs" viewBox="0 0 1200 550" width="1200" height="550" role="img" aria-label="The channel bank. A source&#x27;s IQ blocks feed one polyphase bank on its own thread, which splits the capture window into equally spaced bins. Each job&#x27;s channel stage reads the bin nearest its band, and several jobs can share a bin. A job whose band is wider than a bin, or that the bank cannot serve for another reason, filters the job&#x27;s IQ stream directly.">
+<title>The channel bank. A source's IQ blocks feed one polyphase bank on its own thread, which splits the capture window into equally spaced bins. Each job's channel stage reads the bin nearest its band, and several jobs can share a bin. A job whose band is wider than a bin, or that the bank cannot serve for another reason, filters the job's IQ stream directly.</title>
+<style>svg.zs{--zs-ink:#1b1f24;--zs-paper:#fbfbf9;--zs-muted:#5a6270;--zs-accent:#0f766e;--zs-planned:#b7791f;--zs-local:#0f766e;--zs-remote:#1d4ed8;--zs-either:#7c3aed;color:var(--zs-ink);fill:currentColor;font-family:Inter, 'Segoe UI', Helvetica, Arial, sans-serif}@media (prefers-color-scheme: dark){svg.zs{--zs-ink:#e6e8ec;--zs-paper:#14171c;--zs-muted:#9aa3b2;--zs-accent:#2dd4bf;--zs-planned:#e0a84a;--zs-local:#2dd4bf;--zs-remote:#7aa2ff;--zs-either:#b794f6;}}</style>
+<rect x="0" y="0" width="1200" height="550" fill="var(--zs-paper)"/>
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="currentColor"/></marker><marker id="arrow-start" viewBox="0 0 10 10" refX="1" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 10 0 L 0 5 L 10 10 z" fill="currentColor"/></marker></defs>
+<text x="30" y="40" font-size="22" text-anchor="start" font-weight="700">The channel bank</text>
+<text x="30" y="64" font-size="12.5" text-anchor="start" opacity="0.8">One polyphase bank per source, made for its current capture window. Channel stages read its bins; what it cannot serve is filtered directly.</text>
+<rect x="20" y="104" width="150" height="62" rx="8" fill="currentColor" fill-opacity="0.045" stroke="currentColor" stroke-width="1.2"/>
+<text x="95.0" y="130.8" font-size="12.0" text-anchor="middle" font-weight="700">source</text>
+<text x="95.0" y="146.4" font-size="12.0" text-anchor="middle">IQ blocks</text>
+<path d="M 170 135 L 200 135" fill="none" stroke="currentColor" stroke-width="1.3" marker-end="url(#arrow)"/>
+<rect x="200" y="96" width="190" height="78" rx="8" fill="var(--zs-accent)" fill-opacity="0.12" stroke="var(--zs-accent)" stroke-width="1.8"/>
+<text x="295.0" y="123.0" font-size="12.0" text-anchor="middle" font-weight="700">channel bank</text>
+<text x="295.0" y="138.6" font-size="12.0" text-anchor="middle">PfbBank, a thread per</text>
+<text x="295.0" y="154.2" font-size="12.0" text-anchor="middle">source</text>
+<path d="M 390 135 L 432 135" fill="none" stroke="currentColor" stroke-width="1.3" marker-end="url(#arrow)"/>
+<text x="432" y="92" font-size="10.5" text-anchor="start" font-weight="700" opacity="0.7" letter-spacing="0.07em">THE CAPTURE WINDOW IN BINS (8 SHOWN)</text>
+<rect x="432" y="104" width="93" height="62" rx="4" fill="currentColor" fill-opacity="0.045" stroke="currentColor" stroke-width="1.2"/>
+<text x="478.5" y="138.6" font-size="12.0" text-anchor="middle">bin 0</text>
+<rect x="525" y="104" width="93" height="62" rx="4" fill="currentColor" fill-opacity="0.045" stroke="currentColor" stroke-width="1.2"/>
+<text x="571.5" y="138.6" font-size="12.0" text-anchor="middle">bin 1</text>
+<rect x="618" y="104" width="93" height="62" rx="4" fill="currentColor" fill-opacity="0.045" stroke="currentColor" stroke-width="1.2"/>
+<text x="664.5" y="138.6" font-size="12.0" text-anchor="middle">bin 2</text>
+<rect x="711" y="104" width="93" height="62" rx="4" fill="currentColor" fill-opacity="0.045" stroke="currentColor" stroke-width="1.2"/>
+<text x="757.5" y="138.6" font-size="12.0" text-anchor="middle">bin 3</text>
+<rect x="804" y="104" width="93" height="62" rx="4" fill="currentColor" fill-opacity="0.045" stroke="currentColor" stroke-width="1.2"/>
+<text x="850.5" y="138.6" font-size="12.0" text-anchor="middle">bin 4</text>
+<rect x="897" y="104" width="93" height="62" rx="4" fill="currentColor" fill-opacity="0.045" stroke="currentColor" stroke-width="1.2"/>
+<text x="943.5" y="138.6" font-size="12.0" text-anchor="middle">bin 5</text>
+<rect x="990" y="104" width="93" height="62" rx="4" fill="currentColor" fill-opacity="0.045" stroke="currentColor" stroke-width="1.2"/>
+<text x="1036.5" y="138.6" font-size="12.0" text-anchor="middle">bin 6</text>
+<rect x="1083" y="104" width="93" height="62" rx="4" fill="currentColor" fill-opacity="0.045" stroke="currentColor" stroke-width="1.2"/>
+<text x="1129.5" y="138.6" font-size="12.0" text-anchor="middle">bin 7</text>
+<text x="20" y="236" font-size="11.5" text-anchor="start" opacity="0.85" font-style="italic">A to D: the channel stages of four jobs.</text>
+<text x="20" y="252" font-size="11.5" text-anchor="start" opacity="0.85" font-style="italic">Each picks its path when it starts.</text>
+<rect x="622.5" y="222" width="40" height="40" rx="8" fill="none" stroke="currentColor" stroke-width="1.1" stroke-dasharray="5 4"/>
+<text x="642.5" y="245.6" font-size="12.0" text-anchor="middle">A</text>
+<rect x="668.5" y="222" width="40" height="40" rx="8" fill="none" stroke="currentColor" stroke-width="1.1" stroke-dasharray="5 4"/>
+<text x="688.5" y="245.6" font-size="12.0" text-anchor="middle">B</text>
+<rect x="830.5" y="222" width="40" height="40" rx="8" fill="none" stroke="currentColor" stroke-width="1.1" stroke-dasharray="5 4"/>
+<text x="850.5" y="245.6" font-size="12.0" text-anchor="middle">C</text>
+<path d="M 642.5 166 L 642.5 222" fill="none" stroke="currentColor" stroke-width="1.3" marker-end="url(#arrow)"/>
+<path d="M 688.5 166 L 688.5 222" fill="none" stroke="currentColor" stroke-width="1.3" marker-end="url(#arrow)"/>
+<path d="M 850.5 166 L 850.5 222" fill="none" stroke="currentColor" stroke-width="1.3" marker-end="url(#arrow)"/>
+<text x="720.5" y="198" font-size="10.5" text-anchor="start" opacity="0.85" font-style="italic">A and B share bin 2</text>
+<rect x="1000" y="222" width="180" height="40" rx="8" fill="none" stroke="currentColor" stroke-width="1.1" stroke-dasharray="5 4"/>
+<text x="1090.0" y="245.6" font-size="12.0" text-anchor="middle">D: wider than a bin</text>
+<path d="M 642.5 262 L 642.5 300" fill="none" stroke="currentColor" stroke-width="1.3" stroke-dasharray="5 4" marker-end="url(#arrow)"/>
+<path d="M 688.5 262 L 688.5 300" fill="none" stroke="currentColor" stroke-width="1.3" stroke-dasharray="5 4" marker-end="url(#arrow)"/>
+<path d="M 850.5 262 L 850.5 300" fill="none" stroke="currentColor" stroke-width="1.3" stroke-dasharray="5 4" marker-end="url(#arrow)"/>
+<path d="M 1090 262 L 1090 300" fill="none" stroke="currentColor" stroke-width="1.3" stroke-dasharray="5 4" marker-end="url(#arrow)"/>
+<rect x="20" y="300" width="380" height="190" rx="10" fill="currentColor" fill-opacity="0.045" stroke="currentColor" stroke-width="1.2"/>
+<text x="36" y="324" font-size="13" text-anchor="start" font-weight="700">The numbers</text>
+<text x="36" y="348" font-size="11.5" text-anchor="start">· Bins: the largest power of two that keeps a bin at</text>
+<text x="48" y="364" font-size="11.5" text-anchor="start">least 750 kHz wide, from 8 to 256.</text>
+<text x="36" y="383" font-size="11.5" text-anchor="start">· Bin spacing: the rate divided by the bins. A 16 Msps</text>
+<text x="48" y="399" font-size="11.5" text-anchor="start">window has 16 bins of 1 MHz.</text>
+<text x="36" y="418" font-size="11.5" text-anchor="start">· Each bin's stream runs at twice the spacing: the bins</text>
+<text x="48" y="434" font-size="11.5" text-anchor="start">overlap.</text>
+<text x="36" y="453" font-size="11.5" text-anchor="start">· A new capture window gets a new bank.</text>
+<rect x="432" y="300" width="468" height="190" rx="10" fill="var(--zs-accent)" fill-opacity="0.12" stroke="var(--zs-accent)" stroke-width="1.8"/>
+<text x="448" y="324" font-size="13" text-anchor="start" font-weight="700">Bank path</text>
+<text x="448" y="348" font-size="11.5" text-anchor="start">· The channel stage subscribes to the bin nearest the centre of its</text>
+<text x="460" y="364" font-size="11.5" text-anchor="start">band.</text>
+<text x="448" y="383" font-size="11.5" text-anchor="start">· It runs its fine filter on that bin's stream, at the bin rate, not</text>
+<text x="460" y="399" font-size="11.5" text-anchor="start">the full rate.</text>
+<text x="448" y="418" font-size="11.5" text-anchor="start">· Several jobs can share one bin. Stopping a job leaves the bank and</text>
+<text x="460" y="434" font-size="11.5" text-anchor="start">the other jobs running.</text>
+<text x="448" y="453" font-size="11.5" text-anchor="start">· job_context: channel.path is bank, with bin_hz.</text>
+<rect x="920" y="300" width="260" height="190" rx="10" fill="currentColor" fill-opacity="0.045" stroke="currentColor" stroke-width="1.2"/>
+<text x="936" y="324" font-size="13" text-anchor="start" font-weight="700">Direct path</text>
+<text x="936" y="348" font-size="11.5" text-anchor="start">It filters the job's IQ stream at the</text>
+<text x="936" y="364" font-size="11.5" text-anchor="start">full rate, when:</text>
+<text x="936" y="384" font-size="11.5" text-anchor="start">· No bank: the window is under 2</text>
+<text x="948" y="400" font-size="11.5" text-anchor="start">Msps, or a scan holds the source.</text>
+<text x="936" y="419" font-size="11.5" text-anchor="start">· The band is wider than a bin.</text>
+<text x="936" y="438" font-size="11.5" text-anchor="start">· The band leaves the bank's band.</text>
+<text x="936" y="457" font-size="11.5" text-anchor="start">· out_rate_hz does not divide the bin</text>
+<text x="948" y="473" font-size="11.5" text-anchor="start">rate.</text>
+<text x="30" y="522" font-size="11.5" text-anchor="start" opacity="0.9">source_list shows each bank's bin_hz, consumers and dropped blocks. job_context names a direct path's reason.</text>
+</svg>

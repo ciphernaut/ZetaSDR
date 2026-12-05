@@ -39,6 +39,8 @@ This page lists every page of the documentation, grouped by page type.
 
 ## Concepts
 
+- [Sources and leases](concepts/sources-and-leases.md)
+- [Jobs and stages](concepts/jobs-and-stages.md)
 - [The signal path](concepts/signal-path.md)
 - [Identifying signals](concepts/identifying-signals.md)
 - [Modes and handlers](concepts/modes-and-handlers.md)

@@ -1,0 +1,90 @@
+<svg xmlns="http://www.w3.org/2000/svg" class="zs" viewBox="0 0 1240 640" width="1240" height="640" role="img" aria-label="A job as a graph of stages. A source&#x27;s capture window feeds the channel bank and each job&#x27;s IQ stream. A pocsag_decode job runs a channel stage and a pocsag_decode stage; an fm_demod job runs a channel stage and an nbfm_demod stage; the elastic spectrum job runs one fft stage over the whole window. Their outputs are streams on the StreamBus. An attached transcribe job reads the audio stream and writes transcripts back to the bus, where the page and the logs read them.">
+<title>A job as a graph of stages. A source's capture window feeds the channel bank and each job's IQ stream. A pocsag_decode job runs a channel stage and a pocsag_decode stage; an fm_demod job runs a channel stage and an nbfm_demod stage; the elastic spectrum job runs one fft stage over the whole window. Their outputs are streams on the StreamBus. An attached transcribe job reads the audio stream and writes transcripts back to the bus, where the page and the logs read them.</title>
+<style>svg.zs{--zs-ink:#1b1f24;--zs-paper:#fbfbf9;--zs-muted:#5a6270;--zs-accent:#0f766e;--zs-planned:#b7791f;--zs-local:#0f766e;--zs-remote:#1d4ed8;--zs-either:#7c3aed;color:var(--zs-ink);fill:currentColor;font-family:Inter, 'Segoe UI', Helvetica, Arial, sans-serif}@media (prefers-color-scheme: dark){svg.zs{--zs-ink:#e6e8ec;--zs-paper:#14171c;--zs-muted:#9aa3b2;--zs-accent:#2dd4bf;--zs-planned:#e0a84a;--zs-local:#2dd4bf;--zs-remote:#7aa2ff;--zs-either:#b794f6;}}</style>
+<rect x="0" y="0" width="1240" height="640" fill="var(--zs-paper)"/>
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="currentColor"/></marker><marker id="arrow-start" viewBox="0 0 10 10" refX="1" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 10 0 L 0 5 L 10 10 z" fill="currentColor"/></marker></defs>
+<text x="30" y="40" font-size="22" text-anchor="start" font-weight="700">A job is a graph of stages</text>
+<text x="30" y="64" font-size="12.5" text-anchor="start" opacity="0.8">A job kind expands into a graph of stage kinds. Stages pass frames on the StreamBus. An attached job reads another job's stream.</text>
+<rect x="20" y="262" width="120" height="56" rx="8" fill="currentColor" fill-opacity="0.045" stroke="currentColor" stroke-width="1.2"/>
+<text x="80.0" y="293.6" font-size="12.0" text-anchor="middle" font-weight="700">source</text>
+<rect x="162" y="236" width="132" height="108" rx="8" fill="var(--zs-accent)" fill-opacity="0.12" stroke="var(--zs-accent)" stroke-width="1.8"/>
+<text x="228.0" y="278.0" font-size="12.0" text-anchor="middle" font-weight="700">capture window</text>
+<text x="228.0" y="293.6" font-size="12.0" text-anchor="middle">centre ± width/2</text>
+<text x="228.0" y="309.2" font-size="12.0" text-anchor="middle">set by the leases</text>
+<path d="M 140 290 L 162 290" fill="none" stroke="currentColor" stroke-width="1.3" marker-end="url(#arrow)"/>
+<rect x="322" y="110" width="150" height="112" rx="8" fill="currentColor" fill-opacity="0.045" stroke="currentColor" stroke-width="1.2"/>
+<text x="397.0" y="146.2" font-size="12.0" text-anchor="middle" font-weight="700">channel bank</text>
+<text x="397.0" y="161.8" font-size="12.0" text-anchor="middle">one per source, for</text>
+<text x="397.0" y="177.4" font-size="12.0" text-anchor="middle">the current window,</text>
+<text x="397.0" y="193.0" font-size="12.0" text-anchor="middle">from 2 Msps</text>
+<rect x="322" y="420" width="150" height="76" rx="8" fill="currentColor" fill-opacity="0.045" stroke="currentColor" stroke-width="1.2"/>
+<text x="397.0" y="453.8" font-size="12.0" text-anchor="middle" font-weight="700">each job's IQ stream</text>
+<text x="397.0" y="469.4" font-size="12.0" text-anchor="middle">the whole window</text>
+<path d="M 294 266 L 308 266 L 308 166 L 322 166" fill="none" stroke="currentColor" stroke-width="1.3" marker-end="url(#arrow)"/>
+<path d="M 294 316 L 308 316 L 308 458 L 322 458" fill="none" stroke="currentColor" stroke-width="1.3" marker-end="url(#arrow)"/>
+<rect x="500" y="96" width="362" height="100" rx="10" fill="none" stroke="currentColor" stroke-width="1.1" stroke-dasharray="5 4"/>
+<text x="514" y="114" font-size="11" text-anchor="start" font-weight="700" opacity="0.85">job kind pocsag_decode (a mode row)</text>
+<rect x="516" y="130" width="112" height="46" rx="8" fill="currentColor" fill-opacity="0.045" stroke="currentColor" stroke-width="1.2"/>
+<text x="572.0" y="156.6" font-size="12.0" text-anchor="middle">channel</text>
+<rect x="676" y="130" width="168" height="46" rx="8" fill="currentColor" fill-opacity="0.045" stroke="currentColor" stroke-width="1.2"/>
+<text x="760.0" y="156.6" font-size="12.0" text-anchor="middle">pocsag_decode</text>
+<path d="M 628 153 L 676 153" fill="none" stroke="currentColor" stroke-width="1.3" marker-end="url(#arrow)"/>
+<text x="652.0" y="147" font-size="10.5" text-anchor="middle" opacity="0.85" font-style="italic">iq</text>
+<rect x="500" y="214" width="362" height="100" rx="10" fill="none" stroke="currentColor" stroke-width="1.1" stroke-dasharray="5 4"/>
+<text x="514" y="232" font-size="11" text-anchor="start" font-weight="700" opacity="0.85">job kind fm_demod</text>
+<rect x="516" y="248" width="112" height="46" rx="8" fill="currentColor" fill-opacity="0.045" stroke="currentColor" stroke-width="1.2"/>
+<text x="572.0" y="274.6" font-size="12.0" text-anchor="middle">channel</text>
+<rect x="676" y="248" width="168" height="46" rx="8" fill="currentColor" fill-opacity="0.045" stroke="currentColor" stroke-width="1.2"/>
+<text x="760.0" y="274.6" font-size="12.0" text-anchor="middle">nbfm_demod</text>
+<path d="M 628 271 L 676 271" fill="none" stroke="currentColor" stroke-width="1.3" marker-end="url(#arrow)"/>
+<text x="652.0" y="265" font-size="10.5" text-anchor="middle" opacity="0.85" font-style="italic">iq</text>
+<rect x="500" y="404" width="362" height="100" rx="10" fill="none" stroke="currentColor" stroke-width="1.1" stroke-dasharray="5 4"/>
+<text x="514" y="422" font-size="11" text-anchor="start" font-weight="700" opacity="0.85">job kind spectrum (elastic)</text>
+<rect x="676" y="436" width="168" height="46" rx="8" fill="currentColor" fill-opacity="0.045" stroke="currentColor" stroke-width="1.2"/>
+<text x="760.0" y="462.6" font-size="12.0" text-anchor="middle">fft</text>
+<path d="M 472 153 L 516 153" fill="none" stroke="currentColor" stroke-width="1.3" marker-end="url(#arrow)"/>
+<text x="486" y="145" font-size="10.5" text-anchor="middle" opacity="0.85" font-style="italic">a bin</text>
+<path d="M 472 200 L 488 200 L 488 262 L 516 262" fill="none" stroke="currentColor" stroke-width="1.3" marker-end="url(#arrow)"/>
+<text x="480" y="240" font-size="10.5" text-anchor="end" opacity="0.85" font-style="italic">a bin</text>
+<path d="M 410 420 L 410 352 L 560 352 L 560 294" fill="none" stroke="currentColor" stroke-width="1.3" stroke-dasharray="5 4" marker-end="url(#arrow)"/>
+<text x="574" y="372" font-size="10.5" text-anchor="start" opacity="0.85" font-style="italic">direct, when no bin serves it</text>
+<path d="M 472 459 L 676 459" fill="none" stroke="currentColor" stroke-width="1.3" marker-end="url(#arrow)"/>
+<text x="574" y="453" font-size="10.5" text-anchor="middle" opacity="0.85" font-style="italic">the whole window</text>
+<rect x="892" y="96" width="140" height="432" rx="10" fill="var(--zs-accent)" fill-opacity="0.12" stroke="var(--zs-accent)" stroke-width="1.8"/>
+<text x="962.0" y="118" font-size="13" text-anchor="middle" font-weight="700">StreamBus</text>
+<rect x="904" y="136" width="116" height="34" rx="8" fill="currentColor" fill-opacity="0.045" stroke="currentColor" stroke-width="1.2"/>
+<text x="962.0" y="156.5" font-size="11.5" text-anchor="middle">events</text>
+<rect x="904" y="254" width="116" height="34" rx="8" fill="currentColor" fill-opacity="0.045" stroke="currentColor" stroke-width="1.2"/>
+<text x="962.0" y="274.4" font-size="11.5" text-anchor="middle">audio</text>
+<rect x="904" y="345" width="116" height="34" rx="8" fill="currentColor" fill-opacity="0.045" stroke="currentColor" stroke-width="1.2"/>
+<text x="962.0" y="365.4" font-size="11.5" text-anchor="middle">transcripts</text>
+<rect x="904" y="442" width="116" height="34" rx="8" fill="currentColor" fill-opacity="0.045" stroke="currentColor" stroke-width="1.2"/>
+<text x="962.0" y="462.4" font-size="11.5" text-anchor="middle">spectrum rows</text>
+<path d="M 844 153 L 904 153" fill="none" stroke="currentColor" stroke-width="1.3" marker-end="url(#arrow)"/>
+<path d="M 844 271 L 904 271" fill="none" stroke="currentColor" stroke-width="1.3" marker-end="url(#arrow)"/>
+<path d="M 844 459 L 904 459" fill="none" stroke="currentColor" stroke-width="1.3" marker-end="url(#arrow)"/>
+<rect x="1062" y="96" width="160" height="318" rx="10" fill="none" stroke="currentColor" stroke-width="1.1" stroke-dasharray="5 4"/>
+<text x="1142" y="114" font-size="11" text-anchor="middle" font-weight="700" opacity="0.85">attached job</text>
+<text x="1142" y="128" font-size="10.5" text-anchor="middle" opacity="0.85">transcribe, by job_attach</text>
+<rect x="1078" y="142" width="128" height="40" rx="8" fill="currentColor" fill-opacity="0.045" stroke="currentColor" stroke-width="1.2"/>
+<text x="1142.0" y="165.6" font-size="12.0" text-anchor="middle">stream_in</text>
+<rect x="1078" y="208" width="128" height="40" rx="8" fill="currentColor" fill-opacity="0.045" stroke="currentColor" stroke-width="1.2"/>
+<text x="1142.0" y="231.6" font-size="12.0" text-anchor="middle">denoise</text>
+<path d="M 1142 182 L 1142 208" fill="none" stroke="currentColor" stroke-width="1.3" marker-end="url(#arrow)"/>
+<rect x="1078" y="274" width="128" height="40" rx="8" fill="currentColor" fill-opacity="0.045" stroke="currentColor" stroke-width="1.2"/>
+<text x="1142.0" y="297.6" font-size="12.0" text-anchor="middle">vad</text>
+<path d="M 1142 248 L 1142 274" fill="none" stroke="currentColor" stroke-width="1.3" marker-end="url(#arrow)"/>
+<rect x="1078" y="340" width="128" height="40" rx="8" fill="currentColor" fill-opacity="0.045" stroke="currentColor" stroke-width="1.2"/>
+<text x="1142.0" y="363.6" font-size="12.0" text-anchor="middle">transcribe</text>
+<path d="M 1142 314 L 1142 340" fill="none" stroke="currentColor" stroke-width="1.3" marker-end="url(#arrow)"/>
+<path d="M 1020 271 L 1048 271 L 1048 162 L 1078 162" fill="none" stroke="currentColor" stroke-width="1.3" marker-end="url(#arrow)"/>
+<path d="M 1078 360 L 1020 360" fill="none" stroke="currentColor" stroke-width="1.3" marker-end="url(#arrow)"/>
+<rect x="1062" y="446" width="160" height="82" rx="8" fill="currentColor" fill-opacity="0.045" stroke="currentColor" stroke-width="1.2"/>
+<text x="1142.0" y="475.0" font-size="12.0" text-anchor="middle">readers: the page,</text>
+<text x="1142.0" y="490.6" font-size="12.0" text-anchor="middle">stream_tail and the</text>
+<text x="1142.0" y="506.2" font-size="12.0" text-anchor="middle">event logs</text>
+<path d="M 1032 487 L 1062 487" fill="none" stroke="currentColor" stroke-width="1.3" marker-end="url(#arrow)"/>
+<text x="30" y="566" font-size="11.5" text-anchor="start" opacity="0.9">Every edge between two stages is a stream on the bus too, IQ included; the figure draws only each job's outputs.</text>
+<text x="30" y="584" font-size="11.5" text-anchor="start" opacity="0.9">A channel stage reads a bin of the bank, or the job's IQ stream when no bin serves it. A bank bin is not a bus stream.</text>
+<text x="30" y="602" font-size="11.5" text-anchor="start" opacity="0.9">A mode row's graph is data: pocsag_decode is a channel stage and one decoder stage. A transcribe job holds no lease.</text>
+</svg>

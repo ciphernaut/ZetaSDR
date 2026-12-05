@@ -65,7 +65,7 @@ def callout(x, y, n, planned=False):
     emit(f'<text x="{x}" y="{y+3.6}" font-size="10.5" font-weight="700" text-anchor="middle" fill="{PAPER}" stroke="none">{n}</text>')
 
 def band(y, h, label, planned=False):
-    emit(f'<rect x="112" y="{y}" width="{W-112-4}" height="{h}" rx="8" fill="currentColor" fill-opacity="0.025"/>')
+    emit(f'<rect class="band" x="112" y="{y}" width="{W-112-4}" height="{h}" rx="8" fill="currentColor" fill-opacity="0.025"/>')
     emit(f'<text x="18" y="{y+16}" font-size="10.5" font-weight="700" letter-spacing="0.12em" opacity="0.75">{esc(label)}</text>')
 
 def arrow(x1, y1, x2, y2, label=None, planned=False, dash=False, anchor="middle", lx=None, ly=None, both=False):

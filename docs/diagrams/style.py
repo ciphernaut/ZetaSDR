@@ -92,3 +92,79 @@ def out_dir(argv: list[str], default: pathlib.Path) -> pathlib.Path:
         p.mkdir(parents=True, exist_ok=True)
         return p
     return default
+
+
+class Fig:
+    """A figure of boxes, arrows and text, for the concept diagrams.
+
+    `box` draws a rounded rect and centres its wrapped lines in it; `arrow` draws a
+    polyline with an arrow head; `svg` returns the whole figure. Box styles: `plain`
+    (an ink tint), `accent` (a teal tint), `ask` (a question: a teal outline),
+    `dashed` (a request or a group: a dashed outline, no fill) and `panel` (a faint
+    container).
+    """
+
+    STYLES = {
+        "plain": ("currentColor", 0.045, "currentColor", 1.2, ""),
+        "accent": (ACCENT, 0.12, ACCENT, 1.8, ""),
+        "ask": ("currentColor", 0.02, ACCENT, 1.6, ""),
+        "dashed": ("none", None, "currentColor", 1.1, ' stroke-dasharray="5 4"'),
+        "panel": ("currentColor", 0.02, "currentColor", 0.8, ""),
+    }
+
+    def __init__(self, w: int, h: int, title: str):
+        self.w, self.h, self.title = w, h, title
+        self.parts: list[str] = []
+
+    def emit(self, s: str) -> None:
+        self.parts.append(s)
+
+    def text(self, x, y, s, size=12.0, bold=False, anchor="start", op=None, italic=False, spacing=None):
+        attrs = f'x="{x}" y="{y}" font-size="{size}" text-anchor="{anchor}"'
+        if bold:
+            attrs += ' font-weight="700"'
+        if op is not None:
+            attrs += f' opacity="{op}"'
+        if italic:
+            attrs += ' font-style="italic"'
+        if spacing:
+            attrs += f' letter-spacing="{spacing}"'
+        self.emit(f'<text {attrs}>{esc(s)}</text>')
+
+    def heading(self, x, y, s, anchor="start"):
+        self.text(x, y, s, size=10.5, bold=True, anchor=anchor, op=0.7, spacing="0.07em")
+
+    def rect(self, x, y, w, h, style="plain", rx=8):
+        fill, op, stroke, sw, dash = self.STYLES[style]
+        fo = f' fill-opacity="{op}"' if op is not None else ""
+        self.emit(f'<rect x="{x}" y="{y}" width="{w}" height="{h}" rx="{rx}" fill="{fill}"{fo} '
+                  f'stroke="{stroke}" stroke-width="{sw}"{dash}/>')
+
+    def box(self, x, y, w, h, text, style="plain", size=12.0, bold_first=False, rx=8, pad=18):
+        """A box with `text` wrapped and centred in it (a newline forces a break)."""
+        self.rect(x, y, w, h, style, rx)
+        self.lines(x + w / 2, y, h, wrap(text, w, size, pad=pad), size, bold_first)
+
+    def lines(self, cx, y, h, lines, size=12.0, bold_first=False, anchor="middle"):
+        """`lines` centred as a block in the band `y`..`y + h`, at `cx`."""
+        lh = size * 1.3
+        if len(lines) * lh > h - 6:
+            import sys
+            print(f"warning: '{lines[0][:40]}' needs {len(lines) * lh:.0f} px, has {h}", file=sys.stderr)
+        top = y + (h - len(lines) * lh) / 2 + size * 0.95
+        for i, ln in enumerate(lines):
+            self.text(cx, round(top + i * lh, 1), ln, size=size, anchor=anchor,
+                      bold=bold_first and i == 0)
+
+    def arrow(self, pts, label=None, lx=None, ly=None, anchor="middle", dashed=False, size=10.5):
+        d = " ".join(f"{'M' if i == 0 else 'L'} {x} {y}" for i, (x, y) in enumerate(pts))
+        da = ' stroke-dasharray="5 4"' if dashed else ""
+        self.emit(f'<path d="{d}" fill="none" stroke="currentColor" stroke-width="1.3"{da} marker-end="url(#arrow)"/>')
+        if label:
+            (x1, y1), (x2, y2) = pts[0], pts[1]
+            lx = (x1 + x2) / 2 if lx is None else lx
+            ly = (y1 + y2) / 2 - 6 if ly is None else ly
+            self.text(lx, ly, label, size=size, anchor=anchor, op=0.85, italic=True)
+
+    def svg(self) -> str:
+        return "\n".join([svg_open(self.w, self.h, self.title), markers()] + self.parts + [svg_close()]) + "\n"
