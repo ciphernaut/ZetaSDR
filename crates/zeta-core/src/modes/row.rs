@@ -1242,18 +1242,6 @@ const PROGRAM_PLACEHOLDERS: [&str; 9] = [
 /// from the rule that the map names every schema property.
 pub const ENVELOPE_FIELDS: [&str; 4] = ["protocol", "summary", "t_ns", "position"];
 
-/// The first property of the row's event schema that nothing fills: not an envelope field,
-/// not written by a `derive` entry and not `filled` by the caller's own mapping.
-pub(crate) fn first_unfilled<'a>(
-    properties: &'a serde_json::Map<String, serde_json::Value>,
-    row: &ModeRow,
-    filled: impl Fn(&str) -> bool,
-) -> Option<&'a String> {
-    let derived: Vec<&String> = row.derive.iter().flat_map(|d| d.into.values()).collect();
-    properties.keys().find(|name| {
-        !ENVELOPE_FIELDS.contains(&name.as_str()) && !derived.contains(name) && !filled(name)
-    })
-}
 /// The in-crate attempts `identify.quick` may name (`frame` on a frame row only).
 pub const QUICK_ATTEMPTS: [&str; 6] = ["aprs", "pocsag", "acars", "rds", "frame", "ais"];
 /// The parsers a frame row's `decoder.parser` may name.
@@ -1372,6 +1360,19 @@ fn bad_handler_field(text: &str) -> Option<String> {
         h.get("optional")
             .is_some_and(|o| !o.is_boolean())
             .then(|| format!("decoder.handlers[{i}].optional"))
+    })
+}
+
+/// The first property of the row's event schema that nothing fills: not an envelope field,
+/// not written by a `derive` entry and not `filled` by the caller's own mapping.
+pub(crate) fn first_unfilled<'a>(
+    properties: &'a serde_json::Map<String, serde_json::Value>,
+    row: &ModeRow,
+    filled: impl Fn(&str) -> bool,
+) -> Option<&'a String> {
+    let derived: Vec<&String> = row.derive.iter().flat_map(|d| d.into.values()).collect();
+    properties.keys().find(|name| {
+        !ENVELOPE_FIELDS.contains(&name.as_str()) && !derived.contains(name) && !filled(name)
     })
 }
 

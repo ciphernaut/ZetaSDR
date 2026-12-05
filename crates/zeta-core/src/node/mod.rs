@@ -651,7 +651,7 @@ struct Inner {
     /// attached" check to its launch, so two attaches to one job make one capture, or
     /// one rider of a row.
     attach_gate: tokio::sync::Mutex<()>,
-    /// Held across a signature's accept, retract and delete, so the captures they pin
+    /// Held across a signature's accept, retract, delete and a supersede, so the captures they pin
     /// or unpin and the `learned_<id>` row they write or remove always match the store.
     signature_gate: Mutex<()>,
     /// Cancelled when the `Node` is dropped; every job token is a child of it.
@@ -2600,13 +2600,19 @@ impl Node {
     /// A note left by an earlier removal that failed does not stop this one. A file kept
     /// (the operator's, edited, unreadable) or that cannot be removed stays in place,
     /// `decoder` and `decoder_file` with it, and is a warning ([`Node::warn_signature`])
-    /// ending `it now outlives its record`.
+    /// ending `it now outlives its record` (`it stays though the signature was superseded`
+    /// for a supersede, which keeps the record).
     fn remove_learned_row(
         &self,
         rec: crate::signatures::SignatureRecord,
         why: &str,
     ) -> crate::signatures::SignatureRecord {
-        const OUTLIVES: &str = "it now outlives its record";
+        // A supersede keeps the record, so the row does not outlive it.
+        let outlives = if why.starts_with("superseded") {
+            "it stays though the signature was superseded"
+        } else {
+            "it now outlives its record"
+        };
         let (Some(mode), Some(file)) = (rec.decoder.clone(), rec.decoder_file.clone()) else {
             return rec;
         };
@@ -2617,12 +2623,12 @@ impl Node {
             .as_deref()
             .is_some_and(|n| n.starts_with(&kept))
         {
-            let note = format!("{kept}; {OUTLIVES}");
+            let note = format!("{kept}; {outlives}");
             (Some(mode), Some(file), note, true)
         } else {
             match self.learned_row_unchanged(&rec, &mode, &file) {
                 Err(why) => {
-                    let note = format!("row {mode} not removed: {why}; {OUTLIVES}");
+                    let note = format!("row {mode} not removed: {why}; {outlives}");
                     (Some(mode), Some(file), note, true)
                 }
                 Ok(false) => (None, None, removed, false),
@@ -2632,7 +2638,7 @@ impl Node {
                         (None, None, removed, false)
                     }
                     Err(e) => {
-                        let note = format!("row {mode} not removed: {e}; {OUTLIVES}");
+                        let note = format!("row {mode} not removed: {e}; {outlives}");
                         (Some(mode), Some(file), note, true)
                     }
                 },

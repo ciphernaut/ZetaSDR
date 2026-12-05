@@ -448,7 +448,7 @@ fn parse_meminfo(text: &str) -> Option<u64> {
 /// device is opened here, in a `zeta soapy-worker` child unless `--soapy-in-process`.
 /// `resume` relaunches persisted `Running` jobs (`serve`); without it they are listed as
 /// persisted and left alone (one-shot). `owns_state_dir` is false for a one-shot beside a
-/// running `serve`, whose packet store it then opens read-only
+/// running `serve`, whose packet and burst stores it then opens read-only
 /// ([`NodeConfig::owns_state_dir`]). `speech` is the backend `transcribe`
 /// jobs run on. `themes_dir` is the operator's themes (`--themes-dir`; `None` for
 /// [`zeta_core::themes::default_operator_dir`]). `modes_dir` is the operator's mode rows (`--modes-dir`; `None` for

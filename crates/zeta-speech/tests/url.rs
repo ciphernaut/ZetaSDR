@@ -322,6 +322,15 @@ fn a_refused_url_is_named_without_its_credentials() {
 }
 
 #[test]
+fn a_url_that_cannot_be_a_base_shows_its_scheme_only() {
+    let Err(e) = UrlBackend::new("mailto:user:pw@host", None, None, vec![]) else {
+        panic!("refused");
+    };
+    assert_eq!(e, "mailto: no host");
+    assert!(!e.contains("pw"), "{e}");
+}
+
+#[test]
 fn the_name_is_the_host_and_never_the_path_or_a_token_in_it() {
     let b = backend("https://user:pw@gpu-host:8443/v1/x?token=abc", None, None);
     assert_eq!(b.name(), "url:gpu-host:8443");

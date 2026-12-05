@@ -585,12 +585,14 @@ async fn an_attached_job_comes_back_with_its_input() {
             .rfind(|(k, _)| *k == StreamKind::Event)
             .map(|(_, s)| s);
         if let Some(mut rx) = stream.and_then(|s| node.bus().subscribe(&s)) {
+            // A lagged receiver lost frames, so frames are flowing.
             flowing = matches!(
                 tokio::time::timeout(Duration::from_millis(200), rx.recv()).await,
-                Ok(Ok(_))
+                Ok(Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)))
             );
-        } else {
-            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        if !flowing {
+            tokio::time::sleep(Duration::from_millis(25)).await;
         }
     }
     assert!(flowing, "the attached job's events never flowed again");

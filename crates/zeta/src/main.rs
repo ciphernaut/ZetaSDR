@@ -190,7 +190,7 @@ async fn main() -> ExitCode {
         Err(e) => return print(serde_json::to_string_pretty(&e), 2),
     };
     // The state dir's owner is `serve`, or a one-shot while no serve holds it. A one-shot
-    // beside a running serve opens the packet store read-only, so it never recovers, trims
+    // beside a running serve opens the packet and burst stores read-only, so it never recovers, trims
     // or rewrites what serve is writing, and it never expires the burst store at open. An
     // owning one-shot expires it only when given a policy of its own.
     let owns_state_dir = op.is_none() || serve_lock::owner(&state_dir).is_none();

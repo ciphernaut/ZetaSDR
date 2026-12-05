@@ -128,7 +128,7 @@ From the operator, 2026-11-24, after UAT 47.5. Not planned. Gist: wide captures 
 ## Left from cleanup round 2 (2026-11-18)
 
 One line each, from the round's reviews:
-- **Speech:** An answer over 64 KiB is always "answer too long", so a proxy's large error page loses its status slice.
+- **Speech:** an answer over 64 KiB is always "answer too long", so a proxy's large error page loses its status slice.
 - **Signatures:** a row file the node never wrote, kept on a retract or delete, logs an "outlives its record" warning; quieter would be to warn only for a row the accept generated. The page's note on a delete has no page test.
 - **Plans:** the page scenario for groups shows the menu and the request, not a group starting (the page test node has no source that captures the UHF CB channels). The UHF CB groups are also spelled out in four docs, where pointing at `channel_plans` would not drift. The box menu drops a group with no channels.
 - **Modes:** P25 looks its vocoder up on each call, M17 once at start.
@@ -1128,7 +1128,7 @@ From the plan's run (spec `docs/superpowers/specs/2026-11-25-choice-follow-throu
 - **A running step 2 can finish after the signal is `gone`,** and a choosing watch's try ends at `gone`, so a repeater idle longer than `gone_ms` loses its try.
 - **A `choose`'s step-3 trial hides an overlapping new signal** (it is skipped as another job's); a transitive owner check would let the watch see it.
 - **The version probe blocks a runtime worker** up to 2 s per file (`spawn_blocking`), runs once per row that names it, keeps no inode in its stamp, and sits beside `zeta-ext`'s own way of asking a program its version.
-- **No operation reloads the modes:** a newer handler program is seen after a restart (or the next accepted or retracted signature).
+- **No operation reloads the modes:** a newer handler program is seen after a restart (or the next accepted, retracted or superseded signature).
 - **The trial slice write's failure branches are untested.**
 - **The step-2 line (`zeta classify`, the page's hover) can still misstate what step 2 replayed** when step 3 was asked: it overstates when step 2 spent the budget and step 3 noted `not tried: budget` on every row, and understates when step 3 starts no trial but notes it on only some rows. The answer does not say which step noted it; mainly `zeta classify` with step 3, since the menu stops at step 2.
 - **Small index and meta rewrites of the burst store** still take the index lock on the runtime.

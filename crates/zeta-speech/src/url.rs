@@ -232,17 +232,3 @@ impl SpeechBackend for UrlBackend {
         Ok(t)
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_url_that_cannot_be_a_base_shows_its_scheme_only() {
-        let Err(e) = UrlBackend::new("mailto:user:pw@host", None, None, vec![]) else {
-            panic!("refused");
-        };
-        assert_eq!(e, "mailto: no host");
-        assert!(!e.contains("pw"), "{e}");
-    }
-}

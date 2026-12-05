@@ -631,8 +631,11 @@ impl BurstStore {
     /// The trial bytes free for a new slice: `trial_keep_bytes` less the pinned trial
     /// captures and the reservations held. A size, not a hold:
     /// [`reserve_trial`](Self::reserve_trial) may still refuse it once another slice
-    /// reserved.
+    /// reserved. A read-only store has none.
     pub fn trial_room(&self) -> u64 {
+        if self.read_only {
+            return 0;
+        }
         let index = self.index.lock().unwrap();
         self.room(&index)
     }
@@ -938,6 +941,7 @@ mod tests {
         );
         assert!(r.write(new_capture(t(2)), &samples()).is_err());
         assert!(r.reserve_trial(8).is_none());
+        assert_eq!(r.trial_room(), 0);
         assert!(r.pin(&a.id).is_err());
         assert!(r.unpin(&a.id).is_err());
         assert!(r.annotate(&a.id, serde_json::json!({})).is_err());

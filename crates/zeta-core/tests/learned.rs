@@ -1144,8 +1144,8 @@ async fn a_supersede_keeps_a_learned_row_edited_since_the_accept() {
     assert_eq!(after.state, SignatureState::Superseded, "{after:?}");
     assert!(path.exists(), "the operator's edit is kept");
     let note = format!(
-        "row {id} not removed: it differs from the row the accept wrote; it now outlives its \
-         record"
+        "row {id} not removed: it differs from the row the accept wrote; it stays though the \
+         signature was superseded"
     );
     assert_eq!(
         after.decoder_note.as_deref(),
@@ -1154,6 +1154,42 @@ async fn a_supersede_keeps_a_learned_row_edited_since_the_accept() {
     );
     assert_eq!(after.decoder.as_deref(), Some(id.as_str()), "{after:?}");
     assert_eq!(warnings(&node, &rec.id), vec![note]);
+}
+
+#[tokio::test]
+async fn a_supersede_keeps_a_learned_row_that_was_there_before_the_accept() {
+    let dir = tempfile::tempdir().unwrap();
+    let modes_dir = dir.path().join("modes");
+    let node = open_in(dir.path(), &modes_dir, None).await;
+    let (cap, measured) = pocsag_capture(&node).await;
+    let f = FeatureRecord {
+        center_hz: Hz(POCSAG_HZ),
+        bandwidth_hz: Hz(BAND_HZ),
+        symbol_rate_baud: Some(Baud(1_200)),
+        ..measured
+    };
+    let rec = propose_by_hand(&node, f, Some(framing()), vec![cap.id.clone()]);
+    let id = row_id(&rec);
+    let path = modes_dir.join(format!("{id}.json"));
+    let row = serde_json::to_value(zeta_core::signatures::learned_row(&rec, &id)).unwrap();
+    std::fs::create_dir_all(&modes_dir).unwrap();
+    std::fs::write(&path, serde_json::to_string_pretty(&row).unwrap()).unwrap();
+    accept(&node, &rec.id).await;
+    classify_proves_pocsag(&node, &cap.id).await;
+    let after = node.signatures().get(&rec.id).unwrap();
+    assert_eq!(after.state, SignatureState::Superseded, "{after:?}");
+    // The file was the operator's before the accept: the supersede takes nothing of theirs.
+    assert!(path.exists(), "{path:?} kept");
+    assert!(listed(&node, &id).await.is_some());
+    let note = format!(
+        "row {id} already present: kept as is; it stays though the signature was superseded"
+    );
+    assert_eq!(
+        after.decoder_note.as_deref(),
+        Some(note.as_str()),
+        "{after:?}"
+    );
+    assert_eq!(after.decoder.as_deref(), Some(id.as_str()), "{after:?}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

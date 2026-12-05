@@ -1080,6 +1080,8 @@ The record's `decoder` names the row, and `decoder_file` its file. Start it as `
 
 A built-in or operator row can later prove its band: a `proved` in `classify` or `capture_classify`, an `identify` verdict, or a mode job's first proof. An accepted signature is then `superseded` when its band holds the proved centre, and the proved band is 0.5 to 2 times its bandwidth. `superseded_by` is the row's id, and its captures stay pinned. It no longer labels matches. A `learned_*` row never supersedes.
 
+A superseded signature's `learned_<id>` row leaves `modes_list` too. Its file is deleted unless it is the operator's or was edited. The record's `decoder` and `decoder_file` become `null` (`decoder_note`: `row learned_<id> removed: the signature was superseded by <mode>`).
+
 ### signature_reject
 
 Reject a proposed signature: the record stays, `rejected`. A record not `proposed` is refused: `signature <id> is <state>, not proposed`. Accepting or rejecting is the operator's decision.
@@ -2729,7 +2731,7 @@ A frame row (`decoder.kind: frame`) decodes a framed burst in-process. Its `deco
 
 `zeta modes check` tests a frame row over the `framing` family. It synthesises a framed capture from the row's own demod and framing, and expects a CRC-clean frame back.
 
-A learned signature is such a row, written by the operator's accept. It is named `learned_` and the id lowercased, in the node's modes directory; the record's `decoder` field names it. A node with no modes directory writes no row, and says so. An existing row is kept as it is. A built-in or operator row that proves an overlapping signal supersedes the learned one.
+A learned signature is such a row, written by the operator's accept. It is named `learned_` and the id lowercased, in the node's modes directory; the record's `decoder` field names it. A node with no modes directory writes no row, and says so. An existing row is kept as it is. A built-in or operator row that proves an overlapping signal supersedes the learned one. The learned row then leaves `modes_list`, and the record's `decoder` and `decoder_file` become `null`; its file goes unless the operator's or edited.
 
 Parsers read a frame's bytes into fields, each behind the protocol's own check. They publish an event only when the check passes. Four exist, named by `decoder.parser` of an operator frame row:
 

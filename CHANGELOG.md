@@ -4,6 +4,9 @@
 
 - A stopped or failed job runs again under its id: `job_restart`, `zeta job restart`, and a
   Restart button on its row in the Jobs pane.
+- A mode row's proof now removes an accepted signature's generated `learned_<id>` row: it leaves
+  `modes_list`, and an operator's or edited row file stays. A signature superseded before this
+  build keeps its row until a `signature_delete`.
 
 ## 0.3.0 - 2026-12-05
 
