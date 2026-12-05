@@ -475,12 +475,19 @@ pub enum Command {
     /// (`agents-md` is the command's older name and still runs it)
     #[command(alias = "agents-md")]
     OperatingGuide {
-        /// Exit 1 if the committed OPERATING.md differs from the rendering
+        /// Exit 1 if the committed OPERATING.md (or the page or skill asked for) differs from the rendering
         #[arg(long)]
         check: bool,
         /// Wrap the guide as a Claude Code skill (SKILL.md); with --check compare skills/zetasdr/SKILL.md
-        #[arg(long)]
+        #[arg(long, conflicts_with = "page")]
         skill: bool,
+        /// Render a reference page instead: `modes` (docs/reference/modes.md) or `errors`
+        /// (docs/reference/errors.md)
+        #[arg(long, value_enum)]
+        page: Option<GuidePage>,
+        /// With --check, compare this file instead of the committed one
+        #[arg(long, requires = "check")]
+        file: Option<PathBuf>,
     },
     /// The ops log in the state directory (local; not an operation)
     #[command(subcommand)]
@@ -591,6 +598,15 @@ pub enum BitsCmd {
         #[arg(long, requires = "then_tail")]
         keep: bool,
     },
+}
+
+/// `operating-guide --page`: a generated reference page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub enum GuidePage {
+    /// docs/reference/modes.md, from the embedded mode rows and handler files
+    Modes,
+    /// docs/reference/errors.md, from the error schema
+    Errors,
 }
 
 /// `bits start --modulation`, mirroring `Modulation`.

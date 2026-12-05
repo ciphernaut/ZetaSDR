@@ -45,8 +45,14 @@ async fn main() -> ExitCode {
             };
         }
     };
-    if let cli::Command::OperatingGuide { check, skill } = cli.command {
-        return operating_guide::run(check, skill);
+    if let cli::Command::OperatingGuide {
+        check,
+        skill,
+        page,
+        file,
+    } = cli.command
+    {
+        return operating_guide::run(check, skill, page, file.as_deref());
     }
     // Device discovery is local to this machine, whatever --node says.
     if let cli::Command::Soapy(cli::SoapyCmd::Find { filter }) = &cli.command {

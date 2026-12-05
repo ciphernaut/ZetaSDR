@@ -37,6 +37,8 @@ cargo test --workspace -- --skip ui_scenarios_pass_in_headless_chromium
 cargo test -p zeta --test ui -- --nocapture   # the web page end to end, about 5 min
 cargo run -q -p zeta -- operating-guide --check
 cargo run -q -p zeta -- operating-guide --skill --check
+cargo run -q -p zeta -- operating-guide --page modes --check
+cargo run -q -p zeta -- operating-guide --page errors --check
 bash scripts/public-check.sh         # leak check; needs gitleaks and strings
 bash scripts/check-doc-links.sh
 ```
@@ -105,6 +107,9 @@ A new operation or field goes into `ops.rs`. Its prose for agents goes into
 **`OPERATING.md` and `skills/zetasdr/SKILL.md` are generated.** Never edit them by hand.
 Regenerate them with `cargo run -q -p zeta -- operating-guide > OPERATING.md` and
 `cargo run -q -p zeta -- operating-guide --skill > skills/zetasdr/SKILL.md`. CI fails when they drift.
+`docs/reference/modes.md` and `docs/reference/errors.md` are generated the same way, from the mode
+rows, the handler files and the doc comments on `OpError`:
+`cargo run -q -p zeta -- operating-guide --page modes > docs/reference/modes.md`, and `--page errors`.
 
 **Jobs, graphs and stages.**
 - A job is a `kind` on a band of a source. `JobKind::expand` (`ops.rs`) turns a built-in kind into a `Graph` of stage nodes.

@@ -60,28 +60,40 @@ pub struct Graph {
 #[serde(tag = "cause", rename_all = "snake_case", deny_unknown_fields)]
 #[schemars(deny_unknown_fields)]
 pub enum GraphError {
+    // The variants' doc comments are schema descriptions, rendered into
+    // docs/reference/errors.md (see `OpError`).
+    /// Node `node` names a stage kind `kind` that the node does not have; `known` lists
+    /// the stage kinds it has.
     #[error("unknown stage kind {kind:?} on node {node:?}; known: {known:?}")]
     UnknownStage {
         node: NodeId,
         kind: String,
         known: Vec<String>,
     },
+    /// Edge `edge`, counted from 0, names a node that the graph does not have.
     #[error("edge {edge} references a missing node")]
     DanglingEdge { edge: usize },
+    /// Edge `edge` carries the stream kind `got`, and its target takes `expected`.
     #[error("edge {edge} carries {got:?} but {expected:?} was expected")]
     TypeMismatch {
         edge: usize,
         expected: StreamKind,
         got: StreamKind,
     },
+    /// The params of node `node` do not fit its stage kind; `reason` says why.
     #[error("bad params on node {node:?}: {reason}")]
     BadParams { node: NodeId, reason: String },
+    /// Two nodes share the id `node`.
     #[error("node id {node:?} is used more than once")]
     DuplicateNode { node: NodeId },
+    /// Node `node` has no edge into it, so it reads the source, but its stage kind does
+    /// not take IQ.
     #[error("root node {node:?} must accept iq input")]
     RootNeedsIq { node: NodeId },
+    /// The graph has no nodes.
     #[error("graph has no nodes")]
     Empty,
+    /// The edges form a cycle.
     #[error("edges form a cycle")]
     Cycle,
 }

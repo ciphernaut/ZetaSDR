@@ -4963,55 +4963,113 @@ pub fn ops_payload(
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "error", rename_all = "snake_case", deny_unknown_fields)]
 #[schemars(deny_unknown_fields)]
+// The variant and field doc comments are the schema's descriptions, which
+// `zeta operating-guide --page errors` renders as docs/reference/errors.md: each variant
+// says when it happens, then a paragraph that starts "What to do:". They follow
+// docs/style.md. A note for the code's readers is a plain comment.
 pub enum OpError {
+    /// A number is outside the range that its field accepts.
+    ///
+    /// What to do: send a number from `min` to `max`, or `suggested` when it is set. When
+    /// `why` starts `insufficient bandwidth`, the source cannot stream that wide. Narrow
+    /// the request or use a wider source.
     OutOfRange {
+        /// The field that holds the number.
         field: String,
+        /// The number sent.
         value: u64,
+        /// The least number that the field accepts.
         min: u64,
+        /// The greatest number that the field accepts.
         max: u64,
+        /// A number in range that the request probably meant, such as the number sent
+        /// with its dropped zeros restored; `null` for none.
         #[schemars(required, schema_with = "crate::types::nullable::<u64>")]
         suggested: Option<u64>,
-        /// Why the bound is what it is, when that is worth saying (a source's
-        /// measured ceiling: `insufficient bandwidth: ...`).
+        /// Why the bound is what it is, such as a source's measured ceiling
+        /// (`insufficient bandwidth: ...`); `null` when there is nothing to add.
         #[schemars(required, schema_with = "crate::types::nullable::<String>")]
         why: Option<String>,
     },
-    /// The source is held by `holders` at `current`, which the request does
-    /// not fit inside.
+    /// The source is held at `current`, and the request does not fit inside that capture
+    /// window. The jobs in `holders` hold it, or a pin does.
+    ///
+    /// What to do: read `options`, the ways out that the node offers. Choose a band inside
+    /// `current`, or another source. Stop a holder or send `replace` only when the operator
+    /// asks.
     Conflict {
+        /// The source that the request named.
         source: SourceId,
+        /// The jobs that hold the source, by id; empty when only a pin holds it.
         holders: Vec<JobId>,
+        /// The capture window that the source holds now.
         current: Tuning,
+        /// The ways out, in words, such as `choose a band inside current`,
+        /// `unpin source <id> (source_unpin)` or `retry with replace: [<job>, ...]`.
         options: Vec<String>,
     },
+    /// A name or an id matches nothing that the node knows, such as a source, a job, a
+    /// mode or a channel plan.
+    ///
+    /// What to do: choose a value from `known`. Ids come from the operations that list
+    /// them, such as `source_list` and `job_list`. Never invent an id.
     Unknown {
+        /// The field that holds the name.
         field: String,
+        /// The name sent.
         value: String,
+        /// The names that the field accepts now; empty when the node has no list to give.
         known: Vec<String>,
     },
-    /// Struct variants, not `Ring(RingError)`: flattening a tagged enum into
-    /// this one makes a schema that cannot forbid extra fields.
+    // Struct variants, not `Ring(RingError)`: flattening a tagged enum into this one
+    // makes a schema that cannot forbid extra fields.
+    /// A read of a source's recent samples, its IQ history, cannot be served.
+    ///
+    /// What to do: read `detail.cause`, then ask for a span inside the history that the
+    /// source keeps.
     Ring {
+        /// Why the read failed: `cause` names it, and the other fields give the times.
         detail: RingError,
     },
+    /// A graph does not validate.
+    ///
+    /// What to do: read `detail.cause`, then fix the node or the edge that it names. The
+    /// stage kinds and their params are in `schema`.
     Graph {
+        /// What is wrong: `cause` names it, and the other fields name the node or the edge.
         detail: GraphError,
     },
-    /// A struct variant, not `Other(String)`: an internally tagged enum cannot
-    /// carry a bare string.
+    // A struct variant, not `Other(String)`: an internally tagged enum cannot carry a
+    // bare string.
+    /// Any other refusal or failure. `message` says what went wrong.
+    ///
+    /// What to do: read `message` and act on it. Report it to the operator when it names a
+    /// fault of the node, a source or the host.
     Other {
+        /// What went wrong, in words.
         message: String,
     },
-    /// A rigid start identical to the running job `job` (same source, kind, band,
-    /// `deviation_hz` and `sideband`): stop it or use it.
+    /// A start matches the running job `job`. A rigid start matches when the source, the
+    /// job kind, the band, `deviation_hz` and `sideband` are the same.
+    ///
+    /// What to do: use the running job. Stop `job` and start again only when the operator
+    /// asks.
     Duplicate {
+        /// The running job that the start matches.
         job: JobId,
+        /// The match, in words.
         message: String,
     },
-    /// No handler of `mode` can serve the start: each of its handlers, and why the
+    /// No handler of `mode` can serve the start. `passed` lists each handler and why the
     /// policy passed it over.
+    ///
+    /// What to do: read each `why`. Install a missing program, name another handler in
+    /// `handler`, or change the policy with `handler_policy_set`. `modes_list` shows what
+    /// this node can run.
     NoHandler {
+        /// The mode that the start named.
         mode: String,
+        /// Each handler of the mode, with why the policy passed it over.
         passed: Vec<Passed>,
     },
 }

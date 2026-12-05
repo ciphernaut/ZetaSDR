@@ -4,7 +4,8 @@
 # Works out the changed paths (against `git merge-base HEAD main`, plus uncommitted
 # and untracked files) and runs, for each touched crate under crates/: its tests (with
 # the test-* features its test targets require, the `ui` suite excluded), fmt and
-# clippy. Always the quick checks: operating-guide (both), public-check, doc links.
+# clippy. Always the quick checks: operating-guide (both), the generated modes and
+# errors pages, public-check, doc links.
 #
 #   --dry-run     print the plan, one command per line, and exit
 #   --ui a,b      when the page changed, run only those UI scenarios (names with or
@@ -97,6 +98,8 @@ add() { names+=("$1"); kinds+=("$2"); envs+=("$3"); shift 3; cmds+=("$(printf '%
 
 add operating-guide quick "" cargo run -q -p zeta -- operating-guide --check
 add operating-guide-skill quick "" cargo run -q -p zeta -- operating-guide --skill --check
+add modes-page quick "" cargo run -q -p zeta -- operating-guide --page modes --check
+add errors-page quick "" cargo run -q -p zeta -- operating-guide --page errors --check
 add public-check quick "" bash scripts/public-check.sh
 add doc-links quick "" bash scripts/check-doc-links.sh
 add doc-lint quick "" python3 -I scripts/doc-lint.py

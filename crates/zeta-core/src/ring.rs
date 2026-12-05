@@ -18,21 +18,28 @@ const MAX_SEGMENTS: usize = 256;
 #[serde(tag = "cause", rename_all = "snake_case", deny_unknown_fields)]
 #[schemars(deny_unknown_fields)]
 pub enum RingError {
+    // The variants' doc comments are schema descriptions, rendered into
+    // docs/reference/errors.md (see `OpError`).
+    /// The span starts before `earliest_ns`, the oldest sample the history keeps.
     #[error("requested {requested_ns:?} is older than earliest retained {earliest_ns:?}")]
     TooOld {
         requested_ns: Timestamp,
         earliest_ns: Timestamp,
     },
+    /// The span ends after `latest_ns`, the newest sample the history holds.
     #[error("requested {requested_ns:?} is later than latest retained {latest_ns:?}")]
     Future {
         requested_ns: Timestamp,
         latest_ns: Timestamp,
     },
+    /// The span's end is not after its start.
     #[error("span end {end_ns:?} is not after its start {start_ns:?}")]
     BadSpan {
         start_ns: Timestamp,
         end_ns: Timestamp,
     },
+    /// The span crosses a gap in the history, from `gap_start_ns` to `gap_end_ns`. Read
+    /// either side of it.
     #[error(
         "span {start_ns:?}..{end_ns:?} crosses a gap in the history, between {gap_start_ns:?} and {gap_end_ns:?}"
     )]
@@ -42,6 +49,7 @@ pub enum RingError {
         gap_start_ns: Timestamp,
         gap_end_ns: Timestamp,
     },
+    /// The source holds no samples yet.
     #[error("ring is empty")]
     Empty,
 }

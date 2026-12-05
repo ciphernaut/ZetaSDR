@@ -29,6 +29,8 @@ README.md'
 [ $rc -eq 0 ] && ok docs-rc || fail docs-rc "rc=$rc"
 has docs-guide "PLAN operating-guide: cargo run -q -p zeta -- operating-guide --check"
 has docs-skill "operating-guide --skill --check"
+has docs-modes "PLAN modes-page: cargo run -q -p zeta -- operating-guide --page modes --check"
+has docs-errors "PLAN errors-page: cargo run -q -p zeta -- operating-guide --page errors --check"
 has docs-public "PLAN public-check: bash scripts/public-check.sh"
 has docs-links "PLAN doc-links: bash scripts/check-doc-links.sh"
 lacks docs-no-test "cargo test"
