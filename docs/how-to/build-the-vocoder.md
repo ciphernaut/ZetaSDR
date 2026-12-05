@@ -8,13 +8,13 @@ on your own machine, with one script.
 ## Before you build it
 
 - AMBE and IMBE are patented. This project ships no implementation of them and builds none.
-- [`tools/install-vocoders.sh`](../tools/install-vocoders.sh) downloads
+- [`tools/install-vocoders.sh`](../../tools/install-vocoders.sh) downloads
   [zeta-mbe](https://github.com/ciphernaut/zeta-mbe), a small stdin/stdout wrapper around
   [mbelib-neo](https://github.com/arancormonk/mbelib-neo), and runs its install script. That
   downloads mbelib-neo from its authors, under their licence (GPL-2.0-or-later), and builds both
   on your machine at your request. The program it produces, `zeta-mbe`, is yours and is not to be
   redistributed with this project.
-- Whether you may build or use it where you live is your responsibility.
+- Whether you can build or use it where you live is your responsibility.
 - Encrypted calls are never decoded.
 - Without the vocoder everything except the speech still works.
 

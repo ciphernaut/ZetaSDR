@@ -1,11 +1,11 @@
 # The KiwiSDR waterfall stream, from the server's source
 
 What a KiwiSDR's `W/F` (waterfall) websocket does, as the server's source has it. Written for the
-Kiwi source's self-sweep (plan 36.2); read 2026-11-11, no KiwiSDR was connected.
+Kiwi source's self-sweep; read 2026-11-11, no KiwiSDR was connected.
 
 Server: `jks-prv/Beagle_SDR_GPS` at `efb38e2b` (v1.711; paths below are relative to it, `rx/` is its
 receiver code). Reference client: `jks-prv/kiwiclient` at `4eb733e6`. The IQ codec in this repo was
-checked against a later server (v1.837); the facts below are unverified on that version.
+checked against a later server (v1.837); the facts below are not checked on that version.
 
 ## Socket and slot rules
 
@@ -69,7 +69,7 @@ checked against a later server (v1.837); the facts below are unverified on that 
   frame whose header names the new view was sampled after the change; drop frames until it does.
   The down-converter's flush is a commented-out "uncertain" note (`:1124`), hence one extra frame.
 
-## What was built (plan 36.2)
+## What was built
 
 - `zeta-source-kiwi` opens a `W/F` socket of its own for a scan (never paired with the IQ session, so
   the IQ session is untouched and the sweep costs one more user slot while it runs), with its own
@@ -82,7 +82,7 @@ checked against a later server (v1.837); the facts below are unverified on that 
 - A refusal (`too_busy`, `exclusive_use`, a bare close, `badp`, a handshake over `WF_HANDSHAKE_MAX_MS`)
   is read as the sweep's reason; the node's scan falls back to stepped or, for a restarted `source`
   scan, waits and asks again. The IQ session ending does not end the sweep.
-- Still unverified on a live Kiwi: the pairing, `no_dup_ip` and the settle (`UAT.md` "Plan 36.2").
+- Not yet checked on a live Kiwi: the pairing, `no_dup_ip` and the settle.
 
 ## The live view
 
@@ -97,10 +97,3 @@ checked against a later server (v1.837); the facts below are unverified on that 
   The connection is lost only after `WF_STALL_MS` (5 s) with no frame of an asked view, so a one-view
   stream rides through those pauses on one socket; a plan of several views still skips a step whose
   view does not come within a few frame times.
-
-## Not verified
-
-- That a later server (v1.837 or a KiwiSDR 2) behaves as above.
-- The frame rate over a real link; the number of extra frames to drop after a change.
-- That `MSG wf_chans=0` on a `W/F` path always means a Kiwi configured without waterfalls.
-- The 63 ms figure assumes a 66.66 MHz ADC clock (the server's own variable, `.cpp:451`).

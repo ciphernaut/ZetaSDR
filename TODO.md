@@ -57,7 +57,7 @@ From the operator, 2026-11-20 and 2026-11-21. Spec: `docs/superpowers/specs/2026
   - Row fields OnAir does not give: DMR `origin` and `fid`, P25 `mfid`, M17 `codec`, the frame and error counts, DVB-T `cell_id`, `offset_hz`, `clock_ppm`, `ripple_db` and `resyncs`. DMR's `origin` and M17's `codec` could be read from OnAir's snapshot (DMR's link, M17's type); `mfid` and the cell id OnAir never reads.
   - The node has no counter of an external handler's dropped input: the only sign is the stderr line `input lagged, N frames skipped`; job status or context could carry the count.
   - A handler's `cs16` input clamps at full scale: a file capture recorded above it (a synthesised one at unit power) is clipped, and DVB-T then locks with a low SNR and no service list (the measurement's capture had to be scaled by 0.25).
-  - A handler entry has no notes field, so the measured costs live in `RECIPES.md` ("A second opinion on a decoder") instead of beside the entry.
+  - A handler entry has no notes field, so the measured costs live in `docs/how-to/run-a-second-decoder.md` instead of beside the entry.
   - The new modes write text as UTF-8 (a new writer in `onair-rx`) while the bus modes of plan 45 still escape each byte above 0x7e (plan 45's line above); moving those to the new writer changes their bytes, which plan 46 left alone.
   - DMR data messages and location reports by OnAir: its snapshot holds them and `onair-rx` skips them; a non-goal of the note.
   - P25 trunking (site, adjacent sites, control channel messages): OnAir's snapshot holds it; a non-goal of the note.
@@ -651,7 +651,7 @@ From the operator, 2026-11-05. A future sprint makes graph editing on the page a
 
 ## Architecture: recipes the node stores and runs by name
 
-From the operator, 2026-11-02. A job setup (all ACARS channels on one radio, the CB plan with transcribers, the sonde watch with a pre-placed decoder) is reproduced from text each time: field craft prose, the scratch scripts on the field host, now `RECIPES.md`. The node cannot tell "the ACARS set" from seven unrelated jobs, and an agent re-derives the ops every run. A recipe should be a thing the node stores next to pins and plans (one JSON file each, `recipes/*.json` built in plus an operator directory as for mode rows): a name, the preconditions, the ops in order, and a start, a status and a stop by name (`recipe_start`, `recipe_status`, `recipe_stop`), with `plan_start` as the one-step special case it generalises. `RECIPES.md` is the stop-gap and the spec material: its JSON blocks are the ops a loader would lift unchanged.
+From the operator, 2026-11-02. A job setup (all ACARS channels on one radio, the CB plan with transcribers, the sonde watch with a pre-placed decoder) is reproduced from text each time: field craft prose, the scratch scripts on the field host, now the recipe pages in `docs/how-to/`. The node cannot tell "the ACARS set" from seven unrelated jobs, and an agent re-derives the ops every run. A recipe should be a thing the node stores next to pins and plans (one JSON file each, `recipes/*.json` built in plus an operator directory as for mode rows): a name, the preconditions, the ops in order, and a start, a status and a stop by name (`recipe_start`, `recipe_status`, `recipe_stop`), with `plan_start` as the one-step special case it generalises. The recipe pages in `docs/how-to/` are the stop-gap and the spec material: its JSON blocks are the ops a loader would lift unchanged.
 
 Plan 31 delivered the named set (`set_start`, `set_stop`, `set_list`; `sets/airband.json`, `sets/pagers_au.json`, `--sets-dir`), which covers what this gist asked for in the way of starting and stopping a group of members across radios. What stays: pins, mixes, waits, verify steps and ordered arbitrary ops in one stored recipe, with `set_start` as one step of it.
 
@@ -755,7 +755,7 @@ Antenna caveat: the field host's 2 m / 70 cm vertical hears strong LEO passes on
 
 ## Feature: SatDump as an external decoder
 
-From the operator, 2026-11-15. SatDump is the satellite data suite: a few hundred pipelines (weather imagery, Inmarsat, Orbcomm) defined as JSON, GPL-3.0, C++ only with no C API or bindings. It fits as an operator-installed program a row feeds live IQ on stdin, as `dvbt_decode` runs `dvbt-rx`; it is never linked or shipped (`docs/licensing.md`). Nothing was run: the facts are read from SatDump's repository and the other projects' sources, and SatDump's docs site was unreachable.
+From the operator, 2026-11-15. SatDump is the satellite data suite: a few hundred pipelines (weather imagery, Inmarsat, Orbcomm) defined as JSON, GPL-3.0, C++ only with no C API or bindings. It fits as an operator-installed program a row feeds live IQ on stdin, as `dvbt_decode` runs `dvbt-rx`; it is never linked or shipped (`docs/reference/licensing.md`). Nothing was run: the facts are read from SatDump's repository and the other projects' sources, and SatDump's docs site was unreachable.
 
 What the others did:
 
@@ -1079,7 +1079,7 @@ The other receivers surveyed stay candidates for the later steps, each for the r
 - **SDRangel (`modemdvb`), for ease of dropping in.** A self-contained C++ library under the `demoddvb` plugin: DVB-T 2K and 8K, QPSK to 64-QAM, hierarchical modes, 6, 7 and 8 MHz channels, the mode found from the guard interval and the TPS; also DVB-T2 and DVB-S/S2/S2X. The plugin sends the transport stream over UDP. The headers read pull in no GUI toolkit, so a small wrapper (IQ on stdin, transport stream and TPS events out) looks feasible. GPL-3.0.
 - **OnAir, for its rate of change.** A receiver with tests for frequency offset, lock, quantisation and combined impairments, several releases in the first half of November touching DVB-T and DVB-T2, a headless server its own docs say is untried on a real radio, and no documented pipe form. GPL-3.0-or-later.
 
-A copyleft receiver runs as a separate program the operator builds, never linked into the node, shipped with it or kept in this repository (`docs/licensing.md`).
+A copyleft receiver runs as a separate program the operator builds, never linked into the node, shipped with it or kept in this repository (`docs/reference/licensing.md`).
 
 ## Left from plan 48 (2026-11-25)
 
@@ -1198,3 +1198,14 @@ From the operator, 2026-11-28: DMR speech is hard to hear with every volume slid
 ## A restart leaves a running set's jobs failed (2026-11-28)
 
 Seen three times on the field host while deploying the digital voice spike: after `systemctl stop` and `start`, the jobs of the set that was running came back `failed` with `source b210: soapy worker for b210 died: exit code 0` (20 of 49 the first time) or `died: signal 11 (SIGSEGV)` (all of them the third), and neither the restart nor the source's recovery relaunched them; a second `set_start` started new jobs beside the failed records, whose transcribers had to be attached again. It reads as the worker going first while the node shuts down, the jobs recording the fault, and the record surviving as the job's last state. Wanted: a node that is stopping does not record its own shutdown as a job's failure (or resumes jobs whose only fault is a worker death at shutdown), and the SIGSEGV on the worker's way out looked at beside the known UHD release gap.
+
+## Licensing: open decisions
+
+Moved from `docs/reference/licensing.md` ("To decide"), 2026-12-05. Not settled; each stays open until the work exists.
+
+- **FPGA gateware:** CERN-OHL-P (permissive) or CERN-OHL-S (strongly reciprocal). Any vendor IP the design uses would be listed with its own licence, not relicensed.
+- **Models and datasets:** a base model under an OSI-open licence; released weights with a model card; a licence for the dataset; and the dataset to hold amateur transmissions only.
+
+## Federation: a one-shot job on a remote source produced no events
+
+In a two-host test against a USRP B210, the one-shot form (`job start ... --then-tail`) on a remote source streamed for 10 s but produced no events in two runs, while the same job under `serve` did. On one machine with a file source the one-shot form works. Until it is resolved the how-to ([Federate two nodes](docs/how-to/federate-two-nodes.md)) tells the reader to prefer a federating `serve`. Next: reproduce on two hosts, then find where the one-shot form drops the remote stream's frames.

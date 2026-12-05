@@ -99,7 +99,7 @@ at any zoom.
 
 ## On a KiwiSDR
 
-On a KiwiSDR the sweep is its waterfall stream (`docs/kiwi-waterfall.md`): one more user slot of the
+On a KiwiSDR the sweep is its waterfall stream ([the KiwiSDR waterfall stream](../reference/kiwi-waterfall.md)): one more user slot of the
 Kiwi's own while the scan runs and none otherwise, calibrated dBm rows, the zoom and the step count
 following `bin_hz`, the whole 0-30 MHz about once a second at the default, the first pixels of each view
 masked. A refusal carries the Kiwi's reason: `too_busy` (no waterfall channel free), a bare close (all

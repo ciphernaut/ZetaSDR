@@ -17,5 +17,5 @@ zeta set start --set airband --prefer b210                    # unmapped roles t
 zeta set stop --set airband                                   # stops the jobs this set started
 ```
 
-A member whose program the host lacks is refused at start and the rest start. [RECIPES.md](../../RECIPES.md)
+A member whose program the host lacks is refused at start and the rest start. [Run airband data links as a set](run-airband-data-links.md)
 has the airband set worked through.

@@ -95,7 +95,7 @@ View policies shape this, set from the command line and kept for the browser (it
 | `auto_scan_stop` | `inside` (stop when back inside the capture), `keep` |
 | `finished_rows_s` | seconds a finished job stays listed, `60`; `0` never shows them |
 | `scanner` | `auto` (the shown source, when nothing holds it), or a source id (that source scans for this tab) |
-| `theme` | a ready theme's id, set on `<html data-theme>`: the built-ins `console` (default), `plain` (tags on the outlines, level ribbons), `cyberpunk`, `terminal`, `psytrance`, `vibecoder` (the light one), and any operator theme in `--themes-dir` (`zeta themes list`; `docs/themes.md` is the author's guide) |
+| `theme` | a ready theme's id, set on `<html data-theme>`: the built-ins `console` (default), `plain` (tags on the outlines, level ribbons), `cyberpunk`, `terminal`, `psytrance`, `vibecoder` (the light one), and any operator theme in `--themes-dir` (`zeta themes list`; [Themes](themes.md) is the author's guide) |
 | `side` | `both`, `transcript`, `jobs`, `none`: which of the side panes show |
 | `dock` | `auto` (the theme's `layout.dock`, else `bottom`), `bottom` (the selected pane under the waterfall or map), `right` (the selected pane as a third folding section of the side column) |
 | `main` | `rf` (the waterfall), `map` (the Map tab's map in its place) |

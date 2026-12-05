@@ -8,8 +8,8 @@ person or an agent.
 
 The rules apply to these user pages:
 
-- `README.md`, `RECIPES.md`, `GOVERNANCE.md` and `SECURITY.md`;
-- every page under `docs/`;
+- `README.md`, `GOVERNANCE.md` and `SECURITY.md`;
+- every page under `docs/`, the recipe pages in `docs/how-to/` included;
 - the README files of `handlers/`, `sets/`, `registers/`, `deploy/`, `sdk/python/` and `examples/python/`;
 - the generated `OPERATING.md`, and the text it is generated from.
 

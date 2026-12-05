@@ -1,6 +1,6 @@
 # Handler MPEG transport output
 
-A handler listens on the allocated IPv4 loopback TCP port. The first byte of each connection starts a 188-byte MPEG-TS packet. TCP reads may split packets anywhere. Preserve the received transport error indicator. A handler may insert timing and discontinuity marks as payload-only null packets. A reader accepts ordinary unmarked streams.
+A handler listens on the allocated IPv4 loopback TCP port. The first byte of each connection starts a 188-byte MPEG-TS packet. TCP reads may split packets anywhere. Preserve the received transport error indicator. A handler can insert timing and discontinuity marks as payload-only null packets. A reader accepts ordinary unmarked streams.
 
 | Byte offset | Value |
 |---|---|

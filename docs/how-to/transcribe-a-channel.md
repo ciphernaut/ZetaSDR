@@ -24,8 +24,8 @@ node needs a speech backend, chosen with the global flags `--stt-socket PATH` (d
 through `nnnoiseless` (BSD-3-Clause, weights embedded). Source separation, for music under
 speech, is a slot filled by an external audio plugin, for instance a Demucs wrapper on a GPU
 host: `examples/python/separate_stub.py` shows the contract and
-[docs/speech.md](../speech.md#separation) how to swap it into the chain.
-[docs/speech.md](../speech.md) also covers installing `local-voice` on a node's host, writing
+[Speech backends](../reference/speech-backends.md#separation) how to swap it into the chain.
+[Speech backends](../reference/speech-backends.md) also covers installing `local-voice` on a node's host, writing
 your own daemon and sharing one daemon between nodes.
 
 ## A Whisper server over the network
@@ -71,3 +71,7 @@ capture and starts nothing:
 ZETA_SECRET=... python3 -I examples/python/cb_watch.py --node http://field-host:7979 \
   --secret-env ZETA_SECRET --source b210 --dry-run
 ```
+
+## The speech level of vocoder speech
+
+The rows that decode vocoder speech (`dmr_decode`, `p25_decode`, `m17_decode`) level that speech to a target. `speech_level` on `job_start` is `auto` to steer the decoded speech to the row's target level, or `off` to play it as the vocoder made it. `null`, or leaving the field out, takes the row's own `speech_level`, which `modes_list` shows. The job's record keeps the value, so a restart or a retune resumes it. On any other kind the field is refused with `speech_level: <kind> has no vocoder speech`. A set file can carry `speech_level` too; see [Start a named set](start-a-set.md).

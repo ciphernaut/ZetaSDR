@@ -61,9 +61,9 @@ operator installs, and names 0.5.0 as its least version (DVB-T's entry passes `-
 `--ts-port`, which 0.5.0 added; the file's floor follows the newest flag any entry passes): an
 older one is `unavailable` (`onair-rx 0.4.0 is older than 0.5.0 (...)`), and so is one that does not know `--version`. An entry has no notes field, so what OnAir gives for each mode, how it
 differs from the row's own decoder and what it was measured to cost are in
-[RECIPES.md](../RECIPES.md#a-second-opinion-on-a-decoder); the eleven rows only OnAir decodes, with
+[Run a second decoder beside a job](../docs/how-to/run-a-second-decoder.md); the eleven rows only OnAir decodes, with
 no row decoder behind them, are in
-[RECIPES.md](../RECIPES.md#modes-only-onair-decodes).
+[Decode the modes only OnAir runs](../docs/how-to/decode-modes-only-onair-runs.md).
 
 The operator's node-wide handler ranking does not prefer a handler whose `outputs` lack a
 kind the mode's own decoder gives (events but no audio, on a voice mode): that handler is

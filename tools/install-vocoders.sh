@@ -6,7 +6,7 @@
 # at one pinned tag and commit, and runs its install.sh, which downloads mbelib-neo from its
 # authors at its own pinned commit, builds both here, tests the program and installs it under
 # --prefix. Nothing it builds belongs to, or is redistributed with, this project:
-# docs/vocoders.md.
+# docs/how-to/build-the-vocoder.md.
 #
 #   bash tools/install-vocoders.sh [--yes] [--src DIR] [--zeta-mbe DIR] [--prefix DIR]
 set -euo pipefail
@@ -20,7 +20,7 @@ usage() {
 usage: bash tools/install-vocoders.sh [--yes] [--src DIR] [--zeta-mbe DIR] [--prefix DIR]
 
 Builds zeta-mbe $ZETA_MBE_TAG, the speech decoder for the node's P25 (IMBE) and
-DMR (AMBE+2) rows, against mbelib-neo, on this machine. Read docs/vocoders.md
+DMR (AMBE+2) rows, against mbelib-neo, on this machine. Read docs/how-to/build-the-vocoder.md
 first.
 
   --yes           accept the notice without the prompt
@@ -112,7 +112,7 @@ Before you go on:
 - Encrypted calls are never decoded.
 - Without the vocoder everything except the speech still works.
 
-See docs/vocoders.md.
+See docs/how-to/build-the-vocoder.md.
 EOF
 
 if [ "$yes" -ne 1 ]; then

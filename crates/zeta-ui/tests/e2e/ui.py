@@ -2176,7 +2176,7 @@ def scenario_theme_switch_live(page, url, secret):
             stop_job(url, secret, demod)
 
 
-# The selectors docs/themes.md promises a theme may target (spec 5). Each must match on a page
+# The selectors docs/reference/themes.md promises a theme may target (spec 5). Each must match on a page
 # with a running demodulator, a ribbon, a collapsed pane, a pane docked right, the map, the
 # graph view and a job's menu open, and each must appear verbatim in the docs.
 THEME_HOOKS = [
@@ -2196,13 +2196,13 @@ THEME_HOOKS = [
 
 
 def scenario_theme_hooks(page, url, secret):
-    """Every hook the theme docs list exists in the live page and is named in docs/themes.md."""
+    """Every hook the theme docs list exists in the live page and is named in docs/reference/themes.md."""
     root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(
         os.path.dirname(os.path.abspath(__file__))))))
-    with open(os.path.join(root, "docs", "themes.md"), encoding="utf-8") as f:
+    with open(os.path.join(root, "docs", "reference", "themes.md"), encoding="utf-8") as f:
         docs = f.read()
     missing = [h for h in THEME_HOOKS if f"`{h}`" not in docs]
-    assert not missing, f"docs/themes.md does not list: {missing}"
+    assert not missing, f"docs/reference/themes.md does not list: {missing}"
     page.set_viewport_size(WIDE)
     select_source(page, url, secret, "tone")
     demod = None

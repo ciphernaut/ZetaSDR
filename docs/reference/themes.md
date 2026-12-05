@@ -67,7 +67,7 @@ among them (it is reserved, see Footprints).
 | `tokens` | an object of custom properties from the list below; an unknown key is refused naming it |
 | `ramp` | the waterfall's colour stops: 2 to 16 of `[t, [r, g, b]]`, `t` strictly ascending, the first exactly 0 and the last exactly 1, channels 0-255 |
 | `handlers` | optional; a map of handler id (`^[a-z0-9][a-z0-9_-]*$`) to a slot, 1 to 4, pinning that handler's mark (see Handler marks); refused as `handlers.<id>` when the id is not one or the slot is out of range |
-| `fonts` | optional; each `{family, file, weight}` names a file in the folder and becomes an `@font-face` under the theme (`weight` is a CSS range such as `400 700`); use the family through `--font-ui` and `--font-mono`. `family` and `weight` may not contain a quote or the characters refused in token values |
+| `fonts` | optional; each `{family, file, weight}` names a file in the folder and becomes an `@font-face` under the theme (`weight` is a CSS range such as `400 700`); use the family through `--font-ui` and `--font-mono`. `family` and `weight` must not contain a quote or the characters refused in token values |
 
 ```json
 {
@@ -221,8 +221,8 @@ loader refuses the key today.
 
 ## The hooks
 
-These are what a theme may target; the project keeps them stable. Everything else in the markup
-may change in any release. The built-in themes are the exception: they also use internal
+These are what a theme can target; the project keeps them stable. Everything else in the markup
+can change in any release. The built-in themes are the exception: they also use internal
 selectors (`#bar .prompt`, `html[data-side]`, `.thin`, `.expanded`, `#wf-badge`, `#band`,
 `.job .actions`, `#ctx`, `#ctx-outline`, `.ctx-item`) that are not promised stable and are
 fixed along with the page when it changes; a theme of your own should keep to the hooks below. The

@@ -424,13 +424,15 @@ fn tokens_match_the_core_stylesheet() {
 
 #[test]
 fn docs_list_every_token() {
-    let docs =
-        std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/themes.md"))
-            .expect("read docs/themes.md");
+    let docs = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../docs/reference/themes.md"
+    ))
+    .expect("read docs/reference/themes.md");
     for token in zeta_core::themes::TOKENS {
         assert!(
             docs.contains(&format!("`{token}`")),
-            "docs/themes.md omits {token}"
+            "docs/reference/themes.md omits {token}"
         );
     }
 }

@@ -1,8 +1,10 @@
 # Licensing
 
+This page states the project's licence, what is bundled with it and how GPL decoders are kept apart.
+
 ## The project
 
-ZetaSDR is licensed under the Apache License 2.0 ([LICENSE](../LICENSE)). The reasons: it is
+ZetaSDR is licensed under the Apache License 2.0 ([LICENSE](../../LICENSE)). The reasons: it is
 approved by the OSI, it carries an express patent grant (useful for DSP and codec code), and it
 can be used from GPL-3 projects, so a GPL-3 program may build on ZetaSDR where the reverse is not
 true of GPL-only code. Contributions are accepted on the same terms (inbound equals outbound, as
@@ -10,8 +12,8 @@ section 5 of the licence says).
 
 ## What is bundled
 
-Taken from [NOTICE](../NOTICE), which is the authority. Rust dependencies are checked by
-`cargo deny` against [deny.toml](../deny.toml): Apache-2.0, MIT, BSD-2-Clause, BSD-3-Clause, ISC,
+Taken from [NOTICE](../../NOTICE), which is the authority. Rust dependencies are checked by
+`cargo deny` against [deny.toml](../../deny.toml): Apache-2.0, MIT, BSD-2-Clause, BSD-3-Clause, ISC,
 Unicode-3.0, Zlib, MPL-2.0, CC0-1.0, MIT-0, BSL-1.0 and CDLA-Permissive-2.0 are allowed; copyleft
 (GPL, LGPL, AGPL) is not, and a dependency under one fails the CI licence check.
 
@@ -29,7 +31,7 @@ Unicode-3.0, Zlib, MPL-2.0, CC0-1.0, MIT-0, BSL-1.0 and CDLA-Permissive-2.0 are 
 
 Some decoders are GPL programs: dump1090, the rs1729 sonde decoders (`rs41mod`, `dfm09mod`,
 `m20mod`), `dumphfdl`, `dumpvdl2`, `multimon-ng`, and the operator-built `zeta-mbe` (linking
-mbelib-neo) and `dvbt-rx` (wrapping SDRangel's DVB receiver); [NOTICE](../NOTICE) lists each
+mbelib-neo) and `dvbt-rx` (wrapping SDRangel's DVB receiver); [NOTICE](../../NOTICE) lists each
 with its source. ZetaSDR runs them as separate processes when the operator has installed them. It never
 links them and never ships them, and a missing one only makes its mode row `unavailable`. A new
 decoder under the GPL follows the same rule: a program row that the operator installs, not code
@@ -47,12 +49,4 @@ OnAir and the wrapper are never linked or shipped, and without them OnAir's hand
 patch and the build are the operator's, kept with the wrapper, and nothing of it is in this
 repository.
 
-## To decide
-
-These are not settled; each is marked so until the work exists.
-
-- **FPGA gateware** (*to decide*): CERN-OHL-P (permissive) or CERN-OHL-S (strongly reciprocal).
-  Any vendor IP the design uses would be listed with its own licence, not relicensed.
-- **Models and datasets** (*to decide*): a base model under an OSI-open licence; released weights
-  with a model card; a licence for the dataset; and the dataset to hold amateur transmissions
-  only.
+The licence of future FPGA gateware, models and datasets is not set yet.

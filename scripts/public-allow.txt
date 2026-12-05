@@ -17,7 +17,7 @@ crates/zeta-core/src/modes/derive.rs:assert_fix\("POSS89599E179599", -89\.99833,
 crates/zeta-dsp/data/signals.json:"description":
 crates/zeta-ext/tests/adsb.rs:,52\.25720,3\.91937,
 # Not coordinates: B210 spur frequencies in MHz, sample rates in Msps.
-RECIPES.md:40[23]\.[0-9]{4}, 40[23]\.[0-9]{4}
+docs/how-to/watch-for-radiosondes.md:40[23]\.[0-9]{4}, 40[23]\.[0-9]{4}
 TODO.md:40[23]\.[0-9]{4}, 40[23]\.[0-9]{4}
 docs/superpowers/plans/2026-10-18-zetasdr-plan-series.md:40[23]\.[0-9]{4}, 40[23]\.[0-9]{4}
 docs/superpowers/plans/2026-10-18-zetasdr-plan-series.md:1\.0114 Msps

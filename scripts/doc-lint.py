@@ -19,7 +19,7 @@ from fnmatch import fnmatch
 # The in-scope pages of spec section 3, plus the generated OPERATING.md.
 # Globs; a missing file is not an error.
 SCOPE = [
-    "README.md", "RECIPES.md", "GOVERNANCE.md", "SECURITY.md",
+    "README.md", "GOVERNANCE.md", "SECURITY.md",
     "AGENTS.md", "CONTRIBUTING.md", "ROADMAP.md", "OPERATING.md",
     "docs/**/*.md",
     "handlers/README.md", "sets/README.md", "registers/README.md",

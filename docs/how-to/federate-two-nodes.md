@@ -90,8 +90,10 @@ A Raspberry Pi 5 at the antenna is the intended remote: [deploy/pi/README.md](..
 cross-builds `zeta` for aarch64, smoke-tests it under qemu and installs it as a systemd service
 that refuses to start without a real secret. The operator's own machine then federates it with `--source-node`.
 
-## A known caveat
+## Prefer a federating `serve`
 
-One caveat: in a two-host test against a USRP B210, the one-shot form (`job start ... --then-tail`) on a remote source streamed
-for 10 s but produced no events in two runs while the same job under `serve` did; on one machine
-with a file source the one-shot form works. Prefer a federating `serve` until that is resolved.
+> [!NOTE]
+> In a two-host test against a USRP B210, the one-shot form (`job start ... --then-tail`) on a
+> remote source streamed for 10 s but produced no events in two runs, while the same job under
+> `serve` did. On one machine with a file source the one-shot form works. Prefer a federating
+> `serve` until this is resolved.

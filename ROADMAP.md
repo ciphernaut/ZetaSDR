@@ -34,7 +34,7 @@ Today: decoders are data rows (`modes/*.json`: APRS, AIS, POCSAG and FLEX, RDS, 
 HFDL, ADS-B, the RS41, DFM and M20 radiosondes, and M17, P25 phase 1 and DMR digital voice among
 them), in-process in `crates/zeta-dsp` or as external programs through `crates/zeta-ext`. M17's
 speech goes through Codec 2 as the external `c2dec` (Codec 2 is LGPL-2.1, see
-[docs/licensing.md](docs/licensing.md)). A new mode is a row, its decoder and a synthesised test
+[docs/reference/licensing.md](docs/reference/licensing.md)). A new mode is a row, its decoder and a synthesised test
 signal checked by `zeta modes check`. No FT8, WSPR, CW or satellite AX.25 row exists yet.
 
 Would add: rows for FT8/FT4 and WSPR (HF through a KiwiSDR, with the WSJT-X programs run as

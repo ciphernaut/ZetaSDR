@@ -1,7 +1,7 @@
 //! The KiwiSDR waterfall sweep: its plan (which zoom, which views, how long a
 //! dwell) and its session (one `W/F` websocket, stepping the view across the span).
 //!
-//! The plan is pure arithmetic over the server's facts (`docs/kiwi-waterfall.md`):
+//! The plan is pure arithmetic over the server's facts (`docs/reference/kiwi-waterfall.md`):
 //! a frame is 1024 pixels over a view of `bandwidth >> zoom` Hz starting at an
 //! `x_bin` that counts in `bandwidth / (1024 << zoom_max)` Hz, the server zeroes
 //! the first pixels, and up to zoom 10 a frame is sampled after the change that
@@ -9,7 +9,7 @@
 //!
 //! **The `W/F` socket always stands alone.** A Kiwi pairs an `SND` and a `W/F`
 //! whose path timestamps match into one user, and closing a paired `W/F` stops its
-//! `SND` (`docs/kiwi-waterfall.md`, "Socket and slot rules"). So the sweep's socket
+//! `SND` (`docs/reference/kiwi-waterfall.md`, "Socket and slot rules"). So the sweep's socket
 //! carries a timestamp of its own ([`wf_ts`]: never an `SND` timestamp of this
 //! process, and never a previous `W/F`'s, which the server would drop silently),
 //! costs one user slot of the Kiwi beyond the IQ session's while a sweep runs and

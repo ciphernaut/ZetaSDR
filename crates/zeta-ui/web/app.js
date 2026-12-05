@@ -2003,7 +2003,7 @@ function applyDock() {
 
 // The docked section's header: the shown pane's tab label, capitalised (`Subjects`), and for
 // Subjects the number of subjects the running jobs have, counted before merged groups fold (so
-// it can exceed the table's rows; docs/themes.md says so); the count is empty for the others.
+// it can exceed the table's rows; docs/reference/themes.md says so); the count is empty for the others.
 function paintDockHead() {
   const head = document.querySelector("#pane-dock .pane-head");
   const pane = state.panes ? state.panes.current() : null;

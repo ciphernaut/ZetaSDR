@@ -109,5 +109,5 @@ $Z $N knowledge lookup --region AU --center-hz 104900000 --bandwidth-hz 200000
 
 ## Where next
 
-[RECIPES.md](../../RECIPES.md) holds the named job setups (airband data links as a set, the UHF CB plan with transcribers, the sonde watch) as the JSON ops to send in order, for an operator or an agent to copy rather than re-derive. [OPERATING.md](../../OPERATING.md) is generated from the operation schema by `zeta operating-guide`; `zeta operating-guide --check`
+The [recipes](../how-to/recipes.md) hold the named job setups (airband data links as a set, the UHF CB plan with transcribers, the sonde watch) as the JSON ops to send in order, for an operator or an agent to copy rather than re-derive. [OPERATING.md](../../OPERATING.md) is generated from the operation schema by `zeta operating-guide`; `zeta operating-guide --check`
 fails if the committed file has drifted.

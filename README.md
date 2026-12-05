@@ -137,9 +137,9 @@ endpoint (`--llm-url`, `--llm-model`), and `zeta-mcp` offers every operation as 
   [concepts](docs/SUMMARY.md#concepts): every page by type, listed in [SUMMARY.md](docs/SUMMARY.md).
 - [OPERATING.md](OPERATING.md): every operation with its fields, and the field craft an agent (or a
   person) needs to operate well. It is generated from the operation schema.
-- [RECIPES.md](RECIPES.md): named job setups (airband data links as a set, UHF CB with
+- [The recipes](docs/how-to/recipes.md): named job setups (airband data links as a set, UHF CB with
   transcription, a radiosonde watch) as the operations to send.
-- [docs/speech.md](docs/speech.md) for transcription, [docs/themes.md](docs/themes.md) for page
+- [docs/reference/speech-backends.md](docs/reference/speech-backends.md) for transcription, [docs/reference/themes.md](docs/reference/themes.md) for page
   themes.
 
 ## Legal
@@ -157,7 +157,7 @@ give.
 
 ZetaSDR is licensed under the Apache License 2.0 ([LICENSE](LICENSE)). It bundles a signal
 catalogue, a map library and fonts under their own licences, listed in [NOTICE](NOTICE);
-[docs/licensing.md](docs/licensing.md) says why Apache-2.0 and how GPL decoders are kept apart.
+[docs/reference/licensing.md](docs/reference/licensing.md) says why Apache-2.0 and how GPL decoders are kept apart.
 
 Several decoders are other people's programs, which the node runs when you have installed them
 and never ships: [OnAir](https://on-air.dev) by Kristijonas Adomaitis, through
@@ -169,7 +169,7 @@ and FFmpeg. [NOTICE](NOTICE) lists each with its source, and acknowledges the op
 public descriptions the in-crate code was written from or checked against (OP25, DSD, SDRangel,
 kiwiclient, the radiosonde notes of bazjo and Project Horus, the M17 specification, Dire Wolf).
 
-P25 and DMR speech needs a patented vocoder that this project does not ship; [docs/vocoders.md](docs/vocoders.md) says how to build one on your own machine and what that leaves to you.
+P25 and DMR speech needs a patented vocoder that this project does not ship; [docs/how-to/build-the-vocoder.md](docs/how-to/build-the-vocoder.md) says how to build one on your own machine and what that leaves to you.
 
 ## Feedback and contributions
 

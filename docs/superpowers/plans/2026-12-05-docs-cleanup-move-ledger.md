@@ -61,7 +61,7 @@ names them. Otherwise a `dropped` row for that section must quote it.
 | docs/guide.md#wideband (1022-1125, `scan`) | docs/how-to/scan-a-span.md | kept |
 | docs/guide.md#wideband (1127-1131, the IQ ring) | docs/concepts/wideband.md#the-iq-ring | kept |
 | docs/guide.md#federation (1135-1209) | docs/how-to/federate-two-nodes.md | kept |
-| docs/guide.md#federation (1211-1213, the one-shot caveat) | docs/how-to/federate-two-nodes.md#a-known-caveat | kept; Task 5 makes it a `[!NOTE]` and a TODO.md gist (spec 9) |
+| docs/guide.md#federation (1211-1213, the one-shot caveat) | docs/how-to/federate-two-nodes.md#prefer-a-federating-serve, TODO.md | kept: Task 5 made it a `[!NOTE]` and added the TODO.md gist "Federation: a one-shot job on a remote source produced no events" (spec 9) |
 | docs/guide.md#reading-a-sources-health | docs/agents/field-craft.md#reading-a-sources-health | merged: an older copy (spec 2, "Overlap"); field craft is the source of truth |
 | docs/guide.md#reading-a-sources-health (the `measure` counters) | docs/agents/field-craft.md#reading-a-sources-health | dropped: `measure.discarded`, held in field craft as `measure: {discarded, partial, last}` |
 | docs/guide.md#a-radio-that-comes-back | docs/agents/field-craft.md#a-radio-that-comes-back | merged: an older copy; field craft adds `sc16`, the healed-fault hold and the cached figures |
@@ -75,3 +75,43 @@ names them. Otherwise a `dropped` row for that section must quote it.
 |---|---|---|
 | docs/README.md (every section) | docs/README.md, docs/SUMMARY.md | merged: rewritten as the map, one line per page, with the architecture figure; the design-history paragraph is one line |
 | README.md#documentation (the guide's entry) | README.md#documentation | kept: it names the tutorial and the four page types; Task 11 rewrites the README |
+
+## Task 5: `RECIPES.md` and the single-topic pages
+
+Line numbers are those of `RECIPES.md` at `ed19b54c`.
+
+| old | new | fate |
+|---|---|---|
+| RECIPES.md#zetasdr-recipes (1-25, what a recipe is, the conventions) | docs/how-to/recipes.md | kept |
+| RECIPES.md#adding-a-recipe | docs/how-to/recipes.md#add-a-recipe | kept: it now says to add a page and a SUMMARY.md line, and where the status line and `UAT.md` come in |
+| RECIPES.md#airband-data-links-as-a-set | docs/how-to/run-airband-data-links.md | kept; the "Run live on the field host" note became the status line `Verified: live radio` |
+| RECIPES.md#uhf-cb-listeners-with-transcription | docs/how-to/listen-to-uhf-cb-with-transcription.md | kept; status line `Verified: live radio` |
+| RECIPES.md#radiosonde-watch-400-406-mhz | docs/how-to/watch-for-radiosondes.md | kept; status line `Verified: live radio` |
+| RECIPES.md#rds-with-the-station-you-listen-to | docs/how-to/play-rds-with-a-station.md, UAT.md | kept; the "Not run live" note became the status line, its detail one line of UAT.md "Recipes not yet run live" |
+| RECIPES.md#packet-capture-for-wireshark | docs/how-to/capture-packets-for-wireshark.md, UAT.md | merged: Task 4's page held the lead paragraph; the steps were added to it; the status line is in the page, the detail in UAT.md |
+| RECIPES.md#aircraft-frames-for-wireshark | docs/how-to/capture-aircraft-frames-for-wireshark.md, UAT.md | kept |
+| RECIPES.md#compare-two-decoders | docs/how-to/compare-two-decoders.md, UAT.md | kept |
+| RECIPES.md#check-a-decoder-against-a-recording | docs/how-to/replay-a-stored-capture.md, UAT.md | merged: Task 4's page held the lead paragraph; the steps were added to it |
+| RECIPES.md#a-second-opinion-on-a-decoder | docs/how-to/run-a-second-decoder.md, UAT.md | kept; `onair-rx` 0.3.0 became 0.5.0 (spec 9, a stale fact) |
+| RECIPES.md#modes-only-onair-decodes | docs/how-to/decode-modes-only-onair-runs.md, UAT.md | kept |
+| RECIPES.md#aprs-on-2-m | docs/how-to/decode-aprs-on-2-m.md, UAT.md | kept |
+| RECIPES.md#ais-vessel-traffic-as-a-set | docs/how-to/track-vessels-with-ais.md, UAT.md | kept |
+| RECIPES.md#sweep-a-span-wider-than-one-capture | docs/how-to/sweep-a-span-with-a-scan.md, UAT.md | kept |
+| RECIPES.md#make-your-own-theme | docs/how-to/make-your-own-theme.md, UAT.md | kept |
+| docs/speech.md | docs/reference/speech-backends.md | kept; `speech_level` is named in the speech how-to (spec 9) |
+| docs/themes.md | docs/reference/themes.md | kept |
+| docs/vocoders.md | docs/how-to/build-the-vocoder.md | kept |
+| docs/kiwi-waterfall.md (every section but the last) | docs/reference/kiwi-waterfall.md | kept; "What was built (plan 36.2)" lost its plan number |
+| docs/kiwi-waterfall.md#not-verified | UAT.md | kept: it is the UAT.md section "The KiwiSDR waterfall stream: not verified" |
+| docs/handler-mpegts.md | docs/reference/handler-mpegts.md | kept |
+| docs/licensing.md (every section but the last) | docs/reference/licensing.md | kept |
+| docs/licensing.md#to-decide | TODO.md | kept: it is the TODO.md section "Licensing: open decisions" |
+| RECIPES.md#uhf-cb-listeners-with-transcription (the lead's origin note) | docs/how-to/listen-to-uhf-cb-with-transcription.md | dropped: "Lifted from `~/zetasdr/scratch/cb-setup.sh`", the build's own scratch script (a private path); the page says `plan_start` replaces the 80 operations it ran |
+| RECIPES.md#radiosonde-watch-400-406-mhz (the lead's origin note) | docs/how-to/watch-for-radiosondes.md | dropped: "Lifted from `~/zetasdr/scratch/sonde-setup.sh`", the build's own scratch script (a private path) |
+| RECIPES.md#rds-with-the-station-you-listen-to (the first line's reference) | docs/how-to/play-rds-with-a-station.md | dropped: "`UAT.md` 49.4 and 49.5", a build-history reference; the status line and UAT.md "Recipes not yet run live" hold it |
+| RECIPES.md#make-your-own-theme (the two path mentions) | docs/how-to/make-your-own-theme.md | dropped: `docs/themes.md`, the page moved; the recipe links to docs/reference/themes.md |
+| docs/kiwi-waterfall.md#what-was-built-plan-362 (the last bullet) | docs/reference/kiwi-waterfall.md | dropped: "(`UAT.md` \"Plan 36.2\")", a build-history reference; the bullet says the pairing, `no_dup_ip` and the settle are not yet checked on a live Kiwi, and the checks are in UAT.md |
+| docs/agents/field-craft.md#transcribing-a-channel (the pointer to the speech page) | docs/agents/field-craft.md#transcribing-a-channel | dropped: `docs/speech.md`, the page moved; field craft now names docs/reference/speech-backends.md |
+| docs/agents/field-craft.md#decoding-digital-voice (the pointer to the vocoder page) | docs/agents/field-craft.md#decoding-digital-voice | dropped: `docs/vocoders.md`, the page moved; field craft now names docs/how-to/build-the-vocoder.md |
+| docs/guide.md#ui (the themes pointer) | docs/reference/web-page.md | dropped: `docs/themes.md`, the page moved; the web-page reference links docs/reference/themes.md |
+| docs/guide.md#wideband (the Kiwi waterfall pointer) | docs/concepts/wideband.md | dropped: `docs/kiwi-waterfall.md`, the page moved; the scan how-to links docs/reference/kiwi-waterfall.md |
