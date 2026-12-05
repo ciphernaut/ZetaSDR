@@ -33,9 +33,9 @@ EXCLUDE = [
 ]
 # Contributor pages: the sentence rules apply, the word list does not.
 CONTRIBUTOR = ["AGENTS.md", "ROADMAP.md", "CONTRIBUTING.md"]
-# Pages reported but never failing --strict, until their rewrite: field craft in Task 17,
-# OPERATING.md and modes.md (generated from the mode rows' notes) in Task 19, which empties it.
-PENDING = ["OPERATING.md", "docs/reference/modes.md", "docs/agents/field-craft.md"]
+# Pages reported but never failing --strict, while their rewrite is under way. Empty: a
+# finding on any page in scope fails --strict.
+PENDING = []
 # Fragments that another page includes: no H1 or lead of their own.
 LEAD_EXEMPT = ["docs/agents/field-craft.md"]
 

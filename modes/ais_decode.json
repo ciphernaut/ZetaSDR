@@ -87,7 +87,7 @@
     "track_points": 200,
     "track_min_m": 50
   },
-  "notes": "AIS on 161975000 Hz (channel A, 87B) and 162025000 Hz (channel B, 88B), 25000 Hz band, one job per channel. A moving class A ship reports every 2-10 s, one at anchor every 3 min, class B every 30 s; names arrive in separate static messages, so a vessel's row fills over a few minutes.",
+  "notes": "AIS on 161975000 Hz (channel A, 87B) and 162025000 Hz (channel B, 88B), with a 25000 Hz band and one job per channel. A moving class A ship reports every 2-10 s, one at anchor every 3 min, and class B every 30 s. Names arrive in separate static messages, so a vessel's row fills over a few minutes.",
   "test": {
     "kind": "synth",
     "family": "ais",

@@ -138,16 +138,31 @@ strict_exits_1() {
   pass strict_exits_1
 }
 
+# PENDING names no page today, so this case lints with a copy of the script whose PENDING
+# names one temporary page.
 pending_page_does_not_fail_strict() {
-  local d
+  local d copy
   d=$(dir pending)
-  printf '%s\n' "# A" "" "Lead sentence here." "" "The probe may fail." >"$d/OPERATING.md"
-  run "$d" --strict OPERATING.md
+  copy="$base/doc-lint-pending.py"
+  python3 -I -c '
+import re, sys
+text = open(sys.argv[1], encoding="utf-8").read()
+new, n = re.subn(r"^PENDING = \[.*?\]$", "PENDING = [\"pending.md\"]", text, count=1, flags=re.M | re.S)
+open(sys.argv[2], "w", encoding="utf-8").write(new)
+sys.exit(0 if n == 1 else 1)
+' "$lint" "$copy" || fail pending_page_does_not_fail_strict "no PENDING line to override"
+  printf '%s\n' "# A" "" "Lead sentence here." "" "The probe may fail." >"$d/pending.md"
+  out=$(cd "$d" && python3 -I "$copy" --strict pending.md 2>&1)
+  rc=$?
   [ $rc -eq 0 ] || fail pending_page_does_not_fail_strict "a pending page failed: rc=$rc $out"
-  has "OPERATING.md:5: word: may" || fail pending_page_does_not_fail_strict "not reported: $out"
-  cp "$d/OPERATING.md" "$d/p.md"
-  run "$d" --strict OPERATING.md p.md
+  has "pending.md:5: word: may" || fail pending_page_does_not_fail_strict "not reported: $out"
+  cp "$d/pending.md" "$d/p.md"
+  out=$(cd "$d" && python3 -I "$copy" --strict pending.md p.md 2>&1)
+  rc=$?
   [ $rc -eq 1 ] || fail pending_page_does_not_fail_strict "other page passed: rc=$rc $out"
+  # The real script has no pending page: the same page fails --strict there.
+  run "$d" --strict pending.md
+  [ $rc -eq 1 ] || fail pending_page_does_not_fail_strict "the real PENDING let it pass: rc=$rc $out"
   pass pending_page_does_not_fail_strict
 }
 

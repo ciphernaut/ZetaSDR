@@ -5209,8 +5209,9 @@ pub enum OpError {
     // makes a schema that cannot forbid extra fields.
     /// A read of a source's recent samples, its IQ history, cannot be served.
     ///
-    /// What to do: read `detail.cause`, then ask for a span inside the history that the
-    /// source keeps.
+    /// What to do: read `detail.cause`, then call the operation again yourself, on a span
+    /// inside the history that the source keeps. For `too_old`, start at or after
+    /// `detail.earliest_ns`; for `gap`, keep to one side of the gap.
     Ring {
         /// Why the read failed: `cause` names it, and the other fields give the times.
         detail: RingError,

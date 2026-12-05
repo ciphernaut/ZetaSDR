@@ -643,7 +643,7 @@ Other faults read differently. A driver crash reads `soapy worker for <id> died:
 
 Nothing needs restarting. The node respawns the worker: 1 s doubling to 5 s, reset after 60 s alive, and every 5 s while the device is absent. It logs `zeta: soapy worker for <id>: <fault>; waiting for the device` once. When the device is back, it logs `zeta: soapy worker for <id>: back after <n> attempts, <s> s`.
 
-Then it restores the input, the gain and the pin, and relaunches every job that failed with that fault, under its own id. The order is widest first and a scan last; an attached `transcribe` follows its input, and the `watch` re-adopts its decoders. It logs `zeta: source <id>: recovered: pin <c>/<bw> Hz, gain <g> dB, <n> jobs relaunched`. Jobs you stopped stay as they are. So do jobs that failed for their own reason, and jobs that failed in an earlier episode.
+Then it restores the input, the gain and the pin, and relaunches every job that failed with that fault, under its own id. The order is widest first and a scan last; an attached `transcribe` follows its input, and the `watch` re-adopts its decoders. It logs `zeta: source <id>: recovered: pin <c>/<bw> Hz, input ch <ch> <antenna>, gain <g> dB, <n> jobs relaunched`, with only the parts it restored (`gain auto` for automatic gain). Jobs you stopped stay as they are. So do jobs that failed for their own reason, and jobs that failed in an earlier episode.
 
 A healed fault stays in `source list` until recovery has seen the jobs end. That is normally up to one poll (200 ms) after the hello. During that hold a `job_start` is accepted, and its job can fail with the fault and be relaunched under its id.
 
@@ -789,7 +789,7 @@ A signal nobody has named goes up a ladder. Stop at the first rung that answers,
 
 `capture_list` shows the store of stored captures newest first, and `capture_show` one record. `capture_classify` classifies the band a stored capture recorded, so a signal gone before anyone looked can still be asked "what is this?". `capture_delete` removes one; an agent run needs `allow.delete_captures`. The store keeps 256 MB and 7 days by default (`--bursts-keep-mb`, `--bursts-keep-days`), and never expires pinned captures. The page's Explore tab (`view set pane explore`) lists them with What is this, Download and Delete.
 
-When `classify` answers `too_old`, the ring has moved on. The error carries the ring's earliest start in its detail. Ask again on the latest span it still holds, and say so. When it answers `gap`, the span crosses a break where the source lost samples. The detail's `gap_start_ns` and `gap_end_ns` are the last sample before the break and the first after it, so ask again on either side.
+When `classify` answers `too_old`, the ring has moved on. The error carries the ring's earliest start in its detail. Call `classify` again yourself, on the latest span the ring still holds, and say so. When it answers `gap`, the span crosses a break where the source lost samples. The detail's `gap_start_ns` and `gap_end_ns` are the last sample before the break and the first after it, so call it again on either side.
 
 For a "last N seconds" read, check `source_list`'s `ring.run_s` first. It is the length of the newest run with no gap, and N above it will cross one.
 

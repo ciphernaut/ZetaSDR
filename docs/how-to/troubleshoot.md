@@ -40,7 +40,7 @@ explains its faults and how a source heals.
 | `soapy open failed: <last stderr line>` | The driver found the device but could not open it | Read the driver's line. A cause can be another program that holds the device. |
 | `zeta: soapy worker for <id>: <fault>; waiting for the device` | Logged once while the device is absent. The node tries again every 5 s. | Plug the device in. |
 | `zeta: soapy worker for <id>: back after N attempts, N s` | The device is back | Nothing. Recovery follows. |
-| `zeta: source <id>: recovered: pin ..., gain ..., N jobs relaunched` | Recovery restored the pin, the input and the gain, and relaunched the failed jobs under their ids | Nothing. Jobs that you stopped stay stopped. |
+| `zeta: source <id>: recovered: pin ..., input ..., gain ..., N jobs relaunched` | Recovery restored the pin, the input and the gain, and relaunched the failed jobs under their ids | Nothing. Jobs that you stopped stay stopped. |
 | `soapy worker for <id>: no hello in 150 s` | The worker did not report ready in time. A first start that measures every sample depth takes about 70-110 s. | Check the device and its driver. Add `max_rate_hz=N` to the device arguments to skip the measurement. |
 | `soapy worker for <id>: no status for 10 s` | The worker stopped reporting, such as a driver stuck under it. It is killed and respawned. | Nothing, if it recovers. If it repeats, report it with the worker's lines. |
 | `zeta: soapy <id>: samples ran N ms ahead of the clock; stream restarted` | The device delivered samples faster than its rate, so the stream restarted | Nothing for one. More than 5 in 60 s fault the source with the next message. |

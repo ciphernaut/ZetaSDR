@@ -215,3 +215,10 @@ spells it another way, or a live observation made generic.
 | docs/agents/field-craft.md#exploring-an-unknown-signal (the unknown example) | docs/agents/field-craft.md#exploring-an-unknown-signal | dropped: `16 kHz` and `1.0 s`, with the old frequency and distance, which were a live observation and are not quoted here (the public-repository rule); the example now uses invented values in a plausible band, with the same licensee and site placeholders |
 | docs/agents/field-craft.md#working-layer-4 | OPERATING.md#bits_start | merged: the chain, its resampling (`8 samples`, `2000 Hz`, `psk_demod`) and its refusals |
 | docs/agents/field-craft.md#working-layer-4 (three spellings) | OPERATING.md#bits_start | dropped: `symbol_rate_baud <r> needs <4r> Hz; the capture holds <rate> Hz`, `job_context.bits.shift_hz` and `realtime: true`; the note holds them as `needs <n> Hz`, `job_context.bits`'s `shift_hz` and a replay that "loops, paced" |
+
+## Task 19: the recovery log line
+
+| old | new | fate |
+|---|---|---|
+| docs/agents/field-craft.md#a-radio-that-comes-back (the log line) | docs/agents/field-craft.md#a-radio-that-comes-back | dropped: `zeta: source <id>: recovered: pin <c>/<bw> Hz, gain <g> dB, <n> jobs relaunched`, which left out the input part; field craft now quotes the format string of `recover.rs`, with `input ch <ch> <antenna>` and `gain auto` |
+| docs/guide.md#a-radio-that-comes-back (the log line) | docs/agents/field-craft.md#a-radio-that-comes-back | dropped: `zeta: source <id>: recovered: pin <c>/<bw> Hz, gain <g> dB, <n> jobs relaunched`, the same line without its input part; field craft quotes the corrected line |

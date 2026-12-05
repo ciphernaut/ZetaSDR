@@ -109,6 +109,20 @@ fn guide_lists_the_embedded_rows_notes() {
             "no notes line for {id}"
         );
     }
+    // A note of several paragraphs stays inside its row's item: each later paragraph
+    // is indented.
+    let section = &md[rows..at("## Field craft\n")];
+    let body: Vec<&str> = section.lines().skip(3).filter(|l| !l.is_empty()).collect();
+    assert!(
+        body.iter().any(|l| l.starts_with("  ")),
+        "no note has a second paragraph"
+    );
+    for l in body {
+        assert!(
+            l.starts_with("- `") || l.starts_with("  "),
+            "outside an item: {l:?}"
+        );
+    }
 }
 
 #[test]

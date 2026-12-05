@@ -66,7 +66,7 @@ A read of a source's recent samples, its IQ history, cannot be served.
 | `gap` | `start_ns`, `end_ns`, `gap_start_ns`, `gap_end_ns` | The span crosses a gap in the history, from `gap_start_ns` to `gap_end_ns`. Read either side of it. |
 | `empty` | none | The source holds no samples yet. |
 
-**What to do:** read `detail.cause`, then ask for a span inside the history that the source keeps.
+**What to do:** read `detail.cause`, then call the operation again yourself, on a span inside the history that the source keeps. For `too_old`, start at or after `detail.earliest_ns`; for `gap`, keep to one side of the gap.
 
 ### graph
 
