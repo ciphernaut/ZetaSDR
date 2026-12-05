@@ -18,6 +18,8 @@ crates/zeta-dsp/data/signals.json:"description":
 crates/zeta-ext/tests/adsb.rs:,52\.25720,3\.91937,
 # Not coordinates: B210 spur frequencies in MHz, sample rates in Msps.
 docs/how-to/watch-for-radiosondes.md:40[23]\.[0-9]{4}, 40[23]\.[0-9]{4}
+# The same spur list in RECIPES.md before plan 54 moved it to the how-to (history only).
+RECIPES.md:40[23]\.[0-9]{4}, 40[23]\.[0-9]{4}
 TODO.md:40[23]\.[0-9]{4}, 40[23]\.[0-9]{4}
 docs/superpowers/plans/2026-10-18-zetasdr-plan-series.md:40[23]\.[0-9]{4}, 40[23]\.[0-9]{4}
 docs/superpowers/plans/2026-10-18-zetasdr-plan-series.md:1\.0114 Msps
