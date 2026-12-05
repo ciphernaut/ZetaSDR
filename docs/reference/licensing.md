@@ -36,6 +36,11 @@ copyleft licence fails the CI licence check.
 | JetBrains Mono | `themes/terminal`, `themes/vibecoder` | SIL OFL 1.1 |
 | Inter | `themes/vibecoder` | SIL OFL 1.1 |
 
+The catalogue has an origin beyond iNTERCEPT. iNTERCEPT imported its entries from AresValley's
+[Artemis-Database](https://github.com/AresValley/Artemis-Database), which is drawn from the
+[Signal Identification Wiki](https://www.sigidwiki.com). The entries' descriptions are text from
+that wiki, and its contributors keep their copyright. Each entry links to its page there.
+
 ## External handlers
 
 These decoders are GPL programs:

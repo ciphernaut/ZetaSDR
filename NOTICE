@@ -11,6 +11,11 @@ iNTERCEPT signal catalogue
   Licence:   Apache-2.0
   Copyright: Copyright 2025 smittix
   Copied unchanged.
+  Origin:    iNTERCEPT imported its entries from AresValley's Artemis-Database
+             v73 (https://github.com/AresValley/Artemis-Database), which is
+             drawn from the Signal Identification Wiki
+             (https://www.sigidwiki.com). The entries' descriptions are text
+             from that wiki, and its contributors keep their copyright.
 
 Leaflet 1.9.4
   Path:      crates/zeta-ui/web/vendor/leaflet (licence: LICENSE in that directory)

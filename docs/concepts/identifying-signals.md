@@ -30,8 +30,9 @@ others.
 ## Layer 2: the catalogue
 
 Layer 2 adds a catalogue: iNTERCEPT's `signals.json`. It holds 594 known signals under
-Apache-2.0, copied unchanged into `crates/zeta-dsp/data` with its `NOTICE`. The catalogue has two
-roles:
+Apache-2.0, copied unchanged into `crates/zeta-dsp/data` with its `NOTICE`. Its entries come from
+the [Signal Identification Wiki](https://www.sigidwiki.com), through AresValley's
+[Artemis-Database](https://github.com/AresValley/Artemis-Database). The catalogue has two roles:
 
 - as a knowledge provider, `knowledge lookup` returns the signatures whose frequency ranges overlap
   the band;
