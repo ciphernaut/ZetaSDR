@@ -574,16 +574,26 @@ async fn an_attached_job_comes_back_with_its_input() {
             && state(&node, &attached) == Some(JobState::Running)
     })
     .await;
-    // The attached job reads the relaunched input: its transcripts flow again.
-    let stream = node
-        .job_outputs(&attached)
-        .into_iter()
-        .rfind(|(k, _)| *k == StreamKind::Event)
-        .map(|(_, s)| s)
-        .unwrap();
-    let mut rx = node.bus().subscribe(&stream).unwrap();
-    let frame = tokio::time::timeout(Duration::from_secs(3), rx.recv()).await;
-    assert!(matches!(frame, Ok(Ok(_))), "{frame:?}");
+    // The attached job reads the relaunched input: its transcripts flow again. Its output
+    // streams are re-registered by the relaunch, so each attempt reads them afresh.
+    let mut flowing = false;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while !flowing && tokio::time::Instant::now() < deadline {
+        let stream = node
+            .job_outputs(&attached)
+            .into_iter()
+            .rfind(|(k, _)| *k == StreamKind::Event)
+            .map(|(_, s)| s);
+        if let Some(mut rx) = stream.and_then(|s| node.bus().subscribe(&s)) {
+            flowing = matches!(
+                tokio::time::timeout(Duration::from_millis(200), rx.recv()).await,
+                Ok(Ok(_))
+            );
+        } else {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+    assert!(flowing, "the attached job's events never flowed again");
     stop_all(&node).await;
 }
 

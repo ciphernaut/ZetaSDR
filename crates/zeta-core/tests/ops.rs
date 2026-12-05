@@ -4797,6 +4797,24 @@ async fn too_old_carries_the_rings_earliest_ns() {
         .await
         .unwrap();
     src.start();
+    // The file's timestamps begin at 0, so the span below, 5 s before the ring's first
+    // sample, needs the ring to have dropped its first 5 s. Wait for that, so the
+    // subtraction cannot underflow on a loaded host.
+    let source = SourceId("file0".into());
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let earliest = node
+            .ring(&source)
+            .and_then(|r| r.read().unwrap().earliest());
+        if earliest.is_some_and(|t| t.0 >= 5_000_000_000) {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the ring never passed 5 s: {earliest:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
     let mut sel = selection(&node, 100_000_000, 48_000).await;
     let ring_start = sel.span.start_ns.0;
     sel.span = Span {

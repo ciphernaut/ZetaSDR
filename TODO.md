@@ -849,10 +849,6 @@ The deferred half of plan 36.1's link diagnostics (spec 4.6a): the node notices 
 
 Each block takes a whole 2 MiB slot, so a B210's 10 ms blocks fill the 64 MiB ring in about 155 ms at 30.72 Msps; packing several small blocks into one slot (or sizing slots to the block) would buffer the full ring's worth of samples.
 
-## Test: `ops::too_old_carries_the_rings_earliest_ns` flaked once with a subtract overflow
-
-Seen 2026-11-07 during plan 28.1, passed on rerun. Likely a timing assumption between the ring's `earliest_ns` and now.
-
 ## Test: three real-time tests failed once each on a loaded host
 
 Seen 2026-11-14 in full workspace runs with the host's load average between 20 and 30 (other builds running); each passed three single reruns, and none is near the code under change that day:
@@ -1147,7 +1143,7 @@ From the plan's run (spec `docs/superpowers/specs/2026-11-25-choice-follow-throu
 - **`scan_look_on_a_source_with_depths` (`graph_get re-read 2 times in the steady state`):** fixed in plan 49. A job row's overlapping refreshes both read `graph_get`; the page now refreshes one at a time (12 of 12 runs on two CPUs, where the old code failed 6 of 12).
 - **UI suite flakes:** `ribbons_keep_the_newest_strip_clear` failed once.
 - **The whole five-shard suite ran 284 of 284 green on the reviewed tree,** after earlier whole runs each had a flake.
-- **Core tests seen to flake once:** `ops::too_old_carries_the_rings_earliest_ns` (passed 3 of 3 alone), and the choose suite's trial-gives-way test under load; the choose suite's 20 MS/s case peaks at about 1.5 GB and added about 70 s on a two-CPU runner.
+- **Core tests seen to flake once:** the choose suite's trial-gives-way test under load; the choose suite's 20 MS/s case peaks at about 1.5 GB and added about 70 s on a two-CPU runner.
 - **A P25 decoder on what looked like FM voice:** a test watch over a voice band (an identify watch) kept `p25_decode` on a signal that was likely FM voice; a mis-proof or a real P25 user, not looked into.
 - **A choosing watch on a voice band with no plan tries the digital rows on `unknown` voice reads,** `p25_decode` among them, and a P25 false proof on FM voice was seen once live (above). A false proof starts a decoder `via: choose`, which UAT 49.2 would count as a pass: look into it before reading 49.2's result.
 - **A weak real over with no licence and no plan at its centre still answers `cannot_tell`:** layer 1 reads `fm` on 16 of 38 real overs, and the rest answer `fm_demod` only where an FM licence or an FM channel plan holds the centre. The choice was not run end to end on the captures: only layer 1 was swept.
@@ -1195,7 +1191,6 @@ From the plan's run (spec `docs/superpowers/specs/2026-11-28-source-input-select
 - **No node-level gate around a source setting and its record:** `source_set_input` and `source_set_gain` take no node-level gate, so two concurrent calls can write their records in the other order than their port calls; holding the source's lease gate across the call and the write closes it.
 - **A driver that lists no antenna ports refuses an explicit item:** with `channel=` or `antenna=` in the `--source-soapy` item, the open asks the driver to list the channel's ports and refuses when it lists none or the listing fails, even when the port asked for is the one in use; accepting a request that matches the device's current input would cure it.
 - **The UI suite on a loaded host:** with the host at load 20 and over, one run had its longest of three shards killed at the 450 s deadline (`ZETA_UI_DEADLINE_S` is the way round that), and the next lost a shard between scenarios: the route `decode_video_greys_when_the_box_is_too_wide` installs called `fetch` after its page had closed, and the harness ended on `TargetClosedError`. A scenario should take its routes down before it returns.
-- **A flaky test:** `crates/zeta-core/tests/recover.rs`, `an_attached_job_comes_back_with_its_input`, failed once in a run under load, on its single read of `job_outputs`, and passed on every rerun; it wants a poll for the end state (the class `AGENTS.md` names under "Flaky in CI only").
 - **Two transcript lines for one click:** a click in the box writes the page's own result line and the ops stream's generic line on a live node, as `source_measure` does today.
 - **Older settle and timeout tests in `crates/zeta-source-soapy/tests/soapy.rs`** fail under host load at the same rate with and without this plan.
 
