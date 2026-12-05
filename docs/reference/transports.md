@@ -160,5 +160,7 @@ With none of the radio flags, the agent has no context and takes the first free 
 (`free-first`).
 
 The agent is told to use `plan_start` (`zeta plan start`) for a job kind on every channel of a
-channel plan. It is told never to stop or replace jobs the request did not name (`not_allowed`,
-unlocked per run).
+channel plan. Its `plan_start` takes `group` in place of `channels`, and `jobs_stop` takes `group`
+beside `plan`; [Listen to UHF CB with transcription](../how-to/listen-to-uhf-cb-with-transcription.md#start-part-of-the-channel-plan)
+gives the details. It is told never to stop or replace jobs the request did not name
+(`not_allowed`, unlocked per run).

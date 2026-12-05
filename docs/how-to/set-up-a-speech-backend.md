@@ -14,11 +14,11 @@ step as the user that runs `zeta serve`, on the host that serves the node.
 
 1. Clone `local-voice` under that user's home.
 
-   The laptop's copy is `/Projects/local-voice`. Use its remote, or `git clone` from the laptop.
+   Clone it from its remote, or `git clone` from a checkout on another host.
 
    ```bash
    cd ~
-   git clone /Projects/local-voice local-voice      # or the remote URL
+   git clone <other-host>:<local-voice-checkout> local-voice      # or the remote URL
    cd local-voice
    ```
 
@@ -39,11 +39,11 @@ step as the user that runs `zeta serve`, on the host that serves the node.
 3. Copy the Parakeet model directory into `~/local-voice/models/`.
 
    The model directory is git-ignored, so it is not in the clone. Copy
-   `models/parakeet-tdt-0.6b-v2-int8` from the laptop's `/Projects/local-voice/models/`.
+   `models/parakeet-tdt-0.6b-v2-int8` from the `models/` folder of a checkout that has it.
 
    ```bash
    mkdir -p ~/local-voice/models
-   scp -r laptop:/Projects/local-voice/models/parakeet-tdt-0.6b-v2-int8 ~/local-voice/models/
+   scp -r <other-host>:<local-voice-checkout>/models/parakeet-tdt-0.6b-v2-int8 ~/local-voice/models/
    ```
 
 4. Run `bin/voiced` under a user unit.
@@ -84,15 +84,15 @@ step as the user that runs `zeta serve`, on the host that serves the node.
 The node prints `zeta: speech backend: socket:/run/user/UID/voiced.sock` on start. The daemon
 answers `languages` with `error:unknown command`, so the node takes it to speak English only.
 
-### On the field host
+### When the node runs as a service user
 
-There the node runs as the `sdr` user.
+Do the steps as the service user, with the clone in a folder of its home.
 
-| Item | On the field host |
+| Item | For a service user |
 |---|---|
-| The clone | `~sdr/zetasdr/local-voice`, that is, `~/zetasdr/local-voice` when logged in as `sdr` |
-| The unit | `~sdr/.config/systemd/user/voiced.service`, with `ExecStart=%h/zetasdr/local-voice/.venv/bin/python %h/zetasdr/local-voice/bin/voiced` |
-| Linger | `sudo loginctl enable-linger sdr` keeps it running when nobody is logged in |
+| The clone | `<service-home>/<folder>/local-voice` |
+| The unit | `<service-home>/.config/systemd/user/voiced.service`, with `ExecStart=%h/<folder>/local-voice/.venv/bin/python %h/<folder>/local-voice/bin/voiced` |
+| Linger | `sudo loginctl enable-linger <service-user>` keeps it running when nobody is logged in |
 
 ## Run a daemon of your own
 

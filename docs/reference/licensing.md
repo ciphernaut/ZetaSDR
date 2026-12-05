@@ -10,8 +10,9 @@ it for three reasons:
 
 - It is approved by the OSI.
 - It carries an express patent grant, which is useful for DSP and codec code.
-- It can be used from GPL-3 projects. So a GPL-3 program can build on ZetaSDR, where the reverse
-  is not true of GPL-only code.
+- It can be used from GPL-3 projects. So a GPL-3 program
+  <!-- lint: allow may — legal wording kept verbatim -->
+  may build on ZetaSDR, where the reverse is not true of GPL-only code.
 
 Contributions are accepted on the same terms (inbound equals outbound, as section 5 of the
 licence says).

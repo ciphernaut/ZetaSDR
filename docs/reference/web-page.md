@@ -170,6 +170,8 @@ Overlays are pinned to their channel and scroll with it:
 - an `aprs_decode` packet as a ribbon (`VK3ABC > APRS: >hi` on the fixture);
 - any other event as a short ribbon.
 
+A ribbon follows these rules:
+
 - A ribbon is raised a little in from the newest edge (the right unless `time_flow` is `left`),
   and drifts towards the oldest columns.
 - The newest strip (15% of the width, at least 120 px) stays clear. So the fresh signal a ribbon
