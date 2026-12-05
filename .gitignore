@@ -3,7 +3,8 @@
 *.sigmf-data
 !/modes/fixtures/*.sigmf-data
 /scratch
-/.claude/
+/.claude/*
+!/.claude/settings.json
 /crates/zeta-source-soapy-driver/target
 __pycache__/
 /deploy/pi/out/
