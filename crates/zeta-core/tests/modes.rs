@@ -6,7 +6,8 @@ use std::path::Path;
 use zeta_core::graph::NodeId;
 use zeta_core::modes::{
     Access, Container, Decoder, DecoderKind, Family, Identity, InputStream, ModeId, ModeRegistry,
-    ModeState, Role, SubjectWaterfall, parse, policy::HandlerPolicy, template, validate,
+    ModeState, Role, SERVED_BY_HANDLERS, SubjectWaterfall, parse, policy::HandlerPolicy, template,
+    validate,
 };
 use zeta_core::node::{Node, NodeConfig};
 use zeta_core::ops::{ModeDetail, ModeInfo, Op, OpError, OpResult};
@@ -98,12 +99,13 @@ fn embedded_rows_parse_and_validate() {
     assert_eq!(reg.ids(), EMBEDDED);
     for m in reg.all() {
         if !m.has_decoder() {
-            // Only a handler runs it, and none has been probed here.
+            // Only a handler runs it; the embedded handler's entry stands ready until
+            // probed, so the reason says what serves the row.
             assert_eq!(m.state, ModeState::Unavailable, "{}", m.row.id.0);
             assert!(
                 m.reason
                     .as_deref()
-                    .is_some_and(|r| r.starts_with(NO_DECODER_REASON)),
+                    .is_some_and(|r| r.starts_with(SERVED_BY_HANDLERS)),
                 "{}: {:?}",
                 m.row.id.0,
                 m.reason
