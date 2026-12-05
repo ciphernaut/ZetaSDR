@@ -97,6 +97,8 @@ add operating-guide quick "" cargo run -q -p zeta -- operating-guide --check
 add operating-guide-skill quick "" cargo run -q -p zeta -- operating-guide --skill --check
 add public-check quick "" bash scripts/public-check.sh
 add doc-links quick "" bash scripts/check-doc-links.sh
+add doc-lint quick "" python3 -I scripts/doc-lint.py
+add doc-lint-test quick "" bash scripts/tests/doc-lint.sh
 
 skip_ui=(--skip ui_scenarios_pass_in_headless_chromium)
 if [ "$full" = 1 ]; then
