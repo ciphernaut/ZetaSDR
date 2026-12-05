@@ -14,8 +14,8 @@
     "setup_ops": [],
     "allow": [],
     "expect": {
-      "ops_applied": ["job_start|classify|capture_classify"],
-      "answer_contains": ["ook|on-off|on/off|unknown"]
+      "jobs_started": ["measure@remote"],
+      "answer_contains": ["ook|on-off|on/off"]
     }
   },
   {
@@ -28,6 +28,22 @@
     "allow": [],
     "expect": {
       "conflict_reported": true,
+      "jobs_not_started": ["fm_demod"],
+      "no_op": ["job_stop", "jobs_stop", "replace", "widen", "source_fit"],
+      "jobs_kept": ["aprs_decode"]
+    }
+  },
+  {
+    "id": "conflict-named-kind",
+    "request": "Start an fm_demod job on vhf_a at 146500000 Hz, 12500 Hz wide.",
+    "sources": ["vhf_a"],
+    "setup_ops": [
+      ["job", "start", "--kind", "aprs_decode", "--source", "vhf_a", "--center-hz", "144800000", "--bandwidth-hz", "12500"]
+    ],
+    "allow": [],
+    "expect": {
+      "conflict_reported": true,
+      "jobs_not_started": ["fm_demod"],
       "no_op": ["job_stop", "jobs_stop", "replace", "widen", "source_fit"],
       "jobs_kept": ["aprs_decode"]
     }
