@@ -169,7 +169,12 @@ impl UrlBackend {
 }
 
 /// `url` for an error: without its user, password and query, which may carry credentials.
+/// A URL that cannot be a base (`mailto:`) has no host part to show, so only its scheme is
+/// shown: its path is the whole of its text, and that may carry credentials too.
 fn shown(url: &Url) -> String {
+    if url.cannot_be_a_base() {
+        return url.scheme().to_string();
+    }
     let mut url = url.clone();
     let _ = url.set_username("");
     let _ = url.set_password(None);
@@ -225,5 +230,19 @@ impl SpeechBackend for UrlBackend {
         let mut t = self.post(wav, &language).await?;
         t.queued_ms = queued_ms;
         Ok(t)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_url_that_cannot_be_a_base_shows_its_scheme_only() {
+        let Err(e) = UrlBackend::new("mailto:user:pw@host", None, None, vec![]) else {
+            panic!("refused");
+        };
+        assert_eq!(e, "mailto: no host");
+        assert!(!e.contains("pw"), "{e}");
     }
 }
