@@ -34,7 +34,7 @@ The source is held at `current`, and the request does not fit inside that captur
 | `current` | object (Tuning: center_hz, bandwidth_hz) | The capture window that the source holds now. |
 | `options` | list of string | The ways out, in words, such as `choose a band inside current`, `unpin source <id> (source_unpin)` or `retry with replace: [<job>, ...]`. |
 
-**What to do:** read `options`, the ways out that the node offers. Choose a band inside `current`, or another source. Stop a holder (`job_stop`), or name it in `replace`, only when the request names that job or the run allows it. `job_stop` also takes a job you started in this run. Otherwise report the conflict and its holders; the operator decides.
+**What to do:** report the conflict, its holders and `options`; the operator decides. A band inside `current` needs no stop. Use another source only as the request and the radio policy allow. Stop a holder (`job_stop`), or name it in `replace`, only when the request names that job or the run allows it. `job_stop` also takes a job you started in this run.
 
 ### unknown
 
@@ -99,7 +99,7 @@ Any other refusal or failure. `message` says what went wrong.
 |---|---|---|
 | `message` | string | What went wrong, in words. |
 
-**What to do:** read `message` and act on it. Report it to the operator when it names a fault of the node, a source or the host.
+**What to do:** read `message` and act on it. Report it to the operator when it names a fault of the node, a source or the host. A `message` that starts `invalid operation: missing field` names a field the call left out, such as `kind`. Send the call again with that field, as every field is required. Never send a refused call again unchanged.
 
 ### duplicate
 

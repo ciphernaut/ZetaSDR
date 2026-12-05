@@ -4,8 +4,6 @@ This page is the map of the documentation: one line per page, grouped by page ty
 
 Start with the [README](../README.md) and the tutorial. [SUMMARY.md](SUMMARY.md) is the same list as a table of contents.
 
-![Every crate of ZetaSDR and how they depend on each other](diagrams/architecture.svg)
-
 ## Tutorials
 
 - [Your first node](tutorials/first-node.md): run a node on test recordings, decode them and read the results.
@@ -25,8 +23,9 @@ Start with the [README](../README.md) and the tutorial. [SUMMARY.md](SUMMARY.md)
 - [Troubleshoot a node](how-to/troubleshoot.md): the lines and faults a node shows, what each means and what to do.
 - [Connect an MCP client](how-to/connect-an-mcp-client.md): every operation as a tool, and the field guide as a skill.
 - [Write a plugin stage](how-to/write-a-plugin-stage.md): a stage kind as a separate program on the plugin protocol.
+- [Make your own theme](how-to/make-your-own-theme.md): a theme folder from a built-in one.
 - [Build the vocoder](how-to/build-the-vocoder.md): build `zeta-mbe`, the P25 and DMR speech decoder, and what its patents and licence leave to you.
-- [agents/field-craft.md](agents/field-craft.md): the field craft an agent follows; the source of the second half of `OPERATING.md`.
+- [Field craft (the agent's how-to)](agents/field-craft.md): the field craft an agent follows; the source of the second half of `OPERATING.md`.
 
 ## Reference
 
@@ -49,6 +48,7 @@ Start with the [README](../README.md) and the tutorial. [SUMMARY.md](SUMMARY.md)
 - [registers/README.md](../registers/README.md): the queries the node asks a licence register, as data.
 - [sdk/python](../sdk/python/README.md): the Python SDK for a plugin stage; its programs are in [examples/python](../examples/python/README.md).
 - [deploy/README.md](../deploy/README.md): a node as a service, with the Raspberry Pi example in [deploy/pi](../deploy/pi/README.md).
+- [style.md](style.md): the documentation style guide: page types, templates, sentences and words.
 - [uat/pager-span-watch.md](uat/pager-span-watch.md): an acceptance-test handout for the pager span watch, for an outside tester.
 
 ## Concepts
@@ -78,12 +78,12 @@ Start with the [README](../README.md) and the tutorial. [SUMMARY.md](SUMMARY.md)
 - [Decode APRS on 2 m](how-to/decode-aprs-on-2-m.md): stations as subjects, positions on the map.
 - [Track vessels with AIS](how-to/track-vessels-with-ais.md): both AIS channels in one capture.
 - [Sweep a span wider than one capture](how-to/sweep-a-span-with-a-scan.md): a scan wider than one capture window.
-- [Make your own theme](how-to/make-your-own-theme.md): a theme folder from a built-in one.
 
 ## How it is built
 
+![Every crate of ZetaSDR and how they depend on each other](diagrams/architecture.svg)
+
 - [AGENTS.md](../AGENTS.md): working on the code: the gates, one test, the architecture in a page and the repository's rules.
-- [style.md](style.md): the documentation style guide: page types, templates, sentences and words.
 - [diagrams/overview.svg](diagrams/overview.svg): a node, who asks it, what it calls and where its signal comes from (the front page's figure).
 - [diagrams/slide.svg](diagrams/slide.svg): the same in five boxes and large type, for a projector ([PNG](diagrams/slide.png)).
 - [diagrams/mudmap.svg](diagrams/mudmap.svg): what plugs into a node, over which wire and flag; notes in [mudmap.html](diagrams/mudmap.html) (open the file locally).

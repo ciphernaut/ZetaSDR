@@ -283,8 +283,8 @@ directory. That is why steps 10 to 12 send the operations to the node with `ZETA
 
 ## Next
 
-- [Recipes](../how-to/recipes.md): the named job setups, as the operations to send in order.
+- [Recipes](../how-to/recipes.md): a setup for one task, as the operations to send in order.
 - [Replay a stored capture](../how-to/replay-a-stored-capture.md): play a stored capture back through a decoder.
 - [Transports](../reference/transports.md): the full command and API reference.
 - [The test recording outputs](../reference/sources.md#test-recording-outputs): what each job prints on each fixture.
-- [OPERATING.md](../../OPERATING.md): the agent guide, generated from the operation schema by `zeta operating-guide`. `zeta operating-guide --check` fails if the committed file drifts.
+- [OPERATING.md](../../OPERATING.md): the agent guide, generated from the operation schema by `zeta operating-guide`.

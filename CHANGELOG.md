@@ -184,15 +184,16 @@
   proves nothing live (no signature, session, station tally or upload). Its events go to the
   `replay` feed, which no source may be named, carrying `replay` and the recording's own times;
   `packets` writes a packet capture from the first sample. The packet reader of a program job
-  now drains what its decoder wrote before it stopped, which a short burst needs. A node rolled
-  back past this build reads every record that is not a replay.
+  now drains what its decoder wrote before it stopped, which a short burst needs.
+  **Rollback barrier:** A node rolled back past this build reads every record that is not a
+  replay.
 - Send to: `job_start` takes `beside`, a running job of a mode, and starts a sibling on the same
   band and source by another handler, to compare two decoders on one signal or to capture packets
   from a handler that gives them. Nothing is tuned or stopped; both records carry `group`, a
   `job_retune` of either moves the whole group under one gate, `job_stop` stops one, and a
   relaunch never puts two members on one handler. CLI `zeta job start --beside <job> --handler
-  <id>`, which reads the kind and band from the job. A node rolled back past this build resumes
-  no jobs (records carry `group`).
+  <id>`, which reads the kind and band from the job. **Rollback barrier:** A node rolled back
+  past this build resumes no jobs (records carry `group`).
 - Packet capture for Wireshark (phase A): `job_attach` of `packets` writes an APRS job's AX.25
   frames (`LINKTYPE_AX25_KISS`) or a frame row's frames (`LINKTYPE_USER0`) to a pcapng under the
   state directory, each packet with the frame's own time and a comment naming the job, source and

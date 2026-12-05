@@ -30,7 +30,6 @@ can be `zeta ask`, the MCP tools, or a Claude Code session.
 - [Decode APRS on 2 m](decode-aprs-on-2-m.md)
 - [Track vessels with AIS](track-vessels-with-ais.md)
 - [Sweep a span wider than one capture](sweep-a-span-with-a-scan.md)
-- [Make your own theme](make-your-own-theme.md)
 
 ## Conventions
 

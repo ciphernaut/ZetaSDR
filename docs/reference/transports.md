@@ -19,23 +19,23 @@ in-process agent run the same operations. Nothing is exposed without a shared se
 Every request, `/health` included, must carry `Authorization: Bearer <secret>`, else it gets 401.
 [Websocket authentication](#websocket-authentication) gives the exceptions and the websocket form.
 
-| Route | |
+| Route | Meaning |
 |---|---|
 | `GET /health` | The node's health; the next table gives its fields |
-| `POST /op` | apply one operation (`{"op": ...}` JSON) |
-| `GET /schema` | the operation schema |
-| `GET /streams` | live streams |
-| `GET /operating-guide` | the node's agent guide |
-| `GET /stream/{id}` | websocket of one stream; a video stream in `?format=binary` is PNG pictures, `&video=smooth\|sharp\|thumb` (default `smooth`), the newest frame only, `lagged.missed` counting the skipped |
-| `GET /stream/{id}` of a source's feed | every event of every job on the source over one socket; the feed is the `event` stream in `GET /streams` with that `provenance.source` and `job: null` |
-| `GET /streams/{id}/tail?max_frames=N&timeout_ms=T` | the `stream_tail` operation: up to N frames arriving within T ms |
+| `POST /op` | Apply one operation (`{"op": ...}` JSON) |
+| `GET /schema` | The operation schema |
+| `GET /streams` | The live streams |
+| `GET /operating-guide` | The node's agent guide |
+| `GET /stream/{id}` | The websocket of one stream; a video stream in `?format=binary` is PNG pictures, `&video=smooth\|sharp\|thumb` (default `smooth`), the newest frame only, `lagged.missed` counting the skipped |
+| `GET /stream/{id}` of a source's feed | Every event of every job on the source over one socket; the feed is the `event` stream in `GET /streams` with that `provenance.source` and `job: null` |
+| `GET /streams/{id}/tail?max_frames=N&timeout_ms=T` | The `stream_tail` operation: up to N frames arriving within T ms |
 
 | `GET /health` field | Meaning |
 |---|---|
-| status, version | The node's status and version |
+| `status`, `version` | The node's status and version |
 | `build` | The build the node runs: `ZETA_BUILD_ID` if set, else version plus the executable's modification time. The web page reloads itself when it changes or the uptime goes backwards. |
-| uptime | The node's uptime |
-| websocket connections | The open websocket connections |
+| `uptime_s` | The node's uptime, in seconds |
+| `ws_connections` | The open websocket connections |
 | `stages_running` | The stages running |
 | `ws_dropped_slow` | Since start: sockets closed for a slow reader |
 | `ws_credit_skipped` | Since start: binary frames skipped for want of credit |

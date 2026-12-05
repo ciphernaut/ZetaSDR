@@ -31,11 +31,11 @@ Pull requests open after 1.0.0. Until then the process above is the whole proces
 
 ## Becoming a maintainer
 
-There is no fixed route yet. A contributor first sends several adopted gists, and later pull
-requests. Their work shows that they understand the design and the project's rules. Those rules are one
-unit per field, unknown reported as unknown, and the operator's ownership of jobs. The maintainer can then
-invite them to review, and then to merge. Maintainers are added by the existing maintainer, in a
-public note in this file.
+There is no fixed route yet. The maintainer can invite a contributor to review, and then to merge,
+once their work shows that they understand the design and the project's rules. That work is several
+adopted gists, and later pull requests. Those rules are one unit per field, unknown reported as
+unknown, and the operator's ownership of jobs. Maintainers are added by the existing maintainer, in
+a public note in this file.
 
 ## If the maintainer is unavailable
 

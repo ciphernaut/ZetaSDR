@@ -5,7 +5,9 @@
 # and untracked files) and runs, for each touched crate under crates/: its tests (with
 # the test-* features its test targets require, the `ui` suite excluded), fmt and
 # clippy. Always the quick checks: operating-guide (both), the generated modes and
-# errors pages, public-check, doc links.
+# errors pages, public-check, doc links. A change under docs/diagrams/ adds the diagrams'
+# check and their render check in Chromium; the render check is skipped, with the
+# reason printed, when uv or Playwright's Chromium is missing (it is not a CI gate).
 #
 #   --dry-run     print the plan, one command per line, and exit
 #   --ui a,b      when the page changed, run only those UI scenarios (names with or
@@ -13,7 +15,7 @@
 #   --full        what CI runs, the whole UI suite included; refuses unless
 #                 ZETA_FULL_GATES=1 (the end of a plan-sized feature, or the operator asks)
 #
-# Output: `PASS <gate>`, `FAIL <gate> (log: <path>)`, `SKIPPED <gate>`; a failed test
+# Output: `PASS <gate>`, `FAIL <gate> (log: <path>)`, `SKIPPED <gate> (<reason>)`; a failed test
 # gate is rerun once alone (`FLAKY` if the rerun passes). Logs: target/gates/ (or
 # $CARGO_TARGET_DIR/gates). Exit 1 on any FAIL.
 #
@@ -105,6 +107,15 @@ add doc-links quick "" bash scripts/check-doc-links.sh
 add doc-lint quick "" python3 -I scripts/doc-lint.py --strict
 add doc-lint-test quick "" bash scripts/tests/doc-lint.sh
 if [ "$full" = 1 ] || [ "$diagrams" = 1 ]; then add diagrams quick "" python3 docs/diagrams/build.py --check; fi
+# The render check needs uv and Playwright's Chromium; without them it prints why and passes
+# as SKIPPED. CI does not run it.
+# shellcheck disable=SC2016
+render_check='if ! command -v uv >/dev/null 2>&1; then echo "gate skipped: uv not found"; exit 0; fi
+if ! ls -d "${PLAYWRIGHT_BROWSERS_PATH:-$HOME/.cache/ms-playwright}"/chromium* >/dev/null 2>&1; then
+  echo "gate skipped: no Chromium for Playwright (uv run --with playwright python -m playwright install chromium)"; exit 0
+fi
+uv run --quiet docs/diagrams/render_check.py docs/diagrams/*.svg'
+if [ "$diagrams" = 1 ]; then add diagrams-render quick "" bash -c "$render_check"; fi
 
 skip_ui=(--skip ui_scenarios_pass_in_headless_chromium)
 if [ "$full" = 1 ]; then
@@ -165,8 +176,8 @@ for i in "${!names[@]}"; do
   n=${names[$i]}
   log="$logdir/${n//[^A-Za-z0-9._-]/_}.log"
   if run_one "$i" "$log"; then
-    if grep -q 'ui e2e skipped:' "$log"; then
-      echo "SKIPPED $n ($(grep -m1 'ui e2e skipped:' "$log"))"
+    if grep -q -E 'ui e2e skipped:|gate skipped:' "$log"; then
+      echo "SKIPPED $n ($(grep -m1 -E 'ui e2e skipped:|gate skipped:' "$log"))"
     else
       echo "PASS $n"
     fi

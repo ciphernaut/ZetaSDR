@@ -77,7 +77,7 @@ map: the Origins button.
 
 ## Keep the bursts
 
-The burst store keeps 256 MB and 7 days by default. `--bursts-keep-mb` and `--bursts-keep-days`
+The burst store keeps 256 MiB and 7 days by default. `--bursts-keep-mb` and `--bursts-keep-days`
 change that. Pinned stored captures are kept. A watch with `on_unknown: capture` fills the store by
 itself.
 

@@ -41,8 +41,7 @@ def run_all(out: pathlib.Path) -> None:
 
 def slide_png(svg: pathlib.Path, png: pathlib.Path) -> str:
     if not shutil.which("uv"):
-        png.unlink(missing_ok=True)
-        return "uv not found: slide.png removed"
+        return "uv not found: slide.png left as it is"
     r = subprocess.run(["uv", "run", "--quiet", "--with", "playwright", "python", "-I", "-c", PNG_SCRIPT, str(svg), str(png)],
                        capture_output=True, text=True)
     if r.returncode:

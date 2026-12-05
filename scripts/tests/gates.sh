@@ -36,6 +36,14 @@ has docs-links "PLAN doc-links: bash scripts/check-doc-links.sh"
 lacks docs-no-test "cargo test"
 lacks docs-no-clippy "cargo clippy"
 lacks docs-no-fmt "cargo fmt"
+lacks docs-no-render "diagrams-render"
+
+# a diagram change adds the diagrams' check and their render check.
+plan 'docs/diagrams/overview.py'
+has diagrams-check "PLAN diagrams: python3 docs/diagrams/build.py --check"
+has diagrams-render "PLAN diagrams-render: bash -c"
+has diagrams-render-cmd "render_check.py"
+has diagrams-render-skip "gate skipped: uv not found"
 
 # a core change with a page change: tests with features, fmt, clippy; no scenario without --ui.
 plan 'crates/zeta-core/src/node/mod.rs
@@ -88,6 +96,7 @@ out=$(ZETA_FULL_GATES=1 bash "$gates" --full --dry-run 2>&1); rc=$?
 has full-clippy "cargo clippy --workspace --all-targets --all-features -- -D warnings"
 has full-test "cargo test --workspace --no-fail-fast -- --skip ui_scenarios_pass_in_headless_chromium"
 has full-ui "PLAN ui-full: cargo test -p zeta --test ui -- --nocapture"
+lacks full-no-render "diagrams-render"
 
 # Bad arguments.
 out=$(bash "$gates" --nope 2>&1); rc=$?

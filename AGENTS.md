@@ -18,8 +18,8 @@ The toolchain is pinned in `rust-toolchain.toml` (1.97). Install `rustfmt` and `
 
 Before landing, run `scripts/gates.sh`. It plans only the touched crates' tests (with the
 features their targets need), fmt and clippy. It adds the quick checks: the operating guide, the
-public check, the doc links and the doc lint. `--dry-run` shows the plan; `--ui a,b` runs the page scenarios a
-change touches, and none without it. Per fix, run only its test and its neighbours.
+public check, the doc links and the doc lint. `--dry-run` shows the plan; `--ui a,b` runs the page
+scenarios a change touches, and none without it. Per fix, run only its test and its neighbours.
 
 The whole workspace and UI suites are for the end of a plan-sized feature, or when the
 operator asks: `ZETA_FULL_GATES=1 scripts/gates.sh --full`. A project hook

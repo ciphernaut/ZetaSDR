@@ -4,6 +4,8 @@
 
 From the operator, 2026-12-05: the docs feel "vibe coded"; make them polished and professional. Spec `docs/superpowers/specs/2026-12-05-docs-cleanup-design.md`, plan `docs/superpowers/plans/2026-12-05-docs-cleanup.md`. Diátaxis layout read on GitHub (mdBook later, `SUMMARY.md` ready), STE-lite style, a glossary, the missing pages, eight concept diagrams in one style, a doc lint, and a before/after agent check on the generated guide. Rulings: one run, one landing; fail forward. Later: approach B, an mdBook site (the node could serve it at `/docs`).
 
+- Move the explanation sections of scan-a-span, transcribe-a-channel and run-a-second-decoder into concepts; merge the two span pages (scan-a-span and sweep-a-span-with-a-scan overlap). From the final review: scan-a-span is 243 lines, and transcribe-a-channel holds "The speech chain".
+
 ## Alternative handlers for a mode (plans 42 to 47)
 
 From the operator, 2026-11-20 and 2026-11-21. Spec: `docs/superpowers/specs/2026-11-21-alternative-handlers-design.md`. A mode may be decoded by several handlers (its row's own decoder, or a program a handler file describes, OnAir first), a policy picks one, and Send to runs another beside a running job with their subjects merged and marked.

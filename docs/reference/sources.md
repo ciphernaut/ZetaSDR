@@ -64,8 +64,9 @@ The driver runs in a `zeta soapy-worker` child that the node spawns (the same ex
 
 - A driver crash or a pulled cable faults the source and never ends the node. `source list` shows
   `fault`, and jobs on the source fail with `source <id>: <fault>`.
-- The node respawns the worker. When the device is back, the node restores the gain and the pin.
-  It relaunches the jobs that failed with the fault, the `watch` and its decoders included.
+- The node respawns the worker. When the device is back, the node restores the input, the gain
+  and the pin. It relaunches the jobs that failed with the fault, the `watch` and its decoders
+  included.
 - `source list` shows the child as `worker`: `pid`, `restarts`, `since_ns`, `transport`,
   `transport_dropped`, `starting`, `attachment`, `link_measure`.
 - The transport's `format` is `cf32`, or `sc16` from a device whose samples are 16-bit, which the

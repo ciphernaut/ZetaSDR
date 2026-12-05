@@ -39,12 +39,16 @@ names `onair` picks it once the wrapper is ready.
 1. Start OnAir beside a running job of the mode. This leaves the radio where it is.
 
    ```json
-   {"op":"job_start","beside":"<job id>","handler":"onair"}
+   {"op":"job_start","kind":"aprs_decode","source":"<source>","center_hz":144800000,"bandwidth_hz":12500,"deviation_hz":null,"sideband":null,"dwell_ms":null,"average":null,"bits":null,"method":null,"bin_hz":null,"audio_policy":null,"speech_level":null,"dwell_scale":null,"elastic":false,"replace":[],"handler":"onair","needs":[],"beside":"<job id>","choose":null}
    ```
+
+   `kind`, `source`, `center_hz` and `bandwidth_hz` must equal the running job's (here an APRS
+   job): read them from its record's `tuning` in `job_list`. The op sends every field.
 
 2. Read the two jobs as in [Compare two decoders](compare-two-decoders.md).
 
-On the CLI: `zeta job start --beside <job id> --handler onair`.
+On the CLI: `zeta job start --beside <job id> --handler onair`. Only the CLI's `--beside` fills in
+the kind, source and band from the job.
 
 To start OnAir on its own band instead, name it in a full `job_start`:
 `{"op":"job_start","kind":"pocsag_decode", ... ,"handler":"onair"}`. The other fields are as in

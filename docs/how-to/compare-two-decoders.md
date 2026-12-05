@@ -13,13 +13,17 @@ This page runs two handlers of one mode on one band, side by side.
 
 ## Steps
 
-1. Start the sibling beside the running job. It takes the job kind, source and band from that job.
+1. Start the sibling beside the running job, with that job's kind, source and band.
 
    ```json
-   {"op":"job_start","beside":"<job id>","handler":"onair"}
+   {"op":"job_start","kind":"adsb_decode","source":"<source>","center_hz":1090000000,"bandwidth_hz":2400000,"deviation_hz":null,"sideband":null,"dwell_ms":null,"average":null,"bits":null,"method":null,"bin_hz":null,"audio_policy":null,"speech_level":null,"dwell_scale":null,"elastic":false,"replace":[],"handler":"onair","needs":[],"beside":"<job id>","choose":null}
    ```
 
-   Nothing is retuned or stopped. On the CLI: `zeta job start --beside <job id> --handler onair [--needs packet]`.
+   `kind`, `source`, `center_hz` and `bandwidth_hz` must equal the running job's: read them from its
+   record's `tuning` in `job_list`. The op sends every field. Only the CLI's `--beside` fills these
+   four in from the job. Nothing is retuned or stopped.
+
+   On the CLI: `zeta job start --beside <job id> --handler onair [--needs packet]`.
    On the page: the job's menu, **Send to** and the handler's name. Handlers that cannot run are
    greyed, with their reason.
 

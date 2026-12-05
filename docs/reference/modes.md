@@ -74,7 +74,7 @@ Bluetooth Low Energy advertising (LE 1M PHY, GFSK), decoded by OnAir's receiver 
 
 Each event is a good advertising packet naming a device. `mac` is the advertiser's address, or the scanner's for a scan or connection request, in lower-case hex without separators. `name` is the packet's own name, null when it has none: a device names itself in some of its packets only. `rssi_db` is the packet's level in dB below full scale, not calibrated.
 
-Advertising only: connections are not followed and nothing is decrypted. The packets go to a packet capture: the access address, the dewhitened PDU and its CRC (link type 251). An extended advertisement, which names no device, is among them. Ranges and bands: the advertising channels and the 2400 to 2483.5 MHz ISM band are the Bluetooth Core Specification's. Identify and classify try the row anywhere in that band, and a job started by hand runs anywhere.
+Advertising only: connections are not followed and nothing is decrypted. The packets go to a packet file: the access address, the dewhitened PDU and its CRC (link type 251). An extended advertisement, which names no device, is among them. Ranges and bands: the advertising channels and the 2400 to 2483.5 MHz ISM band are the Bluetooth Core Specification's. Identify and classify try the row anywhere in that band, and a job started by hand runs anywhere.
 
 ### dfm_decode
 
@@ -116,7 +116,7 @@ An event comes at first lock (or after 2 s), then when a member changes and at l
 
 The job's band is passed to the wrapper as `--width`, and what lies outside it is filtered off before the receiver. OnAir cannot bound its symbol rate search, so the carrier it can take has a symbol rate of at most the band's width. Give a band that holds the whole carrier: a wider carrier is narrowed and does not lock. The handler takes 10 MHz of IQ. For MPE and ULE, 4 MHz is enough. DVB-S2X beyond OnAir's own is not decoded.
 
-GSE is read from the DVB-S2 frames, and MPE and ULE from the transport stream. Each whole IP datagram goes to a packet capture as it is (link type 101). A transport stream with no IP is decoded and dropped (no service list). Encrypted payloads are given as received, and nothing is decrypted. OnAir prints one line on stderr that its GPU decoder is switched off. That is expected: the wrapper runs the decoders on the CPU.
+GSE is read from the DVB-S2 frames, and MPE and ULE from the transport stream. Each whole IP datagram goes to a packet file as it is (link type 101). A transport stream with no IP is decoded and dropped (no service list). Encrypted payloads are given as received, and nothing is decrypted. OnAir prints one line on stderr that its GPU decoder is switched off. That is expected: the wrapper runs the decoders on the CPU.
 
 Ranges and bands: none. DVB-S and DVB-S2 (ETSI EN 300 421 and EN 302 307) are carried on a dish's intermediate frequency. The operator's LNB and radio decide it, so no radio-frequency range is given. A job started by hand runs anywhere.
 
@@ -174,7 +174,7 @@ GSM-R base stations (GSM for railways, 3GPP GSM), decoded by OnAir's receiver th
 
 Each event is a cell, first when it is read and again when a member changes. Its members are `freq_hz`, `arfcn`, `bsic`, `mcc`, `mnc`, `lac`, `cell_id` and `snr_db`. `snr_db` and a measured `freq_hz` change without a new event. `freq_hz` is the carrier as measured, off the raster. `arfcn` is set when the carrier is on the raster of GSM 850, 900, DCS 1800 or PCS 1900. `bsic` is NCC times 8 plus BCC.
 
-`mcc`, `mnc`, `lac` and `cell_id` come from System Information 3 or 4, and are null until read. The receiver decodes a stretch of 2.2 s at a time, so an event comes up to one stretch after the signal. Paging and access blocks are counted and not published; traffic is not decoded. Each BCCH block goes to a packet capture as GSMTAP (type 1, Um) in IPv4 and UDP to port 4729 (link type 101).
+`mcc`, `mnc`, `lac` and `cell_id` come from System Information 3 or 4, and are null until read. The receiver decodes a stretch of 2.2 s at a time, so an event comes up to one stretch after the signal. Paging and access blocks are counted and not published; traffic is not decoded. Each BCCH block goes to a packet file as GSMTAP (type 1, Um) in IPv4 and UDP to port 4729 (link type 101).
 
 Ranges and bands: GSM-R's downlink at 921-925 MHz is 3GPP TS 45.005's R-GSM, the railway band with its uplink at 876-880 MHz. Other railway allocations exist. The receiver reads any GSM 850, 900, 1800 or 1900 MHz carrier, and a job started by hand runs anywhere. The scene the check uses has two cells 1.6 MHz apart, so its centre is 923.0 MHz.
 
@@ -205,7 +205,7 @@ LoRaWAN, decoded by OnAir's receiver through the onair-rx handler. The row has n
 
 Each event is a frame with a good CRC, or a downlink that OnAir reads as LoRaWAN. `devaddr` is eight lower-case hex digits on a data frame; a join request has none, and its EUIs are in `hex`. `hex` is the PHY payload as OnAir's bus spells it, upper-case byte pairs separated by spaces. `kind` is always `lorawan`, and `modulation` is `lora` or `fsk`. `sf` is the spreading factor, 0 for an FSK frame. `snr_db` is in the LoRa bandwidth, and `freq_hz` is the channel's centre.
 
-Nothing is decrypted and no MIC is checked. The PHY payloads go to a packet capture behind a LoRaTap header (link type 270). Ranges and bands: the regional plans OnAir decodes are EU868, US915, AU915, AS923-1 to 4 and EU433. Their ranges, 433.05 to 434.79, 863 to 870 and 902 to 928 MHz, are the LoRa Alliance's Regional Parameters (RP002). The channels are 125, 250 and 500 kHz wide, so a job can be as narrow as one 125 kHz channel. A regional plan the receiver does not carry (IN865, KR920) is not decoded.
+Nothing is decrypted and no MIC is checked. The PHY payloads go to a packet file behind a LoRaTap header (link type 270). Ranges and bands: the regional plans OnAir decodes are EU868, US915, AU915, AS923-1 to 4 and EU433. Their ranges, 433.05 to 434.79, 863 to 870 and 902 to 928 MHz, are the LoRa Alliance's Regional Parameters (RP002). The channels are 125, 250 and 500 kHz wide, so a job can be as narrow as one 125 kHz channel. A regional plan the receiver does not carry (IN865, KR920) is not decoded.
 
 ### lte_decode
 
@@ -219,7 +219,7 @@ LTE base stations (E-UTRA downlink), decoded by OnAir's receiver through the ona
 
 Each event is a cell, first when it is found and again when a member changes. `freq_hz` is the raster frequency: the nearest channel of TS 36.101's table, else the 100 kHz grid. `pci` is the physical cell id; a cell whose MIB is not read yet has `freq_hz` and `pci` only. `bandwidth_hz` is the MIB's, and `mcc` and `mnc` are numbers. `tac` and `cell_id` come once SIB1 is read. `sibs` lists the SIB numbers decoded so far, and the event also has `snr_db`.
 
-The handler takes 20 MHz of IQ, OnAir's usual. It holds a carrier of any width whole, so a 20 MHz cell's system information is read as well as a 5 MHz one's. A 5 MHz cell needs 4.6 MHz of input at the least, and a job on a narrower band is resampled up to 20 MHz. Each system information message goes to a packet capture as GSMTAP (type 13, LTE RRC) in IPv4 and UDP to port 4729 (link type 101).
+The handler takes 20 MHz of IQ, OnAir's usual. It holds a carrier of any width whole, so a 20 MHz cell's system information is read as well as a 5 MHz one's. A 5 MHz cell needs 4.6 MHz of input at the least, and a job on a narrower band is resampled up to 20 MHz. Each system information message goes to a packet file as GSMTAP (type 13, LTE RRC) in IPv4 and UDP to port 4729 (link type 101).
 
 Ranges and bands: the spans are downlinks of E-UTRA operating bands in 3GPP TS 36.101 (Table 5.5-1), across regions, with neighbouring bands merged. They are 460-470 MHz (bands 31, 72, 73), 617-652 MHz (71) and 728-821 MHz (12, 13, 14, 17, 20, 28). Then 852-894 MHz (5, 18, 19, 26, 27), 925-960 MHz (8) and 1452-1559 MHz (11, 21, 24, 32). Then 1805-1995 MHz (2, 3, 25, 33, 35, 36, 37, 39), 2010-2025 MHz (34) and 2110-2200 MHz (1, 4, 10, 23, 65, 66). Then 2300-2400 MHz (30, 40), 2496-2690 MHz (7, 38, 41) and 3400-3800 MHz (22, 42, 43, 48). Carriers are 1.4 to 20 MHz wide.
 
@@ -315,7 +315,7 @@ TETRA base stations (ETSI EN 300 392, voice plus data), decoded by OnAir's recei
 
 Each event is a cell, first when it is read and again when a member of it changes. A measured value (`snr_db`, `freq_hz` as measured, or the network time's value) changes without a new event. `freq_hz` is the main carrier the cell announces, else the carrier as measured. `mcc` and `mnc` are numbers, so a leading zero is lost; `colour_code` comes from the synchronisation burst. `la` is the location area, and `network_time` is OnAir's text of the network time, when the neighbour broadcast carries one. `neighbours` counts the neighbour cells the cell has broadcast, and the event also has `snr_db`.
 
-The receiver decodes a stretch of 2.3 s at a time, so an event comes up to one stretch after the signal. Nothing addressed to a terminal is decoded. Encrypted signalling is given as received, and no key is loaded. Each synchronisation burst and signalling block goes to a packet capture as GSMTAP (type 5, TETRA I1). It travels in IPv4 and UDP to port 4729 (link type 101).
+The receiver decodes a stretch of 2.3 s at a time, so an event comes up to one stretch after the signal. Nothing addressed to a terminal is decoded. Encrypted signalling is given as received, and no key is loaded. Each synchronisation burst and signalling block goes to a packet file as GSMTAP (type 5, TETRA I1). It travels in IPv4 and UDP to port 4729 (link type 101).
 
 Ranges and bands: the TETRA bands 380-400, 410-430, 450-470, 870-876 and 915-921 MHz are those of ETSI's TETRA standards (EN 300 392 series), across regions. Carriers are 25 kHz wide, so a job can be as narrow as 25 kHz of the 2 MHz the handler reads.
 
@@ -331,7 +331,7 @@ Thread frames on IEEE 802.15.4, decoded by OnAir's receiver (the Zigbee receiver
 
 Each event is a frame whose check sequence passed. It has `frame_type`, `seq` and `pan` (4 hex digits). `src` and `dst` are 4 hex digits for a short address and 16 for an extended one, and null on a frame with none. `secured` says the link layer is secured: MAC security, or an AES-CCM level OnAir says is encrypted. `kind` is OnAir's own sentence for what the frame is: opaque text, not a vocabulary. Examples are a beacon with its network name, an encrypted data frame, and a 6LoWPAN IPHC frame with its MLE command.
 
-Thread has no Zigbee network layer, so there is no `nwk_src` or `nwk_dst`. Nothing is decrypted and no key is loaded. Each PSDU with its FCS goes to a packet capture (link type 195). Ranges and bands: Thread runs on IEEE 802.15.4's 2.4 GHz channels 11 to 26 only (2405 MHz plus 5 MHz a channel, 2 MHz wide). These are also OnAir's Thread tuning. Identify and classify try the row inside 2400 to 2483.5 MHz.
+Thread has no Zigbee network layer, so there is no `nwk_src` or `nwk_dst`. Nothing is decrypted and no key is loaded. Each PSDU with its FCS goes to a packet file (link type 195). Ranges and bands: Thread runs on IEEE 802.15.4's 2.4 GHz channels 11 to 26 only (2405 MHz plus 5 MHz a channel, 2 MHz wide). These are also OnAir's Thread tuning. Identify and classify try the row inside 2400 to 2483.5 MHz.
 
 ### vdl2_decode
 
@@ -382,7 +382,7 @@ Wi-Fi access points (IEEE 802.11), decoded by OnAir's receiver through the onair
 
 An event is a beacon, a probe response or a FILS discovery frame: the frames an access point is read from. It has `frame_type`, `bssid` (12 hex digits), `ssid` (null for a hidden network), `freq_hz` and `len`. `channel` is the beacon's own channel element, else the radiotap frequency's. `security` is OnAir's word: `Open`, `WEP`, `WPA`, `WPA2`, `WPA2/WPA3`, `WPA3`, `OWE (Enhanced Open)`, or an enterprise one with `-Enterprise`. It is null on a FILS discovery frame, which has none. There is no data rate: OnAir's radiotap header has none, so the rate a frame was received at is not known.
 
-Every frame whose FCS passed, data frames too, goes to a packet capture: a radiotap header and the 802.11 frame (link type 127). Nothing is decrypted. Ranges and bands: the 2.4, 5 and 6 GHz bands (2400-2483.5, 5150-5895 and 5925-7125 MHz) are IEEE 802.11's, across regions. A 20 MHz channel is the narrowest an 802.11 receiver reads. Only the 2.4 GHz scene has a test signal, so the 5 and 6 GHz paths (OFDM, several channels in a wide input) are untested.
+Every frame whose FCS passed, data frames too, goes to a packet file: a radiotap header and the 802.11 frame (link type 127). Nothing is decrypted. Ranges and bands: the 2.4, 5 and 6 GHz bands (2400-2483.5, 5150-5895 and 5925-7125 MHz) are IEEE 802.11's, across regions. A 20 MHz channel is the narrowest an 802.11 receiver reads. Only the 2.4 GHz scene has a test signal, so the 5 and 6 GHz paths (OFDM, several channels in a wide input) are untested.
 
 ### wisun_decode
 
@@ -396,7 +396,7 @@ Wi-SUN FAN (IEEE 802.15.4g SUN FSK), decoded by OnAir's receiver through the ona
 
 Each event is a frame whose FCS passed. `frame_type` is a Wi-SUN frame type such as `pan_advert`, `pan_config`, `eapol`, `data` or `ack`, else the MAC's. It also has `seq`, `pan` (4 hex digits) and `len`. `src` and `dst` are 16 hex digits (the EUI-64), or 4 for a short address; a broadcast has no `dst`. `freq_hz` (the channel's centre) and `rate_bps` (50000, 100000 or 150000) are read from the receiver's own frame log. They are null where it has not yet got the frame.
 
-Bit rates of 200 and 300 kbit/s (600 kHz channels) are not demodulated. PAN configurations and data frames stay encrypted: no key is loaded. The MPDUs, without their FCS, go to a packet capture (link type 230). Ranges and bands: the spans are the Wi-SUN FAN PHY band plans as OnAir carries them, across regions. They are 470-510 MHz (CN470), 779-787 (CN779), 863-876 (EU), 902-928 (NA, ANZ, JP, KR and the rest) and 2400-2483.5 (the worldwide 2.4 GHz plan). Channels are 100 to 600 kHz wide, and the narrowest the table carries is 100 kHz.
+Bit rates of 200 and 300 kbit/s (600 kHz channels) are not demodulated. PAN configurations and data frames stay encrypted: no key is loaded. The MPDUs, without their FCS, go to a packet file (link type 230). Ranges and bands: the spans are the Wi-SUN FAN PHY band plans as OnAir carries them, across regions. They are 470-510 MHz (CN470), 779-787 (CN779), 863-876 (EU), 902-928 (NA, ANZ, JP, KR and the rest) and 2400-2483.5 (the worldwide 2.4 GHz plan). Channels are 100 to 600 kHz wide, and the narrowest the table carries is 100 kHz.
 
 ### zigbee_decode
 
@@ -410,7 +410,7 @@ Zigbee frames on IEEE 802.15.4, decoded by OnAir's receiver through the onair-rx
 
 Each event is a frame whose check sequence passed. `frame_type` is `beacon`, `data`, `ack`, `command`, or OnAir's names for the 2015 types. It also has `seq` and `pan` (4 hex digits). `src` and `dst` are 4 hex digits for a short address and 16 for an extended one. They are null on a frame with none, such as an ack. `nwk_src` and `nwk_dst` are set when the Zigbee network header is in the clear.
 
-`secured` says the MAC, NWK or APS layer is secured. Nothing is decrypted and no key is loaded. Each PSDU with its FCS goes to a packet capture (link type 195).
+`secured` says the MAC, NWK or APS layer is secured. Nothing is decrypted and no key is loaded. Each PSDU with its FCS goes to a packet file (link type 195).
 
 Ranges and bands: the sixteen 2.4 GHz channels 11 to 26 (2405 MHz plus 5 MHz a channel) are IEEE 802.15.4's channel page 0. Each is 2 MHz wide. The sub-GHz ranges (868-868.6 MHz, 902-928 MHz) are its BPSK PHY's channels 0 to 10. The sub-GHz BPSK PHY has no test signal and is untested, so the row's check proves the 2.4 GHz PHY only.
 
@@ -426,7 +426,7 @@ Z-Wave frames (ITU-T G.9959), decoded by OnAir's receiver through the onair-rx h
 
 Each event is a frame. `home_id` is 8 hex digits, the network. `src` and `dst` are node ids as integers; 255 is the broadcast, and a multicast has no `dst`. `frame_type` is `singlecast`, `multicast`, `ack` or `routed`, and `rate_bps` is 9600, 40000 or 100000. `secured` marks an S0 or S2 payload, which stays encrypted; the event also has `freq_hz` and `len`. OnAir's packet carries the data rate and not the channel, so `freq_hz` is inferred from the region and the rate.
 
-`freq_hz` is null where the band holds two channels of one rate (Japan, Korea). Nothing is decrypted. The MPDUs go to a packet capture: a byte for the data rate, then the frame. OnAir writes them as link type 148 (USER1), which the node names for Mode S, so the entry remaps them. The node's captures carry Z-Wave as USER2 (149). For that type, Wireshark needs its DLT_USER table pointed at OnAir's Z-Wave dissector (`onair-rx --lua`).
+`freq_hz` is null where the band holds two channels of one rate (Japan, Korea). Nothing is decrypted. The MPDUs go to a packet file: a byte for the data rate, then the frame. OnAir writes them as link type 148 (USER1), which the node names for Mode S, so the entry remaps them. The node's captures carry Z-Wave as USER2 (149). For that type, Wireshark needs its DLT_USER table pointed at OnAir's Z-Wave dissector (`onair-rx --lua`).
 
 Ranges and bands: the regions are EU, US, ANZ, HK, IN, RU, CN, IL, JP and KR. Their ranges, 865 to 870 and 908 to 927 MHz, are the channel tables of the ITU-T G.9959 regional frequencies as OnAir carries them. The channels at 9.6, 40 and 100 kbit/s fit a 100 kHz band.
 

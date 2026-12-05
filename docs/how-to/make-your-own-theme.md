@@ -1,7 +1,5 @@
 # Make your own theme
 
-Verified: test captures only
-
 This page makes your own theme for the web page from a built-in one.
 
 [Themes](../reference/themes.md) gives the folder format and every hook.

@@ -156,7 +156,7 @@ on a fate whose first word is `dropped`, so these rows read "dropped, generalise
 
 | old | new | fate |
 |---|---|---|
-| RECIPES.md#radiosonde-watch-400-406-mhz (214-216, the carrier the watch keeps seeing) | docs/how-to/watch-for-radiosondes.md#troubleshooting | dropped, generalised: live observation. The utility's name, "404.025 MHz", the emission designator and the signature id `404.025-beacon` are gone; the page says a fixed telemetry carrier in the sonde band, to check in the register and accept as a signature (`signatures.json`) |
+| RECIPES.md#radiosonde-watch-400-406-mhz (214-216, the carrier the watch keeps seeing) | docs/how-to/watch-for-radiosondes.md#troubleshooting | dropped, generalised: live observation. The utility's name, the carrier's frequency, the emission designator and its signature id are gone; the page says a fixed telemetry carrier in the sonde band, to check in the register and accept as a signature (`signatures.json`) |
 | RECIPES.md#radiosonde-watch-400-406-mhz (191, the dated flight) | docs/how-to/watch-for-radiosondes.md#why-pre-place-the-decoder | dropped, generalised: live observation. The flight's date is gone; 401 500 250 Hz stays as an illustrative example, with SondeHub named as the source of the current flight's frequency |
 | RECIPES.md#radiosonde-watch-400-406-mhz (161, the launch site) | docs/how-to/watch-for-radiosondes.md#before-you-start | dropped, generalised: live observation. The launch site's name is gone; the page says "the nearest launch site", with the 00Z and 12Z releases and the RS41 flight kept |
 | docs/guide.md#exploring-unknown-signals (588, the register lookup) | docs/how-to/identify-an-unknown-signal.md#steps | dropped, generalised: live observation. The observed `--center-hz 404025000` became `--center-hz C`, as the capture line beside it writes it |
@@ -222,3 +222,37 @@ spells it another way, or a live observation made generic.
 |---|---|---|
 | docs/agents/field-craft.md#a-radio-that-comes-back (the log line) | docs/agents/field-craft.md#a-radio-that-comes-back | dropped: `zeta: source <id>: recovered: pin <c>/<bw> Hz, gain <g> dB, <n> jobs relaunched`, which left out the input part; field craft now quotes the format string of `recover.rs`, with `input ch <ch> <antenna>` and `gain auto` |
 | docs/guide.md#a-radio-that-comes-back (the log line) | docs/agents/field-craft.md#a-radio-that-comes-back | dropped: `zeta: source <id>: recovered: pin <c>/<bw> Hz, gain <g> dB, <n> jobs relaunched`, the same line without its input part; field craft quotes the corrected line |
+
+## Task 19: the mode rows' host measurements
+
+Task 19 took the build host's measurements out of the mode rows' notes (`modes/*.json`, rendered in
+OPERATING.md and docs/reference/modes.md). Each was one host's measurement under its own load, not
+a fact about the mode. LTE's note keeps what its measurements showed: the search is slower than
+real time, hence `--drop`.
+
+| old | new | fate |
+|---|---|---|
+| modes/ble_decode.json (the listing bar) | docs/reference/modes.md#ble_decode | dropped: one host's measurement. "Listing bar:" "measured on the build host (12 cores) through a scratch node's release build, 30 s of the generated capture looping on a file source and fed in real time"; "onair-rx used 0.15 of a core and the node 0.29 of a core (load average 12.2 to 8.2, with another build running)" |
+| modes/dvbs_ip_decode.json (the listing bar) | docs/reference/modes.md#dvbs_ip_decode | dropped: one host's measurement. "Listing bar:" "measured on the build host (12 cores) through a scratch node's release build, 30 s of the generated capture looping on a file source and fed in real time"; "onair-rx used 1.02 of a core and the node 0.25 of a core (load average 4.3 to 4.1)" |
+| modes/dvbs_ip_decode.json (the test carrier) | docs/reference/modes.md#dvbs_ip_decode | dropped: one host's measurement. "Measured with the band 10 MHz wide on OnAir's 5 Msym/s DVB-S2 test carrier carrying GSE", the conditions of the listing bar above |
+| modes/gsmr_decode.json (the listing bar) | docs/reference/modes.md#gsmr_decode | dropped: one host's measurement. "Listing bar:" "measured on the build host (12 cores) through a scratch node's release build, 30 s of the generated capture looping on a file source and fed in real time"; "onair-rx used 0.51 of a core and the node 0.08 of a core (load average 6.1 to 4.8)" |
+| modes/lorawan_decode.json (the listing bar) | docs/reference/modes.md#lorawan_decode | dropped: one host's measurement. "Listing bar:" "measured on the build host (12 cores) through a scratch node's release build, 30 s of the generated capture looping on a file source and fed in real time"; "onair-rx used 0.24 of a core and the node 0.08 of a core (load average 7.8 to 6.5, with another build running)" |
+| modes/lte_decode.json (the listing bar) | docs/reference/modes.md#lte_decode | dropped: one host's measurement. "Listing bar:" "measured on the build host (12 cores) through a scratch node's release build, 30 s of the generated capture looping on a file source and fed in real time"; "onair-rx used 1.08 of a core and the node 0.45 of a core (load average 4.8 to 4.2)" |
+| modes/lte_decode.json (the two cells) | docs/reference/modes.md#lte_decode | dropped: one host's measurement. "Measured on OnAir's 5 MHz cell and on its 20 MHz cell (1.08 of a core each, load 4.1 to 4.2), both input at 20 MHz, with `--drop`" |
+| modes/lte_decode.json (the search time) | docs/reference/modes.md#lte_decode | dropped: one host's measurement. "about 2.8 s for each 0.2 s of input at 20 MHz on the build host (0.8 s at 4.6 MHz)"; the note says the search is slower than real time |
+| modes/lte_decode.json (the blocks decoded) | docs/reference/modes.md#lte_decode | dropped: one host's measurement. "about one in fourteen" blocks decoded under `--drop`; the note says the blocks it has time for |
+| modes/lte_decode.json (the replay result) | docs/reference/modes.md#lte_decode | dropped: one host's measurement. "a replay of the row's generated 20 MHz capture (0.9 s, and 7.2 s of it looped) gave one event, the cell whole (MCC, MNC, TAC, cell identity, SIBs 1 to 5), with no input dropped by the wrapper"; the note keeps that a short replay is read from its first 0.2 s block |
+| modes/tetra_decode.json (the listing bar) | docs/reference/modes.md#tetra_decode | dropped: one host's measurement. "Listing bar:" "measured on the build host (12 cores) through a scratch node's release build, 30 s of the generated capture looping on a file source and fed in real time"; "onair-rx used 0.10 of a core and the node 0.08 of a core (load average 9.2 to 6.5)" |
+| modes/thread_decode.json (the listing bar) | docs/reference/modes.md#thread_decode | dropped: one host's measurement. "Listing bar:" "measured on the build host (12 cores) through a scratch node's release build, 30 s of the generated capture looping on a file source and fed in real time"; "onair-rx used 0.57 of a core and the node 0.28 of a core (load average 5.1 to 4.6, with another build running)" |
+| modes/wifi_decode.json (the listing bar) | docs/reference/modes.md#wifi_decode | dropped: one host's measurement. "Listing bar:" "measured on the build host (12 cores) through a scratch node's release build, 30 s of the generated capture looping on a file source and fed in real time"; "onair-rx used 0.46 of a core and the node 0.46 of a core (load average 3.8 to 4.7, with another build running)" |
+| modes/wisun_decode.json (the listing bar) | docs/reference/modes.md#wisun_decode | dropped: one host's measurement. "Listing bar:" "measured on the build host (12 cores) through a scratch node's release build, 30 s of the generated capture looping on a file source and fed in real time"; "onair-rx used 0.11 of a core and the node 0.08 of a core (load average 4.7 to 4.4, with another build running)" |
+| modes/zigbee_decode.json (the listing bar) | docs/reference/modes.md#zigbee_decode | dropped: one host's measurement. "Listing bar:" "measured on the build host (12 cores) through a scratch node's release build, 30 s of the generated capture looping on a file source and fed in real time"; "onair-rx used 0.58 of a core and the node 0.28 of a core (load average 6.2 to 5.3, with another build running)" |
+| modes/zwave_decode.json (the listing bar) | docs/reference/modes.md#zwave_decode | dropped: one host's measurement. "Listing bar:" "measured on the build host (12 cores) through a scratch node's release build, 30 s of the generated capture looping on a file source and fed in real time"; "onair-rx used 0.03 of a core and the node 0.08 of a core (load average 4.4 to 3.8, with another build running)" |
+
+## The final review's fixes
+
+| old | new | fate |
+|---|---|---|
+| docs/guide.md#exploring-unknown-signals (the store's size) | docs/how-to/identify-an-unknown-signal.md | dropped: "256 MB", now written "256 MiB", the unit `bursts.rs` uses |
+| docs/agents/field-craft.md#exploring-an-unknown-signal (the store's size) | docs/agents/field-craft.md | dropped: "256 MB", now written "256 MiB", the unit `bursts.rs` uses |
+| docs/guide.md#cli-walkthrough (the drift check) | docs/tutorials/first-node.md | dropped: `zeta operating-guide --check`, a contributor's check, which AGENTS.md gives with the other CI gates |

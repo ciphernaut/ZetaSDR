@@ -21,6 +21,7 @@
 - [Troubleshoot a node](how-to/troubleshoot.md)
 - [Connect an MCP client](how-to/connect-an-mcp-client.md)
 - [Write a plugin stage](how-to/write-a-plugin-stage.md)
+- [Make your own theme](how-to/make-your-own-theme.md)
 - [Build the vocoder for P25 and DMR speech](how-to/build-the-vocoder.md)
 - [Field craft (the agent's how-to)](agents/field-craft.md)
 
@@ -68,4 +69,3 @@
 - [Decode APRS on 2 m](how-to/decode-aprs-on-2-m.md)
 - [Track vessels with AIS](how-to/track-vessels-with-ais.md)
 - [Sweep a span wider than one capture](how-to/sweep-a-span-with-a-scan.md)
-- [Make your own theme](how-to/make-your-own-theme.md)

@@ -229,6 +229,8 @@ pub enum Op {
     },
     #[schemars(transform = require_the_look)]
     JobStart {
+        /// The job kind: a built-in kind or a mode's id. It is always sent, with
+        /// `handler` and `beside` too.
         kind: JobKind,
         source: SourceId,
         center_hz: Hz,
@@ -375,10 +377,11 @@ pub enum Op {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         handler: Option<String>,
         /// A mode row's kind only: the stream kinds the job must output, among `event`,
-        /// `packet` and `audio` (`["packet"]` for a job to capture); the policy passes
-        /// over a handler without them, ahead of its ranking. No handler left is
-        /// `no_handler`, naming each and why it was passed over. `[]` (or left out)
-        /// for none; any other kind is refused one (`<kind> has no handlers`).
+        /// `packet` and `audio`, never a copy of `outputs` (`["packet"]` for a job to
+        /// capture); the policy passes over a handler without them, ahead of its ranking.
+        /// No handler left is `no_handler`, naming each and why it was passed over. `[]`
+        /// (or left out) for none; any other kind is refused one (`<kind> has no
+        /// handlers`).
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         needs: Vec<StreamKind>,
         /// Send to: start another handler of a running decoder's mode on its band, beside
@@ -5176,11 +5179,11 @@ pub enum OpError {
     /// The source is held at `current`, and the request does not fit inside that capture
     /// window. The jobs in `holders` hold it, or a pin does.
     ///
-    /// What to do: read `options`, the ways out that the node offers. Choose a band inside
-    /// `current`, or another source. Stop a holder (`job_stop`), or name it in `replace`,
-    /// only when the request names that job or the run allows it. `job_stop` also takes a
-    /// job you started in this run. Otherwise report the conflict and its holders; the
-    /// operator decides.
+    /// What to do: report the conflict, its holders and `options`; the operator decides. A
+    /// band inside `current` needs no stop. Use another source only as the request and the
+    /// radio policy allow. Stop a holder (`job_stop`), or name it in `replace`, only when the
+    /// request names that job or the run allows it. `job_stop` also takes a job you started
+    /// in this run.
     Conflict {
         /// The source that the request named.
         source: SourceId,
@@ -5229,7 +5232,10 @@ pub enum OpError {
     /// Any other refusal or failure. `message` says what went wrong.
     ///
     /// What to do: read `message` and act on it. Report it to the operator when it names a
-    /// fault of the node, a source or the host.
+    /// fault of the node, a source or the host. A `message` that starts `invalid operation:
+    /// missing field` names a field the call left out, such as `kind`. Send the call again
+    /// with that field, as every field is required. Never send a refused call again
+    /// unchanged.
     Other {
         /// What went wrong, in words.
         message: String,
