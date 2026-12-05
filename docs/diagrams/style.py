@@ -11,6 +11,7 @@ Colours are CSS custom properties on the root `<svg class="zs">`; generators wri
 from __future__ import annotations
 import html
 import pathlib
+import sys
 
 FONT = "Inter, 'Segoe UI', Helvetica, Arial, sans-serif"
 
@@ -149,7 +150,6 @@ class Fig:
         """`lines` centred as a block in the band `y`..`y + h`, at `cx`."""
         lh = size * 1.3
         if len(lines) * lh > h - 6:
-            import sys
             print(f"warning: '{lines[0][:40]}' needs {len(lines) * lh:.0f} px, has {h}", file=sys.stderr)
         top = y + (h - len(lines) * lh) / 2 + size * 0.95
         for i, ln in enumerate(lines):

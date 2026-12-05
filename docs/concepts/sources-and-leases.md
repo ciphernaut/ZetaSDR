@@ -25,8 +25,9 @@ it. The window can slide along and change its width, but there is only one. Ever
 everything inside it at the same time.
 
 A person who needs a view asks for it to stay in the window. That request, once granted, is a
-lease. The window then moves only if it still shows every view that someone holds. If a move
-would cut a view off, the node refuses it and names who holds that view.
+lease. The window never moves by itself. While someone holds a view, it moves only when the
+operator asks, with `widen` or `source_fit`, and only if it still shows every held view. If a
+request would cut a view off, the node refuses it and names who holds that view.
 
 ## What holds a source
 
@@ -43,7 +44,8 @@ things relate to a source in different ways:
 
 A [holder](../reference/glossary.md#holder) is a job or a scan that holds a lease. `source_list`
 shows the holders, the elastic jobs and the pin of each source separately. A pin is never one of
-the holders, so a conflict never names it as one.
+the holders, so a conflict never names it as one. When only a pin holds a source, its `holders`
+list is empty.
 
 ## How the node decides
 
@@ -51,13 +53,20 @@ A request for a band comes from `job_start`, `source_pin`, `source_ensure` or `j
 The node decides it under the source's gate: one decision at a time for each source. Two
 requests never interleave with each other's tune.
 
-1. **No rigid job and no pin holds the source.** The node tunes the source to the band. Every
-   elastic job relaunches on the new window under its id. A band already inside the window that
-   elastic jobs follow is granted without a tune, except for a pin.
+`source_ensure` takes no lease. It checks the band and tunes the source when nothing holds it,
+but it holds nothing. A later `job_start` can retune the source.
+
+1. **No rigid job, no pin and no scan holds the source.** The node tunes the source to the band.
+   Every elastic job relaunches on the new window under its id. A band already inside the window
+   that elastic jobs follow is granted without a tune, except for a pin.
 2. **A rigid job or a pin holds it, and the band is inside the window.** The node grants the
-   lease. Nothing tunes and no other job notices.
+   lease, or for `source_ensure` returns the window. Nothing tunes and no other job notices.
 3. **A rigid job or a pin holds it, and the band is outside the window.** The request is a
    `conflict`. Nothing changes.
+
+A scan that does not give way counts as a holder of the whole source. Under it, even a band
+inside the window is a conflict. A stepped scan that gives way is decided as if it were not
+there: the request takes the source from it. [Scans](#scans) explains which is which.
 
 When a rigid job tunes a free source, the source's capture policy sets the width.
 `source_set_capture` chooses it. `fit`, the default, takes the narrowest rate that holds the
@@ -66,8 +75,9 @@ fit beside the first without a retune.
 
 ## Conflicts and the ways out
 
-A `conflict` names the source, its rigid holders and the current window. It also lists the ways
-out that apply. The [errors reference](../reference/errors.md#conflict) gives its exact form.
+A `conflict` names the source, its holders and the current window. The holders are the rigid
+jobs and the scan that hold the source, never the pin. The conflict also lists the ways out that
+apply. The [errors reference](../reference/errors.md#conflict) gives its exact form.
 
 | Option in the error | When the node offers it | What it does |
 |---|---|---|
@@ -90,7 +100,7 @@ A stepped scan sweeps a [span](../reference/glossary.md#span) wider than one win
 the whole source with a time-shared lease and tunes the window across the span, step by step.
 
 At the source's own sample depth, a stepped scan gives way to any other request. The scan then
-waits, and takes the source back when nothing rigid and no pin holds it. At a lossy depth, or
+waits, and takes the source back once nothing rigid, no pin and no other scan holds it. At a lossy depth, or
 any depth other than the one in force, the scan changes what every job receives. It then holds
 the whole source, and every other request is a conflict that names it.
 

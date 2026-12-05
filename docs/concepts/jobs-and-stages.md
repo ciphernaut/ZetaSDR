@@ -61,11 +61,13 @@ An [attached job](../reference/glossary.md#attached-job) reads another job's str
 source. `job_attach` starts it on a running job. It holds no lease, so it never moves a capture
 window or makes a conflict.
 
-Two job kinds attach:
+Three job kinds attach:
 
 - `transcribe` reads a demodulator's audio and writes transcript events. Its `denoise` stage is
   left out when the demodulator already removes noise.
 - `packets` reads a decoder's packet stream and writes a packet file for Wireshark.
+- `service` reads a DVB-T multiplex's transport stream and decodes one service's picture and
+  sound. Its graph is `stream_in` → `ts_service` → `av_decode`.
 
 [Transcribe a channel](../how-to/transcribe-a-channel.md) and
 [Capture packets for Wireshark](../how-to/capture-packets-for-wireshark.md) give the steps.

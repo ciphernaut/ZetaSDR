@@ -1,11 +1,11 @@
-<svg xmlns="http://www.w3.org/2000/svg" class="zs" viewBox="0 0 1240 740" width="1240" height="740" role="img" aria-label="Leases. Left: one source&#x27;s capture window, with two rigid jobs and a pin holding bands in it and the page&#x27;s elastic spectrum following it; a request inside is granted without a tune, a request outside is decided. Right: the decision. With a rigid job or a pin on the source, a band inside the window is granted and any other band is a conflict; without one, the source tunes. The operator answers a conflict with widen, replace or another option.">
-<title>Leases. Left: one source's capture window, with two rigid jobs and a pin holding bands in it and the page's elastic spectrum following it; a request inside is granted without a tune, a request outside is decided. Right: the decision. With a rigid job or a pin on the source, a band inside the window is granted and any other band is a conflict; without one, the source tunes. The operator answers a conflict with widen, replace or another option.</title>
+<svg xmlns="http://www.w3.org/2000/svg" class="zs" viewBox="0 0 1240 800" width="1240" height="800" role="img" aria-label="Leases. Left: one source&#x27;s capture window, with two rigid jobs and a pin holding bands in it and the page&#x27;s elastic spectrum following it; a request inside is granted without a tune, a request outside is decided. Right: the decision. With a rigid job, a pin or a scan that does not give way on the source, a band inside the window is granted (source_ensure holds nothing) and any other band is a conflict naming the holders; without one, the source tunes. The operator answers a conflict with widen, replace or another option.">
+<title>Leases. Left: one source's capture window, with two rigid jobs and a pin holding bands in it and the page's elastic spectrum following it; a request inside is granted without a tune, a request outside is decided. Right: the decision. With a rigid job, a pin or a scan that does not give way on the source, a band inside the window is granted (source_ensure holds nothing) and any other band is a conflict naming the holders; without one, the source tunes. The operator answers a conflict with widen, replace or another option.</title>
 <style>svg.zs{--zs-ink:#1b1f24;--zs-paper:#fbfbf9;--zs-muted:#5a6270;--zs-accent:#0f766e;--zs-planned:#b7791f;--zs-local:#0f766e;--zs-remote:#1d4ed8;--zs-either:#7c3aed;color:var(--zs-ink);fill:currentColor;font-family:Inter, 'Segoe UI', Helvetica, Arial, sans-serif}@media (prefers-color-scheme: dark){svg.zs{--zs-ink:#e6e8ec;--zs-paper:#14171c;--zs-muted:#9aa3b2;--zs-accent:#2dd4bf;--zs-planned:#e0a84a;--zs-local:#2dd4bf;--zs-remote:#7aa2ff;--zs-either:#b794f6;}}</style>
-<rect x="0" y="0" width="1240" height="740" fill="var(--zs-paper)"/>
+<rect x="0" y="0" width="1240" height="800" fill="var(--zs-paper)"/>
 <defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="currentColor"/></marker><marker id="arrow-start" viewBox="0 0 10 10" refX="1" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 10 0 L 0 5 L 10 10 z" fill="currentColor"/></marker></defs>
 <text x="30" y="40" font-size="22" text-anchor="start" font-weight="700">Leases: who can keep a source on a band</text>
 <text x="30" y="64" font-size="12.5" text-anchor="start" opacity="0.8">Left: one source and what holds it. Right: how the node decides a request for a band, under the source's gate.</text>
-<rect x="20" y="84" width="540" height="636" rx="10" fill="currentColor" fill-opacity="0.02" stroke="currentColor" stroke-width="0.8"/>
+<rect x="20" y="84" width="540" height="696" rx="10" fill="currentColor" fill-opacity="0.02" stroke="currentColor" stroke-width="0.8"/>
 <text x="36" y="108" font-size="10.5" text-anchor="start" font-weight="700" opacity="0.7" letter-spacing="0.07em">ONE SOURCE, ITS CAPTURE WINDOW</text>
 <rect x="70" y="124" width="360" height="250" rx="10" fill="var(--zs-accent)" fill-opacity="0.12" stroke="var(--zs-accent)" stroke-width="1.8"/>
 <text x="250.0" y="148" font-size="12.5" text-anchor="middle" font-weight="700">capture window: centre ± width / 2</text>
@@ -37,31 +37,37 @@
 <text x="36" y="573" font-size="11.5" text-anchor="start">· A stepped scan at the source's own depth gives way to any request, then waits.</text>
 <text x="36" y="594" font-size="11.5" text-anchor="start">· A scan at another depth holds the whole source: every other request is a</text>
 <text x="52" y="609" font-size="11.5" text-anchor="start">conflict.</text>
-<rect x="580" y="84" width="640" height="636" rx="10" fill="currentColor" fill-opacity="0.02" stroke="currentColor" stroke-width="0.8"/>
+<text x="36" y="630" font-size="11.5" text-anchor="start">· A held window moves only when the operator asks: source_ensure with widen, or</text>
+<text x="52" y="645" font-size="11.5" text-anchor="start">source_fit.</text>
+<rect x="580" y="84" width="640" height="696" rx="10" fill="currentColor" fill-opacity="0.02" stroke="currentColor" stroke-width="0.8"/>
 <text x="596" y="108" font-size="10.5" text-anchor="start" font-weight="700" opacity="0.7" letter-spacing="0.07em">THE DECISION</text>
-<rect x="740" y="120" width="320" height="40" rx="8" fill="var(--zs-accent)" fill-opacity="0.12" stroke="var(--zs-accent)" stroke-width="1.8"/>
-<text x="900.0" y="143.6" font-size="12.0" text-anchor="middle">job_start or source_pin names a band</text>
-<path d="M 900 160 L 900 186" fill="none" stroke="currentColor" stroke-width="1.3" marker-end="url(#arrow)"/>
-<rect x="740" y="186" width="320" height="46" rx="18" fill="currentColor" fill-opacity="0.02" stroke="var(--zs-accent)" stroke-width="1.6"/>
-<text x="900.0" y="212.6" font-size="12.0" text-anchor="middle">Does a rigid job or a pin hold the source?</text>
-<path d="M 740 209 L 700 209 L 700 262" fill="none" stroke="currentColor" stroke-width="1.3" marker-end="url(#arrow)"/>
-<text x="720" y="202" font-size="10.5" text-anchor="middle" opacity="0.85" font-style="italic">no</text>
+<rect x="720" y="116" width="360" height="46" rx="8" fill="var(--zs-accent)" fill-opacity="0.12" stroke="var(--zs-accent)" stroke-width="1.8"/>
+<text x="900.0" y="134.8" font-size="12.0" text-anchor="middle">job_start, source_pin, source_ensure or job_retune</text>
+<text x="900.0" y="150.4" font-size="12.0" text-anchor="middle">names a band</text>
+<path d="M 900 162 L 900 186" fill="none" stroke="currentColor" stroke-width="1.3" marker-end="url(#arrow)"/>
+<rect x="720" y="186" width="360" height="46" rx="18" fill="currentColor" fill-opacity="0.02" stroke="var(--zs-accent)" stroke-width="1.6"/>
+<text x="900.0" y="204.8" font-size="12.0" text-anchor="middle">Does a rigid job, a pin or a scan that does not give</text>
+<text x="900.0" y="220.4" font-size="12.0" text-anchor="middle">way hold the source?</text>
+<path d="M 720 209 L 700 209 L 700 262" fill="none" stroke="currentColor" stroke-width="1.3" marker-end="url(#arrow)"/>
+<text x="708" y="202" font-size="10.5" text-anchor="end" opacity="0.85" font-style="italic">no</text>
 <rect x="596" y="262" width="208" height="56" rx="18" fill="currentColor" fill-opacity="0.02" stroke="var(--zs-accent)" stroke-width="1.6"/>
 <text x="700.0" y="285.8" font-size="12.0" text-anchor="middle">Do elastic jobs follow a</text>
 <text x="700.0" y="301.4" font-size="12.0" text-anchor="middle">window that holds the band?</text>
-<path d="M 1060 209 L 1100 209 L 1100 262" fill="none" stroke="currentColor" stroke-width="1.3" marker-end="url(#arrow)"/>
-<text x="1080" y="202" font-size="10.5" text-anchor="middle" opacity="0.85" font-style="italic">yes</text>
+<path d="M 1080 209 L 1100 209 L 1100 262" fill="none" stroke="currentColor" stroke-width="1.3" marker-end="url(#arrow)"/>
+<text x="1092" y="202" font-size="10.5" text-anchor="start" opacity="0.85" font-style="italic">yes</text>
 <rect x="996" y="262" width="208" height="56" rx="18" fill="currentColor" fill-opacity="0.02" stroke="var(--zs-accent)" stroke-width="1.6"/>
 <text x="1100.0" y="285.8" font-size="12.0" text-anchor="middle">Is the band inside the</text>
-<text x="1100.0" y="301.4" font-size="12.0" text-anchor="middle">capture window?</text>
+<text x="1100.0" y="301.4" font-size="12.0" text-anchor="middle">window, with no such scan?</text>
 <path d="M 700 318 L 700 350" fill="none" stroke="currentColor" stroke-width="1.3" marker-end="url(#arrow)"/>
 <text x="710" y="338" font-size="10.5" text-anchor="start" opacity="0.85" font-style="italic">no</text>
 <rect x="596" y="350" width="208" height="70" rx="8" fill="currentColor" fill-opacity="0.045" stroke="currentColor" stroke-width="1.2"/>
 <text x="700.0" y="373.0" font-size="12.0" text-anchor="middle">Tune the source to the band.</text>
 <text x="700.0" y="388.6" font-size="12.0" text-anchor="middle">Elastic jobs relaunch on the</text>
 <text x="700.0" y="404.2" font-size="12.0" text-anchor="middle">new window.</text>
-<rect x="814" y="350" width="178" height="56" rx="8" fill="var(--zs-accent)" fill-opacity="0.12" stroke="var(--zs-accent)" stroke-width="1.8"/>
-<text x="903.0" y="381.6" font-size="12.0" text-anchor="middle">Granted: a lease, no tune</text>
+<rect x="814" y="350" width="178" height="70" rx="8" fill="var(--zs-accent)" fill-opacity="0.12" stroke="var(--zs-accent)" stroke-width="1.8"/>
+<text x="903.0" y="373.0" font-size="12.0" text-anchor="middle">Granted, no tune: a lease</text>
+<text x="903.0" y="388.6" font-size="12.0" text-anchor="middle">(source_ensure holds</text>
+<text x="903.0" y="404.2" font-size="12.0" text-anchor="middle">none)</text>
 <path d="M 804 290 L 870 290 L 870 350" fill="none" stroke="currentColor" stroke-width="1.3" marker-end="url(#arrow)"/>
 <text x="837" y="284" font-size="10.5" text-anchor="middle" opacity="0.85" font-style="italic">yes</text>
 <path d="M 996 290 L 940 290 L 940 350" fill="none" stroke="currentColor" stroke-width="1.3" marker-end="url(#arrow)"/>
@@ -75,35 +81,45 @@
 <text x="1000" y="432" font-size="10.5" text-anchor="middle" opacity="0.85" font-style="italic">yes</text>
 <path d="M 1150 420 L 1150 456" fill="none" stroke="currentColor" stroke-width="1.3" marker-end="url(#arrow)"/>
 <text x="1160" y="442" font-size="10.5" text-anchor="start" opacity="0.85" font-style="italic">no</text>
-<rect x="880" y="456" width="160" height="64" rx="8" fill="currentColor" fill-opacity="0.045" stroke="currentColor" stroke-width="1.2"/>
-<text x="960.0" y="483.8" font-size="12.0" text-anchor="middle">conflict, with the</text>
-<text x="960.0" y="499.4" font-size="12.0" text-anchor="middle">option to widen</text>
-<rect x="1060" y="456" width="144" height="64" rx="8" fill="currentColor" fill-opacity="0.045" stroke="currentColor" stroke-width="1.2"/>
-<text x="1132.0" y="483.8" font-size="12.0" text-anchor="middle">conflict, naming</text>
-<text x="1132.0" y="499.4" font-size="12.0" text-anchor="middle">the holders</text>
-<path d="M 960 520 L 960 548" fill="none" stroke="currentColor" stroke-width="1.3" marker-end="url(#arrow)"/>
-<path d="M 1132 520 L 1132 548" fill="none" stroke="currentColor" stroke-width="1.3" marker-end="url(#arrow)"/>
-<rect x="880" y="548" width="324" height="50" rx="18" fill="currentColor" fill-opacity="0.02" stroke="var(--zs-accent)" stroke-width="1.6"/>
-<text x="1042.0" y="568.8" font-size="12.0" text-anchor="middle">Nothing changes yet.</text>
-<text x="1042.0" y="584.4" font-size="12.0" text-anchor="middle">The operator picks an option:</text>
-<path d="M 900 598 L 900 612 L 694 612 L 694 630" fill="none" stroke="currentColor" stroke-width="1.3" marker-end="url(#arrow)"/>
-<path d="M 1000 598 L 1000 630" fill="none" stroke="currentColor" stroke-width="1.3" marker-end="url(#arrow)"/>
-<path d="M 1112 598 L 1112 630" fill="none" stroke="currentColor" stroke-width="1.3" marker-end="url(#arrow)"/>
-<rect x="596" y="630" width="196" height="78" rx="8" fill="currentColor" fill-opacity="0.045" stroke="currentColor" stroke-width="1.2"/>
-<text x="694.0" y="657.5" font-size="11.5" text-anchor="middle">source_ensure with widen: the</text>
-<text x="694.0" y="672.5" font-size="11.5" text-anchor="middle">source retunes, and each</text>
-<text x="694.0" y="687.4" font-size="11.5" text-anchor="middle">holder restarts under its id.</text>
-<rect x="808" y="630" width="196" height="78" rx="8" fill="currentColor" fill-opacity="0.045" stroke="currentColor" stroke-width="1.2"/>
-<text x="906.0" y="657.5" font-size="11.5" text-anchor="middle">replace: the named holders</text>
-<text x="906.0" y="672.5" font-size="11.5" text-anchor="middle">stop under the gate, then the</text>
-<text x="906.0" y="687.4" font-size="11.5" text-anchor="middle">node decides again.</text>
-<rect x="1020" y="630" width="184" height="78" rx="8" fill="currentColor" fill-opacity="0.045" stroke="currentColor" stroke-width="1.2"/>
-<text x="1112.0" y="657.5" font-size="11.5" text-anchor="middle">Or: stop a holder, unpin,</text>
-<text x="1112.0" y="672.5" font-size="11.5" text-anchor="middle">or choose a band inside the</text>
-<text x="1112.0" y="687.4" font-size="11.5" text-anchor="middle">window.</text>
-<text x="600" y="448" font-size="11" text-anchor="start" opacity="0.85" font-style="italic">A pin tunes even inside the</text>
-<text x="600" y="462" font-size="11" text-anchor="start" opacity="0.85" font-style="italic">window that elastic jobs follow.</text>
-<text x="600" y="484" font-size="11" text-anchor="start" opacity="0.85" font-style="italic">A rigid job that tunes a free</text>
-<text x="600" y="498" font-size="11" text-anchor="start" opacity="0.85" font-style="italic">source gets the width of the</text>
-<text x="600" y="512" font-size="11" text-anchor="start" opacity="0.85" font-style="italic">capture policy: fit or widest.</text>
+<rect x="880" y="456" width="160" height="70" rx="8" fill="currentColor" fill-opacity="0.045" stroke="currentColor" stroke-width="1.2"/>
+<text x="960.0" y="479.5" font-size="11.5" text-anchor="middle">conflict naming the</text>
+<text x="960.0" y="494.4" font-size="11.5" text-anchor="middle">holders, widen among</text>
+<text x="960.0" y="509.4" font-size="11.5" text-anchor="middle">its options</text>
+<rect x="1060" y="456" width="144" height="70" rx="8" fill="currentColor" fill-opacity="0.045" stroke="currentColor" stroke-width="1.2"/>
+<text x="1132.0" y="479.5" font-size="11.5" text-anchor="middle">conflict naming the</text>
+<text x="1132.0" y="494.4" font-size="11.5" text-anchor="middle">holders, no widen</text>
+<text x="1132.0" y="509.4" font-size="11.5" text-anchor="middle">option</text>
+<path d="M 960 526 L 960 608" fill="none" stroke="currentColor" stroke-width="1.3" marker-end="url(#arrow)"/>
+<path d="M 1132 526 L 1132 608" fill="none" stroke="currentColor" stroke-width="1.3" marker-end="url(#arrow)"/>
+<rect x="880" y="608" width="324" height="50" rx="18" fill="currentColor" fill-opacity="0.02" stroke="var(--zs-accent)" stroke-width="1.6"/>
+<text x="1042.0" y="628.8" font-size="12.0" text-anchor="middle">Nothing changes yet.</text>
+<text x="1042.0" y="644.4" font-size="12.0" text-anchor="middle">The operator picks an option:</text>
+<path d="M 900 658 L 900 672 L 694 672 L 694 690" fill="none" stroke="currentColor" stroke-width="1.3" marker-end="url(#arrow)"/>
+<path d="M 1000 658 L 1000 690" fill="none" stroke="currentColor" stroke-width="1.3" marker-end="url(#arrow)"/>
+<path d="M 1112 658 L 1112 690" fill="none" stroke="currentColor" stroke-width="1.3" marker-end="url(#arrow)"/>
+<rect x="596" y="690" width="196" height="78" rx="8" fill="currentColor" fill-opacity="0.045" stroke="currentColor" stroke-width="1.2"/>
+<text x="694.0" y="717.5" font-size="11.5" text-anchor="middle">source_ensure with widen: the</text>
+<text x="694.0" y="732.5" font-size="11.5" text-anchor="middle">source retunes, and each</text>
+<text x="694.0" y="747.4" font-size="11.5" text-anchor="middle">holder restarts under its id.</text>
+<rect x="808" y="690" width="196" height="78" rx="8" fill="currentColor" fill-opacity="0.045" stroke="currentColor" stroke-width="1.2"/>
+<text x="906.0" y="717.5" font-size="11.5" text-anchor="middle">replace: the named holders</text>
+<text x="906.0" y="732.5" font-size="11.5" text-anchor="middle">stop under the gate, then the</text>
+<text x="906.0" y="747.4" font-size="11.5" text-anchor="middle">node decides again.</text>
+<rect x="1020" y="690" width="184" height="78" rx="8" fill="currentColor" fill-opacity="0.045" stroke="currentColor" stroke-width="1.2"/>
+<text x="1112.0" y="717.5" font-size="11.5" text-anchor="middle">Or: stop a holder, unpin,</text>
+<text x="1112.0" y="732.5" font-size="11.5" text-anchor="middle">or choose a band inside the</text>
+<text x="1112.0" y="747.4" font-size="11.5" text-anchor="middle">window.</text>
+<text x="600" y="446" font-size="11" text-anchor="start" opacity="0.85" font-style="italic">source_ensure takes no lease: it</text>
+<text x="600" y="460" font-size="11" text-anchor="start" opacity="0.85" font-style="italic">checks the band and tunes a free</text>
+<text x="600" y="474" font-size="11" text-anchor="start" opacity="0.85" font-style="italic">source, but holds nothing.</text>
+<text x="600" y="496" font-size="11" text-anchor="start" opacity="0.85" font-style="italic">A pin tunes even inside the</text>
+<text x="600" y="510" font-size="11" text-anchor="start" opacity="0.85" font-style="italic">window that elastic jobs follow.</text>
+<text x="600" y="532" font-size="11" text-anchor="start" opacity="0.85" font-style="italic">A rigid job that tunes a free</text>
+<text x="600" y="546" font-size="11" text-anchor="start" opacity="0.85" font-style="italic">source gets the width of the</text>
+<text x="600" y="560" font-size="11" text-anchor="start" opacity="0.85" font-style="italic">capture policy: fit or widest.</text>
+<text x="600" y="582" font-size="11" text-anchor="start" opacity="0.85" font-style="italic">The holders never include the</text>
+<text x="600" y="596" font-size="11" text-anchor="start" opacity="0.85" font-style="italic">pin. With only a pin on the</text>
+<text x="600" y="610" font-size="11" text-anchor="start" opacity="0.85" font-style="italic">source, the list is empty.</text>
+<text x="600" y="632" font-size="11" text-anchor="start" opacity="0.85" font-style="italic">A stepped scan that gives way is</text>
+<text x="600" y="646" font-size="11" text-anchor="start" opacity="0.85" font-style="italic">decided as if it were not there.</text>
 </svg>
