@@ -15,6 +15,7 @@ Start with the [README](../README.md) and the tutorial. [SUMMARY.md](SUMMARY.md)
 - [Install a node](how-to/install.md): build `zeta` from source on Debian or Ubuntu, add the optional parts, and remove it.
 - [Attach a radio](how-to/attach-a-radio.md): a KiwiSDR, or a SoapySDR radio with the build that drives it.
 - [Transcribe a channel](how-to/transcribe-a-channel.md): the speech chain, a Whisper server, and transcribing only the channels in use.
+- [Set up a speech backend](how-to/set-up-a-speech-backend.md): install `local-voice` on a node's host, run your own daemon, or share one between nodes.
 - [Start a named set](how-to/start-a-set.md): a daily setup of several jobs as one operation.
 - [Scan a span](how-to/scan-a-span.md): sweep a span wider than one capture, and read its rows.
 - [Identify an unknown signal](how-to/identify-an-unknown-signal.md): the register, burst captures, the bits chain and signatures.
@@ -38,8 +39,8 @@ Start with the [README](../README.md) and the tutorial. [SUMMARY.md](SUMMARY.md)
 - [The state directory](reference/state-directory.md): every file and folder a node keeps, the resume order, and what to back up.
 - [The web page](reference/web-page.md): its layouts, the waterfall, the view settings and the menus.
 - [Glossary](reference/glossary.md): each core term with one meaning.
-- [Speech backends](reference/speech-backends.md): the speech backends: install a daemon, write your own, share one, and source separation.
-- [Themes](reference/themes.md): the web page's themes, and how to write one.
+- [Speech backends](reference/speech-backends.md): the backend flags, the daemon protocol, sharing one daemon, and source separation.
+- [Themes](reference/themes.md): the web page's themes: the folder, `theme.json`, `style.css`, the tokens and the hooks.
 - [The KiwiSDR waterfall stream](reference/kiwi-waterfall.md): the KiwiSDR `W/F` waterfall stream as the server's source has it.
 - [Handler MPEG transport output](reference/handler-mpegts.md): the transport stream a handler hands back.
 - [Licensing](reference/licensing.md): the project's licence, what is bundled, how GPL decoders are kept apart, the credits and the legal notice.

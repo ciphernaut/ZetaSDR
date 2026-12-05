@@ -13,6 +13,7 @@ This page lists every page of the documentation, grouped by page type.
 - [Install a node](how-to/install.md)
 - [Attach a radio](how-to/attach-a-radio.md)
 - [Transcribe a channel](how-to/transcribe-a-channel.md)
+- [Set up a speech backend](how-to/set-up-a-speech-backend.md)
 - [Start a named set](how-to/start-a-set.md)
 - [Scan a span](how-to/scan-a-span.md)
 - [Identify an unknown signal](how-to/identify-an-unknown-signal.md)

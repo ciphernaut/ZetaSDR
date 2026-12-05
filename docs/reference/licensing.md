@@ -5,18 +5,25 @@ also credits the programs the node runs, and gives the legal notice.
 
 ## The project
 
-ZetaSDR is licensed under the Apache License 2.0 ([LICENSE](../../LICENSE)). The reasons: it is
-approved by the OSI, it carries an express patent grant (useful for DSP and codec code), and it
-can be used from GPL-3 projects, so a GPL-3 program may build on ZetaSDR where the reverse is not
-true of GPL-only code. Contributions are accepted on the same terms (inbound equals outbound, as
-section 5 of the licence says).
+ZetaSDR is licensed under the Apache License 2.0 ([LICENSE](../../LICENSE)). The project chose
+it for three reasons:
+
+- It is approved by the OSI.
+- It carries an express patent grant, which is useful for DSP and codec code.
+- It can be used from GPL-3 projects. So a GPL-3 program can build on ZetaSDR, where the reverse
+  is not true of GPL-only code.
+
+Contributions are accepted on the same terms (inbound equals outbound, as section 5 of the
+licence says).
 
 ## What is bundled
 
-Taken from [NOTICE](../../NOTICE), which is the authority. Rust dependencies are checked by
-`cargo deny` against [deny.toml](../../deny.toml): Apache-2.0, MIT, BSD-2-Clause, BSD-3-Clause, ISC,
-Unicode-3.0, Zlib, MPL-2.0, CC0-1.0, MIT-0, BSL-1.0 and CDLA-Permissive-2.0 are allowed; copyleft
-(GPL, LGPL, AGPL) is not, and a dependency under one fails the CI licence check.
+This section is taken from [NOTICE](../../NOTICE), which is the authority.
+
+`cargo deny` checks the Rust dependencies against [deny.toml](../../deny.toml). It allows
+Apache-2.0, MIT, BSD-2-Clause, BSD-3-Clause, ISC, Unicode-3.0, Zlib, MPL-2.0, CC0-1.0, MIT-0,
+BSL-1.0 and CDLA-Permissive-2.0. Copyleft (GPL, LGPL, AGPL) is not allowed. A dependency under a
+copyleft licence fails the CI licence check.
 
 | Component | Path | Licence |
 |---|---|---|
@@ -30,25 +37,32 @@ Unicode-3.0, Zlib, MPL-2.0, CC0-1.0, MIT-0, BSL-1.0 and CDLA-Permissive-2.0 are 
 
 ## External handlers
 
-Some decoders are GPL programs: dump1090, the rs1729 sonde decoders (`rs41mod`, `dfm09mod`,
-`m20mod`), `dumphfdl`, `dumpvdl2`, `multimon-ng`, and the operator-built `zeta-mbe` (linking
-mbelib-neo) and `dvbt-rx` (wrapping SDRangel's DVB receiver); [NOTICE](../../NOTICE) lists each
-with its source. ZetaSDR runs them as separate processes when the operator has installed them. It never
-links them and never ships them, and a missing one only makes its mode row `unavailable`. A new
-decoder under the GPL follows the same rule: a program row that the operator installs, not code
-in this repository. So does one under the LGPL, such as Codec 2 (LGPL-2.1), whose `c2dec` the M17
-row runs as an external handler. Linking it dynamically instead would bring the LGPL's obligations
-(the library replaceable by the user, its source offered, the notice shipped) and needs `deny.toml`
-changed first.
+These decoders are GPL programs:
+
+- dump1090;
+- the rs1729 sonde decoders (`rs41mod`, `dfm09mod`, `m20mod`);
+- `dumphfdl`, `dumpvdl2` and `multimon-ng`;
+- the operator-built `zeta-mbe` (linking mbelib-neo) and `dvbt-rx` (wrapping SDRangel's DVB
+  receiver).
+
+[NOTICE](../../NOTICE) lists each with its source. ZetaSDR runs them as separate processes when
+the operator has installed them. It never links them and never ships them. A missing one only
+makes its mode row `unavailable`.
+
+A new decoder under the GPL follows the same rule: a program row that the operator installs, not
+code in this repository. So does one under the LGPL, such as Codec 2 (LGPL-2.1). The M17 row runs
+its `c2dec` as an external handler. Linking it dynamically instead would bring the LGPL's
+obligations: the library replaceable by the user, its source offered, the notice shipped. It also
+needs `deny.toml` changed first.
 
 OnAir is GPL-3.0-or-later with an attribution term. The node runs it through `onair-rx`, a
-wrapper the operator builds and installs, which is kept outside this repository under OnAir's
-licence and prints the attribution line with its version. What ships here is
-`handlers/onair.json`, a handler file naming the wrapper's arguments and output fields;
-OnAir and the wrapper are never linked or shipped, and without them OnAir's handlers are only
-`unavailable`. The wrapper builds OnAir with a small patch (a sink on its Wireshark hub); the
-patch and the build are the operator's, kept with the wrapper, and nothing of it is in this
-repository.
+wrapper the operator builds and installs. The wrapper is kept outside this repository under
+OnAir's licence, and prints the attribution line with its version.
+
+What ships here is `handlers/onair.json`, a handler file naming the wrapper's arguments and output
+fields. OnAir and the wrapper are never linked or shipped. Without them, OnAir's handlers are only
+`unavailable`. The wrapper builds OnAir with a small patch (a sink on its Wireshark hub). The patch
+and the build are the operator's, kept with the wrapper, and nothing of it is in this repository.
 
 The licence of future FPGA gateware, models and datasets is not set yet.
 

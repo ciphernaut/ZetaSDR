@@ -20,10 +20,31 @@ This page makes your own theme for the web page from a built-in one.
    cp -r themes/plain ~/.config/zetasdr/themes/mine
    ```
 
-2. Edit `mine/theme.json`: set `id` to `mine`, the same as the folder, and change a few `tokens`.
-3. Put any extra rules in `mine/style.css`.
-4. Restart the node.
-5. Type `view set theme mine` in the page's command bar.
+   With only the binary and no checkout, fetch the starting files from a running node instead:
+   `/ui/themes/plain/theme.json` and `/ui/themes/plain/style.css` (no bearer needed). The
+   `style.css` comes back wrapped in the theme's scope, so start from `theme.json` and an empty
+   `style.css`.
+
+2. In `~/.config/zetasdr/themes/mine/theme.json`, set `"id": "mine"` and `"name": "Mine"`.
+
+   The `id` must be the same as the folder name.
+
+3. Change a few `tokens` in `mine/theme.json`, such as these three.
+
+   ```json
+   "--accent": "#ffb454",
+   "--text": "#e8e2d4",
+   "--radius-bar": "8px"
+   ```
+
+4. Put any extra rules in `mine/style.css` (the file is empty in `plain`).
+
+   ```css
+   .job-tag.speaking { outline: 2px solid var(--accent); }
+   ```
+
+5. Restart the node with `--themes-dir ~/.config/zetasdr/themes`, or leave it at its default.
+6. Type `view set theme mine` in the page's command bar.
 
 ## Check the result
 

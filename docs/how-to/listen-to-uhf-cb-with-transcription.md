@@ -53,8 +53,8 @@ The answer has four lists:
 ## Start part of the channel plan
 
 `channels` can be a list of numbers, such as `[6, 9, 20, 27]`. For part of the channel plan, name
-one of its groups in place of `channels`, never a typed list. `channel_plans` lists the groups with
-their channels.
+one of its groups in place of `channels`, never a typed list. `channel_plans` lists the groups,
+under `groups`, with their channels.
 
 | Group | Channels |
 |---|---|
@@ -68,6 +68,25 @@ their channels.
 
 ```json
 {"op":"plan_start","plan":"uhf_cb_au","channels":null,"group":"lower40_voice","kind":"fm_demod","source":"b210","deviation_hz":2500,"sideband":null,"attach":"transcribe","language":null,"replace":[]}
+```
+
+## From the command line
+
+The same channel plan from the CLI:
+
+```bash
+./target/debug/zeta plans [--plan uhf_cb_au]     # channel plans with their channels and named groups expanded
+./target/debug/zeta plan start --plan uhf_cb_au --kind fm_demod --source b210 --channels 1,2,5-8 --attach transcribe   # one lease decision, one job per channel
+./target/debug/zeta plan start --plan uhf_cb_au --kind fm_demod --source b210 --group lower40_voice --attach transcribe   # a named group in place of --channels (jobs stop --plan P --group G stops it)
+```
+
+## Hear every channel in one stream
+
+A mix plays one audio stream of every demodulator. It takes no lease and makes no transcript. On
+the page, **Listen to all** starts it.
+
+```bash
+./target/debug/zeta mix start [--sources b210,hackrf]   # one audio stream of every demodulator (no lease, no transcript)
 ```
 
 ## Check the result

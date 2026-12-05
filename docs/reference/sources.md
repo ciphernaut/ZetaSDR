@@ -7,81 +7,122 @@ leases, pins and how the node decides a request.
 
 ## Source kinds and their flags
 
-Every command takes the source flags of the node it opens (`zeta serve` included); with `--node`
-they belong to the serving node and are rejected. Source ids are unique across the source flags
-(the two federation flags, `--source-node` and `--source-vrt`, are under [Federation](../how-to/federate-two-nodes.md)).
-`source list` shows each source's capability record: tuning range, `max_bandwidth_hz`, formats,
-`remote` and `push`, all `asserted` (taken from the device or the protocol, not measured).
+Every command takes the source flags of the node it opens, `zeta serve` included. With `--node`
+they belong to the serving node and are rejected. Source ids are unique across the source flags.
+The two federation flags, `--source-node` and `--source-vrt`, are under
+[Federation](../how-to/federate-two-nodes.md).
 
-- **File**, `--source-file ID=PATH.sigmf-meta`: a SigMF recording (`cf32_le`, `ci16_le` or `ci8`)
-  replayed in real time and repeated.
-- **KiwiSDR**, `--source-kiwi ID=HOST:PORT[/PASSWORD]`: 0-30 MHz, one 12 kHz IQ channel
-  (`max_bandwidth_hz` 12000, so a wider job is refused `out_of_range` naming `bandwidth_hz`).
-  `remote` and `push`: it connects on the first tune and holds one of the Kiwi's user slots
-  while tuned, so a one-shot command holds the slot only while that process runs. The password
-  is never printed, but like `--secret` it is visible in `ps` to every user of the machine;
-  leave out `/PASSWORD` and set `ZETA_KIWI_PASSWORD_<ID>` instead (`ID` upper-cased, other
-  characters as `_`, so `kiwi-0` reads `ZETA_KIWI_PASSWORD_KIWI_0`). The flag wins when both
-  are given. The Kiwi's own position, from its status when it has GPS, is the vantage of
-  `origin_lookup`; `--source-position ID=LAT,LON[,ALT_M]` says where a source is when it does not
-  report one (one that does overrides it), so a Kiwi's lookups are cut to its own reach, not the
-  station's. A `scan` on it is swept by the Kiwi's waterfall, one more user slot while it runs
-  (see [Scan a span: On a KiwiSDR](../how-to/scan-a-span.md#on-a-kiwisdr)).
-- **SoapySDR**, `--source-soapy ID=ARGS` (`ARGS` such as `driver=hackrf,serial=...`): a local
-  device, `push` false (the node reads it). Gain starts at the driver's default and is changed
-  live with `source gain` (below); `gain=DB` in `ARGS` sets the opening gain (a `DB` outside the
-  device's range refuses to attach the source, exit 1; a gain set with `source gain` is persisted
-  and wins over `gain=` at the next start), and `ppm=N`
-  (e.g. `driver=uhd,ppm=3.4`) corrects the device's frequency error by shifting the tuning (the
-  frequencies you read stay true). A job centred exactly on the tuned frequency sees the device's
-  DC spike.
-  The driver runs in a `zeta soapy-worker` child the node spawns (the same executable), so a driver
-  crash or a pulled cable faults the source (`fault` in `source list`, jobs on it fail with
-  `source <id>: <fault>`) and never ends the node; the node respawns the worker, and when the device
-  is back it restores the gain and the pin and relaunches the jobs that failed with the fault, the
-  `watch` and its decoders included. `source list` shows the child as `worker` (`pid`, `restarts`,
-  `since_ns`, `transport`, `transport_dropped`, `starting`, `attachment`, `link_measure`; the
-  transport's `format` is `cf32`, or `sc16` from a device whose samples are 16-bit, which the node
-  converts). A device absent at startup, or whose worker
-  crashes opening it (UHD still releasing it from a node that just stopped), attaches faulted
-  when an earlier start saw it, else the
-  flag is refused. A one-shot command that attaches a Soapy source starts a worker (and a UHD open)
-  like it once opened the device in-process; `--soapy-in-process` keeps that path for diagnosing the
-  worker (ignored with `--node`).
-  A UHD device (`driver=uhd` in `ARGS`, or a driver key such as `b200`) reports its rate range for its current master clock (a B210 opens
-  at 16 MHz), so at open the source asks for twice the reported maximum, re-reads the range
-  while it grows (at most three rounds) and restores the previous rate: a B210 asserts
-  `max_bandwidth_hz` 61440000 and a wide request raises its clock. `master_clock_rate=` in
-  `ARGS` (e.g. `driver=uhd,type=b200,master_clock_rate=30.72e6`) is an explicit override: it
-  fixes the clock, and with it the range and the rates a request can get. Rates: the source asks
-  for the smallest exact divisor of the master clock (`mcr / N`, `N` up to 512) at least the
-  requested bandwidth, so the rate is an exact fraction of the clock; an actual rate below the
-  band is retried once at the next rate up, then refused (`soapy: device gives <actual> Hz for
-  <requested> Hz, below the <bandwidth_hz> Hz band`). The resampler is exact up to a reduced
-  ratio of 2 048 and above that snaps the input rate to the nearest one within 1 000 ppm that
-  reduces under it (one stderr line per snap); past that it refuses.
-  A device whose link carries more than one sample depth (a B2xx: `sc16`, `sc12`, the lossy `sc8`)
-  is probed at each at open, `source list` shows them as `capabilities.depths` and the one in force
-  as `depth`, and the source runs the narrowest lossless one that measures as wide as the widest (a B210's 12 bits carry all its converter gives, in fewer bytes than 16, so 12-bit wins when it measured as wide as 16-bit) unless `bits=N` in `ARGS` names another.
-  `settle_ms=N` in `ARGS` sets how long a tune takes to settle (1 ms on a B2xx, 10 ms for a radio
-  zeta has not measured) and `usable=F` the part of a capture the front end passes flat (0.9).
-  `antenna=NAME` picks the receive port by the device's own name for it (a LimeSDR's `LNAW`, a
-  B2xx's `RX2`); without it the driver chooses, which is not always the port the antenna is on.
-  `zeta source input --source ID --channel N --antenna NAME` changes the receive channel and port
-  while the node runs, to one of `source list`'s `input.options`: no job restarts, the capture has
-  a short gap, and the choice is kept and applied again at open. A
-  start with no cached figures measures first (about 70-110 s for a B210's three depths, with the
-  host busy; the journal says so and when it ended); `max_rate_hz=N` skips it. The figures are cached
-  with the link's speed, so they are measured again by themselves only when the negotiated speed
-  changed. `zeta source measure --source ID` (the page's "Run link diagnostics", in the hover box under the
-  radio's tab) drops them and measures again, about a minute with the host busy; it is a `conflict`
-  naming the holders while a job or a pin holds the radio. The new figures govern tunes at once
-  through `depth` and are cached for the next start; `capabilities` is set once a run (the first
-  hello of the run that differs from it replaces it, later ones leave it).
+`source list` shows each source's capability record: tuning range, `max_bandwidth_hz`, formats,
+`remote` and `push`. All are `asserted`: taken from the device or the protocol, not measured.
+
+| Kind | Flag | What it is |
+|---|---|---|
+| File | `--source-file ID=PATH.sigmf-meta` | A SigMF recording (`cf32_le`, `ci16_le` or `ci8`), replayed in real time and repeated |
+| KiwiSDR | `--source-kiwi ID=HOST:PORT[/PASSWORD]` | A KiwiSDR: 0-30 MHz, one 12 kHz IQ channel |
+| SoapySDR | `--source-soapy ID=ARGS` (`ARGS` such as `driver=hackrf,serial=...`) | A local device, `push` false (the node reads it) |
+
+### KiwiSDR
+
+- `max_bandwidth_hz` is 12000, so a wider job is refused `out_of_range` naming `bandwidth_hz`.
+- It is `remote` and `push`. It connects on the first tune and holds one of the Kiwi's user slots
+  while tuned. So a one-shot command holds the slot only while that process runs.
+- The password is never printed. But like `--secret`, it is visible in `ps` to every user of the
+  machine.
+- Leave out `/PASSWORD` and set `ZETA_KIWI_PASSWORD_<ID>` instead. `ID` is upper-cased, with other
+  characters as `_`, so `kiwi-0` reads `ZETA_KIWI_PASSWORD_KIWI_0`. The flag wins when both are
+  given.
+- The Kiwi's own position is the vantage of `origin_lookup`. It comes from the Kiwi's status when
+  the Kiwi has GPS.
+- `--source-position ID=LAT,LON[,ALT_M]` says where a source is when it does not report one. A
+  source that does report one overrides it. So a Kiwi's lookups are cut to its own reach, not the
+  station's.
+- A `scan` on it is swept by the Kiwi's waterfall, one more user slot while it runs. See
+  [Scan a span: On a KiwiSDR](../how-to/scan-a-span.md#on-a-kiwisdr).
+
+### SoapySDR: the device arguments
+
+These keys go in `ARGS`, beside the driver's own.
+
+| Key | Meaning | Default |
+|---|---|---|
+| `gain=DB` | The opening gain. A `DB` outside the device's range refuses to attach the source, exit 1. A gain set with `source gain` is persisted and wins over `gain=` at the next start. | The driver's default |
+| `ppm=N` | Corrects the device's frequency error by shifting the tuning (e.g. `driver=uhd,ppm=3.4`). The frequencies you read stay true. | — |
+| `master_clock_rate=` | An explicit override of a UHD device's clock (e.g. `driver=uhd,type=b200,master_clock_rate=30.72e6`). It fixes the clock, and with it the range and the rates a request can get. | — |
+| `bits=N` | The sample depth to run, in place of the one the source picks | The narrowest lossless depth that measures as wide as the widest |
+| `settle_ms=N` | How long a tune takes to settle | 1 ms on a B2xx, 10 ms for a radio zeta has not measured |
+| `usable=F` | The part of a capture the front end passes flat | 0.9 |
+| `antenna=NAME` | The receive port, by the device's own name for it (a LimeSDR's `LNAW`, a B2xx's `RX2`) | The driver chooses, which is not always the port the antenna is on |
+| `max_rate_hz=N` | Skips the link measurement at a start with no cached figures | — |
+
+Gain starts at the driver's default and is changed live with `source gain`
+([below](#pins-gain-and-the-capture-window)). A job centred exactly on the tuned frequency sees the
+device's DC spike.
+
+### SoapySDR: the radio worker
+
+The driver runs in a `zeta soapy-worker` child that the node spawns (the same executable).
+
+- A driver crash or a pulled cable faults the source and never ends the node. `source list` shows
+  `fault`, and jobs on the source fail with `source <id>: <fault>`.
+- The node respawns the worker. When the device is back, the node restores the gain and the pin.
+  It relaunches the jobs that failed with the fault, the `watch` and its decoders included.
+- `source list` shows the child as `worker`: `pid`, `restarts`, `since_ns`, `transport`,
+  `transport_dropped`, `starting`, `attachment`, `link_measure`.
+- The transport's `format` is `cf32`, or `sc16` from a device whose samples are 16-bit, which the
+  node converts.
+- A device can be absent at startup. Or its worker can crash opening it, with UHD still releasing
+  it from a node that stopped a moment before. The source then attaches faulted when an earlier
+  start saw it. Else the flag is refused.
+- A one-shot command that attaches a Soapy source starts a worker (and a UHD open), as it once
+  opened the device in-process. `--soapy-in-process` keeps that path for diagnosing the worker
+  (ignored with `--node`).
+
+### SoapySDR: UHD rates
+
+A UHD device is one with `driver=uhd` in `ARGS`, or a driver key such as `b200`.
+
+- A UHD device reports its rate range for its current master clock. A B210 opens at 16 MHz.
+- So at open the source asks for twice the reported maximum, and re-reads the range while it grows
+  (at most three rounds). It then restores the previous rate.
+- A B210 asserts `max_bandwidth_hz` 61440000, and a wide request raises its clock.
+- The source asks for the smallest exact divisor of the master clock (`mcr / N`, `N` up to 512) that
+  is at least the requested bandwidth. So the rate is an exact fraction of the clock.
+- An actual rate below the band is retried once at the next rate up, then refused:
+  `soapy: device gives <actual> Hz for <requested> Hz, below the <bandwidth_hz> Hz band`.
+- The resampler is exact up to a reduced ratio of 2 048. Above that, it snaps the input rate to the
+  nearest one within 1 000 ppm that reduces under it, with one stderr line per snap. Past that it
+  refuses.
+
+### SoapySDR: sample depths and the link measurement
+
+A device's link can carry more than one sample depth (a B2xx: `sc16`, `sc12`, the lossy `sc8`).
+
+- The source probes each depth at open. `source list` shows them as `capabilities.depths`, and the
+  one in force as `depth`.
+- The source runs the narrowest lossless depth that measures as wide as the widest, unless `bits=N`
+  names another.
+- A B210's 12 bits carry all its converter gives, in fewer bytes than 16. So 12-bit wins when it
+  measured as wide as 16-bit.
+- A start with no cached figures measures first. That takes about 70-110 s for a B210's three
+  depths, with the host busy. The journal says so, and when it ended. `max_rate_hz=N` skips it.
+- The figures are cached with the link's speed. So they are measured again by themselves only when
+  the negotiated speed changed.
+- `zeta source measure --source ID` drops the figures and measures again, about a minute with the
+  host busy. On the page it is "Run link diagnostics", in the hover box under the radio's tab.
+- `source measure` is a `conflict` naming the holders while a job or a pin holds the radio.
+- The new figures govern tunes at once through `depth`, and are cached for the next start.
+- `capabilities` is set once a run. The first hello of the run that differs from it replaces it;
+  later ones leave it.
+
+### SoapySDR: the receive input
+
+`zeta source input --source ID --channel N --antenna NAME` changes the receive channel and port
+while the node runs. The choice is one of `source list`'s `input.options`.
+
+- No job restarts. The capture window has a short gap.
+- The choice is kept and applied again at open.
 
 ## Taking a source from other jobs
-
-Taking a source from other jobs, and the node's ops log:
 
 ```bash
 ./target/debug/zeta job start --kind adsb_decode --source b210 --center-hz 1090000000 \
@@ -89,60 +130,85 @@ Taking a source from other jobs, and the node's ops log:
 ./target/debug/zeta job start --kind spectrum --source b210 --center-hz 100000000 \
     --bandwidth-hz 2000000 --elastic               # never conflicts, follows retunes (spectrum only)
 ./target/debug/zeta source ensure --source b210 --center-hz 100000000 --bandwidth-hz 2000000 --replace job-1
-./target/debug/zeta ops tail --lines 20            # last applied ops (default 50), local state dir only
+./target/debug/zeta jobs stop --source b210   # every job on a source in one operation (no filter: every job; the page's spectrum stays)
 ```
 
-A `conflict` error names the holders and offers `retry with replace: [<ids>]`; `--replace` ids
-must hold that source as rigid leases; naming an elastic job is the error `job <id> does not hold source <src>`, nothing is stopped and it keeps running. Replace is not transactional: if a holder you did not name still conflicts, the jobs you named stay stopped. Elastic jobs are listed under `elastic` in `source list`.
+- A `conflict` error names the holders and offers `retry with replace: [<ids>]`.
+- `--replace` ids must hold that source as rigid leases.
+- Naming an elastic job is the error `job <id> does not hold source <src>`. Nothing is stopped,
+  and the elastic job keeps running.
+- Elastic jobs are listed under `elastic` in `source list`.
+
+> [!WARNING]
+> Replace is not transactional. If a holder you did not name still conflicts, the jobs you named
+> stay stopped.
+
 Every applied op goes to `ops.log`, which `ops tail` reads. A restart restores each source's
-capture, then resumes its jobs in a fixed order. [The state directory](state-directory.md) gives
-the log's fields and the resume order.
+capture window, then resumes its jobs in a fixed order. [The state directory](state-directory.md)
+gives the log's fields and the resume order.
 
-## Pins, gain and the capture
-
-Holding a capture, receive gain and transcripts:
+## Pins, gain and the capture window
 
 ```bash
 ./target/debug/zeta source pin --source b210 --center-hz 476918750 --bandwidth-hz 1000000 --replace job-1
 ./target/debug/zeta source unpin --source b210
 ./target/debug/zeta source gain --source b210 --db 45     # or --auto
-./target/debug/zeta transcripts tail --lines 20 --job job-7   # default 50 lines, local state dir only
-./target/debug/zeta events tail --lines 200 --protocol acars  # every job's events, local state dir only
-./target/debug/zeta plans [--plan uhf_cb_au]     # channel plans with their channels and named groups expanded
-./target/debug/zeta jobs stop --source b210   # every job on a source in one operation (no filter: every job; the page's spectrum stays)
-./target/debug/zeta plan start --plan uhf_cb_au --kind fm_demod --source b210 --channels 1,2,5-8 --attach transcribe   # one lease decision, one job per channel
-./target/debug/zeta plan start --plan uhf_cb_au --kind fm_demod --source b210 --group lower40_voice --attach transcribe   # a named group in place of --channels (jobs stop --plan P --group G stops it)
-./target/debug/zeta mix start [--sources b210,hackrf]   # one audio stream of every demodulator (no lease, no transcript)
 ```
 
-`source pin` holds a source at a band (the leased bandwidth may round up to what the radio can
-capture) as a rigid lease `pin:<source id>` that is never a holder and is not named in `--replace`.
-Jobs inside the band run without a retune; a start outside it is a `conflict` whose options include
-`unpin source <id> (source_unpin)` (and "stop one of the holders" only when jobs hold the source).
-The pin is saved in `<state-dir>/sources/<id>.json` and restored before any job resumes
-([the state directory](state-directory.md#what-a-restart-does-in-order) gives the order). One-shot
-commands restore pins too, as [the state directory](state-directory.md#servelock-and-one-shot-commands) says. `source unpin` on an unpinned source is an
-error. `source gain` (the op `source_set_gain { source, gain_db: number | null }`) sets the
-receive gain in dB within the source's range (`source_list.gain` reports `db`, `min_db`,
-`max_db`, `automatic`, `automatic_available`); `--auto` (`gain_db: null`) turns automatic gain
-on where the device has it. The setting is saved in the source record (`sources/<id>.json`,
-beside the pin) and re-applied at the next start, where it wins over `gain=` in the device args.
+### Pins
+
+- `source pin` holds a source at a band as a rigid lease `pin:<source id>`. The leased bandwidth
+  can round up to what the radio can capture.
+- The pin is never a holder, and is not named in `--replace`.
+- Jobs inside the band run without a retune.
+- A start outside the band is a `conflict` whose options include `unpin source <id> (source_unpin)`.
+  The options include "stop one of the holders" only when jobs hold the source.
+- The pin is saved in `<state-dir>/sources/<id>.json`. It is restored before any job resumes
+  ([the state directory](state-directory.md#what-a-restart-does-in-order) gives the order).
+- One-shot commands restore pins too, as
+  [the state directory](state-directory.md#servelock-and-one-shot-commands) says.
+- `source unpin` on an unpinned source is an error.
+
+### Gain
+
+- `source gain` sets the receive gain in dB within the source's range. Its op is
+  `source_set_gain { source, gain_db: number | null }`.
+- `source_list.gain` reports `db`, `min_db`, `max_db`, `automatic`, `automatic_available`.
+- `--auto` (`gain_db: null`) turns automatic gain on where the device has it.
+- The setting is saved in the source record (`sources/<id>.json`, beside the pin). It is re-applied
+  at the next start, where it wins over `gain=` in the device args.
+
+### The capture policy
+
 `source capture --policy fit|widest` (the op `source_set_capture`) chooses how wide the capture
-is when a job or a set tunes the free source: `fit`, the default, is the narrowest rate that
-holds it; `widest` is the source's whole `max_bandwidth_hz` about the same centre, so the page
-can show the radio's full width beside the jobs, at the cost of running the source at its full
-rate. A capture jobs already hold moves only when asked: `source ensure --widen` (the page's
-`widen capture to <W> MHz` button on a held radio) retunes the source to a band that still holds
-every job and restarts each of them on it under its id; `source fit` (the radio tab's "Fit
-capture to jobs") is the way back, narrowing the capture to the jobs again. A resumed channel takes the shared bank (`job_context` names its `channel.path`;
-`source_list.bank` shows `bin_hz` and `consumers`). Every transcript also goes to `transcripts.log`,
-and every event of every source to `events.log`. `transcripts tail` and `events tail` read them;
-[the state directory](state-directory.md#logs) gives their fields and sizes.
+window is when a job or a set tunes the free source.
+
+| Policy | Capture window |
+|---|---|
+| `fit` (the default) | The narrowest rate that holds the job or the set |
+| `widest` | The source's whole `max_bandwidth_hz` about the same centre. The page can then show the radio's full width beside the jobs, at the cost of running the source at its full rate. |
+
+A capture window that jobs already hold moves only when asked:
+
+- `source ensure --widen` retunes the source to a band that still holds every job. On the page it
+  is the `widen capture to <W> MHz` button on a held radio.
+- `source fit` is the way back: it narrows the capture window to the jobs again. On the page it is
+  the radio tab's "Fit capture to jobs".
+
+> [!WARNING]
+> `source ensure --widen` restarts each job on the new capture window, under its id.
+
+A resumed channel takes the shared bank: `job_context` names its `channel.path`, and
+`source_list.bank` shows `bin_hz` and `consumers`.
+
+Every transcript also goes to `transcripts.log`, and every event of every source to `events.log`.
+[The state directory](state-directory.md#logs) gives their fields, their sizes, and the
+`transcripts tail` and `events tail` commands that read them.
 
 ## Test recording outputs
 
-The `gen_tone`, `gen_aprs` and `gen_pocsag` examples write the test recordings. Run each job below
-and compare its output with the table.
+The `gen_tone`, `gen_aprs` and `gen_pocsag` examples write the test recordings. Each job below
+produces the output in the table.
 
 ```bash
 cargo build -q -p zeta
@@ -180,7 +246,7 @@ $Z $S --source-file aprs=scratch/fx/aprs.sigmf-meta classify --source aprs \
 | `aprs.sigmf-meta`, `classify`, 0 to 2 s | Layer 1 "fm" (0.6) and layer 2 "APRS" (1.0, "1 AX.25 frames with valid FCS; first VK3ABC>APRS") |
 
 A broadcast station at 104.9 MHz on a B210 gives the outputs below, trimmed. The B210 sits behind a
-node on the field host. Put your own node's address in `N`.
+node on the field host. `N` holds the node's address.
 
 ```bash
 N="--node http://field-host:7979"   # ZETA_SECRET in the environment
@@ -192,10 +258,8 @@ $Z $N classify --source b210 --center-hz 104900000 --bandwidth-hz 200000 --start
 $Z $N knowledge lookup --region AU --center-hz 104900000 --bandwidth-hz 200000
 ```
 
-- `job start --kind wfm_demod` makes
-  `audio` frames at 48000 Hz, 786-787 samples each, with a peak of 0.32-0.50. List them with
-  `stream list` and read them with `stream tail --stream <id> --max-frames 3 --timeout-ms 8000`.
-- `classify` over a 2 s span inside the ring's last 10 s gives layer 1 "wfm" (0.9, "... 19 kHz
-  pilot +16.2 dB ..."). It gives layer 2 "FM Broadcast Radio" (1.0) and "CBET" (0.7, bandwidth off).
-- `knowledge lookup --region AU --center-hz 104900000 --bandwidth-hz 200000` lists the signatures
-  FM Broadcast Radio (87.5-108 MHz, 250 kHz, WFM), CBET and HD Radio (FM).
+| Command | Output |
+|---|---|
+| `job start --kind wfm_demod` | `audio` frames at 48000 Hz, 786-787 samples each, with a peak of 0.32-0.50. List them with `stream list` and read them with `stream tail --stream <id> --max-frames 3 --timeout-ms 8000`. |
+| `classify` over a 2 s span inside the ring's last 10 s | Layer 1 "wfm" (0.9, "... 19 kHz pilot +16.2 dB ..."). Layer 2 "FM Broadcast Radio" (1.0) and "CBET" (0.7, bandwidth off). |
+| `knowledge lookup --region AU --center-hz 104900000 --bandwidth-hz 200000` | The signatures FM Broadcast Radio (87.5-108 MHz, 250 kHz, WFM), CBET and HD Radio (FM) |

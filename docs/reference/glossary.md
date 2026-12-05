@@ -15,7 +15,7 @@ name carries a second meaning, its entry says how to read it.
 
 ## Terms
 
-The terms below are grouped by topic. The index above is in alphabetical order.
+The terms below are in the spec's order. The index above is in alphabetical order.
 
 ### source
 
@@ -25,7 +25,7 @@ source's pin and gain persist; the source itself is named on the command line.
 API names: `source_list`; the `source` field of `job_start`; the flags `--source-file`,
 `--source-soapy`, `--source-kiwi`, `--source-node` and `--source-vrt`.
 
-Not for: no other meaning competes.
+Not for: —
 
 ### radio
 
@@ -107,7 +107,7 @@ The right to keep a source on a band.
 API names: `holders`, `pin` and `elastic` in `source_list`; the `replace` field of `job_start`,
 `source_pin` and `source_ensure`; the `conflict` error; `source_free`.
 
-Not for: no other meaning competes.
+Not for: —
 
 ### holder
 
@@ -133,10 +133,11 @@ Not for: "holder". A pin never appears in `holders`.
 A rigid job holds its band. An elastic job follows the capture window. Only a `spectrum` job can
 be elastic, as the page's spectrum is.
 
-API names: the `elastic` field of `job_start` (`spectrum` only); `holders` (rigid) and `elastic`
-in `source_list`. "Rigid" is no field: a job is rigid unless it is elastic.
+API names: the `elastic` field of `job_start`, for `spectrum` only. In `source_list`, `holders`
+lists the rigid jobs and `elastic` the elastic ones. "Rigid" is no field: a job is rigid unless
+it is elastic.
 
-Not for: no other meaning competes.
+Not for: —
 
 ### job kind
 
@@ -174,12 +175,13 @@ Not for: a job row on the page.
 
 ### handler
 
-Any program that decodes a mode, the row's own decoder included (`builtin` for a graph or frame row, its program's name for a program row).
+Any program that decodes a mode, the row's own decoder included. The row's own decoder is
+`builtin` for a graph or frame row, and its program's name for a program row.
 
 API names: the `handler` field of `job_start`; `handlers` in `modes_list`; `handler_policy_set`,
 `handler_policy_get`.
 
-Not for: no other meaning competes.
+Not for: —
 
 ### handler file
 
@@ -222,4 +224,4 @@ A job that reads another job's stream instead of the radio, and holds no lease.
 API names: `job_attach`, and the `input` it records; the attachable kinds `transcribe` and
 `packets`; the `attach` field of `plan_start`.
 
-Not for: no other meaning competes.
+Not for: —

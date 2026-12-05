@@ -1,25 +1,27 @@
 # Transports
 
-This page lists how a node is reached and served: the HTTP and websocket API, remote CLI commands, the run directory and the agent.
+This page lists how a node is reached and served: the HTTP and websocket API, one-shot and remote CLI commands, and the agent.
 
 ## The HTTP and websocket API
 
 Every transport is a thin adapter over the same `Node::apply`, so the CLI, HTTP, MCP and the
 in-process agent run the same operations. Nothing is exposed without a shared secret.
 
-`zeta serve --listen PORT` (binds 127.0.0.1) or `--listen ADDR:PORT` (a LAN address) also serves
-an authenticated HTTP and websocket API. It needs a bearer secret, from `--secret` or
-`ZETA_SECRET` (prefer the variable: `--secret` is visible in `ps`; secrets under 12 characters
-draw a warning). Every request, `/health` included, must carry `Authorization: Bearer <secret>`,
-else it gets 401.
+`zeta serve --listen` also serves an authenticated HTTP and websocket API.
 
-`--max-streams N` (or `ZETA_MAX_STREAMS`, default 64) bounds the stream websockets the node holds
-open at once; a page holds one per shown stream, and past the bound a stream is refused with
-`too many stream connections`.
+| Flag or variable | Meaning | Default |
+|---|---|---|
+| `zeta serve --listen PORT` | Binds 127.0.0.1 | — |
+| `--listen ADDR:PORT` | Binds a LAN address | — |
+| `--secret` or `ZETA_SECRET` | The bearer secret, which the API needs. Prefer the variable: `--secret` is visible in `ps`. Secrets under 12 characters draw a warning. | — |
+| `--max-streams N` or `ZETA_MAX_STREAMS` | The most stream websockets the node holds open at once. A page holds one per shown stream. Past the bound, a stream is refused with `too many stream connections`. | 64 |
+
+Every request, `/health` included, must carry `Authorization: Bearer <secret>`, else it gets 401.
+[Websocket authentication](#websocket-authentication) gives the exceptions and the websocket form.
 
 | Route | |
 |---|---|
-| `GET /health` | status, version, `build` (the build the node runs: `ZETA_BUILD_ID` if set, else version plus the executable's modification time; the web page reloads itself when it changes or the uptime goes backwards), uptime, websocket connections, `stages_running`, and the websocket counters since start: `ws_dropped_slow` (sockets closed for a slow reader), `ws_credit_skipped` (binary frames skipped for want of credit), `video_frames_sent` and `video_frames_skipped` (video frames not sent: a newer one first, lag or unencodable; the sum of the sockets' `lagged.missed`) |
+| `GET /health` | The node's health; the next table gives its fields |
 | `POST /op` | apply one operation (`{"op": ...}` JSON) |
 | `GET /schema` | the operation schema |
 | `GET /streams` | live streams |
@@ -28,19 +30,31 @@ open at once; a page holds one per shown stream, and past the bound a stream is 
 | `GET /stream/{id}` of a source's feed | every event of every job on the source over one socket; the feed is the `event` stream in `GET /streams` with that `provenance.source` and `job: null` |
 | `GET /streams/{id}/tail?max_frames=N&timeout_ms=T` | the `stream_tail` operation: up to N frames arriving within T ms |
 
-`plan_start` (`zeta plan start`) starts a kind on a plan's channels, with an optional attach, in one operation; a plan's named `groups` (`channel_plans`; on `uhf_cb_au`: `lower40_voice`, `upper40_voice`, `voice`, `repeater_outputs`, `data`) are taken by `group` in place of `channels`, and by `jobs_stop` beside `plan`; the agent is told to use it for a kind on every channel, and never to stop or replace jobs the request did not name (`not_allowed`, unlocked per run).
+| `GET /health` field | Meaning |
+|---|---|
+| status, version | The node's status and version |
+| `build` | The build the node runs: `ZETA_BUILD_ID` if set, else version plus the executable's modification time. The web page reloads itself when it changes or the uptime goes backwards. |
+| uptime | The node's uptime |
+| websocket connections | The open websocket connections |
+| `stages_running` | The stages running |
+| `ws_dropped_slow` | Since start: sockets closed for a slow reader |
+| `ws_credit_skipped` | Since start: binary frames skipped for want of credit |
+| `video_frames_sent`, `video_frames_skipped` | Since start: video frames sent, and video frames not sent (a newer one first, lag or unencodable). The skipped count is the sum of the sockets' `lagged.missed`. |
 
-`POST /op` answers 504 if an operation takes longer than 30 s. `GET /streams/{id}/tail` applies
-`stream_tail` and returns exactly what `POST /op` returns for it (`{"result":"frames","value":
-{"frames":[...],"missed":N}}`, limits 1..=1000 frames and 1..=10000 ms), so a tail over HTTP is
-bounded by the operation's own 10 s, well inside the 30 s.
+`POST /op` answers 504 if an operation takes longer than 30 s.
 
-The websocket sends text messages tagged by `type`: `{"type":"frame", ...}` carries one frame in
-the same shape as a `stream_tail` frame (`stream`, `kind`, `source`, `job`, `channel`, `start_ns`,
-`end_ns` and a `payload` summary; sample data does not cross the wire in this mode, see
-[Federation](../how-to/federate-two-nodes.md) for `?format=binary`),
-`{"type":"lagged","missed":N}` reports dropped frames and `{"type":"closed","reason":...}` ends
-the stream.
+`GET /streams/{id}/tail` applies `stream_tail` and returns exactly what `POST /op` returns for it:
+`{"result":"frames","value":
+{"frames":[...],"missed":N}}`. The limits are 1..=1000 frames and 1..=10000 ms. So a tail over
+HTTP is bounded by the operation's own 10 s, well inside the 30 s.
+
+The websocket sends text messages tagged by `type`:
+
+| Message | Meaning |
+|---|---|
+| `{"type":"frame", ...}` | One frame, in the same shape as a `stream_tail` frame: `stream`, `kind`, `source`, `job`, `channel`, `start_ns`, `end_ns` and a `payload` summary. Sample data does not cross the wire in this mode; see [Federation](../how-to/federate-two-nodes.md) for `?format=binary`. |
+| `{"type":"lagged","missed":N}` | Reports dropped frames |
+| `{"type":"closed","reason":...}` | Ends the stream |
 
 ## One-shot commands and `zeta serve`
 
@@ -59,8 +73,8 @@ ls scratch/state/bursts                 # a .sigmf-meta / .sigmf-data pair
 ./target/debug/zeta $A job stop --job <id from job start>
 ```
 
-`iq read` writes the span as a stored capture in `<state-dir>/bursts`, a SigMF pair, and prints its path and id. `job retune`
-keeps the job id, and the jobs attached to it follow the retune.
+`iq read` writes the span as a stored capture in `<state-dir>/bursts`, a SigMF pair, and prints
+its path and id. `job retune` keeps the job id, and the jobs attached to it follow the retune.
 
 While `zeta serve` runs, it holds `serve.lock`, and a one-shot command that changes the state
 exits 2. [The state directory](state-directory.md#servelock-and-one-shot-commands) lists those
@@ -75,7 +89,8 @@ and `stream tail`.
 
 ## Serving, and commands to a running node
 
-`zeta serve --listen` runs in the foreground, so run the commands that follow in a second terminal.
+`zeta serve --listen` runs in the foreground, so the commands that follow it run in a second
+terminal.
 
 ```bash
 A="--state-dir scratch/state3 --source-file tone=scratch/fx/tone.sigmf-meta"
@@ -92,9 +107,9 @@ running node instead of opening a local one. This is the way to change a node th
 owns. `--state-dir`, the `--source-*` flags and `--plugin` belong to the serving node and are
 rejected.
 
-## The run directory
-
-A program row that reads IQ through a fifo (`input.via` `fifo`) makes one subdirectory of its own for each run, `external-<random>`, mode 0700 and created exclusively (an existing name is never reused), and removes it when the run ends. They go under `<state-dir>/run` unless `--run-dir PATH` (or `ZETA_RUN_DIR`) names another directory. The default is never guessed from where the binary lives: a packaged install passes the flag or sets the variable in its unit file, for example `/opt/<package>/var/run`, or the system temp directory. A missing run directory is made with mode 0700; an existing one keeps its mode (the system temp directory is shared), and the run's own subdirectory inside it stays 0700. A run directory other users can write to should carry the sticky bit (mode 1777, as the system temp directory does) or be private to the node's user: without it, another user can rename or delete the node's subdirectories, though not read them. `zeta serve` checks the directory at startup and exits naming it when it exists but is not a directory, or cannot be created or written; `zeta modes check` honours the flag and the variable too. A node that crashes leaves its subdirectories behind: nothing clears them at startup, under either the default or another directory, so remove stale `external-*` ones by hand.
+A program row that reads IQ through a fifo uses the node's run directory.
+[The state directory](state-directory.md#the-run-directory) gives its rules, `--run-dir` and
+`ZETA_RUN_DIR`.
 
 ## Websocket authentication
 
@@ -122,11 +137,28 @@ PY
 
 ## The agent: `zeta ask`
 
-`zeta ask` lets a local model satisfy a request by calling the operations, against any
-OpenAI-compatible endpoint (thinking off, token budget per turn, bounded turns, readiness wait):
+`zeta ask` lets a local model satisfy a request by calling the operations. It works against any
+OpenAI-compatible endpoint, with thinking off, a token budget per turn, bounded turns and a
+readiness wait:
 
 ```bash
 ./target/debug/zeta ask "what sources are there?" --llm-url http://127.0.0.1:8080 --llm-model gemma-4-12b
 ```
 
-`zeta ask` reads its request from stdin, so a `local-voice` transcript can be piped in. `--max-turns N` bounds the model turns; `--allow-stop` and `--allow-replace` let the agent stop jobs and stop the holders a conflict names, both refused otherwise. `--radio ID` (`ZETA_RADIO`) names the default radio, `--radio-policy focus|focus-fallback|free-first|ask` (`ZETA_RADIO_POLICY`) the policy and `--radio-prefer IDS` (`ZETA_RADIO_PREFER`, comma-separated) the preference order; with none of them the agent has no context and takes the first free radio (`free-first`).
+`zeta ask` reads its request from stdin, so a `local-voice` transcript can be piped in.
+
+| Flag | Variable | Meaning |
+|---|---|---|
+| `--max-turns N` | — | Bounds the model turns |
+| `--allow-stop` | — | Lets the agent stop jobs. Refused otherwise. |
+| `--allow-replace` | — | Lets the agent stop the holders a conflict names. Refused otherwise. |
+| `--radio ID` | `ZETA_RADIO` | The default radio |
+| `--radio-policy focus\|focus-fallback\|free-first\|ask` | `ZETA_RADIO_POLICY` | The radio policy |
+| `--radio-prefer IDS` | `ZETA_RADIO_PREFER` | The preference order, comma-separated |
+
+With none of the radio flags, the agent has no context and takes the first free radio
+(`free-first`).
+
+The agent is told to use `plan_start` (`zeta plan start`) for a job kind on every channel of a
+channel plan. It is told never to stop or replace jobs the request did not name (`not_allowed`,
+unlocked per run).

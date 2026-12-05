@@ -25,7 +25,7 @@ A row's `test.expect` accepts `{near, within}` tolerances for numbers; a graph r
 
 A program row (`adsb_decode` runs dump1090) is `unavailable` when its program is missing; the startup handler report says so, `zeta: handlers: dump1090: missing (apt install dump1090-fa; <url>) — modes: adsb_decode`, and install it with the command shown (one command and one URL: a row's `install` map holds the package names `debian`, `fedora`, `brew`, `snap` and `flatpak` and the `url` (an AppImage is named by the `url`), and the command is that of the first of `apt`, `dnf`, `brew`, `snap` and `flatpak` that is on this host's `PATH` and has an entry, else the first entry the row has; a `script` comes first of all; zeta never fetches or builds programs; `ZETA_HANDLER_<PROGRAM>` names one outside `PATH`).
 
-A program row can also take demodulated audio instead of IQ (`decoder.demod`, `input.container` `raw` or `wav`), as the radiosonde rows do. A program row that reads IQ through a fifo makes a private directory for each run, under the node's run directory. [Transports](../reference/transports.md#the-run-directory) gives its rules and the `--run-dir` flag.
+A program row can also take demodulated audio instead of IQ (`decoder.demod`, `input.container` `raw` or `wav`), as the radiosonde rows do. A program row that reads IQ through a fifo makes a private directory for each run, under the node's run directory. [The state directory](../reference/state-directory.md#the-run-directory) gives its rules and the `--run-dir` flag.
 
 ## Handlers
 

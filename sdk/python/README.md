@@ -1,5 +1,7 @@
 # The Python plugin SDK
 
+This page gives the API of `zeta_plugin`, the Python plugin SDK.
+
 `zeta_plugin` lets a Python program be a stage in a job's graph. The node starts the program as
 a separate process (`--plugin KIND=/abs/path`) and exchanges frames with it over its stdin and
 stdout, in plugin protocol 1. The SDK is one file, uses the standard library only, and has
@@ -50,20 +52,20 @@ the input closes. It then returns, and the process should exit 0.
 - `params_schema` is the JSON schema of the stage's `params`.
 - `on_frame(params, frame)` returns `None`, a `Frame` or a list of `Frame`s. Each is sent on the
   first output stream of its kind.
-- `on_lagged(params, missed)` is told how many input frames the host dropped, and may return
+- `on_lagged(params, missed)` is told how many input frames the host dropped. It can return
   frames the same way.
 
-An exception in a callback is reported to the host as an `error` message and the process exits
-1. While `run` runs, `print` goes to stderr, which the node copies to its own log prefixed
-`[plugin KIND]`; stdout carries the protocol.
+An exception in a callback is reported to the host as an `error` message, and the process
+exits 1. While `run` runs, `print` goes to stderr, which the node copies to its own log prefixed
+`[plugin KIND]`. Stdout carries the protocol.
 
 ## `Frame`
 
 - `kind`: `"iq"`, `"audio"`, `"event"` or `"text"`.
 - `header`: the frame header as a dict (`stream`, `source`, `job`, `channel`, `start_ns`,
   `end_ns` and `payload`).
-- `samples`: a list of `complex` for IQ, a list of `float` for audio (interleaved when there is
-  more than one channel), and `None` for events and text.
+- `samples`: a list of `complex` for IQ, and `None` for events and text. For audio, a list of
+  `float`, interleaved when there is more than one channel.
 - `payload`: the IQ or audio summary (`sample_rate_hz`, `samples`, and `center_hz` or
   `channels` and `peak`), the event value, or the text.
 - `channels`: an audio frame's channel count.

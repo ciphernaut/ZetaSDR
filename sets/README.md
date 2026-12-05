@@ -1,16 +1,28 @@
 # Set files
 
-A set file names the jobs of a daily setup so that one operation starts them and one stops
-them. It names radio roles, never sources: the request maps each role to a source. The node
-embeds the `*.json` files here and reads the operator's from `--sets-dir` (default
-`$XDG_CONFIG_HOME/zetasdr/sets`, else `~/.config/zetasdr/sets`); an operator file with an
-embedded set's `id` replaces it. A serving node reads the operator's directory again whenever
-its files have changed, so an edit needs no restart.
+This page gives the format of a set file. A set file names the jobs of a daily setup, so that
+one operation starts them and one stops them.
 
-`zeta sets` (`set_list`) lists the sets, `zeta set start --set <id>` (`set_start`) and
-`zeta set stop --set <id>` (`set_stop`) run them; "Starting a named set" in
-[OPERATING.md](../OPERATING.md) says how a start is decided, and the recipes
-[for the airband set](../docs/how-to/run-airband-data-links.md) and [the AIS set](../docs/how-to/track-vessels-with-ais.md) work them through.
+A set file names radio roles, never sources: the request maps each role to a source.
+
+## Where set files live
+
+- The node embeds the `*.json` files here.
+- It reads the operator's from `--sets-dir`. The default is `$XDG_CONFIG_HOME/zetasdr/sets`, else
+  `~/.config/zetasdr/sets`.
+- An operator file with an embedded set's `id` replaces it.
+- A serving node reads the operator's directory again whenever its files have changed, so an edit
+  needs no restart.
+
+| Command | Operation | What it does |
+|---|---|---|
+| `zeta sets` | `set_list` | Lists the sets |
+| `zeta set start --set <id>` | `set_start` | Starts a set |
+| `zeta set stop --set <id>` | `set_stop` | Stops a set |
+
+"Starting a named set" in [OPERATING.md](../OPERATING.md) says how a start is decided. The recipes
+[for the airband set](../docs/how-to/run-airband-data-links.md) and
+[the AIS set](../docs/how-to/track-vessels-with-ais.md) work them through.
 
 ## The file
 
@@ -22,10 +34,10 @@ Every key is required unless marked optional, and an unknown key is refused.
 - `radios`: the roles, in the order to show them. Each key is a role (`^[a-z][a-z0-9_]*$`),
   and its value is `{"note": "..."}` saying what radio the role needs, for example `a radio
   that captures 130.0-137.0 MHz at once (8 MHz)`. A role listed twice is an error.
-- `speech_level` (optional): `auto` or `off`, the speech level every member with vocoder speech
-  starts with unless it names its own; members of other kinds are left alone. A set none of
-  whose members has vocoder speech is broken; a member whose row this node lacks is not
-  counted.
+- `speech_level` (optional): `auto` or `off`. It is the speech level that every member with
+  vocoder speech starts with, unless the member names its own. Members of other job kinds are
+  left alone. A set none of whose members has vocoder speech is broken. A member whose row this node
+  lacks is not counted.
 - `members`: at least one member. Each is a `job_start` or a `plan_start`, named by `op`,
   without `source`, `elastic` and `replace`.
 
@@ -34,16 +46,16 @@ A `job_start` member:
 - `id`: the member's id within the set, `^[a-z][a-z0-9_]*$`, listed once. `--members` on a
   start names members by it.
 - `radio`: one of the set's roles.
-- `kind`: the kind to start, a built-in kind or a mode row's id. `spectrum`, `scan`,
+- `kind`: the job kind to start, a built-in job kind or a mode row's id. `spectrum`, `scan`,
   `identify` and `choose` cannot be set members.
 - `center_hz`, `bandwidth_hz`: the band, in hertz.
 - `deviation_hz`, `sideband`: as `job_start` takes them; `null` for the kind's default.
 - `params` (optional): a `watch` member's params for its `detect` node (`modes`, `persist_ms`,
-  `hold_ms` and the rest). No other kind takes it, and it may not carry `prefer`.
+  `hold_ms` and the rest). No other kind takes it, and it must not carry `prefer`.
 - `audio_policy` (optional): for a kind with several voices (`dmr_decode`), what the main audio
   stream carries; absent is `first_active`. On a kind with one voice it breaks the set.
 - `speech_level` (optional): `auto` or `off`, for a kind whose row levels its vocoder speech
-  (`dmr_decode`, `p25_decode`, `m17_decode`); it wins over the set's, and absent is the set's,
+  (`dmr_decode`, `p25_decode`, `m17_decode`). It wins over the set's. Absent, it is the set's,
   else the row's. On any other kind it breaks the set.
 
 A `plan_start` member:
@@ -83,5 +95,5 @@ Loading never stops the node. A file that does not parse or validate is listed `
 embedded set leaves that set in force and is listed beside it as `<id>@<file name>`.
 
 A member is checked at load as its operation checks it, with two exceptions that wait for the
-start. A kind this node has no row for, or a row whose program is missing, does not break the
-set: that member is refused when the set starts and the rest start.
+start. One is a kind this node has no row for; the other is a row whose program is missing.
+Neither breaks the set. That member is refused when the set starts, and the rest start.

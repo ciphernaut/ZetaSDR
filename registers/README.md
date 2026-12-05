@@ -1,10 +1,14 @@
 # Register queries
 
+This page gives the format of a register query file, and lists the queries the node embeds.
+
 A licence register answers "who is licensed to transmit here". The questions the node asks one
-are data: one JSON file per query under `registers/<provider>/`. The node embeds the files here
-and reads the operator's from `--registers-dir DIR` (or `ZETA_REGISTERS_DIR`; no default), laid
-out the same way, `<provider>/<id>.json`. An operator file with an embedded query's provider
-and `id` replaces it.
+are data: one JSON file per query under `registers/<provider>/`.
+
+- The node embeds the files here.
+- It reads the operator's from `--registers-dir DIR` (or `ZETA_REGISTERS_DIR`; no default), laid
+  out the same way, `<provider>/<id>.json`.
+- An operator file with an embedded query's provider and `id` replaces it.
 
 The one provider today is `acma`, the Australian register, reached as a service the operator
 attaches with `--knowledge-acma URL`. Its queries are in [acma](acma/).
@@ -25,7 +29,7 @@ Every key is required, and an unknown key is refused.
 - `columns`: the column aliases the query must return, at least one. The provider's code reads
   the result by these names.
 
-A parameter's `kind` says what may be substituted for it, and nothing else ever is:
+A parameter's `kind` says what can be substituted for it, and nothing else ever is:
 
 - `number`: a finite number.
 - `id`: a register id, `^[0-9A-Za-z/_.-]{1,64}$`, written into the query in single quotes.
@@ -45,7 +49,7 @@ A parameter's `kind` says what may be substituted for it, and nothing else ever 
 say "nothing licensed", only that the register did not answer.
 
 A replacement keeps its query's `id`, parameters and `columns`, since the provider's code reads
-the result by them, and changes the `sql`: for a register mirror with other table names, say.
+the result by them. It changes the `sql`, for a register mirror with other table names, say.
 
 ## Checking
 
@@ -53,14 +57,19 @@ the result by them, and changes the `sql`: for a register mirror with other tabl
 zeta --knowledge-acma URL registers check [PROVIDER] [--center-hz HZ] [--bandwidth-hz HZ]
 ```
 
-It runs every query, the embedded ones and the operator's, against the attached register with
-sample values (a signal at 400.5 MHz, 1 MHz wide, unless the flags give another) and prints one
-line each: `<provider>/<id>: ok <rows> rows <ms> ms`, `fail: <reason>` or `skipped: <reason>`.
-It needs no radio and opens no node, and exits 0 only when nothing failed. A query that takes a
+`registers check` runs every query, the embedded ones and the operator's, against the attached
+register. It uses sample values: a signal at 400.5 MHz, 1 MHz wide, unless the flags give another.
+It prints one line for each query:
+
+- `<provider>/<id>: ok <rows> rows <ms> ms`;
+- `fail: <reason>`;
+- `skipped: <reason>`.
+
+It needs no radio and opens no node. It exits 0 only when nothing failed. A query that takes a
 register id is skipped on a quiet band, where no `candidates` row gives one.
 
 ## When a file is wrong
 
-A file that does not parse, breaks a rule above or does not match its path is reported at
-startup as `zeta: registers: <file>: <field>: <error>; using the built-in register queries`,
-and the node runs on the embedded queries alone.
+A file can fail to parse, break a rule above or not match its path. The node then reports it at
+startup as `zeta: registers: <file>: <field>: <error>; using the built-in register queries`. The
+node runs on the embedded queries alone.

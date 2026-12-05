@@ -15,8 +15,8 @@ The node needs a speech backend. Choose one with a global flag. The flags are ex
 | `--stt-node URL` | Another node's `POST /stt`. The secret is in `ZETA_STT_NODE_SECRET`. |
 | `--stt-url URL` | A Whisper server on another host. See [A Whisper server over the network](#a-whisper-server-over-the-network). |
 
-[Speech backends](../reference/speech-backends.md) covers how to install `local-voice` on a node's
-host, write your own daemon, and share one daemon between nodes.
+[Set up a speech backend](set-up-a-speech-backend.md) installs `local-voice` on a node's host,
+runs your own daemon, and shares one daemon between nodes.
 
 ## Steps
 
@@ -128,6 +128,7 @@ node refuses the field with `speech_level: <kind> has no vocoder speech`. A set 
 
 ## Related
 
-- [Speech backends](../reference/speech-backends.md): install and share a speech daemon.
+- [Set up a speech backend](set-up-a-speech-backend.md): install and share a speech daemon.
+- [Speech backends](../reference/speech-backends.md): the backend flags and the daemon protocol.
 - [Listen to UHF CB with transcription](listen-to-uhf-cb-with-transcription.md): a transcriber on every channel.
 - [Glossary: attached job](../reference/glossary.md#attached-job).

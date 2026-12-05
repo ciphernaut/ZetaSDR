@@ -1,279 +1,378 @@
 # Handler files
 
-A handler file adds an external program to each decoder mode it lists, beside the mode
-row's own decoder. The node embeds the `*.json` files here and reads the operator's from
-`--handlers-dir` (default `$XDG_CONFIG_HOME/zetasdr/handlers`, else
-`~/.config/zetasdr/handlers`); an operator file replaces the embedded one of its `id`.
+This page gives the format of a handler file, and of the decoder's file `ffmpeg.json`.
 
-- `id`: the handler's id, `^[a-z0-9][a-z0-9_-]*$`; never `builtin` or `none` (reserved),
-  nor a mode's own program.
-- `name`: its name for people; `programs`, `install`: as a program row's
-  [`decoder`](../modes/adsb_decode.json) has them.
-- `version` (optional, as a program row's `decoder.version`): the least version the program
-  must report, `{"args": ["--version"], "match": "^onair-rx (\\d+(?:\\.\\d+)*)", "min":
-  "0.5.0"}`. `match` is a regular expression with exactly one group, the version; `min` is
-  dotted numbers. Either wrong breaks the file at load. With the block, the probe runs the
-  program found once with `args` (no shell, no input, a 2 s timeout, at most 4096 bytes of
-  its stdout and of its stderr read) and takes the group of the first match, in stdout then
-  stderr. Versions compare number by number (`0.10.0` is over `0.4.0`, `0.4` is `0.4.0`), and
-  what follows the numbers is ignored (`0.4.0-rc1` reads `0.4.0`). Lower than `min`, every
-  handler of the file is `unavailable`: `<program> <version> is older than <min> (<hint>;
-  <url>)`. No version read (no answer within the timeout, a non-zero exit, nothing
-  matched): `unavailable`, `<program>: its version could not be read (<what happened>)`.
-  The startup line names the version read (`found <path> (handler <id>, version <v>)`), and
-  `zeta modes check` prints that line and skips a refused handler with its reason. Without
-  the block nothing is run: the program is only looked up. A probe is carried over a modes
-  reload while the program found has the same path, size and modified time, so a newer one
-  installed is probed again at the next reload. No operation asks for a reload (an accepted
-  or retracted signature brings one), so after installing a program restart the node.
-- `modes`: by mode id, a program block as a program row's (`args`, `input`, `output`,
-  optional `packets` and `demod`), whose `output.fields` maps the row's subject key, and
-  `extra`: fields the handler adds that the row's event schema lacks, and
-  `const`: row event fields given a constant value (a string, number, boolean or null the
-  schema's `type` accepts) on every event, after the field map (`{"crc_ok": true}`); not a
-  key the event envelope sets (`protocol`, `handler`, `summary`, `t_ns`, `position`,
-  `access`), the subject key, nor a field the program also gives.
+A handler file adds an external program to each decoder mode it lists, beside the mode row's own
+decoder.
 
-An entry's `args` take the placeholders of a program row's (`$port`, `$packet_port`,
-`$rate_hz`, `$center_hz`, `$center_khz`, `$fifo`) and `$bandwidth_hz`: the job's band width in
-Hz, a whole number (a retune to a new width relaunches the program with the new one).
+## Where handler files live
 
-A row may have no decoder of its own (`"decoder": null`): only a handler file's entry runs
-it. Such a row is listed `ready` while one of its entries is ready and `unavailable`
-otherwise, with the reason `no decoder of its own, and no handler for it is ready`, then
-`; <id>: <reason>` for each entry (the missing program, say); its `decoder_kind` is `null`
-and its `handlers` are its entries only. A job of it always records its handler, the
-policy's pick when the start names none. Its entry's `output.fields`, when it maps the
-program's line, names every field of the row's event schema but the envelope's
-(`protocol`, `summary`, `t_ns`, `position`) that no `const` or row `derive` fills, since
-nothing else does (`output.fields: <name> is not mapped, and the row has no decoder of its
-own to fill it`). The row takes no `identify.quick`, and its `test` is a fixture, which
-`zeta modes check <id>` runs through the handler the policy picks (`<id>@<handler>: ok`;
-with none ready, `<id>: skipped: no decoder of its own and no handler ready`).
+- The node embeds the `*.json` files here.
+- It reads the operator's from `--handlers-dir`. The default is `$XDG_CONFIG_HOME/zetasdr/handlers`,
+  else `~/.config/zetasdr/handlers`.
+- An operator file replaces the embedded one of its `id`.
+- A broken file, or an entry naming no mode or failing validation, is reported at startup. It never
+  stops the node.
 
-A handler job outputs events, and packets when its entry has `packets`; never audio or
-pictures. Where the row says on each event whether speech is produced, the entry gives
-that as a `const` (OnAir's DMR and P25: `{"audio": false}`); a transcriber attached to a
-handler job is refused (`job <id> has no audio stream`).
+## The file
 
-The embedded `onair.json` runs OnAir's receivers through `onair-rx` 0.5.0, a program the
-operator installs, and names 0.5.0 as its least version (DVB-T's entry passes `--width` and
-`--ts-port`, which 0.5.0 added; the file's floor follows the newest flag any entry passes): an
-older one is `unavailable` (`onair-rx 0.4.0 is older than 0.5.0 (...)`), and so is one that does not know `--version`. An entry has no notes field, so what OnAir gives for each mode, how it
-differs from the row's own decoder and what it was measured to cost are in
-[Run a second decoder beside a job](../docs/how-to/run-a-second-decoder.md); the eleven rows only OnAir decodes, with
-no row decoder behind them, are in
-[Decode the modes only OnAir runs](../docs/how-to/decode-modes-only-onair-runs.md).
+- `id`: the handler's id, `^[a-z0-9][a-z0-9_-]*$`; never `builtin` or `none` (reserved), nor a
+  mode's own program.
+- `name`: its name for people.
+- `programs`, `install`: as a program row's [`decoder`](../modes/adsb_decode.json) has them.
+- `version` (optional): the least version the program must report. [`version`](#version) gives it.
+- `modes`: the entries, by mode id. [`modes`](#modes) gives them.
 
-The operator's node-wide handler ranking does not prefer a handler whose `outputs` lack a
-kind the mode's own decoder gives (events but no audio, on a voice mode): that handler is
-ordered as if the ranking did not name it, so one entry cannot take speech away from every
-voice job. Rank it for the mode, or name it when starting a job, to run it; nothing is
-excluded, and it runs when it is the best one ready.
+### `version`
 
-A broken file, or an entry naming no mode or failing validation, is reported at startup
-and never stops the node.
+`version` is as a program row's `decoder.version`. For example:
+`{"args": ["--version"], "match": "^onair-rx (\\d+(?:\\.\\d+)*)", "min": "0.5.0"}`.
+
+- `match` is a regular expression with exactly one group, the version. `min` is dotted numbers.
+  Either wrong breaks the file at load.
+- With the block, the probe runs the program found once with `args`. It uses no shell and no input,
+  and a 2 s timeout. It reads at most 4096 bytes of its stdout and of its stderr.
+- The probe takes the group of the first match, in stdout then stderr.
+- Versions compare number by number (`0.10.0` is over `0.4.0`, `0.4` is `0.4.0`). What follows the
+  numbers is ignored (`0.4.0-rc1` reads `0.4.0`).
+- Lower than `min`, every handler of the file is `unavailable`:
+  `<program> <version> is older than <min> (<hint>; <url>)`.
+- No version read (no answer within the timeout, a non-zero exit, nothing matched) is also
+  `unavailable`: `<program>: its version could not be read (<what happened>)`.
+- The startup line names the version read (`found <path> (handler <id>, version <v>)`).
+  `zeta modes check` prints that line, and skips a refused handler with its reason.
+- Without the block nothing is run: the program is only looked up.
+- A probe is carried over a modes reload while the program found has the same path, size and
+  modified time. So a newer one installed is probed again at the next reload.
+- No operation asks for a reload (an accepted or retracted signature brings one). So after
+  installing a program, restart the node.
+
+### `modes`
+
+`modes` maps a mode id to a program block, as a program row's: `args`, `input`, `output`, and the
+optional `packets` and `demod`.
+
+- The block's `output.fields` maps the mode row's subject key.
+- `extra`: fields the handler adds that the mode row's event schema lacks.
+- `const`: mode row event fields given a constant value on every event, after the field map
+  (`{"crc_ok": true}`). The value is a string, number, boolean or null that the schema's `type`
+  accepts.
+- A `const` field is not a key the event envelope sets (`protocol`, `handler`, `summary`, `t_ns`,
+  `position`, `access`). It is not the subject key, nor a field the program also gives.
+
+An entry's `args` take the placeholders of a program row's: `$port`, `$packet_port`, `$rate_hz`,
+`$center_hz`, `$center_khz`, `$fifo`. They also take `$bandwidth_hz`: the job's band width in Hz, a
+whole number. A retune to a new width relaunches the program with the new one.
+
+## A mode row with no decoder of its own
+
+A mode row can have no decoder of its own (`"decoder": null`). Only a handler file's entry runs it.
+
+- Such a row is listed `ready` while one of its entries is ready, and `unavailable` otherwise.
+- The reason is `no decoder of its own, and no handler for it is ready`, then `; <id>: <reason>`
+  for each entry (the missing program, say).
+- Its `decoder_kind` is `null`, and its `handlers` are its entries only.
+- A job of it always records its handler: the policy's pick when the start names none.
+- Its entry's `output.fields` can map the program's line. It then names every field of the row's
+  event schema that no `const` or row `derive` fills, but the envelope's (`protocol`, `summary`,
+  `t_ns`, `position`).
+- Nothing else fills those fields
+  (`output.fields: <name> is not mapped, and the row has no decoder of its own to fill it`).
+- The row takes no `identify.quick`.
+- Its `test` is a fixture, which `zeta modes check <id>` runs through the handler the policy picks
+  (`<id>@<handler>: ok`). With none ready, it prints
+  `<id>: skipped: no decoder of its own and no handler ready`.
+
+## What a handler job outputs
+
+- A handler job outputs events, and packets when its entry has `packets`. It never outputs audio or
+  pictures.
+- The mode row can say on each event whether speech is produced. The entry then gives that as a
+  `const` (OnAir's DMR and P25: `{"audio": false}`).
+- A transcriber attached to a handler job is refused (`job <id> has no audio stream`).
+
+## The handler ranking
+
+- The operator's node-wide handler ranking does not prefer a handler whose `outputs` lack a kind
+  the mode's own decoder gives. An example is events but no audio, on a voice mode.
+- That handler is ordered as if the ranking did not name it. So one entry cannot take speech away
+  from every voice job.
+- To run it, rank it for the mode, or name it when starting a job.
+- Nothing is excluded: it runs when it is the best one ready.
+
+## The embedded `onair.json`
+
+- `onair.json` runs OnAir's receivers through `onair-rx` 0.5.0, a program the operator installs.
+- It names 0.5.0 as its least version. DVB-T's entry passes `--width` and `--ts-port`, which 0.5.0
+  added; the file's floor follows the newest flag any entry passes.
+- An older one is `unavailable` (`onair-rx 0.4.0 is older than 0.5.0 (...)`), and so is one that
+  does not know `--version`.
+- An entry has no notes field. [Run a second decoder beside a job](../docs/how-to/run-a-second-decoder.md)
+  gives what OnAir gives for each mode. It also gives how OnAir differs from the mode row's own
+  decoder, and what it was measured to cost.
+- [Decode the modes only OnAir runs](../docs/how-to/decode-modes-only-onair-runs.md) gives the
+  eleven mode rows only OnAir decodes, with no row decoder behind them.
 
 ## The decoder's file (`"kind": "av"`)
 
-`ffmpeg.json` is not a handler file: its `"kind": "av"` marks it as the file of the `av_decode`
+`ffmpeg.json` is not a handler file. Its `"kind": "av"` marks it as the file of the `av_decode`
 stage, which decodes a DVB-T service's picture and sound (`job_attach` with `kind: service`). A
-file with that `kind` is read as one, and any other as a handler file, from the embedded files
-and from `--handlers-dir` alike.
+file with that `kind` is read as one, and any other as a handler file. That holds for the embedded
+files and for `--handlers-dir` alike.
+
+### Its keys
 
 - `id`, `name`: as a handler file's; `kind`: `"av"`.
-- `programs`: names tried on `PATH` in order (or an absolute path), the first found used;
+- `programs`: names tried on `PATH` in order (or an absolute path), the first found used.
   `ZETA_HANDLER_FFMPEG` overrides it as for a handler.
-- `sound`: the sound program's arguments after its track is chosen, ending in its output, which
-  names `$sound_address` (the loopback `host:port` the stage reads it from, new at each start).
-- `thumb`: the thumbnail output's arguments, naming `$thumb_address` (the loopback
-  `host:port` the stage reads it from). They follow the row's `picture` as a second output of
-  the picture program, so they start with their own `-map`; the output is multipart JPEG
-  (`-f mpjpeg`), published unpaced on the job's video stream whose role is `thumb`. The
-  embedded one cuts the rate to two a second first, then scales to 120 wide, with no
-  deinterlacing: at that size the fields average out, and a deinterlacer before the cut would
-  run on every full-size picture.
-- `pipelines`: the **picture pipelines**, one row each:
-  - `name`: `^[a-z0-9][a-z0-9_-]*$`, unique in the file; a service's `picture.pipeline` names
-    it, and `jpeg` is what one naming none runs;
-  - `device`: what it opens, `none` (the CPU), `drm_render` (a `/dev/dri/renderD*` node) or
-    `nvidia`;
-  - `needs`: the program's `hwaccels`, `encoders` and `filters` it uses, each a list;
-  - `output`: `"jpeg"` (whole JPEG pictures in MP4 fragments, published one by one), or
-    `{"fmp4": "<codec>"}` (compressed video, published as an init and then one fragment
-    per picture, so the row asks for one fragment per picture, `frag_every_frame`, no
-    reordered pictures and a key picture every `$key_interval`); the row named `jpeg` gives
-    `jpeg`, the pictures every host can make, and an operator's `jpeg` row of another output
-    breaks its file;
-  - `input`: by the source's codec (`h264`, `mpeg2video`, as the multiplex's service list names
-    it), the arguments placed before the transport's `-i`; `"*"` for any codec not named;
-  - `picture`: the arguments after it: the stream, filters, encoder and output;
-  - `thumb` (optional): the row's own thumbnail output, in place of the file's, for a row
-    whose decoded pictures stay on a card (the file's CPU filters cannot take them; the
-    `vaapi` row scales its thumbnails on the card and brings them down with `hwdownload`);
-  - `proven`: `false` for a row written from the program's documentation and not yet run;
-  - `notes` (optional): why its arguments are as they are.
+- `sound`: the sound program's arguments after its track is chosen, ending in its output. The
+  output names `$sound_address`: the loopback `host:port` the stage reads it from, new at each
+  start.
+- `thumb`: the thumbnail output's arguments, naming `$thumb_address` (the loopback `host:port` the
+  stage reads it from).
+- `pipelines`: the **picture pipelines**, one pipeline row each.
 
-Every program starts with `-nostdin -hide_banner -loglevel warning -threads 1` and reads the
-transport from its stdin with `-copyts -f mpegts -analyzeduration <probe> -i pipe:0`: a row's
-`input` goes between the two, its `picture` after them. The sound's track is chosen with
-`-map 0:i:<pid>` before the file's `sound`. The probe is short, so a program starts as soon as
-it can: a fifth of a second for the picture's program (what a CPU decode of an H.264 or
-MPEG-2 picture needs to start cleanly from the middle of a stream) and a tenth for the
-sound's, which is given only the sound's track of the service (the stage leaves the other
-streams' packets out) so that its probe reads the sound alone: it starts within a fraction of
-a second however far the picture leads the sound, and a sound that begins after the picture
-is still found. A second's probe was a second of delay at every start, and the stage kept it
-for as long as the service played. The sound program's log says once at its start that it
-could not find the picture's parameters: that is the picture it is not given.
+The `thumb` arguments follow the pipeline row's `picture` as a second output of the picture
+program, so they start with their own `-map`. The output is multipart JPEG (`-f mpjpeg`),
+published unpaced on the job's video stream whose role is `thumb`. The embedded one cuts the rate
+to two a second first, then scales to 120 wide, with no deinterlacing. At that size the fields
+average out, and a deinterlacer before the cut would run on every full-size picture.
 
-Keep `-avoid_negative_ts disabled` and `frag_discont` on an output: with them each
-fragment's time is the broadcast's, the clock the stage paces pictures and sound by. With
-`empty_moov` no edit list can be meaningful, so `-use_editlist 0` writes the same bytes
-without ffmpeg's warning about it.
+### A pipeline row
 
-A row's arguments take these placeholders:
+| Key | Meaning |
+|---|---|
+| `name` | `^[a-z0-9][a-z0-9_-]*$`, unique in the file. A service's `picture.pipeline` names it, and `jpeg` is what one naming none runs. |
+| `device` | What it opens: `none` (the CPU), `drm_render` (a `/dev/dri/renderD*` node) or `nvidia` |
+| `needs` | The program's `hwaccels`, `encoders` and `filters` it uses, each a list |
+| `output` | `"jpeg"` (whole JPEG pictures in MP4 fragments, published one by one), or `{"fmp4": "<codec>"}`. The second is compressed video, published as an init and then one fragment per picture. So the row asks for one fragment per picture, `frag_every_frame`, no reordered pictures and a key picture every `$key_interval`. The row named `jpeg` gives `jpeg`, the pictures every host can make. An operator's `jpeg` row of another output breaks its file. |
+| `input` | By the source's codec (`h264`, `mpeg2video`, as the multiplex's service list names it), the arguments placed before the transport's `-i`; `"*"` for any codec not named |
+| `picture` | The arguments after it: the stream, filters, encoder and output |
+| `thumb` (optional) | The row's own thumbnail output, in place of the file's, for a row whose decoded pictures stay on a card. The file's CPU filters cannot take them. The `vaapi` row scales its thumbnails on the card and brings them down with `hwdownload`. |
+| `proven` | `false` for a row written from the program's documentation and not yet run |
+| `notes` (optional) | Why its arguments are as they are |
 
-- `$device`: the device the row opens (only in a row whose `device` is not `none`);
-- `$width`: the picture's width in pixels;
-- `$select`: empty, or `,select=not(mod(n\,2))` at the half rate (inside a filter, never an
-  argument of its own, which would be empty);
-- `$skip`: no argument, or `-skip_frame nokey` at key pictures only (a whole argument, in
-  `input`);
-- `$bitrate`: 1250 bits a second for each pixel of width (800000 at 640);
-- `$key_interval`: a key picture each second in the pictures the encoder is given: `25` at
-  the full rate, `13` at half, `1` at key pictures only.
+### The arguments every program runs with
 
-Any other `$name` in a row (`$Width` and `$rate2` included: a name is letters, digits and `_`,
-and only these lower-case ones are placeholders) breaks the file at load, naming the row and
-the placeholder; so does one of `sound`'s or `thumb`'s other than its own address.
+Every program starts with `-nostdin -hide_banner -loglevel warning -threads 1`. It reads the
+transport from its stdin with `-copyts -f mpegts -analyzeduration <probe> -i pipe:0`. A pipeline
+row's `input` goes between the two, and its `picture` after them. The sound's track is chosen with
+`-map 0:i:<pid>` before the file's `sound`.
 
-The embedded rows are `jpeg`, `x264` (H.264 by `libx264`) and `vp9` (by `libvpx-vp9`) on
-the CPU, `vaapi` (decode, deinterlace, scale and H.264 encode on a render node's card: AMD and
-Intel alike), and `nvenc` and `qsv` (unproven: written from FFmpeg's documentation; their
-`notes` say what to check).
+The probe is short, so a program starts as soon as it can:
+
+| Program | Probe | Why |
+|---|---|---|
+| The picture's | A fifth of a second | What a CPU decode of an H.264 or MPEG-2 picture needs to start cleanly from the middle of a stream |
+| The sound's | A tenth | It is given only the sound's track of the service (the stage leaves the other streams' packets out), so its probe reads the sound alone. It starts within a fraction of a second however far the picture leads the sound. A sound that begins after the picture is still found. |
+
+A second's probe was a second of delay at every start, and the stage kept it for as long as the
+service played. The sound program's log says once at its start that it could not find the
+picture's parameters: that is the picture it is not given.
+
+Keep `-avoid_negative_ts disabled` and `frag_discont` on an output. With them, each fragment's
+time is the broadcast's: the clock the stage paces pictures and sound by. With `empty_moov` no edit
+list can be meaningful, so `-use_editlist 0` writes the same bytes without ffmpeg's warning about
+it.
+
+### Placeholders
+
+| Placeholder | Value |
+|---|---|
+| `$device` | The device the pipeline row opens (only in a row whose `device` is not `none`) |
+| `$width` | The picture's width in pixels |
+| `$select` | Empty, or `,select=not(mod(n\,2))` at the half rate. It goes inside a filter, never as an argument of its own, which would be empty. |
+| `$skip` | No argument, or `-skip_frame nokey` at key pictures only. It is a whole argument, in `input`. |
+| `$bitrate` | 1250 bits a second for each pixel of width (800000 at 640) |
+| `$key_interval` | A key picture each second in the pictures the encoder is given: `25` at the full rate, `13` at half, `1` at key pictures only |
+
+Any other `$name` in a pipeline row breaks the file at load, naming the row and the placeholder.
+That includes `$Width` and `$rate2`: a name is letters, digits and `_`, and only these lower-case
+ones are placeholders. A placeholder in `sound` or `thumb` other than its own address breaks the
+file too.
+
+### The embedded pipeline rows
+
+| Row | Where it runs | What it does |
+|---|---|---|
+| `jpeg` | The CPU | Whole JPEG pictures |
+| `x264` | The CPU | H.264 by `libx264` |
+| `vp9` | The CPU | VP9 by `libvpx-vp9` |
+| `vaapi` | A render node's card: AMD and Intel alike | Decode, deinterlace, scale and H.264 encode |
+| `nvenc`, `qsv` | — | Unproven: written from FFmpeg's documentation; their `notes` say what to check |
 
 ### The trial and the order
 
-At start, `zeta serve` tries each row on each device of its class that the node may open, in
-the background, one run at a time under `nice`, and places a service whose picture names no
-row on the first row in the **order** that passed (until the trials finish, on `jpeg`). A
-device is a `/dev/dri/renderD*` node; its class is `nvidia` for the `nvidia` driver and
-`drm_render` for any other. A trial checks the row's `needs` against the program's listings,
-runs one picture through it on the device (a refusal is recorded in words, with the device's
-group), then generated interlaced sources (1920 by 1080 and 720 by 576, H.264 and MPEG-2, half
-a second to warm up and three seconds measured, made once by the program in the state
-directory's `av-trial/`) through its real arguments, thumbnails included, at 640 wide; and
-checks the output: an init naming the row's codec and a key picture among the first 26. A
-run has 20 s; a program that takes longer is killed and recorded so. A row passes when it
-runs faster than 1.5 times real time on a 1920 by 1080 source. The order is `--av-prefer`'s
-rows, then the rest by the CPU each took per service on the larger H.264 source, least first.
-The record is kept in the state directory's `av-trial.json` and used again while the
-program, the rows, the devices and the policy are the same.
+At start, `zeta serve` tries each pipeline row on each device of its class that the node can open.
+It runs the trials in the background, one run at a time under `nice`. It places a service whose
+picture names no row on the first row in the **order** that passed. Until the trials finish, that
+is `jpeg`.
 
-- `--av-reserve <device>` (repeatable: a render node's path, a PCI address or a driver name
-  such as `nvidia`) names devices the node never opens, not even to try or to read their
-  memory; they are recorded `reserved by the operator`. A device row whose arguments for a
-  source cannot name its device (no `$device` in the input for that codec, else `"*"`, nor in
-  `picture` or `thumb`; as `nvenc`) lets its program pick one, and a program's pick follows
-  neither the class nor what the node has found (VAAPI with no device opens the first render
-  node, whatever its driver). So while any `--av-reserve` is given, matching a device or not,
-  such a row is neither tried nor run, and a service naming it fails at start: `row nvenc
+A device is a `/dev/dri/renderD*` node. Its class is `nvidia` for the `nvidia` driver, and
+`drm_render` for any other.
+
+A trial does these, in order:
+
+1. It checks the row's `needs` against the program's listings.
+2. It runs one picture through the row on the device.
+
+   A refusal is recorded in words, with the device's group.
+
+3. It runs generated interlaced sources through the row's real arguments, thumbnails included, at 640 wide.
+
+   The sources are 1920 by 1080 and 720 by 576, H.264 and MPEG-2: half a second to warm up and
+   three seconds measured. The program makes them once, in the state directory's `av-trial/`.
+
+4. It checks the output: an init naming the row's codec, and a key picture among the first 26.
+
+- A run has 20 s; a program that takes longer is killed and recorded so.
+- A row passes when it runs faster than 1.5 times real time on a 1920 by 1080 source.
+- The order is `--av-prefer`'s rows, then the rest by the CPU each took per service on the larger
+  H.264 source, least first.
+- The record is kept in the state directory's `av-trial.json`. It is used again while the program,
+  the rows, the devices and the policy are the same.
+- A record holding a failure that can clear is not kept: the next start tries again. These
+  failures can clear:
+  - a listing that failed;
+  - a run killed at its deadline;
+  - a source not made;
+  - a device the node's account is not allowed to open.
+- The record's key also holds the node's account and its groups. So joining a device's group is
+  enough for the next start to try it again.
+- A service is placed on a device only for a source codec the trial measured passing there.
+- A service's `picture.pipeline` names one row and holds it, tried or not.
+- A named device row whose devices are all reserved fails at start, saying so, and opens nothing.
+  For a row that cannot name its device, any reserved device of its class has the same effect.
+
+| Flag | Effect |
+|---|---|
+| `--av-reserve <device>` | Repeatable: a render node's path, a PCI address or a driver name such as `nvidia`. It names devices the node never opens, not even to try or to read their memory. They are recorded `reserved by the operator`. |
+| `--av-busy-ok` | Keeps a `busy` device's rows in the order |
+| `--av-prefer <row>[,<row>]` | Puts those rows first |
+| `--av-no-trial` | For tests and constrained hosts: runs no trial. The order is `--av-prefer` then `jpeg`, untried. |
+
+### Reserved devices
+
+- A device row's arguments for a source can fail to name its device. That is a row with no
+  `$device` in the input for that codec (else `"*"`), nor in `picture` or `thumb`, such as
+  `nvenc`.
+- Such a row lets its program pick a device. A program's pick follows neither the class nor what
+  the node has found: VAAPI with no device opens the first render node, whatever its driver.
+- So while any `--av-reserve` is given, matching a device or not, such a row is neither tried nor
+  run.
+- A service naming such a row fails at start: `row nvenc
   cannot name its device (no $device in the arguments it runs), and the operator has
-  reserved nvidia (/dev/dri/renderD128)`. In a trial a row is judged on every input it has.
-  And as a last check, whatever the row says, a device row's program is not started while
-  anything is reserved unless its arguments name the device it was placed on and no other
-  path under `/dev/` (but `/dev/null`, `/dev/zero`, `/dev/stdin`, `/dev/stdout`,
-  `/dev/stderr` and `/dev/fd/<n>`, which open no device). A path under `/dev/` is any text
-  from `/dev/` on, unless a letter, a digit, `_` or `-` comes just before it (so
-  `/home/dev/x` is not one, and `//dev/...`, `/./dev/...` and `x+/dev/...` are). The paths
-  are compared whole, as they are written: a longer path, or another spelling under `/dev/`
-  of the same node, is another device.
-- An `--av-reserve` entry that matches no device found (a misspelt driver, say) is said at
-  start on stderr and in the record's `notes`, with the devices found; it still holds back
-  the rows that cannot name their device.
-- A device the node's account can never open is tried again at every start (some seconds to
-  tens of seconds of low-priority work) until the operator reserves it.
-- **What the node can police.** It judges what a row declares (its `device` class) and the
-  arguments it can see. A row of device `none` (or the file's `sound` and `thumb`) is refused
-  at load when its arguments hold any of these, since it must declare its device class for
-  reservations to apply to it:
-  - a device option: `-hwaccel` (and `-hwaccel_device`, `-hwaccel_output_format`,
-    `-hwaccel_flags`), `-init_hw_device`, `-filter_hw_device`, `-vaapi_device`, `-qsv_device`.
-    `-hwaccel none` is taken, since it asks for no device; `-hwaccel auto` is not;
-  - a device codec, by the end of its name: `_vaapi`, `_nvenc`, `_cuvid` (NVIDIA's decoders,
-    which open a card with no device option at all), `_qsv`, `_amf`, `_v4l2m2m`, `_omx`,
-    `_mmal`, `_rkmpp`, `_videotoolbox`, `_mediacodec`, `_mf`;
-  - a device filter or input: a name with `_vaapi`, `_qsv`, `_cuda`, `_npp`, `_vulkan`,
-    `_opencl` or `_vdpau`, and `libplacebo`, `hwupload`, `hwmap`, `hwdownload`, `kmsgrab`,
-    `ddagrab`.
+  reserved nvidia (/dev/dri/renderD128)`.
+- In a trial, a row is judged on every input it has.
+- As a last check, while anything is reserved, a device row's program is not started unless its
+  arguments name the device it was placed on. Whatever the row says, they must name no other path
+  under `/dev/`.
+- The paths that open no device do not count: `/dev/null`, `/dev/zero`, `/dev/stdin`,
+  `/dev/stdout`, `/dev/stderr` and `/dev/fd/<n>`.
+- A path under `/dev/` is any text from `/dev/` on, unless a letter, a digit, `_` or `-` comes
+  directly before it. So `/home/dev/x` is not one, and `//dev/...`, `/./dev/...` and
+  `x+/dev/...` are.
+- The paths are compared whole, as they are written. A longer path, or another spelling under
+  `/dev/` of the same node, is another device.
+- An `--av-reserve` entry can match no device found (a misspelt driver, say). It is then said at
+  start on stderr and in the record's `notes`, with the devices found. It still holds back the rows
+  that cannot name their device.
+- A device the node's account can never open is tried again at every start, until the operator
+  reserves it. Each try is some seconds to tens of seconds of low-priority work.
 
-  A row that opens a device through arguments this list does not know is the operator's own
-  doing. What the node does not see or stop:
-  - The list matches its text anywhere in an argument. So a file name, a `drawtext` string
-    or a `-metadata` value that holds one of the listed texts also makes a row of device
-    `none` fail to load.
-  - A device-class row is checked for the device path it names, not for other hardware
-    families in its arguments. A `drm_render` row that also uses an NVIDIA family (`_nvenc`,
-    `_cuvid`, `hwupload_cuda`, `-init_hw_device cuda`) can open that card, and the node does
-    not stop it. Such a row is the operator's own doing.
-  - Relative paths, and links to a device from outside `/dev/` (including
-    `/proc/self/root/dev/...`), are not seen by the node.
-- **A device lost under a service.** A device row's program whose last words say its device
-  was lost or reset (`context is lost`, `VRAM is lost`, `device lost`, `Failed to end picture
-  encode`, or the word `ring` and then `timeout` on one of its last stderr lines, without
-  case) loses that device until the next trial: every row's record on it shows not `ok`,
-  with the words, and no row is placed there, while the picture moves at once to the next
-  row off it. Nothing starts on a lost device again before that trial, whichever service
-  lost it: another service's picture there that exits (in any words) moves at once too, and
-  a named row (`picture.pipeline`), even one attached while the device is lost (its sound
-  starts alone), waits, its context saying `picture: <row> waits for
-  <device> (lost: <words>; a new trial clears it)` (event `"state": "waiting"`), and starts
-  again by itself once a trial has cleared it. The next trial tries them all again on its
-  own clean sources. The words are read once the program's stderr has been read to its end
-  (or for half a second from its exit, whatever else holds stderr open), so a program that
-  says them and aborts at once is not missed. The list is kept short on purpose: a program
-  that dies in other words is started again on the same device, unless it is lost.
-- A device with less than a tenth of its memory free (where its driver says: `amdgpu`'s
-  sysfs figures, `nvidia-smi` for an NVIDIA card, but not while any NVIDIA card is reserved,
-  since it attaches every one) is `busy`, and its rows are left out of the order unless
-  `--av-busy-ok`.
-- `--av-prefer <row>[,<row>]` puts those rows first.
-- `--av-no-trial`, for tests and constrained hosts, runs no trial: the order is `--av-prefer`
-  then `jpeg`, untried.
+### What the node can police
 
-A record holding a failure that may clear (a listing that failed, a run killed at its
-deadline, a source not made, a device the node's account may not open) is not kept: the next
-start tries again. The key also holds the node's account and its groups, so joining a
-device's group is enough for the next start to try it again.
+It judges what a pipeline row declares (its `device` class) and the arguments it can see. A row of
+device `none` (or the file's `sound` and `thumb`) must declare its device class for reservations to
+apply to it. So it is refused at load when its arguments hold any of these:
 
-A service is placed on a device only for a source codec the trial measured passing there.
-A service's `picture.pipeline` names one row and holds it, tried or not; a named device row
-whose devices are all reserved (or, for a row that cannot name its device, any of its class)
-fails at start saying so, and opens nothing.
+| Kind | Refused texts |
+|---|---|
+| A device option | `-hwaccel` (and `-hwaccel_device`, `-hwaccel_output_format`, `-hwaccel_flags`), `-init_hw_device`, `-filter_hw_device`, `-vaapi_device`, `-qsv_device`. `-hwaccel none` is taken, since it asks for no device; `-hwaccel auto` is not. |
+| A device codec, by the end of its name | `_vaapi`, `_nvenc`, `_cuvid` (NVIDIA's decoders, which open a card with no device option at all), `_qsv`, `_amf`, `_v4l2m2m`, `_omx`, `_mmal`, `_rkmpp`, `_videotoolbox`, `_mediacodec`, `_mf` |
+| A device filter or input | A name with `_vaapi`, `_qsv`, `_cuda`, `_npp`, `_vulkan`, `_opencl` or `_vdpau`, and `libplacebo`, `hwupload`, `hwmap`, `hwdownload`, `kmsgrab`, `ddagrab` |
 
-A picture program that exits while its service runs never ends the service or touches its
-sound: only the sound's program exiting fails the job. Each exit is in the job's context as
-`pipeline_failed` (`row`, `device`, `reason`: the program's words) and on its event stream as
-`{"type": "picture", "row", "device", "state": "failed", "why"}` (each start is `"state":
-"started"`), and the context's `picture` says what follows:
-- the same row starts again after 1 s, then 2 s, then 4 s; a run that lasts 30 s starts the
-  count again;
-- a placed picture moves to the next row in the order (excluding those it left) when its
-  third restart dies too, at once when its device fails it within two seconds of its start
-  (with other services running there the device is full at their count, until the next
-  trial, and no `pipeline_failed` is noted), and at once when its device was lost (above);
-- when `jpeg` itself dies through its three restarts, the picture is given up
-  (`picture: none (jpeg exited: ...)`, `"state": "none"`) and the sound plays on;
-- a named row (`picture.pipeline`) is never moved: it starts again every 4 s for as long as
-  the service runs, and the context says so;
-- a picture that will not start (its program cannot be run, or the last check refuses it),
-  after a clock step's restart of both programs too, is handled the same way, as a run of
-  no length; the sound is started again and plays on.
+A row that opens a device through arguments this list does not know is the operator's own doing.
+What the node does not see or stop:
+
+- The list matches its text anywhere in an argument. A file name, a `drawtext` string or a
+  `-metadata` value can hold a listed text. It then makes a row of device `none` fail to load.
+- A device-class row is checked for the device path it names, not for other hardware families in
+  its arguments.
+- A `drm_render` row that also uses an NVIDIA family (`_nvenc`, `_cuvid`, `hwupload_cuda`,
+  `-init_hw_device cuda`) can open that card, and the node does not stop it. Such a row is the
+  operator's own doing.
+- Relative paths, and links to a device from outside `/dev/` (including `/proc/self/root/dev/...`),
+  are not seen by the node.
+
+### A device lost under a service
+
+A device row's program can end with last words that say its device was lost or reset. These are
+the words, matched without case:
+
+- `context is lost`, `VRAM is lost`, `device lost`, `Failed to end picture
+  encode`;
+- the word `ring` and then `timeout`, on one of its last stderr lines.
+
+That program loses the device until the next trial:
+
+- Every row's record on the device shows not `ok`, with the words, and no row is placed there.
+- The picture moves at once to the next row off it.
+- Nothing starts on a lost device again before that trial, whichever service lost it.
+- Another service's picture there that exits (in any words) moves at once too.
+- A named row (`picture.pipeline`) waits, even one attached while the device is lost; its sound
+  starts alone.
+- The waiting row's context says `picture: <row> waits for
+  <device> (lost: <words>; a new trial clears it)` (event `"state": "waiting"`). It starts again by
+  itself once a trial has cleared it.
+- The next trial tries them all again on its own clean sources.
+- The words are read once the program's stderr has been read to its end. If something else holds
+  stderr open, they are read for half a second from its exit. So a program that says them and
+  aborts at once is not missed.
+- The list is kept short on purpose. A program that dies in other words is started again on the
+  same device, unless it is lost.
+
+### A busy device
+
+- A device with less than a tenth of its memory free is `busy`. Its rows are left out of the order
+  unless `--av-busy-ok`.
+- The node reads the free memory where the driver says: `amdgpu`'s sysfs figures, and `nvidia-smi`
+  for an NVIDIA card.
+- It does not ask `nvidia-smi` while any NVIDIA card is reserved, since that attaches every one.
+
+### When a picture program exits
+
+A picture program that exits while its service runs never ends the service or touches its sound.
+Only the sound's program exiting fails the job.
+
+Each exit is recorded in the job's context as `pipeline_failed` (`row`, `device`, `reason`: the
+program's words). On its event stream it is
+`{"type": "picture", "row", "device", "state": "failed", "why"}`; each start is
+`"state": "started"`. The context's `picture` says what follows:
+
+- The same row starts again after 1 s, then 2 s, then 4 s. A run that lasts 30 s starts the count
+  again.
+- A placed picture moves to the next row in the order (excluding those it left) when its third
+  restart dies too.
+- It moves at once when its device fails it within two seconds of its start. With other services
+  running there, the device is then full at their count until the next trial. No
+  `pipeline_failed` is noted.
+- It moves at once when its device was lost ([above](#a-device-lost-under-a-service)).
+- When `jpeg` itself dies through its three restarts, the picture is given up
+  (`picture: none (jpeg exited: ...)`, `"state": "none"`). The sound plays on.
+- A named row (`picture.pipeline`) is never moved. It starts again every 4 s for as long as the
+  service runs, and the context says so.
+- A picture that will not start is handled the same way, as a run of no length. Either its program
+  cannot be run, or the last check refuses it. The same holds after a clock step's restart of both
+  programs. The sound is started again and plays on.
 
 Each start is a fresh init, then pictures from a key one, on the same streams.
 
-An operator's `av` file in `--handlers-dir` needs `id`, `name`, `kind` and `pipelines`. Its
-rows replace the rows of the same name and are added after the others; `programs`, `sound` and
-`thumb`, where it gives them, replace the embedded file's. A file that does not load is listed
-broken with its reason at startup and changes nothing: the embedded rows still serve.
+### An operator's `av` file
+
+An operator's `av` file in `--handlers-dir` needs `id`, `name`, `kind` and `pipelines`.
+
+- Its rows replace the rows of the same name, and are added after the others.
+- `programs`, `sound` and `thumb`, where it gives them, replace the embedded file's.
+- A file that does not load is listed broken with its reason at startup, and changes nothing. The
+  embedded rows still serve.

@@ -80,10 +80,34 @@ These hold nothing to keep. Leave them out of a backup.
 | Path | What it holds |
 |---|---|
 | `serve.lock` | The pid of the `zeta serve` that owns the directory. It is removed when `serve` exits. |
-| `run/` | One private folder (mode 0700) for each run of an external program, holding its fifo. `--run-dir PATH` or `ZETA_RUN_DIR` moves it. [The run directory](transports.md#the-run-directory) gives its rules. |
+| `run/` | One private folder (mode 0700) for each run of an external program, holding its fifo. `--run-dir PATH` or `ZETA_RUN_DIR` moves it. [The run directory](#the-run-directory) gives its rules. |
 | `stt/` | Audio files handed to the local speech daemon, each removed after its answer |
 | `av-trial.json` | The video trials' cached record, used while the programs, rows, devices and policy are unchanged |
 | `av-trial/` | The sources the video trials generate |
+
+## The run directory
+
+A program row that reads IQ through a fifo (`input.via` `fifo`) makes one subdirectory of its own
+for each run, `external-<random>`.
+
+- The subdirectory has mode 0700 and is created exclusively: an existing name is never reused.
+- The subdirectory is removed when the run ends.
+- They go under `<state-dir>/run` unless `--run-dir PATH` (or `ZETA_RUN_DIR`) names another
+  directory. `zeta modes check` honours the flag and the variable too.
+- The default is never guessed from where the binary lives. A packaged install passes the flag or
+  sets the variable in its unit file, for example `/opt/<package>/var/run`, or the system temp
+  directory.
+- A missing run directory is made with mode 0700. An existing one keeps its mode, because the
+  system temp directory is shared. The run's own subdirectory inside it stays 0700.
+- `zeta serve` checks the directory at startup. It exits, naming the directory, when the directory
+  exists but is not a directory, or cannot be created or written.
+
+A run directory other users can write to should carry the sticky bit: mode 1777, as the system
+temp directory does. Otherwise it should be private to the node's user. Without either, another user can rename or
+delete the node's subdirectories, though not read them.
+
+A node that crashes leaves its subdirectories behind. Nothing clears them at startup, under either
+the default or another directory. Remove stale `external-*` ones by hand.
 
 ## `serve.lock` and one-shot commands
 
