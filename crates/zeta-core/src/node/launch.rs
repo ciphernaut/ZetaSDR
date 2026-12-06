@@ -1171,8 +1171,14 @@ impl Inner {
     /// Record how run `run` of a job ended on its own, unless it was stopped
     /// meanwhile or a later run took the job's entry (see [`JobEntry::run`]).
     /// A failed write keeps the new state in memory and is reported through
-    /// `persist_errors`; the job will be resumed on the next `open`.
+    /// `persist_errors`; the job will be resumed on the next `open`. Once the node's
+    /// shutdown has begun nothing is recorded: an end then is the shutdown's (a run
+    /// cancelled, a source's worker signalled with the node, a relaunch cut short), and the
+    /// record stays `Running` so the job resumes.
     pub(super) fn finish(&self, id: &JobId, run: u64, state: JobState) {
+        if self.shutdown.is_cancelled() {
+            return;
+        }
         let mut jobs = self.jobs.lock().unwrap();
         if let Some(entry) = jobs.get_mut(id)
             && entry.run == run

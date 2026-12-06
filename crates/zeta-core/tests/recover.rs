@@ -498,6 +498,48 @@ async fn a_record_failed_in_an_earlier_episode_is_not_recovered() {
     stop_all(&node).await;
 }
 
+/// A node stopping as `serve` stops at a SIGTERM: [`Node::begin_shutdown`] at once, the
+/// node dropped only once the server has drained, and the same signal ending the source's
+/// worker in between (the port faults with the worker's death, as a `systemctl stop` sends
+/// it to the whole unit). The jobs that were running resume on the next start; a job that
+/// failed before the shutdown stays failed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_worker_ending_while_the_node_shuts_down_leaves_its_jobs_to_resume() {
+    let dir = tempfile::tempdir().unwrap();
+    let own = Some(JobState::Failed {
+        reason: "own reason".into(),
+    });
+    let (a, m, d) = {
+        let (node, port, _srcs) = node_on(dir.path(), true, &[]).await;
+        let a = start_passthrough(&node, "s").await;
+        let m = start_measure(&node).await;
+        let d = start(&node, "s", "fail_now", serde_json::json!({})).await;
+        until("d fails", Duration::from_secs(5), || {
+            state(&node, &d) != Some(JobState::Running)
+        })
+        .await;
+        assert_eq!(state(&node, &d), own);
+
+        node.begin_shutdown();
+        port.set_fault(Some("soapy worker for s died: exit code 0".into()));
+        until("every run has ended", Duration::from_secs(10), || {
+            node.debug_stage_count() == 0
+        })
+        .await;
+        (a, m, d)
+    };
+
+    let (node, _port, _srcs) = node_on(dir.path(), true, &[]).await;
+    for id in [&a, &m] {
+        until("the job resumes", Duration::from_secs(5), || {
+            state(&node, id) == Some(JobState::Running)
+        })
+        .await;
+    }
+    assert_eq!(state(&node, &d), own);
+    stop_all(&node).await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn history_pruning_keeps_recoverable_records() {
     let dir = tempfile::tempdir().unwrap();

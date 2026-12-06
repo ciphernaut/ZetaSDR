@@ -623,3 +623,50 @@ async fn a_respawned_worker_gets_the_recorded_input_back_before_the_gain() {
     );
     assert_eq!(lines[gain_at.unwrap()], "gain 20");
 }
+
+/// A `systemctl stop` signals the whole unit at once: `serve` begins the node's shutdown
+/// at the signal ([`Node::begin_shutdown`]) while the same SIGTERM ends the worker (a
+/// `shutdown` request to itself, exit 0), before the node is dropped. The jobs that were
+/// running resume on the next start instead of reading `soapy worker for f died: exit
+/// code 0`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_worker_signalled_with_the_node_leaves_its_jobs_to_resume() {
+    let dir = tempfile::tempdir().unwrap();
+    let state_dir = dir.path().join("state");
+    let script = format!("file {}", pocsag().meta.display());
+    let jobs = {
+        let c = cfg(&script, &dir.path().join("first"), "");
+        let (port, attach) = WorkerPort::open(c, None, None).await.unwrap();
+        assert_eq!(attach, Attach::Hello);
+        let node = node_over(&state_dir, port).await;
+        let jobs = [
+            start_passthrough(&node).await,
+            start_passthrough(&node).await,
+        ];
+        let pid = source(&node).await.worker.unwrap().pid.unwrap();
+
+        node.begin_shutdown();
+        let pid_t = libc::pid_t::try_from(pid).unwrap();
+        // SAFETY: kill takes no pointers; the worker is the node's child, not yet reaped.
+        assert_eq!(unsafe { libc::kill(pid_t, libc::SIGTERM) }, 0);
+        until("the worker ends", Duration::from_secs(5), || !alive(pid)).await;
+        until("every run has ended", Duration::from_secs(5), || {
+            node.debug_stage_count() == 0
+        })
+        .await;
+        jobs
+    };
+
+    let c = cfg(&script, &dir.path().join("second"), "");
+    let (port, _) = WorkerPort::open(c, None, None).await.unwrap();
+    let node = node_over(&state_dir, port).await;
+    for id in &jobs {
+        until("the job resumes", Duration::from_secs(5), || {
+            state(&node, id) == Some(JobState::Running)
+        })
+        .await;
+    }
+    for id in &jobs {
+        let _ = node.job_stop(id).await;
+    }
+}

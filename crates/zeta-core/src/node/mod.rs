@@ -654,7 +654,8 @@ struct Inner {
     /// Held across a signature's accept, retract, delete and a supersede, so the captures they pin
     /// or unpin and the `learned_<id>` row they write or remove always match the store.
     signature_gate: Mutex<()>,
-    /// Cancelled when the `Node` is dropped; every job token is a child of it.
+    /// Cancelled when the `Node` is dropped or [`Node::begin_shutdown`] is called; every
+    /// job token is a child of it.
     shutdown: CancellationToken,
     /// The `ops` event stream ([`Node::ops_stream`]).
     ops_stream: StreamId,
@@ -1594,6 +1595,19 @@ impl Drop for Node {
         if self.owner {
             self.inner.shutdown.cancel();
         }
+    }
+}
+
+impl Node {
+    /// Begin the node's shutdown now, as dropping the owning `Node` does: every job's run
+    /// ends, and its record keeps the state that resumes it on the next `open`. Call it as
+    /// soon as the process is told to stop (`serve` does at its signal), before anything
+    /// else winds down: a `systemctl stop` signals the whole unit at once, so a source's
+    /// worker may die while the node is still draining, and a job that ends after this
+    /// call does not record that death as its failure. A job that failed before keeps its
+    /// `Failed` record. Idempotent; works on any handle.
+    pub fn begin_shutdown(&self) {
+        self.inner.shutdown.cancel();
     }
 }
 

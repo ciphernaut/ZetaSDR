@@ -332,7 +332,9 @@ pub async fn serve(
             eprintln!("zeta: warning: --llm-url/--llm-model are ignored without --listen");
         }
         eprintln!("zeta: serving; Ctrl-C to stop");
-        if let Err(e) = shutdown_signal().await {
+        let waited = shutdown_signal().await;
+        node.begin_shutdown();
+        if let Err(e) = waited {
             return usage(&format!("waiting for Ctrl-C or SIGTERM: {e}"));
         }
         return ExitCode::SUCCESS;
@@ -360,7 +362,10 @@ pub async fn serve(
         llm,
         speech,
     };
-    let server = match bind(Arc::new(node), cfg).await {
+    let node = Arc::new(node);
+    // Weak, so the signal task never keeps the node alive past the server.
+    let stopping = Arc::downgrade(&node);
+    let server = match bind(node, cfg).await {
         Ok(s) => s,
         Err(e) => return usage(&e.to_string()),
     };
@@ -379,6 +384,12 @@ pub async fn serve(
     tokio::spawn(async move {
         if let Err(e) = shutdown_signal().await {
             eprintln!("zeta: waiting for Ctrl-C or SIGTERM: {e}; stopping");
+        }
+        // The node's shutdown begins at the signal, not once the server has drained: the
+        // same `systemctl stop` signals a source's worker, whose death must not be
+        // recorded as its jobs' failure.
+        if let Some(node) = stopping.upgrade() {
+            node.begin_shutdown();
         }
         on_signal.cancel();
     });
