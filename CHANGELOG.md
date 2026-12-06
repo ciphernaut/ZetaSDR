@@ -2,7 +2,26 @@
 
 ## Unreleased
 
-- A job whose restart (a `graph_put`, or a watch restarting a decoder's sink) is cut short by the node stopping or crashing resumes at the next start with its new graph, or is recorded as failed with the reason. Before, it stayed stopped.
+- A job whose restart (a `graph_put`, or a watch restarting a decoder's sink) is cut short by the
+  node stopping or crashing resumes at the next start with its new graph, or is recorded as failed
+  with the reason. Before, it stayed stopped.
+- `zeta serve` now removes, when it starts, each session record that ended over 24 hours ago and
+  holds nothing: no capture, no proposal still stored, no signature that names it and no proved
+  mode. A removed session cannot be brought back.
+- The first start that owns the state directory writes each capture's pin into the capture's own
+  meta file (`zeta:pinned`), once. A capture index that is missing or unreadable is then rebuilt
+  with its pins kept.
+- Stopping `zeta serve` waits up to 3 s for each job's run-end work, such as its station counts
+  and its last transcript lines. It names in one line the jobs it gave up on.
+- Watches: a `job_stop` of a failed watch ends the decoders it placed. A failed decoder a watch
+  placed leaves the job list at the watch's bound, or when the watch drops it for a fault of the
+  decoder's own source.
+- Messages: the source measure line gives the usual time and the worst time. A required
+  vocoder's own error is reported as `vocoder_failed`, not `no_vocoder`. A failing speech answer
+  over the size cap reports its status. The LTE and GSM-R summaries leave a label out with its
+  field. The GSM-R row covers 918 to 925 MHz.
+- The SoapySDR source no longer ends a tune's settle window early while samples taken in the
+  settle are still queued.
 - `modes_list` reads a missing `family` or `state` as `null` (any), as it already read `role`, instead of refusing the request with `invalid operation: missing field`.
 - A capture under 2 Msps gets a channel bank once it carries 20 channel jobs (a `plan_start` or a
   set counts all its channels first, and a restart resumes them on it), so 80 UHF CB channels at
