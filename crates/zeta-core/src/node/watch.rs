@@ -1387,6 +1387,8 @@ impl Drop for State {
 /// source's fault or absence ended ([`Inner::failed_with_source`]), which a stop leaves
 /// as it is, is marked the watch's `watch` first ([`Inner::mark_placed`], under no
 /// gate, as nothing here waits on one), so that source's heal does not bring it back.
+/// On another source the mark is made again under that source's gate, by a task nothing
+/// waits for ([`Inner::end_placed`]), in case a recovery read the record before it.
 async fn release(
     inner: &Arc<Inner>,
     watch: &JobId,
@@ -1415,7 +1417,8 @@ async fn release(
         let _ = inner.stop_gated(&job).await;
     }
     for (job, on) in decoders {
-        if inner.failed_with_source(&job) {
+        let failed = inner.failed_with_source(&job);
+        if failed {
             inner.mark_placed(watch, &job);
         }
         let _ = match on == *source {
@@ -1424,6 +1427,18 @@ async fn release(
         };
         // A `choose` child's verdict, when it ended meanwhile, is nobody's to take.
         inner.verdicts.lock().unwrap().remove(&job);
+        if failed && on != *source {
+            // The mark again under that source's gate, which its recovery holds from
+            // reading its records to launching them: one it read before the mark above
+            // has run since, and is stopped. Nothing waits for it.
+            let (inner, watch) = (inner.clone(), watch.clone());
+            tokio::spawn(async move {
+                tokio::select! {
+                    _ = inner.shutdown.cancelled() => {}
+                    _ = inner.end_placed(&watch, &job, &on, None, None, false) => {}
+                }
+            });
+        }
     }
 }
 

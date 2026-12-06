@@ -3698,6 +3698,61 @@ async fn a_job_stop_of_a_failed_watch_dropped_at_a_gate_still_ends_the_decoder()
     );
 }
 
+/// A watch resumed at a start waits for another source's gate to end the decoder it placed
+/// there, not resumed (the source is absent), and is stopped meanwhile: the stop does not
+/// wait for that gate, and the decoder ends `stopped` as the watch's or gone. Its mark is
+/// made again under the gate once it is free (whether a recovery that read the record
+/// first relaunched it is not raced here); the next start, with the source back, runs
+/// nothing there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_watch_stopped_while_another_sources_gate_is_held_ends_its_decoder_there() {
+    let _one = SERIAL.lock().await;
+    zeta_core::node::watch::test_timing(0, 0);
+    let _bound = Bound::set(HOUR_MS);
+    let dir = tempfile::tempdir().unwrap();
+    let (node, _port) = faultable_and_free(dir.path()).await;
+    let (watch, job) = watch_decoding_on_rx2(&node).await;
+    node.begin_shutdown();
+    until("the decoder lets rx2 go", Duration::from_secs(10), || {
+        node.lease_holders(&rx2()).is_empty()
+    })
+    .await;
+    drop(node);
+
+    let waits = zeta_core::node::watch::test_gate_waits();
+    let node = faultable_alone(dir.path()).await;
+    // The resumed run waits for the decoder to run before it ends it.
+    let gate = node.debug_gate(&rx2()).await;
+    until(
+        "the watch waits for rx2's gate to end the decoder",
+        Duration::from_secs(20),
+        || zeta_core::node::watch::test_gate_waits() > waits,
+    )
+    .await;
+    tokio::time::timeout(Duration::from_secs(10), node.job_stop(&watch))
+        .await
+        .expect("the stop returns while rx2's gate is held")
+        .unwrap();
+    assert_eq!(state(&node, &watch), Some(JobState::Stopped));
+    let left = state(&node, &job);
+    assert!(
+        matches!(left, None | Some(JobState::Stopped)),
+        "the decoder: {left:?}"
+    );
+    drop(gate);
+    node.begin_shutdown();
+    drop(node);
+
+    let (node, _port) = faultable_and_free(dir.path()).await;
+    let left = state(&node, &job);
+    assert!(
+        matches!(left, None | Some(JobState::Stopped)),
+        "the decoder: {left:?}"
+    );
+    assert!(node.lease_holders(&rx2()).is_empty());
+    assert_eq!(state(&node, &watch), Some(JobState::Stopped));
+}
+
 /// A failed watch inside its bound that lists a decoder on another source is kept from
 /// the history prune at a restart, however many records ended after it: the bound still
 /// finds it, and stops the decoder.
