@@ -236,12 +236,15 @@ pub struct Starting {
 /// begins measuring its link: `s` is its first progress report, whose `eta_ms`
 /// (whole seconds, rounded up) bounds the wait. A measure that has a reason
 /// names it first in the parentheses: `link speed changed (<old> to <new>)` or
-/// `as asked` (`source_measure`), from the start of `s.detail`.
+/// `as asked` (`source_measure`), from the start of `s.detail`. The line gives the
+/// usual time and the worst case: `eta_ms` counts every step retried once, and a
+/// probe whose steps all pass first time takes half of it, usually less.
 pub fn measuring_line(source: &SourceId, s: &Starting) -> String {
     let why = measure_reason(&s.detail).map_or(String::new(), |r| format!("{r}; "));
     format!(
-        "source {}: measuring what this radio's link can sustain ({why}up to about {} s; the host will be busy; max_rate_hz= skips it)",
+        "source {}: measuring what this radio's link can sustain ({why}usually under {} s, at worst {} s; the host will be busy; max_rate_hz= skips it)",
         source.0,
+        (s.eta_ms / 2).div_ceil(1000),
         s.eta_ms.div_ceil(1000)
     )
 }
@@ -882,18 +885,18 @@ mod tests {
         };
         assert_eq!(
             measuring_line(&s, &step("16-bit at 30720000 Hz")),
-            "source b210: measuring what this radio's link can sustain (up to about 36 s; the host will be busy; max_rate_hz= skips it)"
+            "source b210: measuring what this radio's link can sustain (usually under 18 s, at worst 36 s; the host will be busy; max_rate_hz= skips it)"
         );
         assert_eq!(
             measuring_line(
                 &s,
                 &step("link speed changed (5000 to 480): 16-bit at 30720000 Hz")
             ),
-            "source b210: measuring what this radio's link can sustain (link speed changed (5000 to 480); up to about 36 s; the host will be busy; max_rate_hz= skips it)"
+            "source b210: measuring what this radio's link can sustain (link speed changed (5000 to 480); usually under 18 s, at worst 36 s; the host will be busy; max_rate_hz= skips it)"
         );
         assert_eq!(
             measuring_line(&s, &step("as asked: 16-bit at 30720000 Hz")),
-            "source b210: measuring what this radio's link can sustain (as asked; up to about 36 s; the host will be busy; max_rate_hz= skips it)"
+            "source b210: measuring what this radio's link can sustain (as asked; usually under 18 s, at worst 36 s; the host will be busy; max_rate_hz= skips it)"
         );
     }
 }

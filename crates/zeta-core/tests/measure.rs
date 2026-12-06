@@ -156,7 +156,7 @@ async fn the_measuring_events_pair() {
     // Step 1 of 6: six rungs, each tried twice, 3 s an attempt.
     assert_eq!(
         measuring["text"],
-        "source s: measuring what this radio's link can sustain (up to about 36 s; the host will be busy; max_rate_hz= skips it)"
+        "source s: measuring what this radio's link can sustain (usually under 18 s, at worst 36 s; the host will be busy; max_rate_hz= skips it)"
     );
     assert_eq!(measuring["starting"], serde_json::to_value(&first).unwrap());
     let text = measured["text"].as_str().unwrap();
