@@ -871,7 +871,6 @@ Seen 2026-11-14 in full workspace runs with the host's load average between 20 a
 - `modes_check::an_operator_parser_row_is_checked_over_the_framing_family`: `dnp3_link: fail: no event within 10000 ms`.
 - `mix::both_tones_are_heard_and_a_continuous_tone_has_no_gaps_at_100_ms_blocks` (`mix.rs:241`).
 - `zeta-dsp` `acars::tests::acarsdec_decodes_our_fixture`: the external decoder started, printed nothing and exited.
-- `scan::a_port_that_stops_delivering_is_skipped_not_hung` (`scan.rs:1547`, `a step with no samples waited only ...`), 2026-11-15: twice in full workspace runs at a load average of 10 to 15, never alone (three single reruns and three runs of its whole suite on a quiet host passed). It reads the last two tune times once and asserts their gap.
 
 Each waits a fixed time on a real-time source or an external program. Reproduce under load (`taskset -c 0,1` plus a busy loop on each CPU) before widening a margin.
 
@@ -1064,8 +1063,7 @@ From the operator, 2026-11-12, while settling plan 37 (`docs/superpowers/specs/2
 - **A ground-wave candidate gets a free-space level.**
 - **`matched` counts raw rows after the query's limit**, not the devices that matched.
 - **`link_far_end` compares quoted ids through a view**, so `zeta registers check` may print `ok 0 rows` for it: check it by hand against a known link.
-- **A possible flake in the CLI test `job_start_takes_dwell_ms_and_average`** under parallel load.
-- **A flake in the scan test `a_port_that_stops_delivering_is_skipped_not_hung`** in full workspace runs (it passes alone and with its own test binary): the scan code and the test predate plan 37 and were not changed by it. Likely a timing margin under load; reproduce with `taskset -c 0,1`.
+- **A possible flake in the CLI test `job_start_takes_dwell_ms_and_average`** under parallel load: not reproduced on 2026-12-06 (40 runs pinned to `taskset -c 0,1` beside four busy loops, 0 failures), so the test is unchanged and the line stays open.
 - **The origin summary names the register's status only when nothing is lit**: when the licence list failed but an area-wide row lights a site, it lists the site without saying the list was incomplete.
 - **The `candidates` register query still reads every device row** (about 0.6 s whatever the band or the box, measured against the live register on 2026-11-14; it was 0.4 s on a small box and 1.9 s on the whole globe before the query was made to start from the device table). A frequency prefilter cannot be exact: the register's widest bandwidth is far wider than any band, so "widened by the widest licensed bandwidth" filters nothing. The real fix is an index in the register service on a device's band edges, which its other clients would use too.
 - **A same-frequency network is counted by callsign, else by the holder's name** (with the centre and the emission): a network whose sites carry different callsigns and holders is not seen as one, and only an `agrees` verdict names the count. The count is unit-tested and wired into the provider, not yet seen on a live "What is this?".
