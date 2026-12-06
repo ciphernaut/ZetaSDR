@@ -7,10 +7,17 @@
   1 024 000 Hz share one bank instead of each filtering the whole capture. Fewer channels still
   filter directly, which costs less there.
 - The mix plays each input at its own time, held back by the spread of its arrivals, so a job
-  whose audio comes in lumps (a DMR or P25 vocoder's) no longer cuts out. `job_context.mix`
+  whose audio comes in lumps (a DMR or P25 vocoder's) no longer cuts out, and an over that starts
+  while another channel talks is heard whole from its start. `job_context.mix`
   gains `delay_ms` (per job, listed above 40 ms, up to 600) and `unclocked` (jobs whose frames
   carry no usable span); `dropped_ms` now counts audio more than 200 ms ahead of or behind its
   time, and `underruns` frames that came too late.
+- Stopping the node no longer fails a running set's jobs: `serve` begins the shutdown at its
+  signal, and a SoapySDR worker closes its stream before it exits. A `job_stop` during a job's
+  restart now holds, and a watch that stays failed for ten minutes stops the decoders it placed
+  on other radios.
+- The Raspberry Pi service unit (`deploy/pi`) serves 127.0.0.1 by default; set
+  `--listen 0.0.0.0:7979` in it to serve the LAN.
 - A stopped or failed job runs again under its id: `job_restart`, `zeta job restart`, and a
   Restart button on its row in the Jobs pane.
 - A mode row's proof now removes an accepted signature's generated `learned_<id>` row: it leaves

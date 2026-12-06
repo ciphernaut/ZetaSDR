@@ -156,6 +156,19 @@ One line each, from the round's reviews:
 - **Signatures:** a supersede now does the row file's removal and a modes reload under the signature gate (a std mutex) on a runtime worker, once per superseded record, as accept and retract already do; a slow reload holds that worker.
 - **Signatures:** a signature superseded before this round keeps its `learned_<id>` row (no sweep at open, since a read-only node must not delete files); `signature_delete` removes it.
 
+## Left from cleanup round 5 (2026-12-06)
+
+One line each, from the round's reviews:
+- **Serve:** nothing tests that `serve` calls `Node::begin_shutdown` at its signal (the two tests call it themselves); a test that tells needs the fake worker under a real `serve`. UAT R5.1 checks it on the field host.
+- **Unit:** a worker can still die before the node handles its own SIGTERM, as `systemctl stop` signals the whole unit; `KillMode=mixed` (the main process only, the worker then from its parent), or the worker ignoring SIGTERM while its parent lives, would close that.
+- **Watch bound:** at the ten-minute bound only the decoders that run are stopped. One that has failed then (its own source faulted too) or is not yet resumed stays listed, and its source's recovery relaunches it unowned. A `job_stop` of a watch while its port is faulted leaves its decoders with nothing to stop them (older than the round). And `prune_history` runs before `bound_failed_watches` in `Node::open`, so a failed watch past the history cap (50) can be pruned at a restart inside its bound, and its decoders on another source then run on unowned: keep such a record from the prune.
+- **Bank:** the feed never makes a narrow bank, so one dropped by a block of another band (a capture moved and back, or a block of the old band still queued behind the tune) is not made again until the next start, retune or resume counts the channels again; its jobs end with "channel bank bin closed; restart the job", as on a wide capture.
+- **Restart:** a `graph_put` or sink restart caught by the shutdown between its own stop (persisted `stopped`) and a relaunch that fails for the shutdown's reason leaves the job `stopped`, so it does not resume (a window of milliseconds, older than the round).
+
+## Bank: channels in the top half bin of a capture are served from the last bin
+
+Found by cleanup round 5's content test (`crates/zeta-dsp/tests/bank.rs`, `cb_channel_80_on_a_1024_khz_bank_matches_the_direct_path`, ignored until this is fixed). `PfbChannelBank::bin_for` rounds a channel within half a bin of +rate/2 to bin index `bins`, past the last, and clamps it to the last bin, whose centre is a bin width lower. The channel then sits past the prototype's 0.75-bin cutoff and comes out about 38 dB down: UHF CB channel 80 on a 1 024 000 Hz capture about the middle of the band, against 0.4 dB on the direct path; channels 77 to 80 are in that half bin. Bin 0, about -rate/2, holds the same frequencies (the input is complex, so -rate/2 and +rate/2 are one frequency). Serve them from bin 0, with the stream's centre taken as +rate/2 for those consumers: the bin's blocks carry -rate/2, and the channel stage mixes by the block's centre. Since round 5 a CB capture with 20 or more channel jobs runs on a bank, so it hits those four channels; at 2 Msps and over it hits only a channel within half a bin of the top edge.
+
 ## UI: per-footprint layout in theme.json (`footprints`)
 
 Spec 4.6 of plan 26. `layout` in `theme.json` is footprint-independent today; an optional `footprints` object (keyed `wide`, `narrow`, later others) overriding `layout` per footprint is reserved and the loader refuses the key. Build it with the first per-device layout (a phone or a wall display), not before.
@@ -640,13 +653,14 @@ built the page side: the page counts its dry re-anchors (`page gaps N` in the pl
 is the mix having been silent) and its lead grows by the gap seen, to 500 ms, halving its excess after each
 quiet minute (shown as `lead N ms` while over 100 ms). Cleanup round 5 gave a capture under 2 Msps a bank
 once it carries 20 channel jobs (`BANK_MIN_CHANNELS`). Measured offline in a release build, 80 `fm_demod`
-channels on a 1 024 000 Hz CB recording went from 65 % to 54 % of one core: most of a channel's cost is its
-demodulator, so the UAT's 498 % was most likely the 80 transcribers. What is left is a cheaper idle channel. The operator's question: "is there a way to reduce CPU resource
-contention on idle channels". The channel filter at the capture rate is the cost, not the demod: with a
-bank a closed squelch could skip the demod and the resampler and read its gate from the bank bin's power
-alone; on the direct path there is nothing to skip before the filter. Read the page counter under channel
-load first: if it stays 0 while the audio stutters the gap is in the browser's own output, and the grown
-lead is the only fix on the page.
+channels on a 1 024 000 Hz CB recording went from 65 % to 54 % of one core: the bank takes away the
+channel filter at the capture rate, and most of what is left is the demodulator, so the UAT's 498 % was
+most likely the 80 transcribers. What is left is a cheaper idle channel. The operator's question: "is
+there a way to reduce CPU resource contention on idle channels". With a bank a closed squelch could skip
+the demod and the resampler and read its gate from the bank bin's power alone; on the direct path there
+is nothing to skip before the filter. Read the page counter under channel load first: if it stays 0
+while the audio stutters the gap is in the browser's own output, and the grown lead is the only fix on
+the page.
 
 ## Agent: the language for the node's own model to work out automations itself
 
@@ -1210,6 +1224,9 @@ From the operator, 2026-11-28: DMR speech is hard to hear with every volume slid
 ## Left from plan 51
 
 - Stages that stamp spans per frame from the system clock (`zeta-ext`'s external stages, `external.rs` `now()`) still shift when the system clock steps, so a lumpy external input can gain a hole and extra delay at a clock step. The radio sources and the mix itself no longer do.
+- **For the operator: the delay of an input that never falls silent.** An input's delay falls back only while it is silent (the spec's rule), so an always-open input (a broadcast, an unsquelched channel, a DVB-T service's sound) keeps for good the delay one late burst of its own gave it, up to 600 ms. A late tick of the mix itself no longer counts (cleanup round 5). The open decision: let the delay of an input that plays without a break fall back once the last 10 s support a lower one (one cut at a quiet moment, or a slow trim), against the spec's "falls back only while the input is silent". Until then the page's `MIX_LAG_NS` (`audio.js`) holds only for an input at the 40 ms floor, and a DVB-T picture can lead the sound heard through the mix by the extra delay (UAT K9). UAT 51.3 reads it on the field host.
+- A backward step of an input's signal time under 2 s (a source that reads its clock again) leaves the rest of the over unclocked: it plays as it comes, not at its time, and the input is listed `unclocked`.
+- The `active` set (the event and the page's speaking mark) follows an input's last arrival with the 500 ms hangover, not what its playout still holds: a lumpy input with a 400 ms delay reads silent while its audio still plays, and active that long before it is heard. Make it active while the playout holds samples, then the hangover; field craft's "stays active for 500 ms after its last audio" then stays true.
 
 ## A restart leaves a running set's jobs failed (2026-11-28)
 

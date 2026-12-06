@@ -1,8 +1,9 @@
 # The mix and inputs that arrive in lumps
 
-Design doc. **Status: the operator ruled on its questions and asked for the plan on 2026-11-28;
-built (2026-12-06).** From the digital voice spike of the same day (`TODO.md`, "Spike: digital voice is
-quiet"): with the level right, DMR speech heard through the mix still cut out. It is plan 51
+Design doc. **Status: the operator ruled on its questions and asked for the plan on
+2026-11-28; built (2026-12-06).** From the digital voice spike of the same day (`TODO.md`,
+"Spike: digital voice is quiet"): with the level right, DMR speech heard through the mix still
+cut out. It is plan 51
 (`docs/superpowers/plans/2026-11-28-mix-lumpy-inputs.md`). The calls made while writing are
 marked *(my call)*; the operator's rulings are in section 7.
 

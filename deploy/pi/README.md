@@ -39,14 +39,17 @@ module. Then run `RUSTFLAGS="--cfg soapy" cargo build --release -p zeta`. See
 ## Install (Pi)
 
 1. Copy the binaries and the deploy files to the Pi, and log in.
-2. Run `install.sh`.
-3. Set `ZETA_SECRET` and `ZETA_SOURCES` in `/etc/zetasdr/env`.
-4. Start the service.
+2. To reach the Pi from the laptop over the LAN, set `--listen 0.0.0.0:7979` in the copied
+   `zetasdr.service`. Skip this step to reach it through an SSH tunnel instead.
+3. Run `install.sh`.
+4. Set `ZETA_SECRET` and `ZETA_SOURCES` in `/etc/zetasdr/env`.
+5. Start the service.
 
 ```bash
 scp deploy/pi/out/zeta deploy/pi/out/zeta-mcp deploy/pi/install.sh deploy/pi/zetasdr-check-env \
     deploy/pi/zetasdr.service deploy/pi/zetasdr.env.example pi@pi.local:
 ssh pi@pi.local
+sed -i 's/--listen 7979/--listen 0.0.0.0:7979/' zetasdr.service   # the LAN; skip it for a tunnel
 sudo ./install.sh
 sudo editor /etc/zetasdr/env        # set ZETA_SECRET (openssl rand -hex 16) and ZETA_SOURCES, e.g. --source-kiwi kiwi=HOST:8073
 sudo systemctl start zetasdr       # refuses to start while the secret is empty or the placeholder
@@ -57,7 +60,10 @@ in `/var/lib/zetasdr`. It writes `/etc/zetasdr/env` (mode 0600) only if that fil
 then enables the unit.
 
 `serve` binds LAN addresses only: loopback, private, link-local, CGNAT and unspecified. The unit
-listens on `127.0.0.1:7979` (`--listen 7979`). For the LAN, change it to `0.0.0.0:7979`, which the node accepts because the unspecified address counts as LAN.
+listens on `127.0.0.1:7979` (`--listen 7979`), so only the Pi itself can reach it. Step 2 changes
+it to `0.0.0.0:7979`, which the node accepts because the unspecified address counts as LAN.
+`install.sh` copies the unit again each time it runs: to change it later, edit the copy, then run
+`sudo ./install.sh` and `sudo systemctl restart zetasdr`.
 
 > [!WARNING]
 > Do not forward the port to the internet. The secret is the only authentication.
@@ -75,6 +81,8 @@ listens on `127.0.0.1:7979` (`--listen 7979`). For the LAN, change it to `0.0.0.
 
 ## Use (laptop)
 
+With the unit listening on the LAN (install step 2):
+
 ```bash
 ZETA_NODE_SECRET_PI=<the secret> zeta --source-node pi=kiwi@http://pi.local:7979 source list
 ```
@@ -82,6 +90,13 @@ ZETA_NODE_SECRET_PI=<the secret> zeta --source-node pi=kiwi@http://pi.local:7979
 - `pi` is the local id.
 - `kiwi` is the source id on the Pi: here a `--source-kiwi kiwi=...` in `ZETA_SOURCES`.
 - `ZETA_NODE_SECRET_<ID>` carries the secret.
+
+With the unit on its default, `127.0.0.1:7979`, open a tunnel first and name the near end:
+
+```bash
+ssh -N -L 7979:127.0.0.1:7979 pi@pi.local &
+ZETA_NODE_SECRET_PI=<the secret> zeta --source-node pi=kiwi@http://127.0.0.1:7979 source list
+```
 
 ## WiFi budget
 

@@ -107,6 +107,7 @@ script. They suit any Debian or Ubuntu host. The service runs `/usr/local/bin/ze
 1. Copy the files of `deploy/pi` to a folder of your own.
 2. Copy `target/release/zeta` and `target/release/zeta-mcp` into that folder.
 3. Choose who can reach the node, and set `--listen` in the copied `zetasdr.service` to match.
+   The unit as it comes serves this host only.
 4. Run `sudo ./install.sh` in that folder.
 5. Set `ZETA_SECRET` and `ZETA_SOURCES` in `/etc/zetasdr/env`.
 6. Start the service: `sudo systemctl start zetasdr`.
