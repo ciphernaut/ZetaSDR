@@ -25,9 +25,9 @@ use zeta_core::types::{Capabilities, Claim, Hz, JobId, SampleFormat, SourceId, S
 mod common;
 
 /// A radio that tunes to exactly the band asked for. With `stall` set, the next
-/// `current()` blocks its thread for 50 ms with `stalling` set: a launch reads
-/// the port's band right after its lease, so a test can act in that window. It
-/// counts its idles.
+/// `current()` blocks its thread with `stalling` set until the test sets `release`: a
+/// launch reads the port's band right after its lease, so a test can act there for as
+/// long as it needs. It counts its idles.
 struct Radio {
     id: SourceId,
     caps: Capabilities,
@@ -35,6 +35,7 @@ struct Radio {
     tx: broadcast::Sender<IqBlock>,
     stall: AtomicBool,
     stalling: AtomicBool,
+    release: AtomicBool,
     idles: AtomicUsize,
 }
 
@@ -60,6 +61,7 @@ impl Radio {
             tx: broadcast::channel(1).0,
             stall: AtomicBool::new(false),
             stalling: AtomicBool::new(false),
+            release: AtomicBool::new(false),
             idles: AtomicUsize::new(0),
         })
     }
@@ -86,7 +88,11 @@ impl Port for Radio {
     fn current(&self) -> Option<Tuning> {
         if self.stall.swap(false, Ordering::SeqCst) {
             self.stalling.store(true, Ordering::SeqCst);
-            std::thread::sleep(Duration::from_millis(50));
+            // Bounded, so a test that never releases fails on its own timeout, not a hang.
+            let held = std::time::Instant::now();
+            while !self.release.load(Ordering::SeqCst) && held.elapsed() < Duration::from_secs(30) {
+                std::thread::sleep(Duration::from_millis(1));
+            }
             self.stalling.store(false, Ordering::SeqCst);
         }
         *self.cur.lock().unwrap()
@@ -100,8 +106,16 @@ impl Port for Radio {
 }
 
 /// Stands in for the dsp `fft` stage a `spectrum` or `scan` job runs; once
-/// cancelled it takes `.1` to end.
-struct FakeFft(StageSpec, Duration);
+/// cancelled it lingers as `.1` says before it ends.
+struct FakeFft(StageSpec, Linger);
+
+/// How long a cancelled [`FakeFft`] takes to end.
+#[derive(Clone)]
+enum Linger {
+    For(Duration),
+    /// Until the test sets the flag.
+    Until(Arc<AtomicBool>),
+}
 
 #[async_trait]
 impl Stage for FakeFft {
@@ -123,7 +137,14 @@ impl Stage for FakeFft {
         loop {
             let frame = tokio::select! {
                 _ = cancel.cancelled() => {
-                    tokio::time::sleep(self.1).await;
+                    match &self.1 {
+                        Linger::For(d) => tokio::time::sleep(*d).await,
+                        Linger::Until(release) => {
+                            while !release.load(Ordering::SeqCst) {
+                                tokio::time::sleep(Duration::from_millis(1)).await;
+                            }
+                        }
+                    }
                     return Err(StageError::Cancelled);
                 }
                 r = inputs[0].recv() => match r {
@@ -150,6 +171,11 @@ fn registry() -> StageRegistry {
 
 /// [`registry`] whose `fft` stage takes `linger` to end once cancelled.
 fn registry_lingering(linger: Duration) -> StageRegistry {
+    registry_with(Linger::For(linger))
+}
+
+/// [`registry`] whose `fft` stage lingers as `linger` says once cancelled.
+fn registry_with(linger: Linger) -> StageRegistry {
     let mut r = StageRegistry::new();
     r.register(Arc::new(PassthroughStage::new()));
     r.register(Arc::new(FakeFft(
@@ -604,8 +630,18 @@ async fn replace_racing_a_graph_put_restart_leaves_the_job_stopped() {
             .iter()
             .any(|(j, _)| j == &a)
     );
+    assert_eq!(node.debug_gated_stop(&a), None);
     let want = band(433_000_000, 48_000);
-    let b = within(started(&node, start(JobKind::Passthrough, want, &[&a]))).await;
+    // The replace stops A, then waits for the lease the stalled relaunch holds: let the
+    // relaunch go on only once the stop has landed, so it lands first on any host.
+    let (n, op) = (node.clone(), start(JobKind::Passthrough, want, &[&a]));
+    let b = tokio::spawn(async move { started(&n, op).await });
+    common::until("the replace stopped A", Duration::from_secs(5), || {
+        node.debug_gated_stop(&a).is_some()
+    })
+    .await;
+    radio.release.store(true, Ordering::SeqCst);
+    let b = within(b).await.unwrap();
     // The restart is refused: the replace stopped A first.
     match within(put).await.unwrap() {
         Err(zeta_core::node::NodeError::Stopped(id)) => assert_eq!(id, a),
@@ -647,6 +683,8 @@ async fn a_job_stop_racing_a_graph_put_relaunch_leaves_the_job_stopped() {
     .await;
     let idles = radio.idles();
     within(node.job_stop(&a)).await.unwrap();
+    // Only now does the relaunch go on, so the stop lands before it on any host.
+    radio.release.store(true, Ordering::SeqCst);
     match within(put).await.unwrap() {
         Err(e @ zeta_core::node::NodeError::Stopped(_)) => assert_eq!(
             e.to_string(),
@@ -666,12 +704,13 @@ async fn a_job_stop_racing_a_graph_put_relaunch_leaves_the_job_stopped() {
 }
 
 /// A `job_stop` that lands while a `graph_put` restart is still tearing the job down
-/// (its stage takes 1 s to end once cancelled): the relaunch that follows is refused,
-/// and the job stays stopped.
+/// (its stage lingers once cancelled until the test lets it end): the relaunch that
+/// follows is refused, and the job stays stopped.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_job_stop_during_a_graph_put_teardown_leaves_the_job_stopped() {
     let dir = tempfile::tempdir().unwrap();
-    let reg = registry_lingering(Duration::from_secs(1));
+    let release = Arc::new(AtomicBool::new(false));
+    let reg = registry_with(Linger::Until(release.clone()));
     let ports: Vec<Arc<dyn Port>> = vec![Radio::new(RADIO)];
     let node = Arc::new(Node::open(cfg(dir.path()), reg, ports).await.unwrap());
     let a = started(
@@ -689,8 +728,17 @@ async fn a_job_stop_during_a_graph_put_teardown_leaves_the_job_stopped() {
         || record(&node, &a).state == JobState::Stopped,
     )
     .await;
-    assert!(streams(&node, &a) > 0, "still tearing down");
-    within(node.job_stop(&a)).await.unwrap();
+    // The stop marks the job under the jobs lock before its first await, then waits for
+    // the run to release, which the lingering stage holds: one poll lands it inside the
+    // teardown, and only then is the stage let end.
+    let mut stop = Box::pin(node.job_stop(&a));
+    std::future::poll_fn(|cx| {
+        assert!(stop.as_mut().poll(cx).is_pending(), "the run already ended");
+        std::task::Poll::Ready(())
+    })
+    .await;
+    release.store(true, Ordering::SeqCst);
+    within(stop).await.unwrap();
     match within(put).await.unwrap() {
         Err(zeta_core::node::NodeError::Stopped(id)) => assert_eq!(id, a),
         other => panic!("expected stopped, got {other:?}"),

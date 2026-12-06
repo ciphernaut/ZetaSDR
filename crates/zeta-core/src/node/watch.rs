@@ -2719,7 +2719,13 @@ impl Inner {
         match self.relaunch(r, job, base, Vec::new(), rate, false).await {
             Ok(true) => SinkOutcome::Refused(error),
             Ok(false) => SinkOutcome::Cancelled,
-            Err(e) => SinkOutcome::Lost(format!("{error}; relaunch without it failed ({e})")),
+            Err(e) => {
+                // Nothing runs it again: no longer a record mid-restart (`prune_history`).
+                if let Some(entry) = self.jobs.lock().unwrap().get_mut(job) {
+                    entry.restarting = false;
+                }
+                SinkOutcome::Lost(format!("{error}; relaunch without it failed ({e})"))
+            }
         }
     }
 

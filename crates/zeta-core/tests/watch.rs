@@ -2723,7 +2723,43 @@ async fn a_decoder_that_cannot_be_relaunched_is_lost_not_decoding() {
     let job = JobId(lost["job"].as_str().unwrap().into());
     assert_ne!(state(&node, &job), Some(JobState::Running));
     zeta_core::node::watch::test_fail_sink_launch(0);
+    // Nothing runs it again, so it is no longer a record mid-restart: a later run of the
+    // same decoder on its band takes its slot once that run ends.
+    let lost = record(&node, &job).unwrap();
     stop_all(&node).await;
+    let op = Op::JobStart {
+        kind: serde_json::from_value(serde_json::json!(lost.kind)).unwrap(),
+        source: lost.source.clone(),
+        center_hz: lost.tuning.center_hz,
+        bandwidth_hz: lost.tuning.bandwidth_hz,
+        deviation_hz: None,
+        sideband: None,
+        dwell_ms: None,
+        average: None,
+        bits: None,
+        method: None,
+        bin_hz: None,
+        audio_policy: None,
+        speech_level: None,
+        dwell_scale: None,
+        elastic: false,
+        replace: vec![],
+        handler: None,
+        needs: vec![],
+        beside: None,
+        choose: None,
+    };
+    let rerun = match node.apply(op).await {
+        Ok(OpResult::Job(id)) => id,
+        other => panic!("the re-run: {other:?}"),
+    };
+    node.job_stop(&rerun).await.unwrap();
+    until(
+        "the lost decoder's record forgotten",
+        Duration::from_secs(10),
+        || record(&node, &job).is_none(),
+    )
+    .await;
 }
 
 /// A `job_stop` of a proved decoder that lands while its sink restart has stopped it and

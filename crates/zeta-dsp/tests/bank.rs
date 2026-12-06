@@ -81,6 +81,49 @@ fn the_factory_makes_a_bank_under_two_msps_and_declines_a_rate_its_bins_do_not_d
     );
 }
 
+/// The UHF CB capture: 1 024 000 Hz about the middle of the band, 8 bins of 128 kHz.
+const CB_RATE: u64 = 1_024_000;
+const CB_CENTER: u64 = 476_918_750;
+/// Channels 1 (476.425 MHz, in bin 0, the bank's edge bin about the capture's Nyquist
+/// frequency), 40 (476.9125 MHz, mid-band) and 80 (477.4125 MHz, the other edge), each
+/// with a unit tone this far above its centre.
+const CB_TONES: [(u64, f64); 3] = [
+    (476_425_000, 1_000.0),
+    (476_912_500, 1_500.0),
+    (477_412_500, 2_000.0),
+];
+
+/// Block `i` of the three-tone CB capture (unit tones, absolute phase).
+fn cb_block(i: usize) -> IqBlock {
+    let start = (i * BLOCK) as u64;
+    let samples: Vec<Complex<f32>> = (0..BLOCK as u64)
+        .map(|n| {
+            CB_TONES
+                .iter()
+                .fold(Complex::new(0.0, 0.0), |acc, &(c, above)| {
+                    let f = c as f64 - CB_CENTER as f64 + above;
+                    let ph = 2.0
+                        * std::f64::consts::PI
+                        * (((start + n) as f64) * f / CB_RATE as f64).fract();
+                    let (s, c) = ph.sin_cos();
+                    acc + Complex::new(c as f32, s as f32)
+                })
+        })
+        .collect();
+    IqBlock {
+        t0: Timestamp(T0 + start * 1_000_000_000 / CB_RATE),
+        sample_rate_hz: Hz(CB_RATE),
+        center_hz: Hz(CB_CENTER),
+        samples: samples.into(),
+    }
+}
+
+/// Mean power of `x` in dB.
+fn power_db(x: &[Complex<f32>]) -> f64 {
+    let p = x.iter().map(|v| v.norm_sqr() as f64).sum::<f64>() / x.len() as f64;
+    10.0 * p.log10()
+}
+
 /// One running channel stage and what it has published.
 struct Running {
     blocks: Arc<Mutex<Vec<IqBlock>>>,
@@ -752,4 +795,97 @@ async fn measure_emits_partials_when_the_input_gaps_every_400_ms() {
         ctx["measure"]["partial"].as_u64().unwrap_or(0) >= 1,
         "context {ctx}"
     );
+}
+
+/// The tone on each of `channels` (indices into [`CB_TONES`]; all three are on air) out of a
+/// 1 024 000 Hz bank and out of the direct path: the failures, by channel.
+async fn cb_bank_against_direct(channels: &[usize]) -> Vec<String> {
+    let bank = PfbBankFactory
+        .make(Hz(CB_RATE), Hz(CB_CENTER))
+        .expect("a 1 024 000 Hz capture gets a bank");
+    assert_eq!(bank.bin_hz(), 128_000);
+    let out_rate = zeta_core::ops::channel_rate_hz(2 * bank.bin_hz(), 12_500);
+    let bus = Arc::new(StreamBus::new(256));
+    let root = broadcast::channel(256).0;
+    let mut runs = Vec::new();
+    for &i in channels {
+        let c = CB_TONES[i].0;
+        runs.push(spawn(&bus, &root, Some(bank.clone()), c, 12_500, out_rate));
+        runs.push(spawn(&bus, &root, None, c, 12_500, out_rate));
+    }
+    until("every stage subscribed", || {
+        bank.consumers() == channels.len() && root.receiver_count() == 2 * channels.len()
+    })
+    .await;
+    let n = 40;
+    for i in 0..n {
+        let b = cb_block(i);
+        bank.push(&b);
+        root.send(Frame::new(StreamId::new(), prov(), Payload::Iq(b)))
+            .unwrap();
+        until("stages to keep up", || {
+            runs.iter().all(|r| r.count() + 16 > i)
+        })
+        .await;
+    }
+    until("every block out", || runs.iter().all(|r| r.count() == n)).await;
+
+    let mut failures = Vec::new();
+    for (pair, &i) in runs.chunks(2).zip(channels) {
+        let (c, above) = CB_TONES[i];
+        let (bank_x, direct_x) = (pair[0].samples(), pair[1].samples());
+        let (bank_x, direct_x) = (&bank_x[SETTLE..], &direct_x[SETTLE..]);
+        let (bank_peak, bank_other) = peak(bank_x);
+        let (direct_peak, direct_other) = peak(direct_x);
+        let (bank_db, direct_db) = (power_db(bank_x), power_db(direct_x));
+        // The tone's FFT bin at the output rate (4096 points).
+        let want = (above * 4096.0 / out_rate as f64).round() as i64;
+        eprintln!(
+            "channel {c} Hz: bank {bank_db:.2} dB, peak {bank_peak}, other {bank_other:.1} dB; \
+             direct {direct_db:.2} dB, peak {direct_peak}, other {direct_other:.1} dB; \
+             tone at {want}"
+        );
+        if (bank_peak - want).abs() > 1 || (direct_peak - want).abs() > 1 {
+            failures.push(format!(
+                "{c}: peaks {bank_peak} and {direct_peak}, want {want}"
+            ));
+        }
+        if (bank_db - direct_db).abs() > 0.5 || !(-1.0..=0.5).contains(&bank_db) {
+            failures.push(format!(
+                "{c}: bank {bank_db:.2} dB, direct {direct_db:.2} dB"
+            ));
+        }
+        if bank_other > -50.0 {
+            failures.push(format!(
+                "{c}: another component at {bank_other:.1} dB on the bank"
+            ));
+        }
+    }
+    for r in runs {
+        r.cancel.cancel();
+        let _ = r.stage.await;
+        r.collect.abort();
+    }
+    failures
+}
+
+/// A 1 024 000 Hz CB capture with 20 or more channel jobs runs them on the bank (cleanup
+/// round 5): channel 1, in the edge bin about the capture's Nyquist frequency, and a
+/// mid-band channel come out of their bins as from the direct path, with channel 80's
+/// tone on air too.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn cb_channels_on_a_1024_khz_bank_match_the_direct_path() {
+    let failures = cb_bank_against_direct(&[0, 1]).await;
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
+/// Channel 80 (+493.75 kHz) rounds to bin 8, past the last, and is clamped to bin 7
+/// (+384 kHz): 109.75 kHz off its centre, past the prototype's cutoff, it comes out about
+/// 38 dB down. Bin 0 holds it (about -rate/2, the same frequency); see `TODO.md`, "Bank:
+/// channels in the top half bin of a capture".
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "the bank serves the top half bin from bin 7: TODO.md, Bank: channels in the top half bin"]
+async fn cb_channel_80_on_a_1024_khz_bank_matches_the_direct_path() {
+    let failures = cb_bank_against_direct(&[2]).await;
+    assert!(failures.is_empty(), "{failures:#?}");
 }

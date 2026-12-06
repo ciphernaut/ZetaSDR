@@ -3797,7 +3797,8 @@ pub struct SourceInfo {
     pub fault: Option<String>,
     /// The channel bank the node keeps for the source's capture; `null` when it
     /// keeps none (a capture under 2 Msps that has not carried 20 channel jobs, or no
-    /// bank factory).
+    /// bank factory). A job's `channel.reason` of `no bank` says there was none when
+    /// that job started.
     #[schemars(required, schema_with = "crate::types::nullable::<BankInfo>")]
     pub bank: Option<BankInfo>,
     /// The overall receive gain (`source_set_gain`); `null` for a source without

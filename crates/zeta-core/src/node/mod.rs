@@ -1482,7 +1482,10 @@ impl Inner {
 
     /// The bin rate of `source`'s bank for the capture `band` (made now if
     /// the band is new), or `None` when that band gets no bank. The job about
-    /// to start or be expanded counts as one channel job (see [`BANK_MIN_CHANNELS`]).
+    /// to start or be expanded counts as one channel job (see [`BANK_MIN_CHANNELS`]),
+    /// whatever its kind and also when it is a retune or follow of a job already
+    /// counted as running: a capture one job short of the count can get its bank a
+    /// job early, which costs nothing.
     fn bank_bin_rate(&self, source: &SourceId, band: Tuning) -> Option<u64> {
         self.sync_bank_adding(source, band, Some(1))
             .map(|b| 2 * b.bin_hz())
@@ -1692,7 +1695,9 @@ impl Node {
     /// else winds down: a `systemctl stop` signals the whole unit at once, so a source's
     /// worker may die while the node is still draining, and a job that ends after this
     /// call does not record that death as its failure. A job that failed before keeps its
-    /// `Failed` record. Idempotent; works on any handle.
+    /// `Failed` record. While the server drains after this call, a job that ended still
+    /// reads `running` in `job_list`, and a `job_start` is recorded and runs only at the
+    /// next start. Idempotent; works on any handle.
     pub fn begin_shutdown(&self) {
         self.inner.shutdown.cancel();
     }
@@ -2178,9 +2183,10 @@ impl Node {
         Ok(())
     }
 
-    /// Use `factory` for the channel banks of wide sources (rate at least
-    /// [`PFB_MIN_RATE_HZ`]); existing banks are dropped and remade with it
-    /// for every port that has a current band.
+    /// Use `factory` for the sources' channel banks (a capture at or above
+    /// [`PFB_MIN_RATE_HZ`], or a narrower one carrying [`BANK_MIN_CHANNELS`] channel
+    /// jobs); existing banks are dropped and remade with it for every port that has a
+    /// current band.
     pub fn set_bank_factory(&self, factory: Arc<dyn BankFactory>) {
         *self.inner.bank_factory.write().unwrap() = Some(factory);
         self.inner.banks.lock().unwrap().clear();
@@ -4141,8 +4147,8 @@ impl Node {
     }
 
     /// The token of the last gated stop of `id` (see `JobEntry::gated_stop`), for tests
-    /// of a `replace` that lands during a restart.
-    #[cfg(any(test, feature = "test-fixtures"))]
+    /// of a `replace` that lands during a restart. Not behind `test-fixtures`: the
+    /// `replace` test target, built without it, waits on it too.
     pub fn debug_gated_stop(&self, id: &JobId) -> Option<u64> {
         self.inner.jobs.lock().unwrap().get(id)?.gated_stop
     }
