@@ -1453,6 +1453,23 @@ impl LeaseManager {
             .unwrap_or_default()
     }
 
+    /// The rigid holders of `source` that stand through a tune: neither time-shared nor
+    /// giving way (a trial's lease, a scan's that yields), which a tune may take away.
+    pub(crate) fn standing_holders(&self, source: &SourceId) -> Vec<JobId> {
+        self.leases
+            .lock()
+            .unwrap()
+            .get(source)
+            .map(|v| {
+                standing(v)
+                    .into_iter()
+                    .filter(|l| !l.elastic && !l.pin && !l.time_shared)
+                    .map(|l| l.job)
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
     /// The jobs holding an elastic lease on `source`, in insertion order.
     pub fn elastic_holders(&self, source: &SourceId) -> Vec<JobId> {
         self.leases

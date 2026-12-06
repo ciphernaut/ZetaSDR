@@ -982,7 +982,7 @@ impl Inner {
         if rec.operator_graph {
             return Ok(());
         }
-        let bin_rate = self.bank_bin_rate(&rec.source, band);
+        let bin_rate = self.relaunch_bin_rate(&rec.id, &rec.source, band);
         let modes = &self.modes();
         let opts = rec.start_opts();
         let graph = kind.reexpand(
@@ -1137,6 +1137,7 @@ impl Inner {
                 channel: None,
                 blind: false,
                 relaunch: false,
+                ended_marked: false,
                 gated_stop: None,
                 released: false,
                 restarting: false,
@@ -1510,13 +1511,17 @@ async fn supervise_run(
     };
     // An elastic job being relaunched keeps its record `Running` and its lease
     // for the relaunch (see `Inner::relaunch_elastic`). A run whose entry a later
-    // run took leaves the record, the lease and the port to that run.
+    // run took leaves the record, the lease and the port to that run. A run marked for a
+    // relaunch says it ended, for a move that is refused (see `Inner::settle_marks`).
     let (ours, relaunch) = inner
         .jobs
         .lock()
         .unwrap()
-        .get(&id)
-        .map_or((true, false), |e| (e.run == run, e.relaunch));
+        .get_mut(&id)
+        .map_or((true, false), |e| {
+            e.ended_marked |= e.run == run && e.relaunch;
+            (e.run == run, e.relaunch)
+        });
     let keep = relaunch || !ours;
     // After node shutdown the record must stay `Running` so the job resumes.
     if !inner.shutdown.is_cancelled() && !keep {

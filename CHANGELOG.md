@@ -14,6 +14,9 @@
 - A block of the old band still queued behind a retune no longer drops the new capture's channel
   bank, so its jobs keep their bins. A `plan_start` that moves a capture under 2 Msps now takes
   the bank it made for its channels.
+- Channel jobs on the shared channel bank now survive a widen or fit of their capture (and a
+  `job_retune` that moves it). Before, most failed with "capture band changed". A capture under
+  2 Msps decides its bank once at the move, from the channel jobs the new capture holds.
 - The mix plays each input at its own time, held back by the spread of its arrivals, so a job
   whose audio comes in lumps (a DMR or P25 vocoder's) no longer cuts out, and an over that starts
   while another channel talks is heard whole from its start. `job_context.mix`

@@ -72,20 +72,32 @@ impl Node {
             self.replace_holders(&rec.source, replace, &guard).await?;
         }
         let leases = &self.inner.leases;
+        // Marked before the tune: a bank-path run fails at the new band's first block.
+        let marked = self
+            .inner
+            .mark_for_move(&rec.source, std::slice::from_ref(id));
         let (capture, tuned) = match leases.retune_locked(port.as_ref(), id, want, &guard).await {
             Ok(r) => r,
             Err(e) => {
+                let (afters, _) = self.inner.settle_marks(&marked, &guard).await;
                 // The old lease is back; but the run may have ended meanwhile (a port
                 // error took a while) and released a lease that was set aside then:
                 // the restored one must not outlive the job.
                 self.inner.release_unless_live(id);
+                drop(guard);
+                for after in afters {
+                    self.inner.after_gate(after).await;
+                }
                 return Err(match e {
                     LeaseError::Port(p) => NodeError::SourcePort(rec.source.clone(), p),
                     e => NodeError::Lease(e),
                 });
             }
         };
-        let bin_rate = self.inner.bank_bin_rate(&rec.source, capture);
+        let bin_rate = match tuned {
+            true => self.inner.decide_bank(&rec.source, capture),
+            false => self.inner.bank_bin_rate(&rec.source, capture),
+        };
         let graph = kind
             .reexpand_carrying(
                 &rec.source,
@@ -107,9 +119,13 @@ impl Node {
                 let back = leases
                     .retune_locked(port.as_ref(), id, rec.tuning, &guard)
                     .await;
+                let (afters, _) = self.inner.settle_marks(&marked, &guard).await;
                 // As above: no lease outlives a run that ended meanwhile.
                 self.inner.release_unless_live(id);
                 drop(guard);
+                for after in afters {
+                    self.inner.after_gate(after).await;
+                }
                 if tuned || back.is_ok_and(|(_, t)| t) {
                     let _ = self.inner.relaunch_elastic(&rec.source, Some(id)).await;
                 }
@@ -127,8 +143,12 @@ impl Node {
         // Before the run stops: its attached jobs' supervisors keep them `Running`.
         let held = self.inner.hold_attached(id);
         let (r, after) = self.inner.relaunch_in_place(new, Some(&guard)).await;
+        let (afters, _) = self.inner.settle_marks(&marked, &guard).await;
         drop(guard);
         self.inner.after_gate(after).await;
+        for after in afters {
+            self.inner.after_gate(after).await;
+        }
         // The job's own launch found its lease inside the new capture and tuned
         // nothing, so nobody else relaunches the elastic jobs.
         if tuned {
@@ -217,6 +237,8 @@ impl Node {
             self.replace_holders(source, replace, &guard).await?;
         }
         let ids: Vec<JobId> = settled.iter().map(|r| r.id.clone()).collect();
+        // Marked before the tune: a bank-path run fails at the new band's first block.
+        let marked = self.inner.mark_for_move(source, &ids);
         let moved = self
             .inner
             .leases
@@ -225,9 +247,14 @@ impl Node {
         let (capture, tuned) = match moved {
             Ok(m) => m,
             Err(e) => {
+                let (afters, _) = self.inner.settle_marks(&marked, &guard).await;
                 // As for one job: no restored lease outlives a run that ended meanwhile.
                 for m in &ids {
                     self.inner.release_unless_live(m);
+                }
+                drop(guard);
+                for after in afters {
+                    self.inner.after_gate(after).await;
                 }
                 return Err(match e {
                     LeaseError::Port(p) => NodeError::SourcePort(source.clone(), p),
@@ -235,7 +262,10 @@ impl Node {
                 });
             }
         };
-        let bin_rate = self.inner.bank_bin_rate(source, capture);
+        let bin_rate = match tuned {
+            true => self.inner.decide_bank(source, capture),
+            false => self.inner.bank_bin_rate(source, capture),
+        };
         let modes = self.inner.modes();
         // The job named first, then the others oldest first (the sort is stable).
         settled.sort_by_key(|r| &r.id != id);
@@ -291,6 +321,9 @@ impl Node {
                 named = r;
             }
         }
+        let (more, released) = self.inner.settle_marks(&marked, &guard).await;
+        afters.extend(more);
+        failed |= released;
         drop(guard);
         for after in afters {
             self.inner.after_gate(after).await;
@@ -455,6 +488,10 @@ impl Node {
                 }
             }
         }
+        // Marked before the tune: a bank-path run fails at the new band's first block,
+        // and would otherwise end before its turn to be relaunched below.
+        let holding = self.inner.leases.standing_holders(source);
+        let marked = self.inner.mark_for_move(source, &holding);
         let moved = self
             .inner
             .leases
@@ -463,7 +500,11 @@ impl Node {
         let (got, tuned, holders) = match moved {
             Ok(m) => m,
             Err(e) => {
+                let (afters, released) = self.inner.settle_marks(&marked, &guard).await;
                 drop(guard);
+                for after in afters {
+                    self.inner.after_gate(after).await;
+                }
                 let e = match e {
                     LeaseError::Port(p) => {
                         self.inner.note_fault_if_faulted(source);
@@ -471,12 +512,15 @@ impl Node {
                     }
                     e => NodeError::Lease(e),
                 };
-                if !replace.is_empty() {
+                if !replace.is_empty() || released {
                     self.idle_if_unheld(port.as_ref()).await;
                 }
                 return Err(e);
             }
         };
+        if tuned {
+            self.inner.decide_bank(source, got);
+        }
         let mut afters = Vec::new();
         let mut attached = Vec::new();
         let mut failed = false;
@@ -498,6 +542,9 @@ impl Node {
             failed |= r.is_err();
             afters.push(after);
         }
+        let (more, released) = self.inner.settle_marks(&marked, &guard).await;
+        afters.extend(more);
+        failed |= released;
         drop(guard);
         for after in afters {
             self.inner.after_gate(after).await;
@@ -747,6 +794,69 @@ impl Inner {
                 reason: e.to_string(),
             },
         );
+    }
+
+    /// Mark each of `ids` running here (state `Running`, a live run) for a relaunch
+    /// ([`super::JobEntry::relaunch`]) before a tune that may move its capture, under the
+    /// source's gate: a run that ends meanwhile (a bank-path channel fails at the first
+    /// block of a new band) then leaves its record `Running` and its lease held for its
+    /// relaunch, instead of ending the job before its turn. The ids marked, each with the
+    /// run marked, go to [`Inner::settle_marks`] once the move is done or refused. Only
+    /// holders whose lease stands through a tune on `source` are marked: a trial or a
+    /// scan that gives way ends as it would.
+    pub(super) fn mark_for_move(&self, source: &SourceId, ids: &[JobId]) -> Vec<(JobId, u64)> {
+        let standing = self.leases.standing_holders(source);
+        let mut jobs = self.jobs.lock().unwrap();
+        ids.iter()
+            .filter(|id| standing.contains(id))
+            .filter_map(|id| {
+                let e = jobs
+                    .get_mut(id)
+                    .filter(|e| e.cancel.is_some() && e.record.state == JobState::Running)?;
+                e.relaunch = true;
+                e.ended_marked = false;
+                Some((id.clone(), e.run))
+            })
+            .collect()
+    }
+
+    /// After a move's relaunches, or a move refused, under the source's gate (`gate`):
+    /// clear the marks [`Inner::mark_for_move`] left on runs not relaunched since. A run
+    /// that ended while marked is relaunched in place on the record it has (a refused
+    /// move: the old capture); a launch that fails ends the job `Failed` with the reason.
+    /// A job stopped meanwhile (a `job_stop` or the shutdown's) stays as its stop left it,
+    /// and the lease its supervisor kept for the relaunch is released. Also what is left
+    /// for after the gate, and whether a lease was let go (the caller idles the port).
+    pub(super) async fn settle_marks(
+        self: &Arc<Self>,
+        marked: &[(JobId, u64)],
+        gate: &OwnedMutexGuard<()>,
+    ) -> (Vec<AfterGate>, bool) {
+        let mut ended = Vec::new();
+        let mut stopped = Vec::new();
+        {
+            let mut jobs = self.jobs.lock().unwrap();
+            for (id, run) in marked {
+                let Some(e) = jobs.get_mut(id).filter(|e| e.run == *run && e.relaunch) else {
+                    continue;
+                };
+                e.relaunch = false;
+                if e.record.state != JobState::Running {
+                    stopped.push(id.clone());
+                } else if std::mem::take(&mut e.ended_marked) && !self.shutdown.is_cancelled() {
+                    ended.push(e.record.clone());
+                }
+            }
+        }
+        for id in &stopped {
+            self.leases.release(id);
+        }
+        let mut afters = Vec::new();
+        for rec in ended {
+            let (_, after) = self.relaunch_in_place(rec, Some(gate)).await;
+            afters.push(after);
+        }
+        (afters, !stopped.is_empty())
     }
 
     /// Hold the jobs attached to `input` for a relaunch: every running one (state

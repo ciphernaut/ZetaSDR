@@ -308,8 +308,13 @@ struct JobEntry {
     /// elastic job on a new capture), by [`Inner::relaunch_in_place`] (a
     /// `job_retune`) or by [`Inner::hold_attached`] (an attached job whose input is
     /// retuned or restarted by `graph_put`): its supervisor then leaves the record
-    /// `Running` and the lease held for the relaunch.
+    /// `Running` and the lease held for the relaunch. Also set on every holder before a
+    /// tune that may move its capture ([`Inner::mark_for_move`]).
     relaunch: bool,
+    /// Set by the supervisor when this entry's run ends while `relaunch` is set, so
+    /// nothing recorded the end: a move that is refused relaunches it
+    /// ([`Inner::settle_marks`]).
+    ended_marked: bool,
     /// Set by a stop under the source's gate ([`Inner::stop_gated`], a `replace`), to
     /// that stop's token (each gated stop takes a fresh one, [`next_stop_token`]): the
     /// supervisor then does not idle the port, which would take that gate, and a
@@ -450,6 +455,7 @@ impl JobEntry {
             channel: None,
             blind: false,
             relaunch: false,
+            ended_marked: false,
             gated_stop: None,
             released: false,
             restarting: false,
@@ -1604,14 +1610,57 @@ impl Inner {
             .map(|b| 2 * b.bin_hz())
     }
 
-    /// The running jobs on `source` whose graph has a `channel` node.
-    fn channel_jobs(&self, source: &SourceId) -> usize {
+    /// [`Inner::bank_bin_rate`] for the launch of `job`, which is not counted again when
+    /// it is marked for a relaunch ([`JobEntry::relaunch`]): its record runs and is
+    /// counted already, so a move's relaunches keep the bank decided at the tune
+    /// ([`Inner::decide_bank`]).
+    pub(super) fn relaunch_bin_rate(
+        &self,
+        job: &JobId,
+        source: &SourceId,
+        band: Tuning,
+    ) -> Option<u64> {
+        let marked = self
+            .jobs
+            .lock()
+            .unwrap()
+            .get(job)
+            .is_some_and(|e| e.relaunch && e.record.state == JobState::Running);
+        self.sync_bank_adding(source, band, Some(usize::from(!marked)))
+            .map(|b| 2 * b.bin_hz())
+    }
+
+    /// The bin rate of `source`'s bank for the capture `band` a tune has just moved it to,
+    /// decided there once: a band under [`PFB_MIN_RATE_HZ`] gets a bank when the running
+    /// channel jobs whose band it holds reach [`BANK_MIN_CHANNELS`] (the holders marked
+    /// for their relaunch run still), a wider one as always. A slot already kept for
+    /// `band` with a bank stays.
+    pub(super) fn decide_bank(&self, source: &SourceId, band: Tuning) -> Option<u64> {
+        let narrow = band.bandwidth_hz.0 < PFB_MIN_RATE_HZ;
+        let channels = narrow.then(|| self.channel_jobs(source, Some(band)));
+        self.sync_bank_moved(source, band, channels, None, None)
+            .map(|b| 2 * b.bin_hz())
+    }
+
+    /// The running jobs on `source` whose graph has a `channel` node; with `within`, only
+    /// those whose band that capture holds.
+    fn channel_jobs(&self, source: &SourceId, within: Option<Tuning>) -> usize {
+        let edges = |t: &Tuning| {
+            let half = t.bandwidth_hz.0 / 2;
+            (t.center_hz.0.saturating_sub(half), t.center_hz.0 + half)
+        };
+        let holds = |job: &Tuning| {
+            within.is_none_or(|c| {
+                let ((jl, jh), (cl, ch)) = (edges(job), edges(&c));
+                cl <= jl && jh <= ch
+            })
+        };
         self.jobs
             .lock()
             .unwrap()
             .values()
             .filter(|e| &e.record.source == source && e.record.state == JobState::Running)
-            .filter(|e| has_channel(&e.record.graph))
+            .filter(|e| has_channel(&e.record.graph) && holds(&e.record.tuning))
             .count()
     }
 
@@ -1637,7 +1686,12 @@ impl Inner {
         band: Tuning,
         adding: Option<usize>,
     ) -> Option<Arc<dyn ChannelBank>> {
-        self.sync_bank_moved(source, band, adding, None, None)
+        // Counted before the banks' lock is taken, so the jobs' lock is never under it.
+        let narrow = band.bandwidth_hz.0 < PFB_MIN_RATE_HZ;
+        let channels = adding
+            .filter(|_| narrow)
+            .map(|n| n + self.channel_jobs(source, None));
+        self.sync_bank_moved(source, band, channels, None, None)
     }
 
     /// The bank a block of `band` from `source`'s feed goes to: as [`Inner::sync_bank`],
@@ -1665,22 +1719,22 @@ impl Inner {
         self.sync_bank_moved(source, band, None, moved_to, Some(seen))
     }
 
-    /// [`Inner::sync_bank_adding`], where `moved_to` is the port's capture when it is not
-    /// `band`: a slot kept for it is left, and no bank is given. With `seen` (the feed's:
-    /// the generation of the slot it read, `None` for no slot) a slot of another
-    /// generation, or none where one was read, is left too, and no bank is given.
+    /// [`Inner::sync_bank_adding`] with `channels` the channel jobs counted for a band
+    /// under [`PFB_MIN_RATE_HZ`] (those running and about to start), where `moved_to` is
+    /// the port's capture when it is not `band`: a slot kept for it is left, and no bank
+    /// is given. With `seen` (the feed's: the generation of the slot it read, `None` for
+    /// no slot) a slot of another generation, or none where one was read, is left too,
+    /// and no bank is given.
     fn sync_bank_moved(
         &self,
         source: &SourceId,
         band: Tuning,
-        adding: Option<usize>,
+        channels: Option<usize>,
         moved_to: Option<Tuning>,
         seen: Option<Option<u64>>,
     ) -> Option<Arc<dyn ChannelBank>> {
         let wide = band.bandwidth_hz.0 >= PFB_MIN_RATE_HZ;
-        // Counted before the banks' lock is taken, so the jobs' lock is never under it.
-        let enough =
-            !wide && adding.is_some_and(|n| n + self.channel_jobs(source) >= BANK_MIN_CHANNELS);
+        let enough = !wide && channels.is_some_and(|n| n >= BANK_MIN_CHANNELS);
         let mut banks = self.banks.lock().unwrap();
         if seen.is_some_and(|g| g != banks.get(source).map(|s| s.generation)) {
             return None;
@@ -4387,6 +4441,17 @@ impl Node {
     /// `replace` test target, built without it, waits on it too.
     pub fn debug_gated_stop(&self, id: &JobId) -> Option<u64> {
         self.inner.jobs.lock().unwrap().get(id)?.gated_stop
+    }
+
+    /// Whether `id` is marked for a relaunch (see `JobEntry::relaunch`), for tests of a
+    /// capture move that is refused. Not behind `test-fixtures`, as `debug_gated_stop`.
+    pub fn debug_relaunch_marked(&self, id: &JobId) -> bool {
+        self.inner
+            .jobs
+            .lock()
+            .unwrap()
+            .get(id)
+            .is_some_and(|e| e.relaunch)
     }
 
     /// Hold job `id`'s restart lock (see `Inner::restart_guard`), for tests of what

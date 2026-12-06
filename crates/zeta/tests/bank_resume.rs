@@ -3,7 +3,7 @@
 //! source's bank and the lag by stage kind are all observable.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use num_complex::Complex;
@@ -11,7 +11,7 @@ use zeta_core::bank::{BANK_MIN_CHANNELS, BankFactory};
 use zeta_core::job::JobState;
 use zeta_core::node::{Node, NodeConfig};
 use zeta_core::ops::{BankInfo, JobKind, Op, OpResult, SourceInfo};
-use zeta_core::port::Port;
+use zeta_core::port::{Port, Tuning};
 use zeta_core::stage::{Backend, PassthroughStage, StageRegistry};
 use zeta_core::types::{Hz, JobId, SourceId};
 use zeta_dsp::bank::PfbBankFactory;
@@ -428,4 +428,275 @@ async fn a_set_whose_plan_member_reaches_the_count_on_a_narrow_capture_takes_the
         all_noted(&node, &ids, &cb_bank_note())
     })
     .await;
+}
+
+/// The next tune of a [`MovePort`]: what runs before it, and how far off the band asked
+/// it goes and how long it holds once made.
+#[derive(Default)]
+struct NextTune {
+    before: Option<Box<dyn FnOnce() + Send>>,
+    skew_hz: i64,
+    hold: Duration,
+}
+
+/// A source `cb` over the UHF CB band (a file source) whose next tune the test can
+/// shape ([`NextTune`]), to move a capture through a refusal or a stop.
+struct MovePort {
+    inner: Arc<FileSource>,
+    next: Mutex<Option<NextTune>>,
+}
+
+#[async_trait::async_trait]
+impl Port for MovePort {
+    fn id(&self) -> &SourceId {
+        self.inner.id()
+    }
+    fn capabilities(&self) -> &zeta_core::types::Capabilities {
+        self.inner.capabilities()
+    }
+    async fn tune(&self, t: Tuning) -> Result<Tuning, zeta_core::port::PortError> {
+        let Some(next) = self.next.lock().unwrap().take() else {
+            return self.inner.tune(t).await;
+        };
+        if let Some(f) = next.before {
+            f();
+        }
+        let center_hz = Hz(t.center_hz.0.saturating_add_signed(next.skew_hz));
+        let got = self.inner.tune(Tuning { center_hz, ..t }).await;
+        tokio::time::sleep(next.hold).await;
+        got
+    }
+    fn current(&self) -> Option<Tuning> {
+        self.inner.current()
+    }
+    fn subscribe(&self) -> zeta_core::port::IqReceiver {
+        self.inner.subscribe()
+    }
+}
+
+/// A silent [`MovePort`] at `rate` around [`CB_CENTER_HZ`], started.
+fn move_port(dir: &Path, rate: u32) -> Arc<MovePort> {
+    let iq = vec![Complex::new(0.0f32, 0.0); rate as usize];
+    let meta = zeta_dsp::fixtures::write_fixture(dir, "cb", &iq, rate, CB_CENTER_HZ);
+    let opts = FileOpts {
+        realtime: true,
+        block_samples: 16_384,
+        repeat: true,
+        tune_range: Some((Hz(470_000_000), Hz(480_000_000))),
+    };
+    let inner = Arc::new(FileSource::open(SourceId("cb".into()), &meta, opts).unwrap());
+    Arc::new(MovePort {
+        inner,
+        next: Mutex::new(None),
+    })
+}
+
+/// `source_ensure` with `widen` of `cb` to `center_hz` at `rate`.
+async fn widen(node: &Node, center_hz: u64, rate: u32) -> Result<OpResult, String> {
+    let op: Op = serde_json::from_value(serde_json::json!({
+        "op": "source_ensure", "source": "cb", "center_hz": center_hz,
+        "bandwidth_hz": rate, "replace": [], "widen": true
+    }))
+    .unwrap();
+    node.apply(op).await.map_err(|e| format!("{e:?}"))
+}
+
+/// Every job of `ids` running, and `cb`'s bank at `band` with `consumers` bins taken
+/// (`None`: no bank).
+fn moved(node: &Node, ids: &[JobId], band: Tuning, consumers: Option<usize>) -> bool {
+    let jobs = node.job_list();
+    let running = ids.iter().all(|id| {
+        jobs.iter()
+            .any(|r| &r.id == id && r.state == JobState::Running)
+    });
+    let bank = node.bank(&SourceId("cb".into()));
+    running
+        && match consumers {
+            Some(n) => bank.is_some_and(|b| b.band() == band && b.consumers() == n),
+            None => bank.is_none(),
+        }
+}
+
+/// Move `cb` to `center_hz` and back to where it was, each time waiting for `ids` running
+/// with the bank `consumers` gives, and still so a second later: no run that waited for
+/// its relaunch ended on the new band's first block.
+async fn away_and_back(node: &Node, port: &MovePort, ids: &[JobId], consumers: Option<usize>) {
+    let home = port.current().unwrap();
+    for center_hz in [home.center_hz.0 - 200_000, home.center_hz.0] {
+        let rate = home.bandwidth_hz.0 as u32;
+        let r = widen(node, center_hz, rate).await;
+        assert!(matches!(r, Ok(OpResult::Tuning(_))), "{r:?}");
+        let band = Tuning {
+            center_hz: Hz(center_hz),
+            bandwidth_hz: home.bandwidth_hz,
+        };
+        until(
+            "every job running after the move",
+            Duration::from_secs(15),
+            || moved(node, ids, band, consumers),
+        )
+        .await;
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert!(moved(node, ids, band, consumers), "after {center_hz} Hz");
+        assert_eq!(port.current(), Some(band));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_narrow_capture_s_bank_jobs_survive_a_move_away_and_back_on_a_bank() {
+    let _serial = SERIAL.lock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let port = move_port(dir.path(), CB_RATE_HZ);
+    let node = Node::open(cfg(dir.path(), pfb()), registry(), vec![port.clone()])
+        .await
+        .unwrap();
+    port.inner.start();
+    let ids = plan_start(&node, BANK_MIN_CHANNELS as u32).await;
+    until("every job on the bank", Duration::from_secs(5), || {
+        all_noted(&node, &ids, &cb_bank_note())
+    })
+    .await;
+    away_and_back(&node, &port, &ids, Some(BANK_MIN_CHANNELS)).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_wide_capture_s_bank_jobs_survive_a_widen() {
+    let _serial = SERIAL.lock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let port = move_port(dir.path(), RATE_HZ);
+    let node = Node::open(cfg(dir.path(), pfb()), registry(), vec![port.clone()])
+        .await
+        .unwrap();
+    port.inner.start();
+    let ids = plan_start(&node, BANK_MIN_CHANNELS as u32).await;
+    until("every job on the bank", Duration::from_secs(5), || {
+        all_noted(&node, &ids, &bank_note())
+    })
+    .await;
+    away_and_back(&node, &port, &ids, Some(BANK_MIN_CHANNELS)).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_narrow_capture_s_direct_jobs_stay_direct_across_a_move_away_and_back() {
+    let _serial = SERIAL.lock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let port = move_port(dir.path(), CB_RATE_HZ);
+    let node = Node::open(cfg(dir.path(), pfb()), registry(), vec![port.clone()])
+        .await
+        .unwrap();
+    port.inner.start();
+    let ids = plan_start(&node, BANK_MIN_CHANNELS as u32 - 1).await;
+    let direct = serde_json::json!({"path": "direct", "reason": "no bank"});
+    until("every job direct", Duration::from_secs(5), || {
+        all_noted(&node, &ids, &direct)
+    })
+    .await;
+    // The decision at each tune counts the 19 the capture holds: no bank, so the
+    // relaunched jobs stay direct.
+    away_and_back(&node, &port, &ids, None).await;
+    assert!(all_noted(&node, &ids, &direct));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_refused_move_leaves_every_holder_running_unmarked_on_the_old_capture() {
+    let _serial = SERIAL.lock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let port = move_port(dir.path(), CB_RATE_HZ);
+    let node = Node::open(cfg(dir.path(), pfb()), registry(), vec![port.clone()])
+        .await
+        .unwrap();
+    port.inner.start();
+    let ids = plan_start(&node, BANK_MIN_CHANNELS as u32).await;
+    until("every job on the bank", Duration::from_secs(5), || {
+        all_noted(&node, &ids, &cb_bank_note())
+    })
+    .await;
+    let home = port.current().unwrap();
+    let settled = || {
+        moved(&node, &ids, home, Some(BANK_MIN_CHANNELS))
+            && ids.iter().all(|id| !node.debug_relaunch_marked(id))
+            && port.current() == Some(home)
+    };
+
+    // Refused before any tune: the band leaves the holders outside.
+    let r = widen(&node, home.center_hz.0 + 900_000, CB_RATE_HZ).await;
+    assert!(r.is_err(), "{r:?}");
+    assert!(settled());
+
+    // Refused after the tune: the port grants a band 700 kHz off the one asked, which
+    // leaves the holders outside, and holds it long enough for every bank-path run to
+    // see its blocks and end; the capture is tuned back and the runs relaunched there.
+    *port.next.lock().unwrap() = Some(NextTune {
+        skew_hz: 700_000,
+        hold: Duration::from_millis(500),
+        ..Default::default()
+    });
+    let r = widen(&node, home.center_hz.0 - 200_000, CB_RATE_HZ).await;
+    assert!(r.is_err(), "{r:?}");
+    until(
+        "every holder running on the old capture's bank",
+        Duration::from_secs(15),
+        settled,
+    )
+    .await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(settled());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_job_stop_during_a_move_stays_stopped() {
+    let _serial = SERIAL.lock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let port = move_port(dir.path(), CB_RATE_HZ);
+    let node = Arc::new(
+        Node::open(cfg(dir.path(), pfb()), registry(), vec![port.clone()])
+            .await
+            .unwrap(),
+    );
+    port.inner.start();
+    // One over the count, so the 20 left still make a bank.
+    let ids = plan_start(&node, BANK_MIN_CHANNELS as u32 + 1).await;
+    until("every job on the bank", Duration::from_secs(5), || {
+        all_noted(&node, &ids, &cb_bank_note())
+    })
+    .await;
+    let (stopped, rest) = (ids[0].clone(), ids[1..].to_vec());
+    let stop = {
+        let (node, job) = (node.clone(), stopped.clone());
+        Box::new(move || {
+            tokio::spawn(async move { node.apply(Op::JobStop { job }).await });
+        })
+    };
+    // The stop lands while the holders are marked: during the move's tune.
+    *port.next.lock().unwrap() = Some(NextTune {
+        before: Some(stop),
+        skew_hz: 0,
+        hold: Duration::from_millis(500),
+    });
+    let home = port.current().unwrap();
+    let away = Tuning {
+        center_hz: Hz(home.center_hz.0 - 200_000),
+        bandwidth_hz: home.bandwidth_hz,
+    };
+    let r = widen(&node, away.center_hz.0, CB_RATE_HZ).await;
+    assert!(matches!(r, Ok(OpResult::Tuning(_))), "{r:?}");
+    let ended = || {
+        node.job_list()
+            .iter()
+            .any(|r| r.id == stopped && r.state == JobState::Stopped)
+            && !node.debug_relaunch_marked(&stopped)
+    };
+    until(
+        "the others on the new bank",
+        Duration::from_secs(15),
+        || moved(&node, &rest, away, Some(BANK_MIN_CHANNELS)) && ended(),
+    )
+    .await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(ended(), "the stopped job stays stopped");
+    let holders = sources(&node).await[0].holders.clone();
+    assert!(
+        !holders.contains(&stopped),
+        "its lease is let go: {holders:?}"
+    );
 }
