@@ -1011,6 +1011,7 @@ impl Inner {
                 {
                     e.restarting = false;
                 }
+                self.end_unlaunched_restart(id);
             }
             // Refused as stopped meanwhile: a watch's last run may have kept its decoders
             // for the run that will not come, and the relaunch's lease may have tuned the
@@ -1082,7 +1083,21 @@ impl Inner {
             sinks,
             ..entry.record.clone()
         };
-        persist(&self.jobs_dir, &rec)?;
+        // Mid-restart and not stopped by anyone else, the record on disk says `Running`
+        // still (see `Inner::stop_with`): the shutdown may cut the relaunch short, and the
+        // job must then resume with this graph.
+        let uncut = (entry.gated_stop.is_none() || (own.is_some() && entry.gated_stop == own))
+            && !entry.restart_stopped;
+        let mid_restart = entry.restarting && entry.record.state == JobState::Stopped && uncut;
+        let on_disk = JobRecord {
+            state: if mid_restart {
+                JobState::Running
+            } else {
+                rec.state.clone()
+            },
+            ..rec.clone()
+        };
+        persist(&self.jobs_dir, &on_disk)?;
         entry.record = rec.clone();
         // The gated stop was this restart's own: the launch that follows must not be
         // refused as undoing it (see `record_running`). Only while the token is still
@@ -1109,6 +1124,22 @@ impl Inner {
             e.restarting = false;
         }
         stopped
+    }
+
+    /// After a restart ended without a relaunch that runs (its launch refused): write the
+    /// stopped record the restart's own stop left unwritten (see `Inner::stop_with`).
+    /// Not once the node's shutdown has begun: that cut the launch short, and the record
+    /// on disk keeps the state that resumes the job.
+    pub(super) fn end_unlaunched_restart(&self, id: &JobId) {
+        if self.shutdown.is_cancelled() {
+            return;
+        }
+        let jobs = self.jobs.lock().unwrap();
+        if let Some(e) = jobs.get(id)
+            && e.record.state == JobState::Stopped
+        {
+            let _ = persist(&self.jobs_dir, &e.record);
+        }
     }
 
     /// [`Inner::stop`] while the caller holds the job's source gate: the port
@@ -1142,14 +1173,28 @@ impl Inner {
                 entry.record.state,
                 JobState::Failed { .. } | JobState::Stopped
             );
-            if live {
+            // A stop of a job mid-restart whose own stop was not written (below) is the
+            // operator's: written now, so the job stays stopped across a start.
+            let cuts_restart = !restart
+                && entry.restarting
+                && entry.record.state == JobState::Stopped
+                && !entry.restart_stopped;
+            if live || cuts_restart {
                 let rec = JobRecord {
                     state: JobState::Stopped,
                     ..entry.record.clone()
                 };
-                persist(&self.jobs_dir, &rec)?;
+                // A restart's own stop is not written: the record on disk keeps the state
+                // that resumes the job until the relaunch records it running or the
+                // restart ends without one (see `Inner::end_unlaunched_restart`), so a
+                // shutdown that cuts the restart short does not leave it stopped.
+                if !restart || !live {
+                    persist(&self.jobs_dir, &rec)?;
+                }
                 entry.record = rec;
-                entry.ended_ns = now();
+                if live {
+                    entry.ended_ns = now();
+                }
             }
             // Set before the cancel, under the jobs lock the supervisor reads it under.
             let mut token = None;

@@ -2724,6 +2724,7 @@ impl Inner {
                 if let Some(entry) = self.jobs.lock().unwrap().get_mut(job) {
                     entry.restarting = false;
                 }
+                self.end_unlaunched_restart(job);
                 SinkOutcome::Lost(format!("{error}; relaunch without it failed ({e})"))
             }
         }
@@ -2770,10 +2771,14 @@ impl Inner {
                     tokio::spawn(async move {
                         if matches!(launch.await, Ok(Ok(()))) {
                             let _ = inner.stop(&job).await;
+                        } else {
+                            inner.end_unlaunched_restart(&job);
                         }
                     });
                 } else if matches!(launch.await, Ok(Ok(()))) {
                     let _ = self.stop_gated(&job).await;
+                } else {
+                    self.end_unlaunched_restart(&job);
                 }
                 Ok(false)
             }
