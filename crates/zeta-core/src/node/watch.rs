@@ -2885,7 +2885,17 @@ impl Inner {
     /// them for the recovery. Each ends as the watch's ([`Inner::end_placed`]). The list
     /// is emptied first, as a teardown leaves it. A job of any other kind is left alone,
     /// and so is a watch that lists none (a running watch's own stop tore them down).
-    pub(super) async fn drop_kept(&self, id: &JobId) {
+    ///
+    /// The work runs in a task of its own, awaited: the list is emptied before the waits
+    /// for the decoders' gates, so a caller dropped during them (a transport's timeout)
+    /// must not take the ends of the decoders still to end with it.
+    pub(super) async fn drop_kept(self: &Arc<Self>, id: &JobId) {
+        let (inner, id) = (self.clone(), id.clone());
+        let _ = tokio::spawn(async move { inner.end_kept(&id).await }).await;
+    }
+
+    /// The body of [`Inner::drop_kept`].
+    async fn end_kept(&self, id: &JobId) {
         for d in self.take_kept(id, |_| true, |_, _, _| true) {
             for (job, source) in d.teardown() {
                 self.end_placed(id, &job, &source, None, None, false).await;

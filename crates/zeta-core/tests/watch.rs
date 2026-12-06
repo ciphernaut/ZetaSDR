@@ -3649,6 +3649,55 @@ async fn a_job_stop_of_a_failed_watch_ends_its_failed_decoder_for_the_heal() {
     stop_all(&node).await;
 }
 
+/// The operator's `job_stop` of a failed watch, dropped while it waits for the gate of a
+/// decoder's source (a transport's timeout), still ends the failed decoder it placed
+/// there once the gate is free: it leaves the history, and that source's heal does not
+/// bring it back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_job_stop_of_a_failed_watch_dropped_at_a_gate_still_ends_the_decoder() {
+    let _one = SERIAL.lock().await;
+    zeta_core::node::watch::test_timing(0, 0);
+    let _bound = Bound::set(HOUR_MS);
+    let dir = tempfile::tempdir().unwrap();
+    let (node, port, port2) = faultable_both(dir.path()).await;
+    let (watch, job) = watch_decoding_on_rx2(&node).await;
+    fail_the_watch(&node, &port, &watch).await;
+    port2.set_fault(Some("device unplugged".into()));
+    until("the decoder fails", Duration::from_secs(10), || {
+        matches!(state(&node, &job), Some(JobState::Failed { .. }))
+    })
+    .await;
+
+    let gate = node.debug_gate(&rx2()).await;
+    {
+        // Dropped once the decoder is off the watch's list, waiting for rx2's gate.
+        let stop = node.job_stop(&watch);
+        tokio::pin!(stop);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while !decoding(&node, &watch).is_empty() {
+            assert!(tokio::time::Instant::now() < deadline, "the list is taken");
+            tokio::select! {
+                r = &mut stop => panic!("the stop returned with the gate held: {r:?}"),
+                _ = tokio::time::sleep(Duration::from_millis(5)) => {}
+            }
+        }
+    }
+    assert!(matches!(state(&node, &job), Some(JobState::Failed { .. })));
+    drop(gate);
+    until(
+        "the decoder leaves the history",
+        Duration::from_secs(10),
+        || record(&node, &job).is_none(),
+    )
+    .await;
+    heal_rx2_and_check_gone(&node, &port2, &job).await;
+    assert!(
+        node.job_list().iter().all(|r| r.state != JobState::Running),
+        "{:?}",
+        running(&node)
+    );
+}
+
 /// A failed watch inside its bound that lists a decoder on another source is kept from
 /// the history prune at a restart, however many records ended after it: the bound still
 /// finds it, and stops the decoder.
