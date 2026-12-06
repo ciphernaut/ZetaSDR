@@ -1522,9 +1522,12 @@ async fn supervise_run(
         .get_mut(&id)
         .map_or((true, false), |e| {
             let fault = format!("source {}: ", e.record.source.0);
+            // Not a job stopped meanwhile (a stage that fails at its cancel): its stop
+            // stands, and its lease goes now.
             let held = e.run == run
                 && e.move_mark
                 && !e.relaunch
+                && e.record.state == JobState::Running
                 && failure.as_ref().is_some_and(|f| !f.starts_with(&fault));
             if held {
                 e.move_failed = failure.clone();
