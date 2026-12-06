@@ -1,7 +1,6 @@
 //! The mix on the real chain: two `fm_demod`s on one recording played in real time, at
 //! the block sizes a file source delivers and a Soapy device delivers at capture rates
-//! (16 ms; a narrow 250 kHz capture's blocks are 65 ms). These are the numbers
-//! `zeta_dsp::mix::PREBUFFER_MS` is set from.
+//! (16 ms; a narrow 250 kHz capture's blocks are 65 ms).
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

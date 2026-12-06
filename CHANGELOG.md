@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- The mix plays each input at its own time, held back by the spread of its arrivals, so a job
+  whose audio comes in lumps (a DMR or P25 vocoder's) no longer cuts out. `job_context.mix`
+  gains `delay_ms` (per job, listed above 40 ms, up to 600) and `unclocked` (jobs whose frames
+  carry no usable span); `dropped_ms` now counts audio more than 200 ms ahead of or behind its
+  time, and `underruns` frames that came too late.
 - A stopped or failed job runs again under its id: `job_restart`, `zeta job restart`, and a
   Restart button on its row in the Jobs pane.
 - A mode row's proof now removes an accepted signature's generated `learned_<id>` row: it leaves

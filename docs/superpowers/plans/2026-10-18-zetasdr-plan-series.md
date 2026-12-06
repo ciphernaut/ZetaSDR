@@ -80,6 +80,12 @@ grid, not a half) and plan 18 §4 (an SSB fit moves the dial and keeps its band)
 The next sprint's first candidates, from `TODO.md`: staircase transcript ribbons (seen again on the
 sonde decode), the watch detector, plan 19, and the lease offset.
 
+## Plan 51 status
+
+Plan 51 (the mix and inputs that arrive in lumps) is built on branch `worktree-round5-plan51`, not yet landed or deployed. Spec `docs/superpowers/specs/2026-11-28-mix-lumpy-inputs-design.md`, plan `docs/superpowers/plans/2026-11-28-mix-lumpy-inputs.md`.
+
+What was built: a playout queue (`zeta-dsp/src/mix_playout.rs`) that times each input's samples by their spans; each input plays at its own time, held back by the spread of its arrivals (40 to 600 ms); `job_context.mix` gains `delay_ms` and `unclocked`. What waits for the field host: `UAT.md` "Plan 51". Open: `TODO.md` "Left from plan 51".
+
 ## Plan 15 status
 
 Plan 15 (scan grid and mask) is on the `plan-15` branch. Merged to `main` 2026-11-01 (83726a2). Live acceptance done: the B210 for the mechanism and the HackRF (on the field host, 2026-11-01) for the constants.
