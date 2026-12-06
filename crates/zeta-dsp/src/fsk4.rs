@@ -2975,6 +2975,12 @@ mod tests {
         // 3 repeater calls each at 15 and 10 dB. A change that needs more coast than
         // DMR_COAST_SEARCHES's margins allow (8 over a proven lock's, 4 over a
         // probation's) fails here.
+        //
+        // The test guards 14 (the probation worst of 10, and a stretch's 4 more), and not
+        // the constant's own 15. The constant's 15 is sized on the 11 searches one payload
+        // coasts on probation when it is sent under another source's link control; a call
+        // never has that payload, and the handheld encoder cannot build it, so no scene
+        // here coasts 11. The 1 search between 14 and 15 is the margin kept for it.
         use crate::dmr::{Call, FullLc, SlotPlan, encode_repeater};
         let sources = [9_990_001, 12_345, 5_550_123, 8_765_432, 9_992_002];
         let mut swept: Vec<Paths> = sources

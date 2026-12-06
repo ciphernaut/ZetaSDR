@@ -488,7 +488,6 @@ Plan 38 left these. Each new protocol is a framing module and a row on plan 38's
   - P25 link control is accepted for any MFID: a manufacturer's format under LCO 0 or 3 could give a wrong `dst` (check on air);
   - how often a real LDU2 sync needs 3 or 4 corrections at 0.8 of its deviation and 10 dB: measure it and put the figure in `ES_TRUSTED_SYMBOLS`'s doc;
   - the raised P25 lock figures at talkgroup 1 are not classified;
-  - the DMR coast test guards 14 where the constant is 15 (the case that coasts 11 comes from a payload the handheld encoder cannot build);
   - the real-time pacing tests can pass falsely on a loaded runner;
   - the page's `picks` map (the stream picker's choice per job) is never pruned.
 
