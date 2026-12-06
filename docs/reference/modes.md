@@ -176,7 +176,7 @@ Each event is a cell, first when it is read and again when a member changes. Its
 
 `mcc`, `mnc`, `lac` and `cell_id` come from System Information 3 or 4, and are null until read. The receiver decodes a stretch of 2.2 s at a time, so an event comes up to one stretch after the signal. Paging and access blocks are counted and not published; traffic is not decoded. Each BCCH block goes to a packet file as GSMTAP (type 1, Um) in IPv4 and UDP to port 4729 (link type 101).
 
-Ranges and bands: GSM-R's downlink is 921-925 MHz in 3GPP TS 45.005's R-GSM, the railway band with its uplink at 876-880 MHz, and 918-925 MHz with ER-GSM, which extends it down by 3 MHz (uplink 873-880 MHz). The row's range is the whole of 918-925 MHz. Other railway allocations exist. The receiver reads any GSM 850, 900, 1800 or 1900 MHz carrier, and a job started by hand runs anywhere. The scene the check uses has two cells 1.6 MHz apart, so its centre is 923.0 MHz.
+Ranges and bands: GSM-R's downlink is 921-925 MHz in 3GPP TS 45.005's R-GSM, with its uplink at 876-880 MHz. ER-GSM extends both down by 3 MHz, to 918-925 MHz and 873-880 MHz. The row's range is the whole of 918-925 MHz. Other railway allocations exist. The receiver reads any GSM 850, 900, 1800 or 1900 MHz carrier, and a job started by hand runs anywhere. The scene the check uses has two cells 1.6 MHz apart, so its centre is 923.0 MHz.
 
 ### hfdl_decode
 
@@ -382,7 +382,11 @@ Wi-Fi access points (IEEE 802.11), decoded by OnAir's receiver through the onair
 
 An event is a beacon, a probe response or a FILS discovery frame: the frames an access point is read from. It has `frame_type`, `bssid` (12 hex digits), `ssid` (null for a hidden network), `freq_hz` and `len`. `channel` is the beacon's own channel element, else the radiotap frequency's. `security` is OnAir's word: `Open`, `WEP`, `WPA`, `WPA2`, `WPA2/WPA3`, `WPA3`, `OWE (Enhanced Open)`, or an enterprise one with `-Enterprise`. It is null on a FILS discovery frame, which has none. There is no data rate: OnAir's radiotap header has none, so the rate a frame was received at is not known.
 
-Every frame whose FCS passed, data frames too, goes to a packet file: a radiotap header and the 802.11 frame (link type 127). Nothing is decrypted. Ranges and bands: the 2.4, 5 and 6 GHz bands (2400-2483.5, 5150-5895 and 5925-7125 MHz) are IEEE 802.11's, across regions. A 20 MHz channel is the narrowest an 802.11 receiver reads. Only the 2.4 GHz scene has a test signal. The 5 GHz path has been read on the air: a job on a 5 GHz channel wrote good control and data frames to its packet file from one end of a busy link, with no lagged input. What is still unread: a beacon, a probe response or an access point at 5 GHz (the other end of that link was under the noise), the 6 GHz band, and several channels in a wide input. A quiet link sends a burst of frames only every 5 to 15 s, so a look of 10 s at a channel can miss it, and a stepped scan does not show it.
+Every frame whose FCS passed, data frames too, goes to a packet file: a radiotap header and the 802.11 frame (link type 127). Nothing is decrypted. Ranges and bands: the 2.4, 5 and 6 GHz bands (2400-2483.5, 5150-5895 and 5925-7125 MHz) are IEEE 802.11's, across regions. A 20 MHz channel is the narrowest an 802.11 receiver reads.
+
+Only the 2.4 GHz scene has a test signal. The 5 GHz path has been read on the air, from one end of a busy link. The job wrote good control and data frames to its packet file, with no lagged input. Still unread at 5 GHz: a beacon, a probe response and an access point. The other end of that link was under the noise. The 6 GHz band and several channels in a wide input are unread too.
+
+A quiet link sends a burst of frames only every 5 to 15 s. A look of 10 s at a channel can miss it, and a stepped scan does not show it.
 
 ### wisun_decode
 
