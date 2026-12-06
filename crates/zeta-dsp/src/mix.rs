@@ -116,6 +116,17 @@ pub fn soft_limit(x: f32) -> f32 {
 /// no input ports, as its set changes while it runs, and ends only on cancel.
 pub struct MixStage {
     spec: StageSpec,
+    /// The system clock, in UNIX nanoseconds; a test steps it.
+    system_ns: SystemClock,
+}
+
+/// Reads the system clock, in UNIX nanoseconds.
+type SystemClock = Arc<dyn Fn() -> u64 + Send + Sync>;
+
+fn system_now_ns() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos() as u64)
 }
 
 impl MixStage {
@@ -127,6 +138,16 @@ impl MixStage {
                 outputs: vec![StreamKind::Audio, StreamKind::Event],
                 params_schema: schemars::schema_for!(MixParams),
             },
+            system_ns: Arc::new(system_now_ns),
+        }
+    }
+
+    /// A stage that reads `system_ns` for the system clock.
+    #[cfg(test)]
+    fn with_system_clock(system_ns: SystemClock) -> Self {
+        Self {
+            system_ns,
+            ..Self::new()
         }
     }
 }
@@ -139,25 +160,59 @@ impl Default for MixStage {
 
 /// The wall clock as the stage's timer sees it: the system clock when last taken, advanced
 /// by the timer, so spans and hangovers share one clock. Taken again each minute, which heals a
-/// system clock that was stepped (a Pi's first NTP sync).
+/// system clock that was stepped (a Pi's first NTP sync). The inputs are played on
+/// [`PlayClock`] instead.
 struct WallClock {
+    base_ns: u64,
+    at: Instant,
+    system_ns: SystemClock,
+}
+
+/// The clock the inputs are played on: the system clock taken once, when the stage starts,
+/// advanced by the timer. A step of the system clock would move every input's offsets at
+/// once, which the playout cannot tell from an input arriving later, so it would gain a hole
+/// and keep the step as delay. A radio's spans count its samples from one reading of the
+/// system clock, so they do not step either.
+struct PlayClock {
     base_ns: u64,
     at: Instant,
 }
 
-impl WallClock {
-    fn new() -> Self {
+impl PlayClock {
+    fn new(system_ns: &SystemClock) -> Self {
         Self {
-            base_ns: SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map_or(0, |d| d.as_nanos() as u64),
+            base_ns: system_ns(),
             at: Instant::now(),
+        }
+    }
+
+    fn now_ns(&self) -> u64 {
+        self.base_ns
+            .saturating_add(self.at.elapsed().as_nanos() as u64)
+    }
+}
+
+/// One tick's time on each clock.
+struct Tick {
+    now: Instant,
+    /// For the output's spans, the events and `last.t_ns`.
+    wall_ns: u64,
+    /// For the inputs' playout.
+    play_ns: u64,
+}
+
+impl WallClock {
+    fn new(system_ns: SystemClock) -> Self {
+        Self {
+            base_ns: system_ns(),
+            at: Instant::now(),
+            system_ns,
         }
     }
 
     fn now_ns(&mut self) -> u64 {
         if self.at.elapsed() >= WALL_REBASE {
-            *self = Self::new();
+            *self = Self::new(self.system_ns.clone());
         }
         self.base_ns
             .saturating_add(self.at.elapsed().as_nanos() as u64)
@@ -210,10 +265,10 @@ impl Mixed {
     }
 
     /// Take what the receiver holds into the queue, without waiting.
-    fn drain(&mut self, now: Instant, wall_ns: u64, last: &mut Option<Value>) {
+    fn drain(&mut self, tick: &Tick, last: &mut Option<Value>) {
         loop {
             match self.rx.try_recv() {
-                Ok(frame) => self.take(frame, now, wall_ns, last),
+                Ok(frame) => self.take(frame, tick, last),
                 Err(TryRecvError::Empty) => return,
                 Err(TryRecvError::Lagged(n)) => note_lag(MIX_STAGE, n),
                 Err(TryRecvError::Closed) => {
@@ -224,7 +279,7 @@ impl Mixed {
         }
     }
 
-    fn take(&mut self, frame: Frame, now: Instant, wall_ns: u64, last: &mut Option<Value>) {
+    fn take(&mut self, frame: Frame, tick: &Tick, last: &mut Option<Value>) {
         let Frame {
             provenance,
             payload,
@@ -248,20 +303,20 @@ impl Mixed {
         if self.muted || samples.is_empty() {
             return;
         }
-        self.playout.push(wall_ns, provenance.span, &samples);
-        self.last_heard = Some(now);
+        self.playout.push(tick.play_ns, provenance.span, &samples);
+        self.last_heard = Some(tick.now);
         *last = Some(json!({
             "job": self.job.0,
             "source": self.source.0,
             "center_hz": self.center_hz,
-            "t_ns": wall_ns,
+            "t_ns": tick.wall_ns,
         }));
     }
 
-    /// Add the samples due by `wall_ns` to `sum`, growing it to the longest contribution.
+    /// Add the samples due by the tick to `sum`, growing it to the longest contribution.
     /// The playout leaves a non-finite sample out of the sum.
-    fn feed(&mut self, wall_ns: u64, sum: &mut Vec<f32>) {
-        self.playout.take(wall_ns, TICK_SAMPLES, sum);
+    fn feed(&mut self, tick: &Tick, sum: &mut Vec<f32>) {
+        self.playout.take(tick.play_ns, TICK_SAMPLES, sum);
     }
 
     /// Active until the hangover after its last samples, and held through a relaunch: while
@@ -289,7 +344,7 @@ impl Mix {
     /// Apply one answer of the node's list: join the new, swap the restarted, refresh the
     /// rest, and drop a job missing twice running (one poll can catch a relaunch with no
     /// outputs yet).
-    fn apply_poll(&mut self, listed: &[MixInput], bus: &StreamBus, now: Instant, wall_ns: u64) {
+    fn apply_poll(&mut self, listed: &[MixInput], bus: &StreamBus, tick: &Tick) {
         let listed: Vec<&MixInput> = listed
             .iter()
             .filter(|l| {
@@ -323,13 +378,13 @@ impl Mix {
             if input.stream != found.stream
                 && let Some(rx) = bus.subscribe(&found.stream)
             {
-                input.drain(now, wall_ns, &mut self.last);
+                input.drain(tick, &mut self.last);
                 input.rx = rx;
                 input.stream = found.stream.clone();
                 input.closed = false;
                 input.skipped = None;
                 if input.active {
-                    input.last_heard = Some(now);
+                    input.last_heard = Some(tick.now);
                 }
             }
             input.source = found.source.clone();
@@ -491,7 +546,8 @@ impl Stage for MixStage {
         ctx.note(json!({"mix": noted}));
         let mut noted_at = Instant::now();
 
-        let mut clock = WallClock::new();
+        let play_clock = PlayClock::new(&self.system_ns);
+        let mut clock = WallClock::new(self.system_ns.clone());
         let mut next_start_ns: Option<u64> = None;
         let mut tick_index: u64 = 0;
         let mut ticker = tokio::time::interval(Duration::from_millis(TICK_MS));
@@ -504,17 +560,22 @@ impl Stage for MixStage {
             }
             let now = Instant::now();
             let wall_ns = clock.now_ns();
+            let tick = Tick {
+                now,
+                wall_ns,
+                play_ns: play_clock.now_ns(),
+            };
 
             let polled = tick_index.is_multiple_of(POLL_TICKS);
             tick_index += 1;
             if polled {
-                mix.apply_poll(&hook(), &bus, now, wall_ns);
+                mix.apply_poll(&hook(), &bus, &tick);
             }
 
             let mut sum: Vec<f32> = Vec::new();
             for input in &mut mix.inputs {
-                input.drain(now, wall_ns, &mut mix.last);
-                input.feed(wall_ns, &mut sum);
+                input.drain(&tick, &mut mix.last);
+                input.feed(&tick, &mut sum);
             }
 
             if sum.is_empty() {
@@ -578,6 +639,7 @@ impl Stage for MixStage {
 #[cfg(test)]
 mod tests {
     use std::sync::Mutex;
+    use std::sync::atomic::{AtomicU64, Ordering};
 
     use tokio::task::JoinHandle;
     use tokio::time::sleep;
@@ -607,10 +669,12 @@ mod tests {
         audio: broadcast::Receiver<Frame>,
         events: broadcast::Receiver<Frame>,
         task: JoinHandle<Result<(), StageError>>,
-        /// The system clock and the timer when the bed started: the stage's wall clock is
-        /// taken the same way (see [`WallClock`]).
+        /// The system clock and the timer when the bed started. The stage's system clock is
+        /// `wall0_ns` advanced by the timer, plus `step_ns`.
         wall0_ns: u64,
         at0: Instant,
+        /// How far the stage's system clock has been stepped forward.
+        step_ns: Arc<AtomicU64>,
     }
 
     impl Bed {
@@ -628,6 +692,11 @@ mod tests {
                 .duration_since(UNIX_EPOCH)
                 .map_or(0, |d| d.as_nanos() as u64);
             let at0 = Instant::now();
+            let step_ns = Arc::new(AtomicU64::new(0));
+            let step = step_ns.clone();
+            let system_ns: SystemClock = Arc::new(move || {
+                wall0_ns + at0.elapsed().as_nanos() as u64 + step.load(Ordering::Relaxed)
+            });
             let bus = Arc::new(bus);
             let list = Arc::new(Mutex::new(Vec::new()));
             let notes = Arc::new(Mutex::new(Vec::new()));
@@ -650,12 +719,13 @@ mod tests {
                 audio,
                 events,
                 task: tokio::spawn(async move {
-                    MixStage::new()
+                    MixStage::with_system_clock(system_ns)
                         .run(params, vec![], outs, b, CancellationToken::new(), ctx)
                         .await
                 }),
                 wall0_ns,
                 at0,
+                step_ns,
             };
             let streams = jobs.iter().map(|j| bed.add(j.0, j.1, j.2)).collect();
             bed.run_ms(1).await;
@@ -705,8 +775,7 @@ mod tests {
             ));
         }
 
-        /// The wall clock the stage's spans are on, to within the moment between the bed's
-        /// reading of the system clock and the stage's.
+        /// The clock the stage plays its inputs on, and its spans are on until a step.
         fn now_ns(&self) -> u64 {
             self.wall0_ns + self.at0.elapsed().as_nanos() as u64
         }
@@ -980,8 +1049,9 @@ mod tests {
             bed.run_ms(50).await;
         }
         bed.run_ms(600).await;
+        // 6 s fed and at most 3.6 s played.
         let dropped = bed.mix()["dropped_ms"]["a"].as_u64().unwrap_or(0);
-        assert!(dropped > 0, "{}", bed.mix());
+        assert!(dropped > 1500, "{}", bed.mix());
         assert_increasing(&all_samples(&bed.frames()));
     }
 
@@ -1093,6 +1163,51 @@ mod tests {
         assert_eq!(mix["delay_ms"].get("b"), None, "{mix}");
         let d = mix["delay_ms"]["a"].as_u64().unwrap_or(0);
         assert!((360..=600).contains(&d), "delay {d} ms");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_step_of_the_system_clock_moves_only_the_output_spans() {
+        let (mut bed, s) = Bed::start(json!({"sources": null}), &[("a", "b210", C)]).await;
+        let t0 = bed.now_ns();
+        let mut input = Vec::new();
+        let mut frames = Vec::new();
+        // Even 20 ms frames for 65 s. At 10 s the system clock steps 1 s forward, as a first
+        // NTP sync does; the stage's wall clock takes it at its re-read, a minute in.
+        for step in 0..65 * 50 {
+            if step == 10 * 50 {
+                bed.step_ns.store(1_000_000_000, Ordering::Relaxed);
+            }
+            let frame: Vec<f32> = ramp(input.len() % 200_000, 960);
+            bed.feed_span(&s[0], t0 + step * 20 * MS - 20 * MS, &frame);
+            input.extend(frame);
+            bed.run_ms(20).await;
+            frames.extend(bed.frames());
+        }
+        bed.run_ms(200).await;
+        frames.extend(bed.frames());
+
+        assert_eq!(all_samples(&frames), input, "not whole or not in order");
+        let notes = bed.notes.lock().unwrap().clone();
+        for n in &notes {
+            assert_eq!(n["delay_ms"], json!({}), "{n}");
+        }
+        let mix = notes.last().unwrap();
+        assert_eq!(mix["dropped_ms"], json!({}), "{mix}");
+        assert_eq!(mix["underruns"], json!({}), "{mix}");
+        // The output spans follow the wall clock: one jump, of the step. Before it they ran up to
+        // a tick behind the wall clock, as a burst begins with the one sample due at its first
+        // tick and the spans then follow on from it.
+        let jumps: Vec<i128> = frames
+            .windows(2)
+            .map(|w| {
+                w[1].provenance.span.start_ns.0 as i128 - w[0].provenance.span.end_ns.0 as i128
+            })
+            .filter(|&gap| gap != 0)
+            .collect();
+        assert_eq!(jumps.len(), 1, "{jumps:?}");
+        let step = 1_000_000_000;
+        let tick = (TICK_MS * MS) as i128;
+        assert!((step..=step + tick).contains(&jumps[0]), "{jumps:?}");
     }
 
     #[tokio::test(start_paused = true)]
