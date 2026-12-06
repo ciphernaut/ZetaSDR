@@ -240,6 +240,10 @@ pub(crate) struct Snapshot {
     /// jobs poll the fault, and a quick respawn must not fall between two polls. A tune
     /// does not clear it.
     pub(crate) healing_fault: Option<String>,
+    /// Counts the hellos that left a fault in `healing_fault`, so
+    /// [`Port::heal_settled`](zeta_core::port::Port::heal_settled) ends only the one the
+    /// node saw.
+    pub(crate) healing_generation: u64,
     pub(crate) current: Option<Tuning>,
     pub(crate) gain: Option<GainInfo>,
     pub(crate) stats: Option<PortStats>,
@@ -1370,6 +1374,9 @@ fn read_stdout(
                     s.link = Some(link.clone());
                     s.worker_fault = None;
                     s.healing_fault = s.supervision_fault.take();
+                    if s.healing_fault.is_some() {
+                        s.healing_generation += 1;
+                    }
                     s.current = None;
                     s.gain = h.gain;
                     s.transport = h.transport.clone();

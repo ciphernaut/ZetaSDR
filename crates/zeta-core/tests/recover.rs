@@ -1467,10 +1467,13 @@ impl Port for HealsDuringOpen {
     fn healed(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
         self.inner.healed()
     }
-    fn heal_settled(&self) {
+    fn fault_generation(&self) -> u64 {
+        self.inner.fault_generation()
+    }
+    fn heal_settled(&self, seen: u64) {
         self.settled
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        self.inner.heal_settled();
+        self.inner.heal_settled(seen);
     }
 }
 
@@ -1521,6 +1524,97 @@ async fn a_heal_during_open_is_recovered_after_the_resume() {
     })
     .await;
     assert_eq!(state(&node, &job), Some(JobState::Running));
+    stop_all(&node).await;
+}
+
+/// A [`FaultablePort`] that crashes and heals again inside the recovery's gap: its first
+/// [`Port::heal_settled`] call, which the recovery makes after it has waited for the jobs
+/// and read the fault, holds a second fault (a further crash and hello) before it
+/// delegates. That is the window, with no sleep to hit it.
+struct SecondCrashInGap {
+    inner: Arc<FaultablePort>,
+    armed: std::sync::atomic::AtomicBool,
+    settled: std::sync::atomic::AtomicU32,
+    /// What the port reported right after the first `heal_settled` delegated.
+    fault_after_first: Mutex<Option<Option<String>>>,
+}
+
+#[async_trait]
+impl Port for SecondCrashInGap {
+    fn id(&self) -> &SourceId {
+        self.inner.id()
+    }
+    fn capabilities(&self) -> &zeta_core::types::Capabilities {
+        self.inner.capabilities()
+    }
+    async fn tune(&self, t: Tuning) -> Result<Tuning, zeta_core::port::PortError> {
+        self.inner.tune(t).await
+    }
+    fn current(&self) -> Option<Tuning> {
+        self.inner.current()
+    }
+    fn subscribe(&self) -> zeta_core::port::IqReceiver {
+        self.inner.subscribe()
+    }
+    fn fault(&self) -> Option<String> {
+        self.inner.fault()
+    }
+    async fn idle(&self) {
+        self.inner.idle().await
+    }
+    fn healed(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
+        self.inner.healed()
+    }
+    fn fault_generation(&self) -> u64 {
+        self.inner.fault_generation()
+    }
+    fn heal_settled(&self, seen: u64) {
+        use std::sync::atomic::Ordering::SeqCst;
+        self.settled.fetch_add(1, SeqCst);
+        let first = self.armed.swap(false, SeqCst);
+        if first {
+            self.inner.set_fault(Some("second crash".into()));
+            self.inner.heal_held();
+        }
+        self.inner.heal_settled(seen);
+        if first {
+            *self.fault_after_first.lock().unwrap() = Some(self.inner.fault());
+        }
+    }
+}
+
+/// A second crash and hello between the recovery's wait and its `heal_settled` call is
+/// not cleared: the fault stays held, and its jobs are relaunched by the next pass.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_second_crash_in_the_settle_gap_stays_held_and_is_recovered() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = tone(dir.path(), "s");
+    let probe = Arc::new(SecondCrashInGap {
+        inner: FaultablePort::new(src.clone()),
+        armed: true.into(),
+        settled: 0.into(),
+        fault_after_first: Mutex::new(None),
+    });
+    let port: Arc<dyn Port> = probe.clone();
+    let node = Node::open(cfg(dir.path(), true), registry(), vec![port])
+        .await
+        .unwrap();
+    src.start();
+    let job = start_passthrough(&node, "s").await;
+    fault(&node, &probe.inner, &[&job]).await;
+    probe.inner.heal_held();
+    until("the second pass settles", Duration::from_secs(10), || {
+        probe.settled.load(std::sync::atomic::Ordering::SeqCst) >= 2
+            && probe.inner.fault().is_none()
+            && state(&node, &job) == Some(JobState::Running)
+    })
+    .await;
+    assert_eq!(
+        *probe.fault_after_first.lock().unwrap(),
+        Some(Some("second crash".to_string())),
+        "the first settle cleared the later fault"
+    );
+    assert_eq!(probe.settled.load(std::sync::atomic::Ordering::SeqCst), 2);
     stop_all(&node).await;
 }
 

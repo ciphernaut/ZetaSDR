@@ -635,10 +635,22 @@ pub trait Port: Send + Sync {
     fn healed(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
         None
     }
+    /// Which held fault the port reports now: a number that changes each time a heal
+    /// leaves a new fault held for [`Port::heal_settled`]. The node reads it before it
+    /// reads [`Port::fault`], and hands it back to `heal_settled`. 0 for a port that
+    /// holds no fault.
+    fn fault_generation(&self) -> u64 {
+        0
+    }
     /// The node has seen every job of the fault the last heal ended, and is about to
     /// relaunch them. A port that bumps [`Port::healed`] may keep reporting [`Port::fault`]
-    /// until this call, so a fault shorter than a job's poll of it is not missed.
-    fn heal_settled(&self) {}
+    /// until this call, so a fault shorter than a job's poll of it is not missed. `seen`
+    /// is the [`Port::fault_generation`] the node read when it saw the fault: a fault
+    /// held since (a further crash and hello) is a later generation, stays held, and is
+    /// seen by the next recovery.
+    fn heal_settled(&self, seen: u64) {
+        let _ = seen;
+    }
     /// The worker process behind the port, for a port that runs its device in
     /// a child process; `None` for every other port.
     fn worker(&self) -> Option<WorkerInfo> {

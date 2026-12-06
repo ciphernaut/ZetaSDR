@@ -557,11 +557,15 @@ impl Inner {
     /// Jobs learn of a fault by polling [`Port::fault`], so a worker back quicker than a
     /// poll could leave one `Running` on a radio nobody tunes. A port that still reports
     /// its fault here opens the episode and has its jobs waited for, running ones too;
-    /// [`Port::heal_settled`] then ends the fault, under the gate.
+    /// [`Port::heal_settled`] then ends the fault it saw, under the gate; a fault held since
+    /// stays, and its own heal starts the next pass.
     pub(crate) async fn recover_source(self: &Arc<Self>, id: &SourceId) {
         let Some(port) = self.port(id) else {
             return;
         };
+        // The generation before the fault, so a fault held between the two reads is a
+        // later one than `seen` and is left to the next pass.
+        let seen = port.fault_generation();
         let held = port.fault().is_some();
         if held {
             self.note_fault(id);
@@ -571,7 +575,7 @@ impl Inner {
             self.wait_ended(id, held).await;
         }
         let guard = self.leases.gate_guard(id).await;
-        port.heal_settled();
+        port.heal_settled(seen);
         self.note_capabilities(port.as_ref());
         let (input, gain, pin) = self
             .sources

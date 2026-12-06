@@ -43,6 +43,8 @@ pub struct FaultablePort {
     healed: tokio::sync::watch::Sender<u64>,
     /// Set by [`FaultablePort::heal_held`]: [`Port::heal_settled`] ends the fault.
     held: Mutex<bool>,
+    /// Counts [`FaultablePort::heal_held`] calls, the port's [`Port::fault_generation`].
+    generation: Mutex<u64>,
     gain: Mutex<Option<f64>>,
     gains: Mutex<Vec<Option<f64>>>,
     /// The receive inputs the port offers (empty: one input) and the one it is on.
@@ -77,6 +79,7 @@ impl FaultablePort {
             fault: Mutex::new(None),
             healed: tokio::sync::watch::channel(0).0,
             held: Mutex::new(false),
+            generation: Mutex::new(0),
             gain: Mutex::new(Some(GAIN_RANGE_DB.0)),
             gains: Mutex::new(Vec::new()),
             inputs: Mutex::new((Vec::new(), 0)),
@@ -106,6 +109,7 @@ impl FaultablePort {
     /// as a worker back quicker than the node's polls does.
     pub fn heal_held(&self) {
         *self.held.lock().unwrap() = true;
+        *self.generation.lock().unwrap() += 1;
         self.healed.send_modify(|n| *n += 1);
     }
 
@@ -232,8 +236,13 @@ impl Port for FaultablePort {
     fn healed(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
         Some(self.healed.subscribe())
     }
-    fn heal_settled(&self) {
-        if std::mem::take(&mut *self.held.lock().unwrap()) {
+    fn fault_generation(&self) -> u64 {
+        *self.generation.lock().unwrap()
+    }
+    fn heal_settled(&self, seen: u64) {
+        if *self.generation.lock().unwrap() == seen
+            && std::mem::take(&mut *self.held.lock().unwrap())
+        {
             self.set_fault(None);
         }
     }

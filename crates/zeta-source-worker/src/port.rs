@@ -644,8 +644,15 @@ impl Port for WorkerPort {
         Some(self.healed.clone())
     }
 
-    fn heal_settled(&self) {
-        self.shared.snapshot().healing_fault = None;
+    fn fault_generation(&self) -> u64 {
+        self.shared.snapshot().healing_generation
+    }
+
+    fn heal_settled(&self, seen: u64) {
+        let mut s = self.shared.snapshot();
+        if s.healing_generation == seen {
+            s.healing_fault = None;
+        }
     }
 
     fn worker(&self) -> Option<WorkerInfo> {

@@ -259,7 +259,7 @@ async fn a_crash_faults_names_the_signal_and_a_respawn_heals_once() {
     assert_eq!(port.fault().as_deref(), Some(crashed));
     port.tune(tuning(100_000_000, 2_000_000)).await.unwrap();
     assert_eq!(port.fault().as_deref(), Some(crashed));
-    port.heal_settled();
+    port.heal_settled(port.fault_generation());
     assert_eq!(port.fault(), None);
     let w = port.worker().unwrap();
     assert_eq!(w.restarts, 1);
@@ -352,7 +352,7 @@ async fn a_crash_before_the_first_hello_with_a_cache_attaches_faulted_and_heals(
         port.fault()
     );
     assert_eq!(starts(&rec).len(), 2, "one respawn");
-    port.heal_settled();
+    port.heal_settled(port.fault_generation());
     assert_eq!(port.fault(), None);
     assert_eq!(port.worker().unwrap().restarts, 1);
     port.tune(tuning(100_000_000, 2_000_000)).await.unwrap();
@@ -395,7 +395,7 @@ async fn a_cached_record_from_before_this_plan_takes_the_hellos_new_fields() {
         "no heal: {:?}",
         port.fault()
     );
-    port.heal_settled();
+    port.heal_settled(port.fault_generation());
     assert!(
         wait_for(Duration::from_secs(5), || port.fault().is_none()).await,
         "{:?}",
@@ -564,7 +564,7 @@ async fn backoff_doubles_to_the_cap_and_resets_after_alive() {
         "healed {}",
         *healed.borrow()
     );
-    port.heal_settled();
+    port.heal_settled(port.fault_generation());
     assert_eq!(port.fault(), None);
     assert_eq!(port.worker().unwrap().restarts, 6);
 }
@@ -993,7 +993,7 @@ async fn a_descriptor_outside_the_ring_is_a_bad_frame() {
         wait_for(Duration::from_secs(5), || *healed.borrow() > 0).await,
         "no heal"
     );
-    port.heal_settled();
+    port.heal_settled(port.fault_generation());
     assert_eq!(port.worker().unwrap().restarts, 1);
     let mut rx = port.subscribe();
     port.tune(tuning(100_000_000, 2_000_000)).await.unwrap();
@@ -1033,7 +1033,7 @@ async fn a_worker_whose_status_goes_silent_is_faulted_killed_and_respawned() {
     // The respawn path heals it as after any other end.
     until("a heal", Duration::from_secs(5), || *healed.borrow() > 0).await;
     assert_eq!(port.fault().as_deref(), Some(silent));
-    port.heal_settled();
+    port.heal_settled(port.fault_generation());
     assert_eq!(port.fault(), None);
     let w = port.worker().unwrap();
     assert_eq!(w.restarts, 1);
@@ -1075,7 +1075,7 @@ async fn a_descriptor_out_of_order_is_a_bad_frame() {
         wait_for(Duration::from_secs(5), || *healed.borrow() > 0).await,
         "no heal"
     );
-    port.heal_settled();
+    port.heal_settled(port.fault_generation());
     assert_eq!(port.worker().unwrap().restarts, 1);
     let mut rx = port.subscribe();
     port.tune(tuning(100_000_000, 2_000_000)).await.unwrap();
@@ -1728,7 +1728,7 @@ async fn a_measuring_worker_shows_in_the_ports_worker_record() {
         Duration::from_secs(10),
         || {
             // As the node does once it has seen the heal.
-            port.heal_settled();
+            port.heal_settled(port.fault_generation());
             port.worker().unwrap().starting.is_none() && port.fault().is_none()
         },
     )
@@ -1775,7 +1775,7 @@ async fn a_worker_that_dies_measuring_clears_the_record() {
         "a worker after the one that died measuring heals the port",
         Duration::from_secs(15),
         || {
-            port.heal_settled();
+            port.heal_settled(port.fault_generation());
             port.worker().unwrap().restarts >= 2
                 && port.worker().unwrap().pid.is_some()
                 && port.fault().is_none()
@@ -2052,7 +2052,7 @@ async fn remeasure_respawns_without_caps() {
         "the new worker's hello heals the port",
         Duration::from_secs(10),
         || {
-            port.heal_settled();
+            port.heal_settled(port.fault_generation());
             port.worker().unwrap().pid.is_some() && port.fault().is_none()
         },
     )
