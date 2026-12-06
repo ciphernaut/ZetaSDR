@@ -94,7 +94,6 @@ From the operator, 2026-11-20 and 2026-11-21. Spec: `docs/superpowers/specs/2026
   - **`mnc` is written as a number** by the cell modes, so a two-digit `01` and a three-digit `001` read the same; an `mnc_digits` member, or the MNC as text, would keep them apart.
   - **DVB-S's `symbol_rate` is unguarded:** a non-finite or absurd timing-loop rate from the receiver is written as it comes.
   - **No test of LTE's pci-only line** (a cell whose MIB is not read yet): only the whole cell is checked.
-  - **GSM-R lists 921 to 925 MHz only** (R-GSM's downlink); ER-GSM's downlink begins lower, and the row's ranges and notes do not have it.
   - **OnAir's TETRA subject key on a carrier that is not the cell's main one** is the measured frequency, so one cell can show as two subjects (UAT 47.6 watches for it).
   - **UAT 47 findings (2026-11-24, live on the field host):**
     - **Bluetooth LE's `rssi_db` has about 13 decimals:** the wrapper writes the receiver's double as it is; one decimal is the level's real precision.

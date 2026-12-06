@@ -176,7 +176,7 @@ Each event is a cell, first when it is read and again when a member changes. Its
 
 `mcc`, `mnc`, `lac` and `cell_id` come from System Information 3 or 4, and are null until read. The receiver decodes a stretch of 2.2 s at a time, so an event comes up to one stretch after the signal. Paging and access blocks are counted and not published; traffic is not decoded. Each BCCH block goes to a packet file as GSMTAP (type 1, Um) in IPv4 and UDP to port 4729 (link type 101).
 
-Ranges and bands: GSM-R's downlink at 921-925 MHz is 3GPP TS 45.005's R-GSM, the railway band with its uplink at 876-880 MHz. Other railway allocations exist. The receiver reads any GSM 850, 900, 1800 or 1900 MHz carrier, and a job started by hand runs anywhere. The scene the check uses has two cells 1.6 MHz apart, so its centre is 923.0 MHz.
+Ranges and bands: GSM-R's downlink is 921-925 MHz in 3GPP TS 45.005's R-GSM, the railway band with its uplink at 876-880 MHz, and 918-925 MHz with ER-GSM, which extends it down by 3 MHz (uplink 873-880 MHz). The row's range is the whole of 918-925 MHz. Other railway allocations exist. The receiver reads any GSM 850, 900, 1800 or 1900 MHz carrier, and a job started by hand runs anywhere. The scene the check uses has two cells 1.6 MHz apart, so its centre is 923.0 MHz.
 
 ### hfdl_decode
 
