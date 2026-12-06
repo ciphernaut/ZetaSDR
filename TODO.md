@@ -482,7 +482,6 @@ Plan 38 left these. Each new protocol is a framing module and a row on plan 38's
   - with one timed DMR track a misread TC bit is still trusted (the slot could come from any one timed track);
   - the DMR 60 s noise test covers few flywheel reads for its cost; a front-end-free test of many random bursts would cover more;
   - DMR talker alias or GPS superframes are dropped when their burst A is lost;
-  - row validation lets `"center_hz": "$audio_policy"` through;
   - a `graph_put` can change a job's audio policy without its record following;
   - the DMR channel event can be proved by one data burst behind a weak Golay (20,8) check, so a foreign 4-level signal may rarely give a false channel event: require two agreeing bursts;
   - P25 link control is accepted for any MFID: a manufacturer's format under LCO 0 or 3 could give a wrong `dst` (check on air);

@@ -1226,6 +1226,11 @@ const GRAPH_PLACEHOLDERS: [(&str, u64); 3] = [
     ("$bandwidth_hz", 12_500),
     ("$out_rate_hz", 48_000),
 ];
+/// The graph placeholders that fill a string, not an integer.
+const STRING_PLACEHOLDERS: [&str; 2] = [
+    super::template::AUDIO_POLICY_PLACEHOLDER,
+    super::template::SPEECH_LEVEL_PLACEHOLDER,
+];
 /// The placeholders a program's `args` may use.
 const PROGRAM_PLACEHOLDERS: [&str; 9] = [
     "$ts_port",
@@ -2012,6 +2017,17 @@ fn fill(v: &mut serde_json::Value, field: &str) -> Result<(), RowError> {
                         "a field named for its unit must be an integer",
                     ));
                 }
+                // A string placeholder fills a string: not a field named for its unit.
+                if let Some(s) = x.as_str().filter(|s| STRING_PLACEHOLDERS.contains(s))
+                    && has_unit_suffix(k)
+                {
+                    return Err(RowError::new(
+                        f,
+                        format!(
+                            "{s} is a string and this field is named for its unit: it takes an integer or an integer placeholder"
+                        ),
+                    ));
+                }
                 fill(x, &f)?;
             }
         }
@@ -2769,6 +2785,14 @@ mod tests {
         .unwrap();
         let e = validate(&row, &no_stages()).unwrap_err();
         assert_eq!(e.field, "decoder.nodes[channel].params.center_hz");
+        // A string placeholder does not fill a field named for its unit.
+        let row = parse(&edited(POCSAG, |v| {
+            v["decoder"]["nodes"][0]["params"]["center_hz"] = "$audio_policy".into()
+        }))
+        .unwrap();
+        let e = validate(&row, &no_stages()).unwrap_err();
+        assert_eq!(e.field, "decoder.nodes[channel].params.center_hz");
+        assert!(e.error.contains("$audio_policy"), "{e}");
         // With every placeholder known, the graph itself is checked (no stages: unknown kind).
         let e = validate(&parse(POCSAG).unwrap(), &no_stages()).unwrap_err();
         assert_eq!(e.field, "decoder");
