@@ -486,7 +486,7 @@ impl Inner {
             });
             // Subscribed before the stage runs, so its first event is not missed.
             if let Some(rec) = &tee {
-                self.tee_transcripts(rec, &pairs(&job_outputs[before..]), &token);
+                self.tee_transcripts(rec, &pairs(&job_outputs[before..]));
             }
             if let Some(rec) = &proposer {
                 watchers.extend(super::propose::watch_for_proposals(
@@ -577,14 +577,17 @@ impl Inner {
     /// Append every `transcript` event of `rec`'s `Event` outputs among `outputs`
     /// to `transcripts.log` (with the record's `job`, `input`, `stream`, the voice of the
     /// input it reads or `null`, `source` and tuning), one task per output, each
-    /// subscribed before this returns. A tee ends when its stream is unregistered at the job's end or on
-    /// `token` (draining what is buffered); it is not one of the job's stages, so
-    /// it never ends the job. A lag is recorded once per tee in `persist_errors`.
+    /// subscribed before this returns. A tee ends when its stream is closed, at the
+    /// job's end, after it has taken what is buffered: not on the job's cancel, so a
+    /// line a stage releases while it winds down is kept. It is not one of the job's
+    /// stages, so it never ends the job. It holds the node's awaited shutdown
+    /// ([`Inner::hold_shutdown`]) until it ends, so [`super::Node::shutdown`] waits for
+    /// that last line, up to its bound. A lag is recorded once per tee in
+    /// `persist_errors`.
     pub(super) fn tee_transcripts(
         self: &Arc<Self>,
         rec: &JobRecord,
         outputs: &[(StreamKind, StreamId)],
-        token: &CancellationToken,
     ) {
         for (_, sid) in outputs.iter().filter(|(k, _)| *k == StreamKind::Event) {
             let Some(mut rx) = self.bus.subscribe(sid) else {
@@ -598,12 +601,14 @@ impl Inner {
                 "center_hz": rec.tuning.center_hz.0,
                 "bandwidth_hz": rec.tuning.bandwidth_hz.0,
             });
-            let (id, token) = (rec.id.clone(), token.clone());
+            let id = rec.id.clone();
             // Weak: a tee never keeps the node alive.
             let inner = Arc::downgrade(self);
             let running = TeeRunning::new(self.tees.clone());
+            let hold = self.hold_shutdown(&id);
             tokio::spawn(async move {
                 let _running = running;
+                let _hold = hold;
                 let mut lagged = false;
                 let log = |frame: Frame| {
                     if let (Some(inner), Some(line)) =
@@ -612,33 +617,21 @@ impl Inner {
                         inner.log_line(LogFile::Transcripts, &line);
                     }
                 };
+                // Ends when the stream closes; what is buffered is read first.
                 loop {
-                    tokio::select! {
-                        biased;
-                        _ = token.cancelled() => {
-                            // What is still buffered, past any lag, until empty.
-                            loop {
-                                match rx.try_recv() {
-                                    Ok(frame) => log(frame),
-                                    Err(TryRecvError::Lagged(_)) => continue,
-                                    Err(TryRecvError::Empty | TryRecvError::Closed) => return,
-                                }
+                    match rx.recv().await {
+                        Ok(frame) => log(frame),
+                        Err(RecvError::Lagged(n)) => {
+                            if !std::mem::replace(&mut lagged, true)
+                                && let Some(inner) = inner.upgrade()
+                            {
+                                inner.persist_errors.lock().unwrap().push(format!(
+                                    "transcripts.log: job {}: {n} events skipped",
+                                    id.0
+                                ));
                             }
                         }
-                        r = rx.recv() => match r {
-                            Ok(frame) => log(frame),
-                            Err(RecvError::Lagged(n)) => {
-                                if !std::mem::replace(&mut lagged, true)
-                                    && let Some(inner) = inner.upgrade()
-                                {
-                                    inner.persist_errors.lock().unwrap().push(format!(
-                                        "transcripts.log: job {}: {n} events skipped",
-                                        id.0
-                                    ));
-                                }
-                            }
-                            Err(RecvError::Closed) => return,
-                        },
+                        Err(RecvError::Closed) => return,
                     }
                 }
             });

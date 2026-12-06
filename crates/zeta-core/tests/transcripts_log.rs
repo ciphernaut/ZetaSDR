@@ -32,6 +32,9 @@ enum Emit {
     Three,
     /// `n` text events in one burst, with no await between them.
     Burst(usize),
+    /// Nothing until the stage is cancelled; it then releases one text event, as a
+    /// transcriber holding a line does when it winds down.
+    AtCancel,
 }
 
 /// The span of the `i`th event.
@@ -74,6 +77,7 @@ fn events(emit: Emit) -> Vec<serde_json::Value> {
                 )
             })
             .collect(),
+        Emit::AtCancel => Vec::new(),
     }
 }
 
@@ -107,11 +111,22 @@ impl Stage for Emitter {
             return Err(StageError::Failed("expected 1 input, 1 output".into()));
         };
         let mut sent = false;
+        let mut last = None;
         loop {
             tokio::select! {
                 biased;
-                _ = cancel.cancelled() => return Err(StageError::Cancelled),
+                _ = cancel.cancelled() => {
+                    if let (Emit::AtCancel, Some(prov)) = (self.emit, last.take()) {
+                        let v = serde_json::json!({
+                            "protocol": "transcript", "text": "released", "language": "en",
+                        });
+                        bus.publish(Frame::new(out.clone(), prov, Payload::Event(v)));
+                        self.sent.store(true, Ordering::SeqCst);
+                    }
+                    return Err(StageError::Cancelled);
+                }
                 r = rx.recv() => match r {
+                    Ok(frame) if matches!(self.emit, Emit::AtCancel) => last = Some(frame.provenance.clone()),
                     Ok(frame) if !sent => {
                         sent = true;
                         for v in events(self.emit) {
@@ -572,4 +587,39 @@ async fn a_line_names_the_voice_its_job_reads() {
     let text = std::fs::read_to_string(&path).unwrap();
     assert!(text.contains("\"stream\":\"slot2\""), "{text}");
     assert!(text.contains("\"stream\":null"), "{text}");
+}
+
+/// Whether the log holds the line the stage released at its cancel.
+fn released_in(path: &Path) -> bool {
+    lines(path).iter().any(|l| l["text"] == "released")
+}
+
+#[tokio::test]
+async fn a_line_released_at_a_job_stop_is_logged() {
+    let dir = tempfile::tempdir().unwrap();
+    let (node, _input, id) = attached(dir.path(), Emit::AtCancel).await;
+    let path = log_path(dir.path());
+    // Let the emitter see an input frame, so it has something to release against.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!released_in(&path), "nothing is logged before the stop");
+    node.job_stop(&id).await.unwrap();
+    assert!(
+        until(2_000, || released_in(&path)).await,
+        "the released line is logged: {:?}",
+        lines(&path)
+    );
+    assert_eq!(node.persist_errors(), Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn a_line_released_at_a_node_shutdown_is_logged_before_shutdown_returns() {
+    let dir = tempfile::tempdir().unwrap();
+    let (node, _input, _id) = attached(dir.path(), Emit::AtCancel).await;
+    let path = log_path(dir.path());
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!released_in(&path), "nothing is logged before the shutdown");
+    let abandoned = node.shutdown().await;
+    assert!(abandoned.is_empty(), "{abandoned:?}");
+    // No polling: the awaited shutdown has waited for the tee.
+    assert!(released_in(&path), "{:?}", lines(&path));
 }

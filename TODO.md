@@ -1110,7 +1110,6 @@ From UAT 48, run live 2026-11-25 (`UAT.md`):
 - **Plan 48.5, borrow.** A trial on an idle radio under a lease that yields, for a capture no job holds.
 - **The layer-3 fast model.** The slot exists: the shared vocabulary, a weights row and the training records the settled trials keep.
 - **Replay a capture into a demodulator to listen to it.** `capture_decode` replays into a decoder row only.
-- **`transcripts.log` can miss lines a held transcriber releases at a cancel.** The tee drains on the same token as the cancel.
 - **A watch's child `choose` skips superseding signatures.** A seeded child takes the watch's step 1 and so never calls `supersede_proved`; a step-1 proof on the watch path does not supersede an overlapping accepted signature (rare: a proved step 1 starts no child).
 
 ## Left from plan 49 (2026-11-26)
