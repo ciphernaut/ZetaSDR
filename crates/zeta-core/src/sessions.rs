@@ -2,7 +2,9 @@
 //! row's job) saw and what came of it, one [`Session`] per job under
 //! `state_dir/sessions/<job id>.json`, written at the job's end. A session goes with
 //! its captures: once none of the captures it lists is left in the burst store, the
-//! sweep removes it (a session that lists none, a frame-row job on a radio, stays).
+//! sweep removes it. A session that holds nothing goes too, once it ended more than
+//! [`IDLE_KEEP_NS`] ago. It holds something when it lists a capture, proposed a
+//! signature that is still stored, is the job a signature names, or proved a mode.
 
 use std::collections::HashSet;
 use std::io;

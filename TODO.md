@@ -398,6 +398,7 @@ Scope estimate: the stage set about 1500-2500 lines in `zeta-dsp` with fixtures 
 - The IEC 101 fixed-length frame is not decoded.
 - `frame_decode`'s `manchester` phase is chosen per segment by the sync hunt.
 - `measure` recovers no symbol rate from direct FSK keying on the e2e fixture (7 of 8 captures), so a framed accept from such a capture writes no learned row (it needs a rate): improve FSK symbol-rate measurement (2026-11-08).
+- Sessions whose outcome is proved are kept indefinitely, so `state_dir/sessions` still grows by one record per frame-row job that decoded a clean frame: the operator is to say whether they age out too.
 - The demod/slicer chain loses bodies with long zero runs (the 11a iec104 vector does not decode end to end): a scrambled or bit-stuffed test vector, or a slicer that holds its threshold through runs (2026-11-08).
 - `matched()` writes the record on every match, watch retries included.
 - identify counts a learned match even when a decoder then proves the row.

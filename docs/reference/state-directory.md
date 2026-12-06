@@ -41,7 +41,7 @@ what the operations set, so a source that is not named again leaves its record u
 | `bursts/` | Stored captures, each a SigMF pair `<id>.sigmf-meta` and `<id>.sigmf-data`, with `index.json`. A `capture` job, `iq read` and a `choose` job's trial slices write them. | 256 MiB of unpinned captures and 7 days (`--bursts-keep-mb`, `--bursts-keep-days`); 64 MiB of trial slices (`--bursts-trial-mb`) |
 | `packets/` | Packet files, each `<id>.pcapng`, with `index.json`. A `packets` job writes them. | One file grows to 256 MiB, then a new one starts. The store keeps 4 GiB and the same days as `bursts/`. |
 | `signatures/<id>.json` | One learned signature each | None: `signature_delete` removes one |
-| `sessions/<job id>.json` | What one exploration job (`capture`, `bits`, `graph`, a frame row's job) saw and what came of it | Removed when none of the captures it lists is left in `bursts/`. A session that lists no capture, such as a frame row's job on a radio, is never removed. |
+| `sessions/<job id>.json` | What one exploration job (`capture`, `bits`, `graph`, a frame row's job) saw and what came of it | `zeta serve` removes it when it starts, once none of the captures it lists is left in `bursts/`. It also removes one that ended over 24 hours ago and holds nothing. A capture, a live proposal, a signature that names its job or proposal, or a proved outcome keeps a session. |
 
 An unreadable `index.json` is moved aside as `index.json.broken-<id>`. The burst store then
 rebuilds its index from the `.sigmf-meta` files, and the pins on captures are lost.

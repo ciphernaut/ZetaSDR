@@ -2013,10 +2013,10 @@ impl Node {
             signatures.clone(),
         )));
         let sessions = crate::sessions::SessionStore::open(&cfg.state_dir).map_err(io)?;
-        // Only the state dir's owner removes session records; a one-shot beside serve
-        // reads them. A session goes with its captures, or when it holds nothing and
-        // ended more than a day ago.
-        if cfg.owns_state_dir {
+        // Only a serving node removes session records (as the transient records above);
+        // a one-shot reads them. A session goes with its captures, or when it holds
+        // nothing and ended more than a day ago.
+        if cfg.owns_state_dir && cfg.resume {
             sessions.sweep(&bursts.list().into_iter().map(|r| r.id).collect());
             let records = signatures.list(None);
             let ids = records.iter().map(|r| r.id.clone()).collect();
@@ -5055,10 +5055,10 @@ mod tests {
         assert!(mixable(&ch20));
     }
 
-    /// An old session that holds nothing goes at the open of the node that owns the state
-    /// directory; one that does not own it removes nothing.
+    /// An old session that holds nothing goes at the open of a serving node (it owns the state
+    /// directory and resumes); a read-only one, or one that does not resume, removes nothing.
     #[tokio::test]
-    async fn open_sweeps_idle_sessions_only_where_it_owns_the_state() {
+    async fn open_sweeps_sessions_only_where_it_serves() {
         let dir = tempfile::tempdir().unwrap();
         let state = dir.path().join("state");
         let store = crate::sessions::SessionStore::open(&state).unwrap();
@@ -5083,7 +5083,11 @@ mod tests {
         };
         store.write(&session("old", 2)).unwrap();
         store.write(&session("fresh", now().0)).unwrap();
-        let cfg = |owns_state_dir| NodeConfig {
+        // Lists a capture that is not in `bursts/`: the capture sweep takes it.
+        let mut gone = session("gone", now().0);
+        gone.captures = vec!["absent".into()];
+        store.write(&gone).unwrap();
+        let cfg = |owns_state_dir, resume| NodeConfig {
             source_positions: Default::default(),
             burst_policy: Default::default(),
             state_dir: state.clone(),
@@ -5091,7 +5095,7 @@ mod tests {
             ring_budget_bytes: u64::MAX,
             scan_dwell_ms: 20,
             backends: vec![crate::stage::Backend::Cpu],
-            resume: false,
+            resume,
             owns_state_dir,
             bank_factory: None,
             modes_dir: None,
@@ -5103,11 +5107,19 @@ mod tests {
             v.sort();
             v
         };
-        let node = Node::open(cfg(false), crate::stage::StageRegistry::new(), vec![])
+        // Read-only, and a one-shot that owns the directory but does not resume: nothing goes.
+        for (owns, resume) in [(false, false), (true, false)] {
+            let node = Node::open(
+                cfg(owns, resume),
+                crate::stage::StageRegistry::new(),
+                vec![],
+            )
             .await
             .unwrap();
-        assert_eq!(jobs(&node), ["fresh", "old"]);
-        let node = Node::open(cfg(true), crate::stage::StageRegistry::new(), vec![])
+            assert_eq!(jobs(&node), ["fresh", "gone", "old"], "owns {owns}");
+        }
+        // A serving node sweeps both.
+        let node = Node::open(cfg(true, true), crate::stage::StageRegistry::new(), vec![])
             .await
             .unwrap();
         assert_eq!(jobs(&node), ["fresh"]);
