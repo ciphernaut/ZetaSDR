@@ -9,7 +9,7 @@
 # check and their render check in Chromium; the render check is skipped, with the
 # reason printed, when uv or Playwright's Chromium is missing (it is not a CI gate).
 #
-#   --dry-run     print the plan, one command per line, and exit
+#   --dry-run     print the plan, one command per line with its log, and exit
 #   --ui a,b      when the page changed, run only those UI scenarios (names with or
 #                 without the `scenario_` prefix); with none, no scenario runs
 #   --full        what CI runs, the whole UI suite included; refuses unless
@@ -149,17 +149,29 @@ say_notes() {
   return 0
 }
 
+logdir=${CARGO_TARGET_DIR:-$root/target}/gates
+
+# log_of NAME: the gate's log file, its name made safe for a file name. A name over 120
+# characters (a long --ui list) keeps its first 100 and a checksum of the whole, so it
+# stays under the file system's limit and two lists still get two logs.
+log_of() {
+  local safe=${1//[^A-Za-z0-9._-]/_}
+  if [ ${#safe} -gt 120 ]; then
+    safe="${safe:0:100}_$(printf %s "$1" | cksum | cut -d' ' -f1)"
+  fi
+  echo "$logdir/$safe.log"
+}
+
 if [ "$dry" = 1 ]; then
   echo "crates: ${pkgs[*]:-none}"
   say_notes
   for i in "${!names[@]}"; do
-    echo "PLAN ${names[$i]}: ${envs[$i]:+${envs[$i]} }${cmds[$i]}"
+    echo "PLAN ${names[$i]}: ${envs[$i]:+${envs[$i]} }${cmds[$i]} (log: $(log_of "${names[$i]}"))"
   done
   exit 0
 fi
 
 say_notes
-logdir=${CARGO_TARGET_DIR:-$root/target}/gates
 mkdir -p "$logdir"
 bad=0
 
@@ -174,7 +186,7 @@ run_one() {
 
 for i in "${!names[@]}"; do
   n=${names[$i]}
-  log="$logdir/${n//[^A-Za-z0-9._-]/_}.log"
+  log=$(log_of "$n")
   if run_one "$i" "$log"; then
     if grep -q -E 'ui e2e skipped:|gate skipped:' "$log"; then
       echo "SKIPPED $n ($(grep -m1 -E 'ui e2e skipped:|gate skipped:' "$log"))"
