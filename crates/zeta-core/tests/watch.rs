@@ -3425,6 +3425,68 @@ async fn a_restart_past_the_bound_ends_a_decoder_not_resumed() {
     ));
 }
 
+/// The operator's `job_stop` of a watch its port's fault failed ends the decoder it placed
+/// on another source at once, well inside the bound, and leaves an operator's job on the
+/// same band alone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_job_stop_of_a_failed_watch_stops_the_decoder_it_placed_elsewhere() {
+    let _one = SERIAL.lock().await;
+    zeta_core::node::watch::test_timing(0, 0);
+    let _bound = Bound::set(HOUR_MS);
+    let dir = tempfile::tempdir().unwrap();
+    let (node, port) = faultable_and_free(dir.path()).await;
+    let (watch, job) = watch_decoding_on_rx2(&node).await;
+    let hand = hand_demod_on_rx2(&node, record(&node, &job).unwrap().tuning).await;
+    fail_the_watch(&node, &port, &watch).await;
+    assert_eq!(state(&node, &job), Some(JobState::Running));
+
+    node.job_stop(&watch).await.unwrap();
+    assert_eq!(state(&node, &job), Some(JobState::Stopped));
+    assert!(
+        decoding(&node, &watch).is_empty(),
+        "{:?}",
+        node.job_context(&watch)
+    );
+    assert_eq!(state(&node, &hand), Some(JobState::Running));
+    node.job_stop(&hand).await.unwrap();
+}
+
+/// The operator's `job_stop` of a watch its port's fault failed ends the decoder it kept
+/// on that source too, failed with the same fault: it leaves the history, so the heal
+/// does not relaunch it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_job_stop_of_a_failed_watch_ends_its_failed_decoder_for_the_heal() {
+    let _one = SERIAL.lock().await;
+    zeta_core::node::watch::test_timing(0, 0);
+    let dir = tempfile::tempdir().unwrap();
+    let src = file_source("rx", &fixtures().pocsag);
+    let port = zeta_core::test_fixtures::FaultablePort::new(src.clone());
+    let node = Arc::new(node_over(dir.path(), vec![(port.clone(), src)], None).await);
+    let watch = start_watch(&node, serde_json::json!({})).await;
+    let events = Events::of(&node, &watch);
+    let job = decoded(&node, &events, &watch).await;
+    fail_the_watch(&node, &port, &watch).await;
+    until("the decoder fails", Duration::from_secs(10), || {
+        matches!(state(&node, &job), Some(JobState::Failed { .. }))
+    })
+    .await;
+
+    node.job_stop(&watch).await.unwrap();
+    assert_eq!(record(&node, &job), None);
+    assert!(
+        decoding(&node, &watch).is_empty(),
+        "{:?}",
+        node.job_context(&watch)
+    );
+    port.heal();
+    until("the recovery is over", Duration::from_secs(10), || {
+        node.debug_fault_episode(&rx()).is_none()
+    })
+    .await;
+    assert_eq!(record(&node, &job), None);
+    stop_all(&node).await;
+}
+
 /// A node over the FSK fixture with the quick rows: every identify ends unknown.
 async fn fsk_node(dir: &Path) -> Arc<Node> {
     let src = file_source("rx", &fixtures().fsk);

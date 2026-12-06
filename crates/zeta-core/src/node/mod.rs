@@ -3862,9 +3862,20 @@ impl Node {
     /// Persist the job as `Stopped`, then cancel its stages and wait for its
     /// supervisor to release the lease and unregister its streams. If the
     /// record cannot be written the job is left running and `Io` is returned.
-    /// A `Failed` job keeps its state and reason.
+    /// A `Failed` job keeps its state and reason. A `watch` whose run ended on its port's
+    /// fault kept its decoders for the recovery: the operator's stop ends them as the
+    /// watch's too (see [`Inner::drop_kept`]), on every source. Those of a watch stopped
+    /// during its `graph_put` restart are the restart's to end, once its relaunch is
+    /// refused ([`Inner::swap_graph`]).
     pub async fn job_stop(&self, id: &JobId) -> Result<(), NodeError> {
-        self.inner.stop(id).await
+        self.inner.stop(id).await?;
+        let restarting = (self.inner.jobs.lock().unwrap())
+            .get(id)
+            .is_some_and(|e| e.restarting);
+        if !restarting {
+            self.inner.drop_kept(id).await;
+        }
+        Ok(())
     }
 
     /// Hold `source`'s gate until the guard drops when `replace` names jobs, so

@@ -14,7 +14,8 @@
 //! fault (`job_context.watch.failed_ns`, counted across a node restart) ends those it
 //! placed on other sources: one that runs is `stopped` with the note `watch <id> failed`,
 //! one that does not (failed, not yet resumed) is marked the watch's, so its source's
-//! recovery leaves it. Only events
+//! recovery leaves it. A `job_stop` of the failed watch ends all it kept the same way at
+//! once. Only events
 //! in the decoder row's own `protocol` count against its silence (a frame row's `timing`
 //! and forwarded `bits` flow on noise). An unknown signal is tried again after
 //! [`RETRY_MS`] while it persists, at most [`RETRY_MAX`] times, each identify run's rows
@@ -2812,10 +2813,11 @@ impl Inner {
 
     /// End the decoders a watch's run kept for its next run (`job_context.watch.decoding`)
     /// when that run will not come: a stop took the watch during its `graph_put` restart
-    /// after the last run had kept them, and the relaunch was refused. A `job_stop` of a
-    /// running watch tears them down the same way. Each ends as the watch's
-    /// ([`Inner::end_placed`]). The list is emptied first, as a teardown leaves it. A job
-    /// of any other kind is left alone.
+    /// after the last run had kept them, and the relaunch was refused; or a `job_stop`
+    /// took a watch whose run ended on its port's fault (`Node::job_stop`), which kept
+    /// them for the recovery. Each ends as the watch's ([`Inner::end_placed`]). The list
+    /// is emptied first, as a teardown leaves it. A job of any other kind is left alone,
+    /// and so is a watch that lists none (a running watch's own stop tore them down).
     pub(super) async fn drop_kept(&self, id: &JobId) {
         for d in self.take_kept(id, |_| true, |_, _, _| true) {
             for (job, source) in d.teardown() {
@@ -3032,9 +3034,10 @@ pub(super) async fn watch_loop(inner: Arc<Inner>, mut r: Run) -> Result<(), Stag
     // for the node's recovery of the source to relaunch and the next run to re-adopt;
     // stopping them would mark them `Stopped`, which recovery never relaunches. The
     // fault's time is kept with them: those on other sources are ended if the watch is
-    // still failed [`FAILED_BOUND`] after it ([`stop_stranded`]). Any other end
-    // (`job_stop`, a `replace`, a failure of the loop or of a stage) tears down all the
-    // run started.
+    // still failed [`FAILED_BOUND`] after it ([`stop_stranded`]); a `job_stop` of the
+    // watch ends them after the run (`Node::job_stop`, [`Inner::drop_kept`]). Any other
+    // end (`job_stop`, a `replace`, a failure of the loop or of a stage) tears down all
+    // the run started.
     let shutdown = inner.shutdown.is_cancelled();
     let port_faulted = r.port.fault().is_some();
     let restarting = inner.restarting(&r.id);
