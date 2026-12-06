@@ -623,6 +623,19 @@ impl SoapySource {
         }
     }
 
+    /// Stop the stream and wait for its reader to end, which deactivates and closes the
+    /// stream on its way out; the tuning is forgotten, so a later tune opens a new one.
+    /// Dropping the source only asks the reader to stop: a process about to exit (the
+    /// soapy worker) calls this first, so no driver call is still running on the reader
+    /// thread while the exit tears the driver's own state down.
+    pub async fn close(&self) {
+        let _gate = self.gate.lock().await;
+        self.join_reader().await;
+        let mut st = self.status.lock().unwrap();
+        st.current = None;
+        st.band = None;
+    }
+
     /// After the rate probe: stop the stream and wait for its reader to end,
     /// then forget the tuning, the probe's overflows, tune gaps, timeouts and
     /// stream restarts (the restart window too) and any fault a rung left, so the

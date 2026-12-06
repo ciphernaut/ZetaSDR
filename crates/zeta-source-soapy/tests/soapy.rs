@@ -791,6 +791,26 @@ async fn reader_exits_when_source_dropped() {
     assert!(end.is_ok(), "stream not closed after drop");
 }
 
+/// `close` returns only once the reader has deactivated and closed its stream, so a worker
+/// that exits right after it leaves no native call in flight while the process tears
+/// the driver down (dropping the source only asks the reader to stop).
+#[tokio::test]
+async fn close_returns_once_the_stream_is_closed() {
+    let dev = Arc::new(MockDevice::hackrf_like().with_reads(samples(64)));
+    let src = source(&dev);
+    let mut rx = src.subscribe();
+    src.tune(tuning(100_000_000, 1_000_000)).await.unwrap();
+    next_block(&mut rx).await;
+    src.close().await;
+    let calls = dev.calls();
+    assert_eq!(
+        calls[calls.len() - 2..],
+        ["deactivate", "drop"],
+        "{calls:?}"
+    );
+    assert_eq!(src.current(), None);
+}
+
 #[tokio::test]
 async fn reader_exits_without_receivers() {
     let dev = Arc::new(MockDevice::hackrf_like().with_reads(samples(64)));

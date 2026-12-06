@@ -1219,7 +1219,7 @@ From the operator, 2026-11-28: DMR speech is hard to hear with every volume slid
 
 ## A restart leaves a running set's jobs failed (2026-11-28)
 
-Seen three times on the field host while deploying the digital voice spike: after `systemctl stop` and `start`, the jobs of the set that was running came back `failed` with `source b210: soapy worker for b210 died: exit code 0` (20 of 49 the first time) or `died: signal 11 (SIGSEGV)` (all of them the third), and neither the restart nor the source's recovery relaunched them; a second `set_start` started new jobs beside the failed records, whose transcribers had to be attached again. It reads as the worker going first while the node shuts down, the jobs recording the fault, and the record surviving as the job's last state. Wanted: a node that is stopping does not record its own shutdown as a job's failure (or resumes jobs whose only fault is a worker death at shutdown), and the SIGSEGV on the worker's way out looked at beside the known UHD release gap.
+Fixed in cleanup round 5: `serve` begins the node's shutdown at its signal (`Node::begin_shutdown`), so a worker the same `systemctl stop` ends is no longer recorded as its jobs' failure, and the worker closes its stream before it exits (the SIGSEGV read as the reader thread still in the driver while the exit tore it down). Left: confirm on the field host's B210 that a stop and start resumes a running set's jobs, and that the worker no longer ends with `signal 11` on its way out.
 
 ## Licensing: open decisions
 

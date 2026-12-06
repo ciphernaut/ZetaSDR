@@ -212,11 +212,28 @@ mod imp {
         // the node (`serve` drops the raw path when there is no ring); taken before the
         // source is shared, after the probe, which streams `cf32`.
         let raw = src.raw_sc16();
-        let port = Arc::new(src) as Arc<dyn Port>;
+        let src = Arc::new(src);
+        let port = src.clone() as Arc<dyn Port>;
         // After the device: a ring that will not open costs the speed, not the device.
         let ring = args.ring_fd.and_then(open_ring);
-        serve(port, &driver, requests, frames, ring, raw).await
+        let code = serve(port, &driver, requests, frames, ring, raw).await;
+        // The process exits next: the reader stops and closes its stream first, then the
+        // device closes as the source drops, so no driver call is still running on the
+        // reader thread while the exit tears the driver down. Bounded: a driver that hangs
+        // there still lets the worker go.
+        if tokio::time::timeout(CLOSE_WAIT, src.close()).await.is_err() {
+            eprintln!(
+                "zeta-soapy-worker[{}]: the stream did not close within {} s; exiting",
+                args.id,
+                CLOSE_WAIT.as_secs()
+            );
+        }
+        drop(src);
+        code
     }
+
+    /// How long a worker on its way out waits for its device's stream to close.
+    const CLOSE_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 
     /// Write one progress frame on the node's stdout; a failed write is a stderr line (a
     /// node gone away is seen at the hello).
