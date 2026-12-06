@@ -3371,6 +3371,96 @@ async fn a_watch_past_its_bound_ends_a_failed_decoder_it_placed_so_the_heal_leav
     node.job_stop(&hand).await.unwrap();
 }
 
+/// Heal `port2` (`rx2`, whose fault episode is open) and wait for its recovery to end, then
+/// check `job`, a decoder the watch dropped, did not come back: no run of it, no lease.
+async fn heal_rx2_and_check_gone(
+    node: &Node,
+    port2: &zeta_core::test_fixtures::FaultablePort,
+    job: &JobId,
+) {
+    until(
+        "rx2's fault episode is open",
+        Duration::from_secs(10),
+        || node.debug_fault_episode(&rx2()).is_some(),
+    )
+    .await;
+    port2.heal();
+    until("rx2's recovery is over", Duration::from_secs(15), || {
+        node.debug_fault_episode(&rx2()).is_none()
+    })
+    .await;
+    assert_ne!(state(node, job), Some(JobState::Running));
+    assert!(
+        node.lease_holders(&rx2()).iter().all(|(j, _)| j != job),
+        "{:?}",
+        node.lease_holders(&rx2())
+    );
+}
+
+/// A decoder the running watch placed on another source, ended by that source's fault, is
+/// dropped and ended as the watch's: the source's heal does not bring it back unlisted.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_decoder_its_own_sources_fault_ended_does_not_come_back_unlisted() {
+    let _one = SERIAL.lock().await;
+    zeta_core::node::watch::test_timing(0, 0);
+    let _bound = Bound::set(HOUR_MS);
+    let dir = tempfile::tempdir().unwrap();
+    let (node, _port, port2) = faultable_both(dir.path()).await;
+    let (watch, job) = watch_decoding_on_rx2(&node).await;
+    port2.set_fault(Some("device unplugged".into()));
+    until(
+        "the watch drops the decoder",
+        Duration::from_secs(15),
+        || {
+            !decoding(&node, &watch)
+                .iter()
+                .any(|d| d["job"] == job.0.as_str())
+        },
+    )
+    .await;
+    assert_eq!(state(&node, &watch), Some(JobState::Running));
+    heal_rx2_and_check_gone(&node, &port2, &job).await;
+    assert_eq!(state(&node, &watch), Some(JobState::Running));
+    node.job_stop(&watch).await.unwrap();
+}
+
+/// The watch's source faults, then the source of the decoder it placed elsewhere; the
+/// watch's source heals first, inside the bound, and its next run does not re-adopt the
+/// failed decoder: it is ended as the watch's, so its source's heal does not bring it back
+/// unlisted.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_decoder_not_re_adopted_for_its_own_sources_fault_does_not_come_back_unlisted() {
+    let _one = SERIAL.lock().await;
+    zeta_core::node::watch::test_timing(0, 0);
+    let _bound = Bound::set(HOUR_MS);
+    let dir = tempfile::tempdir().unwrap();
+    let (node, port, port2) = faultable_both(dir.path()).await;
+    let (watch, job) = watch_decoding_on_rx2(&node).await;
+    fail_the_watch(&node, &port, &watch).await;
+    port2.set_fault(Some("device unplugged".into()));
+    until("the decoder fails", Duration::from_secs(10), || {
+        matches!(state(&node, &job), Some(JobState::Failed { .. }))
+    })
+    .await;
+    port.heal();
+    until("the watch runs again", Duration::from_secs(15), || {
+        state(&node, &watch) == Some(JobState::Running)
+    })
+    .await;
+    until(
+        "the run does not re-adopt the decoder",
+        Duration::from_secs(20),
+        || {
+            !decoding(&node, &watch)
+                .iter()
+                .any(|d| d["job"] == job.0.as_str())
+        },
+    )
+    .await;
+    heal_rx2_and_check_gone(&node, &port2, &job).await;
+    node.job_stop(&watch).await.unwrap();
+}
+
 /// A node over a faultable `rx` alone, `rx2` absent.
 async fn faultable_alone(dir: &Path) -> Arc<Node> {
     let a = file_source("rx", &fixtures().pocsag);

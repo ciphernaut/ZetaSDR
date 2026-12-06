@@ -15,7 +15,9 @@
 //! placed on other sources: one that runs is `stopped` with the note `watch <id> failed`,
 //! one that does not (failed, not yet resumed) is marked the watch's, so its source's
 //! recovery leaves it. Until then the watch's record is kept from the history prune. A
-//! `job_stop` of the failed watch ends all it kept the same way at once. Only events
+//! `job_stop` of the failed watch ends all it kept the same way at once. A decoder a run
+//! drops, or does not re-adopt, because its own source's fault or absence ended it is
+//! ended the same way, so that source's heal does not bring it back unlisted. Only events
 //! in the decoder row's own `protocol` count against its silence (a frame row's `timing`
 //! and forwarded `bits` flow on noise). An unknown signal is tried again after
 //! [`RETRY_MS`] while it persists, at most [`RETRY_MAX`] times, each identify run's rows
@@ -1560,6 +1562,36 @@ impl Inner {
             .is_some_and(|e| matches!(e.record.state, JobState::Failed { .. }))
     }
 
+    /// Whether `id`, a job on the radio, ended `Failed` with its source's fault (`source
+    /// <id>: ...`) or absence (`source <id> not present`): the end its source's heal, or
+    /// the next start's resume, relaunches.
+    fn failed_with_source(&self, id: &JobId) -> bool {
+        self.jobs.lock().unwrap().get(id).is_some_and(|e| {
+            let rec = &e.record;
+            let JobState::Failed { reason } = &rec.state else {
+                return false;
+            };
+            let src = &rec.source.0;
+            rec.input.is_none()
+                && (reason.starts_with(&format!("source {src}: "))
+                    || *reason == format!("source {src} not present"))
+        })
+    }
+
+    /// Drop `d` from the watch's care: when its decoder failed with its source's fault
+    /// or absence ([`Inner::failed_with_source`]), end it and the jobs with it as the
+    /// watch's ([`Inner::end_placed`]), so that source's heal or the next start does not
+    /// bring it back with no watch listing it. One that ended otherwise is left as it is.
+    async fn end_dropped(&self, r: &Run, d: &Decoding) {
+        if !self.failed_with_source(&d.job) {
+            return;
+        }
+        for (job, on) in d.clone().teardown() {
+            self.end_placed(&r.id, &job, &on, None).await;
+            self.verdicts.lock().unwrap().remove(&job);
+        }
+    }
+
     /// Wait up to [`ADOPT_WAIT`] for `id` to run; `None` when cancelled first.
     async fn wait_running(&self, r: &Run, id: &JobId) -> Option<bool> {
         let deadline = tokio::time::Instant::now() + ADOPT_WAIT;
@@ -2878,10 +2910,11 @@ impl Inner {
     /// stopped. One that runs is stopped, with `note` merged into its context first: it
     /// stays in the history as an ordinary job. One that does not (it failed, with its
     /// own source's fault perhaps, or is not yet resumed) is marked the watch's
-    /// (`owner`, persisted), so its source's recovery does not relaunch it while the
-    /// watch neither lives nor comes back with it (see `recover::recoverable_entry`),
-    /// then stopped: a record still `running` without a run is written `stopped`, and
-    /// the history drops an owned record that ended, as it drops the watch's trials.
+    /// (`owner`) and, failed, written `stopped` with the mark, so neither its source's
+    /// recovery (see `recover::recoverable_entry`) nor the next start's resume
+    /// relaunches it, should its record outlive the history's drop; then it is stopped:
+    /// a record still `running` without a run is written `stopped`, and the history
+    /// drops an owned record that ended, as it drops the watch's trials.
     /// The mark is made under `source`'s gate, which a recovery holds from choosing its
     /// records to launching them, so the record is either relaunched already (it runs,
     /// and is stopped) or marked before the recovery reads it.
@@ -2901,8 +2934,12 @@ impl Inner {
                     None => return false,
                     Some(e) if e.record.state == JobState::Running && e.cancel.is_some() => true,
                     Some(e) => {
-                        if e.record.owner.is_none() {
-                            e.record.owner = Some(watch.clone());
+                        let failed = matches!(e.record.state, JobState::Failed { .. });
+                        if e.record.owner.is_none() || failed {
+                            e.record.owner.get_or_insert_with(|| watch.clone());
+                            if failed {
+                                e.record.state = JobState::Stopped;
+                            }
                             if let Err(err) = super::persist::persist(&self.jobs_dir, &e.record) {
                                 self.persist_errors
                                     .lock()
@@ -3135,7 +3172,12 @@ async fn run(inner: &Arc<Inner>, r: &mut Run, w: &mut State) -> Result<(), Stage
     for mut d in std::mem::take(&mut r.seed.adopt) {
         match inner.wait_running(r, &d.job).await {
             None => return cancelled(),
-            Some(false) => continue,
+            Some(false) => {
+                // Not running: dropped, and ended if its own source's fault (or absence)
+                // ended it, which that source's heal would undo with no watch listing it.
+                inner.end_dropped(r, &d).await;
+                continue;
+            }
             Some(true) => {}
         }
         // Kept under another policy's sinks (a `graph_put` of the watch changed them):
@@ -4239,6 +4281,10 @@ async fn decoders(inner: &Arc<Inner>, r: &Run, w: &mut State) -> bool {
                     false => free_channel(inner, w, &d, until_ns, WHY_STOPPED, None),
                 }
             }
+            // One its own source's fault ended (another source than the watch's) is
+            // ended as the watch's: that source's heal would relaunch it unlisted. The
+            // watch places a decoder again when it next sees the signal.
+            inner.end_dropped(r, &d).await;
             changed = true;
             continue;
         }
