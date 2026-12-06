@@ -246,9 +246,9 @@ async fn modes_list_filters_by_family_and_state() {
     assert_eq!(v["reason"], serde_json::Value::Null);
     assert_eq!(v["program"], serde_json::Value::Null);
     assert_eq!(v["checked"], serde_json::Value::Null);
-    // `family` and `state` are required, `null` for no filter.
+    // `family` and `state` read as `null` (no filter) when left out.
     let e = serde_json::from_value::<Op>(serde_json::json!({"op": "modes_list"}));
-    assert!(e.is_err());
+    assert!(e.is_ok(), "{e:?}");
     let ok = serde_json::from_value::<Op>(
         serde_json::json!({"op": "modes_list", "family": null, "state": "ready"}),
     );
@@ -2964,6 +2964,26 @@ async fn modes_list_filters_by_role() {
     )
     .unwrap();
     assert!(matches!(op, Op::ModesList { role: None, .. }));
+    // So does a request without `family` or `state`, or with none of the three.
+    for req in [
+        serde_json::json!({"op": "modes_list", "state": null, "role": null}),
+        serde_json::json!({"op": "modes_list", "family": null, "role": null}),
+        serde_json::json!({"op": "modes_list"}),
+    ] {
+        let op: Op = serde_json::from_value(req).unwrap();
+        assert!(matches!(
+            op,
+            Op::ModesList {
+                family: None,
+                state: None,
+                role: None
+            }
+        ));
+    }
+    // An unknown field is still refused.
+    assert!(
+        serde_json::from_value::<Op>(serde_json::json!({"op": "modes_list", "bogus": 1})).is_err()
+    );
 }
 
 /// A stand-in program `dir/<name>`: a shell script running `body`, written beside it and

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `modes_list` reads a missing `family` or `state` as `null` (any), as it already read `role`, instead of refusing the request with `invalid operation: missing field`.
 - A capture under 2 Msps gets a channel bank once it carries 20 channel jobs (a `plan_start` or a
   set counts all its channels first, and a restart resumes them on it), so 80 UHF CB channels at
   1 024 000 Hz share one bank instead of each filtering the whole capture. Fewer channels still

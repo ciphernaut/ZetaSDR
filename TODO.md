@@ -10,7 +10,7 @@ From the operator, 2026-12-05: the docs feel "vibe coded"; make them polished an
   - Copying the mode's `outputs` into `needs` is now rare. It shows in 1 of 5 runs that reach `job_start`, against 11 of 13 before the `needs` sentence of the final review.
   - Two text changes did not move it. The `modes_list` note saying to send all three fields passed 0 of 3. The `other` error's retry sentence, naming the JSON form, passed 2 of 3, call for call as without it. Neither was kept.
   - A larger model was not tried: the shared endpoint holds one model at a time, and loading one would unload the node's own.
-  - Next: let `modes_list` read a missing `family` or `state` as `null`, as it reads `role`. Or have the agent loop end a run that repeats a refused call unchanged.
+  - Next: `modes_list` now reads a missing `family` or `state` as `null`, as it reads `role` (the operator's decision, 2026-12-06; this commit). After this change: 2 of 3 (gemma-4-12b); the failed run no longer loops on `modes_list` but stopped at `job_start`, its call cut off at 4096 tokens (`call_cut_off`). The second idea is PARKED by the operator (2026-12-06): the agent loop ending or redirecting a run that repeats a refused call unchanged.
 - On this model the allow gate, not the model, holds the job-ownership rule: with the old guide the conflict cases never reached a stop; with the new one some runs tried `job_stop` or `replace` before the field-craft fix, and the gate refused every one.
 - The CLI, `zeta-mcp` and `--source-node` take only `http://` URLs, so they cannot reach a node behind a TLS proxy; `docs/how-to/secure-a-node.md` sends them through an SSH tunnel. An `https://` client is the fix.
 

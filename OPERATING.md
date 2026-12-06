@@ -1545,7 +1545,7 @@ Name a channel by its number to the user ("ch20"). Start jobs at its `center_hz`
 
 ### modes_list
 
-The decoder modes the node knows, one row each: `modes/*.json` built in, then the operator's `--modes-dir`. They are sorted by id, and narrowed to `family`, `state` and `role` when given (`null` for any). A request without `role` reads as `null`.
+The decoder modes the node knows, one row each: `modes/*.json` built in, then the operator's `--modes-dir`. They are sorted by id, and narrowed to `family`, `state` and `role` when given (`null` for any). A request without `family`, `state` or `role` reads each as `null`.
 
 - family: string or null
 - state: string or null

@@ -1246,13 +1246,14 @@ pub enum Op {
     ChannelPlans {},
     /// The decoder modes the node knows, one row each: `modes/*.json` built in, then the
     /// operator's `--modes-dir`. They are sorted by id, and narrowed to `family`, `state`
-    /// and `role` when given (`null` for any). A request without `role` reads as `null`.
-    #[schemars(transform = require_modes_role)]
+    /// and `role` when given (`null` for any). A request without `family`, `state` or `role`
+    /// reads each as `null`.
+    #[schemars(transform = require_modes_filters)]
     ModesList {
-        #[serde(deserialize_with = "crate::modes::nullable")]
+        #[serde(default, deserialize_with = "crate::modes::nullable")]
         #[schemars(required, schema_with = "crate::modes::nullable_enum::<Family>")]
         family: Option<Family>,
-        #[serde(deserialize_with = "crate::modes::nullable")]
+        #[serde(default, deserialize_with = "crate::modes::nullable")]
         #[schemars(required, schema_with = "crate::modes::nullable_enum::<ModeState>")]
         state: Option<ModeState>,
         /// Narrow to decoders or to demodulators (`null` for both); a request without
@@ -2128,17 +2129,20 @@ fn require_plan_start(schema: &mut schemars::Schema) {
     }
 }
 
-/// `modes_list` requires its `role`, last, and shows no default for it; it still defaults
-/// to `null` when a request from before it leaves it out.
-fn require_modes_role(schema: &mut schemars::Schema) {
+/// `modes_list` requires its `family`, `state` and `role`, in that order, and shows no
+/// default for them; each still defaults to `null` when a request leaves it out.
+fn require_modes_filters(schema: &mut schemars::Schema) {
+    const FIELDS: [&str; 3] = ["family", "state", "role"];
     if let Some(serde_json::Value::Array(req)) = schema.get_mut("required") {
-        req.retain(|f| f != "role");
-        req.push("role".into());
+        req.retain(|f| !FIELDS.iter().any(|n| f == n));
+        req.extend(FIELDS.iter().map(|n| (*n).into()));
     }
-    if let Some(serde_json::Value::Object(props)) = schema.get_mut("properties")
-        && let Some(serde_json::Value::Object(p)) = props.get_mut("role")
-    {
-        p.remove("default");
+    if let Some(serde_json::Value::Object(props)) = schema.get_mut("properties") {
+        for n in FIELDS {
+            if let Some(serde_json::Value::Object(p)) = props.get_mut(n) {
+                p.remove("default");
+            }
+        }
     }
 }
 
