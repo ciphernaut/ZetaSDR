@@ -686,15 +686,15 @@ mod tests {
         let mut stdin = child.stdin.take().unwrap();
         // The pcm of a WAV of these samples, without its 44-byte header.
         let pcm = |s: &[f32]| wav(s, 48_000).split_off(44);
-        stdin.write_all(&pcm(&audio)).unwrap();
+        // A write fails once acarsdec has exited: the wait is skipped and the assertion
+        // below shows its stderr and exit status.
+        let mut open = stdin.write_all(&pcm(&audio)).is_ok();
         let silence = pcm(&[0.0; 4_800]);
         let read = || std::fs::read_to_string(&out_path).unwrap_or_default();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
-        while !read().contains(TEXT) && std::time::Instant::now() < deadline {
+        while open && !read().contains(TEXT) && std::time::Instant::now() < deadline {
             // A write fails once acarsdec has exited: its stderr says why.
-            if stdin.write_all(&silence).is_err() {
-                break;
-            }
+            open = stdin.write_all(&silence).is_ok();
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
         drop(stdin);
@@ -702,7 +702,8 @@ mod tests {
         let got = read();
         assert!(
             got.contains("VH-ZET") && got.contains("H1") && got.contains(TEXT),
-            "acarsdec output: {got:?}\nstderr: {}",
+            "acarsdec output: {got:?}\nstatus: {}\nstderr: {}",
+            run.status,
             String::from_utf8_lossy(&run.stderr)
         );
     }
