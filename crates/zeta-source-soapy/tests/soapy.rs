@@ -1296,6 +1296,9 @@ async fn a_backlog_that_never_drains_ends_at_the_cap() {
     }
     last = end_ns(&a);
     src.tune(tuning(101_000_000, 12_500)).await.unwrap();
+    // The cap ends the window only once the settle has passed, and these reads
+    // run faster than any clock: let it pass before they come.
+    tokio::time::sleep(SETTLE * 2).await;
     dev.push_reads(vec![MockRead::Samples(1024); 40]);
     let b = next_at(&mut rx, 101_000_000, Duration::from_secs(2), &mut last).await;
     // Dropped: at least the settle (5000 samples at 1 Msps), and at most the
@@ -1313,6 +1316,9 @@ async fn an_overflow_inside_the_tune_window_is_a_tune_gap() {
     src.tune(tuning(100_000_000, 12_500)).await.unwrap();
     next_at(&mut rx, 100_000_000, Duration::from_secs(2), &mut last).await;
     src.tune(tuning(101_000_000, 12_500)).await.unwrap();
+    // As in `a_backlog_that_never_drains_ends_at_the_cap`, the settle passes
+    // before the reads come.
+    tokio::time::sleep(SETTLE * 2).await;
     let mut reads = vec![MockRead::Overflow];
     reads.extend(vec![MockRead::Samples(1024); 40]);
     dev.push_reads(reads);
@@ -1330,6 +1336,9 @@ async fn an_overflow_after_the_window_is_an_overflow() {
     src.tune(tuning(100_000_000, 12_500)).await.unwrap();
     next_at(&mut rx, 100_000_000, Duration::from_secs(2), &mut last).await;
     src.tune(tuning(101_000_000, 12_500)).await.unwrap();
+    // As in `a_backlog_that_never_drains_ends_at_the_cap`, the settle passes
+    // before the reads come.
+    tokio::time::sleep(SETTLE * 2).await;
     // 20 reads of 1024 run well past the cap (about 6000 samples).
     let mut reads = vec![MockRead::Samples(1024); 20];
     reads.push(MockRead::Overflow);

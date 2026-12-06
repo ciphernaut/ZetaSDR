@@ -22,11 +22,15 @@
 //! place that took `D`, it reads [`settle_chunk`] samples at a time and drops
 //! them until a read that started at least the settle after the call returned
 //! had to wait for its samples (its wall time at least half the time they
-//! span: the driver's backlog, taken before the return, is drained), and in
-//! any case after `(D + settle) × rate` samples and one read more. After the
-//! stream (re)opened (the first tune, a rate change) it drops `settle × rate`
-//! samples. The clock anchors again when the window ends. The settle is the
-//! radio's ([`crate::caps::front_end`]) or `settle_ms=`
+//! span: the driver's backlog, taken before the return, is drained), or
+//! that brought the samples dropped to `(B + D + settle) × rate` and one read
+//! more. `B` is how far the reads were behind when the call was made: the time
+//! since a read last drained the driver (from the start of one that waited,
+//! the end of one that got nothing) less the time the samples read since span.
+//! A reader woken late finds a backlog its read leaves, and a loaded host
+//! wakes it late. After the stream (re)opened (the first tune, a rate change)
+//! it drops `settle × rate` samples. The clock anchors again when the window
+//! ends. The settle is the radio's ([`crate::caps::front_end`]) or `settle_ms=`
 //! ([`SoapySource::with_settle`]). An overflow inside the window is the tune's
 //! own (the reader was blocked in the call) and counts as a tune gap
 //! ([`PortStats::tune_gaps`]), not as an overflow.
@@ -1455,12 +1459,18 @@ fn samples_in(d: Duration, rate_hz: u64) -> u64 {
     u64::try_from(n).unwrap_or(u64::MAX)
 }
 
+/// Whether a read of `n` samples that took `wall` had to wait for them: its
+/// wall time at least half the time they span at `rate_hz`.
+fn waited(n: usize, wall: Duration, rate_hz: u64) -> bool {
+    wall * 2 >= Duration::from_secs_f64(n as f64 / rate_hz as f64)
+}
+
 /// The reads a tune discards, so the first block at its centre holds only
 /// samples taken after it settled (see the module's notes).
 enum Window {
     /// After a `set_frequency` in place: reads are dropped until one that
-    /// started at least `settle` after `returned` had to wait for its samples,
-    /// or `cap` samples were dropped.
+    /// started at least `settle` after `returned` had to wait for its samples
+    /// or brought the samples dropped to `cap`.
     InPlace {
         returned: Instant,
         settle: Duration,
@@ -1473,13 +1483,15 @@ enum Window {
 
 impl Window {
     /// The window after `tuned` at `rate_hz` with `settle`; `None` when
-    /// nothing is to be dropped (a reopen with no settle).
-    fn after(tuned: Tuned, settle: Duration, rate_hz: u64) -> Option<Self> {
+    /// nothing is to be dropped (a reopen with no settle). `behind` is how far
+    /// the reads were behind the wall clock when the call was made: a tune in
+    /// place drops that backlog too (a reopened stream has none).
+    fn after(tuned: Tuned, settle: Duration, rate_hz: u64, behind: Duration) -> Option<Self> {
         match tuned {
             Tuned::InPlace { took, returned } => Some(Window::InPlace {
                 returned,
                 settle,
-                cap: samples_in(took + settle, rate_hz) + settle_chunk(rate_hz) as u64,
+                cap: samples_in(behind + took + settle, rate_hz) + settle_chunk(rate_hz) as u64,
                 dropped: 0,
             }),
             Tuned::Reopened => {
@@ -1509,10 +1521,11 @@ impl Window {
                 dropped,
             } => {
                 *dropped += n as u64;
-                let span = Duration::from_secs_f64(n as f64 / rate_hz as f64);
-                let waited = wall * 2 >= span;
+                let waited = waited(n, wall, rate_hz);
                 let settled = started.saturating_duration_since(*returned) >= *settle;
-                (waited && settled) || *dropped >= *cap
+                // The cap alone never ends the window: a read that started
+                // inside the settle can only be followed by samples taken in it.
+                settled && (waited || *dropped >= *cap)
             }
             Window::Opened { left } => {
                 *left = left.saturating_sub(n as u64);
@@ -1554,14 +1567,24 @@ fn run(ctx: Ctx, mut rx: Box<dyn SoapyRx>, mut center: u64, mut picked: u64, mut
     // After a restart: the end of the last block sent, which the wall clock
     // must pass before a block is sent again.
     let mut catch_up: Option<u64> = None;
+    // When a read last left the driver with no backlog, and the samples read
+    // since (see `behind` below).
+    let mut drained_at = (Instant::now(), 0u64);
     // The stream was just opened at its centre: its settle is dropped first.
-    let mut window = Window::after(Tuned::Reopened, ctx.settle, rate.actual);
+    let mut window = Window::after(Tuned::Reopened, ctx.settle, rate.actual, Duration::ZERO);
     loop {
         let listened = ctx.tx.receiver_count() > 0 || ctx.raw.receiver_count() > 0;
         if ctx.stop.load(Ordering::Relaxed) || !listened {
             break;
         }
         if let Ok(cmd) = ctx.cmds.try_recv() {
+            // How far the reads are behind as the command comes: the driver's
+            // backlog, which a tune's window drops as well. It is the time
+            // since a read last drained the driver less the time the samples
+            // read since then span.
+            let (at, read) = drained_at;
+            let read = Duration::from_secs_f64(read as f64 / clock.rate as f64);
+            let behind = at.elapsed().saturating_sub(read);
             let cmd = match cmd {
                 Cmd::Retune(cmd) => cmd,
                 // A closed ack: the caller timed out and reported the change
@@ -1597,8 +1620,11 @@ fn run(ctx: Ctx, mut rx: Box<dyn SoapyRx>, mut center: u64, mut picked: u64, mut
                             st.restarts += 1;
                         }
                     }
+                    if matches!(tuned, Tuned::Reopened) {
+                        drained_at = (Instant::now(), 0);
+                    }
                     clock.reanchor(clock.rate);
-                    window = Window::after(tuned, ctx.settle, clock.rate);
+                    window = Window::after(tuned, ctx.settle, clock.rate, behind);
                     let _ = ack.send(done.map(|()| info));
                     continue;
                 }
@@ -1610,7 +1636,11 @@ fn run(ctx: Ctx, mut rx: Box<dyn SoapyRx>, mut center: u64, mut picked: u64, mut
                     picked = cmd.rate_hz;
                     rate = got;
                     clock.reanchor(actual);
-                    window = Window::after(tuned, ctx.settle, actual);
+                    if matches!(tuned, Tuned::Reopened) {
+                        // A new stream, perhaps at another rate: no backlog.
+                        drained_at = (Instant::now(), 0);
+                    }
+                    window = Window::after(tuned, ctx.settle, actual, behind);
                     buf.resize(block_len(actual), Complex::new(0.0, 0.0));
                     {
                         let mut st = ctx.status.lock().unwrap();
@@ -1627,7 +1657,7 @@ fn run(ctx: Ctx, mut rx: Box<dyn SoapyRx>, mut center: u64, mut picked: u64, mut
                     // The old capture runs on, on a stream opened again after
                     // the rate was restored; it restarts after the gap.
                     clock.reanchor(clock.rate);
-                    window = Window::after(Tuned::Reopened, ctx.settle, clock.rate);
+                    window = Window::after(Tuned::Reopened, ctx.settle, clock.rate, Duration::ZERO);
                     let _ = cmd.ack.send(Err(RateError::Narrow(m)));
                 }
                 Err(RateError::Io(m)) => {
@@ -1651,6 +1681,21 @@ fn run(ctx: Ctx, mut rx: Box<dyn SoapyRx>, mut center: u64, mut picked: u64, mut
             true => rx.read_sc16(&mut buf16[..len], READ_TIMEOUT_US),
             false => rx.read(&mut buf[..len], READ_TIMEOUT_US),
         };
+        let wall = started.elapsed();
+        // A read that had to wait for its samples found fewer in the driver
+        // than it asked for when it started, so the driver is drained from
+        // its start, and none of its samples count: a thread woken late
+        // leaves a backlog behind them, and this overstates it by one read at
+        // most. A read that got none leaves none; after an overflow none is
+        // assumed, as the clock anchors again there.
+        match got {
+            Ok(n) if n > 0 && waited(n, wall, clock.rate) => drained_at = (started, 0),
+            Ok(n) if n > 0 => drained_at.1 += n as u64,
+            Ok(_) | Err(ReadError::Timeout | ReadError::Overflow) => {
+                drained_at = (Instant::now(), 0);
+            }
+            Err(ReadError::Fatal(_)) => {}
+        }
         match got {
             Ok(n) if n > 0 => {
                 quiet = 0;
@@ -1658,7 +1703,7 @@ fn run(ctx: Ctx, mut rx: Box<dyn SoapyRx>, mut center: u64, mut picked: u64, mut
                 if let Some(w) = &mut window {
                     // Received, so counted as delivered, but never sent.
                     ctx.status.lock().unwrap().delivered += n as u64;
-                    if w.drop_read(n, started, started.elapsed(), clock.rate) {
+                    if w.drop_read(n, started, wall, clock.rate) {
                         window = None;
                         clock.reanchor(clock.rate);
                     }
