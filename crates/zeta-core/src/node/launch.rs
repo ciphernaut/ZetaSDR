@@ -1408,8 +1408,9 @@ fn node_outputs(
 /// before its record is finished.
 ///
 /// The supervisor holds the node's awaited shutdown ([`Inner::hold_shutdown`], taken
-/// here, before it is spawned) to its end, so [`super::Node::shutdown`] waits for its
-/// run-end work: whatever it does before it returns is covered.
+/// here, before it is spawned) until its run-end work is done, so
+/// [`super::Node::shutdown`] waits for that work: all it does but the port's idle, which
+/// waits for the source's gate and writes nothing.
 pub(super) fn supervise(
     inner: Arc<Inner>,
     id: JobId,
@@ -1420,13 +1421,11 @@ pub(super) fn supervise(
     ending: Ending,
 ) -> impl std::future::Future<Output = ()> + Send + 'static {
     let hold = inner.hold_shutdown(&id);
-    async move {
-        supervise_run(inner, id, run, port, set, token, ending).await;
-        drop(hold);
-    }
+    supervise_run(inner, id, run, port, set, token, ending, hold)
 }
 
-/// The body of [`supervise`].
+/// The body of [`supervise`]; `hold` is let go before the port's idle.
+#[allow(clippy::too_many_arguments)]
 async fn supervise_run(
     inner: Arc<Inner>,
     id: JobId,
@@ -1440,6 +1439,7 @@ async fn supervise_run(
         watchers,
         tally,
     }: Ending,
+    hold: super::ShutdownHold,
 ) {
     let (mut drain, drain_ms) = match drain {
         Some((d, ms)) => (Some(d), ms),
@@ -1622,6 +1622,9 @@ async fn supervise_run(
         }
     };
     drop(ended);
+    // The run-end work is done: a shutdown does not wait for the idle, which may wait for
+    // a gate held at the signal.
+    drop(hold);
     if let Some(port) = port
         && !keep
         && !gated_stop

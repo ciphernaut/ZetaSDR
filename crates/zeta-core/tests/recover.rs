@@ -883,6 +883,19 @@ async fn a_job_that_never_ends_holds_the_shutdown_only_to_its_bound() {
     }
 }
 
+/// A source's gate held at the signal does not hold the awaited shutdown: a supervisor lets
+/// it go once its run-end work is done, before its port's idle waits for that gate.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_gate_held_at_the_shutdown_does_not_hold_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let (node, _port, _srcs) = node_on(dir.path(), false, &[]).await;
+    let a = start_passthrough(&node, "s").await;
+    let gate = node.debug_gate(&s()).await;
+    assert_eq!(node.shutdown().await, Vec::<JobId>::new());
+    drop(gate);
+    assert_eq!(state(&node, &a), Some(JobState::Running));
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn history_pruning_keeps_recoverable_records() {
     let dir = tempfile::tempdir().unwrap();
