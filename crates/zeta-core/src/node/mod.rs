@@ -465,6 +465,10 @@ impl JobEntry {
 struct BankSlot {
     band: Tuning,
     bank: Option<Arc<dyn ChannelBank>>,
+    /// Set from [`Inner::bank_generations`] when the slot is made: the feed compares it
+    /// under the banks' lock with the one it read before the port's band (see
+    /// [`Inner::feed_sync_bank`]).
+    generation: u64,
 }
 
 /// Whether `graph` has a `channel` node: a job that would read a bank's bin.
@@ -651,6 +655,8 @@ struct Inner {
     ring_ticks: Mutex<HashMap<SourceId, Arc<tokio::sync::watch::Sender<u64>>>>,
     bank_factory: RwLock<Option<Arc<dyn BankFactory>>>,
     banks: Mutex<HashMap<SourceId, BankSlot>>,
+    /// The last [`BankSlot::generation`] given; a slot made for any source takes the next.
+    bank_generations: std::sync::atomic::AtomicU64,
     jobs: Mutex<HashMap<JobId, JobEntry>>,
     knowledge: RwLock<Vec<Arc<dyn KnowledgeProvider>>>,
     classifiers: RwLock<ClassifierSet>,
@@ -1621,7 +1627,7 @@ impl Inner {
         band: Tuning,
         adding: Option<usize>,
     ) -> Option<Arc<dyn ChannelBank>> {
-        self.sync_bank_moved(source, band, adding, None)
+        self.sync_bank_moved(source, band, adding, None, None)
     }
 
     /// The bank a block of `band` from `source`'s feed goes to: as [`Inner::sync_bank`],
@@ -1630,7 +1636,14 @@ impl Inner {
     /// block was sent before a retune and queued behind it; replacing the slot for it
     /// would drop the bank the capture's jobs read, or a narrow capture's bank made
     /// ahead of its channels (which the feed never makes again).
+    ///
+    /// The slot's generation is read first, then the port's band, and the generation is
+    /// compared again under the banks' lock: a slot made in between (a retune, then the
+    /// launch that makes the slot for the new capture) fails the check, so the block
+    /// goes to no bank and that slot stays. Read the other way round, a retune and a
+    /// slot made between the two reads would pass it.
     fn feed_sync_bank(&self, source: &SourceId, band: Tuning) -> Option<Arc<dyn ChannelBank>> {
+        let seen = self.banks.lock().unwrap().get(source).map(|s| s.generation);
         // Read before the banks' lock is taken, so the ports' lock is never under it.
         let capture = self
             .ports
@@ -1638,23 +1651,30 @@ impl Inner {
             .unwrap()
             .get(source)
             .and_then(|p| p.current());
-        self.sync_bank_moved(source, band, None, capture.filter(|c| *c != band))
+        let moved_to = capture.filter(|c| *c != band);
+        self.sync_bank_moved(source, band, None, moved_to, Some(seen))
     }
 
     /// [`Inner::sync_bank_adding`], where `moved_to` is the port's capture when it is not
-    /// `band`: a slot kept for it is left, and no bank is given.
+    /// `band`: a slot kept for it is left, and no bank is given. With `seen` (the feed's:
+    /// the generation of the slot it read, `None` for no slot) a slot of another
+    /// generation, or none where one was read, is left too, and no bank is given.
     fn sync_bank_moved(
         &self,
         source: &SourceId,
         band: Tuning,
         adding: Option<usize>,
         moved_to: Option<Tuning>,
+        seen: Option<Option<u64>>,
     ) -> Option<Arc<dyn ChannelBank>> {
         let wide = band.bandwidth_hz.0 >= PFB_MIN_RATE_HZ;
         // Counted before the banks' lock is taken, so the jobs' lock is never under it.
         let enough =
             !wide && adding.is_some_and(|n| n + self.channel_jobs(source) >= BANK_MIN_CHANNELS);
         let mut banks = self.banks.lock().unwrap();
+        if seen.is_some_and(|g| g != banks.get(source).map(|s| s.generation)) {
+            return None;
+        }
         if let Some(slot) = banks.get(source) {
             if slot.band == band && (slot.bank.is_some() || !enough) {
                 return slot.bank.clone();
@@ -1675,6 +1695,10 @@ impl Inner {
             BankSlot {
                 band,
                 bank: bank.clone(),
+                generation: self
+                    .bank_generations
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+                    + 1,
             },
         );
         bank
@@ -2129,6 +2153,7 @@ impl Node {
                 ring_ticks: Mutex::new(HashMap::new()),
                 bank_factory: RwLock::new(cfg.bank_factory),
                 banks: Mutex::new(HashMap::new()),
+                bank_generations: std::sync::atomic::AtomicU64::new(0),
                 jobs: Mutex::new(HashMap::new()),
                 knowledge: RwLock::new(vec![learned_knowledge]),
                 classifiers: RwLock::new(classifiers),

@@ -27,7 +27,11 @@ struct FixedPort {
     caps: Capabilities,
     band: Mutex<Tuning>,
     tx: broadcast::Sender<IqBlock>,
+    /// Run once, at the next `current`, in its place: what it returns is the answer.
+    on_current: Mutex<Option<CurrentHook>>,
 }
+
+type CurrentHook = Box<dyn FnOnce() -> Tuning + Send>;
 
 impl FixedPort {
     fn new(id: &str, rate: u64) -> Arc<Self> {
@@ -52,6 +56,7 @@ impl FixedPort {
                 bandwidth_hz: Hz(rate),
             }),
             tx: broadcast::channel(16).0,
+            on_current: Mutex::new(None),
         })
     }
 
@@ -91,7 +96,9 @@ impl Port for FixedPort {
         Ok(self.band())
     }
     fn current(&self) -> Option<Tuning> {
-        Some(self.band())
+        // Taken first: the hook may read the port's capture again.
+        let hook = self.on_current.lock().unwrap().take();
+        Some(hook.map_or_else(|| self.band(), |f| f()))
     }
     fn subscribe(&self) -> IqReceiver {
         self.tx.subscribe()
@@ -249,6 +256,64 @@ async fn a_block_of_the_band_before_a_retune_leaves_the_new_capture_s_bank() {
         factory.pushes.load(Ordering::SeqCst),
         1,
         "the stale block is not fed"
+    );
+    assert_eq!(
+        factory.makes.load(Ordering::SeqCst),
+        makes,
+        "no bank remade"
+    );
+    assert!(Arc::ptr_eq(&bank, &node.bank(&wide.id).unwrap()));
+}
+
+/// The narrowest window: the feed reads the port's capture as the block's own band,
+/// then the port is retuned and the slot for the new capture made, all before the feed
+/// takes the banks' lock. The slot's generation has changed since the feed read it, so
+/// the block is not fed and the new capture's bank stays.
+#[tokio::test]
+async fn a_slot_made_after_the_feed_read_the_capture_is_left_to_the_new_capture() {
+    let dir = tempfile::tempdir().unwrap();
+    let node = Arc::new(
+        Node::open(cfg(dir.path()), StageRegistry::new(), vec![])
+            .await
+            .unwrap(),
+    );
+    let factory = Arc::new(CountingFactory::default());
+    node.set_bank_factory(factory.clone());
+    let wide = FixedPort::new("wide", 4_000_000);
+    node.add_port(wide.clone()).unwrap();
+    until("feeders", || wide.tx.receiver_count() >= 2).await;
+    let old = wide.band();
+    let made = Arc::new(Mutex::new(None));
+
+    // The feed's read of the capture for the old band's block answers the old band,
+    // the port moving and the new capture's slot being made just after it.
+    let hook = {
+        let (node, port, factory, made) =
+            (node.clone(), wide.clone(), factory.clone(), made.clone());
+        Box::new(move || {
+            port.retune(110_000_000);
+            node.set_bank_factory(factory.clone());
+            let makes = factory.makes.load(Ordering::SeqCst);
+            *made.lock().unwrap() = node.bank(&port.id).map(|b| (b, makes));
+            old
+        })
+    };
+    *wide.on_current.lock().unwrap() = Some(hook);
+    wide.send_of(old, 1024);
+    until("the slot for the new capture", || {
+        made.lock().unwrap().is_some()
+    })
+    .await;
+    let (bank, makes) = made.lock().unwrap().clone().unwrap();
+    assert_eq!(bank.band(), wide.band());
+
+    wide.send(1024);
+    // The feed takes blocks in order: once one is pushed, the old band's went before it.
+    until("a push", || factory.pushes.load(Ordering::SeqCst) >= 1).await;
+    assert_eq!(
+        factory.pushes.load(Ordering::SeqCst),
+        1,
+        "the old band's block is not fed"
     );
     assert_eq!(
         factory.makes.load(Ordering::SeqCst),
