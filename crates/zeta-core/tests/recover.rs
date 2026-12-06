@@ -626,10 +626,20 @@ async fn a_worker_ending_while_the_node_shuts_down_leaves_its_jobs_to_resume() {
     stop_all(&node).await;
 }
 
-/// A `graph_put` of `job` (running on `slow_src`) to `idle_src`, with a stop of the node
-/// (`shutdown`) or of the job (`job_stop`) landing once the restart's own stop is
-/// recorded: inside the window before the relaunch.
-async fn put_cut(node: &Arc<Node>, port: &FaultablePort, job: &JobId, shutdown: bool) {
+/// A `graph_put` of `job` (running on `slow_src`) to `idle_src`, with the node's shutdown
+/// (and the source's worker dying with it) landing once the restart's own stop is
+/// recorded: inside its teardown, before the relaunch. With `stop`, the operator's
+/// `job_stop` follows at once, while the node shuts down. The put's result.
+///
+/// Not reached: a stop that lands after the restart wrote its graph and before the launch
+/// records the job running (what `cuts_restart` in `Inner::stop_with` is for), since
+/// nothing here can hold the launch there.
+async fn put_cut(
+    node: &Arc<Node>,
+    port: &FaultablePort,
+    job: &JobId,
+    stop: bool,
+) -> Result<OpResult, zeta_core::ops::OpError> {
     let put = {
         let (node, job) = (node.clone(), job.clone());
         tokio::spawn(async move {
@@ -646,22 +656,28 @@ async fn put_cut(node: &Arc<Node>, port: &FaultablePort, job: &JobId, shutdown: 
         || state(node, job) == Some(JobState::Stopped),
     )
     .await;
-    match shutdown {
-        true => {
-            // The signal ends the source's worker too (see the test above), so the
-            // relaunch cannot take the source.
-            node.begin_shutdown();
-            port.set_fault(Some("soapy worker for s died: exit code 0".into()));
-        }
-        false => {
-            let _ = node.job_stop(job).await;
-        }
+    // The signal ends the source's worker too (see the test above), so the relaunch
+    // cannot take the source.
+    node.begin_shutdown();
+    port.set_fault(Some("soapy worker for s died: exit code 0".into()));
+    if stop {
+        let _ = node.job_stop(job).await;
     }
-    let _ = put.await.unwrap();
+    put.await.unwrap()
+}
+
+/// The kinds of the nodes of `id`'s graph.
+fn graph_kinds(node: &Node, id: &JobId) -> Vec<String> {
+    record_of(node, id)
+        .graph
+        .nodes
+        .iter()
+        .map(|n| n.kind.clone())
+        .collect()
 }
 
 /// A restart (`graph_put`) the shutdown cuts between its own stop and its relaunch leaves
-/// its job to resume at the next start, as any running job does.
+/// its job to resume at the next start with the new graph, as any running job does.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_restart_the_shutdown_cuts_short_resumes_at_the_next_start() {
     for awaited in [false, true] {
@@ -669,7 +685,8 @@ async fn a_restart_the_shutdown_cuts_short_resumes_at_the_next_start() {
         let id = {
             let (node, port, _srcs) = node_on(dir.path(), true, &[]).await;
             let id = start(&node, "s", "slow_src", serde_json::json!({})).await;
-            put_cut(&node, &port, &id, true).await;
+            let put = put_cut(&node, &port, &id, false).await;
+            assert!(put.is_err(), "the cut restart's launch is refused: {put:?}");
             if awaited {
                 node.shutdown().await;
             }
@@ -684,30 +701,37 @@ async fn a_restart_the_shutdown_cuts_short_resumes_at_the_next_start() {
             state(&node, &id) == Some(JobState::Running)
         })
         .await;
+        assert_eq!(graph_kinds(&node, &id), ["idle_src"]);
         stop_all(&node).await;
     }
 }
 
-/// The same restart with a `job_stop` in the window: the operator's stop is the last word,
-/// and the job stays stopped across a start of the node.
+/// The same restart with a `job_stop` in the window, and the shutdown cutting the launch
+/// too: the operator's stop is the last word, and the job stays stopped across a start of
+/// the node. Without the shutdown the refused launch writes `stopped` itself, so the
+/// shutdown is what makes the disk record the test's subject.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_stop_in_a_restarts_window_keeps_the_job_stopped_across_a_start() {
     let dir = tempfile::tempdir().unwrap();
     let id = {
         let (node, port, _srcs) = node_on(dir.path(), true, &[]).await;
         let id = start(&node, "s", "slow_src", serde_json::json!({})).await;
-        put_cut(&node, &port, &id, false).await;
+        let put = put_cut(&node, &port, &id, true).await;
+        assert!(
+            put.is_err(),
+            "the stopped restart's launch is refused: {put:?}"
+        );
         until("every run has ended", Duration::from_secs(10), || {
             node.debug_stage_count() == 0
         })
         .await;
         assert_eq!(state(&node, &id), Some(JobState::Stopped));
-        node.begin_shutdown();
         id
     };
     let (node, _port, _srcs) = node_on(dir.path(), true, &[]).await;
     tokio::time::sleep(Duration::from_millis(500)).await;
     assert_eq!(state(&node, &id), Some(JobState::Stopped));
+    assert_eq!(graph_kinds(&node, &id), ["idle_src"]);
 }
 
 /// A row whose decoder ([`BEACON_STAGE`] alone) gives one frame of the anonymous station

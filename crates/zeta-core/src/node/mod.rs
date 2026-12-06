@@ -1138,7 +1138,14 @@ impl Inner {
         if let Some(e) = jobs.get(id)
             && e.record.state == JobState::Stopped
         {
-            let _ = persist(&self.jobs_dir, &e.record);
+            // A write that fails leaves `running` on disk with the new graph: reported, as
+            // `finish` reports its own.
+            if let Err(err) = persist(&self.jobs_dir, &e.record) {
+                self.persist_errors
+                    .lock()
+                    .unwrap()
+                    .push(format!("job {}: {err}", id.0));
+            }
         }
     }
 
