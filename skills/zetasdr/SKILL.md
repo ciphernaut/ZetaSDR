@@ -590,7 +590,7 @@ If the sinks cannot be added to a kept decoder, it runs without them; they resta
 
 The identify runs and their trial jobs are the watch's: `owner` is its id in `job_list`, and they leave no history. The decoders it keeps are ordinary jobs. `job_stop` on the watch stops its identify run and every decoder it keeps, and so does a watch that ends `failed` for its own reason. A `graph put` on it, or a node restart, re-adopts them instead, and stops any whose signal does not reappear within `gone_ms`. A re-adopted decoder whose sinks differ from the watch's is restarted with the watch's; that follows a `graph put` that changed `sink` or `sondehub`. A kept decoder stays its row's expansion, its sinks stored beside it, so a retune or another capture rate re-expands it with them.
 
-A fault of the watch's source fails it and leaves its decoders. The source's recovery relaunches the watch, which re-adopts them. A watch still failed 10 minutes after the fault stops those it placed on other sources. Each ends `stopped`, with the note `watch <id> failed` in its context.
+A fault of the watch's source fails it and leaves its decoders. The source's recovery relaunches the watch, which re-adopts them. A watch still failed 10 minutes after the fault ends those it placed on other sources. One that runs ends `stopped`, with the note `watch <id> failed` in its context. One that failed too leaves the job list, and its source's recovery does not relaunch it.
 
 These are refused at `job_start` or `graph put`, naming the field, before anything starts or restarts:
 - an `edge_mask` outside 0..0.5;

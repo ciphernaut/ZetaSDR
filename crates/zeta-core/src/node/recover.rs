@@ -90,8 +90,12 @@ pub(super) struct Resumed {
 /// `episodes`: a job on the radio whose reason carries the `source <id>: ` prefix, or an
 /// attached job that failed because its input stopped running, whose input runs again
 /// or is itself recoverable (so it comes back once the input does). A `choose` never
-/// comes back: it is asked again.
-fn recoverable_entry(
+/// comes back: it is asked again. A job a controller owns (`owner`: a watch's trial, or
+/// a decoder a failed or stopped watch marked its own as it ended it) comes back only
+/// while its owner lives, its record `Running` with a live run, or is itself recoverable
+/// on the same source, so the same recovery relaunches it too; else it would run on
+/// with no owner to stop it.
+pub(super) fn recoverable_entry(
     jobs: &HashMap<JobId, JobEntry>,
     episodes: &HashMap<SourceId, Episode>,
     e: &JobEntry,
@@ -99,6 +103,17 @@ fn recoverable_entry(
     let rec = &e.record;
     if rec.kind == JobKind::Choose.name() {
         return false;
+    }
+    if let Some(owner) = &rec.owner {
+        let lives = |o: &JobEntry| o.record.state == JobState::Running && o.cancel.is_some();
+        let comes_back = |o: &JobEntry| {
+            o.record.id != rec.id
+                && o.record.source == rec.source
+                && recoverable_entry(jobs, episodes, o)
+        };
+        if !jobs.get(owner).is_some_and(|o| lives(o) || comes_back(o)) {
+            return false;
+        }
     }
     let Some(ep) = episodes.get(&rec.source) else {
         return false;

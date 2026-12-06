@@ -11,8 +11,10 @@
 //! not reappear within the detector's `gone_ms` are stopped. A fault of the watch's own
 //! source fails it and leaves its decoders for the node's recovery of the source to
 //! relaunch and the next run to re-adopt; a watch still failed [`FAILED_BOUND`] after the
-//! fault (`job_context.watch.failed_ns`, counted across a node restart) stops those it
-//! placed on other sources, each `stopped` with the note `watch <id> failed`. Only events
+//! fault (`job_context.watch.failed_ns`, counted across a node restart) ends those it
+//! placed on other sources: one that runs is `stopped` with the note `watch <id> failed`,
+//! one that does not (failed, not yet resumed) is marked the watch's, so its source's
+//! recovery leaves it. Only events
 //! in the decoder row's own `protocol` count against its silence (a frame row's `timing`
 //! and forwarded `bits` flow on noise). An unknown signal is tried again after
 //! [`RETRY_MS`] while it persists, at most [`RETRY_MAX`] times, each identify run's rows
@@ -124,7 +126,7 @@ pub const RETRY_MAX: u32 = 3;
 /// stopped as `lost`, unless the `detect` node sets `hold_ms`.
 pub const SILENCE_MS: u64 = WATCH_HOLD_MS_DEFAULT;
 /// How long a watch failed by a fault of its own source may stay failed before the
-/// decoders it placed on other sources (`decode_on: free`) are stopped: a heal within it
+/// decoders it placed on other sources (`decode_on: free`) are ended: a heal within it
 /// re-adopts them, and past it they would run on with nothing to stop them.
 pub const FAILED_BOUND: Duration = Duration::from_secs(600);
 /// How often a failed watch's bound is looked at while it counts.
@@ -2808,26 +2810,29 @@ impl Inner {
             .is_some_and(|e| e.restarting && !e.restart_stopped)
     }
 
-    /// Stop the decoders a watch's run kept for its next run (`job_context.watch.decoding`)
+    /// End the decoders a watch's run kept for its next run (`job_context.watch.decoding`)
     /// when that run will not come: a stop took the watch during its `graph_put` restart
     /// after the last run had kept them, and the relaunch was refused. A `job_stop` of a
-    /// running watch tears them down the same way. The list is emptied first, as a
-    /// teardown leaves it. A job of any other kind is left alone.
+    /// running watch tears them down the same way. Each ends as the watch's
+    /// ([`Inner::end_placed`]). The list is emptied first, as a teardown leaves it. A job
+    /// of any other kind is left alone.
     pub(super) async fn drop_kept(&self, id: &JobId) {
         for d in self.take_kept(id, |_| true, |_, _, _| true) {
-            for (job, _) in d.teardown() {
-                let _ = self.stop(&job).await;
+            for (job, source) in d.teardown() {
+                self.end_placed(id, &job, &source, None).await;
                 self.verdicts.lock().unwrap().remove(&job);
             }
         }
     }
 
-    /// Stop the decoders the watch `id` kept on other sources than its own that still
-    /// run, once it has stayed failed for [`FAILED_BOUND`] since `failed_ns` (see
-    /// [`stop_stranded`]): each `stopped`, with the context note `watch <id> failed`, and
-    /// taken off its `watch.decoding` first. Nothing when the watch ran again since (it
-    /// is not `Failed`, or failed again later): that run re-adopted them. Those on the
-    /// watch's own source failed with the fault, and stay listed for the recovery.
+    /// End the decoders the watch `id` kept on other sources than its own, once it has
+    /// stayed failed for [`FAILED_BOUND`] since `failed_ns` (see [`stop_stranded`]),
+    /// whatever their state: each taken off its `watch.decoding` first, then ended as
+    /// the watch's ([`Inner::end_placed`]), one that runs `stopped` with the context note
+    /// `watch <id> failed`. Nothing when the watch ran again since (it is not `Failed`,
+    /// or failed again later): that run re-adopted them. Those on the watch's own source
+    /// failed with the fault, and stay listed for the recovery, which relaunches them
+    /// with the watch.
     pub(super) async fn drop_stranded(&self, id: &JobId, failed_ns: u64) {
         let taken = self.take_kept(
             id,
@@ -2835,36 +2840,84 @@ impl Inner {
                 matches!(rec.state, JobState::Failed { .. })
                     && rec.context["watch"]["failed_ns"].as_u64() == Some(failed_ns)
             },
-            |rec, d, jobs| {
-                d.source != rec.source
-                    && jobs
-                        .get(&d.job)
-                        .is_some_and(|e| e.record.state == JobState::Running && e.cancel.is_some())
-            },
+            |rec, d, _| d.source != rec.source,
         );
         if taken.is_empty() {
             return;
         }
         let note = serde_json::json!({"note": format!("watch {} failed", id.0)});
-        let mut stopped = Vec::new();
+        let (mut stopped, mut ended) = (Vec::new(), Vec::new());
         for d in taken {
-            for (job, _) in d.teardown() {
-                if self.runs(&job) {
-                    let _ = self.context_merge(&job, note.clone());
-                    stopped.push(job.0.clone());
+            for (job, source) in d.teardown() {
+                match self.end_placed(id, &job, &source, Some(&note)).await {
+                    true => stopped.push(job.0.clone()),
+                    false => ended.push(job.0.clone()),
                 }
-                let _ = self.stop(&job).await;
                 self.verdicts.lock().unwrap().remove(&job);
             }
         }
+        let mut parts = Vec::new();
         if !stopped.is_empty() {
-            eprintln!(
-                "zeta: watch {}: failed for over {} s: stopped job {}",
-                id.0,
-                failed_bound().as_secs(),
-                stopped.join(",")
-            );
+            parts.push(format!("stopped job {}", stopped.join(",")));
         }
+        if !ended.is_empty() {
+            parts.push(format!("ended job {} (not running)", ended.join(",")));
+        }
+        eprintln!(
+            "zeta: watch {}: failed for over {} s: {}",
+            id.0,
+            failed_bound().as_secs(),
+            parts.join("; ")
+        );
+    }
+
+    /// End `job`, a decoder (or a job the watch attached to one, or its `choose`) the
+    /// watch `watch` placed on `source`, as the watch's; true when it ran and was
+    /// stopped. One that runs is stopped, with `note` merged into its context first: it
+    /// stays in the history as an ordinary job. One that does not (it failed, with its
+    /// own source's fault perhaps, or is not yet resumed) is marked the watch's
+    /// (`owner`, persisted), so its source's recovery does not relaunch it while the
+    /// watch neither lives nor comes back with it (see `recover::recoverable_entry`),
+    /// then stopped: a record still `running` without a run is written `stopped`, and
+    /// the history drops an owned record that ended, as it drops the watch's trials.
+    /// The mark is made under `source`'s gate, which a recovery holds from choosing its
+    /// records to launching them, so the record is either relaunched already (it runs,
+    /// and is stopped) or marked before the recovery reads it.
+    async fn end_placed(
+        &self,
+        watch: &JobId,
+        job: &JobId,
+        source: &SourceId,
+        note: Option<&serde_json::Value>,
+    ) -> bool {
+        let runs = match self.runs(job) {
+            true => true,
+            false => {
+                let _gate = self.leases.gate_guard(source).await;
+                let mut jobs = self.jobs.lock().unwrap();
+                match jobs.get_mut(job) {
+                    None => return false,
+                    Some(e) if e.record.state == JobState::Running && e.cancel.is_some() => true,
+                    Some(e) => {
+                        if e.record.owner.is_none() {
+                            e.record.owner = Some(watch.clone());
+                            if let Err(err) = super::persist::persist(&self.jobs_dir, &e.record) {
+                                self.persist_errors
+                                    .lock()
+                                    .unwrap()
+                                    .push(format!("job {}: {err}", job.0));
+                            }
+                        }
+                        false
+                    }
+                }
+            }
+        };
+        if runs && let Some(note) = note {
+            let _ = self.context_merge(job, note.clone());
+        }
+        let _ = self.stop(job).await;
+        runs
     }
 
     /// Take off the watch `id`'s `job_context.watch.decoding` (under the jobs lock, and
@@ -2978,7 +3031,7 @@ pub(super) async fn watch_loop(inner: Arc<Inner>, mut r: Run) -> Result<(), Stag
     // the decoders to fail on their own (those in the capture fail with the same fault),
     // for the node's recovery of the source to relaunch and the next run to re-adopt;
     // stopping them would mark them `Stopped`, which recovery never relaunches. The
-    // fault's time is kept with them: those on other sources are stopped if the watch is
+    // fault's time is kept with them: those on other sources are ended if the watch is
     // still failed [`FAILED_BOUND`] after it ([`stop_stranded`]). Any other end
     // (`job_stop`, a `replace`, a failure of the loop or of a stage) tears down all the
     // run started.
@@ -3028,7 +3081,7 @@ pub(super) async fn watch_loop(inner: Arc<Inner>, mut r: Run) -> Result<(), Stag
 }
 
 /// Once the watch `id`, failed by a fault of its own source at `failed_ns` (wall-clock
-/// ns, its persisted `watch.failed_ns`), has stayed failed for [`FAILED_BOUND`], stop
+/// ns, its persisted `watch.failed_ns`), has stayed failed for [`FAILED_BOUND`], end
 /// the decoders it kept on other sources ([`Inner::drop_stranded`]). The bound is read
 /// again each [`FAILED_BOUND_TICK`]; the node's shutdown ends the wait.
 pub(super) async fn stop_stranded(inner: Arc<Inner>, id: JobId, failed_ns: u64) {

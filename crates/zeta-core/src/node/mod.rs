@@ -4956,6 +4956,54 @@ mod tests {
         }
     }
 
+    /// A record a controller owns is recovered only while its owner runs, or comes back
+    /// itself in the same source's recovery; a record no one owns is recovered as ever.
+    #[test]
+    fn an_owned_record_is_recovered_only_while_its_owner_lives_or_comes_back() {
+        let episodes: HashMap<SourceId, recover::Episode> = ["a", "b"]
+            .into_iter()
+            .map(|s| (SourceId(s.into()), recover::Episode { since_ns: 0 }))
+            .collect();
+        let failed = |mut r: JobRecord, on: &str| {
+            r.source = SourceId(on.into());
+            r.state = JobState::Failed {
+                reason: format!("source {on}: device unplugged"),
+            };
+            r
+        };
+        let watch = failed(rec("watch", None, None), "a");
+        let w = watch.id.clone();
+        let here = failed(rec("fm_demod", None, Some(w.clone())), "a");
+        let elsewhere = failed(rec("fm_demod", None, Some(w.clone())), "b");
+        let unowned = failed(rec("fm_demod", None, None), "b");
+        let orphan = failed(rec("fm_demod", None, Some(JobId::new())), "b");
+        let mut jobs: HashMap<JobId, JobEntry> = [&watch, &here, &elsewhere, &unowned, &orphan]
+            .into_iter()
+            .map(|r| (r.id.clone(), JobEntry::loaded(r.clone(), Timestamp(1))))
+            .collect();
+        let recoverable = |jobs: &HashMap<JobId, JobEntry>, id: &JobId| {
+            recover::recoverable_entry(jobs, &episodes, &jobs[id])
+        };
+        // The owner failed with its source's fault: only a record on that source comes back.
+        assert!(recoverable(&jobs, &here.id));
+        assert!(!recoverable(&jobs, &elsewhere.id));
+        assert!(recoverable(&jobs, &unowned.id));
+        assert!(!recoverable(&jobs, &orphan.id));
+        // The owner runs: both come back.
+        let e = jobs.get_mut(&w).unwrap();
+        e.record.state = JobState::Running;
+        e.cancel = Some(CancellationToken::new());
+        assert!(recoverable(&jobs, &here.id));
+        assert!(recoverable(&jobs, &elsewhere.id));
+        // The owner was stopped: neither does.
+        let e = jobs.get_mut(&w).unwrap();
+        e.record.state = JobState::Stopped;
+        e.cancel = None;
+        assert!(!recoverable(&jobs, &here.id));
+        assert!(!recoverable(&jobs, &elsewhere.id));
+        assert!(recoverable(&jobs, &unowned.id));
+    }
+
     #[test]
     fn mixable_refuses_attached_owned_and_mix_records() {
         assert!(mixable(&rec("fm_demod", None, None)));

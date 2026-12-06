@@ -3295,6 +3295,136 @@ async fn a_watch_healed_within_the_bound_keeps_its_decoder_on_another_source() {
     assert_eq!(state(&node, &job), Some(JobState::Stopped));
 }
 
+/// A node over a faultable `rx` and a faultable, untunable `rx2`, both of the page.
+async fn faultable_both(
+    dir: &Path,
+) -> (
+    Arc<Node>,
+    Arc<zeta_core::test_fixtures::FaultablePort>,
+    Arc<zeta_core::test_fixtures::FaultablePort>,
+) {
+    let a = file_source("rx", &fixtures().pocsag);
+    let port = zeta_core::test_fixtures::FaultablePort::new(a.clone());
+    let b = file_source_with("rx2", &fixtures().pocsag, false);
+    let port2 = zeta_core::test_fixtures::FaultablePort::new(b.clone());
+    let ports: Vec<(Arc<dyn Port>, Arc<FileSource>)> = vec![(port.clone(), a), (port2.clone(), b)];
+    (Arc::new(node_over(dir, ports, None).await), port, port2)
+}
+
+/// A watch still failed at the bound ends the decoder it placed on another source that
+/// failed with that source's own fault: off its list and out of the history, so the
+/// source's heal does not relaunch it, while an operator's job that failed beside it
+/// comes back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_watch_past_its_bound_ends_a_failed_decoder_it_placed_so_the_heal_leaves_it() {
+    let _one = SERIAL.lock().await;
+    zeta_core::node::watch::test_timing(0, 0);
+    let bound = Bound::set(HOUR_MS);
+    let dir = tempfile::tempdir().unwrap();
+    let (node, port, port2) = faultable_both(dir.path()).await;
+    let (watch, job) = watch_decoding_on_rx2(&node).await;
+    let hand = hand_demod_on_rx2(&node, record(&node, &job).unwrap().tuning).await;
+    fail_the_watch(&node, &port, &watch).await;
+    port2.set_fault(Some("device unplugged".into()));
+    let failed = Some(JobState::Failed {
+        reason: "source rx2: device unplugged".into(),
+    });
+    until("both jobs on rx2 fail", Duration::from_secs(10), || {
+        state(&node, &job) == failed && state(&node, &hand) == failed
+    })
+    .await;
+    // Within the bound the failed decoder stays the watch's.
+    assert!(
+        decoding(&node, &watch)
+            .iter()
+            .any(|d| d["job"] == job.0.as_str()),
+        "{:?}",
+        node.job_context(&watch)
+    );
+
+    bound.to(1);
+    until("the decoder is ended", Duration::from_secs(15), || {
+        decoding(&node, &watch).is_empty() && record(&node, &job).is_none()
+    })
+    .await;
+    port2.heal();
+    until(
+        "the operator's job comes back",
+        Duration::from_secs(15),
+        || state(&node, &hand) == Some(JobState::Running),
+    )
+    .await;
+    until("the recovery is over", Duration::from_secs(10), || {
+        node.debug_fault_episode(&rx2()).is_none()
+    })
+    .await;
+    assert_eq!(record(&node, &job), None);
+    assert!(
+        node.lease_holders(&rx2()).iter().all(|(j, _)| *j != job),
+        "{:?}",
+        node.lease_holders(&rx2())
+    );
+    assert!(matches!(
+        state(&node, &watch),
+        Some(JobState::Failed { .. })
+    ));
+    node.job_stop(&hand).await.unwrap();
+}
+
+/// A node over a faultable `rx` alone, `rx2` absent.
+async fn faultable_alone(dir: &Path) -> Arc<Node> {
+    let a = file_source("rx", &fixtures().pocsag);
+    let port = zeta_core::test_fixtures::FaultablePort::new(a.clone());
+    Arc::new(node_over(dir, vec![(port as Arc<dyn Port>, a)], None).await)
+}
+
+/// A restart past the bound with the decoder's source absent (the decoder not resumed)
+/// ends it all the same: off the watch's list and out of the history, so the next start
+/// with the source back does not resume it with no watch to stop it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_restart_past_the_bound_ends_a_decoder_not_resumed() {
+    let _one = SERIAL.lock().await;
+    zeta_core::node::watch::test_timing(0, 0);
+    let _bound = Bound::set(HOUR_MS);
+    let dir = tempfile::tempdir().unwrap();
+    let (node, port) = faultable_and_free(dir.path()).await;
+    let (watch, job) = watch_decoding_on_rx2(&node).await;
+    fail_the_watch(&node, &port, &watch).await;
+    // The failure as a node that failed it two hours ago and restarted since reads it.
+    let mut w = node.job_context(&watch).unwrap()["watch"].clone();
+    let at = w["failed_ns"].as_u64().expect("the failure is recorded");
+    w["failed_ns"] = (at - 2 * HOUR_MS * 1_000_000).into();
+    node.job_context_merge(&watch, serde_json::json!({ "watch": w }))
+        .unwrap();
+    node.begin_shutdown();
+    until("the decoder lets rx2 go", Duration::from_secs(10), || {
+        node.lease_holders(&rx2()).is_empty()
+    })
+    .await;
+    drop(node);
+
+    let node = faultable_alone(dir.path()).await;
+    until("the decoder is ended", Duration::from_secs(15), || {
+        decoding(&node, &watch).is_empty() && record(&node, &job).is_none()
+    })
+    .await;
+    let file = dir
+        .path()
+        .join("state/jobs")
+        .join(format!("{}.json", job.0));
+    assert!(!file.exists(), "{}", file.display());
+    node.begin_shutdown();
+    drop(node);
+
+    let (node, _port) = faultable_and_free(dir.path()).await;
+    assert_eq!(record(&node, &job), None);
+    assert!(node.lease_holders(&rx2()).is_empty());
+    assert!(matches!(
+        state(&node, &watch),
+        Some(JobState::Failed { .. })
+    ));
+}
+
 /// A node over the FSK fixture with the quick rows: every identify ends unknown.
 async fn fsk_node(dir: &Path) -> Arc<Node> {
     let src = file_source("rx", &fixtures().fsk);
