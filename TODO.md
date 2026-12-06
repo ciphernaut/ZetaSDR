@@ -559,10 +559,6 @@ From the operator, 2026-11-17: "auto start fm decode and transcribe job on new a
 
 The node-level station (`station set/get/clear`) shipped in plan 19.1. What is left is a source of truth for it: the B210 carries a GPSDO option whose UHD sensors (`gps_locked`, `gps_gpgga`, `gps_time`) are reachable through SoapySDR's sensor API from the worker. Wanted: `source_list` shows `gps` (`locked`, `lat`, `lon`, `alt_m`, `satellites`) for a source that has one, and `station set --from-source ID` takes a locked fix as the station (marked as from GPS; hand-set wins over an unlocked fix, a locked fix updates a position marked as from GPS); the clock discipline is under "Time, trunking, span".
 
-## Bug: a decoder the watch placed on another free source keeps running if the watch never recovers
-
-Found in plan 20's reviews. With `decode_on: free` the watch puts a decoder on a second source; when the watch's own source faults and the watch fails, its decoders are left to fail on their own (plan 20 spec 4.7), but a decoder on a healthy other source keeps running with nothing to stop it, and recovery re-adopts it only if the watch heals. Decide whether a watch that stays failed (the fault outlasting some bound) stops the decoders it placed elsewhere.
-
 ## Worker: `heal_settled` clears a later fault unseen
 
 Found in the review of 7e5bfc8. `heal_settled` clears whatever fault is held, so a further crash and hello inside the gap between `wait_ended` and the call is cleared without its jobs having been seen. A generation on the held fault would close it. It needs a sub-second respawn, so it is not reachable on real hardware today.

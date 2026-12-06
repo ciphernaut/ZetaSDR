@@ -1724,6 +1724,12 @@ async fn a_job_stop_during_the_watchs_graph_put_stops_it_and_its_decoders() {
     })
     .await;
     assert_eq!(state(&node, &watch), Some(JobState::Stopped));
+    // The stopped watch no longer lists it, as a teardown leaves the list.
+    assert!(
+        decoding(&node, &watch).is_empty(),
+        "{:?}",
+        node.job_context(&watch)
+    );
     stop_all(&node).await;
 }
 
@@ -3030,6 +3036,227 @@ async fn a_watch_whose_port_faults_leaves_its_decoders_to_fail_on_their_own() {
         node.lease_holders(&rx()).is_empty()
     })
     .await;
+}
+
+/// An hour in milliseconds: a bound the tests' waits never reach.
+const HOUR_MS: u64 = 3_600_000;
+
+/// Sets the failed watch's bound (`test_failed_bound_ms`) while it lives; dropped, a
+/// test that panicked included, the constant is restored.
+struct Bound;
+
+impl Bound {
+    fn set(ms: u64) -> Bound {
+        zeta_core::node::watch::test_failed_bound_ms(ms);
+        Bound
+    }
+
+    /// The bound from now on.
+    fn to(&self, ms: u64) {
+        zeta_core::node::watch::test_failed_bound_ms(ms);
+    }
+}
+
+impl Drop for Bound {
+    fn drop(&mut self) {
+        zeta_core::node::watch::test_failed_bound_ms(0);
+    }
+}
+
+fn rx2() -> SourceId {
+    SourceId("rx2".into())
+}
+
+/// A node over a faultable `rx` and a plain, untunable `rx2`, both of the page.
+async fn faultable_and_free(
+    dir: &Path,
+) -> (Arc<Node>, Arc<zeta_core::test_fixtures::FaultablePort>) {
+    let a = file_source("rx", &fixtures().pocsag);
+    let port = zeta_core::test_fixtures::FaultablePort::new(a.clone());
+    let b = file_source_with("rx2", &fixtures().pocsag, false);
+    let ports: Vec<(Arc<dyn Port>, Arc<FileSource>)> = vec![(port.clone(), a), (b.clone(), b)];
+    (Arc::new(node_over(dir, ports, None).await), port)
+}
+
+/// Start a watch on `rx` that places its decoder on `rx2`: the watch's id and the
+/// decoder's, once it is kept there.
+async fn watch_decoding_on_rx2(node: &Arc<Node>) -> (JobId, JobId) {
+    let params = serde_json::json!({"decode_on": "free", "prefer": ["rx2"],
+        "gone_ms": READOPT_GONE_MS});
+    let watch = start_watch(node, params).await;
+    let events = Events::of(node, &watch);
+    let job = decoded(node, &events, &watch).await;
+    assert_eq!(record(node, &job).unwrap().source, rx2());
+    (watch, job)
+}
+
+/// An operator's `fm_demod` on `rx2` at `tuning`.
+async fn hand_demod_on_rx2(node: &Node, tuning: Tuning) -> JobId {
+    let op = Op::JobStart {
+        kind: JobKind::FmDemod,
+        source: rx2(),
+        center_hz: tuning.center_hz,
+        bandwidth_hz: tuning.bandwidth_hz,
+        deviation_hz: None,
+        sideband: None,
+        dwell_ms: None,
+        average: None,
+        bits: None,
+        method: None,
+        bin_hz: None,
+        audio_policy: None,
+        speech_level: None,
+        dwell_scale: None,
+        elastic: false,
+        replace: vec![],
+        handler: None,
+        needs: vec![],
+        beside: None,
+        choose: None,
+    };
+    match node.apply(op).await {
+        Ok(OpResult::Job(j)) => j,
+        r => panic!("job_start: {r:?}"),
+    }
+}
+
+/// Fault `port` and wait for `watch` to fail with it.
+async fn fail_the_watch(
+    node: &Node,
+    port: &zeta_core::test_fixtures::FaultablePort,
+    watch: &JobId,
+) {
+    port.set_fault(Some("device unplugged".into()));
+    until("the watch fails", Duration::from_secs(10), || {
+        matches!(state(node, watch), Some(JobState::Failed { .. }))
+    })
+    .await;
+    assert_eq!(
+        state(node, watch),
+        Some(JobState::Failed {
+            reason: "source rx: device unplugged".into()
+        })
+    );
+}
+
+/// A watch whose own source faults and stays failed past the bound stops the decoder it
+/// placed on another source, `stopped` with a note naming the watch, and leaves an
+/// operator's job on the same band alone. Within the bound the decoder runs on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_watch_that_stays_failed_stops_the_decoder_it_placed_on_another_source() {
+    let _one = SERIAL.lock().await;
+    zeta_core::node::watch::test_timing(0, 0);
+    let bound = Bound::set(HOUR_MS);
+    let dir = tempfile::tempdir().unwrap();
+    let (node, port) = faultable_and_free(dir.path()).await;
+    let (watch, job) = watch_decoding_on_rx2(&node).await;
+    let hand = hand_demod_on_rx2(&node, record(&node, &job).unwrap().tuning).await;
+    fail_the_watch(&node, &port, &watch).await;
+    // Within the bound: the decoder on the healthy source runs on, still the watch's.
+    assert_eq!(state(&node, &job), Some(JobState::Running));
+    assert!(
+        decoding(&node, &watch)
+            .iter()
+            .any(|d| d["job"] == job.0.as_str()),
+        "{:?}",
+        node.job_context(&watch)
+    );
+
+    bound.to(1);
+    until("the decoder is stopped", Duration::from_secs(15), || {
+        state(&node, &job) == Some(JobState::Stopped)
+    })
+    .await;
+    let ctx = node.job_context(&job).unwrap();
+    assert_eq!(ctx["note"], format!("watch {} failed", watch.0), "{ctx}");
+    assert!(
+        decoding(&node, &watch).is_empty(),
+        "{:?}",
+        node.job_context(&watch)
+    );
+    assert_eq!(state(&node, &hand), Some(JobState::Running));
+    assert!(matches!(
+        state(&node, &watch),
+        Some(JobState::Failed { .. })
+    ));
+    node.job_stop(&hand).await.unwrap();
+}
+
+/// A node restarted while the watch is failed counts the bound from the watch's recorded
+/// failure, not from the restart: a failure older than the bound stops the resumed
+/// decoder at once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_restart_counts_the_bound_from_the_watchs_failure() {
+    let _one = SERIAL.lock().await;
+    zeta_core::node::watch::test_timing(0, 0);
+    let _bound = Bound::set(HOUR_MS);
+    let dir = tempfile::tempdir().unwrap();
+    let (node, port) = faultable_and_free(dir.path()).await;
+    let (watch, job) = watch_decoding_on_rx2(&node).await;
+    fail_the_watch(&node, &port, &watch).await;
+    // The failure as a node that failed it two hours ago and restarted since reads it.
+    let mut w = node.job_context(&watch).unwrap()["watch"].clone();
+    let at = w["failed_ns"].as_u64().expect("the failure is recorded");
+    w["failed_ns"] = (at - 2 * HOUR_MS * 1_000_000).into();
+    node.job_context_merge(&watch, serde_json::json!({ "watch": w }))
+        .unwrap();
+    node.begin_shutdown();
+    until("the decoder lets rx2 go", Duration::from_secs(10), || {
+        node.lease_holders(&rx2()).is_empty()
+    })
+    .await;
+    drop(node);
+
+    let (node, _port) = faultable_and_free(dir.path()).await;
+    assert!(matches!(
+        state(&node, &watch),
+        Some(JobState::Failed { .. })
+    ));
+    until(
+        "the resumed decoder is stopped",
+        Duration::from_secs(15),
+        || state(&node, &job) == Some(JobState::Stopped),
+    )
+    .await;
+    let ctx = node.job_context(&job).unwrap();
+    assert_eq!(ctx["note"], format!("watch {} failed", watch.0), "{ctx}");
+    assert!(
+        decoding(&node, &watch).is_empty(),
+        "{:?}",
+        node.job_context(&watch)
+    );
+}
+
+/// A watch whose source heals within the bound re-adopts the decoder it placed on another
+/// source, and the bound of the failure it recovered from stops nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_watch_healed_within_the_bound_keeps_its_decoder_on_another_source() {
+    let _one = SERIAL.lock().await;
+    zeta_core::node::watch::test_timing(0, 0);
+    let bound = Bound::set(HOUR_MS);
+    let dir = tempfile::tempdir().unwrap();
+    let (node, port) = faultable_and_free(dir.path()).await;
+    let (watch, job) = watch_decoding_on_rx2(&node).await;
+    fail_the_watch(&node, &port, &watch).await;
+    port.heal();
+    until("the watch runs again", Duration::from_secs(10), || {
+        state(&node, &watch) == Some(JobState::Running)
+    })
+    .await;
+    bound.to(1);
+    // Past the re-adopted decoder's confirmation, and several of the bound's checks (one a
+    // second).
+    tokio::time::sleep(Duration::from_millis(READOPT_GONE_MS + 3_000)).await;
+    assert_eq!(state(&node, &job), Some(JobState::Running));
+    assert!(
+        decoding(&node, &watch)
+            .iter()
+            .any(|d| d["job"] == job.0.as_str()),
+        "{:?}",
+        node.job_context(&watch)
+    );
+    node.job_stop(&watch).await.unwrap();
+    assert_eq!(state(&node, &job), Some(JobState::Stopped));
 }
 
 /// A node over the FSK fixture with the quick rows: every identify ends unknown.

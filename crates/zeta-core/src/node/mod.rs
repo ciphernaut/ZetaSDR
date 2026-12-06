@@ -1980,6 +1980,8 @@ impl Node {
             let mut jobs = node.inner.jobs.lock().unwrap();
             node.inner.prune_history(&mut jobs);
         }
+        // A watch left failed by its source's fault keeps counting its bound from then.
+        node.inner.bound_failed_watches();
         // The resume is done: the heal watchers start now, so a heal reported during
         // `open` (its counter changed meanwhile) is recovered after the resume, not
         // beside it. A port added later is watched from its `add_port`.

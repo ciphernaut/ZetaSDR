@@ -8,13 +8,17 @@
 //! `replace` or a failure (a stage's, the loop's, a panic of the loop included). A
 //! `graph_put` restart or a node restart re-adopts the decoders from the persisted
 //! context instead: those whose job no longer runs are dropped, those whose signal does
-//! not reappear within the detector's `gone_ms` are stopped. Only events in the decoder
-//! row's own `protocol` count against its silence (a frame row's `timing` and forwarded
-//! `bits` flow on noise). An unknown signal is tried again after [`RETRY_MS`] while it
-//! persists, at most [`RETRY_MAX`] times, each identify run's rows dwelling longer
-//! ([`IDENTIFY_DWELL_SCALES`]: 1, 3, then 6 times their own `identify.dwell_ms`). The
-//! watch runs one identify at a time, so while a long one dwells no other signal is
-//! identified or started. With `on_unknown: capture` its bursts are
+//! not reappear within the detector's `gone_ms` are stopped. A fault of the watch's own
+//! source fails it and leaves its decoders for the node's recovery of the source to
+//! relaunch and the next run to re-adopt; a watch still failed [`FAILED_BOUND`] after the
+//! fault (`job_context.watch.failed_ns`, counted across a node restart) stops those it
+//! placed on other sources, each `stopped` with the note `watch <id> failed`. Only events
+//! in the decoder row's own `protocol` count against its silence (a frame row's `timing`
+//! and forwarded `bits` flow on noise). An unknown signal is tried again after
+//! [`RETRY_MS`] while it persists, at most [`RETRY_MAX`] times, each identify run's rows
+//! dwelling longer ([`IDENTIFY_DWELL_SCALES`]: 1, 3, then 6 times their own
+//! `identify.dwell_ms`). The watch runs one identify at a time, so while a long one
+//! dwells no other signal is identified or started. With `on_unknown: capture` its bursts are
 //! captured once per run by an owned `capture` child (see [`capture`]), unless identify
 //! named a learned signature for it (summary `learned <name> at <MHz>: ...`).
 //!
@@ -119,6 +123,12 @@ pub const RETRY_MAX: u32 = 3;
 /// How long a decoder whose signal has gone may stay silent (no event) before it is
 /// stopped as `lost`, unless the `detect` node sets `hold_ms`.
 pub const SILENCE_MS: u64 = WATCH_HOLD_MS_DEFAULT;
+/// How long a watch failed by a fault of its own source may stay failed before the
+/// decoders it placed on other sources (`decode_on: free`) are stopped: a heal within it
+/// re-adopts them, and past it they would run on with nothing to stop them.
+pub const FAILED_BOUND: Duration = Duration::from_secs(600);
+/// How often a failed watch's bound is looked at while it counts.
+const FAILED_BOUND_TICK: Duration = Duration::from_secs(1);
 /// A row fits a signal whose measured width lies within these multiples of the row's
 /// `band.bandwidth_hz` (the scoring's width term).
 pub const WIDTH_FIT: (f64, f64) = (0.5, 1.5);
@@ -225,6 +235,29 @@ pub fn test_timing(retry_ms: u64, silence_ms: u64) {
     use std::sync::atomic::Ordering;
     RETRY_OVERRIDE_MS.store(retry_ms, Ordering::SeqCst);
     SILENCE_OVERRIDE_MS.store(silence_ms, Ordering::SeqCst);
+}
+
+#[cfg(feature = "test-fixtures")]
+static FAILED_BOUND_OVERRIDE_MS: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+
+/// Tests only: use `ms` for [`FAILED_BOUND`] in every watch of the process from now on,
+/// a bound already counting included (0 restores the constant).
+#[cfg(feature = "test-fixtures")]
+pub fn test_failed_bound_ms(ms: u64) {
+    FAILED_BOUND_OVERRIDE_MS.store(ms, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// [`FAILED_BOUND`], or the tests' override.
+fn failed_bound() -> Duration {
+    #[cfg(feature = "test-fixtures")]
+    {
+        let v = FAILED_BOUND_OVERRIDE_MS.load(std::sync::atomic::Ordering::SeqCst);
+        if v > 0 {
+            return Duration::from_millis(v);
+        }
+    }
+    FAILED_BOUND
 }
 
 fn retry_ms() -> u64 {
@@ -1280,6 +1313,9 @@ struct State {
     /// Set until [`watch_loop`]'s exit path has run: any other end of the state (a panic
     /// unwinding the loop) tears down what it started from a task the drop spawns.
     guard: Option<Guard>,
+    /// When a fault of the watch's own source ended the run, its decoders kept for the
+    /// recovery (persisted `watch.failed_ns`, from which [`FAILED_BOUND`] counts).
+    failed_ns: Option<u64>,
 }
 
 /// What [`State`]'s drop needs to tear down without the loop.
@@ -1380,7 +1416,7 @@ impl Decoding {
 
 impl State {
     fn context(&self) -> serde_json::Value {
-        serde_json::json!({"watch": {
+        let mut c = serde_json::json!({"watch": {
             "signals": self.signals,
             "decoding": self.decoding,
             "choosing": self.choosing,
@@ -1400,7 +1436,11 @@ impl State {
                 "waiting": self.signals.iter().filter(|s| s.waiting).count(),
                 "choosing": self.choosing.len(),
             },
-        }})
+        }});
+        if let Some(at) = self.failed_ns {
+            c["watch"]["failed_ns"] = at.into();
+        }
+        c
     }
 
     /// Whether every decoder slot is taken: a signal being tried with nothing kept holds
@@ -2760,17 +2800,130 @@ impl Inner {
     /// Stop the decoders a watch's run kept for its next run (`job_context.watch.decoding`)
     /// when that run will not come: a stop took the watch during its `graph_put` restart
     /// after the last run had kept them, and the relaunch was refused. A `job_stop` of a
-    /// running watch tears them down the same way. A job of any other kind is left alone.
+    /// running watch tears them down the same way. The list is emptied first, as a
+    /// teardown leaves it. A job of any other kind is left alone.
     pub(super) async fn drop_kept(&self, id: &JobId) {
-        let rec = match self.jobs.lock().unwrap().get(id) {
-            Some(e) if e.record.kind == JobKind::Watch.name() => e.record.clone(),
-            _ => return,
-        };
-        for d in Seed::of(&rec).adopt {
+        for d in self.take_kept(id, |_| true, |_, _, _| true) {
             for (job, _) in d.teardown() {
                 let _ = self.stop(&job).await;
                 self.verdicts.lock().unwrap().remove(&job);
             }
+        }
+    }
+
+    /// Stop the decoders the watch `id` kept on other sources than its own that still
+    /// run, once it has stayed failed for [`FAILED_BOUND`] since `failed_ns` (see
+    /// [`stop_stranded`]): each `stopped`, with the context note `watch <id> failed`, and
+    /// taken off its `watch.decoding` first. Nothing when the watch ran again since (it
+    /// is not `Failed`, or failed again later): that run re-adopted them. Those on the
+    /// watch's own source failed with the fault, and stay listed for the recovery.
+    pub(super) async fn drop_stranded(&self, id: &JobId, failed_ns: u64) {
+        let taken = self.take_kept(
+            id,
+            |rec| {
+                matches!(rec.state, JobState::Failed { .. })
+                    && rec.context["watch"]["failed_ns"].as_u64() == Some(failed_ns)
+            },
+            |rec, d, jobs| {
+                d.source != rec.source
+                    && jobs
+                        .get(&d.job)
+                        .is_some_and(|e| e.record.state == JobState::Running && e.cancel.is_some())
+            },
+        );
+        if taken.is_empty() {
+            return;
+        }
+        let note = serde_json::json!({"note": format!("watch {} failed", id.0)});
+        let mut stopped = Vec::new();
+        for d in taken {
+            for (job, _) in d.teardown() {
+                if self.runs(&job) {
+                    let _ = self.context_merge(&job, note.clone());
+                    stopped.push(job.0.clone());
+                }
+                let _ = self.stop(&job).await;
+                self.verdicts.lock().unwrap().remove(&job);
+            }
+        }
+        if !stopped.is_empty() {
+            eprintln!(
+                "zeta: watch {}: failed for over {} s: stopped job {}",
+                id.0,
+                failed_bound().as_secs(),
+                stopped.join(",")
+            );
+        }
+    }
+
+    /// Take off the watch `id`'s `job_context.watch.decoding` (under the jobs lock, and
+    /// persisted) the decoders `pick` chooses, given the watch's record and the node's
+    /// jobs, when `guard` holds for that record; returns them for the caller to stop.
+    /// Nothing for a job of any other kind. An entry that does not read as a decoder
+    /// stays listed.
+    fn take_kept(
+        &self,
+        id: &JobId,
+        guard: impl Fn(&JobRecord) -> bool,
+        pick: impl Fn(&JobRecord, &Decoding, &HashMap<JobId, super::JobEntry>) -> bool,
+    ) -> Vec<Decoding> {
+        let mut jobs = self.jobs.lock().unwrap();
+        let Some(rec) = jobs.get(id).map(|e| &e.record) else {
+            return Vec::new();
+        };
+        if rec.kind != JobKind::Watch.name() || !guard(rec) {
+            return Vec::new();
+        }
+        let listed = rec.context["watch"]["decoding"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        let (mut taken, mut kept) = (Vec::new(), Vec::new());
+        for v in listed {
+            match serde_json::from_value::<Decoding>(v.clone()) {
+                Ok(d) if pick(rec, &d, &jobs) => taken.push(d),
+                _ => kept.push(v),
+            }
+        }
+        if taken.is_empty() {
+            return taken;
+        }
+        let e = jobs.get_mut(id).expect("looked up above");
+        let w = &mut e.record.context["watch"];
+        if w["cap"].is_object() {
+            w["cap"]["decoding"] = kept.len().into();
+        }
+        w["decoding"] = kept.into();
+        if let Err(err) = super::persist::persist(&self.jobs_dir, &e.record) {
+            self.persist_errors
+                .lock()
+                .unwrap()
+                .push(format!("job {}: {err}", id.0));
+        }
+        taken
+    }
+
+    /// At [`Node::open`]: for every watch a fault of its own source left failed with
+    /// decoders on other sources, count its [`FAILED_BOUND`] from its recorded
+    /// `watch.failed_ns` ([`stop_stranded`]), not from the restart.
+    pub(super) fn bound_failed_watches(self: &Arc<Self>) {
+        let failed: Vec<(JobId, u64)> = self
+            .jobs
+            .lock()
+            .unwrap()
+            .values()
+            .map(|e| &e.record)
+            .filter(|rec| {
+                rec.kind == JobKind::Watch.name() && matches!(rec.state, JobState::Failed { .. })
+            })
+            .filter_map(|rec| {
+                let at = rec.context["watch"]["failed_ns"].as_u64()?;
+                let elsewhere = Seed::of(rec).adopt.iter().any(|d| d.source != rec.source);
+                elsewhere.then(|| (rec.id.clone(), at))
+            })
+            .collect();
+        for (id, at) in failed {
+            tokio::spawn(stop_stranded(self.clone(), id, at));
         }
     }
 }
@@ -2800,6 +2953,7 @@ pub(super) async fn watch_loop(inner: Arc<Inner>, mut r: Run) -> Result<(), Stag
             inner: inner.clone(),
             port: r.port.clone(),
         }),
+        failed_ns: None,
     };
     let result = run(&inner, &mut r, &mut w).await;
     w.guard = None;
@@ -2812,12 +2966,18 @@ pub(super) async fn watch_loop(inner: Arc<Inner>, mut r: Run) -> Result<(), Stag
     // restart keeps the decoders for the next run. A fault of the watch's port leaves
     // the decoders to fail on their own (those in the capture fail with the same fault),
     // for the node's recovery of the source to relaunch and the next run to re-adopt;
-    // stopping them would mark them `Stopped`, which recovery never relaunches. Any other
-    // end (`job_stop`, a `replace`, a failure of the loop or of a stage) tears down all
-    // the run started.
+    // stopping them would mark them `Stopped`, which recovery never relaunches. The
+    // fault's time is kept with them: those on other sources are stopped if the watch is
+    // still failed [`FAILED_BOUND`] after it ([`stop_stranded`]). Any other end
+    // (`job_stop`, a `replace`, a failure of the loop or of a stage) tears down all the
+    // run started.
     let shutdown = inner.shutdown.is_cancelled();
     let port_faulted = r.port.fault().is_some();
-    let teardown = !shutdown && !inner.restarting(&r.id) && !port_faulted;
+    let restarting = inner.restarting(&r.id);
+    let teardown = !shutdown && !restarting && !port_faulted;
+    if !shutdown && !restarting && port_faulted {
+        w.failed_ns = Some(now().0);
+    }
     let (current, pending, captures) = match shutdown {
         true => (None, None, Vec::new()),
         false => (
@@ -2848,7 +3008,31 @@ pub(super) async fn watch_loop(inner: Arc<Inner>, mut r: Run) -> Result<(), Stag
         w.cooled.clear();
     }
     inner.watch_save(&r, &w);
+    if let Some(at) = w.failed_ns
+        && w.decoding.iter().any(|d| d.source != r.prov.source)
+    {
+        tokio::spawn(stop_stranded(inner.clone(), r.id.clone(), at));
+    }
     result
+}
+
+/// Once the watch `id`, failed by a fault of its own source at `failed_ns` (wall-clock
+/// ns, its persisted `watch.failed_ns`), has stayed failed for [`FAILED_BOUND`], stop
+/// the decoders it kept on other sources ([`Inner::drop_stranded`]). The bound is read
+/// again each [`FAILED_BOUND_TICK`]; the node's shutdown ends the wait.
+pub(super) async fn stop_stranded(inner: Arc<Inner>, id: JobId, failed_ns: u64) {
+    loop {
+        let since = Duration::from_nanos(now().0.saturating_sub(failed_ns));
+        let left = failed_bound().saturating_sub(since);
+        if left.is_zero() {
+            break;
+        }
+        tokio::select! {
+            _ = inner.shutdown.cancelled() => return,
+            _ = tokio::time::sleep(left.min(FAILED_BOUND_TICK)) => {}
+        }
+    }
+    inner.drop_stranded(&id, failed_ns).await;
 }
 
 /// The loop proper; returns on cancellation or a fault.
@@ -4480,6 +4664,7 @@ mod tests {
             capturing: Vec::new(),
             captured: Vec::new(),
             guard: None,
+            failed_ns: None,
         };
         assert!(cooled_overlaps(&w, 148_605_000, 13_000, 99));
         assert!(
