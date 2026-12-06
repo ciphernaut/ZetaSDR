@@ -438,8 +438,13 @@ struct Calls {
 impl Calls {
     /// A vocoder for a clear call on `voice`, or why there is none.
     fn start(&mut self, voice: usize, prov: &Provenance) -> Voice {
-        let Some(program) = self.lookup.find(&self.ctx, PROTOCOL) else {
-            return Voice::Silent(Silent::NoVocoder);
+        let program = match self.lookup.find(&self.ctx, PROTOCOL) {
+            Ok(Some(program)) => program,
+            Ok(None) => return Voice::Silent(Silent::NoVocoder),
+            Err(e) => {
+                self.ctx.note(serde_json::json!({PROTOCOL: {"vocoder": e}}));
+                return Voice::Silent(Silent::VocoderFailed);
+            }
         };
         let spec = VocoderSpec {
             name: ZETA_MBE,

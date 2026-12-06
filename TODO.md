@@ -479,7 +479,6 @@ Plan 38 left these. Each new protocol is a framing module and a row on plan 38's
   - every P25 event's span is one LDU, closing and channel events included;
   - a P25 terminator 360 to 540 ms after the call's last unit closes the call at the terminator's time;
   - a new sample rate drops the P25 and DMR receivers without a flush;
-  - `ProgramLookup::find` reports a required handler's error as `no_vocoder`;
   - the P25 stage has no test of a private call or an emergency call (clear to encrypted and back are tested);
   - with one timed DMR track a misread TC bit is still trusted (the slot could come from any one timed track);
   - the DMR 60 s noise test covers few flywheel reads for its cost; a front-end-free test of many random bursts would cover more;

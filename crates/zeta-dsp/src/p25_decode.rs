@@ -407,8 +407,15 @@ impl Calls {
 
     /// A vocoder for a clear call, or why there is none.
     fn start(&mut self, prov: &Provenance) -> Voice {
-        let Some(program) = self.lookup.find(&self.env.ctx, PROTOCOL) else {
-            return Voice::Silent(Silent::NoVocoder);
+        let program = match self.lookup.find(&self.env.ctx, PROTOCOL) {
+            Ok(Some(program)) => program,
+            Ok(None) => return Voice::Silent(Silent::NoVocoder),
+            Err(e) => {
+                self.env
+                    .ctx
+                    .note(serde_json::json!({PROTOCOL: {"vocoder": e}}));
+                return Voice::Silent(Silent::VocoderFailed);
+            }
         };
         let spec = VocoderSpec {
             name: ZETA_MBE,
@@ -1072,6 +1079,11 @@ mod tests {
     impl Harness {
         /// The stage running with `mbe` as its vocoder, its input queue `capacity` deep.
         fn start(mbe: &Mbe, capacity: usize) -> Self {
+            Self::start_row(mbe.row(), capacity)
+        }
+
+        /// As [`start`](Self::start), under `row`.
+        fn start_row(row: Arc<zeta_core::modes::ModeRow>, capacity: usize) -> Self {
             let bus = Arc::new(StreamBus::new(1024));
             let ev = bus.register(StreamKind::Event, prov());
             let au = bus.register(StreamKind::Audio, prov());
@@ -1081,7 +1093,7 @@ mod tests {
             let notes = Arc::new(Mutex::new(Vec::new()));
             let n = notes.clone();
             let ctx = StageContext::new(SourceId("s".into()))
-                .with_mode(mbe.row())
+                .with_mode(row)
                 .with_note(Arc::new(move |v| n.lock().unwrap().push(v)));
             let stage = tokio::spawn(async move {
                 P25DecodeStage::new()
@@ -1359,6 +1371,30 @@ mod tests {
         assert_eq!(notes.len(), 1, "once: {notes:?}");
         assert!(notes[0].contains("zeta-mbe"), "{notes:?}");
         assert!(notes[0].contains("tools/install-vocoders.sh"), "{notes:?}");
+    }
+
+    /// An operator's row that makes the vocoder required: a call says why, in the
+    /// vocoder's own error, not that the vocoder is absent.
+    #[tokio::test]
+    async fn a_required_vocoder_that_is_missing_is_reported_as_its_own_error() {
+        let mbe = Mbe::absent();
+        let mut row = (*mbe.row()).clone();
+        let Some(zeta_core::modes::Decoder::Graph { handlers, .. }) = &mut row.decoder else {
+            panic!("a graph row")
+        };
+        handlers[0].optional = false;
+        let mut h = Harness::start_row(Arc::new(row), 4096);
+        let (first, _) = two_calls();
+        h.send(&first, RATE);
+        let r = h.end(|h| h.events.len() >= 2).await;
+        assert!(r.is_ok(), "{r:?}");
+        for e in &h.events {
+            has(e, json!({"audio": false, "silent": "vocoder_failed"}));
+        }
+        let notes = h.vocoder_notes();
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(notes[0].contains("not found"), "{notes:?}");
+        assert!(!notes[0].contains("no_vocoder"), "{notes:?}");
     }
 
     #[tokio::test]

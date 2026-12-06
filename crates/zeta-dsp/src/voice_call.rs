@@ -57,12 +57,12 @@ pub struct ProgramLookup {
 }
 
 impl ProgramLookup {
-    /// The row's handler 0 ([`ZETA_MBE`] without a row), looked up now; when it is absent
-    /// and not noted yet, [`no_vocoder_note`] under `{<protocol>: {"vocoder": …}}`.
-    pub fn find(&mut self, ctx: &StageContext, protocol: &str) -> Option<PathBuf> {
-        let found = crate::vocoder::program(ctx, 0, ZETA_MBE, false)
-            .ok()
-            .flatten();
+    /// The row's handler 0 ([`ZETA_MBE`] without a row), looked up now. `Ok(None)` when it is
+    /// absent and optional; then, when not noted yet, [`no_vocoder_note`] goes under
+    /// `{<protocol>: {"vocoder": …}}`. A required handler that cannot be found or run is
+    /// the lookup's own error, for the caller to report as it is, not as an absent vocoder.
+    pub fn find(&mut self, ctx: &StageContext, protocol: &str) -> Result<Option<PathBuf>, String> {
+        let found = crate::vocoder::program(ctx, 0, ZETA_MBE, false)?;
         match &found {
             Some(_) => {
                 if std::mem::take(&mut self.said_missing) {
@@ -76,7 +76,7 @@ impl ProgramLookup {
             }
             None => {}
         }
-        found
+        Ok(found)
     }
 }
 
