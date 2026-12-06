@@ -20,11 +20,12 @@ use zeta_core::types::{
     Capabilities, Claim, Hz, SampleFormat, SourceId, StreamId, StreamKind, Timestamp,
 };
 
-/// A port fixed at `rate` around 100 MHz whose blocks the test sends by hand.
+/// A port at `rate` around 100 MHz whose blocks the test sends by hand; `retune`
+/// moves its capture as a tune would, without sending.
 struct FixedPort {
     id: SourceId,
     caps: Capabilities,
-    band: Tuning,
+    band: Mutex<Tuning>,
     tx: broadcast::Sender<IqBlock>,
 }
 
@@ -46,19 +47,33 @@ impl FixedPort {
                 depths: vec![],
                 sweep: None,
             },
-            band: Tuning {
+            band: Mutex::new(Tuning {
                 center_hz: Hz(100_000_000),
                 bandwidth_hz: Hz(rate),
-            },
+            }),
             tx: broadcast::channel(16).0,
         })
     }
 
+    fn band(&self) -> Tuning {
+        *self.band.lock().unwrap()
+    }
+
+    fn retune(&self, center_hz: u64) {
+        self.band.lock().unwrap().center_hz = Hz(center_hz);
+    }
+
+    /// Send a block of `n` samples of the port's capture now.
     fn send(&self, n: usize) {
+        self.send_of(self.band(), n);
+    }
+
+    /// Send a block of `n` samples stamped with `band`.
+    fn send_of(&self, band: Tuning, n: usize) {
         let _ = self.tx.send(IqBlock {
             t0: Timestamp(0),
-            sample_rate_hz: self.band.bandwidth_hz,
-            center_hz: self.band.center_hz,
+            sample_rate_hz: band.bandwidth_hz,
+            center_hz: band.center_hz,
             samples: vec![Complex::new(0.0, 0.0); n].into(),
         });
     }
@@ -73,10 +88,10 @@ impl Port for FixedPort {
         &self.caps
     }
     async fn tune(&self, _: Tuning) -> Result<Tuning, PortError> {
-        Ok(self.band)
+        Ok(self.band())
     }
     fn current(&self) -> Option<Tuning> {
-        Some(self.band)
+        Some(self.band())
     }
     fn subscribe(&self) -> IqReceiver {
         self.tx.subscribe()
@@ -182,7 +197,7 @@ async fn node_creates_a_bank_for_wide_sources_and_feeds_it() {
     const { assert!(48_000 < PFB_MIN_RATE_HZ) };
 
     let bank = node.bank(&wide.id).expect("a bank for the 4 Msps source");
-    assert_eq!(bank.band(), wide.band);
+    assert_eq!(bank.band(), wide.band());
     assert!(node.bank(&narrow.id).is_none(), "no bank below 2 Msps");
 
     // Wait for the feeders to subscribe, then send.
@@ -202,6 +217,45 @@ async fn node_creates_a_bank_for_wide_sources_and_feeds_it() {
     assert_eq!(factory.makes.load(Ordering::SeqCst), 1, "factory calls");
     assert!(Arc::ptr_eq(&bank, &node.bank(&wide.id).unwrap()));
     assert!(node.bank(&narrow.id).is_none());
+}
+
+/// A block the port sent before a retune and still queued behind it reaches the feed
+/// after the bank for the new capture is made: it is not fed, and that bank stays.
+#[tokio::test]
+async fn a_block_of_the_band_before_a_retune_leaves_the_new_capture_s_bank() {
+    let dir = tempfile::tempdir().unwrap();
+    let node = Node::open(cfg(dir.path()), StageRegistry::new(), vec![])
+        .await
+        .unwrap();
+    let factory = Arc::new(CountingFactory::default());
+    node.set_bank_factory(factory.clone());
+    let wide = FixedPort::new("wide", 4_000_000);
+    node.add_port(wide.clone()).unwrap();
+    until("feeders", || wide.tx.receiver_count() >= 2).await;
+    let old = wide.band();
+
+    // The capture moves; the bank for the new one is made before any block of it.
+    wide.retune(110_000_000);
+    node.set_bank_factory(factory.clone());
+    let bank = node.bank(&wide.id).expect("a bank for the new capture");
+    assert_eq!(bank.band(), wide.band());
+    let makes = factory.makes.load(Ordering::SeqCst);
+
+    wide.send_of(old, 1024);
+    wide.send(1024);
+    // The feed takes blocks in order: once one is pushed, the stale one went before it.
+    until("a push", || factory.pushes.load(Ordering::SeqCst) >= 1).await;
+    assert_eq!(
+        factory.pushes.load(Ordering::SeqCst),
+        1,
+        "the stale block is not fed"
+    );
+    assert_eq!(
+        factory.makes.load(Ordering::SeqCst),
+        makes,
+        "no bank remade"
+    );
+    assert!(Arc::ptr_eq(&bank, &node.bank(&wide.id).unwrap()));
 }
 
 /// Records the context it ran with, then waits for cancellation.
@@ -268,7 +322,7 @@ async fn stage_context_carries_source_and_bank() {
             edges: vec![],
         };
         let job = node
-            .job_start("rec", port.id.clone(), port.band, graph, None, false)
+            .job_start("rec", port.id.clone(), port.band(), graph, None, false)
             .await
             .unwrap();
         until("the stage to run", || seen.lock().unwrap().is_some()).await;

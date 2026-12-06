@@ -9,6 +9,9 @@
 - A channel within half a bin of the top edge of a capture with a channel bank came out of the
   bank's last bin, 20 to 40 dB down. It now reads the edge bin, which holds both edges of the
   capture, as a channel at the bottom edge already did. This affects captures of any rate.
+- A block of the old band still queued behind a retune no longer drops the new capture's channel
+  bank, so its jobs keep their bins. A `plan_start` that moves a capture under 2 Msps now takes
+  the bank it made for its channels.
 - The mix plays each input at its own time, held back by the spread of its arrivals, so a job
   whose audio comes in lumps (a DMR or P25 vocoder's) no longer cuts out, and an over that starts
   while another channel talks is heard whole from its start. `job_context.mix`

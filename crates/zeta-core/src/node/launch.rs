@@ -1779,7 +1779,7 @@ pub(super) async fn feed_bank(inner: Arc<Inner>, source: SourceId, mut rx: IqRec
             center_hz: block.center_hz,
             bandwidth_hz: block.sample_rate_hz,
         };
-        if let Some(bank) = inner.sync_bank(&source, band) {
+        if let Some(bank) = inner.feed_sync_bank(&source, band) {
             bank.push(&block);
         }
     }

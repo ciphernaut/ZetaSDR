@@ -1505,7 +1505,8 @@ impl Inner {
     /// `source`'s bank for the capture `band`: the kept one when it was made
     /// for that band, else a new one from the factory replacing it. Without a factory
     /// nothing is kept. See [`Inner::sync_bank_adding`]; this one never makes a bank
-    /// for a band under [`PFB_MIN_RATE_HZ`] (the feed calls it for every block).
+    /// for a band under [`PFB_MIN_RATE_HZ`] (the feed calls it, through
+    /// [`Inner::feed_sync_bank`], for every block).
     fn sync_bank(&self, source: &SourceId, band: Tuning) -> Option<Arc<dyn ChannelBank>> {
         self.sync_bank_adding(source, band, None)
     }
@@ -1523,16 +1524,47 @@ impl Inner {
         band: Tuning,
         adding: Option<usize>,
     ) -> Option<Arc<dyn ChannelBank>> {
+        self.sync_bank_moved(source, band, adding, None)
+    }
+
+    /// The bank a block of `band` from `source`'s feed goes to: as [`Inner::sync_bank`],
+    /// but a block stamped with another band than the port's capture now, while the
+    /// kept slot was made for that capture, goes to no bank and leaves the slot. Such a
+    /// block was sent before a retune and queued behind it; replacing the slot for it
+    /// would drop the bank the capture's jobs read, or a narrow capture's bank made
+    /// ahead of its channels (which the feed never makes again).
+    fn feed_sync_bank(&self, source: &SourceId, band: Tuning) -> Option<Arc<dyn ChannelBank>> {
+        // Read before the banks' lock is taken, so the ports' lock is never under it.
+        let capture = self
+            .ports
+            .read()
+            .unwrap()
+            .get(source)
+            .and_then(|p| p.current());
+        self.sync_bank_moved(source, band, None, capture.filter(|c| *c != band))
+    }
+
+    /// [`Inner::sync_bank_adding`], where `moved_to` is the port's capture when it is not
+    /// `band`: a slot kept for it is left, and no bank is given.
+    fn sync_bank_moved(
+        &self,
+        source: &SourceId,
+        band: Tuning,
+        adding: Option<usize>,
+        moved_to: Option<Tuning>,
+    ) -> Option<Arc<dyn ChannelBank>> {
         let wide = band.bandwidth_hz.0 >= PFB_MIN_RATE_HZ;
         // Counted before the banks' lock is taken, so the jobs' lock is never under it.
         let enough =
             !wide && adding.is_some_and(|n| n + self.channel_jobs(source) >= BANK_MIN_CHANNELS);
         let mut banks = self.banks.lock().unwrap();
-        if let Some(slot) = banks.get(source)
-            && slot.band == band
-            && (slot.bank.is_some() || !enough)
-        {
-            return slot.bank.clone();
+        if let Some(slot) = banks.get(source) {
+            if slot.band == band && (slot.bank.is_some() || !enough) {
+                return slot.bank.clone();
+            }
+            if moved_to.is_some_and(|c| c == slot.band) {
+                return None;
+            }
         }
         if self.leases.time_shared(source) {
             return None;

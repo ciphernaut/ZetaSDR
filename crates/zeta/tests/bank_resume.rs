@@ -206,6 +206,8 @@ async fn resumed_channels_take_the_bank_like_fresh_ones() {
         .unwrap();
     src.start();
     let before = zeta_dsp::lagged_frames_by_kind();
+    // A resumed job's context keeps the last node's note until its stage writes its
+    // own, so the bins taken are what tells every stage is on the bank.
     until(
         "every resumed job running on the bank",
         Duration::from_secs(2),
@@ -215,14 +217,10 @@ async fn resumed_channels_take_the_bank_like_fresh_ones() {
                 jobs.iter()
                     .any(|r| &r.id == id && r.state == JobState::Running)
                     && channel_note(&node, id) == bank_note()
-            })
+            }) && node.bank(&SourceId("cb".into())).map(|b| b.consumers()) == Some(CHANNELS)
         },
     )
     .await;
-    assert_eq!(
-        node.bank(&SourceId("cb".into())).map(|b| b.consumers()),
-        Some(CHANNELS)
-    );
     tokio::time::sleep(Duration::from_secs(3)).await;
     assert_eq!(lagged_since(&before), []);
 }
