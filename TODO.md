@@ -870,13 +870,14 @@ Each block takes a whole 2 MiB slot, so a B210's 10 ms blocks fill the 64 MiB ri
 Seen 2026-11-14 in full workspace runs with the host's load average between 20 and 30 (other builds running); each passed three single reruns, and none is near the code under change that day:
 - `modes_check::an_operator_parser_row_is_checked_over_the_framing_family`: `dnp3_link: fail: no event within 10000 ms`.
 - `mix::both_tones_are_heard_and_a_continuous_tone_has_no_gaps_at_100_ms_blocks` (`mix.rs:241`).
-- `zeta-dsp` `acars::tests::acarsdec_decodes_our_fixture`: the external decoder started, printed nothing and exited.
 
 Each waits a fixed time on a real-time source or an external program. Reproduce under load (`taskset -c 0,1` plus a busy loop on each CPU) before widening a margin.
 
 Checked 2026-12-06 (cleanup round 6), each test looped under `taskset -c 0,1` with a busy loop on each CPU, 40 runs: the parser-row check passed 40 of 40 (about 0.6 s a run; its 10 s is the row's own `within_ms`, which the test writes) and the mix test at 100 ms blocks passed 40 of 40. Neither reproduced, so both lines stay open and both tests are unchanged. The mix's playout was rebuilt after the failure was seen (plan 51, `50c3a104` to `24664b64`, 2026-12-06), so the mix line may already be fixed; the "no gaps" check measures frame spans (signal time), not wall time. Seen at a load average of 20 to 30, which two busy loops do not match.
 
-Seen again during plan 38 (2026-11-14 to 2026-11-16), each passing when re-run alone: `acars::tests::acarsdec_decodes_our_fixture`, `mix::both_tones_are_heard_and_a_continuous_tone_has_no_gaps_at_100_ms_blocks`, the composite video test `a_gap_in_the_input_time_keeps_the_lock_costs_a_field_and_counts` (`zeta-dsp/tests/composite.rs`), and the page scenario `job_row_two_lines` (it now waits for the row to be laid out before measuring, cleanup round 0).
+Seen again during plan 38 (2026-11-14 to 2026-11-16), each passing when re-run alone: `mix::both_tones_are_heard_and_a_continuous_tone_has_no_gaps_at_100_ms_blocks`, the composite video test `a_gap_in_the_input_time_keeps_the_lock_costs_a_field_and_counts` (`zeta-dsp/tests/composite.rs`), and the page scenario `job_row_two_lines` (it now waits for the row to be laid out before measuring, cleanup round 0).
+
+The ACARS oracle test (`acars::tests::acarsdec_decodes_our_fixture`) was fixed on 2026-11-29 by `6f59df00` (acarsdec is fed on a pipe until it writes the block, so its exit at the end of a file no longer races its decoder) and its failure message carries the program's stderr; it passed 60 of 60 under load on 2026-12-06 (cleanup round 6), so its lines are gone. The composite test `a_gap_in_the_input_time_keeps_the_lock_costs_a_field_and_counts` was checked 2026-12-06 with `--features test-fixtures` under `taskset -c 0,1`: 40 of 40 passed beside two busy loops (run beside a second loop set, so about four loops on the two CPUs) and 20 of 20 beside six; it did not reproduce, the test is unchanged and the line stays open (the failure was seen at a load average of 20 to 30).
 
 ## Test: the UI suite's shards against their deadline
 
