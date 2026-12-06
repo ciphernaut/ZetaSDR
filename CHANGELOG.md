@@ -56,6 +56,9 @@
 - The documentation is rewritten end to end: tutorials, how-tos, reference and concepts, with a
   glossary, concept diagrams and a lint. The operating guide's text for agents follows the same
   rules.
+- Compatibility: a client built before 0.3.0 refuses this node's `channel_plans` answer, its
+  `signature_*` answers and a modes answer holding a several-range row (new fields on strict
+  types).
 - Read the rollback barriers below before deploying over 0.2.0.
 
 ### Changes in detail
