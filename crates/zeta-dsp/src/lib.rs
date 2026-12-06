@@ -51,8 +51,6 @@ pub mod m20_frame;
 pub mod main_stream;
 pub mod measure;
 pub mod mix;
-// Unused until the mix plays its inputs through it (plan 51, Task 2).
-#[allow(dead_code)]
 mod mix_playout;
 pub mod nbfm;
 pub mod offline;

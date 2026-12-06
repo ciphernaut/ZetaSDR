@@ -12,6 +12,13 @@ use std::collections::VecDeque;
 use zeta_core::types::Span;
 
 /// The least delay, and an even input's.
+///
+/// 40 ms, measured 2026-11-01 on two `fm_demod`s over a realtime recording
+/// (`crates/zeta/tests/mix.rs`): idle, the worst `underruns` in a window was 0, and
+/// `max_demod_gap_ms` at most 101 at 100 ms blocks and 19 at 16 ms blocks. 0 ms also passed
+/// idle, and showed one window of 3 underruns under 3x CPU oversubscription where 40 ms
+/// showed none, so 40 is margin against tick quantisation and jitter, not a measured
+/// requirement. 60 and 80 were not run.
 pub(crate) const DELAY_FLOOR_NS: u64 = 40_000_000;
 /// The most delay a lumpy input is given.
 pub(crate) const DELAY_CEILING_NS: u64 = 600_000_000;
@@ -263,6 +270,7 @@ impl Playout {
         self.last = None;
     }
 
+    #[cfg(test)]
     pub(crate) fn is_empty(&self) -> bool {
         self.segments.is_empty()
     }

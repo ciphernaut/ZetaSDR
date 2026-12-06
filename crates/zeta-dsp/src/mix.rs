@@ -1,6 +1,18 @@
 //! The `mix` stage: the audio of the jobs a node lists, summed for listening.
+//!
+//! Each input plays at its own time, held back by what the input needs. A frame's samples
+//! are due at their span's time plus the input's base, the least time its audio took to
+//! reach the mix over the last 10 s, plus the input's delay: the spread of those times plus
+//! 20 ms, at least 40 ms and at most 600 ms. A lump is then played out over its own length,
+//! and the gap before the next is covered by what the last one still holds; an even input
+//! keeps 40 ms. The delay grows as soon as a frame shows a wider spread, and falls back only
+//! while the input is silent. Samples more than 200 ms overdue, or queued more than the delay
+//! plus 200 ms ahead (an input whose clock runs ahead of the node's), are dropped oldest first
+//! and counted in `dropped_ms`. A frame without a usable span plays as it comes, straight
+//! after the last one if that ended under 100 ms ago, and lists the input as `unclocked`.
+//! `job_context.mix` gives the `delay_ms` of each input above 40 ms.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -17,22 +29,11 @@ use zeta_core::stage::{Backend, MixInput, Stage, StageContext, StageError, Stage
 use zeta_core::stream::{Frame, Payload, StreamBus};
 use zeta_core::types::{Hz, JobId, Provenance, SourceId, StreamId, StreamKind, Timestamp};
 
+use crate::mix_playout::{DELAY_FLOOR_NS, Playout};
 use crate::{frame_span, note_lag};
 
 /// The stage's kind.
 pub const MIX_STAGE: &str = "mix";
-/// How long a burst's first samples wait before its queue feeds the sum, so block-sized
-/// delivery does not starve it.
-///
-/// 40 ms, measured 2026-11-01 on two `fm_demod`s over a realtime recording
-/// (`crates/zeta/tests/mix.rs`): idle, the worst `underruns` in a window was 0, and
-/// `max_demod_gap_ms` at most 101 at 100 ms blocks and 19 at 16 ms blocks. 0 ms also passed
-/// idle, and showed one window of 3 underruns under 3x CPU oversubscription where 40 ms
-/// showed none, so 40 is margin against tick quantisation and jitter, not a measured
-/// requirement. 60 and 80 were not run. Real hardware is to be read from `underruns` at the
-/// field host's acceptance. The ceiling is 80: 100 ms blocks + 80 ms + a 20 ms tick is the
-/// 200 ms cap.
-pub const PREBUFFER_MS: u64 = 40;
 
 /// The only audio format mixed.
 const RATE_HZ: u64 = 48_000;
@@ -42,13 +43,8 @@ const TICK_MS: u64 = 20;
 const TICK_SAMPLES: usize = 960;
 /// Ticks between polls of the node's list (500 ms).
 const POLL_TICKS: u64 = 25;
-/// The longest a queue may grow (200 ms): a fast radio clock loses samples rather than
-/// build delay.
-const QUEUE_CAP_SAMPLES: usize = 9_600;
 /// How long an input stays active after its last samples.
 const HANGOVER: Duration = Duration::from_millis(500);
-/// Samples this soon after a queue ran dry mean it starved, not that a burst ended.
-const UNDERRUN_WINDOW: Duration = Duration::from_millis(100);
 /// How far a frame's span may run from the wall clock before it re-anchors.
 const REANCHOR_NS: u64 = 100_000_000;
 /// How often the span clock takes the system clock again (see [`WallClock`]).
@@ -182,15 +178,10 @@ struct Mixed {
     muted: bool,
     /// The rate and channels that got this stream skipped.
     skipped: Option<(u64, u16)>,
-    queue: VecDeque<f32>,
-    /// When the queue starts or started feeding; `None` while idle.
-    feed_at: Option<Instant>,
-    /// When a feeding queue last ran dry, until the next samples.
-    dried_at: Option<Instant>,
+    /// The samples waiting for their time, and the counts of what was dropped or late.
+    playout: Playout,
     last_heard: Option<Instant>,
     active: bool,
-    dropped_samples: u64,
-    underruns: u64,
 }
 
 impl Mixed {
@@ -205,21 +196,15 @@ impl Mixed {
             absent: 0,
             muted: false,
             skipped: None,
-            queue: VecDeque::new(),
-            feed_at: None,
-            dried_at: None,
+            playout: Playout::new(RATE_HZ),
             last_heard: None,
             active: false,
-            dropped_samples: 0,
-            underruns: 0,
         }
     }
 
     /// Nothing queued and nothing owed: what a mute leaves.
     fn silence(&mut self) {
-        self.queue.clear();
-        self.feed_at = None;
-        self.dried_at = None;
+        self.playout.clear();
         self.last_heard = None;
         self.active = false;
     }
@@ -240,11 +225,16 @@ impl Mixed {
     }
 
     fn take(&mut self, frame: Frame, now: Instant, wall_ns: u64, last: &mut Option<Value>) {
+        let Frame {
+            provenance,
+            payload,
+            ..
+        } = frame;
         let Payload::Audio {
             sample_rate_hz,
             channels,
             samples,
-        } = frame.payload
+        } = payload
         else {
             return;
         };
@@ -258,7 +248,7 @@ impl Mixed {
         if self.muted || samples.is_empty() {
             return;
         }
-        self.queue.extend(samples.iter().copied());
+        self.playout.push(wall_ns, provenance.span, &samples);
         self.last_heard = Some(now);
         *last = Some(json!({
             "job": self.job.0,
@@ -268,46 +258,10 @@ impl Mixed {
         }));
     }
 
-    /// Lose the queue's oldest samples over the cap.
-    fn cap(&mut self) {
-        let over = self.queue.len().saturating_sub(QUEUE_CAP_SAMPLES);
-        if over > 0 {
-            self.queue.drain(..over);
-            self.dropped_samples += over as u64;
-        }
-    }
-
-    /// Add this tick's samples to `sum`, growing it to the longest contribution. A queue
-    /// that merely empties stays feeding: it has run dry when a tick finds nothing in it.
-    fn feed(&mut self, now: Instant, sum: &mut Vec<f32>) {
-        if self.feed_at.is_none() && !self.queue.is_empty() {
-            self.feed_at = Some(now + Duration::from_millis(PREBUFFER_MS));
-            if self
-                .dried_at
-                .take()
-                .is_some_and(|d| now - d < UNDERRUN_WINDOW)
-            {
-                self.underruns += 1;
-            }
-        }
-        if !self.feed_at.is_some_and(|at| now >= at) {
-            return;
-        }
-        if self.queue.is_empty() {
-            self.feed_at = None;
-            self.dried_at = Some(now);
-            return;
-        }
-        let n = self.queue.len().min(TICK_SAMPLES);
-        if sum.len() < n {
-            sum.resize(n, 0.0);
-        }
-        for (out, s) in sum.iter_mut().zip(self.queue.drain(..n)) {
-            // A non-finite sample would poison the sum for every other input.
-            if s.is_finite() {
-                *out += s;
-            }
-        }
+    /// Add the samples due by `wall_ns` to `sum`, growing it to the longest contribution.
+    /// The playout leaves a non-finite sample out of the sum.
+    fn feed(&mut self, wall_ns: u64, sum: &mut Vec<f32>) {
+        self.playout.take(wall_ns, TICK_SAMPLES, sum);
     }
 
     /// Active until the hangover after its last samples, and held through a relaunch: while
@@ -426,14 +380,27 @@ impl Mix {
                 })
             })
             .collect();
+        let mut unclocked: Vec<&str> = self
+            .inputs
+            .iter()
+            .filter(|i| i.playout.unclocked())
+            .map(|i| i.job.0.as_str())
+            .collect();
+        unclocked.sort_unstable();
+        let floor_ms = DELAY_FLOOR_NS / 1_000_000;
         json!({
             "inputs": self.inputs.len(),
             "active": active,
             "last": self.last,
             "muted": muted,
-            "dropped_ms": by_job(&|i| i.dropped_samples * 1000 / RATE_HZ),
+            "dropped_ms": by_job(&|i| i.playout.dropped_samples() * 1000 / RATE_HZ),
             "skipped": skipped,
-            "underruns": by_job(&|i| i.underruns),
+            "underruns": by_job(&|i| i.playout.underruns()),
+            "delay_ms": by_job(&|i| {
+                let d = i.playout.delay_ms();
+                if d > floor_ms { d } else { 0 }
+            }),
+            "unclocked": unclocked,
         })
     }
 }
@@ -547,8 +514,7 @@ impl Stage for MixStage {
             let mut sum: Vec<f32> = Vec::new();
             for input in &mut mix.inputs {
                 input.drain(now, wall_ns, &mut mix.last);
-                input.cap();
-                input.feed(now, &mut sum);
+                input.feed(wall_ns, &mut sum);
             }
 
             if sum.is_empty() {
@@ -641,6 +607,10 @@ mod tests {
         audio: broadcast::Receiver<Frame>,
         events: broadcast::Receiver<Frame>,
         task: JoinHandle<Result<(), StageError>>,
+        /// The system clock and the timer when the bed started: the stage's wall clock is
+        /// taken the same way (see [`WallClock`]).
+        wall0_ns: u64,
+        at0: Instant,
     }
 
     impl Bed {
@@ -654,6 +624,10 @@ mod tests {
             params: Value,
             jobs: &[(&str, &str, u64)],
         ) -> (Self, Vec<StreamId>) {
+            let wall0_ns = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos() as u64);
+            let at0 = Instant::now();
             let bus = Arc::new(bus);
             let list = Arc::new(Mutex::new(Vec::new()));
             let notes = Arc::new(Mutex::new(Vec::new()));
@@ -680,6 +654,8 @@ mod tests {
                         .run(params, vec![], outs, b, CancellationToken::new(), ctx)
                         .await
                 }),
+                wall0_ns,
+                at0,
             };
             let streams = jobs.iter().map(|j| bed.add(j.0, j.1, j.2)).collect();
             bed.run_ms(1).await;
@@ -711,6 +687,28 @@ mod tests {
 
         fn feed(&self, stream: &StreamId, samples: &[f32]) {
             self.feed_as(stream, samples, RATE_HZ, 1);
+        }
+
+        /// As `feed`, with the frame's span starting at `start_ns` on the bed's clock.
+        fn feed_span(&self, stream: &StreamId, start_ns: u64, samples: &[f32]) {
+            self.bus.publish(Frame::new(
+                stream.clone(),
+                Provenance {
+                    span: frame_span(Timestamp(start_ns), samples.len(), RATE_HZ),
+                    ..prov("in", "s")
+                },
+                Payload::Audio {
+                    sample_rate_hz: Hz(RATE_HZ),
+                    channels: 1,
+                    samples: samples.into(),
+                },
+            ));
+        }
+
+        /// The wall clock the stage's spans are on, to within the moment between the bed's
+        /// reading of the system clock and the stage's.
+        fn now_ns(&self) -> u64 {
+            self.wall0_ns + self.at0.elapsed().as_nanos() as u64
         }
 
         /// Feed `total_ms` of `level` in blocks of `block_ms`, one each `block_ms`.
@@ -805,7 +803,7 @@ mod tests {
     async fn a_burst_waits_for_the_prebuffer_then_feeds() {
         let (mut bed, s) = Bed::start(json!({"sources": null}), &[("a", "b210", C)]).await;
         bed.feed(&s[0], &vec![0.1; 9600]);
-        bed.run_ms(PREBUFFER_MS).await;
+        bed.run_ms(DELAY_FLOOR_NS / 1_000_000).await;
         assert!(bed.frames().is_empty(), "fed before the prebuffer");
         bed.run_ms(40).await;
         assert!(!bed.frames().is_empty(), "still silent after the prebuffer");
@@ -944,7 +942,21 @@ mod tests {
             &[("a", "b210", C)],
         )
         .await;
+        // A lump first, so the input has a delay above the floor to lose.
+        let t0 = bed.now_ns();
+        for k in 0..6 {
+            bed.feed_span(&s[0], t0 - 120 * MS + k * 20 * MS, &[0.1; 960]);
+        }
         bed.run_ms(480).await;
+        let delays: Vec<Value> = bed
+            .notes
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|n| n["delay_ms"].clone())
+            .collect();
+        assert!(delays.iter().any(|d| d.get("a").is_some()), "{delays:?}");
+        bed.frames();
         bed.feed(&s[0], &vec![0.1; 9600]); // just before the poll at 500 ms
         bed.run_ms(5).await;
         bed.list.lock().unwrap()[0].center_hz = C + 25_000;
@@ -954,18 +966,144 @@ mod tests {
         assert!(before < 9600, "{before}");
         assert!(bed.frames().is_empty());
         assert_eq!(bed.mix()["active"], json!([]));
+        assert_eq!(bed.mix()["delay_ms"].get("a"), None, "{}", bed.mix());
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_queue_over_200_ms_drops_its_oldest_and_counts_it() {
+    async fn an_input_far_ahead_drops_its_oldest_and_counts_it() {
         let (mut bed, s) = Bed::start(json!({"sources": null}), &[("a", "b210", C)]).await;
-        let ramp: Vec<f32> = (0..19_200).map(|i| i as f32 / 19_200.0 * 0.5).collect();
-        bed.feed(&s[0], &ramp);
+        // 100 ms of audio every 50 ms for 3 s, without spans: twice as fast as it plays.
+        let mut fed = 0;
+        for _ in 0..60 {
+            bed.feed(&s[0], &ramp(fed, 4800));
+            fed += 4800;
+            bed.run_ms(50).await;
+        }
         bed.run_ms(600).await;
-        let dropped = bed.mix()["dropped_ms"]["a"].as_u64().unwrap();
-        assert!((190..=210).contains(&dropped), "{dropped}");
-        let out = all_samples(&bed.frames());
-        assert!(out[0] >= ramp[9_600], "{}", out[0]);
+        let dropped = bed.mix()["dropped_ms"]["a"].as_u64().unwrap_or(0);
+        assert!(dropped > 0, "{}", bed.mix());
+        assert_increasing(&all_samples(&bed.frames()));
+    }
+
+    /// `n` samples of a ramp numbered from `from + 1`, under the limiter's knee for 5 s of
+    /// audio, so order and loss are visible.
+    fn ramp(from: usize, n: usize) -> Vec<f32> {
+        (from..from + n).map(|i| (i + 1) as f32 * 2.5e-6).collect()
+    }
+
+    fn assert_increasing(out: &[f32]) {
+        for w in out.windows(2) {
+            assert!(w[1] > w[0], "reordered: {} after {}", w[1], w[0]);
+        }
+    }
+
+    const MS: u64 = 1_000_000;
+    /// One lump: eighteen 20 ms frames whose starts span 340 ms.
+    const LUMP_FRAMES: u64 = 18;
+
+    /// Feed one lump of `level` (or a ramp from `ramp_from`) on `stream`, its last span ending
+    /// at `end_ns`; returns its samples.
+    fn feed_lump(bed: &Bed, stream: &StreamId, end_ns: u64, ramp_from: Option<usize>) -> Vec<f32> {
+        let mut fed = Vec::new();
+        for k in 0..LUMP_FRAMES {
+            let frame = match ramp_from {
+                Some(from) => ramp(from + fed.len(), 960),
+                None => vec![0.1; 960],
+            };
+            let start = end_ns - (LUMP_FRAMES - k) * 20 * MS;
+            bed.feed_span(stream, start, &frame);
+            fed.extend_from_slice(&frame);
+        }
+        fed
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_lumpy_input_comes_out_whole() {
+        let (mut bed, s) = Bed::start(json!({"sources": null}), &[("a", "b210", C)]).await;
+        let t0 = bed.now_ns();
+        let mut input = Vec::new();
+        // A lump every 360 ms for 5 s, each pushed as its last span ends.
+        for lump in 1..=13 {
+            bed.run_ms(360).await;
+            let fed = feed_lump(&bed, &s[0], t0 + lump * 360 * MS, Some(input.len()));
+            input.extend(fed);
+        }
+        bed.run_ms(1000).await;
+        let frames = bed.frames();
+        assert_eq!(all_samples(&frames), input, "not whole or not in order");
+        // From the frame that carries the third lump's first sample.
+        let third = 2 * LUMP_FRAMES as usize * 960;
+        let mut count = 0;
+        let from = frames
+            .iter()
+            .position(|f| {
+                count += samples_of(f).len();
+                count > third
+            })
+            .unwrap();
+        assert_contiguous(&frames[from..]);
+        let mix = bed.mix();
+        assert_eq!(mix["dropped_ms"], json!({}));
+        assert!(mix["underruns"]["a"].as_u64().unwrap_or(0) <= 1, "{mix}");
+        // Eighteen frames whose starts run 340 ms apart: a spread of 340 ms, plus 20 ms.
+        let d = mix["delay_ms"]["a"].as_u64().unwrap_or(0);
+        assert!((360..=600).contains(&d), "delay {d} ms");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_lumpy_input_beside_an_even_one_delays_only_itself() {
+        let (mut bed, s) = Bed::start(
+            json!({"sources": null}),
+            &[("a", "b210", C), ("b", "b210", C + 25_000)],
+        )
+        .await;
+        let t0 = bed.now_ns();
+        // Every 20 ms one frame of 0.2 on `b`, ending as it is fed, and every 360 ms a lump
+        // of 0.1 on `a`; the frames heard, by the ms after `t0` they were collected at.
+        let mut heard: Vec<(u64, Vec<f32>)> = Vec::new();
+        let steps = 250;
+        for step in 0..steps {
+            let now = t0 + step * 20 * MS;
+            bed.feed_span(&s[1], now - 20 * MS, &[0.2; 960]);
+            if step > 0 && step % LUMP_FRAMES == 0 {
+                feed_lump(&bed, &s[0], now, None);
+            }
+            bed.run_ms(20).await;
+            for f in bed.frames() {
+                heard.push(((step + 1) * 20, samples_of(&f)));
+            }
+        }
+        let has_b = |s: &[f32]| s.iter().any(|&x| x > 0.15);
+        let first = heard.iter().position(|(_, s)| has_b(s)).unwrap();
+        assert!(heard[first].0 <= 60, "first heard by {} ms", heard[first].0);
+        for (at, samples) in &heard[first + 1..] {
+            if *at <= steps * 20 {
+                assert!(
+                    samples.iter().all(|&x| x > 0.15),
+                    "b missing from the frame by {at} ms"
+                );
+            }
+        }
+        assert!(
+            heard.iter().any(|(_, s)| s.iter().any(|&x| x > 0.25)),
+            "a never summed with b"
+        );
+        let mix = bed.mix();
+        assert_eq!(mix["dropped_ms"], json!({}));
+        assert_eq!(mix["delay_ms"].get("b"), None, "{mix}");
+        let d = mix["delay_ms"]["a"].as_u64().unwrap_or(0);
+        assert!((360..=600).contains(&d), "delay {d} ms");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_input_without_spans_is_listed_unclocked() {
+        let (mut bed, s) = Bed::start(json!({"sources": null}), &[("a", "b210", C)]).await;
+        bed.feed(&s[0], &[0.1; 960]);
+        bed.run_ms(600).await;
+        assert_eq!(all_samples(&bed.frames()), vec![0.1; 960]);
+        let mix = bed.mix();
+        assert_eq!(mix["unclocked"], json!(["a"]));
+        assert_eq!(mix["delay_ms"], json!({}));
     }
 
     #[tokio::test(start_paused = true)]
@@ -1062,6 +1200,8 @@ mod tests {
                 "dropped_ms": {},
                 "skipped": [],
                 "underruns": {},
+                "delay_ms": {},
+                "unclocked": [],
             })
         );
     }
