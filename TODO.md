@@ -1154,7 +1154,6 @@ From the plan's run (spec `docs/superpowers/specs/2026-11-25-choice-follow-throu
 - **The menu's choose after a hole in its feed:** the tap stays and answers are applied twice (harmless), and a hole after the choose's record has gone cannot be recovered unless the job's own stream delivered the verdict.
 - **Page scenarios wanted:** a refused rider attach on Start, the greyed no-choice entry, the `, USB` and `, LSB` forms, and a click between two answers (it starts the newer answer's job); the `trying` wording can show briefly when step 2 is about to be skipped.
 - **The broadcast page fixture's cost on the suite is unmeasured.**
-- **UI suite flakes:** `wide_view_keeps_the_view_while_its_scan_takes_the_radio` races: after the held hand-over is released, the page's own scan is replaced or stopped before `wait_own_scan_over` sees it as the only scan. It fails at base too under load; plan 49 moved it within shard 0 and did not fix it.
 - **`scan_look_on_a_source_with_depths` (`graph_get re-read 2 times in the steady state`):** fixed in plan 49. A job row's overlapping refreshes both read `graph_get`; the page now refreshes one at a time (12 of 12 runs on two CPUs, where the old code failed 6 of 12).
 - **UI suite flakes:** `ribbons_keep_the_newest_strip_clear` failed once.
 - **The whole five-shard suite ran 284 of 284 green on the reviewed tree,** after earlier whole runs each had a flake.
@@ -1184,7 +1183,7 @@ The first slice of `docs/superpowers/plans/2026-11-26-dvb-picture-and-sound.md` 
 - **Part I:** CI installs no ffmpeg, so `dvb_service.rs` passes without its positive path there; no generator-to-picture integration test.
 - **Tests wanted:** node-level `job_attach kind: service` (by name, ambiguous, scrambled, undecodable, sound off, restart, two services on one multiplex), split sections, a bad CRC, a PMT version change, the mix's per-job mute.
 - **Q10 of the spec** is recorded as an operator decision on 2026-11-26; confirm with the operator.
-- **UI suite on the field host:** with the live node beside it, the five-shard suite flaked on a different scenario each run (`theme_hooks`, `wide_view_keeps_the_view_while_its_scan_takes_the_radio`, `an_unknown_box_says_what_it_is_trying`, `a_decode_entry_falls_elsewhere_off_its_band`, `heard_sites`), main as well; each passed alone, and the whole suite in three shards (`ZETA_UI_SHARDS=3`) passed 284 of 284.
+- **UI suite on the field host:** with the live node beside it, the five-shard suite flaked on a different scenario each run (`theme_hooks`, `an_unknown_box_says_what_it_is_trying`, `a_decode_entry_falls_elsewhere_off_its_band`, `heard_sites`), main as well; each passed alone, and the whole suite in three shards (`ZETA_UI_SHARDS=3`) passed 284 of 284. `wide_view_keeps_the_view_while_its_scan_takes_the_radio`, also seen then, was fixed in cleanup round 6.
 
 ## Smooth pictures, many at once (2026-11-28)
 

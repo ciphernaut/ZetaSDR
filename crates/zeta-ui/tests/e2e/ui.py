@@ -3427,10 +3427,10 @@ def wait_shown(page, lo, hi, what, tol=None, timeout=5_000):
     return page.evaluate(WF_STATE_JS)["view"]
 
 
-def wait_own_scan_over(page, url, secret, lo, hi, what, within_s=10.0):
+def wait_own_scan_over(page, url, secret, lo, hi, what, within_s=10.0, followed=True):
     """Wait until the page's own scan (sessionStorage) is the only scan running on `retune`,
-    stepping (not waiting) over lo..hi (to 2% of its width), and the waterfall follows it; its
-    job record."""
+    stepping (not waiting) over lo..hi (to 2% of its width), and, unless `followed` is False,
+    the waterfall follows it; its job record."""
     tol = (hi - lo) * 0.02
 
     def ok():
@@ -3444,6 +3444,8 @@ def wait_own_scan_over(page, url, secret, lo, hi, what, within_s=10.0):
         a, z = t["center_hz"] - t["bandwidth_hz"] / 2, t["center_hz"] + t["bandwidth_hz"] / 2
         if abs(a - lo) > tol or abs(z - hi) > tol:
             return None
+        if not followed:
+            return scans[0]
         w = page.evaluate(WV_STATE_JS)
         return scans[0] if w["mode"] == "scan" and w["jobId"] == own else None
 
@@ -3604,9 +3606,10 @@ def scenario_wide_view_keeps_the_view_while_its_scan_takes_the_radio(page, url, 
         width = 48_000 * 64
         v = wait_shown(page, centre - width / 2, centre + width / 2, "zoomed out six notches",
                        tol=width * 0.02)
-        own = wait_until(lambda: page.evaluate(AUTO_SCAN_JS), 10.0, "the page's scan started")
-        wait_until(lambda: [j["id"] for j in running_scan_jobs(url, secret, "retune")] == [own],
-                   10.0, "the page's scan runs")
+        # The scan over the view shown: a pause between notches longer than the debounce
+        # starts one over a narrower view first, which the last notch's decision replaces.
+        own = wait_own_scan_over(page, url, secret, v["lo"], v["hi"],
+                                 "the page's scan over the view", followed=False)["id"]
         wait_until(lambda: source_info(url, secret, "retune")["current"]["center_hz"]
                    != 250_000_000, 10.0, "the scan stepped the radio")
         assert page.evaluate("window.zetaTest.waterfallMode") == "spectrum", \
