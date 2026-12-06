@@ -11,8 +11,8 @@
 - The first start that owns the state directory writes each capture's pin into the capture's own
   meta file (`zeta:pinned`), once. A capture index that is missing or unreadable is then rebuilt
   with its pins kept.
-- Stopping `zeta serve` waits up to 3 s for each job's run-end work, such as its station counts
-  and its last transcript lines. It names in one line the jobs it gave up on.
+- Stopping `zeta serve` waits up to 3 s in all for the jobs' run-end work, such as their station
+  counts and their last transcript lines. It names in one line the jobs it gave up on.
 - Watches: a `job_stop` of a failed watch ends the decoders it placed. A failed decoder a watch
   placed leaves the job list at the watch's bound, or when the watch drops it for a fault of the
   decoder's own source.

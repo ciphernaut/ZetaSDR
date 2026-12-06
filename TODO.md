@@ -169,6 +169,7 @@ One line each, from the round's reviews:
 - **Watch:** a decoder that is not running, ended by the bound or by a watch that drops it, leaves `job_list` with no watch event to say so (the bound writes only a stderr line), so the page and the event feed keep no trace of it.
 - **Modes check:** `zeta modes check` clamps its wait for a row's tail at `TAIL_MAX_MS`, 10 s (`modes_check.rs`), so a slow decoder's row is cut off on a loaded host.
 - **Stop:** `job_stop` has no bound on a stage that ignores its cancel: `Inner::stop_with` (`node/mod.rs`) awaits the supervisor and the run's `ended` with no timeout.
+- **Stop:** a process exit while a `job_stop` of a failed watch, or a watch's teardown, still waits on another source's gate leaves that decoder not ended: the tasks that end it (`drop_kept`, the mark repeated in `release`, `node/watch.rs`) stop with the runtime, and the decoder can resume at the next start with no owner.
 - **Captures:** a signature accept's pin on a trial's slice is lost at the next start: `unpin_trials` (`bursts.rs`, called from `node/mod.rs` at open) unpins every trial slice, the accept's among them.
 - **Captures:** a burst index read error other than not-found opens the store empty (`BurstStore::open`), and the index is then overwritten by the next write.
 - **Soapy:** the tune-window fix has no deterministic unloaded test, and `drained_at` (`source.rs`) is not reset on the two other reopen paths: a rate change refused as too narrow, and the restart after samples ran ahead of the clock.
