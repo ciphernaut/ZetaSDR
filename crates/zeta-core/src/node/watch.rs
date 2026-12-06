@@ -246,6 +246,18 @@ pub fn test_timing(retry_ms: u64, silence_ms: u64) {
 static FAILED_BOUND_OVERRIDE_MS: std::sync::atomic::AtomicU64 =
     std::sync::atomic::AtomicU64::new(0);
 
+/// Counts the waits a watch began for a source's gate to end a decoder it drops (see
+/// [`Inner::end_dropped`]); tests only.
+#[cfg(feature = "test-fixtures")]
+static TEST_GATE_WAITS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Tests only: how many waits for a source's gate the watches began to end a decoder
+/// they drop, in the whole process so far.
+#[cfg(feature = "test-fixtures")]
+pub fn test_gate_waits() -> usize {
+    TEST_GATE_WAITS.load(std::sync::atomic::Ordering::SeqCst)
+}
+
 /// Tests only: use `ms` for [`FAILED_BOUND`] in every watch of the process from now on,
 /// a bound already counting included (0 restores the constant).
 #[cfg(feature = "test-fixtures")]
@@ -1327,11 +1339,12 @@ struct State {
 struct Guard {
     inner: Arc<Inner>,
     port: Arc<dyn Port>,
+    watch: JobId,
 }
 
 impl Drop for State {
     fn drop(&mut self) {
-        let Some(Guard { inner, port }) = self.guard.take() else {
+        let Some(Guard { inner, port, watch }) = self.guard.take() else {
             return;
         };
         let Ok(rt) = tokio::runtime::Handle::try_current() else {
@@ -1355,7 +1368,10 @@ impl Drop for State {
             .collect();
         rt.spawn(async move {
             let source = port.id().clone();
-            release(&inner, &source, current, pending, decoders, captures).await;
+            release(
+                &inner, &watch, &source, current, pending, decoders, captures,
+            )
+            .await;
             inner.leases.idle_if_unheld(port.as_ref()).await;
         });
     }
@@ -1367,9 +1383,13 @@ impl Drop for State {
 /// each kept job's `choose` child, its attached job and the job itself,
 /// [`Decoding::teardown`]) and the capture children `captures`. Gated on `source`
 /// (the watch's lease is held meanwhile, so there is nothing to idle, and a `replace`
-/// holding the gate never waits on it), plainly on another source.
+/// holding the gate never waits on it), plainly on another source. A decoder its own
+/// source's fault or absence ended ([`Inner::failed_with_source`]), which a stop leaves
+/// as it is, is marked the watch's `watch` first ([`Inner::mark_placed`], under no
+/// gate, as nothing here waits on one), so that source's heal does not bring it back.
 async fn release(
     inner: &Arc<Inner>,
+    watch: &JobId,
     source: &SourceId,
     current: Option<JobId>,
     pending: Option<JobId>,
@@ -1395,6 +1415,9 @@ async fn release(
         let _ = inner.stop_gated(&job).await;
     }
     for (job, on) in decoders {
+        if inner.failed_with_source(&job) {
+            inner.mark_placed(watch, &job);
+        }
         let _ = match on == *source {
             true => inner.stop_gated(&job).await,
             false => inner.stop(&job).await,
@@ -1582,14 +1605,26 @@ impl Inner {
     /// or absence ([`Inner::failed_with_source`]), end it and the jobs with it as the
     /// watch's ([`Inner::end_placed`]), so that source's heal or the next start does not
     /// bring it back with no watch listing it. One that ended otherwise is left as it is.
-    async fn end_dropped(&self, r: &Run, d: &Decoding) {
+    /// The wait for a source's gate gives way to the watch's own stop (a `replace` holding
+    /// that gate waits for the watch to end), and the stops follow [`Inner::stop_started`]:
+    /// false when the stop came first, and the caller keeps `d` listed for the watch's
+    /// teardown to end ([`release`]).
+    async fn end_dropped(&self, r: &Run, d: &Decoding) -> bool {
         if !self.failed_with_source(&d.job) {
-            return;
+            return true;
         }
         for (job, on) in d.clone().teardown() {
-            self.end_placed(&r.id, &job, &on, None).await;
+            let gated = on == r.prov.source;
+            if self
+                .end_placed(&r.id, &job, &on, None, Some(&r.cancel), gated)
+                .await
+                .is_none()
+            {
+                return false;
+            }
             self.verdicts.lock().unwrap().remove(&job);
         }
+        true
     }
 
     /// Wait up to [`ADOPT_WAIT`] for `id` to run; `None` when cancelled first.
@@ -2853,7 +2888,7 @@ impl Inner {
     pub(super) async fn drop_kept(&self, id: &JobId) {
         for d in self.take_kept(id, |_| true, |_, _, _| true) {
             for (job, source) in d.teardown() {
-                self.end_placed(id, &job, &source, None).await;
+                self.end_placed(id, &job, &source, None, None, false).await;
                 self.verdicts.lock().unwrap().remove(&job);
             }
         }
@@ -2883,9 +2918,12 @@ impl Inner {
         let (mut stopped, mut ended) = (Vec::new(), Vec::new());
         for d in taken {
             for (job, source) in d.teardown() {
-                match self.end_placed(id, &job, &source, Some(&note)).await {
-                    true => stopped.push(job.0.clone()),
-                    false => ended.push(job.0.clone()),
+                match self
+                    .end_placed(id, &job, &source, Some(&note), None, false)
+                    .await
+                {
+                    Some(true) => stopped.push(job.0.clone()),
+                    _ => ended.push(job.0.clone()),
                 }
                 self.verdicts.lock().unwrap().remove(&job);
             }
@@ -2906,57 +2944,88 @@ impl Inner {
     }
 
     /// End `job`, a decoder (or a job the watch attached to one, or its `choose`) the
-    /// watch `watch` placed on `source`, as the watch's; true when it ran and was
+    /// watch `watch` placed on `source`, as the watch's; `Some(true)` when it ran and was
     /// stopped. One that runs is stopped, with `note` merged into its context first: it
     /// stays in the history as an ordinary job. One that does not (it failed, with its
     /// own source's fault perhaps, or is not yet resumed) is marked the watch's
-    /// (`owner`) and, failed, written `stopped` with the mark, so neither its source's
-    /// recovery (see `recover::recoverable_entry`) nor the next start's resume
-    /// relaunches it, should its record outlive the history's drop; then it is stopped:
-    /// a record still `running` without a run is written `stopped`, and the history
-    /// drops an owned record that ended, as it drops the watch's trials.
-    /// The mark is made under `source`'s gate, which a recovery holds from choosing its
-    /// records to launching them, so the record is either relaunched already (it runs,
-    /// and is stopped) or marked before the recovery reads it.
+    /// ([`Inner::mark_placed`]), then stopped: a record still `running` without a run is
+    /// written `stopped`, and the history drops an owned record that ended, as it drops
+    /// the watch's trials. The mark is made under `source`'s gate, which a recovery holds
+    /// from choosing its records to launching them, so the record is either relaunched
+    /// already (it runs, and is stopped) or marked before the recovery reads it. With
+    /// `cancel`, the wait for the gate gives way to it: `None`, nothing done. `gated`
+    /// stops it as [`Inner::stop_gated`] does (the watch's own source, whose gate a
+    /// `replace` of the watch may hold).
     async fn end_placed(
         &self,
         watch: &JobId,
         job: &JobId,
         source: &SourceId,
         note: Option<&serde_json::Value>,
-    ) -> bool {
+        cancel: Option<&CancellationToken>,
+        gated: bool,
+    ) -> Option<bool> {
         let runs = match self.runs(job) {
             true => true,
             false => {
-                let _gate = self.leases.gate_guard(source).await;
-                let mut jobs = self.jobs.lock().unwrap();
-                match jobs.get_mut(job) {
-                    None => return false,
-                    Some(e) if e.record.state == JobState::Running && e.cancel.is_some() => true,
-                    Some(e) => {
-                        let failed = matches!(e.record.state, JobState::Failed { .. });
-                        if e.record.owner.is_none() || failed {
-                            e.record.owner.get_or_insert_with(|| watch.clone());
-                            if failed {
-                                e.record.state = JobState::Stopped;
-                            }
-                            if let Err(err) = super::persist::persist(&self.jobs_dir, &e.record) {
-                                self.persist_errors
-                                    .lock()
-                                    .unwrap()
-                                    .push(format!("job {}: {err}", job.0));
-                            }
+                let gate = self.leases.gate_guard(source);
+                let _gate = match cancel {
+                    None => gate.await,
+                    Some(c) => {
+                        #[cfg(feature = "test-fixtures")]
+                        TEST_GATE_WAITS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        tokio::select! {
+                            biased;
+                            _ = c.cancelled() => return None,
+                            g = gate => g,
                         }
-                        false
                     }
+                };
+                match self.mark_placed(watch, job) {
+                    None => return Some(false),
+                    Some(runs) => runs,
                 }
             }
         };
         if runs && let Some(note) = note {
             let _ = self.context_merge(job, note.clone());
         }
-        let _ = self.stop(job).await;
-        runs
+        let _ = match gated {
+            true => self.stop_gated(job).await,
+            false => self.stop(job).await,
+        };
+        Some(runs)
+    }
+
+    /// Mark `job`, which the watch `watch` placed, the watch's when it does not run: its
+    /// `owner` set (kept when it has one) and, `failed`, written `stopped` with it, so
+    /// neither its source's recovery (see `recover::recoverable_entry`) nor the next
+    /// start's resume relaunches it, should its record outlive the history's drop. A
+    /// record already `stopped` is left as it is. `Some(true)` when it runs, `None` when
+    /// there is no such record.
+    pub(super) fn mark_placed(&self, watch: &JobId, job: &JobId) -> Option<bool> {
+        let mut jobs = self.jobs.lock().unwrap();
+        let e = jobs.get_mut(job)?;
+        if e.record.state == JobState::Running && e.cancel.is_some() {
+            return Some(true);
+        }
+        if e.record.state == JobState::Stopped {
+            return Some(false);
+        }
+        let failed = matches!(e.record.state, JobState::Failed { .. });
+        if e.record.owner.is_none() || failed {
+            e.record.owner.get_or_insert_with(|| watch.clone());
+            if failed {
+                e.record.state = JobState::Stopped;
+            }
+            if let Err(err) = super::persist::persist(&self.jobs_dir, &e.record) {
+                self.persist_errors
+                    .lock()
+                    .unwrap()
+                    .push(format!("job {}: {err}", job.0));
+            }
+        }
+        Some(false)
     }
 
     /// Take off the watch `id`'s `job_context.watch.decoding` (under the jobs lock, and
@@ -3047,6 +3116,7 @@ pub(super) async fn watch_loop(inner: Arc<Inner>, mut r: Run) -> Result<(), Stag
         guard: Some(Guard {
             inner: inner.clone(),
             port: r.port.clone(),
+            watch: r.id.clone(),
         }),
         failed_ns: None,
     };
@@ -3098,7 +3168,16 @@ pub(super) async fn watch_loop(inner: Arc<Inner>, mut r: Run) -> Result<(), Stag
     let decoders = choosing
         .chain(kept.into_iter().flat_map(Decoding::teardown))
         .collect();
-    release(&inner, &r.prov.source, current, pending, decoders, captures).await;
+    release(
+        &inner,
+        &r.id,
+        &r.prov.source,
+        current,
+        pending,
+        decoders,
+        captures,
+    )
+    .await;
     if teardown {
         w.signals.clear();
         w.cooled.clear();
@@ -3175,7 +3254,11 @@ async fn run(inner: &Arc<Inner>, r: &mut Run, w: &mut State) -> Result<(), Stage
             Some(false) => {
                 // Not running: dropped, and ended if its own source's fault (or absence)
                 // ended it, which that source's heal would undo with no watch listing it.
-                inner.end_dropped(r, &d).await;
+                // Stopped meanwhile, it stays listed for the teardown to end.
+                if !inner.end_dropped(r, &d).await {
+                    w.decoding.push(d);
+                    return cancelled();
+                }
                 continue;
             }
             Some(true) => {}
@@ -4283,8 +4366,11 @@ async fn decoders(inner: &Arc<Inner>, r: &Run, w: &mut State) -> bool {
             }
             // One its own source's fault ended (another source than the watch's) is
             // ended as the watch's: that source's heal would relaunch it unlisted. The
-            // watch places a decoder again when it next sees the signal.
-            inner.end_dropped(r, &d).await;
+            // watch places a decoder again when it next sees the signal. Stopped
+            // meanwhile, it stays listed for the teardown to end.
+            if !inner.end_dropped(r, &d).await {
+                kept.push(d);
+            }
             changed = true;
             continue;
         }

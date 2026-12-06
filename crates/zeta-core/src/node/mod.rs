@@ -4523,6 +4523,13 @@ impl Node {
         self.inner.leases.gate_guard(source).await
     }
 
+    /// Stop `id` as a `replace` holding its source's gate does ([`Inner::stop_gated`]),
+    /// for tests that hold that gate themselves ([`Node::debug_gate`]).
+    #[cfg(any(test, feature = "test-fixtures"))]
+    pub async fn debug_stop_gated(&self, id: &JobId) -> Result<(), NodeError> {
+        self.inner.stop_gated(id).await
+    }
+
     /// Tune `source` to `t` unless a job holds it, under the source's gate the
     /// caller holds (`guard`) or taking it; see [`LeaseManager::tune_if_unheld`].
     /// Also whether it tuned the port: the caller then relaunches the elastic jobs

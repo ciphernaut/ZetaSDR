@@ -3461,6 +3461,78 @@ async fn a_decoder_not_re_adopted_for_its_own_sources_fault_does_not_come_back_u
     node.job_stop(&watch).await.unwrap();
 }
 
+/// A watch that will not re-adopt a decoder on its own source that its source's fault
+/// ended (the port healthy again) waits for that source's gate to end it; a `replace`
+/// holding the gate that stops the watch is not kept waiting on it. The watch gives way,
+/// its teardown ends the decoder, and nothing the watch placed runs afterwards.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_replace_holding_the_gate_is_not_kept_waiting_by_a_watch_ending_a_dropped_decoder() {
+    let _one = SERIAL.lock().await;
+    zeta_core::node::watch::test_timing(0, 0);
+    let dir = tempfile::tempdir().unwrap();
+    let src = file_source("rx", &fixtures().pocsag);
+    let port = zeta_core::test_fixtures::FaultablePort::new(src.clone());
+    let node = Arc::new(node_over(dir.path(), vec![(port.clone(), src)], None).await);
+    let watch = start_watch(&node, serde_json::json!({"gone_ms": READOPT_GONE_MS})).await;
+    let events = Events::of(&node, &watch);
+    let job = decoded(&node, &events, &watch).await;
+    fail_the_watch(&node, &port, &watch).await;
+    until("the decoder fails", Duration::from_secs(10), || {
+        matches!(state(&node, &job), Some(JobState::Failed { .. }))
+    })
+    .await;
+    node.begin_shutdown();
+    until("rx is let go", Duration::from_secs(10), || {
+        node.lease_holders(&rx()).is_empty()
+    })
+    .await;
+    drop(events);
+    drop(node);
+    // The watch as a node that stopped while it ran leaves it, its decoder failed with
+    // the source's fault: the next start resumes the watch, not the decoder.
+    let file = dir.path().join(format!("state/jobs/{}.json", watch.0));
+    let mut rec: zeta_core::job::JobRecord =
+        serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    rec.state = JobState::Running;
+    std::fs::write(&file, serde_json::to_vec(&rec).unwrap()).unwrap();
+
+    let waits = zeta_core::node::watch::test_gate_waits();
+    let src = file_source("rx", &fixtures().pocsag);
+    let port = zeta_core::test_fixtures::FaultablePort::new(src.clone());
+    let node = Arc::new(node_over(dir.path(), vec![(port, src)], None).await);
+    assert_eq!(state(&node, &watch), Some(JobState::Running));
+    // The gate, held as a `replace` holds it.
+    let gate = node.debug_gate(&rx()).await;
+    until(
+        "the watch waits for the gate to end the decoder",
+        Duration::from_secs(20),
+        || zeta_core::node::watch::test_gate_waits() > waits,
+    )
+    .await;
+    tokio::time::timeout(Duration::from_secs(10), node.debug_stop_gated(&watch))
+        .await
+        .expect("the stop returns while the gate is held")
+        .unwrap();
+    drop(gate);
+    assert_eq!(state(&node, &watch), Some(JobState::Stopped));
+    until("nothing holds rx", Duration::from_secs(10), || {
+        node.lease_holders(&rx()).is_empty()
+    })
+    .await;
+    // The teardown marked it the watch's: out of the history, for no heal to bring back.
+    until(
+        "the decoder leaves the history",
+        Duration::from_secs(10),
+        || record(&node, &job).is_none(),
+    )
+    .await;
+    assert!(
+        node.job_list().iter().all(|r| r.state != JobState::Running),
+        "{:?}",
+        running(&node)
+    );
+}
+
 /// A node over a faultable `rx` alone, `rx2` absent.
 async fn faultable_alone(dir: &Path) -> Arc<Node> {
     let a = file_source("rx", &fixtures().pocsag);
