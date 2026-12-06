@@ -1951,8 +1951,8 @@ impl Node {
     /// then wait until each job's supervisor has written what its run leaves (the station
     /// counts not yet written, among others), at most [`SHUTDOWN_RUN_END_MS`] in all. A
     /// supervisor still running then is abandoned, its job named in one log line, and its
-    /// job's record keeps the state that resumes it, as after any shutdown. The abandoned
-    /// jobs, by id. `serve` calls this before it returns; dropping the owning `Node`
+    /// job's record keeps the state that resumes it, as after any shutdown. Returns the
+    /// abandoned jobs' ids. `serve` calls this before it returns; dropping the owning `Node`
     /// only begins the shutdown. Works on any handle.
     pub async fn shutdown(&self) -> Vec<JobId> {
         self.begin_shutdown();

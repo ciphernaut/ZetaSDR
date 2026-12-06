@@ -75,11 +75,12 @@ pub(super) fn optional_label(name: &str) -> (&str, &str) {
 /// absent or null); `{field?}` its text, or nothing together with the separator run
 /// (spaces, `·`, `:`, `>`, `,`) of the template just before it when it is absent or
 /// null; `{MCC a?}` is the same with a label inside it, written before the value, so a
-/// label whose value is absent is left out with it; `{a?b}` is `a` when present and non-null, else `b` as `{b}`. Any of these may
-/// end in a number format, `{field:.N}` or `{field:+.N}` (`N` 0-6; `{lat?:.4}`), which
-/// prints a number with `N` decimals (and a sign with `+`); a value that is not a
-/// number renders as without it. Leading and trailing whitespace is trimmed (a template
-/// whose leading optional fields are absent starts at its first present one).
+/// label whose value is absent is left out with it; `{a?b}` is `a` when present and
+/// non-null, else `b` as `{b}`. Any of these may end in a number format, `{field:.N}` or
+/// `{field:+.N}` (`N` 0-6; `{lat?:.4}`), which prints a number with `N` decimals (and a
+/// sign with `+`); a value that is not a number renders as without it. Leading and
+/// trailing whitespace is trimmed (a template whose leading optional fields are absent
+/// starts at its first present one).
 pub fn fill(template: &str, event: &Value) -> String {
     let mut out = String::new();
     // Where the literal text after the last substituted value begins: only that

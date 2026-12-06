@@ -1442,6 +1442,17 @@ async fn release(
     }
 }
 
+/// What [`Inner::mark_placed`] (and [`Inner::end_placed`]) found of a job a watch placed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Found {
+    /// It runs (and `end_placed` stopped it).
+    Runs,
+    /// It did not run: marked the watch's.
+    Marked,
+    /// Already stopped, or no record: left as it was.
+    Left,
+}
+
 impl Decoding {
     /// What stopping it stops, in order: its `choose` child (no trial outlives it), each
     /// job attached to it (so a transcriber ends while its input is still held, dropping
@@ -2940,15 +2951,16 @@ impl Inner {
             return;
         }
         let note = serde_json::json!({"note": format!("watch {} failed", id.0)});
-        let (mut stopped, mut ended) = (Vec::new(), Vec::new());
+        let (mut stopped, mut ended, mut left) = (Vec::new(), Vec::new(), Vec::new());
         for d in taken {
             for (job, source) in d.teardown() {
                 match self
                     .end_placed(id, &job, &source, Some(&note), None, false)
                     .await
                 {
-                    Some(true) => stopped.push(job.0.clone()),
-                    _ => ended.push(job.0.clone()),
+                    Some(Found::Runs) => stopped.push(job.0.clone()),
+                    Some(Found::Left) => left.push(job.0.clone()),
+                    Some(Found::Marked) | None => ended.push(job.0.clone()),
                 }
                 self.verdicts.lock().unwrap().remove(&job);
             }
@@ -2960,6 +2972,9 @@ impl Inner {
         if !ended.is_empty() {
             parts.push(format!("ended job {} (not running)", ended.join(",")));
         }
+        if !left.is_empty() {
+            parts.push(format!("left job {} (not running)", left.join(",")));
+        }
         eprintln!(
             "zeta: watch {}: failed for over {} s: {}",
             id.0,
@@ -2969,8 +2984,8 @@ impl Inner {
     }
 
     /// End `job`, a decoder (or a job the watch attached to one, or its `choose`) the
-    /// watch `watch` placed on `source`, as the watch's; `Some(true)` when it ran and was
-    /// stopped. One that runs is stopped, with `note` merged into its context first: it
+    /// watch `watch` placed on `source`, as the watch's, and say what it found
+    /// ([`Found`]). One that runs is stopped, with `note` merged into its context first: it
     /// stays in the history as an ordinary job. One that does not (it failed, with its
     /// own source's fault perhaps, or is not yet resumed) is marked the watch's
     /// ([`Inner::mark_placed`]), then stopped: a record still `running` without a run is
@@ -2989,9 +3004,9 @@ impl Inner {
         note: Option<&serde_json::Value>,
         cancel: Option<&CancellationToken>,
         gated: bool,
-    ) -> Option<bool> {
-        let runs = match self.runs(job) {
-            true => true,
+    ) -> Option<Found> {
+        let found = match self.runs(job) {
+            true => Found::Runs,
             false => {
                 let gate = self.leases.gate_guard(source);
                 let _gate = match cancel {
@@ -3007,35 +3022,36 @@ impl Inner {
                     }
                 };
                 match self.mark_placed(watch, job) {
-                    None => return Some(false),
-                    Some(runs) => runs,
+                    None => return Some(Found::Left),
+                    Some(found) => found,
                 }
             }
         };
-        if runs && let Some(note) = note {
+        if found == Found::Runs
+            && let Some(note) = note
+        {
             let _ = self.context_merge(job, note.clone());
         }
         let _ = match gated {
             true => self.stop_gated(job).await,
             false => self.stop(job).await,
         };
-        Some(runs)
+        Some(found)
     }
 
     /// Mark `job`, which the watch `watch` placed, the watch's when it does not run: its
     /// `owner` set (kept when it has one) and, `failed`, written `stopped` with it, so
     /// neither its source's recovery (see `recover::recoverable_entry`) nor the next
     /// start's resume relaunches it, should its record outlive the history's drop. A
-    /// record already `stopped` is left as it is. `Some(true)` when it runs, `None` when
-    /// there is no such record.
-    pub(super) fn mark_placed(&self, watch: &JobId, job: &JobId) -> Option<bool> {
+    /// record already `stopped` is left as it is. `None` when there is no such record.
+    pub(super) fn mark_placed(&self, watch: &JobId, job: &JobId) -> Option<Found> {
         let mut jobs = self.jobs.lock().unwrap();
         let e = jobs.get_mut(job)?;
         if e.record.state == JobState::Running && e.cancel.is_some() {
-            return Some(true);
+            return Some(Found::Runs);
         }
         if e.record.state == JobState::Stopped {
-            return Some(false);
+            return Some(Found::Left);
         }
         let failed = matches!(e.record.state, JobState::Failed { .. });
         if e.record.owner.is_none() || failed {
@@ -3050,7 +3066,7 @@ impl Inner {
                     .push(format!("job {}: {err}", job.0));
             }
         }
-        Some(false)
+        Some(Found::Marked)
     }
 
     /// Take off the watch `id`'s `job_context.watch.decoding` (under the jobs lock, and

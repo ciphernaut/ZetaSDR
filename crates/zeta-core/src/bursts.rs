@@ -200,13 +200,14 @@ impl Drop for TrialReservation {
 
 impl BurstStore {
     /// Open (making it if missing) `state_dir/bursts`, reading `index.json`; a record
-    /// whose data or meta file is gone is dropped (and the index rewritten). A missing index
-    /// is rebuilt the same way (a fresh directory reads as empty); an unreadable one is moved aside as `index.json.broken-<ulid>` and
-    /// rebuilt from the `.sigmf-meta` files present, each pin read back from its
-    /// `zeta:pinned`. A capture whose meta has no such record (one written before the
-    /// record existed) rebuilds unpinned, so the open warns once and its first
-    /// [`BurstStore::expire`] removes nothing. A good index corrects a missing or
-    /// disagreeing record from itself (a trial's record is always false). Nothing else is expired here: the node calls
+    /// whose data or meta file is gone is dropped (and the index rewritten). An unreadable
+    /// index is moved aside as `index.json.broken-<ulid>` and rebuilt from the
+    /// `.sigmf-meta` files present, each pin read back from its `zeta:pinned`; a missing
+    /// one is rebuilt the same way (a fresh directory reads as empty). A capture whose
+    /// meta has no such record (one written before the record existed) rebuilds
+    /// unpinned, so the open warns once and its first [`BurstStore::expire`] removes
+    /// nothing. A good index corrects a missing or disagreeing record from itself (a
+    /// trial's record is always false). Nothing else is expired here: the node calls
     /// [`BurstStore::expire`] once it is open, and its owner [`BurstStore::unpin_trials`].
     pub fn open(state_dir: &Path, policy: BurstPolicy) -> std::io::Result<Arc<Self>> {
         let dir = state_dir.join(BURSTS_DIR);
