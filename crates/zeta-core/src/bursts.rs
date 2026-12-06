@@ -201,12 +201,12 @@ impl Drop for TrialReservation {
 impl BurstStore {
     /// Open (making it if missing) `state_dir/bursts`, reading `index.json`; a record
     /// whose data or meta file is gone is dropped (and the index rewritten). A missing index
-    /// reads as empty; an unreadable one is moved aside as `index.json.broken-<ulid>` and
+    /// is rebuilt the same way (a fresh directory reads as empty); an unreadable one is moved aside as `index.json.broken-<ulid>` and
     /// rebuilt from the `.sigmf-meta` files present, each pin read back from its
     /// `zeta:pinned`. A capture whose meta has no such record (one written before the
     /// record existed) rebuilds unpinned, so the open warns once and its first
-    /// [`BurstStore::expire`] removes nothing. A good index gets the missing records
-    /// written from it. Nothing else is expired here: the node calls
+    /// [`BurstStore::expire`] removes nothing. A good index corrects a missing or
+    /// disagreeing record from itself (a trial's record is always false). Nothing else is expired here: the node calls
     /// [`BurstStore::expire`] once it is open, and its owner [`BurstStore::unpin_trials`].
     pub fn open(state_dir: &Path, policy: BurstPolicy) -> std::io::Result<Arc<Self>> {
         let dir = state_dir.join(BURSTS_DIR);
@@ -214,6 +214,15 @@ impl BurstStore {
         let index_path = dir.join(INDEX_FILE);
         let mut unrecorded = 0usize;
         let (read, rebuilt) = match std::fs::read(&index_path) {
+            // No index: the captures on disk are rebuilt from their metas (nothing to move
+            // aside). Any other read error keeps the old path, so the index is not
+            // overwritten by a rebuild when it could not be read.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                let (v, n) = rebuild_index(&dir);
+                unrecorded = n;
+                let found = !v.is_empty();
+                (v, found)
+            }
             Err(_) => (Vec::new(), false),
             Ok(b) => match serde_json::from_slice::<Vec<CaptureRecord>>(&b) {
                 Ok(v) => (v, false),
@@ -252,15 +261,23 @@ impl BurstStore {
                 store.index.lock().unwrap().len()
             );
         } else if !rebuilt {
-            // A good index: give a capture written before the pin record its record.
-            for r in store.index.lock().unwrap().iter() {
-                if !meta_has_pin(&r.meta_path) {
-                    let _ = write_meta_annotation(
-                        &r.meta_path,
-                        PIN_KEY,
-                        Some(&Value::Bool(r.pinned && !r.trial)),
-                    );
-                }
+            // A good index: a meta whose pin record is missing or disagrees with the
+            // index (a capture older than the record, a pin made by an older binary, a
+            // crash between `pin`'s two writes) is corrected from the index.
+            let failed = store
+                .index
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|r| {
+                    let want = pin_record(r);
+                    meta_pin(&r.meta_path) != Some(want)
+                        && write_meta_annotation(&r.meta_path, PIN_KEY, Some(&Value::Bool(want)))
+                            .is_err()
+                })
+                .count();
+            if failed > 0 {
+                eprintln!("zeta: bursts: {failed} captures' pin records could not be written");
             }
         }
         if rebuilt || store.index.lock().unwrap().len() != n {
@@ -517,14 +534,19 @@ impl BurstStore {
             return Ok(());
         }
         let meta_path = rec.meta_path.clone();
-        write_meta_annotation(&meta_path, PIN_KEY, Some(&Value::Bool(true)))
-            .map_err(|e| StoreError::Io(e.to_string()))?;
+        let recorded = !rec.trial;
+        if recorded {
+            write_meta_annotation(&meta_path, PIN_KEY, Some(&Value::Bool(true)))
+                .map_err(|e| StoreError::Io(e.to_string()))?;
+        }
         rec.pinned = true;
         self.persist(&index).map_err(|e| {
             if let Some(r) = index.iter_mut().find(|r| r.id == id) {
                 r.pinned = false;
             }
-            let _ = write_meta_annotation(&meta_path, PIN_KEY, Some(&Value::Bool(false)));
+            if recorded {
+                let _ = write_meta_annotation(&meta_path, PIN_KEY, Some(&Value::Bool(false)));
+            }
             StoreError::Io(e.to_string())
         })
     }
@@ -753,12 +775,18 @@ const PIN_KEY: &str = "zeta:pinned";
 /// The annotation key of a capture's training record.
 const TRAINING_KEY: &str = "zeta:training";
 
-/// Whether the `.sigmf-meta` at `path` carries a pin record.
-fn meta_has_pin(path: &Path) -> bool {
+/// The pin record of the `.sigmf-meta` at `path`, if it carries one.
+fn meta_pin(path: &Path) -> Option<bool> {
     std::fs::read(path)
         .ok()
         .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
-        .is_some_and(|j| j["annotations"][0][PIN_KEY].is_boolean())
+        .and_then(|j| j["annotations"][0][PIN_KEY].as_bool())
+}
+
+/// What a capture's pin record holds: its pin, except that a trial slice's pin is its
+/// `choose`'s and does not survive a restart, so a trial's record is always false.
+fn pin_record(r: &CaptureRecord) -> bool {
+    r.pinned && !r.trial
 }
 
 /// Set (or, with `None`, remove) `key` in the first annotation of the
@@ -1647,7 +1675,7 @@ mod tests {
         strip_pin_record(&a.meta_path);
         drop(s);
         let s = tight(dir.path());
-        assert!(meta_has_pin(&a.meta_path));
+        assert!(meta_pin(&a.meta_path) == Some(true));
         drop(s);
         break_index(dir.path());
         let s = tight(dir.path());
@@ -1667,5 +1695,65 @@ mod tests {
         let r = BurstStore::open_read_only(dir.path(), BurstPolicy::default());
         assert!(r.expire().is_empty());
         assert_eq!(std::fs::read(&a.meta_path).unwrap(), before);
+    }
+
+    #[test]
+    fn a_deleted_index_is_rebuilt_and_a_pin_survives_expiry() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = store(dir.path(), u64::MAX);
+        let pinned = s.write(new_capture(t(0)), &samples()).unwrap();
+        s.write(new_capture(t(1)), &samples()).unwrap();
+        s.write(new_capture(t(2)), &samples()).unwrap();
+        s.pin(&pinned.id).unwrap();
+        drop(s);
+        std::fs::remove_file(dir.path().join(BURSTS_DIR).join(INDEX_FILE)).unwrap();
+        let s = tight(dir.path());
+        assert_eq!(s.list().len(), 3);
+        assert_eq!(s.expire().len(), 1);
+        assert!(s.get(&pinned.id).unwrap().pinned);
+    }
+
+    #[test]
+    fn a_fresh_directory_opens_empty_and_writes_no_index() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = store(dir.path(), u64::MAX);
+        assert!(s.list().is_empty());
+        assert!(!dir.path().join(BURSTS_DIR).join(INDEX_FILE).exists());
+    }
+
+    #[test]
+    fn a_writable_open_corrects_a_record_that_disagrees_with_the_index() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = store(dir.path(), u64::MAX);
+        let a = s.write(new_capture(t(0)), &samples()).unwrap();
+        s.write(new_capture(t(1)), &samples()).unwrap();
+        s.write(new_capture(t(2)), &samples()).unwrap();
+        s.pin(&a.id).unwrap();
+        // The record says false while the index says pinned.
+        write_meta_annotation(&a.meta_path, PIN_KEY, Some(&Value::Bool(false))).unwrap();
+        drop(s);
+        drop(tight(dir.path()));
+        assert_eq!(meta_pin(&a.meta_path), Some(true));
+        break_index(dir.path());
+        let s = tight(dir.path());
+        assert_eq!(s.expire().len(), 1);
+        assert!(s.get(&a.id).unwrap().pinned);
+    }
+
+    #[test]
+    fn a_trial_capture_records_no_pin() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = store(dir.path(), u64::MAX);
+        let mut n = new_capture(t(0));
+        n.trial = true;
+        let a = s.write(n, &samples()).unwrap();
+        s.pin(&a.id).unwrap();
+        assert_eq!(meta_pin(&a.meta_path), Some(false));
+        s.unpin(&a.id).unwrap();
+        s.pin(&a.id).unwrap();
+        drop(s);
+        // The reconcile agrees with pin and unpin: a trial's record stays false.
+        drop(tight(dir.path()));
+        assert_eq!(meta_pin(&a.meta_path), Some(false));
     }
 }
