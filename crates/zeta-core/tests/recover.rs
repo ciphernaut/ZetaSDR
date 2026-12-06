@@ -1551,10 +1551,12 @@ async fn a_heal_during_open_is_recovered_after_the_resume() {
     stop_all(&node).await;
 }
 
-/// A [`FaultablePort`] that crashes and heals again inside the recovery's gap: its first
-/// [`Port::heal_settled`] call, which the recovery makes after it has waited for the jobs
-/// and read the fault, holds a second fault (a further crash and hello) before it
-/// delegates. That is the window, with no sleep to hit it.
+/// A [`FaultablePort`] that crashes and heals again inside the recovery's gap: once armed,
+/// its first [`Port::fault`] call, which the recovery makes to see the fault, answers the
+/// fault it holds and then holds a second one (a further crash and hello). The node has
+/// read the fault and its generation by then and has not settled the heal, so a node
+/// that read the generation at the settle would clear the later fault. That is the
+/// window, with no sleep to hit it.
 struct SecondCrashInGap {
     inner: Arc<FaultablePort>,
     armed: std::sync::atomic::AtomicBool,
@@ -1581,7 +1583,12 @@ impl Port for SecondCrashInGap {
         self.inner.subscribe()
     }
     fn fault(&self) -> Option<String> {
-        self.inner.fault()
+        let seen = self.inner.fault();
+        if self.armed.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            self.inner.set_fault(Some("second crash".into()));
+            self.inner.heal_held();
+        }
+        seen
     }
     async fn idle(&self) {
         self.inner.idle().await
@@ -1594,12 +1601,7 @@ impl Port for SecondCrashInGap {
     }
     fn heal_settled(&self, seen: u64) {
         use std::sync::atomic::Ordering::SeqCst;
-        self.settled.fetch_add(1, SeqCst);
-        let first = self.armed.swap(false, SeqCst);
-        if first {
-            self.inner.set_fault(Some("second crash".into()));
-            self.inner.heal_held();
-        }
+        let first = self.settled.fetch_add(1, SeqCst) == 0;
         self.inner.heal_settled(seen);
         if first {
             *self.fault_after_first.lock().unwrap() = Some(self.inner.fault());
@@ -1615,7 +1617,7 @@ async fn a_second_crash_in_the_settle_gap_stays_held_and_is_recovered() {
     let src = tone(dir.path(), "s");
     let probe = Arc::new(SecondCrashInGap {
         inner: FaultablePort::new(src.clone()),
-        armed: true.into(),
+        armed: false.into(),
         settled: 0.into(),
         fault_after_first: Mutex::new(None),
     });
@@ -1626,6 +1628,8 @@ async fn a_second_crash_in_the_settle_gap_stays_held_and_is_recovered() {
     src.start();
     let job = start_passthrough(&node, "s").await;
     fault(&node, &probe.inner, &[&job]).await;
+    // The jobs have ended, so the recovery's read of the fault is the next one.
+    probe.armed.store(true, std::sync::atomic::Ordering::SeqCst);
     probe.inner.heal_held();
     until("the second pass settles", Duration::from_secs(10), || {
         probe.settled.load(std::sync::atomic::Ordering::SeqCst) >= 2
