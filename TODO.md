@@ -131,7 +131,6 @@ From the operator, 2026-11-24, after UAT 47.5. Not planned. Gist: wide captures 
 ## Left from cleanup round 2 (2026-11-18)
 
 One line each, from the round's reviews:
-- **Speech:** an answer over 64 KiB is always "answer too long", so a proxy's large error page loses its status slice.
 - **Signatures:** a row file the node never wrote, kept on a retract or delete, logs an "outlives its record" warning; quieter would be to warn only for a row the accept generated. The page's note on a delete has no page test.
 - **Plans:** the page scenario for groups shows the menu and the request, not a group starting (the page test node has no source that captures the UHF CB channels). The UHF CB groups are also spelled out in four docs, where pointing at `channel_plans` would not drift. The box menu drops a group with no channels.
 - **Modes:** P25 looks its vocoder up on each call, M17 once at start.

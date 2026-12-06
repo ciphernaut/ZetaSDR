@@ -124,6 +124,13 @@ impl UrlBackend {
         let mut bytes = Vec::new();
         while let Some(chunk) = resp.chunk().await.map_err(|e| self.transport(e))? {
             if (bytes.len() + chunk.len()) as u64 > MAX_REPLY_BYTES {
+                // A failing answer is reported by its status and the head of its body, as a
+                // shorter one is; only a successful answer over the cap is "too long".
+                if !status.is_success() {
+                    let room = (MAX_REPLY_BYTES as usize).saturating_sub(bytes.len());
+                    bytes.extend_from_slice(&chunk[..room.min(chunk.len())]);
+                    break;
+                }
                 return Err(SpeechError::Daemon(format!(
                     "{} answered {status}: answer too long (over {MAX_REPLY_BYTES} bytes)",
                     self.name

@@ -254,6 +254,22 @@ async fn an_answer_over_the_cap_is_an_error_not_read_whole() {
 }
 
 #[tokio::test]
+async fn a_failing_answer_over_the_cap_reports_its_status_and_the_head_of_its_body() {
+    let body = format!("proxy error page {}", "x".repeat(100 * 1024));
+    let (url, _) = serve(Some((502, Box::leak(body.into_boxed_str())))).await;
+    let err = backend(&url, None, None)
+        .transcribe(&wav_s16_mono(&[0]), "en")
+        .await
+        .unwrap_err();
+    let SpeechError::Daemon(msg) = &err else {
+        panic!("{err:?}");
+    };
+    assert!(msg.contains("502"), "{msg}");
+    assert!(msg.contains("proxy error page"), "{msg}");
+    assert!(!msg.contains("too long"), "{msg}");
+}
+
+#[tokio::test]
 async fn a_key_echoed_across_the_cut_of_the_error_body_is_redacted_whole() {
     // The key starts 10 characters before the 200-character cut of the body.
     let body = format!("{}{KEY}", "x".repeat(190));
