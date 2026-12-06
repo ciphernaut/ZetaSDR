@@ -47,10 +47,12 @@ bash scripts/check-doc-links.sh
 
 `cargo test -p <crate> --test <file> -- --exact <name>`.
 
-Some test targets declare `required-features` and are skipped without them:
-- `zeta-core`'s `watch`, `identify` and `transcripts_log` need `--features test-fixtures`;
-- `zeta-dsp`'s generators need `test-fixtures`;
-- `zeta-agent`'s fake LLM needs `test-fake`.
+Some test targets declare `required-features` and are skipped without them in a `-p <crate>` run:
+- `zeta-core`'s `watch`, `identify`, `transcripts_log`, `voices` and `input` need `--features test-fixtures`;
+- `zeta-dsp`'s generator examples need `test-fixtures`, and most of its test files are `cfg`-gated on it, so they compile empty without it;
+- `zeta-agent`'s fake LLM (its binary and example) needs `test-fake`.
+
+A workspace-wide run (CI's) turns these features on through other members' dev-dependencies, so it runs them.
 
 For example: `cargo test -p zeta-core --features test-fixtures --test watch -- --exact a_lost_signal_stops_its_decoder`.
 
