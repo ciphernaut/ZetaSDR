@@ -3487,6 +3487,67 @@ async fn a_job_stop_of_a_failed_watch_ends_its_failed_decoder_for_the_heal() {
     stop_all(&node).await;
 }
 
+/// A failed watch inside its bound that lists a decoder on another source is kept from
+/// the history prune at a restart, however many records ended after it: the bound still
+/// finds it, and stops the decoder.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_failed_watch_inside_its_bound_outlives_the_history_cap_at_a_restart() {
+    let _one = SERIAL.lock().await;
+    zeta_core::node::watch::test_timing(0, 0);
+    let bound = Bound::set(HOUR_MS);
+    let dir = tempfile::tempdir().unwrap();
+    let (node, port) = faultable_and_free(dir.path()).await;
+    let (watch, job) = watch_decoding_on_rx2(&node).await;
+    fail_the_watch(&node, &port, &watch).await;
+    node.begin_shutdown();
+    until("the decoder lets rx2 go", Duration::from_secs(10), || {
+        node.lease_holders(&rx2()).is_empty()
+    })
+    .await;
+    drop(node);
+    // The history filled past its cap with records that ended after the watch failed,
+    // each on its own band (so none is a re-run of another).
+    let jobs = dir.path().join("state/jobs");
+    let decoder: zeta_core::job::JobRecord =
+        serde_json::from_slice(&std::fs::read(jobs.join(format!("{}.json", job.0))).unwrap())
+            .unwrap();
+    let after = wall_ns();
+    for i in 0..=zeta_core::node::JOB_HISTORY_MAX as u64 {
+        let mut r = decoder.clone();
+        r.id = JobId::new();
+        r.state = JobState::Stopped;
+        r.context = serde_json::json!({});
+        r.created_ns = Timestamp(after + i);
+        r.tuning.center_hz = Hz(r.tuning.center_hz.0 + (i + 1) * 25_000);
+        std::fs::write(
+            jobs.join(format!("{}.json", r.id.0)),
+            serde_json::to_vec(&r).unwrap(),
+        )
+        .unwrap();
+    }
+
+    let (node, _port) = faultable_and_free(dir.path()).await;
+    assert!(
+        matches!(state(&node, &watch), Some(JobState::Failed { .. })),
+        "{:?}",
+        state(&node, &watch)
+    );
+    assert!(
+        decoding(&node, &watch)
+            .iter()
+            .any(|d| d["job"] == job.0.as_str()),
+        "{:?}",
+        node.job_context(&watch)
+    );
+    bound.to(1);
+    until("the decoder is stopped", Duration::from_secs(15), || {
+        state(&node, &job) == Some(JobState::Stopped)
+    })
+    .await;
+    let ctx = node.job_context(&job).unwrap();
+    assert_eq!(ctx["note"], format!("watch {} failed", watch.0), "{ctx}");
+}
+
 /// A node over the FSK fixture with the quick rows: every identify ends unknown.
 async fn fsk_node(dir: &Path) -> Arc<Node> {
     let src = file_source("rx", &fixtures().fsk);

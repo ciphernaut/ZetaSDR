@@ -1250,8 +1250,10 @@ impl Inner {
     /// effort: a file that will not go is retried at the next prune). Called with `jobs`
     /// locked after a record turns terminal; that record ended last, so it survives. A
     /// record the heal of its source would relaunch (recoverable in the source's open
-    /// fault episode) is never forgotten while the episode lasts: it still counts toward
-    /// the cap, and older ones go in its place.
+    /// fault episode) is never forgotten while the episode lasts, nor a failed watch
+    /// whose bound has still to end the decoders it placed on other sources
+    /// ([`Inner::kept_from_prune`]): each still counts toward the cap, and older ones go
+    /// in its place.
     fn prune_history(&self, jobs: &mut HashMap<JobId, JobEntry>) {
         let is_terminal =
             |e: &JobEntry| matches!(e.record.state, JobState::Stopped | JobState::Failed { .. });
@@ -1273,8 +1275,8 @@ impl Inner {
         // record of the same kind on the same source and band, run by the same handler
         // (a record naming none runs the row's own, as the duplicate rule reads it),
         // started after it ended (two that ran side by side are no re-run of each
-        // other). Never one another record names as its input or owner, one the heal of
-        // its source would relaunch, or one whose run has not released yet (as for an
+        // other). Never one another record names as its input or owner, one kept from
+        // the prune (`kept_from_prune`), or one whose run has not released yet (as for an
         // owned record above). A record mid-restart (a `graph_put`'s, briefly `stopped`)
         // takes no part: it runs again.
         let in_play = |e: &JobEntry| is_terminal(e) && e.record.owner.is_none() && !e.restarting;
@@ -1337,7 +1339,7 @@ impl Inner {
         let replaced: Vec<JobId> = jobs
             .values()
             .filter(|e| in_play(e) && rerun(e))
-            .filter(|e| !named.contains(&e.record.id) && !self.keep_from_prune(jobs, e))
+            .filter(|e| !named.contains(&e.record.id) && !self.kept_from_prune(jobs, e))
             .filter(|e| e.cancel.is_none() && (e.released || e.run == 0))
             .map(|e| e.record.id.clone())
             .collect();
@@ -1354,13 +1356,21 @@ impl Inner {
         let over = terminal.len() - JOB_HISTORY_MAX;
         let mut candidates: Vec<(Timestamp, JobId)> = terminal
             .into_iter()
-            .filter(|e| !self.keep_from_prune(jobs, e))
+            .filter(|e| !self.kept_from_prune(jobs, e))
             .map(|e| (e.ended_ns, e.record.id.clone()))
             .collect();
         candidates.sort_by(|a, b| a.0.0.cmp(&b.0.0).then_with(|| a.1.0.cmp(&b.1.0)));
         for (_, id) in candidates.iter().take(over) {
             self.forget(jobs, id);
         }
+    }
+
+    /// Whether the history prune keeps `jobs` entry `e` whatever its age: the heal of its
+    /// source would relaunch it ([`Inner::keep_from_prune`]), or it is a failed watch
+    /// whose bound has still to end the decoders it placed on other sources
+    /// ([`watch::bounding`]).
+    fn kept_from_prune(&self, jobs: &HashMap<JobId, JobEntry>, e: &JobEntry) -> bool {
+        self.keep_from_prune(jobs, e) || watch::bounding(&e.record).is_some()
     }
 
     /// Forget the record `id`: its entry, its restart lock and (best effort) its file.
@@ -2220,12 +2230,16 @@ impl Node {
             node.inner.leases.release(&holder);
             node.inner.leases.idle_if_unheld(port.as_ref()).await;
         }
+        // A watch left failed by its source's fault keeps counting its bound from then,
+        // and is kept from the prune below while it lists a decoder on another source.
+        // Only the node that resumes and owns the state ends what the bound reaches.
+        if cfg.owns_state_dir && resume {
+            node.inner.bound_failed_watches();
+        }
         {
             let mut jobs = node.inner.jobs.lock().unwrap();
             node.inner.prune_history(&mut jobs);
         }
-        // A watch left failed by its source's fault keeps counting its bound from then.
-        node.inner.bound_failed_watches();
         // The resume is done: the heal watchers start now, so a heal reported during
         // `open` (its counter changed meanwhile) is recovered after the resume, not
         // beside it. A port added later is watched from its `add_port`.

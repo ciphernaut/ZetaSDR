@@ -14,8 +14,8 @@
 //! fault (`job_context.watch.failed_ns`, counted across a node restart) ends those it
 //! placed on other sources: one that runs is `stopped` with the note `watch <id> failed`,
 //! one that does not (failed, not yet resumed) is marked the watch's, so its source's
-//! recovery leaves it. A `job_stop` of the failed watch ends all it kept the same way at
-//! once. Only events
+//! recovery leaves it. Until then the watch's record is kept from the history prune. A
+//! `job_stop` of the failed watch ends all it kept the same way at once. Only events
 //! in the decoder row's own `protocol` count against its silence (a frame row's `timing`
 //! and forwarded `bits` flow on noise). An unknown signal is tried again after
 //! [`RETRY_MS`] while it persists, at most [`RETRY_MAX`] times, each identify run's rows
@@ -2970,23 +2970,15 @@ impl Inner {
     }
 
     /// At [`Node::open`]: for every watch a fault of its own source left failed with
-    /// decoders on other sources, count its [`FAILED_BOUND`] from its recorded
-    /// `watch.failed_ns` ([`stop_stranded`]), not from the restart.
+    /// decoders on other sources ([`bounding`]), count its [`FAILED_BOUND`] from its
+    /// recorded `watch.failed_ns` ([`stop_stranded`]), not from the restart.
     pub(super) fn bound_failed_watches(self: &Arc<Self>) {
         let failed: Vec<(JobId, u64)> = self
             .jobs
             .lock()
             .unwrap()
             .values()
-            .map(|e| &e.record)
-            .filter(|rec| {
-                rec.kind == JobKind::Watch.name() && matches!(rec.state, JobState::Failed { .. })
-            })
-            .filter_map(|rec| {
-                let at = rec.context["watch"]["failed_ns"].as_u64()?;
-                let elsewhere = Seed::of(rec).adopt.iter().any(|d| d.source != rec.source);
-                elsewhere.then(|| (rec.id.clone(), at))
-            })
+            .filter_map(|e| Some((e.record.id.clone(), bounding(&e.record)?)))
             .collect();
         for (id, at) in failed {
             tokio::spawn(stop_stranded(self.clone(), id, at));
@@ -3081,6 +3073,24 @@ pub(super) async fn watch_loop(inner: Arc<Inner>, mut r: Run) -> Result<(), Stag
         tokio::spawn(stop_stranded(inner.clone(), r.id.clone(), at));
     }
     result
+}
+
+/// The failure `rec`'s [`FAILED_BOUND`] counts from (its `watch.failed_ns`), when `rec`
+/// is a watch a fault of its own source left failed that still lists a decoder it placed
+/// on another source: until the bound ends those ([`Inner::drop_stranded`]) the record
+/// is kept from the history prune, so a restart past the history's cap still finds it.
+pub(super) fn bounding(rec: &JobRecord) -> Option<u64> {
+    if rec.kind != JobKind::Watch.name() || !matches!(rec.state, JobState::Failed { .. }) {
+        return None;
+    }
+    let w = &rec.context["watch"];
+    let at = w["failed_ns"].as_u64()?;
+    let elsewhere = w["decoding"].as_array().is_some_and(|list| {
+        list.iter()
+            .filter_map(|d| d["source"].as_str())
+            .any(|s| s != rec.source.0)
+    });
+    elsewhere.then_some(at)
 }
 
 /// Once the watch `id`, failed by a fault of its own source at `failed_ns` (wall-clock
