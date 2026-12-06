@@ -1020,13 +1020,7 @@ impl Inner {
                 .await
                 .map_err(|e| NodeError::Other(format!("launch task: {e}")));
             if !matches!(r, Ok(Ok(()))) {
-                // The restart is over, its launch refused: the stopped record is no
-                // longer one mid-restart (see `Inner::prune_history`).
-                if let Some(e) = self.jobs.lock().unwrap().get_mut(id)
-                    && e.record.state != JobState::Running
-                {
-                    e.restarting = false;
-                }
+                // The restart is over, its launch refused.
                 self.end_unlaunched_restart(id);
             }
             // Refused as stopped meanwhile: a watch's last run may have kept its decoders
@@ -1142,11 +1136,18 @@ impl Inner {
         stopped
     }
 
-    /// After a restart ended without a relaunch that runs (its launch refused): write the
-    /// stopped record the restart's own stop left unwritten (see `Inner::stop_with`).
-    /// Not once the node's shutdown has begun: that cut the launch short, and the record
-    /// on disk keeps the state that resumes the job.
+    /// After a restart ended without a relaunch that runs (its launch refused): the record,
+    /// unless another launch runs it, is no longer one mid-restart (see
+    /// [`Inner::prune_history`]), so a later `graph_put` of the stopped job does not write
+    /// it `running`. Then write the stopped record the restart's own stop left unwritten
+    /// (see `Inner::stop_with`). Not once the node's shutdown has begun: that cut the
+    /// launch short, and the record on disk keeps the state that resumes the job.
     pub(super) fn end_unlaunched_restart(&self, id: &JobId) {
+        if let Some(e) = self.jobs.lock().unwrap().get_mut(id)
+            && e.record.state != JobState::Running
+        {
+            e.restarting = false;
+        }
         if self.shutdown.is_cancelled() {
             return;
         }
