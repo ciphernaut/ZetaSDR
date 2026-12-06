@@ -1371,6 +1371,22 @@ fn carry_extras(f: &mut FeatureRecord, note: &RateNote, label: &Label, v: &View,
     }
 }
 
+/// The evidence's comparison of the phase's motion with the envelope's, in Hz. The two are shown
+/// with as many decimals as it takes for them to differ (up to two); when they still read the
+/// same, the line says they are about equal rather than one below the other.
+fn phase_below_envelope(phase_hz: f64, envelope_hz: f64) -> String {
+    for decimals in 0..=2 {
+        let (p, e) = (
+            format!("{phase_hz:.decimals$}"),
+            format!("{envelope_hz:.decimals$}"),
+        );
+        if p != e {
+            return format!("phase rms {p} Hz below the envelope's {e} Hz");
+        }
+    }
+    format!("phase rms {phase_hz:.0} Hz about equal to the envelope's {envelope_hz:.0} Hz")
+}
+
 /// [`layer1_label`]'s rules over `f` and the view `v` it was measured over (its samples
 /// as received and its CV); `runs` when `f`'s symbol rate is on-off keying's chip from
 /// its run lengths ([`RateLine::Runs`]) by `f`'s line.
@@ -1532,8 +1548,8 @@ fn classify_block(f: &FeatureRecord, v: &View, rate_hz: u64) -> (&'static str, f
                     "am",
                     0.6,
                     format!(
-                        "carrier line {carrier_db:.1} dB above the sidebands, envelope {band_cv:.3} in band, phase rms {:.0} Hz below the envelope's {:.0} Hz",
-                        m.phase_hz, m.envelope_hz
+                        "carrier line {carrier_db:.1} dB above the sidebands, envelope {band_cv:.3} in band, {}",
+                        phase_below_envelope(m.phase_hz, m.envelope_hz)
                     ),
                 );
             }
@@ -1893,6 +1909,23 @@ mod tests {
     const CENTER: u64 = 144_800_000;
     const BIN_HZ: f64 = RATE as f64 / 1024.0;
     const WIDE_RATE: u64 = 192_000;
+
+    #[test]
+    fn the_evidence_never_prints_equal_numbers_as_one_below_the_other() {
+        assert_eq!(
+            phase_below_envelope(120.0, 451.0),
+            "phase rms 120 Hz below the envelope's 451 Hz"
+        );
+        // Equal as whole hertz: a decimal shows the difference.
+        assert_eq!(
+            phase_below_envelope(450.6, 451.4),
+            "phase rms 450.6 Hz below the envelope's 451.4 Hz"
+        );
+        assert_eq!(
+            phase_below_envelope(451.001, 451.002),
+            "phase rms 451 Hz about equal to the envelope's 451 Hz"
+        );
+    }
 
     /// The public [`super::layer1_label`] of `f`, asserted to name what production's
     /// path ([`measure_selection`] over the whole block at [`CENTER`]) names whenever

@@ -1154,7 +1154,6 @@ From the plan's run (spec `docs/superpowers/specs/2026-11-25-choice-follow-throu
 - **An FM licence on an ACARS centre gives `acars_decode` as the runner-up,** rather than `am_demod`.
 - **Riders are visible to code that looks for "a running job of row X":** a rider is a running job of its row, attached to a demodulator.
 - **`rides_on` ignores the proved job's kind.**
-- **The evidence can print equal numbers** (`451 Hz below 451 Hz`).
 
 ## Left from the DVB-T first slice (2026-11-27)
 
