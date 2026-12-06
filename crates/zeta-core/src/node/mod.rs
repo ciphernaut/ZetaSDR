@@ -1968,7 +1968,25 @@ impl Node {
             signatures.clone(),
         )));
         let sessions = crate::sessions::SessionStore::open(&cfg.state_dir).map_err(io)?;
-        sessions.sweep(&bursts.list().into_iter().map(|r| r.id).collect());
+        // Only the state dir's owner removes session records; a one-shot beside serve
+        // reads them. A session goes with its captures, or when it holds nothing and
+        // ended more than a day ago.
+        if cfg.owns_state_dir {
+            sessions.sweep(&bursts.list().into_iter().map(|r| r.id).collect());
+            let records = signatures.list(None);
+            let ids = records.iter().map(|r| r.id.clone()).collect();
+            let jobs = records
+                .iter()
+                .flat_map(|r| r.provenance.jobs.iter().map(|j| j.0.clone()))
+                .collect();
+            let swept = sessions.sweep_idle(now().0, &ids, &jobs);
+            if !swept.is_empty() {
+                eprintln!(
+                    "zeta: sessions: swept {} that held nothing for over a day",
+                    swept.len()
+                );
+            }
+        }
         if modes.get().is_none() {
             modes.set(Arc::new(ModeRegistry::load_with(
                 &registry,
@@ -4990,5 +5008,63 @@ mod tests {
         let mut ch20 = rec("fm_demod", None, None);
         ch20.tuning.center_hz = Hz(476_900_000);
         assert!(mixable(&ch20));
+    }
+
+    /// An old session that holds nothing goes at the open of the node that owns the state
+    /// directory; one that does not own it removes nothing.
+    #[tokio::test]
+    async fn open_sweeps_idle_sessions_only_where_it_owns_the_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path().join("state");
+        let store = crate::sessions::SessionStore::open(&state).unwrap();
+        let session = |job: &str, ended_ns: u64| crate::sessions::Session {
+            job: JobId(job.into()),
+            kind: "graph".into(),
+            source: SourceId("rx".into()),
+            center_hz: Hz(433_920_000),
+            bandwidth_hz: Hz(12_500),
+            captures: Vec::new(),
+            features: serde_json::Value::Null,
+            graph: crate::graph::Graph {
+                id: crate::graph::GraphId("g".into()),
+                nodes: Vec::new(),
+                edges: Vec::new(),
+            },
+            hypotheses: serde_json::Value::Null,
+            frame_decode: serde_json::Value::Null,
+            outcome: crate::sessions::Outcome::None,
+            started_ns: 1,
+            ended_ns,
+        };
+        store.write(&session("old", 2)).unwrap();
+        store.write(&session("fresh", now().0)).unwrap();
+        let cfg = |owns_state_dir| NodeConfig {
+            source_positions: Default::default(),
+            burst_policy: Default::default(),
+            state_dir: state.clone(),
+            ring_seconds: 1.0,
+            ring_budget_bytes: u64::MAX,
+            scan_dwell_ms: 20,
+            backends: vec![crate::stage::Backend::Cpu],
+            resume: false,
+            owns_state_dir,
+            bank_factory: None,
+            modes_dir: None,
+            handlers_dir: None,
+            sets_dir: None,
+        };
+        let jobs = |node: &Node| {
+            let mut v: Vec<String> = node.sessions().into_iter().map(|s| s.job.0).collect();
+            v.sort();
+            v
+        };
+        let node = Node::open(cfg(false), crate::stage::StageRegistry::new(), vec![])
+            .await
+            .unwrap();
+        assert_eq!(jobs(&node), ["fresh", "old"]);
+        let node = Node::open(cfg(true), crate::stage::StageRegistry::new(), vec![])
+            .await
+            .unwrap();
+        assert_eq!(jobs(&node), ["fresh"]);
     }
 }

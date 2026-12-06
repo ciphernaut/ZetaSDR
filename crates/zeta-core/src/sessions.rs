@@ -17,6 +17,9 @@ use crate::types::{Hz, JobId, SourceId};
 /// The store's directory under the state directory.
 pub const SESSIONS_DIR: &str = "sessions";
 
+/// How long after its end a session that holds nothing is kept: 24 hours, in nanoseconds.
+pub const IDLE_KEEP_NS: u64 = 24 * 3600 * 1_000_000_000;
+
 /// What came of a session: the signature it proposed, the mode its frames proved, or
 /// nothing.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -109,6 +112,37 @@ impl SessionStore {
     }
 }
 
+impl SessionStore {
+    /// Remove every session that holds nothing and ended more than [`IDLE_KEEP_NS`]
+    /// before `now_ns` (its own `ended_ns`); the jobs removed. A session holds
+    /// something when it lists a capture, proposed a signature in `signature_ids`, is
+    /// the job of a signature in `signature_jobs`, or proved a mode.
+    pub fn sweep_idle(
+        &self,
+        now_ns: u64,
+        signature_ids: &HashSet<String>,
+        signature_jobs: &HashSet<String>,
+    ) -> Vec<JobId> {
+        let mut gone = Vec::new();
+        for s in self.list() {
+            let holds = !s.captures.is_empty()
+                || signature_jobs.contains(&s.job.0)
+                || match &s.outcome {
+                    Outcome::Proposal { id } => signature_ids.contains(id),
+                    Outcome::Proved { .. } => true,
+                    Outcome::None => false,
+                };
+            if holds || now_ns.saturating_sub(s.ended_ns) <= IDLE_KEEP_NS {
+                continue;
+            }
+            if std::fs::remove_file(self.path(&s.job)).is_ok() {
+                gone.push(s.job);
+            }
+        }
+        gone
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -159,5 +193,58 @@ mod tests {
         let left = store.list();
         assert_eq!(left.len(), 1);
         assert_eq!(left[0].job, JobId("b".into()));
+    }
+
+    #[test]
+    fn an_old_session_that_holds_nothing_is_swept() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SessionStore::open(dir.path()).unwrap();
+        let now = 10 * IDLE_KEEP_NS;
+        let ended = |job: &str, captures: &[&str], at: u64| Session {
+            ended_ns: at,
+            ..session(job, captures)
+        };
+        let old = now - IDLE_KEEP_NS - 1;
+        store.write(&ended("empty-old", &[], old)).unwrap();
+        store.write(&ended("capture-old", &["c1"], old)).unwrap();
+        store
+            .write(&ended("empty-fresh", &[], now - IDLE_KEEP_NS))
+            .unwrap();
+        store.write(&ended("signed-old", &[], old)).unwrap();
+        store
+            .write(&Session {
+                outcome: Outcome::Proposal { id: "01S".into() },
+                ..ended("proposed-old", &[], old)
+            })
+            .unwrap();
+        store
+            .write(&Session {
+                outcome: Outcome::Proved { mode: "m".into() },
+                ..ended("proved-old", &[], old)
+            })
+            .unwrap();
+        let ids: HashSet<String> = ["01S".to_string()].into();
+        let jobs: HashSet<String> = ["signed-old".to_string()].into();
+        assert_eq!(
+            store.sweep_idle(now, &ids, &jobs),
+            [JobId("empty-old".into())]
+        );
+        let mut left: Vec<String> = store.list().into_iter().map(|s| s.job.0).collect();
+        left.sort();
+        assert_eq!(
+            left,
+            [
+                "capture-old",
+                "empty-fresh",
+                "proposed-old",
+                "proved-old",
+                "signed-old"
+            ]
+        );
+        // A proposal that is gone no longer holds its session.
+        assert_eq!(
+            store.sweep_idle(now, &HashSet::new(), &jobs),
+            [JobId("proposed-old".into())]
+        );
     }
 }
