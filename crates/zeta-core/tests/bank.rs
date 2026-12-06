@@ -286,7 +286,10 @@ async fn a_slot_made_after_the_feed_read_the_capture_is_left_to_the_new_capture(
     let made = Arc::new(Mutex::new(None));
 
     // The feed's read of the capture for the old band's block answers the old band,
-    // the port moving and the new capture's slot being made just after it.
+    // the port moving and the new capture's slot being made just after it. The hook runs
+    // inside `Port::current`, under the node's `ports.read()`: `set_bank_factory` takes
+    // that read lock again, which is safe only because nothing in this test takes
+    // `ports.write()` meanwhile (a waiting writer would block the second read).
     let hook = {
         let (node, port, factory, made) =
             (node.clone(), wide.clone(), factory.clone(), made.clone());

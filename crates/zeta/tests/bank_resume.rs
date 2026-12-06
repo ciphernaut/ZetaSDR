@@ -3,6 +3,7 @@
 //! source's bank and the lag by stage kind are all observable.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -430,20 +431,32 @@ async fn a_set_whose_plan_member_reaches_the_count_on_a_narrow_capture_takes_the
     .await;
 }
 
-/// The next tune of a [`MovePort`]: what runs before it, and how far off the band asked
-/// it goes and how long it holds once made.
+/// The next tune of a [`MovePort`]: what runs before it and once it is made, how far
+/// off the band asked it goes and how long it holds once made.
 #[derive(Default)]
 struct NextTune {
     before: Option<Box<dyn FnOnce() + Send>>,
+    after: Option<Box<dyn FnOnce() + Send>>,
     skew_hz: i64,
     hold: Duration,
 }
 
 /// A source `cb` over the UHF CB band (a file source) whose next tune the test can
-/// shape ([`NextTune`]), to move a capture through a refusal or a stop.
+/// shape ([`NextTune`]), to move a capture through a refusal, a stop or a fault, and
+/// which reports the fault the test sets and heals as a worker port does.
 struct MovePort {
     inner: Arc<FileSource>,
     next: Mutex<Option<NextTune>>,
+    fault: Mutex<Option<String>>,
+    healed: tokio::sync::watch::Sender<u64>,
+}
+
+impl MovePort {
+    /// Clear the fault and bump the healed counter, as a respawned worker does.
+    fn heal(&self) {
+        *self.fault.lock().unwrap() = None;
+        self.healed.send_modify(|n| *n += 1);
+    }
 }
 
 #[async_trait::async_trait]
@@ -455,6 +468,9 @@ impl Port for MovePort {
         self.inner.capabilities()
     }
     async fn tune(&self, t: Tuning) -> Result<Tuning, zeta_core::port::PortError> {
+        if let Some(f) = self.fault.lock().unwrap().clone() {
+            return Err(zeta_core::port::PortError::Io(f));
+        }
         let Some(next) = self.next.lock().unwrap().take() else {
             return self.inner.tune(t).await;
         };
@@ -463,6 +479,9 @@ impl Port for MovePort {
         }
         let center_hz = Hz(t.center_hz.0.saturating_add_signed(next.skew_hz));
         let got = self.inner.tune(Tuning { center_hz, ..t }).await;
+        if let Some(f) = next.after {
+            f();
+        }
         tokio::time::sleep(next.hold).await;
         got
     }
@@ -471,6 +490,12 @@ impl Port for MovePort {
     }
     fn subscribe(&self) -> zeta_core::port::IqReceiver {
         self.inner.subscribe()
+    }
+    fn fault(&self) -> Option<String> {
+        self.fault.lock().unwrap().clone()
+    }
+    fn healed(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
+        Some(self.healed.subscribe())
     }
 }
 
@@ -488,6 +513,8 @@ fn move_port(dir: &Path, rate: u32) -> Arc<MovePort> {
     Arc::new(MovePort {
         inner,
         next: Mutex::new(None),
+        fault: Mutex::new(None),
+        healed: tokio::sync::watch::channel(0).0,
     })
 }
 
@@ -661,17 +688,36 @@ async fn a_job_stop_during_a_move_stays_stopped() {
     })
     .await;
     let (stopped, rest) = (ids[0].clone(), ids[1..].to_vec());
+    let landed = Arc::new(AtomicBool::new(false));
     let stop = {
-        let (node, job) = (node.clone(), stopped.clone());
+        let (node, job, landed) = (node.clone(), stopped.clone(), landed.clone());
+        // The stop records the job stopped at once; its reply waits for the run to idle
+        // the port, under the gate the move holds. The flag is the record's change.
         Box::new(move || {
-            tokio::spawn(async move { node.apply(Op::JobStop { job }).await });
+            tokio::spawn(async move {
+                let stop = node.apply(Op::JobStop { job: job.clone() });
+                tokio::pin!(stop);
+                loop {
+                    tokio::select! {
+                        r = &mut stop => {
+                            assert!(r.is_ok(), "job_stop: {r:?}");
+                            break;
+                        }
+                        _ = tokio::time::sleep(Duration::from_millis(5)) => {}
+                    }
+                    let state = node.job_list().into_iter().find(|r| r.id == job);
+                    if state.is_some_and(|r| r.state == JobState::Stopped) {
+                        landed.store(true, Ordering::SeqCst);
+                    }
+                }
+            });
         })
     };
     // The stop lands while the holders are marked: during the move's tune.
     *port.next.lock().unwrap() = Some(NextTune {
         before: Some(stop),
-        skew_hz: 0,
         hold: Duration::from_millis(500),
+        ..Default::default()
     });
     let home = port.current().unwrap();
     let away = Tuning {
@@ -679,6 +725,10 @@ async fn a_job_stop_during_a_move_stays_stopped() {
         bandwidth_hz: home.bandwidth_hz,
     };
     let r = widen(&node, away.center_hz.0, CB_RATE_HZ).await;
+    assert!(
+        landed.load(Ordering::SeqCst),
+        "the stop landed before the move returned"
+    );
     assert!(matches!(r, Ok(OpResult::Tuning(_))), "{r:?}");
     let ended = || {
         node.job_list()
@@ -699,4 +749,142 @@ async fn a_job_stop_during_a_move_stays_stopped() {
         !holders.contains(&stopped),
         "its lease is let go: {holders:?}"
     );
+}
+
+/// Every job of `ids` settled after a move: unmarked, and running with a live run or
+/// failed with a reason; and every lease holder of `cb` with a live run.
+async fn settled_after_move(node: &Node, ids: &[JobId]) -> Result<(), String> {
+    let jobs = node.job_list();
+    for id in ids {
+        let state = jobs.iter().find(|r| &r.id == id).map(|r| r.state.clone());
+        let ok = match &state {
+            Some(JobState::Running) => node.debug_has_run(id),
+            Some(JobState::Failed { reason }) => !reason.is_empty(),
+            _ => false,
+        };
+        if !ok || node.debug_relaunch_marked(id) {
+            return Err(format!(
+                "job {}: {state:?}, marked {}, run {}",
+                id.0,
+                node.debug_relaunch_marked(id),
+                node.debug_has_run(id)
+            ));
+        }
+    }
+    let holders = sources(node).await[0].holders.clone();
+    match holders.iter().find(|h| !node.debug_has_run(h)) {
+        Some(h) => Err(format!("holder {} has no run", h.0)),
+        None => Ok(()),
+    }
+}
+
+/// Poll [`settled_after_move`] until it holds, panicking with the last miss after `within`.
+async fn until_settled(node: &Node, ids: &[JobId], within: Duration) {
+    let deadline = tokio::time::Instant::now() + within;
+    loop {
+        match settled_after_move(node, ids).await {
+            Ok(()) => return,
+            Err(e) => assert!(tokio::time::Instant::now() < deadline, "timed out: {e}"),
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_move_cut_short_leaves_no_job_running_without_a_run() {
+    let _serial = SERIAL.lock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let port = move_port(dir.path(), CB_RATE_HZ);
+    let node = Node::open(cfg(dir.path(), pfb()), registry(), vec![port.clone()])
+        .await
+        .unwrap();
+    port.inner.start();
+    let ids = plan_start(&node, BANK_MIN_CHANNELS as u32).await;
+    until("every job on the bank", Duration::from_secs(5), || {
+        all_noted(&node, &ids, &cb_bank_note())
+    })
+    .await;
+    // The tune is made and holds past the caller's timeout (a transport's, which drops
+    // the op's future): the bank-path runs see the new band and fail while marked.
+    *port.next.lock().unwrap() = Some(NextTune {
+        hold: Duration::from_secs(5),
+        ..Default::default()
+    });
+    let home = port.current().unwrap();
+    let away = home.center_hz.0 - 200_000;
+    let cut = tokio::time::timeout(Duration::from_secs(1), widen(&node, away, CB_RATE_HZ)).await;
+    assert!(cut.is_err(), "the move is cut short: {cut:?}");
+    until_settled(&node, &ids, Duration::from_secs(15)).await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    if let Err(e) = settled_after_move(&node, &ids).await {
+        panic!("a second later: {e}");
+    }
+    // The runs that failed while marked were relaunched on the capture as it stands.
+    let running = node
+        .job_list()
+        .iter()
+        .filter(|r| ids.contains(&r.id) && r.state == JobState::Running)
+        .count();
+    assert_eq!(running, ids.len(), "{:?}", node.job_list());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_fault_during_a_move_is_recovered_at_the_heal() {
+    let _serial = SERIAL.lock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let port = move_port(dir.path(), CB_RATE_HZ);
+    let node = Node::open(cfg(dir.path(), pfb()), registry(), vec![port.clone()])
+        .await
+        .unwrap();
+    port.inner.start();
+    let ids = plan_start(&node, BANK_MIN_CHANNELS as u32).await;
+    until("every job on the bank", Duration::from_secs(5), || {
+        all_noted(&node, &ids, &cb_bank_note())
+    })
+    .await;
+    // The port faults once the move's tune is made, while the holders are marked.
+    let fault = {
+        let port = port.clone();
+        Box::new(move || *port.fault.lock().unwrap() = Some("unplugged".into()))
+    };
+    *port.next.lock().unwrap() = Some(NextTune {
+        after: Some(fault),
+        hold: Duration::from_millis(500),
+        ..Default::default()
+    });
+    let home = port.current().unwrap();
+    let _ = widen(&node, home.center_hz.0 - 200_000, CB_RATE_HZ).await;
+    // Every holder fails with the source's fault, through the end that opens the fault's
+    // recovery: none is left marked or running on nothing.
+    let faulted = |node: &Node| {
+        let jobs = node.job_list();
+        ids.iter().all(|id| {
+            jobs.iter().any(|r| {
+                &r.id == id
+                    && matches!(&r.state, JobState::Failed { reason }
+                        if reason.starts_with("source cb: "))
+            }) && !node.debug_relaunch_marked(id)
+        })
+    };
+    until(
+        "every holder failed with the fault",
+        Duration::from_secs(15),
+        || faulted(&node),
+    )
+    .await;
+    port.heal();
+    until(
+        "every holder running again after the heal",
+        Duration::from_secs(15),
+        || {
+            let jobs = node.job_list();
+            ids.iter().all(|id| {
+                jobs.iter()
+                    .any(|r| &r.id == id && r.state == JobState::Running)
+                    && node.debug_has_run(id)
+            })
+        },
+    )
+    .await;
+    until_settled(&node, &ids, Duration::from_secs(5)).await;
 }

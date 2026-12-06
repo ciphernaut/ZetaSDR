@@ -982,7 +982,7 @@ impl Inner {
         if rec.operator_graph {
             return Ok(());
         }
-        let bin_rate = self.relaunch_bin_rate(&rec.id, &rec.source, band);
+        let bin_rate = self.relaunch_bin_rate(&rec.id, rec.tuning, &rec.source, band);
         let modes = &self.modes();
         let opts = rec.start_opts();
         let graph = kind.reexpand(
@@ -1137,7 +1137,8 @@ impl Inner {
                 channel: None,
                 blind: false,
                 relaunch: false,
-                ended_marked: false,
+                move_mark: false,
+                move_failed: None,
                 gated_stop: None,
                 released: false,
                 restarting: false,
@@ -1511,16 +1512,24 @@ async fn supervise_run(
     };
     // An elastic job being relaunched keeps its record `Running` and its lease
     // for the relaunch (see `Inner::relaunch_elastic`). A run whose entry a later
-    // run took leaves the record, the lease and the port to that run. A run marked for a
-    // relaunch says it ended, for a move that is refused (see `Inner::settle_marks`).
+    // run took leaves the record, the lease and the port to that run. A holder marked for a
+    // capture move whose run failed, but for its source's fault, is kept the same way for
+    // the move to relaunch, its reason noted (see `JobEntry::move_mark`).
     let (ours, relaunch) = inner
         .jobs
         .lock()
         .unwrap()
         .get_mut(&id)
         .map_or((true, false), |e| {
-            e.ended_marked |= e.run == run && e.relaunch;
-            (e.run == run, e.relaunch)
+            let fault = format!("source {}: ", e.record.source.0);
+            let held = e.run == run
+                && e.move_mark
+                && !e.relaunch
+                && failure.as_ref().is_some_and(|f| !f.starts_with(&fault));
+            if held {
+                e.move_failed = failure.clone();
+            }
+            (e.run == run, e.relaunch || held)
         });
     let keep = relaunch || !ours;
     // After node shutdown the record must stay `Running` so the job resumes.

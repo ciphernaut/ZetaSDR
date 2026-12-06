@@ -308,13 +308,16 @@ struct JobEntry {
     /// elastic job on a new capture), by [`Inner::relaunch_in_place`] (a
     /// `job_retune`) or by [`Inner::hold_attached`] (an attached job whose input is
     /// retuned or restarted by `graph_put`): its supervisor then leaves the record
-    /// `Running` and the lease held for the relaunch. Also set on every holder before a
-    /// tune that may move its capture ([`Inner::mark_for_move`]).
+    /// `Running` and the lease held for the relaunch.
     relaunch: bool,
-    /// Set by the supervisor when this entry's run ends while `relaunch` is set, so
-    /// nothing recorded the end: a move that is refused relaunches it
-    /// ([`Inner::settle_marks`]).
-    ended_marked: bool,
+    /// Set on a holder before a tune that may move its capture ([`Inner::mark_for_move`]),
+    /// until the move relaunches it or settles its marks: a run of this entry that fails
+    /// meanwhile, but for its source's fault, leaves its record `Running` and its lease
+    /// held, and its reason in `move_failed`, for the move to relaunch it. A run that ends
+    /// cleanly, is stopped or fails of its source's fault ends as without the mark.
+    move_mark: bool,
+    /// The reason a marked run failed (see `move_mark`), taken when the marks are settled.
+    move_failed: Option<String>,
     /// Set by a stop under the source's gate ([`Inner::stop_gated`], a `replace`), to
     /// that stop's token (each gated stop takes a fresh one, [`next_stop_token`]): the
     /// supervisor then does not idle the port, which would take that gate, and a
@@ -455,7 +458,8 @@ impl JobEntry {
             channel: None,
             blind: false,
             relaunch: false,
-            ended_marked: false,
+            move_mark: false,
+            move_failed: None,
             gated_stop: None,
             released: false,
             restarting: false,
@@ -1610,41 +1614,58 @@ impl Inner {
             .map(|b| 2 * b.bin_hz())
     }
 
-    /// [`Inner::bank_bin_rate`] for the launch of `job`, which is not counted again when
-    /// it is marked for a relaunch ([`JobEntry::relaunch`]): its record runs and is
-    /// counted already, so a move's relaunches keep the bank decided at the tune
-    /// ([`Inner::decide_bank`]).
+    /// [`Inner::bank_bin_rate`] for the launch of `job` at `tuning`. A job relaunched in
+    /// place, or marked for a capture move ([`JobEntry::relaunch`],
+    /// [`JobEntry::move_mark`]), runs and is not counted again, and the count is the
+    /// running channel jobs whose band `band` holds (this one at `tuning`), as
+    /// [`Inner::decide_bank`] counts at the tune: a move's relaunches never make a bank
+    /// its decision declined.
     pub(super) fn relaunch_bin_rate(
         &self,
         job: &JobId,
+        tuning: Tuning,
         source: &SourceId,
         band: Tuning,
     ) -> Option<u64> {
-        let marked = self
-            .jobs
-            .lock()
-            .unwrap()
-            .get(job)
-            .is_some_and(|e| e.relaunch && e.record.state == JobState::Running);
-        self.sync_bank_adding(source, band, Some(usize::from(!marked)))
+        let marked =
+            self.jobs.lock().unwrap().get(job).is_some_and(|e| {
+                (e.relaunch || e.move_mark) && e.record.state == JobState::Running
+            });
+        if !marked {
+            return self.bank_bin_rate(source, band);
+        }
+        let narrow = band.bandwidth_hz.0 < PFB_MIN_RATE_HZ;
+        let moving = (std::slice::from_ref(job), tuning);
+        let channels = narrow.then(|| self.channel_jobs(source, Some(band), Some(moving)));
+        self.sync_bank_moved(source, band, channels, None, None)
             .map(|b| 2 * b.bin_hz())
     }
 
     /// The bin rate of `source`'s bank for the capture `band` a tune has just moved it to,
     /// decided there once: a band under [`PFB_MIN_RATE_HZ`] gets a bank when the running
     /// channel jobs whose band it holds reach [`BANK_MIN_CHANNELS`] (the holders marked
-    /// for their relaunch run still), a wider one as always. A slot already kept for
-    /// `band` with a bank stays.
-    pub(super) fn decide_bank(&self, source: &SourceId, band: Tuning) -> Option<u64> {
+    /// for their relaunch run still; the jobs `moving` counted at the band they move
+    /// to), a wider one as always. A slot already kept for `band` with a bank stays.
+    pub(super) fn decide_bank(
+        &self,
+        source: &SourceId,
+        band: Tuning,
+        moving: Option<(&[JobId], Tuning)>,
+    ) -> Option<u64> {
         let narrow = band.bandwidth_hz.0 < PFB_MIN_RATE_HZ;
-        let channels = narrow.then(|| self.channel_jobs(source, Some(band)));
+        let channels = narrow.then(|| self.channel_jobs(source, Some(band), moving));
         self.sync_bank_moved(source, band, channels, None, None)
             .map(|b| 2 * b.bin_hz())
     }
 
     /// The running jobs on `source` whose graph has a `channel` node; with `within`, only
-    /// those whose band that capture holds.
-    fn channel_jobs(&self, source: &SourceId, within: Option<Tuning>) -> usize {
+    /// those whose band that capture holds, the jobs of `moving` taken at its band.
+    fn channel_jobs(
+        &self,
+        source: &SourceId,
+        within: Option<Tuning>,
+        moving: Option<(&[JobId], Tuning)>,
+    ) -> usize {
         let edges = |t: &Tuning| {
             let half = t.bandwidth_hz.0 / 2;
             (t.center_hz.0.saturating_sub(half), t.center_hz.0 + half)
@@ -1660,7 +1681,13 @@ impl Inner {
             .unwrap()
             .values()
             .filter(|e| &e.record.source == source && e.record.state == JobState::Running)
-            .filter(|e| has_channel(&e.record.graph) && holds(&e.record.tuning))
+            .filter(|e| {
+                let tuning = match moving {
+                    Some((ids, to)) if ids.contains(&e.record.id) => to,
+                    _ => e.record.tuning,
+                };
+                has_channel(&e.record.graph) && holds(&tuning)
+            })
             .count()
     }
 
@@ -1690,7 +1717,7 @@ impl Inner {
         let narrow = band.bandwidth_hz.0 < PFB_MIN_RATE_HZ;
         let channels = adding
             .filter(|_| narrow)
-            .map(|n| n + self.channel_jobs(source, None));
+            .map(|n| n + self.channel_jobs(source, None, None));
         self.sync_bank_moved(source, band, channels, None, None)
     }
 
@@ -4443,15 +4470,25 @@ impl Node {
         self.inner.jobs.lock().unwrap().get(id)?.gated_stop
     }
 
-    /// Whether `id` is marked for a relaunch (see `JobEntry::relaunch`), for tests of a
-    /// capture move that is refused. Not behind `test-fixtures`, as `debug_gated_stop`.
+    /// Whether `id` is marked for a relaunch or a capture move (see `JobEntry::relaunch`,
+    /// `JobEntry::move_mark`), for tests of a capture move that is refused or cut short.
+    /// Not behind `test-fixtures`, as `debug_gated_stop`.
     pub fn debug_relaunch_marked(&self, id: &JobId) -> bool {
         self.inner
             .jobs
             .lock()
             .unwrap()
             .get(id)
-            .is_some_and(|e| e.relaunch)
+            .is_some_and(|e| e.relaunch || e.move_mark)
+    }
+
+    /// Whether `id` has a live run (its token held and its `ended` not yet closed), for
+    /// tests that no job is left `Running` with nothing running. Not behind
+    /// `test-fixtures`, as `debug_gated_stop`.
+    pub fn debug_has_run(&self, id: &JobId) -> bool {
+        self.inner.jobs.lock().unwrap().get(id).is_some_and(|e| {
+            e.cancel.is_some() && e.ended.as_ref().is_some_and(|r| r.has_changed().is_ok())
+        })
     }
 
     /// Hold job `id`'s restart lock (see `Inner::restart_guard`), for tests of what
