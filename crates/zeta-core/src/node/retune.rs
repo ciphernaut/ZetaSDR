@@ -742,6 +742,8 @@ impl Inner {
             Ok(run) => run,
             Err(e) => return (Err(e), AfterGate::Nothing),
         };
+        #[cfg(feature = "test-fixtures")]
+        crate::test_fixtures::pause("relaunch").await;
         let (r, after) = self.launch_gated(rec, gate).await;
         if let Err(e) = &r {
             self.fail_relaunch(&id, run, e);
@@ -838,13 +840,14 @@ impl Inner {
             source: source.clone(),
             marked,
             left: Vec::new(),
+            relaunching: None,
             released: false,
         }
     }
 
     /// Clear the marks still on the runs `marked` (those not relaunched since). Returns
-    /// the records of the runs that failed while marked and are still `Running`, to be
-    /// relaunched (none once the node's shutdown has begun: the record resumes), those
+    /// the runs that failed while marked and are still `Running`, each id with its run, to
+    /// be relaunched (none once the node's shutdown has begun: the record resumes), those
     /// whose relaunch the move had begun (their run cancelled for it, no launch made: a
     /// move cut short there), each with its run and its `ended`, and whether a lease was
     /// let go: that of a run kept for its relaunch, then stopped.
@@ -866,7 +869,7 @@ impl Inner {
                 } else if kept && !live {
                     stopped.push(id.clone());
                 } else if kept && !self.shutdown.is_cancelled() {
-                    out.failed.push(e.record.clone());
+                    out.failed.push((id.clone(), *run));
                 }
             }
         }
@@ -878,11 +881,18 @@ impl Inner {
     }
 }
 
+/// A run's `ended` (see [`super::JobEntry::ended`]).
+type Ended = Option<tokio::sync::watch::Receiver<()>>;
+
+/// A run whose relaunch a move had begun (its run cancelled for it, no launch made): the
+/// job's id, the run and its `ended`.
+type Cut = (JobId, u64, Ended);
+
 /// What [`Inner::unmark`] found.
 #[derive(Default)]
 struct Unmarked {
-    failed: Vec<JobRecord>,
-    cut: Vec<(JobId, u64, Option<tokio::sync::watch::Receiver<()>>)>,
+    failed: Vec<(JobId, u64)>,
+    cut: Vec<Cut>,
     released: bool,
 }
 
@@ -890,14 +900,16 @@ struct Unmarked {
 /// source's gate by [`MoveMarks::settle`]. Dropped unsettled (the move's future dropped:
 /// a transport's timeout, a client gone) the marks are cleared at once, and a task of
 /// their own relaunches the runs that failed while marked on the capture as it stands,
-/// under the gate, and ends `Failed` ("move cut short") a job whose relaunch the move had
-/// begun, so no job stays `Running` with nothing running.
+/// under the gate, and ends `Failed` ("move cut short") a job whose relaunch the move or
+/// its settle had begun, so no job stays `Running` with nothing running.
 pub(super) struct MoveMarks {
     inner: Arc<Inner>,
     source: SourceId,
     marked: Vec<(JobId, u64)>,
-    /// Failed runs the settle has yet to relaunch.
-    left: Vec<JobRecord>,
+    /// Failed runs the settle has yet to relaunch, each id with its run.
+    left: Vec<(JobId, u64)>,
+    /// The run the settle is relaunching now: cut short there if the settle is dropped.
+    relaunching: Option<Cut>,
     /// A lease let go that no settle has reported yet.
     released: bool,
 }
@@ -905,8 +917,9 @@ pub(super) struct MoveMarks {
 impl MoveMarks {
     /// After a move's relaunches, or a move refused, under the source's gate (`gate`):
     /// clear the marks left on runs not relaunched since. A run that failed while marked
-    /// is relaunched in place on the record it has (a refused move: the old capture); a
-    /// launch that fails ends the job `Failed` with the reason. A job stopped meanwhile
+    /// is relaunched in place on the record it has (a refused move: the old capture),
+    /// unless a later run took the job; a launch that fails ends the job `Failed` with
+    /// the reason. A job stopped meanwhile
     /// stays stopped, and a lease kept for it is let go. Also what is left for after the
     /// gate, and whether a lease was let go (the caller idles the port then).
     pub(super) async fn settle(mut self, gate: &OwnedMutexGuard<()>) -> (Vec<AfterGate>, bool) {
@@ -916,8 +929,15 @@ impl MoveMarks {
         self.released = found.released || !found.cut.is_empty();
         self.inner.end_cut(found.cut).await;
         let mut afters = Vec::new();
-        while let Some(rec) = self.left.pop() {
-            let (_, after) = self.inner.relaunch_in_place(rec, Some(gate)).await;
+        while let Some((id, run)) = self.left.pop() {
+            let Some((rec, ended)) = self.inner.kept_run(&id, run) else {
+                continue;
+            };
+            self.relaunching = Some((id, run, ended));
+            let (r, after) = self.inner.relaunch_in_place(rec, Some(gate)).await;
+            self.relaunching = None;
+            // A launch that failed, or a job stopped meanwhile: its lease was let go.
+            self.released |= r.is_err();
             afters.push(after);
         }
         (afters, std::mem::take(&mut self.released))
@@ -925,12 +945,37 @@ impl MoveMarks {
 }
 
 impl Inner {
+    /// The record of job `id` to relaunch for its run `run`, kept for a move's settle (see
+    /// [`Inner::unmark`]), read under the source's gate the caller holds, with the run's
+    /// `ended`. `None` when a later run took the entry (a retune or a restart since): that
+    /// run holds the record and the lease, and is left alone. A job stopped since is
+    /// returned too: its relaunch in place then lets go of the lease kept for the run.
+    fn kept_run(&self, id: &JobId, run: u64) -> Option<(JobRecord, Ended)> {
+        let jobs = self.jobs.lock().unwrap();
+        let e = jobs.get(id).filter(|e| e.run == run)?;
+        Some((e.record.clone(), e.ended.clone()))
+    }
+
+    /// Whether the relaunch of `cut` that a settle had begun was left there: the job still
+    /// `Running` on that run, the run cancelled for the relaunch and no launch made. Its
+    /// `relaunch` is then cleared, for [`Inner::end_cut`] to end it.
+    fn left_cut(&self, (id, run, _): &Cut) -> bool {
+        let mut jobs = self.jobs.lock().unwrap();
+        let Some(e) = jobs.get_mut(id).filter(|e| {
+            e.run == *run && e.relaunch && e.cancel.is_none() && e.record.state == JobState::Running
+        }) else {
+            return false;
+        };
+        e.relaunch = false;
+        true
+    }
+
     /// End each job of `cut`, whose relaunch a move cut short had begun (see
     /// [`Inner::unmark`]), once its run has released: `Failed`, "move cut short", its
     /// lease released. Once the node's shutdown has begun the record stays `Running`, to
     /// resume. A run's `ended` closes before it idles the port, so this may wait under
     /// the gate.
-    async fn end_cut(&self, cut: Vec<(JobId, u64, Option<tokio::sync::watch::Receiver<()>>)>) {
+    async fn end_cut(&self, cut: Vec<Cut>) {
         for (id, run, ended) in cut {
             if let Some(mut ended) = ended {
                 let _ = ended.changed().await;
@@ -948,7 +993,12 @@ impl Drop for MoveMarks {
     fn drop(&mut self) {
         let found = self.inner.unmark(&std::mem::take(&mut self.marked));
         self.left.extend(found.failed);
-        self.released |= found.released || !found.cut.is_empty();
+        let mut cut = found.cut;
+        // The settle was dropped inside a relaunch, its run already ended for it.
+        if let Some(c) = self.relaunching.take().filter(|c| self.inner.left_cut(c)) {
+            cut.push(c);
+        }
+        self.released |= found.released || !cut.is_empty();
         if self.left.is_empty() && !self.released {
             return;
         }
@@ -958,10 +1008,20 @@ impl Drop for MoveMarks {
         let (inner, source) = (self.inner.clone(), self.source.clone());
         let (left, mut idle) = (std::mem::take(&mut self.left), self.released);
         rt.spawn(async move {
-            inner.end_cut(found.cut).await;
+            inner.end_cut(cut).await;
+            #[cfg(feature = "test-fixtures")]
+            crate::test_fixtures::pause("cut_settle").await;
             let gate = inner.leases.gate_guard(&source).await;
+            // The node is stopping: the records stay `Running`, to resume.
+            if inner.shutdown.is_cancelled() {
+                return;
+            }
             let mut afters = Vec::new();
-            for rec in left {
+            for (id, run) in left {
+                // Read again under the gate: a later run of the job is left alone.
+                let Some((rec, _)) = inner.kept_run(&id, run) else {
+                    continue;
+                };
                 let (r, after) = inner.relaunch_in_place(rec, Some(&gate)).await;
                 idle |= r.is_err();
                 afters.push(after);

@@ -456,3 +456,43 @@ impl Stage for TwoVoiceTestStage {
         }
     }
 }
+
+/// The pause points [`pause_at`] armed: each point's name, the sender told when it is
+/// reached and the receiver the paused code then waits on.
+type Pause = (
+    &'static str,
+    tokio::sync::oneshot::Sender<()>,
+    tokio::sync::oneshot::Receiver<()>,
+);
+static PAUSES: Mutex<Vec<Pause>> = Mutex::new(Vec::new());
+
+/// Pause the node's code once at `point`, for tests of what happens while it waits there:
+/// the next time it reaches the point, the first receiver is told and the code waits
+/// until the second's sender is sent or dropped. A future dropped there stays dropped.
+/// The points:
+/// - `relaunch`: a relaunch in place, the old run ended and the new one not launched;
+/// - `cut_settle`: the settle of a capture move cut short, before it takes the gate.
+pub fn pause_at(
+    point: &'static str,
+) -> (
+    tokio::sync::oneshot::Receiver<()>,
+    tokio::sync::oneshot::Sender<()>,
+) {
+    let (reached_tx, reached_rx) = tokio::sync::oneshot::channel();
+    let (resume_tx, resume_rx) = tokio::sync::oneshot::channel();
+    PAUSES.lock().unwrap().push((point, reached_tx, resume_rx));
+    (reached_rx, resume_tx)
+}
+
+/// Wait at `point` if [`pause_at`] armed it; else return at once.
+pub(crate) async fn pause(point: &str) {
+    let armed = {
+        let mut pauses = PAUSES.lock().unwrap();
+        let at = pauses.iter().position(|(p, _, _)| *p == point);
+        at.map(|i| pauses.remove(i))
+    };
+    if let Some((_, reached, resume)) = armed {
+        let _ = reached.send(());
+        let _ = resume.await;
+    }
+}

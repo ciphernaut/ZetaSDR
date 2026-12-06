@@ -888,3 +888,126 @@ async fn a_fault_during_a_move_is_recovered_at_the_heal() {
     .await;
     until_settled(&node, &ids, Duration::from_secs(5)).await;
 }
+
+/// Start a `widen` of `cb` to `away` whose tune holds until the move is dropped, and wait
+/// until every job of `ids` has failed while marked (no live run). The caller cuts the
+/// move short by aborting the task returned.
+async fn move_held_by_the_tune(
+    node: &Arc<Node>,
+    port: &MovePort,
+    ids: &[JobId],
+    away: u64,
+) -> tokio::task::JoinHandle<Result<OpResult, String>> {
+    *port.next.lock().unwrap() = Some(NextTune {
+        hold: Duration::from_secs(60),
+        ..Default::default()
+    });
+    let task = {
+        let node = node.clone();
+        tokio::spawn(async move { widen(&node, away, CB_RATE_HZ).await })
+    };
+    until(
+        "every bank-path run failed while marked",
+        Duration::from_secs(15),
+        || ids.iter().all(|id| !node.debug_has_run(id)),
+    )
+    .await;
+    assert!(ids.iter().all(|id| node.debug_relaunch_marked(id)));
+    task
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_retune_after_a_move_cut_short_is_not_undone_by_the_move_s_settle() {
+    let _serial = SERIAL.lock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let port = move_port(dir.path(), CB_RATE_HZ);
+    let node = Arc::new(
+        Node::open(cfg(dir.path(), pfb()), registry(), vec![port.clone()])
+            .await
+            .unwrap(),
+    );
+    port.inner.start();
+    let ids = plan_start(&node, BANK_MIN_CHANNELS as u32).await;
+    until("every job on the bank", Duration::from_secs(5), || {
+        all_noted(&node, &ids, &cb_bank_note())
+    })
+    .await;
+    // The settle of the move cut short waits before the gate, as one a client's retry
+    // overtakes does.
+    let (reached, resume) = zeta_core::test_fixtures::pause_at("cut_settle");
+    let away = port.current().unwrap().center_hz.0 - 200_000;
+    let task = move_held_by_the_tune(&node, &port, &ids, away).await;
+    task.abort();
+    reached.await.unwrap();
+    // A retune of one held job, inside the capture as it stands, takes the gate first.
+    let (job, want) = (ids[0].clone(), away - 150_000);
+    let r = node
+        .apply(Op::JobRetune {
+            job: job.clone(),
+            center_hz: Hz(want),
+            bandwidth_hz: Hz(BANDWIDTH_HZ),
+            bin_hz: None,
+            replace: vec![],
+        })
+        .await;
+    assert!(matches!(r, Ok(OpResult::Job(_))), "job_retune: {r:?}");
+    resume.send(()).unwrap();
+    // The settle holds the gate once another held job runs again; the gate is free for
+    // the test once the settle is done.
+    until("the settle under way", Duration::from_secs(15), || {
+        ids[1..].iter().any(|id| node.debug_has_run(id))
+    })
+    .await;
+    drop(node.debug_gate(&SourceId("cb".into())).await);
+    let rec = node.job_list().into_iter().find(|r| r.id == job).unwrap();
+    assert_eq!(rec.tuning.center_hz, Hz(want), "{rec:?}");
+    assert_eq!(rec.state, JobState::Running);
+    assert!(node.debug_has_run(&job), "the retuned job runs");
+    until_settled(&node, &ids, Duration::from_secs(15)).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_move_cut_short_inside_its_settle_s_relaunch_leaves_no_job_without_a_run() {
+    let _serial = SERIAL.lock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let port = move_port(dir.path(), CB_RATE_HZ);
+    let node = Arc::new(
+        Node::open(cfg(dir.path(), pfb()), registry(), vec![port.clone()])
+            .await
+            .unwrap(),
+    );
+    port.inner.start();
+    let ids = plan_start(&node, BANK_MIN_CHANNELS as u32).await;
+    until("every job on the bank", Duration::from_secs(5), || {
+        all_noted(&node, &ids, &cb_bank_note())
+    })
+    .await;
+    // Refused after the tune (the band granted 700 kHz off leaves the holders outside),
+    // held while the bank-path runs fail marked; the settle then relaunches them on the
+    // old capture, and the move is cut short inside the first relaunch.
+    *port.next.lock().unwrap() = Some(NextTune {
+        skew_hz: 700_000,
+        hold: Duration::from_millis(500),
+        ..Default::default()
+    });
+    let (reached, _resume) = zeta_core::test_fixtures::pause_at("relaunch");
+    let home = port.current().unwrap();
+    let task = {
+        let node = node.clone();
+        tokio::spawn(async move { widen(&node, home.center_hz.0 - 200_000, CB_RATE_HZ).await })
+    };
+    reached.await.unwrap();
+    task.abort();
+    assert!(task.await.is_err_and(|e| e.is_cancelled()));
+    until_settled(&node, &ids, Duration::from_secs(15)).await;
+    let cut: Vec<_> = node
+        .job_list()
+        .into_iter()
+        .filter(|r| ids.contains(&r.id) && r.state != JobState::Running)
+        .collect();
+    assert!(
+        cut.len() == 1
+            && matches!(&cut[0].state, JobState::Failed { reason } if reason == "move cut short"),
+        "{cut:?}"
+    );
+}
