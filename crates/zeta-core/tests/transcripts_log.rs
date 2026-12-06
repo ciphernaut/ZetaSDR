@@ -121,12 +121,15 @@ impl Stage for Emitter {
                             "protocol": "transcript", "text": "released", "language": "en",
                         });
                         bus.publish(Frame::new(out.clone(), prov, Payload::Event(v)));
-                        self.sent.store(true, Ordering::SeqCst);
                     }
                     return Err(StageError::Cancelled);
                 }
                 r = rx.recv() => match r {
-                    Ok(frame) if matches!(self.emit, Emit::AtCancel) => last = Some(frame.provenance.clone()),
+                    Ok(frame) if matches!(self.emit, Emit::AtCancel) => {
+                        last = Some(frame.provenance.clone());
+                        // For `AtCancel`, `sent` says a frame has been seen.
+                        self.sent.store(true, Ordering::SeqCst);
+                    }
                     Ok(frame) if !sent => {
                         sent = true;
                         for v in events(self.emit) {
@@ -315,14 +318,15 @@ fn chain(kinds: &[&str]) -> Graph {
 
 /// A node on the tone with an audio job running and a `transcribe` job attached to it.
 async fn attached(dir: &Path, emit: Emit) -> (Node, JobId, JobId) {
+    attached_seen(dir, emit, Arc::default()).await
+}
+
+/// As [`attached`], with the emitter's `sent` flag given.
+async fn attached_seen(dir: &Path, emit: Emit, sent: Arc<AtomicBool>) -> (Node, JobId, JobId) {
     let (src, port) = port(dir);
-    let node = Node::open(
-        cfg(dir),
-        registry("transcribe", emit, Arc::default()),
-        vec![port],
-    )
-    .await
-    .unwrap();
+    let node = Node::open(cfg(dir), registry("transcribe", emit, sent), vec![port])
+        .await
+        .unwrap();
     src.start();
     let input = node
         .job_start(
@@ -597,10 +601,11 @@ fn released_in(path: &Path) -> bool {
 #[tokio::test]
 async fn a_line_released_at_a_job_stop_is_logged() {
     let dir = tempfile::tempdir().unwrap();
-    let (node, _input, id) = attached(dir.path(), Emit::AtCancel).await;
+    let seen = Arc::new(AtomicBool::new(false));
+    let (node, _input, id) = attached_seen(dir.path(), Emit::AtCancel, seen.clone()).await;
     let path = log_path(dir.path());
-    // Let the emitter see an input frame, so it has something to release against.
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    // The emitter has seen an input frame, so it has something to release against.
+    assert!(until(5_000, || seen.load(Ordering::SeqCst)).await);
     assert!(!released_in(&path), "nothing is logged before the stop");
     node.job_stop(&id).await.unwrap();
     assert!(
@@ -614,9 +619,10 @@ async fn a_line_released_at_a_job_stop_is_logged() {
 #[tokio::test]
 async fn a_line_released_at_a_node_shutdown_is_logged_before_shutdown_returns() {
     let dir = tempfile::tempdir().unwrap();
-    let (node, _input, _id) = attached(dir.path(), Emit::AtCancel).await;
+    let seen = Arc::new(AtomicBool::new(false));
+    let (node, _input, _id) = attached_seen(dir.path(), Emit::AtCancel, seen.clone()).await;
     let path = log_path(dir.path());
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(until(5_000, || seen.load(Ordering::SeqCst)).await);
     assert!(!released_in(&path), "nothing is logged before the shutdown");
     let abandoned = node.shutdown().await;
     assert!(abandoned.is_empty(), "{abandoned:?}");
