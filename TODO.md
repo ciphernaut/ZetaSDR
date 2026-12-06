@@ -1028,7 +1028,6 @@ From the first live run of plan 36 and the live-view fixes after it. Each is sma
 - **The probe's time estimate is the worst case.** The line says "up to about 108 s" where the probe takes under 30 s. Say the usual time, or count rungs as they pass.
 - **Two pages on one self-sweeping source share its one scan.** Both adopt it and each moves the other's view. Give each page its own view where the source allows a second waterfall connection, or show who moved it.
 - **A KiwiSDR pauses its own waterfall** for about two seconds every quarter of a minute under load (seen with a raw connection too). The stream rides through it; the page could mark the gap rather than stretch the last row.
-- **A Soapy test fails under load:** `zeta-source-soapy`'s `a_cs16_device_hands_raw_blocks_only_after_the_tune_window` failed in 1 of 4 parallel runs at a load average near 3 and in 2 of 2 runs under `taskset -c 0,1`, each time at its check of the first raw block's content (wrong content, not a timeout), and `retune_timeout_faults_and_next_tune_reopens` failed once in those runs too. Both use only the mock device and the source; open, and not plan 46's (the crate was last changed in plan 43).
 - **The wide view leaves a stopped `scan` row a gesture.** The page restarts its own scan (tagged AUTO) over each new view, and every one stays in the jobs pane as `stopped`. Re-aim one scan where the node can, or keep the page's own ended scans out of the pane.
 - **A view of several gigahertz fills slowly, and the canvas clears on the way back in.** The first sweep of a wide view paints step by step from blank, and zooming back in to one capture starts the waterfall over. Keep what was painted under the new rows in both directions.
 - **Inside one capture, near its edge, the wheel is not exactly on the pointer.** The view is moved inside the capture; staying on the pointer would cost a retune a notch. The operator's call, not yet made.
@@ -1205,7 +1204,6 @@ From the plan's run (spec `docs/superpowers/specs/2026-11-28-source-input-select
 - **A driver that lists no antenna ports refuses an explicit item:** with `channel=` or `antenna=` in the `--source-soapy` item, the open asks the driver to list the channel's ports and refuses when it lists none or the listing fails, even when the port asked for is the one in use; accepting a request that matches the device's current input would cure it.
 - **The UI suite on a loaded host:** with the host at load 20 and over, one run had its longest of three shards killed at the 450 s deadline (`ZETA_UI_DEADLINE_S` is the way round that).
 - **Two transcript lines for one click:** a click in the box writes the page's own result line and the ops stream's generic line on a live node, as `source_measure` does today.
-- **Older settle and timeout tests in `crates/zeta-source-soapy/tests/soapy.rs`** fail under host load at the same rate with and without this plan.
 
 ## CI: the test gate leans on programs the project does not own
 

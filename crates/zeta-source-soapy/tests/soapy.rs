@@ -531,14 +531,17 @@ async fn retune_timeout_faults_and_next_tune_reopens() {
     let mut reads = samples(1);
     reads.extend(vec![MockRead::Timeout; 3]);
     let dev = Arc::new(MockDevice::hackrf_like().with_reads(reads));
+    // The reader takes the retune between reads, and a read that times out
+    // holds it 100 ms: the timeout is five of those, so the reader is inside
+    // the slow call, not still in its read, when the timeout fires.
     let src = Arc::new(
         at_once(SoapySource::with_device(SourceId("sdr0".into()), dev.clone()).unwrap())
-            .with_retune_timeout(Duration::from_millis(100)),
+            .with_retune_timeout(Duration::from_millis(500)),
     );
     let mut rx = src.subscribe();
     src.tune(tuning(100_000_000, 1_000_000)).await.unwrap();
     next_block(&mut rx).await;
-    dev.delay_next("set_frequency", 300);
+    dev.delay_next("set_frequency", 800);
     let Err(PortError::Io(m)) = src.tune(tuning(101_000_000, 1_000_000)).await else {
         panic!("expected Io")
     };
@@ -546,7 +549,7 @@ async fn retune_timeout_faults_and_next_tune_reopens() {
     assert_eq!(src.fault().as_deref(), Some("soapy retune timed out"));
     // The reader still applies the late retune; `current` follows the device.
     assert!(
-        wait_until(1_000, || src.current()
+        wait_until(2_000, || src.current()
             == Some(tuning(101_000_000, 1_000_000)))
         .await,
         "{:?}",
