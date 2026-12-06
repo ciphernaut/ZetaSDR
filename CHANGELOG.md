@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- A capture under 2 Msps gets a channel bank once it carries 20 channel jobs (a `plan_start` or a
+  set counts all its channels first, and a restart resumes them on it), so 80 UHF CB channels at
+  1 024 000 Hz share one bank instead of each filtering the whole capture. Fewer channels still
+  filter directly, which costs less there.
 - The mix plays each input at its own time, held back by the spread of its arrivals, so a job
   whose audio comes in lumps (a DMR or P25 vocoder's) no longer cuts out. `job_context.mix`
   gains `delay_ms` (per job, listed above 40 ms, up to 600) and `unclocked` (jobs whose frames

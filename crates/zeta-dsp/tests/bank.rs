@@ -66,6 +66,21 @@ fn bank() -> Arc<dyn ChannelBank> {
         .expect("8 Msps gets a bank")
 }
 
+/// The node decides which captures get a bank (`PFB_MIN_RATE_HZ`, `BANK_MIN_CHANNELS`):
+/// the factory makes one at any rate its bins divide, a 1 024 000 Hz CB capture too.
+#[test]
+fn the_factory_makes_a_bank_under_two_msps_and_declines_a_rate_its_bins_do_not_divide() {
+    let bank = PfbBankFactory
+        .make(Hz(1_024_000), Hz(476_918_750))
+        .expect("a 1 024 000 Hz capture gets a bank");
+    assert_eq!(bank.bin_hz(), 128_000);
+    assert!(
+        PfbBankFactory
+            .make(Hz(1_000_001), Hz(476_918_750))
+            .is_none()
+    );
+}
+
 /// One running channel stage and what it has published.
 struct Running {
     blocks: Arc<Mutex<Vec<IqBlock>>>,

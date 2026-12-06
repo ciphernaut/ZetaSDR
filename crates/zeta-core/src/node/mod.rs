@@ -39,7 +39,7 @@ use tokio::sync::OwnedMutexGuard;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
-use crate::bank::{BankFactory, ChannelBank, PFB_MIN_RATE_HZ};
+use crate::bank::{BANK_MIN_CHANNELS, BankFactory, ChannelBank, PFB_MIN_RATE_HZ};
 use crate::classify::{Classifier, ClassifierSet};
 use crate::cut::BandCutter;
 use crate::graph::{self, Graph, GraphError};
@@ -437,10 +437,16 @@ impl JobEntry {
 }
 
 /// A source's bank for the capture band it was made for; `bank` is `None`
-/// when that band is narrower than [`PFB_MIN_RATE_HZ`] or the factory declined.
+/// when that band is narrower than [`PFB_MIN_RATE_HZ`] and has not yet carried
+/// [`BANK_MIN_CHANNELS`] channel jobs, or the factory declined.
 struct BankSlot {
     band: Tuning,
     bank: Option<Arc<dyn ChannelBank>>,
+}
+
+/// Whether `graph` has a `channel` node: a job that would read a bank's bin.
+fn has_channel(graph: &crate::graph::Graph) -> bool {
+    graph.nodes.iter().any(|n| n.kind == "channel")
 }
 
 /// The node's three JSON-lines logs in the state directory.
@@ -1475,21 +1481,53 @@ impl Inner {
     }
 
     /// The bin rate of `source`'s bank for the capture `band` (made now if
-    /// the band is new), or `None` when that band gets no bank.
+    /// the band is new), or `None` when that band gets no bank. The job about
+    /// to start or be expanded counts as one channel job (see [`BANK_MIN_CHANNELS`]).
     fn bank_bin_rate(&self, source: &SourceId, band: Tuning) -> Option<u64> {
-        self.sync_bank(source, band).map(|b| 2 * b.bin_hz())
+        self.sync_bank_adding(source, band, Some(1))
+            .map(|b| 2 * b.bin_hz())
+    }
+
+    /// The running jobs on `source` whose graph has a `channel` node.
+    fn channel_jobs(&self, source: &SourceId) -> usize {
+        self.jobs
+            .lock()
+            .unwrap()
+            .values()
+            .filter(|e| &e.record.source == source && e.record.state == JobState::Running)
+            .filter(|e| has_channel(&e.record.graph))
+            .count()
     }
 
     /// `source`'s bank for the capture `band`: the kept one when it was made
-    /// for that band, else a new one from the factory (none below
-    /// [`PFB_MIN_RATE_HZ`]) replacing it. Without a factory nothing is kept.
+    /// for that band, else a new one from the factory replacing it. Without a factory
+    /// nothing is kept. See [`Inner::sync_bank_adding`]; this one never makes a bank
+    /// for a band under [`PFB_MIN_RATE_HZ`] (the feed calls it for every block).
+    fn sync_bank(&self, source: &SourceId, band: Tuning) -> Option<Arc<dyn ChannelBank>> {
+        self.sync_bank_adding(source, band, None)
+    }
+
+    /// As [`Inner::sync_bank`], but with `adding` (`Some(n)`: `n` channel jobs about to
+    /// start on the band) a band under [`PFB_MIN_RATE_HZ`] gets a bank once those and
+    /// the channel jobs running on `source` reach [`BANK_MIN_CHANNELS`], replacing a
+    /// kept slot without one. A band at or over the floor gets one as before.
     /// While a scan holds the source (a time-shared lease) the band changes
     /// every step and nothing can subscribe, so no bank is made or replaced:
     /// the first block after the scan makes the one for the band it left.
-    fn sync_bank(&self, source: &SourceId, band: Tuning) -> Option<Arc<dyn ChannelBank>> {
+    fn sync_bank_adding(
+        &self,
+        source: &SourceId,
+        band: Tuning,
+        adding: Option<usize>,
+    ) -> Option<Arc<dyn ChannelBank>> {
+        let wide = band.bandwidth_hz.0 >= PFB_MIN_RATE_HZ;
+        // Counted before the banks' lock is taken, so the jobs' lock is never under it.
+        let enough =
+            !wide && adding.is_some_and(|n| n + self.channel_jobs(source) >= BANK_MIN_CHANNELS);
         let mut banks = self.banks.lock().unwrap();
         if let Some(slot) = banks.get(source)
             && slot.band == band
+            && (slot.bank.is_some() || !enough)
         {
             return slot.bank.clone();
         }
@@ -1497,7 +1535,7 @@ impl Inner {
             return None;
         }
         let factory = self.bank_factory.read().unwrap().clone()?;
-        let bank = (band.bandwidth_hz.0 >= PFB_MIN_RATE_HZ)
+        let bank = (wide || enough)
             .then(|| factory.make(band.bandwidth_hz, band.center_hz))
             .flatten();
         banks.insert(
@@ -2264,6 +2302,13 @@ impl Node {
     /// See [`Inner::bank_bin_rate`].
     pub(crate) fn bank_bin_rate(&self, source: &SourceId, band: Tuning) -> Option<u64> {
         self.inner.bank_bin_rate(source, band)
+    }
+
+    /// Make `source`'s bank for the capture `band` when `channels` channel jobs about
+    /// to start there, with those running, call for one ([`Inner::sync_bank_adding`]):
+    /// a `plan_start` or a set counts its channels before the first starts.
+    pub(crate) fn prepare_bank(&self, source: &SourceId, band: Tuning, channels: usize) {
+        self.inner.sync_bank_adding(source, band, Some(channels));
     }
 
     /// Register a knowledge provider; `KnowledgeLookup` queries all of them.

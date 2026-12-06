@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use num_complex::Complex;
-use zeta_core::bank::BankFactory;
+use zeta_core::bank::{BANK_MIN_CHANNELS, BankFactory};
 use zeta_core::job::JobState;
 use zeta_core::node::{Node, NodeConfig};
 use zeta_core::ops::{BankInfo, JobKind, Op, OpResult, SourceInfo};
@@ -243,4 +243,191 @@ async fn without_a_factory_the_path_is_direct_and_says_so() {
     })
     .await;
     assert_eq!(sources(&node).await[0].bank, None);
+}
+
+/// The UHF CB capture of the `uhf_cb_au` plan, under the bank's 2 Msps floor.
+const CB_CENTER_HZ: u64 = 476_918_750;
+const CB_RATE_HZ: u32 = 1_024_000;
+
+/// One second at [`CB_RATE_HZ`] of a tone on channel 1, as a source `cb` tunable over the
+/// UHF CB band.
+fn cb_port(dir: &Path) -> (Arc<FileSource>, Arc<dyn Port>) {
+    let n = CB_RATE_HZ as usize;
+    let f = 476_425_000.0 - CB_CENTER_HZ as f64;
+    let iq: Vec<Complex<f32>> = (0..n)
+        .map(|k| {
+            let ph = 2.0 * std::f64::consts::PI * (k as f64 * f / CB_RATE_HZ as f64).fract();
+            Complex::from_polar(0.05, ph as f32)
+        })
+        .collect();
+    let meta = zeta_dsp::fixtures::write_fixture(dir, "cb", &iq, CB_RATE_HZ, CB_CENTER_HZ);
+    let opts = FileOpts {
+        realtime: true,
+        block_samples: 16_384,
+        repeat: true,
+        tune_range: Some((Hz(470_000_000), Hz(480_000_000))),
+    };
+    let src = Arc::new(FileSource::open(SourceId("cb".into()), &meta, opts).unwrap());
+    let port: Arc<dyn Port> = src.clone();
+    (src, port)
+}
+
+/// `plan_start` of `fm_demod` on channels 1..=`n` of `uhf_cb_au` on `cb`: the started jobs.
+async fn plan_start(node: &Node, n: u32) -> Vec<JobId> {
+    let op: Op = serde_json::from_value(serde_json::json!({
+        "op": "plan_start", "plan": "uhf_cb_au", "channels": (1..=n).collect::<Vec<_>>(),
+        "group": null, "kind": "fm_demod", "source": "cb", "deviation_hz": null,
+        "sideband": null, "speech_level": null, "attach": null, "language": null,
+        "replace": []
+    }))
+    .unwrap();
+    match node.apply(op).await {
+        Ok(OpResult::PlanStart { started, .. }) => started.into_iter().map(|s| s.job).collect(),
+        r => panic!("plan_start of {n} channels: {r:?}"),
+    }
+}
+
+fn cb_bank_note() -> serde_json::Value {
+    serde_json::json!({"path": "bank", "bin_hz": 128_000})
+}
+
+/// Every job of `ids` running with its channel note `note`.
+fn all_noted(node: &Node, ids: &[JobId], note: &serde_json::Value) -> bool {
+    let jobs = node.job_list();
+    ids.iter().all(|id| {
+        jobs.iter()
+            .any(|r| &r.id == id && r.state == JobState::Running)
+            && node.job_context(id).is_some_and(|c| {
+                c["channel"]["path"] == note["path"]
+                    && note
+                        .get("reason")
+                        .is_none_or(|r| c["channel"]["reason"] == *r)
+                    && note
+                        .get("bin_hz")
+                        .is_none_or(|b| c["channel"]["bin_hz"] == *b)
+            })
+    })
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_narrow_capture_with_fewer_channels_than_the_count_stays_direct() {
+    let _serial = SERIAL.lock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let (src, port) = cb_port(dir.path());
+    let node = Node::open(cfg(dir.path(), pfb()), registry(), vec![port])
+        .await
+        .unwrap();
+    src.start();
+    let ids = plan_start(&node, BANK_MIN_CHANNELS as u32 - 1).await;
+    let direct = serde_json::json!({"path": "direct", "reason": "no bank"});
+    until("every job direct", Duration::from_secs(5), || {
+        all_noted(&node, &ids, &direct)
+    })
+    .await;
+    assert_eq!(sources(&node).await[0].bank, None);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_plan_start_reaching_the_count_on_a_narrow_capture_takes_the_bank_and_resumes_on_it() {
+    let _serial = SERIAL.lock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let ids = {
+        let (src, port) = cb_port(dir.path());
+        let node = Node::open(cfg(dir.path(), pfb()), registry(), vec![port])
+            .await
+            .unwrap();
+        src.start();
+        let ids = plan_start(&node, BANK_MIN_CHANNELS as u32).await;
+        until("every job on the bank", Duration::from_secs(5), || {
+            all_noted(&node, &ids, &cb_bank_note())
+        })
+        .await;
+        assert_eq!(
+            sources(&node).await[0]
+                .bank
+                .as_ref()
+                .map(|b| (b.bin_hz, b.consumers)),
+            Some((128_000, BANK_MIN_CHANNELS))
+        );
+        ids
+    };
+    // Every channel resumes on the bank, the first as well as the last.
+    let (src, port) = cb_port(dir.path());
+    let node = Node::open(cfg(dir.path(), pfb()), registry(), vec![port])
+        .await
+        .unwrap();
+    src.start();
+    until(
+        "every resumed job on the bank",
+        Duration::from_secs(5),
+        || all_noted(&node, &ids, &cb_bank_note()),
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn on_a_narrow_capture_the_job_that_reaches_the_count_takes_the_bank() {
+    let _serial = SERIAL.lock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let (src, port) = cb_port(dir.path());
+    let node = Node::open(cfg(dir.path(), pfb()), registry(), vec![port])
+        .await
+        .unwrap();
+    src.start();
+    let first = plan_start(&node, BANK_MIN_CHANNELS as u32 - 1).await;
+    let direct = serde_json::json!({"path": "direct", "reason": "no bank"});
+    until("the first jobs direct", Duration::from_secs(5), || {
+        all_noted(&node, &first, &direct)
+    })
+    .await;
+    // One more channel (plan channel 41, a start of its own) makes the count.
+    let last = start(&node, 476_437_500).await;
+    until("the last job on the bank", Duration::from_secs(5), || {
+        all_noted(&node, std::slice::from_ref(&last), &cb_bank_note())
+    })
+    .await;
+    // The jobs already running keep their path.
+    assert!(all_noted(&node, &first, &direct));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_set_whose_plan_member_reaches_the_count_on_a_narrow_capture_takes_the_bank() {
+    let _serial = SERIAL.lock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let sets = dir.path().join("sets");
+    std::fs::create_dir_all(&sets).unwrap();
+    let channels: Vec<u32> = (1..=BANK_MIN_CHANNELS as u32).collect();
+    let set = serde_json::json!({
+        "id": "cb_test", "name": "CB test", "notes": "the bank count on a narrow capture",
+        "radios": {"radio": {"note": "a radio that captures the UHF CB band"}},
+        "members": [{"id": "cb", "radio": "radio", "op": "plan_start", "plan": "uhf_cb_au",
+            "channels": channels, "kind": "fm_demod", "deviation_hz": null,
+            "sideband": null, "attach": null, "language": null}]
+    });
+    std::fs::write(sets.join("cb_test.json"), set.to_string()).unwrap();
+    let (src, port) = cb_port(dir.path());
+    let config = NodeConfig {
+        sets_dir: Some(sets),
+        ..cfg(dir.path(), pfb())
+    };
+    let node = Node::open(config, registry(), vec![port]).await.unwrap();
+    src.start();
+    let op: Op = serde_json::from_value(serde_json::json!({
+        "op": "set_start", "set": "cb_test", "radios": {"radio": "cb"},
+        "members": null, "replace": [], "prefer": []
+    }))
+    .unwrap();
+    let r = node.apply(op).await;
+    assert!(matches!(r, Ok(OpResult::SetStart { .. })), "{r:?}");
+    let ids: Vec<JobId> = node
+        .job_list()
+        .into_iter()
+        .filter(|r| r.kind == "fm_demod")
+        .map(|r| r.id)
+        .collect();
+    assert_eq!(ids.len(), BANK_MIN_CHANNELS);
+    until("every set job on the bank", Duration::from_secs(5), || {
+        all_noted(&node, &ids, &cb_bank_note())
+    })
+    .await;
 }

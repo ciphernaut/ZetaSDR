@@ -8,8 +8,34 @@ use std::sync::Arc;
 use crate::port::{IqBlock, IqReceiver, Tuning};
 use crate::types::Hz;
 
-/// Lowest source rate given a bank; narrower sources are filtered directly.
+/// Lowest source rate given a bank whatever its jobs. A narrower capture gets one only
+/// once it carries [`BANK_MIN_CHANNELS`] channel jobs; until then its channels are
+/// filtered directly.
 pub const PFB_MIN_RATE_HZ: u64 = 2_000_000;
+
+/// The fewest channel jobs (jobs whose graph has a `channel` node) that make a bank for
+/// a capture under [`PFB_MIN_RATE_HZ`]: counted as a start, a `plan_start` (all its
+/// channels at once), a retune or a resume asks for the bin rate. Once made, the bank
+/// stays while the capture's band stands; jobs already running keep their path.
+///
+/// Measured in a release build, a node playing a 1 024 000 Hz recording of the UHF CB
+/// band and running `fm_demod` (no transcriber) on channels of `uhf_cb_au`: its CPU in
+/// percent of one core, the mean of two readings, without a bank and with one forced:
+///
+/// | channels | direct (no bank) | bank (8 bins of 128 kHz) |
+/// |---------:|-----------------:|-------------------------:|
+/// |        1 |              1.4 |                      2.9 |
+/// |        5 |              5.8 |                      6.8 |
+/// |       10 |              8.8 |                      9.3 |
+/// |       15 |             12.6 |                     14.0 |
+/// |       20 |             20.0 |                     18.1 |
+/// |       40 |             33.9 |                     29.5 |
+/// |       80 |             64.6 |                     54.4 |
+///
+/// The bank's own thread costs more than a few direct filters save, and it wins from
+/// 20 channels on, hence the count rather than a lower floor. Most of a channel's cost
+/// is its demodulator, which the bank does not change.
+pub const BANK_MIN_CHANNELS: usize = 20;
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum BankError {

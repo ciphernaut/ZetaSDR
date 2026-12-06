@@ -3796,7 +3796,8 @@ pub struct SourceInfo {
     #[schemars(required, schema_with = "nullable_string")]
     pub fault: Option<String>,
     /// The channel bank the node keeps for the source's capture; `null` when it
-    /// keeps none (a narrow capture, or no bank factory).
+    /// keeps none (a capture under 2 Msps that has not carried 20 channel jobs, or no
+    /// bank factory).
     #[schemars(required, schema_with = "crate::types::nullable::<BankInfo>")]
     pub bank: Option<BankInfo>,
     /// The overall receive gain (`source_set_gain`); `null` for a source without
@@ -7941,6 +7942,8 @@ pub(crate) async fn plan_start_channels(
     granted: Tuning,
     guard: &tokio::sync::OwnedMutexGuard<()>,
 ) -> (Vec<PlanStarted>, Vec<PlanRefused>, AfterGate) {
+    // Every channel to start counts toward a narrow capture's bank, not only the first.
+    node.prepare_bank(source, granted, to_start.len());
     let bin_rate = node.bank_bin_rate(source, granted);
     let modes = node.modes();
     let (mut started, mut refused) = (Vec::new(), Vec::new());
@@ -9150,6 +9153,17 @@ async fn set_start(
         }
     };
     // 7. The starts, source by source in the file's role order, each inside its capture.
+    // A plan member starts channel by channel, so a narrow capture's bank counts every
+    // channel the set starts on it first.
+    for (source, capture) in &granted {
+        let channels: usize = checked
+            .iter()
+            .filter(|c| &c.source == source)
+            .filter(|c| matches!(c.what, SetMemberStart::Plan { .. }))
+            .map(|c| c.plan_left.len())
+            .sum();
+        node.prepare_bank(source, *capture, channels);
+    }
     for (role, _) in &file.radios {
         for c in checked.iter_mut().filter(|c| c.role == role.as_str()) {
             let Some(capture) = granted.get(&c.source).copied() else {

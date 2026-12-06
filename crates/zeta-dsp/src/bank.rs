@@ -6,7 +6,7 @@ use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
 use std::sync::{Arc, Mutex};
 
 use tokio::sync::broadcast;
-use zeta_core::bank::{BankError, BankFactory, ChannelBank, PFB_MIN_RATE_HZ};
+use zeta_core::bank::{BankError, BankFactory, ChannelBank};
 use zeta_core::port::{IqBlock, IqReceiver, Tuning};
 use zeta_core::types::{Hz, Timestamp};
 
@@ -296,15 +296,17 @@ impl ChannelBank for PfbChannelBank {
     }
 }
 
-/// Makes a [`PfbChannelBank`] of [`bins_for`] bins for each capture at or
-/// above [`PFB_MIN_RATE_HZ`]; declines narrower captures and rates the bin
-/// count does not divide (bin centres and rate would not be whole hertz).
+/// Makes a [`PfbChannelBank`] of [`bins_for`] bins for each capture the node asks
+/// for one (at or above [`PFB_MIN_RATE_HZ`](zeta_core::bank::PFB_MIN_RATE_HZ), or a
+/// narrower one carrying [`BANK_MIN_CHANNELS`](zeta_core::bank::BANK_MIN_CHANNELS)
+/// channel jobs); declines rates the bin count does not divide
+/// (bin centres and rate would not be whole hertz).
 pub struct PfbBankFactory;
 
 impl BankFactory for PfbBankFactory {
     fn make(&self, rate_hz: Hz, center_hz: Hz) -> Option<Arc<dyn ChannelBank>> {
         let bins = bins_for(rate_hz.0);
-        if rate_hz.0 < PFB_MIN_RATE_HZ || !rate_hz.0.is_multiple_of(bins as u64) {
+        if rate_hz.0 == 0 || !rate_hz.0.is_multiple_of(bins as u64) {
             return None;
         }
         Some(Arc::new(PfbChannelBank::new(rate_hz.0, center_hz.0, bins)))

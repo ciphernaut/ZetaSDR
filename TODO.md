@@ -171,7 +171,7 @@ Plan 36.1 made the shift a quarter of the stride (the usable fraction of the cap
 
 ## Soapy: the HackRF's read timeouts at 1 Msps
 
-From the same run. At the 1 Msps UHF CB pin `stats.timeouts` climbs about 8 per second (71 → 412 in a minute) with the rate reading 1.1 % fast and no overflows; at 2 Msps and up it stays at 0. The HackRF is under its 2 Msps minimum there and the driver's read times out between blocks. Harmless so far (the jobs ran) but the counter is useless as a health signal at that rate: either read with a timeout scaled to the block duration, or capture at 2 Msps and decimate for a 1 MHz pin. Also: the 1 Msps capture gets no channel bank (`channel.path` `direct`, `no bank`); say why in `source list`, or give it one.
+From the same run. At the 1 Msps UHF CB pin `stats.timeouts` climbs about 8 per second (71 → 412 in a minute) with the rate reading 1.1 % fast and no overflows; at 2 Msps and up it stays at 0. The HackRF is under its 2 Msps minimum there and the driver's read times out between blocks. Harmless so far (the jobs ran) but the counter is useless as a health signal at that rate: either read with a timeout scaled to the block duration, or capture at 2 Msps and decimate for a 1 MHz pin. The 1 Msps capture's channels get a bank once there are 20 of them (cleanup round 5).
 
 ## Lease: follow-ups to widening a held capture
 
@@ -621,17 +621,6 @@ Seen on the B210 2026-11-03 during UAT 19.1.D: the watch raised a weak RS41 (5 k
 - A decoder started by hand on the signal takes it out of the watch's list (a job on its band), so the watch never re-tries it.
 - `capture classify` on a 46 ms window of a sonde's telemetry link ranks three catalogue radiosonde names at 0.7 above the layer-1 `unknown` 0.5 on the frequency range alone: cap a range-only catalogue match under the layer-1 label, or say "range only" in its evidence.
 
-## Channel bank: a capture under 2 Msps gets none, so 80 CB channels run direct at 5 cores
-
-Seen in UAT 22.1 on the field host 2026-11-03: the UHF CB pin (476 918 750 / 1 024 000 Hz) is under
-`PFB_MIN_RATE_HZ` (2 Msps), so `sync_bank` makes no bank and every one of the 80 `fm_demod` channels took
-the `direct` path (`job_context.channel.reason: no bank`). Counters stayed clean (underruns 0, dropped 0,
-rate held) but the node sat at 498 % CPU on 12 cores for 80 demods and 80 transcribes, the host 45 % busy.
-The floor was chosen when a bank's fixed cost outweighed a few direct channels; with 80 consumers it is the
-other way round. Options, to spec: make the bank when the capture is narrow but the consumer count is high
-(a bank per `plan_start` of 20 or more channels), or lower the floor to the rate at which a 500 kHz bin
-still fits the plan's channels. Measure both on the B210 CB pin before choosing.
-
 ## Mix: the page's audio stutters under channel load while every node counter reads 0
 
 UAT 22.1 on the field host 2026-11-03: Listen to all on 80 CB channels stuttered on the operator's laptop; with
@@ -644,8 +633,10 @@ direct channels each filter the full 1 Msps capture, a late WebSocket flush) is 
 built the page side: the page counts its dry re-anchors (`page gaps N` in the playing mix's row, `gaps` and
 `gapMs` in `window.zetaAudio`; a frame whose span continues the last one's is starvation, a jump in the span
 is the mix having been silent) and its lead grows by the gap seen, to 500 ms, halving its excess after each
-quiet minute (shown as `lead N ms` while over 100 ms). What is left is the node side: the bank under 2 Msps
-(its own gist) and a cheaper idle channel. The operator's question: "is there a way to reduce CPU resource
+quiet minute (shown as `lead N ms` while over 100 ms). Cleanup round 5 gave a capture under 2 Msps a bank
+once it carries 20 channel jobs (`BANK_MIN_CHANNELS`). Measured offline in a release build, 80 `fm_demod`
+channels on a 1 024 000 Hz CB recording went from 65 % to 54 % of one core: most of a channel's cost is its
+demodulator, so the UAT's 498 % was most likely the 80 transcribers. What is left is a cheaper idle channel. The operator's question: "is there a way to reduce CPU resource
 contention on idle channels". The channel filter at the capture rate is the cost, not the demod: with a
 bank a closed squelch could skip the demod and the resampler and read its gate from the bank bin's power
 alone; on the direct path there is nothing to skip before the filter. Read the page counter under channel

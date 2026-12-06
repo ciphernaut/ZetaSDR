@@ -21,7 +21,9 @@ use tokio::sync::OwnedMutexGuard;
 
 use super::launch::AfterGate;
 use super::persist::{now, persist};
-use super::{Inner, JobEntry, NodeError, gain_error, resume_capture, source_fault_reason};
+use super::{
+    Inner, JobEntry, NodeError, gain_error, has_channel, resume_capture, source_fault_reason,
+};
 use crate::job::{JobRecord, JobState};
 use crate::lease::LeaseError;
 use crate::modes::ModeHandler;
@@ -380,6 +382,20 @@ impl Inner {
         let holds = self
             .resume_captures(&records, only.as_ref(), &relaunch)
             .await;
+        // A narrow capture's bank counts every channel job about to resume on it, so
+        // the first resumes on it as the last does (see `BANK_MIN_CHANNELS`).
+        let mut channels: HashMap<SourceId, usize> = HashMap::new();
+        for r in records.iter().filter(|r| has_channel(&r.graph)) {
+            if only.as_ref().is_none_or(|s| &r.source == s.source) && relaunch(self, r) {
+                *channels.entry(r.source.clone()).or_default() += 1;
+            }
+        }
+        for (source, n) in channels {
+            let port = self.ports.read().unwrap().get(&source).cloned();
+            if let Some(band) = port.and_then(|p| p.current()) {
+                self.sync_bank_adding(&source, band, Some(n));
+            }
+        }
         let mut out = Resumed {
             holds,
             skipped: Vec::new(),
