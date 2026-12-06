@@ -65,7 +65,8 @@
 //       its scheduled start (ctx.currentTime less ctx.outputLatency). A frame's span is on the
 //       node's wall clock (a service's sound and picture share it; the mix stamps its output
 //       with it too), so a picture's `start_ns` compares with it directly. While the mix plays,
-//       MIX_LAG_NS is taken off: the mix sends a sample that long after its input released it.
+//       MIX_LAG_NS is taken off: the mix sends a sample about that long after its input
+//       released it, for an input at the mix's delay floor (see MIX_LAG_NS).
 //       null when nothing plays: no player, a context not running, a queue just cut, or the
 //       newest frame ended more than SOUNDING_STALE_S ago. The JSON number of a span is already
 //       a double (about 256 ns apart at today's epoch), so the result is good to well under a
@@ -91,12 +92,15 @@ export const LEAD_QUIET_S = 60; // a lead over LEAD_S falls back one step after 
 export const CONTIGUOUS_NS = 5_000_000; // a frame starting this near the last one's end continues it
 export const MAX_AHEAD_S = 1.0;
 // How long after its input released a sample the mix sends it (on its own span clock): the
-// wait for the 20 ms tick that drains it, PREBUFFER_MS (40 ms, zeta-dsp mix.rs) and at times
-// one tick more, so 40 to 80 ms. It stays put while the input feeds without a break and is
-// drawn again after one; it was measured at 50, 75 and 82 ms over three of a service's breaks
-// (its sound's beep against the same beep in the mix). It is not exact: the middle of the
-// measured 50 to 82 ms is taken off soundingNs() while the mix plays, which leaves the page
-// within about 20 ms of the sound.
+// wait for the 20 ms tick that drains it plus the input's delay in the mix (zeta-dsp
+// mix_playout.rs). The delay's floor, DELAY_FLOOR_NS (40 ms), is an even input's, so 40 to
+// about 80 ms in all; it was measured at 50, 75 and 82 ms over three of a service's breaks
+// (its sound's beep against the same beep in the mix), before the delay followed each input.
+// The middle of that is taken off soundingNs() while the mix plays, which leaves the page
+// within about 20 ms of the sound for an input at the floor. The delay can be more: an input
+// that arrives in lumps, or arrived late once, reads a `delay_ms` above 40 in the mix's job
+// context (up to 600 ms), and an input that never falls silent keeps it until it does. For
+// such an input the picture leads the mix's sound by the difference.
 export const MIX_LAG_NS = 60_000_000;
 // A newest frame that ended this long ago means nothing is sounding.
 export const SOUNDING_STALE_S = 1.0;

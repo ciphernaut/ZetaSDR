@@ -5,9 +5,16 @@
 //! of the last 10 s is the input's *base*; the spread of the offsets over the same time, plus
 //! 20 ms, is its *delay*, between [`DELAY_FLOOR_NS`] and [`DELAY_CEILING_NS`]. A sample of
 //! signal time `t` is due at `t + base + delay`. Only differences between offsets matter, so
-//! spans on another clock than the mix's play the same.
+//! spans on another clock than the mix's play the same. A frame drained by a tick of the mix
+//! that ran more than a period late counts toward the base only: its offset says the mix was
+//! held up, not that the input is lumpy.
+//!
+//! A tick takes the samples due by its own time and puts each where its time falls in the
+//! tick's frame, so an over that starts between two ticks, or a gap inside a tick, sits in
+//! time beside another input that plays the whole tick.
 
 use std::collections::VecDeque;
+use std::ops::Range;
 
 use zeta_core::types::Span;
 
@@ -49,18 +56,22 @@ struct Segment {
     samples: VecDeque<f32>,
 }
 
-/// The least and greatest offset of a half.
+/// The least and greatest offset of a half; `greatest` is `None` while only late drains
+/// were seen in it.
 #[derive(Clone, Copy)]
 struct Extremes {
     least: i128,
-    greatest: i128,
+    greatest: Option<i128>,
 }
 
 impl Extremes {
-    fn with(self, offset: i128) -> Self {
+    fn with(self, offset: i128, late: bool) -> Self {
         Self {
             least: self.least.min(offset),
-            greatest: self.greatest.max(offset),
+            greatest: match late {
+                true => self.greatest,
+                false => Some(self.greatest.map_or(offset, |g| g.max(offset))),
+            },
         }
     }
 }
@@ -102,8 +113,9 @@ impl Playout {
         }
     }
 
-    /// A frame that reached the mix at `now_ns` (the mix's clock).
-    pub(crate) fn push(&mut self, now_ns: u64, span: Span, samples: &[f32]) {
+    /// A frame that reached the mix at `now_ns` (the mix's clock), drained by a tick that
+    /// ran more than a period late when `late`.
+    pub(crate) fn push(&mut self, now_ns: u64, late: bool, span: Span, samples: &[f32]) {
         if samples.is_empty() {
             return;
         }
@@ -125,11 +137,11 @@ impl Playout {
                 seg.start -= delta;
             }
             self.forget_offsets();
-            self.record(now_ns, offset);
+            self.record(now_ns, offset, late);
             self.last = None;
             start
         } else if has_span && !backwards {
-            self.record(now_ns, offset);
+            self.record(now_ns, offset, late);
             start
         } else {
             self.unclocked = true;
@@ -148,8 +160,10 @@ impl Playout {
             }
         };
 
-        // Overdue on arrival, after a frame of the same burst that ended just before.
+        // Overdue on arrival, after a frame of the same burst that ended just before; not
+        // when the mix itself ran late.
         if let Some((_, prev_end)) = self.last
+            && !late
             && start - prev_end < BURST_GAP_NS
             && now - (start + old_base.unwrap_or(0) + old_delay) > UNDERRUN_NS
         {
@@ -205,9 +219,13 @@ impl Playout {
         }
     }
 
-    /// Add the samples due by `now_ns` to `sum` (grown as needed), at most `max`.
-    /// Returns how many it added.
-    pub(crate) fn take(&mut self, now_ns: u64, max: usize, sum: &mut Vec<f32>) -> usize {
+    /// Add the samples due by `now_ns` to `sum`, a tick's frame of `max` samples whose last
+    /// is the one due at `now_ns` (`sum` grown to `max` as needed). Each sample goes where its
+    /// time falls in the frame: an over that starts within the tick fills its end, and a gap
+    /// between two runs that fall due in the tick stays a gap. Samples due before the frame
+    /// (the input is behind) follow on from its start, and from what this take already gave.
+    /// Returns where in `sum` it added, empty when nothing was due.
+    pub(crate) fn take(&mut self, now_ns: u64, max: usize, sum: &mut Vec<f32>) -> Range<usize> {
         self.rotate(now_ns);
         let now = now_ns as i128;
         let due_by = now - self.base.unwrap_or(0) - self.delay_ns as i128;
@@ -228,37 +246,42 @@ impl Playout {
         }
         if self.segments.is_empty() {
             self.delay_ns = self.target_delay();
-            return 0;
+            return 0..0;
         }
 
-        let mut given = 0;
-        while given < max {
+        let mut first = None;
+        let mut end = 0;
+        while end < max {
             let Some(seg) = self.segments.front_mut() else {
                 break;
             };
+            // How many of the segment's samples are due by `now_ns`: the last of them is the
+            // frame's last sample, so the first sits `due` from the frame's end.
             let due = (due_by - seg.start) * rate;
             let due = due.div_euclid(NS) + 1 - seg.taken as i128;
-            let k = due.clamp(0, (max - given).min(seg.samples.len()) as i128) as usize;
-            if k == 0 {
+            if due <= 0 {
                 break;
             }
-            if sum.len() < given + k {
-                sum.resize(given + k, 0.0);
+            let at = (max as i128 - due).max(end as i128) as usize;
+            let k = (max - at).min(seg.samples.len()).min(due as usize);
+            if sum.len() < max {
+                sum.resize(max, 0.0);
             }
-            for (out, s) in sum[given..given + k].iter_mut().zip(seg.samples.drain(..k)) {
+            for (out, s) in sum[at..at + k].iter_mut().zip(seg.samples.drain(..k)) {
                 // A non-finite sample would poison the sum for every other input.
                 if s.is_finite() {
                     *out += s;
                 }
             }
             seg.taken += k as u64;
-            given += k;
+            first.get_or_insert(at);
+            end = at + k;
             if !seg.samples.is_empty() {
                 break;
             }
             self.segments.pop_front();
         }
-        given
+        first.map_or(0..0, |f| f..end)
     }
 
     /// Nothing queued: what a mute leaves. Forgets the statistics too.
@@ -329,17 +352,17 @@ impl Playout {
         self.previous = None;
     }
 
-    fn record(&mut self, now_ns: u64, offset: i128) {
+    /// Note `offset` in the current half: toward the base only when `late` (see the module's
+    /// doc).
+    fn record(&mut self, now_ns: u64, offset: i128, late: bool) {
         if self.half_start.is_none() {
             self.half_start = Some(now_ns);
         }
-        self.current = Some(match self.current {
-            Some(e) => e.with(offset),
-            None => Extremes {
-                least: offset,
-                greatest: offset,
-            },
+        let seen = self.current.unwrap_or(Extremes {
+            least: offset,
+            greatest: None,
         });
+        self.current = Some(seen.with(offset, late));
         self.base = self.least();
     }
 
@@ -351,7 +374,7 @@ impl Playout {
     /// The spread of the offsets plus the margin, within the floor and the ceiling.
     fn target_delay(&self) -> u64 {
         let halves = [self.current, self.previous];
-        let greatest = halves.iter().flatten().map(|e| e.greatest).max();
+        let greatest = halves.iter().flatten().filter_map(|e| e.greatest).max();
         let spread = match (greatest, self.least()) {
             (Some(g), Some(l)) => g - l,
             _ => 0,
@@ -399,9 +422,9 @@ mod tests {
         let mut t = from_ms.div_ceil(20) * 20;
         while t < to_ms {
             let mut sum = Vec::new();
-            let n = p.take(T0 + t * MS, 960, &mut sum);
-            assert!(n <= 960 && sum.len() >= n);
-            each(t, &sum[..n]);
+            let r = p.take(T0 + t * MS, 960, &mut sum);
+            assert!(r.end <= 960 && sum.len() >= r.end);
+            each(t, &sum[r]);
             t += 20;
         }
     }
@@ -443,7 +466,7 @@ mod tests {
         /// Push at `ms`, after the ticks before it and before the tick at it.
         fn push(&mut self, ms: u64, (span, samples): (Span, Vec<f32>)) {
             self.until(ms);
-            self.p.push(T0 + ms * MS, span, &samples);
+            self.p.push(T0 + ms * MS, false, span, &samples);
         }
 
         /// The first tick at or after `from_ms` that gave any samples.
@@ -614,7 +637,7 @@ mod tests {
             let push_ms = k * 20 + 5;
             run_each(&mut p, at_ms, push_ms, |_, _| {});
             at_ms = push_ms;
-            p.push(T0 + push_ms * MS, span, &samples);
+            p.push(T0 + push_ms * MS, false, span, &samples);
             let tick = push_ms.div_ceil(20) * 20;
             run_each(&mut p, at_ms, tick + 1, |_, _| {});
             at_ms = tick + 1;
@@ -737,6 +760,213 @@ mod tests {
         assert!(!bed.p.unclocked());
     }
 
+    /// A frame as an input sends it: when it reaches the mix (ns after `T0`), its span and
+    /// its samples.
+    type Sent = (u64, Span, Vec<f32>);
+
+    /// `n` frames of 20 ms from `start_ns` after `T0` (the last `last_len` samples long),
+    /// each reaching the mix `after_ms` after its span ends; the samples are `value`, plus a
+    /// ramp numbered from `first` unless that is 0.
+    fn sent(
+        start_ns: u64,
+        n: u64,
+        last_len: usize,
+        after_ms: u64,
+        value: f32,
+        first: f32,
+    ) -> Vec<Sent> {
+        let mut out = Vec::new();
+        let mut next = first;
+        for k in 0..n {
+            let len = if k + 1 == n { last_len } else { 960 };
+            let (span, ramp) = frame_ns(T0 + start_ns + k * 20 * MS, len, next);
+            let samples = match first > 0.0 {
+                true => ramp.iter().map(|&x| value + x).collect(),
+                false => vec![value; len],
+            };
+            next += len as f32;
+            out.push((span.end_ns.0 - T0 + after_ms * MS, span, samples));
+        }
+        out
+    }
+
+    /// The stage's tick over `inputs`: tick `n` is due at `20 n` ms and runs at `runs(n)`
+    /// (ns after `T0`, never before it is due). It drains the frames that reached the mix by
+    /// then, flagged late when it runs more than a period after it was due, and takes from
+    /// each input what was due at its own time. Returns each tick's frame, from the first
+    /// sample any input gave to the last, and the delays after each tick.
+    fn mix_ticks(
+        playouts: &mut [Playout],
+        inputs: &[Vec<Sent>],
+        ticks: u64,
+        runs: impl Fn(u64) -> u64,
+    ) -> (Vec<Vec<f32>>, Vec<Vec<u64>>) {
+        let mut next = vec![0; inputs.len()];
+        let (mut frames, mut delays) = (Vec::new(), Vec::new());
+        for n in 0..ticks {
+            let due = n * 20 * MS;
+            let at = runs(n).max(due);
+            let late = at - due > 20 * MS;
+            let mut sum = Vec::new();
+            let mut frame: Option<Range<usize>> = None;
+            for (i, (p, sent)) in playouts.iter_mut().zip(inputs).enumerate() {
+                while let Some((arrives, span, samples)) = sent.get(next[i])
+                    && *arrives <= at
+                {
+                    p.push(T0 + at, late, span.clone(), samples);
+                    next[i] += 1;
+                }
+                let r = p.take(T0 + due, 960, &mut sum);
+                if !r.is_empty() {
+                    frame = Some(match frame {
+                        Some(f) => f.start.min(r.start)..f.end.max(r.end),
+                        None => r,
+                    });
+                }
+            }
+            frames.push(frame.map(|f| sum[f].to_vec()).unwrap_or_default());
+            delays.push(playouts.iter().map(Playout::delay_ms).collect());
+        }
+        (frames, delays)
+    }
+
+    /// Up to 1 ms of lateness for tick `n`, as a loaded host gives it.
+    fn jitter_ns(n: u64) -> u64 {
+        let mut x = n.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 0x2545_F491_4F6C_DD1D;
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        x % MS
+    }
+
+    #[test]
+    fn an_over_that_starts_mid_tick_plays_whole_beside_an_open_input() {
+        // An always-open input worth `OPEN` a sample, so the other shows as what is above
+        // it: a ramp from 1 in two overs that start between ticks, the second 5 ms after
+        // the first ends (its last frame is 15 ms, so both reach the mix as long after
+        // their spans). Ticks run up to 1 ms late.
+        const OPEN: f32 = 1_048_576.0;
+        let open = sent(0, 200, 960, 5, OPEN, 0.0);
+        let mut overs = sent(1_007_300_000, 25, 720, 3, 0.0, 1.0);
+        let second_from = 24 * 960 + 720;
+        overs.extend(sent(
+            1_507_300_000,
+            25,
+            960,
+            3,
+            0.0,
+            (second_from + 1) as f32,
+        ));
+        let input: Vec<f32> = overs.iter().flat_map(|f| f.2.clone()).collect();
+
+        let mut p = [Playout::new(RATE), Playout::new(RATE)];
+        let (frames, _) = mix_ticks(&mut p, &[open, overs], 200, |n| n * 20 * MS + jitter_ns(n));
+        let out: Vec<f32> = frames.concat();
+        let first = out.iter().position(|&x| x >= OPEN).unwrap();
+        let last = out.iter().rposition(|&x| x > OPEN).unwrap();
+        assert!(
+            out[first..=last].iter().all(|&x| x >= OPEN),
+            "a hole in the open input"
+        );
+        let heard: Vec<usize> = (first..=last).filter(|&i| out[i] > OPEN).collect();
+        let got: Vec<f32> = heard.iter().map(|&i| out[i] - OPEN).collect();
+        assert_eq!(got, input, "the overs not whole or not in order");
+        // One break in the overs' samples: the 5 ms between them, less the at most 1 ms
+        // the first may have fallen behind when a lower arrival time moved it earlier.
+        let breaks: Vec<usize> = heard
+            .windows(2)
+            .filter(|w| w[1] != w[0] + 1)
+            .map(|w| w[1] - w[0] - 1)
+            .collect();
+        assert_eq!(breaks.len(), 1, "breaks of {breaks:?} samples");
+        assert!(
+            (240 - 48..=240).contains(&breaks[0]),
+            "a gap of {} samples",
+            breaks[0]
+        );
+        assert_eq!(heard[second_from - 1] + breaks[0] + 1, heard[second_from]);
+    }
+
+    #[test]
+    fn a_late_tick_of_the_mix_does_not_grow_the_delay() {
+        // An even input; the mix's tick due at 5 s runs 300 ms late, and the fifteen due
+        // in that time run straight after it.
+        let input = sent(0, 500, 960, 5, 0.0, 1.0);
+        let expected: Vec<f32> = input.iter().flat_map(|f| f.2.clone()).collect();
+        let stall = |n: u64| match n {
+            250..265 => (250 * 20 + 300) * MS,
+            _ => n * 20 * MS,
+        };
+        let mut p = [Playout::new(RATE)];
+        let (frames, delays) = mix_ticks(&mut p, &[input], 600, stall);
+        for (n, d) in delays.iter().enumerate() {
+            assert_eq!(d[0], 40, "delay at tick {n}");
+        }
+        assert_eq!(frames.concat(), expected);
+        assert_eq!(p[0].dropped_samples(), 0);
+        assert_eq!(p[0].underruns(), 0);
+    }
+
+    #[test]
+    fn a_lump_after_even_frames_counts_one_underrun() {
+        let mut bed = Bed::new();
+        let mut input = even(&mut bed, 0, 1000);
+        // The next 360 ms of frames reach the mix together, 5 ms after the last ends.
+        for k in 0..18 {
+            let f = frame(1000 + k * 20, 20);
+            input.extend_from_slice(&f.1);
+            bed.push(1365, f);
+        }
+        bed.until(3000);
+        assert_eq!(bed.p.underruns(), 1);
+        assert_increasing(&bed.out);
+        assert_eq!(
+            bed.out.len() as u64 + bed.p.dropped_samples(),
+            input.len() as u64,
+            "a sample was neither played nor counted"
+        );
+    }
+
+    #[test]
+    fn an_unclocked_input_faster_than_real_time_is_held_to_the_bound() {
+        let none = Span {
+            start_ns: Timestamp(0),
+            end_ns: Timestamp(0),
+        };
+        let mut bed = Bed::new();
+        let mut next = 1.0;
+        let mut fed = 0u64;
+        // 100 ms of samples every 50 ms for 5 s: twice as fast as it plays.
+        for k in 1..=100 {
+            let (_, samples) = frame_ns(T0, 4800, next);
+            next += 4800.0;
+            fed += 4800;
+            bed.push(k * 50, (none.clone(), samples));
+            let bound = (bed.p.delay_ns + 200 * MS) as u128 * RATE as u128 / 1_000_000_000;
+            assert!(
+                queued(&bed.p) as u128 <= bound + 4800,
+                "{} samples queued at {} ms",
+                queued(&bed.p),
+                k * 50
+            );
+        }
+        bed.until(5000 + 1000);
+        assert!(bed.p.unclocked());
+        assert!(bed.p.dropped_samples() > 0);
+        assert_increasing(&bed.out);
+        assert_eq!(bed.out.len() as u64 + bed.p.dropped_samples(), fed);
+    }
+
+    #[test]
+    fn a_drift_of_100_ppm_keeps_the_floor() {
+        for per_frame in [960.096, 959.904] {
+            let p = drifting(per_frame, 60, |p, _| {
+                assert_eq!(p.delay_ms(), 40, "{per_frame} samples a frame");
+            });
+            assert_eq!(p.dropped_samples(), 0, "{per_frame} samples a frame");
+        }
+    }
+
     #[test]
     fn clear_forgets_samples_and_delay() {
         let mut bed = Bed::new();
@@ -747,7 +977,7 @@ mod tests {
         assert!(bed.p.is_empty());
         assert_eq!(bed.p.delay_ms(), 40);
         let mut sum = Vec::new();
-        assert_eq!(bed.p.take(T0 + 3000 * MS, 960, &mut sum), 0);
+        assert!(bed.p.take(T0 + 3000 * MS, 960, &mut sum).is_empty());
         assert!(sum.iter().all(|&s| s == 0.0));
         assert!(run(&mut bed.p, 3000, 4000).is_empty());
     }

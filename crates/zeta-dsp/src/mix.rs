@@ -6,13 +6,18 @@
 //! 20 ms, at least 40 ms and at most 600 ms. A lump is then played out over its own length,
 //! and the gap before the next is covered by what the last one still holds; an even input
 //! keeps 40 ms. The delay grows as soon as a frame shows a wider spread, and falls back only
-//! while the input is silent. Samples more than 200 ms overdue, or queued more than the delay
-//! plus 200 ms ahead (an input whose clock runs ahead of the node's), are dropped oldest first
-//! and counted in `dropped_ms`. A frame without a usable span plays as it comes, straight
-//! after the last one if that ended under 100 ms ago, and lists the input as `unclocked`.
-//! `job_context.mix` gives the `delay_ms` of each input above 40 ms.
+//! while the input is silent; frames drained by a tick of the mix's own that ran more than a
+//! period late do not widen it. Each tick takes what is due by its own time and puts each
+//! sample where its time falls in the tick's frame, so an over that starts between ticks
+//! sits in time beside an input that plays the whole tick. Samples more than 200 ms overdue,
+//! or queued more than the delay plus 200 ms ahead (an input whose clock runs ahead of the
+//! node's), are dropped oldest first and counted in `dropped_ms`. A frame without a usable
+//! span plays as it comes, straight after the last one if that ended under 100 ms ago, and
+//! lists the input as `unclocked`. `job_context.mix` gives the `delay_ms` of each input
+//! above 40 ms.
 
 use std::collections::BTreeMap;
+use std::ops::Range;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -186,9 +191,10 @@ impl PlayClock {
         }
     }
 
-    fn now_ns(&self) -> u64 {
+    /// The play clock's reading at `t`.
+    fn at_ns(&self, t: Instant) -> u64 {
         self.base_ns
-            .saturating_add(self.at.elapsed().as_nanos() as u64)
+            .saturating_add(t.saturating_duration_since(self.at).as_nanos() as u64)
     }
 }
 
@@ -197,8 +203,15 @@ struct Tick {
     now: Instant,
     /// For the output's spans, the events and `last.t_ns`.
     wall_ns: u64,
-    /// For the inputs' playout.
+    /// When the inputs' frames drained at this tick reached the mix, on the play clock.
     play_ns: u64,
+    /// The tick's own time on the play clock, when its timer was due: what it takes from
+    /// the inputs is what is due by then, so every tick stands for exactly one period
+    /// however late it runs.
+    due_ns: u64,
+    /// The tick ran more than a period after it was due: the mix was held up, so what it
+    /// drains says nothing of how evenly the inputs arrive.
+    late: bool,
 }
 
 impl WallClock {
@@ -303,7 +316,8 @@ impl Mixed {
         if self.muted || samples.is_empty() {
             return;
         }
-        self.playout.push(tick.play_ns, provenance.span, &samples);
+        self.playout
+            .push(tick.play_ns, tick.late, provenance.span, &samples);
         self.last_heard = Some(tick.now);
         *last = Some(json!({
             "job": self.job.0,
@@ -313,10 +327,11 @@ impl Mixed {
         }));
     }
 
-    /// Add the samples due by the tick to `sum`, growing it to the longest contribution.
-    /// The playout leaves a non-finite sample out of the sum.
-    fn feed(&mut self, tick: &Tick, sum: &mut Vec<f32>) {
-        self.playout.take(tick.play_ns, TICK_SAMPLES, sum);
+    /// Add the samples due by the tick to `sum`, each at its time in the tick's frame (see
+    /// [`Playout::take`]); returns where it added. The playout leaves a non-finite sample
+    /// out of the sum.
+    fn feed(&mut self, tick: &Tick, sum: &mut Vec<f32>) -> Range<usize> {
+        self.playout.take(tick.due_ns, TICK_SAMPLES, sum)
     }
 
     /// Active until the hangover after its last samples, and held through a relaunch: while
@@ -553,17 +568,19 @@ impl Stage for MixStage {
         let mut ticker = tokio::time::interval(Duration::from_millis(TICK_MS));
         ticker.set_missed_tick_behavior(MissedTickBehavior::Burst);
         loop {
-            tokio::select! {
+            let due = tokio::select! {
                 biased;
                 _ = cancel.cancelled() => return Err(StageError::Cancelled),
-                _ = ticker.tick() => {}
-            }
+                due = ticker.tick() => due,
+            };
             let now = Instant::now();
             let wall_ns = clock.now_ns();
             let tick = Tick {
                 now,
                 wall_ns,
-                play_ns: play_clock.now_ns(),
+                play_ns: play_clock.at_ns(now),
+                due_ns: play_clock.at_ns(due),
+                late: now.saturating_duration_since(due) > Duration::from_millis(TICK_MS),
             };
 
             let polled = tick_index.is_multiple_of(POLL_TICKS);
@@ -572,15 +589,23 @@ impl Stage for MixStage {
                 mix.apply_poll(&hook(), &bus, &tick);
             }
 
+            // The frame runs from the first sample any input gave to the last.
             let mut sum: Vec<f32> = Vec::new();
+            let mut frame: Option<Range<usize>> = None;
             for input in &mut mix.inputs {
                 input.drain(&tick, &mut mix.last);
-                input.feed(&tick, &mut sum);
+                let r = input.feed(&tick, &mut sum);
+                if !r.is_empty() {
+                    frame = Some(match frame {
+                        Some(f) => f.start.min(r.start)..f.end.max(r.end),
+                        None => r,
+                    });
+                }
             }
 
-            if sum.is_empty() {
-                next_start_ns = None;
-            } else {
+            if let Some(frame) = frame {
+                sum.truncate(frame.end);
+                sum.drain(..frame.start);
                 let start_ns = next_start_ns
                     .filter(|s| s.abs_diff(wall_ns) <= REANCHOR_NS)
                     .unwrap_or(wall_ns);
@@ -599,6 +624,8 @@ impl Stage for MixStage {
                         samples: samples.into(),
                     },
                 ));
+            } else {
+                next_start_ns = None;
             }
 
             for input in &mut mix.inputs {
@@ -1163,6 +1190,94 @@ mod tests {
         assert_eq!(mix["delay_ms"].get("b"), None, "{mix}");
         let d = mix["delay_ms"]["a"].as_u64().unwrap_or(0);
         assert!((360..=600).contains(&d), "delay {d} ms");
+    }
+
+    /// Let the stage run what is due after the clock moved.
+    async fn settle() {
+        for _ in 0..8 {
+            tokio::task::yield_now().await;
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_over_starting_between_ticks_plays_whole_beside_an_open_input() {
+        let (mut bed, s) = Bed::start(
+            json!({"sources": null}),
+            &[("a", "b210", C), ("b", "b210", C + 25_000)],
+        )
+        .await;
+        let t0 = bed.now_ns();
+        // `a` always open at 0.5; `b` one over of a small ramp, starting 7.3 ms after a
+        // tick, each frame fed 3 ms after its span ends. The mix's ticks run 0.3 ms late
+        // by turns.
+        let over_start = t0 + 1_007_300_000;
+        let over: Vec<Vec<f32>> = (0..25).map(|k| ramp(k * 960, 960)).collect();
+        let mut next = 0;
+        let mut frames = Vec::new();
+        for step in 0..150u64 {
+            bed.feed_span(&s[0], bed.now_ns() - 20 * MS, &[0.5; 960]);
+            while next < over.len()
+                && over_start + (next as u64 + 1) * 20 * MS + 3 * MS <= bed.now_ns()
+            {
+                bed.feed_span(&s[1], over_start + next as u64 * 20 * MS, &over[next]);
+                next += 1;
+            }
+            let step_us = if step % 2 == 0 { 20_300 } else { 19_700 };
+            tokio::time::advance(Duration::from_micros(step_us)).await;
+            settle().await;
+            frames.extend(bed.frames());
+        }
+        let out = all_samples(&frames);
+        let heard: Vec<usize> = (0..out.len()).filter(|&i| out[i] > 0.5 + 1e-6).collect();
+        assert_eq!(heard.len(), over.len() * 960, "not whole");
+        let (first, last) = (heard[0], *heard.last().unwrap());
+        assert_eq!(last - first + 1, heard.len(), "a hole in the over");
+        let open = out.iter().position(|&x| x > 0.4).unwrap();
+        assert!(
+            out[open..=last].iter().all(|&x| x > 0.4),
+            "a hole in the open input"
+        );
+        let mix = bed.mix();
+        assert_eq!(mix["dropped_ms"], json!({}), "{mix}");
+        assert_eq!(mix["underruns"], json!({}), "{mix}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_late_tick_of_the_mix_leaves_the_delay_and_drops_nothing() {
+        let (mut bed, s) = Bed::start(json!({"sources": null}), &[("a", "b210", C)]).await;
+        let mut input = Vec::new();
+        let mut frames = Vec::new();
+        let mut feed = |bed: &Bed, start_ns: u64| {
+            let frame = ramp(input.len(), 960);
+            bed.feed_span(&s[0], start_ns, &frame);
+            input.extend(frame);
+        };
+        // Even frames, each fed as its span ends; at 1 s the mix is held up for 300 ms
+        // while the input goes on, so fourteen more frames wait for its late tick.
+        for step in 0..150 {
+            let now = bed.now_ns();
+            feed(&bed, now - 20 * MS);
+            if step == 50 {
+                for k in 0..14 {
+                    feed(&bed, now + k * 20 * MS);
+                }
+                tokio::time::advance(Duration::from_millis(300)).await;
+                settle().await;
+            } else {
+                bed.run_ms(20).await;
+            }
+            frames.extend(bed.frames());
+        }
+        bed.run_ms(500).await;
+        frames.extend(bed.frames());
+        assert_eq!(all_samples(&frames), input, "not whole or not in order");
+        let notes = bed.notes.lock().unwrap().clone();
+        for n in &notes {
+            assert_eq!(n["delay_ms"], json!({}), "{n}");
+        }
+        let mix = notes.last().unwrap();
+        assert_eq!(mix["dropped_ms"], json!({}), "{mix}");
+        assert_eq!(mix["underruns"], json!({}), "{mix}");
     }
 
     #[tokio::test(start_paused = true)]
