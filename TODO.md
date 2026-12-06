@@ -237,10 +237,6 @@ Found in the whole-branch review of plan 27 (2026-11-05); none blocks the feed, 
 
 Plan 35 gave VDL2 and ACARS a `subject.station`; HFDL (`hfdl_decode`) is left out. dumphfdl splits a station's frames across an SPDU (`spdu.src`) and LPDUs (`lpdu.src`), its ids are integers, and the row's `gs_id` names the addressed station on a downlink and nothing on an uplink. Before `subject.station` can hold, the row needs output pointers covering both PDU types and a numeric key.
 
-## Origins: a node shutdown loses up to a minute of station counts
-
-`Node::drop` only cancels, and `serve` returns without awaiting the job supervisors, so the run-end flush of `job_context.stations` never lands on a restart or a deploy. The counts never go backwards: a launch seeds each station from the larger of `context.stations` and the kept answer's `stations`, and a relaunch carries both from the last run's entry. A shutdown still loses up to a window (a minute) of counts not written yet.
-
 ## Aircraft links: deferred minors from plan 30
 
 - ADS-C over the X.25/ATN half is not mapped.

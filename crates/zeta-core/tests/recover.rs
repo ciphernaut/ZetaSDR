@@ -18,7 +18,7 @@ use tokio_util::sync::CancellationToken;
 use zeta_core::capture::{CaptureMeta, write_cf32};
 use zeta_core::graph::{Graph, GraphId, Node as GraphNode, NodeId};
 use zeta_core::job::{JOB_RECORD_FORMAT, JobRecord, JobState};
-use zeta_core::node::Node;
+use zeta_core::node::{Node, NodeConfig, SHUTDOWN_RUN_END_MS};
 use zeta_core::ops::{JobKind, Op, OpResult, SourceInfo};
 use zeta_core::port::{Port, Tuning};
 use zeta_core::stage::{
@@ -89,6 +89,31 @@ impl Stage for IdleStage {
     }
 }
 
+/// A stage with no input that never ends, not even when cancelled: a job whose
+/// supervisor never finishes.
+struct StuckStage(StageSpec);
+
+#[async_trait]
+impl Stage for StuckStage {
+    fn spec(&self) -> &StageSpec {
+        &self.0
+    }
+    fn backend(&self) -> Backend {
+        Backend::Cpu
+    }
+    async fn run(
+        &self,
+        _params: Value,
+        _inputs: Vec<broadcast::Receiver<Frame>>,
+        _outputs: Vec<StreamId>,
+        _bus: Arc<StreamBus>,
+        _cancel: CancellationToken,
+        _ctx: StageContext,
+    ) -> Result<(), StageError> {
+        std::future::pending().await
+    }
+}
+
 /// The stand-ins (registered first, so they win over the dsp stages of the same kind),
 /// then the dsp stages (`measure`, and the watch's `fft`, `detect` and decoders).
 fn registry() -> StageRegistry {
@@ -144,6 +169,24 @@ fn registry() -> StageRegistry {
         outputs: vec![StreamKind::Audio],
         params_schema: schemars::json_schema!({"type": "object"}),
     })));
+    r.register(Arc::new(StuckStage(StageSpec {
+        kind: "stuck",
+        inputs: vec![],
+        outputs: vec![StreamKind::Audio],
+        params_schema: schemars::json_schema!({"type": "object"}),
+    })));
+    // A station's own frame per input frame, for [`BEACON_ROW`].
+    r.register(MapStage::new(
+        BEACON_STAGE,
+        StreamKind::Iq,
+        &[StreamKind::Event],
+        |_| {
+            vec![(
+                0,
+                Payload::Event(serde_json::json!({"protocol": "beacon", "id": "b", "own": true})),
+            )]
+        },
+    ));
     zeta_dsp::register_all(&mut r);
     r
 }
@@ -166,6 +209,15 @@ async fn node_on(
     resume: bool,
     others: &[&str],
 ) -> (Arc<Node>, Arc<FaultablePort>, Vec<Arc<FileSource>>) {
+    node_on_cfg(dir, cfg(dir, resume), others).await
+}
+
+/// [`node_on`] on `config`.
+async fn node_on_cfg(
+    dir: &Path,
+    config: NodeConfig,
+    others: &[&str],
+) -> (Arc<Node>, Arc<FaultablePort>, Vec<Arc<FileSource>>) {
     let src = tone(dir, "s");
     let port = FaultablePort::new(src.clone());
     let mut srcs = vec![src];
@@ -175,9 +227,7 @@ async fn node_on(
         ports.push(s.clone());
         srcs.push(s);
     }
-    let node = Node::open(cfg(dir, resume), registry(), ports)
-        .await
-        .unwrap();
+    let node = Node::open(config, registry(), ports).await.unwrap();
     for s in &srcs {
         s.start();
     }
@@ -538,6 +588,155 @@ async fn a_worker_ending_while_the_node_shuts_down_leaves_its_jobs_to_resume() {
     }
     assert_eq!(state(&node, &d), own);
     stop_all(&node).await;
+}
+
+/// A row whose decoder ([`BEACON_STAGE`] alone) gives one frame of the anonymous station
+/// per input frame.
+const BEACON_ROW: &str = "beacon_decode";
+const BEACON_STAGE: &str = "beacon_test_decode";
+
+/// `<dir>/modes` holding [`BEACON_ROW`]; the modes directory.
+fn write_beacon_row(dir: &Path) -> PathBuf {
+    let row = serde_json::json!({
+        "id": BEACON_ROW,
+        "name": "Test beacon",
+        "family": "general",
+        "band": {"bandwidth_hz": 12_500, "centers_hz": [TONE_HZ]},
+        "modulation": ["fsk"],
+        "label": "Beacon",
+        "protocol": "beacon",
+        "decoder": {
+            "kind": "graph",
+            "nodes": [{"id": "decode", "kind": BEACON_STAGE, "params": {}}],
+            "edges": []
+        },
+        "event": {"schema": {"type": "object", "properties": {"protocol": {"type": "string"},
+            "id": {"type": "string"}, "own": {"type": "boolean"}}},
+            "summary": "beacon {id}"},
+        "subject": {
+            "station": {"when": {"own": true}, "key": null, "addressed": null},
+            "key": "id", "name": "beacon", "waterfall": "summary", "columns": []
+        },
+        "identify": {"proof": "event", "min_events": 1, "dwell_ms": 1_000,
+            "min_span_ms": 1000, "quick": null},
+        "catalogue": []
+    });
+    let modes = dir.join("modes");
+    std::fs::create_dir_all(&modes).unwrap();
+    std::fs::write(modes.join(format!("{BEACON_ROW}.json")), row.to_string()).unwrap();
+    modes
+}
+
+/// How many frames of the anonymous station `rec`'s context holds as written.
+fn written_from(rec: &JobRecord) -> u64 {
+    rec.context["stations"]["*"]["from"].as_u64().unwrap_or(0)
+}
+
+fn record_of(node: &Node, id: &JobId) -> JobRecord {
+    node.job_list().into_iter().find(|r| &r.id == id).unwrap()
+}
+
+/// A node stopping as `serve` stops: the awaited shutdown, then the runtime gone with the
+/// process. The station counts the run had not written yet (the first frame writes at
+/// once, the rest wait out the minute's window) are on disk at the next start.
+#[test]
+fn an_awaited_shutdown_writes_the_station_counts_not_yet_written() {
+    let dir = tempfile::tempdir().unwrap();
+    let modes = write_beacon_row(dir.path());
+    let config = || NodeConfig {
+        modes_dir: Some(modes.clone()),
+        ..cfg(dir.path(), false)
+    };
+    let runtime = || {
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(4)
+            .enable_all()
+            .build()
+            .unwrap()
+    };
+    let rt = runtime();
+    let (id, counted) = rt.block_on(async {
+        let (node, _port, _srcs) = node_on_cfg(dir.path(), config(), &[]).await;
+        let op = Op::JobStart {
+            kind: JobKind::Mode(zeta_core::modes::ModeId(BEACON_ROW.into())),
+            source: s(),
+            center_hz: Hz(TONE_HZ),
+            bandwidth_hz: Hz(12_500),
+            deviation_hz: None,
+            sideband: None,
+            dwell_ms: None,
+            average: None,
+            bits: None,
+            method: None,
+            bin_hz: None,
+            audio_policy: None,
+            speech_level: None,
+            dwell_scale: None,
+            elastic: false,
+            replace: vec![],
+            handler: None,
+            needs: vec![],
+            beside: None,
+            choose: None,
+        };
+        let id = match node.apply(op).await {
+            Ok(OpResult::Job(id)) => id,
+            r => panic!("job_start {BEACON_ROW}: {r:?}"),
+        };
+        let from = |node: &Node| {
+            node.debug_station_tally(&id)
+                .filter(|(_, dirty)| *dirty)
+                .and_then(|(seen, _)| seen.get("*").map(|s| u64::from(s.from)))
+                .unwrap_or(0)
+        };
+        until(
+            "frames counted and not yet written",
+            Duration::from_secs(10),
+            || from(&node) >= 5,
+        )
+        .await;
+        let counted = from(&node);
+        assert_eq!(
+            written_from(&record_of(&node, &id)),
+            1,
+            "the window wrote early"
+        );
+        assert_eq!(node.shutdown().await, Vec::<JobId>::new());
+        (id, counted)
+    });
+    // As the process ends after `serve` returns: no task of the node runs on.
+    rt.shutdown_background();
+
+    let rt = runtime();
+    rt.block_on(async {
+        let (node, _port, _srcs) = node_on_cfg(dir.path(), config(), &[]).await;
+        let rec = record_of(&node, &id);
+        assert_eq!(rec.state, JobState::Running, "the shutdown failed the job");
+        let written = written_from(&rec);
+        assert!(written >= counted, "{written} written, {counted} counted");
+    });
+}
+
+/// A job whose supervisor never ends holds the awaited shutdown only to its bound; it is
+/// named as abandoned, and its record, as every other, keeps the state that resumes it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_job_that_never_ends_holds_the_shutdown_only_to_its_bound() {
+    let dir = tempfile::tempdir().unwrap();
+    let (node, _port, _srcs) = node_on(dir.path(), false, &[]).await;
+    let stuck = start(&node, "s", "stuck", serde_json::json!({})).await;
+    let a = start_passthrough(&node, "s").await;
+    let began = tokio::time::Instant::now();
+    let abandoned = node.shutdown().await;
+    let took = began.elapsed();
+    assert_eq!(abandoned, vec![stuck.clone()]);
+    let bound = Duration::from_millis(SHUTDOWN_RUN_END_MS);
+    assert!(
+        took >= bound && took < bound + Duration::from_secs(1),
+        "took {took:?}"
+    );
+    for id in [&stuck, &a] {
+        assert_eq!(state(&node, id), Some(JobState::Running), "job {}", id.0);
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

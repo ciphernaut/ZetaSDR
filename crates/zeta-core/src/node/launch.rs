@@ -1411,7 +1411,28 @@ fn node_outputs(
 /// `tally` (a replay's, see [`Inner::tee_replay`]): its tees are awaited then too, and a
 /// replay that did not fail notes in its context what it decoded (see [`replay_note`])
 /// before its record is finished.
-pub(super) async fn supervise(
+///
+/// The supervisor holds the node's awaited shutdown ([`Inner::hold_shutdown`], taken
+/// here, before it is spawned) to its end, so [`super::Node::shutdown`] waits for its
+/// run-end work: whatever it does before it returns is covered.
+pub(super) fn supervise(
+    inner: Arc<Inner>,
+    id: JobId,
+    run: (u64, tokio::sync::watch::Sender<()>),
+    port: Option<Arc<dyn Port>>,
+    set: JoinSet<Result<(), StageError>>,
+    token: CancellationToken,
+    ending: Ending,
+) -> impl std::future::Future<Output = ()> + Send + 'static {
+    let hold = inner.hold_shutdown(&id);
+    async move {
+        supervise_run(inner, id, run, port, set, token, ending).await;
+        drop(hold);
+    }
+}
+
+/// The body of [`supervise`].
+async fn supervise_run(
     inner: Arc<Inner>,
     id: JobId,
     (run, ended): (u64, tokio::sync::watch::Sender<()>),

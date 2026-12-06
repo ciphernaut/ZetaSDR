@@ -246,6 +246,29 @@ pub const JOB_HISTORY_MAX: usize = 50;
 /// stopped job's lease to go.
 const REPLACE_RELEASE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
+/// How long [`Node::shutdown`] waits, in all, for the jobs' run-end work (ms): what is
+/// still running then is abandoned.
+pub const SHUTDOWN_RUN_END_MS: u64 = 3_000;
+
+/// The run-end work still to do, each piece by its key, with the job it is for (see
+/// [`Inner::hold_shutdown`]).
+type RunEnds = tokio::sync::watch::Sender<BTreeMap<u64, JobId>>;
+
+/// One job's run-end work in progress, which [`Node::shutdown`] waits for: taken by
+/// [`Inner::hold_shutdown`], and let go when dropped, however its task ends.
+pub(crate) struct ShutdownHold {
+    ends: Arc<RunEnds>,
+    key: u64,
+}
+
+impl Drop for ShutdownHold {
+    fn drop(&mut self) {
+        self.ends.send_modify(|m| {
+            m.remove(&self.key);
+        });
+    }
+}
+
 struct JobEntry {
     record: JobRecord,
     /// The run this entry is for: each launch of the job (a start, a resume, a
@@ -671,6 +694,11 @@ struct Inner {
     /// Cancelled when the `Node` is dropped or [`Node::begin_shutdown`] is called; every
     /// job token is a child of it.
     shutdown: CancellationToken,
+    /// The run-end work in progress (see [`Inner::hold_shutdown`]), which
+    /// [`Node::shutdown`] waits for.
+    run_ends: Arc<RunEnds>,
+    /// The last key handed to a [`ShutdownHold`].
+    run_end_keys: std::sync::atomic::AtomicU64,
     /// The `ops` event stream ([`Node::ops_stream`]).
     ops_stream: StreamId,
     /// The verdicts of owned `identify` runs, by identify id, until their owner (a
@@ -711,6 +739,23 @@ struct Inner {
 type HealCounter = (SourceId, tokio::sync::watch::Receiver<u64>);
 
 impl Inner {
+    /// Hold the node's awaited shutdown ([`Node::shutdown`]) for run-end work of job `id`
+    /// until the hold is dropped. Take it before the task doing the work is spawned, and
+    /// move it into that task, so a shutdown that begins in between still waits for it.
+    /// Every job's supervisor holds one (see [`launch::supervise`]).
+    pub(crate) fn hold_shutdown(&self, id: &JobId) -> ShutdownHold {
+        let key = self
+            .run_end_keys
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.run_ends.send_modify(|m| {
+            m.insert(key, id.clone());
+        });
+        ShutdownHold {
+            ends: self.run_ends.clone(),
+            key,
+        }
+    }
+
     /// The region the node judges signals in; see [`Node::region`].
     pub(crate) fn region(&self) -> String {
         self.station.lock().unwrap().as_ref().map_or_else(
@@ -1733,6 +1778,33 @@ impl Node {
     pub fn begin_shutdown(&self) {
         self.inner.shutdown.cancel();
     }
+
+    /// Shut the node down and wait for every job's run-end work: [`Node::begin_shutdown`],
+    /// then wait until each job's supervisor has written what its run leaves (the station
+    /// counts not yet written, among others), at most [`SHUTDOWN_RUN_END_MS`] in all. A
+    /// supervisor still running then is abandoned, its job named in one log line, and its
+    /// job's record keeps the state that resumes it, as after any shutdown. The abandoned
+    /// jobs, by id. `serve` calls this before it returns; dropping the owning `Node`
+    /// only begins the shutdown. Works on any handle.
+    pub async fn shutdown(&self) -> Vec<JobId> {
+        self.begin_shutdown();
+        let mut ends = self.inner.run_ends.subscribe();
+        let bound = std::time::Duration::from_millis(SHUTDOWN_RUN_END_MS);
+        if let Ok(Ok(_)) = tokio::time::timeout(bound, ends.wait_for(BTreeMap::is_empty)).await {
+            return Vec::new();
+        }
+        let mut left: Vec<JobId> = ends.borrow().values().cloned().collect();
+        left.sort_by(|a, b| a.0.cmp(&b.0));
+        left.dedup();
+        if !left.is_empty() {
+            let ids: Vec<&str> = left.iter().map(|id| id.0.as_str()).collect();
+            eprintln!(
+                "zeta: shutdown: abandoned after {SHUTDOWN_RUN_END_MS} ms, their run-end work unfinished: job {}",
+                ids.join(", ")
+            );
+        }
+        left
+    }
 }
 
 /// The lease [`Node::hold_band`] took, under an id that is no job: released when
@@ -2008,6 +2080,8 @@ impl Node {
                 replay_gate: tokio::sync::Mutex::new(()),
                 attach_gate: tokio::sync::Mutex::new(()),
                 shutdown: CancellationToken::new(),
+                run_ends: Arc::new(tokio::sync::watch::Sender::new(BTreeMap::new())),
+                run_end_keys: std::sync::atomic::AtomicU64::new(0),
                 ops_stream,
                 verdicts: Mutex::new(HashMap::new()),
                 choosing: choose::Choosing::default(),
@@ -4162,6 +4236,16 @@ impl Node {
     /// 0 when no job runs. `GET /health` reports it as `stages_running`.
     pub fn debug_stage_count(&self) -> usize {
         self.inner.stages.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Job `id`'s station tally in memory (see [`origin::StationTally`]), and whether it
+    /// holds counts not yet written; `None` for a job the node does not hold. For tests of
+    /// the run-end flush.
+    #[cfg(any(test, feature = "test-fixtures"))]
+    pub fn debug_station_tally(&self, id: &JobId) -> Option<(BTreeMap<String, StationSeen>, bool)> {
+        let jobs = self.inner.jobs.lock().unwrap();
+        let tally = &jobs.get(id)?.stations;
+        Some((tally.seen.clone(), tally.dirty))
     }
 
     /// When `source`'s open fault episode began (see [`recover::Episode`]), if one is

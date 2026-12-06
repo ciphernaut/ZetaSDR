@@ -333,7 +333,9 @@ pub async fn serve(
         }
         eprintln!("zeta: serving; Ctrl-C to stop");
         let waited = shutdown_signal().await;
-        node.begin_shutdown();
+        // Each job writes what its run leaves (the station counts, among others) before
+        // `serve` returns and the runtime ends its tasks, within a bound.
+        node.shutdown().await;
         if let Err(e) = waited {
             return usage(&format!("waiting for Ctrl-C or SIGTERM: {e}"));
         }
@@ -365,6 +367,8 @@ pub async fn serve(
     let node = Arc::new(node);
     // Weak, so the signal task never keeps the node alive past the server.
     let stopping = Arc::downgrade(&node);
+    // Kept for the awaited shutdown once the server has drained.
+    let owner = node.clone();
     let server = match bind(node, cfg).await {
         Ok(s) => s,
         Err(e) => return usage(&e.to_string()),
@@ -393,7 +397,11 @@ pub async fn serve(
         }
         on_signal.cancel();
     });
-    match server.run(stop).await {
+    let ran = server.run(stop).await;
+    // Each job writes what its run leaves (the station counts, among others) before
+    // `serve` returns and the runtime ends its tasks, within a bound.
+    owner.shutdown().await;
+    match ran {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => usage(&e.to_string()),
     }
