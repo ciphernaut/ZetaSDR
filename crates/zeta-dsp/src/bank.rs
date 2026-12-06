@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
 use std::sync::{Arc, Mutex};
 
+use num_complex::Complex;
 use tokio::sync::broadcast;
 use zeta_core::bank::{BankError, BankFactory, ChannelBank};
 use zeta_core::port::{IqBlock, IqReceiver, Tuning};
@@ -19,6 +20,11 @@ pub const BIN_CAPACITY: usize = 64;
 pub const INPUT_CAPACITY: usize = 64;
 
 /// What the bank and its thread share: geometry and the bins' senders.
+///
+/// `senders` has one more entry than there are bins: index `bins` is bin 0 seen from the
+/// capture's top edge. Bin 0 is the input mixed by -rate/2, which for a complex input is the
+/// same as +rate/2, so its stream holds both edges of the capture; a channel within half a
+/// bin of the top edge reads it as centred at +rate/2 ([`Shared::bin_center_hz`] of `bins`).
 struct Shared {
     band: Tuning,
     bins: usize,
@@ -38,7 +44,8 @@ impl Shared {
         2 * self.bin_hz()
     }
 
-    /// Absolute centre of bin `k` (natural order), clamped at 0 Hz.
+    /// Absolute centre of bin `k` (natural order; `bins` is bin 0 at the top edge),
+    /// clamped at 0 Hz.
     fn bin_center_hz(&self, k: usize) -> u64 {
         let rel = k as i128 - (self.bins / 2) as i128;
         let off = rel * self.rate() as i128 / self.bins as i128;
@@ -96,7 +103,7 @@ impl PfbChannelBank {
                 bandwidth_hz: Hz(rate_hz),
             },
             bins,
-            senders: Mutex::new(vec![None; bins]),
+            senders: Mutex::new(vec![None; bins + 1]),
         });
         let running = Running {
             pfb: PfbBank::new(rate_hz, bins),
@@ -135,7 +142,8 @@ impl PfbChannelBank {
         self.shared.bin_rate_hz()
     }
 
-    /// Nearest bin to `center_hz`, after checking the channel fits the band.
+    /// Nearest bin to `center_hz`, after checking the channel fits the band: `bins` (bin 0
+    /// read from the top edge) for a channel within half a bin of +rate/2.
     fn bin_for(&self, center_hz: u64, bandwidth_hz: u64) -> Result<usize, BankError> {
         let sh = &self.shared;
         let bin_hz = sh.bin_hz();
@@ -158,10 +166,10 @@ impl PfbChannelBank {
                 max_hz: sh.band.center_hz.0.saturating_add(sh.rate() / 2),
             });
         }
-        // Round half up to the nearest bin index.
+        // Round half up to the nearest bin index; the band check keeps it in 0..=bins.
         let b = bin_hz as i128;
         let k = (2 * (c - bc) + b).div_euclid(2 * b) + (sh.bins / 2) as i128;
-        Ok(k.clamp(0, sh.bins as i128 - 1) as usize)
+        Ok(k.clamp(0, sh.bins as i128) as usize)
     }
 }
 
@@ -200,8 +208,11 @@ fn process(sh: &Shared, run: &mut Running, block: &IqBlock) {
         run.active = true;
     }
     let (start, first_hop) = (run.inputs, run.hops);
-    let ks: Vec<usize> = active.iter().map(|(k, _)| *k).collect();
-    let mut outs = run.pfb.push_bins(&block.samples, &ks);
+    // The bank's bins: index `bins` is bin 0's stream under the top edge's centre.
+    let mut ks: Vec<usize> = active.iter().map(|(k, _)| *k % sh.bins).collect();
+    ks.sort_unstable();
+    ks.dedup();
+    let outs = run.pfb.push_bins(&block.samples, &ks);
     let n = outs[0].len();
     run.inputs += block.samples.len() as u64;
     run.hops += n as u64;
@@ -215,12 +226,14 @@ fn process(sh: &Shared, run: &mut Running, block: &IqBlock) {
     let newest = (first_hop * hop + hop - 1 - start) as u128;
     let delay_ns = ((run.pfb.taps_len() - 1) as u128 * 1_000_000_000 / (2 * rate)) as u64;
     let t0 = (block.t0.0 + (newest * 1_000_000_000 / rate) as u64).saturating_sub(delay_ns);
-    for ((k, tx), out) in active.into_iter().zip(outs.iter_mut()) {
+    let outs: Vec<Arc<[Complex<f32>]>> = outs.into_iter().map(Into::into).collect();
+    for (k, tx) in active {
+        let i = ks.binary_search(&(k % sh.bins)).expect("an active bin");
         let _ = tx.send(IqBlock {
             t0: Timestamp(t0),
             sample_rate_hz: Hz(sh.bin_rate_hz()),
             center_hz: Hz(sh.bin_center_hz(k)),
-            samples: std::mem::take(out).into(),
+            samples: outs[i].clone(),
         });
     }
 }

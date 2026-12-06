@@ -6,6 +6,9 @@
   set counts all its channels first, and a restart resumes them on it), so 80 UHF CB channels at
   1 024 000 Hz share one bank instead of each filtering the whole capture. Fewer channels still
   filter directly, which costs less there.
+- A channel within half a bin of the top edge of a capture with a channel bank came out of the
+  bank's last bin, 20 to 40 dB down. It now reads the edge bin, which holds both edges of the
+  capture, as a channel at the bottom edge already did. This affects captures of any rate.
 - The mix plays each input at its own time, held back by the spread of its arrivals, so a job
   whose audio comes in lumps (a DMR or P25 vocoder's) no longer cuts out, and an over that starts
   while another channel talks is heard whole from its start. `job_context.mix`
