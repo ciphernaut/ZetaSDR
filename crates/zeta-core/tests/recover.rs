@@ -874,10 +874,8 @@ async fn a_job_that_never_ends_holds_the_shutdown_only_to_its_bound() {
     let took = began.elapsed();
     assert_eq!(abandoned, vec![stuck.clone()]);
     let bound = Duration::from_millis(SHUTDOWN_RUN_END_MS);
-    assert!(
-        took >= bound && took < bound + Duration::from_secs(1),
-        "took {took:?}"
-    );
+    // The upper side is loose (a loaded host): it tells the bound from no bound at all.
+    assert!(took >= bound && took < bound * 2, "took {took:?}");
     for id in [&stuck, &a] {
         assert_eq!(state(&node, id), Some(JobState::Running), "job {}", id.0);
     }

@@ -432,13 +432,25 @@ async fn a_set_whose_plan_member_reaches_the_count_on_a_narrow_capture_takes_the
 }
 
 /// The next tune of a [`MovePort`]: what runs before it and once it is made, how far
-/// off the band asked it goes and how long it holds once made.
+/// off the band asked it goes and how long it holds once made: `hold`, or with
+/// `hold_until` until that holds (polled, at most [`HOLD_UNTIL_MAX`]).
 #[derive(Default)]
 struct NextTune {
     before: Option<Box<dyn FnOnce() + Send>>,
     after: Option<Box<dyn FnOnce() + Send>>,
     skew_hz: i64,
     hold: Duration,
+    hold_until: Option<Box<dyn Fn() -> bool + Send>>,
+}
+
+/// The longest a [`NextTune::hold_until`] holds the tune.
+const HOLD_UNTIL_MAX: Duration = Duration::from_secs(10);
+
+/// A [`NextTune::hold_until`]: every job of `ids` without a live run (each failed on the
+/// new band, or stopped).
+fn until_no_run(node: &Arc<Node>, ids: &[JobId]) -> Box<dyn Fn() -> bool + Send> {
+    let (node, ids) = (node.clone(), ids.to_vec());
+    Box::new(move || ids.iter().all(|id| !node.debug_has_run(id)))
 }
 
 /// A source `cb` over the UHF CB band (a file source) whose next tune the test can
@@ -482,7 +494,15 @@ impl Port for MovePort {
         if let Some(f) = next.after {
             f();
         }
-        tokio::time::sleep(next.hold).await;
+        match next.hold_until {
+            Some(done) => {
+                let deadline = tokio::time::Instant::now() + HOLD_UNTIL_MAX;
+                while !done() && tokio::time::Instant::now() < deadline {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            }
+            None => tokio::time::sleep(next.hold).await,
+        }
         got
     }
     fn current(&self) -> Option<Tuning> {
@@ -629,9 +649,11 @@ async fn a_refused_move_leaves_every_holder_running_unmarked_on_the_old_capture(
     let _serial = SERIAL.lock().await;
     let dir = tempfile::tempdir().unwrap();
     let port = move_port(dir.path(), CB_RATE_HZ);
-    let node = Node::open(cfg(dir.path(), pfb()), registry(), vec![port.clone()])
-        .await
-        .unwrap();
+    let node = Arc::new(
+        Node::open(cfg(dir.path(), pfb()), registry(), vec![port.clone()])
+            .await
+            .unwrap(),
+    );
     port.inner.start();
     let ids = plan_start(&node, BANK_MIN_CHANNELS as u32).await;
     until("every job on the bank", Duration::from_secs(5), || {
@@ -651,11 +673,11 @@ async fn a_refused_move_leaves_every_holder_running_unmarked_on_the_old_capture(
     assert!(settled());
 
     // Refused after the tune: the port grants a band 700 kHz off the one asked, which
-    // leaves the holders outside, and holds it long enough for every bank-path run to
-    // see its blocks and end; the capture is tuned back and the runs relaunched there.
+    // leaves the holders outside, and holds it until every bank-path run has seen its
+    // blocks and ended; the capture is tuned back and the runs relaunched there.
     *port.next.lock().unwrap() = Some(NextTune {
         skew_hz: 700_000,
-        hold: Duration::from_millis(500),
+        hold_until: Some(until_no_run(&node, &ids)),
         ..Default::default()
     });
     let r = widen(&node, home.center_hz.0 - 200_000, CB_RATE_HZ).await;
@@ -713,10 +735,16 @@ async fn a_job_stop_during_a_move_stays_stopped() {
             });
         })
     };
-    // The stop lands while the holders are marked: during the move's tune.
+    // The stop lands while the holders are marked: during the move's tune, which holds
+    // until it has, and every other run has failed on the new band.
+    let held = until_no_run(&node, &ids);
+    let hold_until = {
+        let landed = landed.clone();
+        Box::new(move || landed.load(Ordering::SeqCst) && held())
+    };
     *port.next.lock().unwrap() = Some(NextTune {
         before: Some(stop),
-        hold: Duration::from_millis(500),
+        hold_until: Some(hold_until),
         ..Default::default()
     });
     let home = port.current().unwrap();
@@ -795,25 +823,26 @@ async fn a_move_cut_short_leaves_no_job_running_without_a_run() {
     let _serial = SERIAL.lock().await;
     let dir = tempfile::tempdir().unwrap();
     let port = move_port(dir.path(), CB_RATE_HZ);
-    let node = Node::open(cfg(dir.path(), pfb()), registry(), vec![port.clone()])
-        .await
-        .unwrap();
+    let node = Arc::new(
+        Node::open(cfg(dir.path(), pfb()), registry(), vec![port.clone()])
+            .await
+            .unwrap(),
+    );
     port.inner.start();
     let ids = plan_start(&node, BANK_MIN_CHANNELS as u32).await;
     until("every job on the bank", Duration::from_secs(5), || {
         all_noted(&node, &ids, &cb_bank_note())
     })
     .await;
-    // The tune is made and holds past the caller's timeout (a transport's, which drops
-    // the op's future): the bank-path runs see the new band and fail while marked.
-    *port.next.lock().unwrap() = Some(NextTune {
-        hold: Duration::from_secs(5),
-        ..Default::default()
-    });
-    let home = port.current().unwrap();
-    let away = home.center_hz.0 - 200_000;
-    let cut = tokio::time::timeout(Duration::from_secs(1), widen(&node, away, CB_RATE_HZ)).await;
-    assert!(cut.is_err(), "the move is cut short: {cut:?}");
+    // The tune is made and holds until the move is dropped, as a transport's timeout drops
+    // the op's future, once the bank-path runs have seen the new band and failed marked.
+    let away = port.current().unwrap().center_hz.0 - 200_000;
+    let task = move_held_by_the_tune(&node, &port, &ids, away).await;
+    task.abort();
+    assert!(
+        task.await.is_err_and(|e| e.is_cancelled()),
+        "the move is cut short"
+    );
     until_settled(&node, &ids, Duration::from_secs(15)).await;
     tokio::time::sleep(Duration::from_secs(1)).await;
     if let Err(e) = settled_after_move(&node, &ids).await {
@@ -833,9 +862,11 @@ async fn a_fault_during_a_move_is_recovered_at_the_heal() {
     let _serial = SERIAL.lock().await;
     let dir = tempfile::tempdir().unwrap();
     let port = move_port(dir.path(), CB_RATE_HZ);
-    let node = Node::open(cfg(dir.path(), pfb()), registry(), vec![port.clone()])
-        .await
-        .unwrap();
+    let node = Arc::new(
+        Node::open(cfg(dir.path(), pfb()), registry(), vec![port.clone()])
+            .await
+            .unwrap(),
+    );
     port.inner.start();
     let ids = plan_start(&node, BANK_MIN_CHANNELS as u32).await;
     until("every job on the bank", Duration::from_secs(5), || {
@@ -849,7 +880,7 @@ async fn a_fault_during_a_move_is_recovered_at_the_heal() {
     };
     *port.next.lock().unwrap() = Some(NextTune {
         after: Some(fault),
-        hold: Duration::from_millis(500),
+        hold_until: Some(until_no_run(&node, &ids)),
         ..Default::default()
     });
     let home = port.current().unwrap();
@@ -983,11 +1014,11 @@ async fn a_move_cut_short_inside_its_settle_s_relaunch_leaves_no_job_without_a_r
     })
     .await;
     // Refused after the tune (the band granted 700 kHz off leaves the holders outside),
-    // held while the bank-path runs fail marked; the settle then relaunches them on the
-    // old capture, and the move is cut short inside the first relaunch.
+    // held until the bank-path runs have failed marked; the settle then relaunches them on
+    // the old capture, and the move is cut short inside the first relaunch.
     *port.next.lock().unwrap() = Some(NextTune {
         skew_hz: 700_000,
-        hold: Duration::from_millis(500),
+        hold_until: Some(until_no_run(&node, &ids)),
         ..Default::default()
     });
     let (reached, _resume) = zeta_core::test_fixtures::pause_at("relaunch");
