@@ -1703,23 +1703,22 @@ async fn gave_way(node: &Node, id: &JobId, child: &JobId) {
     until("the verdict says it gave way", ENDS_WITHIN, || {
         node.job_context(id).is_some_and(|c| {
             let ctx = &c["choose"];
-            ctx["verdict"]["not_tried"].is_array() && reasons(&ctx["verdict"]).contains(&GAVE_WAY)
+            ctx["verdict"]["not_tried"].is_array()
+                && reasons(&ctx["verdict"]).contains(&GAVE_WAY)
+                && live_trials(ctx)
+                    .iter()
+                    .any(|t| t["job"] == child.0.as_str() && t["outcome"] == "stopped")
         })
     })
     .await;
     let ctx = node.job_context(id).expect("the job's context")["choose"].clone();
     let v = &ctx["verdict"];
     assert!(reasons(v).contains(&GAVE_WAY), "{v}");
-    // The trial job is listed while it launches, and a request that takes the capture
-    // then ends the trial before its start is reported: the row is noted [`GAVE_WAY`]
-    // and no trial is recorded. So a trial of this job, when one is recorded, is a
-    // stopped one (never a no-frame or a proof), and the test does not insist on one.
-    for t in live_trials(&ctx)
+    let stopped = live_trials(&ctx)
         .into_iter()
-        .filter(|t| t["job"] == child.0.as_str())
-    {
-        assert_eq!(t["outcome"], "stopped", "{ctx:#}");
-    }
+        .find(|t| t["job"] == child.0.as_str())
+        .expect("the trial is recorded");
+    assert_eq!(stopped["outcome"], "stopped", "{ctx:#}");
     let cur = match node.apply(Op::SourceList {}).await {
         Ok(OpResult::Sources(s)) => s.into_iter().find(|s| s.id == rx()).unwrap().current,
         r => panic!("source_list: {r:?}"),

@@ -382,13 +382,13 @@ impl Inner {
     /// runs in its own task, so a stop of the job never drops it half way: a stop under
     /// the source's gate (which the launch's lease waits on) leaves it to a task that
     /// stops the child once it is up; any other waits for it and stops the child.
-    /// `Ok(None)`: cancelled.
+    /// `Started::Cancelled`: cancelled, with the child when it had started (stopped by then).
     async fn start_child(
         self: &Arc<Self>,
         t: &Trier<'_>,
         mode: &LoadedMode,
         tuning: Tuning,
-    ) -> Result<Option<JobId>, NotStarted> {
+    ) -> Result<Started, NotStarted> {
         let kind = JobKind::from_name(&mode.row.id.0)
             .ok_or_else(|| format!("{} is not a job kind", mode.row.id.0))?;
         let source = t.port.id().clone();
@@ -452,7 +452,7 @@ impl Inner {
             TrialLease::Share => {
                 let gate = tokio::select! {
                     g = self.leases.gate_guard(&source) => g,
-                    _ = t.cancel.cancelled() => return Ok(None),
+                    _ = t.cancel.cancelled() => return Ok(Started::Cancelled(None)),
                 };
                 if let Err(why) = self.leases.covers_untuned(t.port.as_ref(), tuning, &gate) {
                     return Err(NotStarted::Uncovered(why));
@@ -463,7 +463,7 @@ impl Inner {
         };
         let started = tokio::select! {
             res = &mut launch => match res {
-                Ok(Ok(())) => Ok(Some(child.clone())),
+                Ok(Ok(())) => Ok(Started::Running(child.clone())),
                 Ok(Err(e)) => Err(NotStarted::Failed(e.to_string())),
                 Err(e) => Err(NotStarted::Failed(format!("launch task: {e}"))),
             },
@@ -475,14 +475,18 @@ impl Inner {
                             let _ = inner.stop(&child).await;
                         }
                     });
+                    Ok(Started::Cancelled(None))
                 } else if matches!(launch.await, Ok(Ok(()))) {
+                    // It started and is stopped: the caller records it.
                     self.stop_trial(&t.lease, &child).await;
+                    Ok(Started::Cancelled(Some(child.clone())))
+                } else {
+                    Ok(Started::Cancelled(None))
                 }
-                Ok(None)
             }
         };
         // A trial mark no lease took (the launch failed or was undone) goes.
-        if !matches!(started, Ok(Some(_))) {
+        if !matches!(started, Ok(Started::Running(_))) {
             self.leases.unmark_trial(&child);
         }
         started
@@ -510,8 +514,13 @@ impl Inner {
         (tuning, dwell_ms, until): (Tuning, u64, Option<tokio::time::Instant>),
         child: &mut Option<JobId>,
     ) -> Result<Attempt, NotStarted> {
-        let Some(started) = self.start_child(t, mode, tuning).await? else {
-            return Ok(Attempt::Cancelled);
+        let started = match self.start_child(t, mode, tuning).await? {
+            Started::Running(started) => started,
+            Started::Cancelled(stopped) => {
+                // A job that started and was stopped is set, for the caller to record.
+                *child = stopped;
+                return Ok(Attempt::Cancelled);
+            }
         };
         *child = Some(started.clone());
         // The start took its share of the budget.
@@ -647,6 +656,14 @@ pub(super) struct Trier<'a> {
     pub cancel: &'a CancellationToken,
     /// How a child gets the radio.
     pub lease: TrialLease,
+}
+
+/// How [`Inner::start_child`] ended when it started nothing that runs on.
+pub(super) enum Started {
+    /// The child runs.
+    Running(JobId),
+    /// The trier was cancelled: the child, when it had started, is already stopped.
+    Cancelled(Option<JobId>),
 }
 
 /// Why a trial's job did not start ([`Inner::start_child`]).
