@@ -224,8 +224,10 @@ pub enum NodeError {
     /// words.
     #[error("{message}")]
     Duplicate { message: String, job: JobId },
-    /// An elastic job's relaunch found it stopped meanwhile; it stays stopped.
-    #[error("job {} was stopped", .0.0)]
+    /// A relaunch of the job under its id (a `graph_put` or a watch's sink restart, a
+    /// `job_retune`, an elastic job's relaunch) found it stopped meanwhile; it stays
+    /// stopped.
+    #[error("job {} was stopped during its restart: it stays stopped", .0.0)]
     Stopped(JobId),
     /// A request the node refuses, with the reason (a `replace` naming a job
     /// that does not hold the source).
@@ -300,6 +302,11 @@ struct JobEntry {
     /// a controller (`watch`) then leaves what it started for the next run to re-adopt
     /// instead of stopping it as a `job_stop` does.
     restarting: bool,
+    /// Set by a stop that lands while the job is `restarting` and is not the restart's
+    /// own (a `job_stop` during a `graph_put` or a watch's sink restart, in its teardown
+    /// or before its relaunch records the job running): the relaunch is then refused as
+    /// after a gated stop, so the job stays stopped (see [`Inner::record_running`]).
+    restart_stopped: bool,
     /// The job's fixed-station tally (design 4.2), counted by its rules tee, written into
     /// `context.stations` at the throttle and by the supervisor at the run's end. Seeded
     /// from the record's context, so a new entry (every launch) continues the counts.
@@ -423,6 +430,7 @@ impl JobEntry {
             gated_stop: None,
             released: false,
             restarting: false,
+            restart_stopped: false,
             reaim: None,
         }
     }
@@ -905,7 +913,7 @@ impl Inner {
 
     /// See [`Node::job_stop`].
     async fn stop(&self, id: &JobId) -> Result<(), NodeError> {
-        self.stop_with(id, false).await.map(|_| ())
+        self.stop_with(id, false, false).await.map(|_| ())
     }
 
     /// Store `graph` as job `id`'s (`capture_rate_hz` as in [`Node::job_graph_set`]) and,
@@ -937,6 +945,9 @@ impl Inner {
             }
         };
         if running {
+            let port = (rec.input.is_none() && !rec.leaseless())
+                .then(|| self.port(&rec.source))
+                .flatten();
             let r = self
                 .launch_task(rec)
                 .await
@@ -948,6 +959,15 @@ impl Inner {
                     && e.record.state != JobState::Running
                 {
                     e.restarting = false;
+                }
+            }
+            // Refused as stopped meanwhile: a watch's last run may have kept its decoders
+            // for the run that will not come, and the relaunch's lease may have tuned the
+            // port after the last run idled it, with nobody holding it now.
+            if let Ok(Err(NodeError::Stopped(_))) = &r {
+                self.drop_kept(id).await;
+                if let Some(port) = port {
+                    self.leases.idle_if_unheld(port.as_ref()).await;
                 }
             }
             self.relaunch_attached(held).await;
@@ -976,7 +996,7 @@ impl Inner {
             if let Some(e) = self.jobs.lock().unwrap().get_mut(id) {
                 e.restarting = true;
             }
-            match self.stop_with(id, gated).await {
+            match self.stop_with(id, gated, true).await {
                 Ok(token) => own = token,
                 Err(e) => {
                     if let Some(e) = self.jobs.lock().unwrap().get_mut(id) {
@@ -1023,6 +1043,23 @@ impl Inner {
         Ok(rec)
     }
 
+    /// After a restart's relaunch of `id` failed: whether another stop took the job during
+    /// the restart (a `job_stop`, [`JobEntry::restart_stopped`], or a `replace`,
+    /// [`JobEntry::gated_stop`]), so any relaunch is refused and it stays stopped. The
+    /// record is then no longer one mid-restart (see [`Inner::prune_history`]).
+    pub(super) fn end_stopped_restart(&self, id: &JobId) -> bool {
+        let mut jobs = self.jobs.lock().unwrap();
+        let Some(e) = jobs.get_mut(id) else {
+            return false;
+        };
+        let stopped =
+            (e.restart_stopped || e.gated_stop.is_some()) && e.record.state != JobState::Running;
+        if stopped {
+            e.restarting = false;
+        }
+        stopped
+    }
+
     /// [`Inner::stop`] while the caller holds the job's source gate: the port
     /// is not idled (the caller's request is about to tune it, and the idle
     /// would wait on that gate), and a supervisor already past its cleanup and
@@ -1030,14 +1067,21 @@ impl Inner {
     /// released and its streams unregistered when this returns, unless another
     /// stop took the supervisor first (see [`Node::replace_holders`]).
     async fn stop_gated(&self, id: &JobId) -> Result<(), NodeError> {
-        self.stop_with(id, true).await.map(|_| ())
+        self.stop_with(id, true, false).await.map(|_| ())
     }
 
     /// Stop `id`, gated or not (see [`Inner::stop_gated`]). A gated stop sets a fresh
     /// token in [`JobEntry::gated_stop`] (over any earlier one) and returns it when it
     /// was this stop that ended the record (else `None`: the record was already
-    /// stopped or failed); an ungated stop returns `None`.
-    async fn stop_with(&self, id: &JobId, gated: bool) -> Result<Option<u64>, NodeError> {
+    /// stopped or failed); an ungated stop returns `None`. `restart` is a restart's own
+    /// stop ([`Inner::store_graph`]); any other stop of a job mid-restart sets
+    /// [`JobEntry::restart_stopped`], so the restart's relaunch is refused.
+    async fn stop_with(
+        &self,
+        id: &JobId,
+        gated: bool,
+        restart: bool,
+    ) -> Result<Option<u64>, NodeError> {
         let (done, token) = {
             let mut jobs = self.jobs.lock().unwrap();
             let entry = jobs
@@ -1062,6 +1106,11 @@ impl Inner {
                 let t = next_stop_token();
                 entry.gated_stop = Some(t);
                 token = live.then_some(t);
+            }
+            // A stop during a restart (in its teardown, or before its relaunch records
+            // the job running) is the last word: the relaunch is refused.
+            if !restart && entry.restarting {
+                entry.restart_stopped = true;
             }
             if let Some(c) = entry.cancel.take() {
                 c.cancel();

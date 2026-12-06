@@ -2660,6 +2660,21 @@ impl Inner {
             Ok(false) => return SinkOutcome::Cancelled,
             Err(e) => format!("sink restart failed ({e})"),
         };
+        // Another stop took the decoder during the restart (a `job_stop`, a `replace`): it
+        // stays stopped, so nothing is launched again. A decoder on a source other than
+        // the watch's may leave that radio held by nobody: idled from a task, as a
+        // `replace` holding the gate may be waiting for this run.
+        if self.end_stopped_restart(job) {
+            if rec.source != r.prov.source
+                && rec.input.is_none()
+                && !rec.leaseless()
+                && let Some(port) = self.port(&rec.source)
+            {
+                let inner = self.clone();
+                tokio::spawn(async move { inner.leases.idle_if_unheld(port.as_ref()).await });
+            }
+            return SinkOutcome::Lost(error);
+        }
         // The stop happened and the new graph would not launch: the decoder without sinks.
         match self.relaunch(r, job, base, Vec::new(), rate, false).await {
             Ok(true) => SinkOutcome::Refused(error),
@@ -2732,13 +2747,31 @@ impl Inner {
     }
 
     /// Whether the watch's run is ending for a `graph_put` restart (set before its stop),
-    /// after which the next run re-adopts its decoders.
+    /// after which the next run re-adopts its decoders. Not once another stop took the
+    /// watch during the restart: that relaunch is refused, so the run tears down.
     fn restarting(&self, id: &JobId) -> bool {
         self.jobs
             .lock()
             .unwrap()
             .get(id)
-            .is_some_and(|e| e.restarting)
+            .is_some_and(|e| e.restarting && !e.restart_stopped)
+    }
+
+    /// Stop the decoders a watch's run kept for its next run (`job_context.watch.decoding`)
+    /// when that run will not come: a stop took the watch during its `graph_put` restart
+    /// after the last run had kept them, and the relaunch was refused. A `job_stop` of a
+    /// running watch tears them down the same way. A job of any other kind is left alone.
+    pub(super) async fn drop_kept(&self, id: &JobId) {
+        let rec = match self.jobs.lock().unwrap().get(id) {
+            Some(e) if e.record.kind == JobKind::Watch.name() => e.record.clone(),
+            _ => return,
+        };
+        for d in Seed::of(&rec).adopt {
+            for (job, _) in d.teardown() {
+                let _ = self.stop(&job).await;
+                self.verdicts.lock().unwrap().remove(&job);
+            }
+        }
     }
 }
 

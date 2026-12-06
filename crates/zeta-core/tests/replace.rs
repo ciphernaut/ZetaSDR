@@ -3,7 +3,7 @@
 //! before the request, so nothing can take the radio in between.
 
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -22,9 +22,12 @@ use zeta_core::stream::{Frame, Payload, StreamBus};
 use zeta_core::types::StreamKind;
 use zeta_core::types::{Capabilities, Claim, Hz, JobId, SampleFormat, SourceId, StreamId};
 
+mod common;
+
 /// A radio that tunes to exactly the band asked for. With `stall` set, the next
 /// `current()` blocks its thread for 50 ms with `stalling` set: a launch reads
-/// the port's band right after its lease, so a test can act in that window.
+/// the port's band right after its lease, so a test can act in that window. It
+/// counts its idles.
 struct Radio {
     id: SourceId,
     caps: Capabilities,
@@ -32,6 +35,7 @@ struct Radio {
     tx: broadcast::Sender<IqBlock>,
     stall: AtomicBool,
     stalling: AtomicBool,
+    idles: AtomicUsize,
 }
 
 impl Radio {
@@ -56,7 +60,12 @@ impl Radio {
             tx: broadcast::channel(1).0,
             stall: AtomicBool::new(false),
             stalling: AtomicBool::new(false),
+            idles: AtomicUsize::new(0),
         })
+    }
+
+    fn idles(&self) -> usize {
+        self.idles.load(Ordering::SeqCst)
     }
 }
 
@@ -84,6 +93,9 @@ impl Port for Radio {
     }
     fn subscribe(&self) -> IqReceiver {
         self.tx.subscribe()
+    }
+    async fn idle(&self) {
+        self.idles.fetch_add(1, Ordering::SeqCst);
     }
 }
 
@@ -605,6 +617,89 @@ async fn replace_racing_a_graph_put_restart_leaves_the_job_stopped() {
     let s = source(&node, RADIO).await;
     assert_eq!(s.holders, vec![b]);
     assert_eq!(s.current, Some(want));
+}
+
+/// A `job_stop` (it takes no gate) that lands while a `graph_put` restart has stopped
+/// the job and leased again, before the relaunch records it running: the stop is the last
+/// word, so the relaunch is refused as stopped, the job stays stopped and the radio,
+/// which nobody holds now, is idled.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_job_stop_racing_a_graph_put_relaunch_leaves_the_job_stopped() {
+    let dir = tempfile::tempdir().unwrap();
+    let radio = Radio::new(RADIO);
+    let node = Arc::new(open(dir.path(), std::slice::from_ref(&radio)).await);
+    let a = started(
+        &node,
+        start(JobKind::Passthrough, band(100_000_000, 48_000), &[]),
+    )
+    .await;
+    let graph = record(&node, &a).graph;
+    // Stalled right after the relaunch's lease, the old run long ended (and idled).
+    radio.stall.store(true, Ordering::SeqCst);
+    let (n, id) = (node.clone(), a.clone());
+    let put = tokio::spawn(async move { n.job_graph_put(&id, graph).await });
+    within(async {
+        // Spinning, not sleeping: the stall blocks a worker thread, timers included.
+        while !radio.stalling.load(Ordering::SeqCst) {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    let idles = radio.idles();
+    within(node.job_stop(&a)).await.unwrap();
+    match within(put).await.unwrap() {
+        Err(e @ zeta_core::node::NodeError::Stopped(_)) => assert_eq!(
+            e.to_string(),
+            format!(
+                "job {} was stopped during its restart: it stays stopped",
+                a.0
+            )
+        ),
+        other => panic!("expected stopped, got {other:?}"),
+    }
+    common::until("the job is stopped", Duration::from_secs(5), || {
+        record(&node, &a).state == JobState::Stopped && streams(&node, &a) == 0
+    })
+    .await;
+    assert!(node.lease_holders(&SourceId(RADIO.into())).is_empty());
+    assert!(radio.idles() > idles, "the radio nobody holds is idled");
+}
+
+/// A `job_stop` that lands while a `graph_put` restart is still tearing the job down
+/// (its stage takes 1 s to end once cancelled): the relaunch that follows is refused,
+/// and the job stays stopped.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_job_stop_during_a_graph_put_teardown_leaves_the_job_stopped() {
+    let dir = tempfile::tempdir().unwrap();
+    let reg = registry_lingering(Duration::from_secs(1));
+    let ports: Vec<Arc<dyn Port>> = vec![Radio::new(RADIO)];
+    let node = Arc::new(Node::open(cfg(dir.path()), reg, ports).await.unwrap());
+    let a = started(
+        &node,
+        start(JobKind::Spectrum, band(100_000_000, 48_000), &[]),
+    )
+    .await;
+    let graph = record(&node, &a).graph;
+    let (n, id) = (node.clone(), a.clone());
+    let put = tokio::spawn(async move { n.job_graph_put(&id, graph).await });
+    // The restart's stop marks the record at once; its stage lingers on.
+    common::until(
+        "the restart stopped the job",
+        Duration::from_secs(5),
+        || record(&node, &a).state == JobState::Stopped,
+    )
+    .await;
+    assert!(streams(&node, &a) > 0, "still tearing down");
+    within(node.job_stop(&a)).await.unwrap();
+    match within(put).await.unwrap() {
+        Err(zeta_core::node::NodeError::Stopped(id)) => assert_eq!(id, a),
+        other => panic!("expected stopped, got {other:?}"),
+    }
+    common::until("the job is stopped", Duration::from_secs(5), || {
+        record(&node, &a).state == JobState::Stopped && streams(&node, &a) == 0
+    })
+    .await;
+    assert!(node.lease_holders(&SourceId(RADIO.into())).is_empty());
 }
 
 fn duplicate(r: Result<OpResult, OpError>) -> (JobId, String) {

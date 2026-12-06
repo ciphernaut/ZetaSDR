@@ -1069,7 +1069,8 @@ impl Inner {
     /// relaunch is then refused with `Stopped`, its lease released) or after (it
     /// cancels the new launch). A launch of a job a `replace` stopped meanwhile (a
     /// `graph_put` restart that took its lease before the replace took the gate)
-    /// is refused the same way, whatever the kind.
+    /// is refused the same way, whatever the kind, and so is a restart's launch of a
+    /// job any other stop (a `job_stop`) took during the restart.
     ///
     /// Also the run's generation (see [`JobEntry::run`]) and the sender whose drop
     /// closes the entry's `ended` (see [`JobEntry::ended`]). A launch of a job whose
@@ -1090,11 +1091,12 @@ impl Inner {
                 rec.id.0
             )));
         }
-        // An elastic job being relaunched, or any job a `replace` stopped, that was
-        // stopped (or ended) meanwhile stays so: its stop already returned, so this
-        // launch must not undo it.
+        // An elastic job being relaunched, any job a `replace` stopped, or one stopped
+        // during a restart (`restart_stopped`), that was stopped (or ended) meanwhile
+        // stays so: its stop already returned, so this launch must not undo it.
         if jobs.get(&rec.id).is_some_and(|e| {
-            (e.relaunch || e.gated_stop.is_some()) && e.record.state != JobState::Running
+            (e.relaunch || e.gated_stop.is_some() || e.restart_stopped)
+                && e.record.state != JobState::Running
         }) {
             self.leases.release(&rec.id);
             return Err(NodeError::Stopped(rec.id));
@@ -1145,6 +1147,7 @@ impl Inner {
                 gated_stop: None,
                 released: false,
                 restarting: false,
+                restart_stopped: false,
                 reaim: None,
                 held,
             },

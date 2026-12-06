@@ -70,6 +70,7 @@ impl Node {
         {
             e.relaunch = false;
             e.gated_stop = None;
+            e.restart_stopped = false;
         }
         let mut rec = rec;
         if !on_radio {

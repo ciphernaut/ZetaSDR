@@ -1671,6 +1671,62 @@ async fn graph_put_on_the_watch_readopts_its_decoders() {
     stop_all(&node).await;
 }
 
+/// A `job_stop` of the watch that lands while its `graph_put` restart is between the
+/// last run's end (which kept the decoder for the next run) and the relaunch: the stop is
+/// the last word, so the relaunch is refused, the put says so, and the decoder is stopped
+/// as a `job_stop` of a running watch stops it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_job_stop_during_the_watchs_graph_put_stops_it_and_its_decoders() {
+    let _one = SERIAL.lock().await;
+    zeta_core::node::watch::test_timing(0, 0);
+    let dir = tempfile::tempdir().unwrap();
+    let (node, _port) = node_on(dir.path(), &fixtures().pocsag, false).await;
+    let node = Arc::new(node);
+    let watch = start_watch(&node, serde_json::json!({"gone_ms": READOPT_GONE_MS})).await;
+    let events = Events::of(&node, &watch);
+    let job = decoded(&node, &events, &watch).await;
+    let mut graph = match node.apply(Op::GraphGet { job: watch.clone() }).await {
+        Ok(OpResult::Graph(g)) => g,
+        r => panic!("graph_get: {r:?}"),
+    };
+    let detect = graph.nodes.iter_mut().find(|n| n.kind == "detect").unwrap();
+    detect.params["threshold_db"] = 12.into();
+    // Held: the last run's end waits on the gate to idle the radio, and the relaunch
+    // after it.
+    let gate = node.debug_gate(&rx()).await;
+    let put = {
+        let (node, watch) = (node.clone(), watch.clone());
+        tokio::spawn(async move { node.apply(Op::GraphPut { job: watch, graph }).await })
+    };
+    until(
+        "the restart stopped the watch",
+        Duration::from_secs(10),
+        || state(&node, &watch) == Some(JobState::Stopped),
+    )
+    .await;
+    tokio::time::timeout(Duration::from_secs(10), node.job_stop(&watch))
+        .await
+        .expect("the stop returns")
+        .unwrap();
+    drop(gate);
+    match tokio::time::timeout(Duration::from_secs(10), put).await {
+        Ok(Ok(Err(zeta_core::ops::OpError::Other { message }))) => assert_eq!(
+            message,
+            format!(
+                "job {} was stopped during its restart: it stays stopped",
+                watch.0
+            )
+        ),
+        r => panic!("expected the put refused as stopped, got {r:?}"),
+    }
+    until("the decoder is stopped", Duration::from_secs(10), || {
+        state(&node, &job) == Some(JobState::Stopped)
+    })
+    .await;
+    assert_eq!(state(&node, &watch), Some(JobState::Stopped));
+    stop_all(&node).await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_restart_readopts_or_drops() {
     let _one = SERIAL.lock().await;
@@ -2661,6 +2717,58 @@ async fn a_decoder_that_cannot_be_relaunched_is_lost_not_decoding() {
     let job = JobId(lost["job"].as_str().unwrap().into());
     assert_ne!(state(&node, &job), Some(JobState::Running));
     zeta_core::node::watch::test_fail_sink_launch(0);
+    stop_all(&node).await;
+}
+
+/// A `job_stop` of a proved decoder that lands while its sink restart has stopped it and
+/// its relaunch waits on the gate of the radio: the stop is the last word, so the relaunch
+/// (and the one without the sink) is refused, the decoder stays stopped and is `lost`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_job_stop_during_a_sink_restart_leaves_the_decoder_stopped() {
+    let _one = SERIAL.lock().await;
+    zeta_core::node::watch::test_timing(0, 0);
+    let dir = tempfile::tempdir().unwrap();
+    let (node, _port) = node_on(dir.path(), &fixtures().pocsag, false).await;
+    let node = Arc::new(node);
+    let hold = zeta_core::node::watch::test_hold_sink_restarts();
+    let watch = start_watch(&node, serde_json::json!({ "sondehub": sondehub_params() })).await;
+    let events = Events::of(&node, &watch);
+    until("the sink restart waits", Duration::from_secs(40), || {
+        zeta_core::node::watch::test_sink_restarts_held() > 0
+    })
+    .await;
+    let child = owned(&node, &watch)
+        .into_iter()
+        .find(|r| r.kind == "pocsag_decode")
+        .unwrap()
+        .id;
+    // Held from before the restart: the decoder's relaunch with the sink queues on it.
+    let gate = node.debug_gate(&rx()).await;
+    hold.release();
+    until(
+        "the restart stopped the decoder",
+        Duration::from_secs(30),
+        || state(&node, &child) == Some(JobState::Stopped),
+    )
+    .await;
+    tokio::time::timeout(Duration::from_secs(10), node.job_stop(&child))
+        .await
+        .expect("the stop returns")
+        .unwrap();
+    drop(gate);
+    until("a lost event", Duration::from_secs(10), || {
+        !events.watch("lost").is_empty()
+    })
+    .await;
+    let lost = &events.watch("lost")[0];
+    let summary = lost["summary"].as_str().unwrap();
+    assert!(
+        summary.contains("was stopped during its restart"),
+        "{summary}"
+    );
+    assert!(!summary.contains("relaunch without it"), "{summary}");
+    assert_eq!(state(&node, &child), Some(JobState::Stopped));
+    assert_eq!(state(&node, &watch), Some(JobState::Running));
     stop_all(&node).await;
 }
 
