@@ -365,9 +365,10 @@ pub async fn serve(
         speech,
     };
     let node = Arc::new(node);
-    // Weak, so the signal task never keeps the node alive past the server.
-    let stopping = Arc::downgrade(&node);
-    // Kept for the awaited shutdown once the server has drained.
+    // The signal task's, for the awaited shutdown it starts; `serve` ends that task before
+    // it returns, so it never keeps the node alive past `serve`.
+    let stopping = node.clone();
+    // For a server that ends with no signal: the awaited shutdown is then run here.
     let owner = node.clone();
     let server = match bind(node, cfg).await {
         Ok(s) => s,
@@ -385,22 +386,29 @@ pub async fn serve(
     }
     let stop = CancellationToken::new();
     let on_signal = stop.clone();
-    tokio::spawn(async move {
+    let signalled = stop.clone();
+    let shutting = tokio::spawn(async move {
         if let Err(e) = shutdown_signal().await {
             eprintln!("zeta: waiting for Ctrl-C or SIGTERM: {e}; stopping");
         }
         // The node's shutdown begins at the signal, not once the server has drained: the
         // same `systemctl stop` signals a source's worker, whose death must not be
         // recorded as its jobs' failure.
-        if let Some(node) = stopping.upgrade() {
-            node.begin_shutdown();
-        }
+        stopping.begin_shutdown();
         on_signal.cancel();
+        // Each job writes what its run leaves (the station counts, among others) while
+        // the server drains: the bound runs from the signal.
+        stopping.shutdown().await;
     });
     let ran = server.run(stop).await;
-    // Each job writes what its run leaves (the station counts, among others) before
-    // `serve` returns and the runtime ends its tasks, within a bound.
-    owner.shutdown().await;
+    // Before `serve` returns and the runtime ends its tasks: the signal's shutdown, or,
+    // for a server that ended with no signal, one begun now, within the same bound.
+    if signalled.is_cancelled() {
+        let _ = shutting.await;
+    } else {
+        shutting.abort();
+        owner.shutdown().await;
+    }
     match ran {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => usage(&e.to_string()),

@@ -772,7 +772,8 @@ pub(super) async fn watch_healed(
             },
         }
         let healed = *rx.borrow_and_update();
-        if healed > 0 {
+        // A heal seen with the shutdown (the `select!` may pick either) starts nothing.
+        if healed > 0 && !inner.shutdown.is_cancelled() {
             inner.recover_source(&source).await;
         }
     }
