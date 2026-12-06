@@ -161,6 +161,14 @@ One line each, from the round's reviews:
 - **Restart:** a restart writes its new graph as `running` and keeps that until its launch records it, so an external `job_context_merge` or `set_held` (`node/mod.rs`; another watch's `set_held(None)`) that lands between the graph's write and `record_running`, followed by a shutdown that cuts the launch, writes `stopped` again. Routing every whole-record write through one helper that gives a record's on-disk state would close it. A stop in that window is not tested either (nothing can hold the launch there).
 - **Restart:** a sink restart caught by the shutdown whose launch still succeeds, on a source whose port survives the signal, takes `relaunch`'s cancel arm (`watch.rs`), stops the decoder and persists it `stopped` (older than the round).
 
+## Left from cleanup round 6 (2026-12-07)
+
+One line each, from the round's reviews:
+- **Stop:** a `job_stop` of a `Failed` job leaves it `Failed`, so its source's heal still relaunches a job, or a watch, the operator stopped.
+- **Watch:** `replace` stops a watch through `stop_gated`, not `Node::job_stop`, so a running watch replaced while its port is faulted ends `stopped` still listing its decoders, and nothing ends them (the bound acts only on a `Failed` watch).
+- **Watch:** a decoder the operator runs again with `job_restart` while its failed watch still lists it stays the watch's: the bound stops it, or, if it has failed again, marks it and drops it from the history. `job_restart` also reads `owner` before it takes the gate (`restart.rs`). The operator is to say whether a `job_restart` takes the decoder off the watch's list.
+- **Watch:** a decoder that is not running, ended by the bound or by a watch that drops it, leaves `job_list` with no watch event to say so (the bound writes only a stderr line), so the page and the event feed keep no trace of it.
+
 ## UI: per-footprint layout in theme.json (`footprints`)
 
 Spec 4.6 of plan 26. `layout` in `theme.json` is footprint-independent today; an optional `footprints` object (keyed `wide`, `narrow`, later others) overriding `layout` per footprint is reserved and the loader refuses the key. Build it with the first per-device layout (a phone or a wall display), not before.
