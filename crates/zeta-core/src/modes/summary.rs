@@ -60,10 +60,22 @@ fn text(v: Option<&Value>, format: Option<NumberFormat>) -> String {
     }
 }
 
+/// An optional placeholder's name split into its label and its field: `MCC mcc` is the
+/// label `MCC ` (with its space) and the field `mcc`; a plain `mcc` has no label.
+pub(super) fn optional_label(name: &str) -> (&str, &str) {
+    match name.rsplit_once(' ') {
+        Some((label, field)) if !label.is_empty() && !field.is_empty() => {
+            (&name[..label.len() + 1], field)
+        }
+        _ => ("", name),
+    }
+}
+
 /// `template` filled from `event`'s fields: `{field}` is the field's text (`null` when
 /// absent or null); `{field?}` its text, or nothing together with the separator run
 /// (spaces, `·`, `:`, `>`, `,`) of the template just before it when it is absent or
-/// null; `{a?b}` is `a` when present and non-null, else `b` as `{b}`. Any of these may
+/// null; `{MCC a?}` is the same with a label inside it, written before the value, so a
+/// label whose value is absent is left out with it; `{a?b}` is `a` when present and non-null, else `b` as `{b}`. Any of these may
 /// end in a number format, `{field:.N}` or `{field:+.N}` (`N` 0-6; `{lat?:.4}`), which
 /// prints a number with `N` decimals (and a sign with `+`); a value that is not a
 /// number renders as without it. Leading and trailing whitespace is trimmed (a template
@@ -86,13 +98,19 @@ pub fn fill(template: &str, event: &Value) -> String {
             None => (inner, None),
         };
         match names.split_once('?') {
-            Some((a, "")) => match present(event, a) {
-                Some(v) => out.push_str(&text(Some(v), format)),
-                None => {
-                    let kept = out[literal_from..].trim_end_matches(is_separator).len();
-                    out.truncate(literal_from + kept);
+            Some((a, "")) => {
+                let (label, a) = optional_label(a);
+                match present(event, a) {
+                    Some(v) => {
+                        out.push_str(label);
+                        out.push_str(&text(Some(v), format));
+                    }
+                    None => {
+                        let kept = out[literal_from..].trim_end_matches(is_separator).len();
+                        out.truncate(literal_from + kept);
+                    }
                 }
-            },
+            }
             Some((a, b)) => match present(event, a) {
                 Some(v) => out.push_str(&text(Some(v), format)),
                 None => out.push_str(&text(event.get(b), format)),
@@ -592,6 +610,23 @@ mod tests {
         row.event.summary = "{lat?:.3}".into();
         let ev = envelope(&row, "dump1090", 7, json!({"downlink": true, "text": H1}));
         assert_eq!(ev["summary"], "-27.385");
+    }
+
+    #[test]
+    fn a_label_inside_an_optional_goes_with_its_field() {
+        let t = "PCI {pci} {MCC mcc?} {MNC mnc?} {snr_db?:.1} dB";
+        assert_eq!(
+            fill(t, &json!({"pci": 7, "mcc": 505, "mnc": 1, "snr_db": 12.34})),
+            "PCI 7 MCC 505 MNC 1 12.3 dB"
+        );
+        assert_eq!(
+            fill(t, &json!({"pci": 7, "mcc": null, "snr_db": 12.34})),
+            "PCI 7 12.3 dB"
+        );
+        assert_eq!(
+            fill(t, &json!({"pci": 7, "mcc": 505, "snr_db": null})),
+            "PCI 7 MCC 505 dB"
+        );
     }
 
     #[test]

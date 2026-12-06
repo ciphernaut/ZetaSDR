@@ -1939,7 +1939,11 @@ fn summary_fields(summary: &str) -> Result<Vec<String>, RowError> {
             }
             None => inner,
         };
-        let parts: Vec<&str> = fields.split('?').filter(|p| !p.is_empty()).collect();
+        let mut parts: Vec<&str> = fields.split('?').filter(|p| !p.is_empty()).collect();
+        // `{MCC mcc?}`: the label is not a field.
+        if fields.ends_with('?') && parts.len() == 1 {
+            parts[0] = super::summary::optional_label(parts[0]).1;
+        }
         if parts.is_empty() || inner.contains('{') {
             return Err(bad(&format!("`{{{inner}}}` names no field")));
         }
@@ -2780,6 +2784,10 @@ mod tests {
         assert_eq!(
             summary_fields("{icao} {callsign?} {lat?},{lon?}").unwrap(),
             ["icao", "callsign", "lat", "lon"]
+        );
+        assert_eq!(
+            summary_fields("PCI {pci} {MCC mcc?} {TAC tac?:.0}").unwrap(),
+            ["pci", "mcc", "tac"]
         );
         assert!(summary_fields("{}").is_err());
         assert_eq!(

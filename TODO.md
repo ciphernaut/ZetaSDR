@@ -97,7 +97,6 @@ From the operator, 2026-11-20 and 2026-11-21. Spec: `docs/superpowers/specs/2026
   - **GSM-R lists 921 to 925 MHz only** (R-GSM's downlink); ER-GSM's downlink begins lower, and the row's ranges and notes do not have it.
   - **OnAir's TETRA subject key on a carrier that is not the cell's main one** is the measured frequency, so one cell can show as two subjects (UAT 47.6 watches for it).
   - **UAT 47 findings (2026-11-24, live on the field host):**
-    - **LTE's summary prints labels with no value:** while a cell's MCC, MNC and TAC are unknown its first lines read `PCI <n> MCC MNC TAC <snr> dB`. The row's summary should leave a label out with its field (the `{field?}` form other rows use, with the label inside it).
     - **Bluetooth LE's `rssi_db` has about 13 decimals:** the wrapper writes the receiver's double as it is; one decimal is the level's real precision.
     - **Every advertisement and beacon is an event:** a Bluetooth LE job gave about 65 events a second, a Wi-Fi job about 10. Worth a per-device rate limit (a line when a device is first heard or changes, then one every few seconds) in the wrapper or the row, so the event log does not grow this fast.
     - **Identify misses a hopping Wi-SUN network:** the trial runs on the one channel measured (about 150 kHz), and the network hops, so the trial sees too few frames in its dwell and gives `no_frame` where a 2 MHz job decodes at once. Try the row on its own `band.bandwidth_hz` around the signal (as `as_asked` does for DVB-T), or let a row ask for a wider trial than the measured signal.

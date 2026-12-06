@@ -41,7 +41,7 @@
         "snr_db": {"type": ["number", "null"]}
       }
     },
-    "summary": "PCI {pci} MCC {mcc?} MNC {mnc?} TAC {tac?} {snr_db?:.1} dB"
+    "summary": "PCI {pci} {MCC mcc?} {MNC mnc?} {TAC tac?} {snr_db?:.1} dB"
   },
   "identify": {
     "proof": "event",
