@@ -4,7 +4,7 @@
 //! directory opens it with [`BurstStore::open_read_only`] and never writes it.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use num_complex::Complex;
@@ -165,6 +165,9 @@ pub struct BurstStore {
     /// Opened by a process that does not own the state directory
     /// ([`BurstStore::open_read_only`]): nothing is written, renamed or removed.
     read_only: bool,
+    /// Set when the open rebuilt the index from metas without a pin record: the next
+    /// [`BurstStore::expire`] removes nothing, as a pin may have been lost.
+    spare_expiry: AtomicBool,
 }
 
 /// The error a change to a read-only store returns.
@@ -199,13 +202,17 @@ impl BurstStore {
     /// Open (making it if missing) `state_dir/bursts`, reading `index.json`; a record
     /// whose data or meta file is gone is dropped (and the index rewritten). A missing index
     /// reads as empty; an unreadable one is moved aside as `index.json.broken-<ulid>` and
-    /// rebuilt from the `.sigmf-meta` files present (pins are lost). Nothing is expired here:
-    /// the node calls [`BurstStore::expire`] once it is open, and its owner
-    /// [`BurstStore::unpin_trials`].
+    /// rebuilt from the `.sigmf-meta` files present, each pin read back from its
+    /// `zeta:pinned`. A capture whose meta has no such record (one written before the
+    /// record existed) rebuilds unpinned, so the open warns once and its first
+    /// [`BurstStore::expire`] removes nothing. A good index gets the missing records
+    /// written from it. Nothing else is expired here: the node calls
+    /// [`BurstStore::expire`] once it is open, and its owner [`BurstStore::unpin_trials`].
     pub fn open(state_dir: &Path, policy: BurstPolicy) -> std::io::Result<Arc<Self>> {
         let dir = state_dir.join(BURSTS_DIR);
         std::fs::create_dir_all(&dir)?;
         let index_path = dir.join(INDEX_FILE);
+        let mut unrecorded = 0usize;
         let (read, rebuilt) = match std::fs::read(&index_path) {
             Err(_) => (Vec::new(), false),
             Ok(b) => match serde_json::from_slice::<Vec<CaptureRecord>>(&b) {
@@ -214,7 +221,9 @@ impl BurstStore {
                     let aside = dir.join(format!("{INDEX_FILE}.broken-{}", ulid::Ulid::generate()));
                     eprintln!("zeta: bursts: index unreadable ({e}); moved aside");
                     std::fs::rename(&index_path, aside)?;
-                    (rebuild_index(&dir), true)
+                    let (v, n) = rebuild_index(&dir);
+                    unrecorded = n;
+                    (v, true)
                 }
             },
         };
@@ -234,7 +243,26 @@ impl BurstStore {
             index: Mutex::new(kept),
             reserved: Arc::new(AtomicU64::new(0)),
             read_only: false,
+            spare_expiry: AtomicBool::new(unrecorded > 0),
         };
+        if unrecorded > 0 {
+            eprintln!(
+                "zeta: bursts: index rebuilt; {unrecorded} captures had no pin record, so pins may have been lost; \
+                 all {} kept, none expired in this open",
+                store.index.lock().unwrap().len()
+            );
+        } else if !rebuilt {
+            // A good index: give a capture written before the pin record its record.
+            for r in store.index.lock().unwrap().iter() {
+                if !meta_has_pin(&r.meta_path) {
+                    let _ = write_meta_annotation(
+                        &r.meta_path,
+                        PIN_KEY,
+                        Some(&Value::Bool(r.pinned && !r.trial)),
+                    );
+                }
+            }
+        }
         if rebuilt || store.index.lock().unwrap().len() != n {
             store.persist(&store.index.lock().unwrap())?;
         }
@@ -272,6 +300,7 @@ impl BurstStore {
             index: Mutex::new(kept),
             reserved: Arc::new(AtomicU64::new(0)),
             read_only: true,
+            spare_expiry: AtomicBool::new(false),
         })
     }
 
@@ -379,6 +408,8 @@ impl BurstStore {
             "zeta:set": rec.set.0,
             "zeta:allocations": rec.allocations,
             "zeta:trial": rec.trial,
+            // A trial slice's pin is its `choose`'s and does not survive a restart.
+            PIN_KEY: false,
         });
         // A record narrower than its file is a selection cut from a wider recording.
         if rec.file_center_hz.is_some() {
@@ -427,7 +458,7 @@ impl BurstStore {
         // The pin holds the bytes from here: given back while the index is still locked.
         drop(reservation);
         drop(index);
-        if self.policy.expire_at_open {
+        if self.policy.expire_at_open && !self.spare_expiry.load(Ordering::SeqCst) {
             self.expire_except(Some(&record.id));
         }
         Ok(record)
@@ -485,11 +516,15 @@ impl BurstStore {
         if rec.pinned {
             return Ok(());
         }
+        let meta_path = rec.meta_path.clone();
+        write_meta_annotation(&meta_path, PIN_KEY, Some(&Value::Bool(true)))
+            .map_err(|e| StoreError::Io(e.to_string()))?;
         rec.pinned = true;
         self.persist(&index).map_err(|e| {
             if let Some(r) = index.iter_mut().find(|r| r.id == id) {
                 r.pinned = false;
             }
+            let _ = write_meta_annotation(&meta_path, PIN_KEY, Some(&Value::Bool(false)));
             StoreError::Io(e.to_string())
         })
     }
@@ -509,14 +544,14 @@ impl BurstStore {
             .find(|r| r.id == id)
             .ok_or_else(|| StoreError::Unknown(id.into()))?;
         let meta_path = rec.meta_path.clone();
-        write_meta_training(&meta_path, Some(&training))
+        write_meta_annotation(&meta_path, TRAINING_KEY, Some(&training))
             .map_err(|e| StoreError::Io(e.to_string()))?;
         let before = rec.training.replace(training);
         self.persist(&index).map_err(|e| {
             if let Some(r) = index.iter_mut().find(|r| r.id == id) {
                 r.training = before.clone();
             }
-            let _ = write_meta_training(&meta_path, before.as_ref());
+            let _ = write_meta_annotation(&meta_path, TRAINING_KEY, before.as_ref());
             StoreError::Io(e.to_string())
         })
     }
@@ -535,10 +570,19 @@ impl BurstStore {
         if !rec.pinned {
             return Ok(());
         }
+        let meta_path = rec.meta_path.clone();
+        let was_recorded = !rec.trial;
+        if was_recorded {
+            write_meta_annotation(&meta_path, PIN_KEY, Some(&Value::Bool(false)))
+                .map_err(|e| StoreError::Io(e.to_string()))?;
+        }
         rec.pinned = false;
         self.persist(&index).map_err(|e| {
             if let Some(r) = index.iter_mut().find(|r| r.id == id) {
                 r.pinned = true;
+            }
+            if was_recorded {
+                let _ = write_meta_annotation(&meta_path, PIN_KEY, Some(&Value::Bool(true)));
             }
             StoreError::Io(e.to_string())
         })
@@ -550,6 +594,9 @@ impl BurstStore {
     /// `keep_days`. Returns the ids removed. A failed index write keeps the records
     /// (their files are left) for the next expiry.
     pub fn expire(&self) -> Vec<String> {
+        if self.spare_expiry.swap(false, Ordering::SeqCst) {
+            return Vec::new();
+        }
         self.expire_except(None)
     }
 
@@ -701,16 +748,29 @@ impl BurstStore {
     }
 }
 
-/// Set (or, with `None`, remove) `zeta:training` in the first annotation of the
+/// The annotation key of a capture's pin record.
+const PIN_KEY: &str = "zeta:pinned";
+/// The annotation key of a capture's training record.
+const TRAINING_KEY: &str = "zeta:training";
+
+/// Whether the `.sigmf-meta` at `path` carries a pin record.
+fn meta_has_pin(path: &Path) -> bool {
+    std::fs::read(path)
+        .ok()
+        .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+        .is_some_and(|j| j["annotations"][0][PIN_KEY].is_boolean())
+}
+
+/// Set (or, with `None`, remove) `key` in the first annotation of the
 /// `.sigmf-meta` at `path`: a temp file, then a rename.
-fn write_meta_training(path: &Path, training: Option<&Value>) -> std::io::Result<()> {
+fn write_meta_annotation(path: &Path, key: &str, value: Option<&Value>) -> std::io::Result<()> {
     let mut json: Value = serde_json::from_slice(&std::fs::read(path)?)?;
     let ann = json["annotations"][0]
         .as_object_mut()
         .ok_or_else(|| std::io::Error::other("the meta has no annotation"))?;
-    match training {
-        Some(t) => ann.insert("zeta:training".into(), t.clone()),
-        None => ann.remove("zeta:training"),
+    match value {
+        Some(v) => ann.insert(key.into(), v.clone()),
+        None => ann.remove(key),
     };
     let tmp = path.with_extension("sigmf-meta.tmp");
     std::fs::write(&tmp, serde_json::to_vec_pretty(&json)?)?;
@@ -720,19 +780,27 @@ fn write_meta_training(path: &Path, training: Option<&Value>) -> std::io::Result
 /// Rebuild the records from the `.sigmf-meta` files in `dir`, each read from its
 /// `zeta:` annotation; a meta that does not read, or without its data file, is skipped.
 /// `written_ns` is the data file's modification time.
-fn rebuild_index(dir: &Path) -> Vec<CaptureRecord> {
+/// Also how many of them had no pin record.
+fn rebuild_index(dir: &Path) -> (Vec<CaptureRecord>, usize) {
     let Ok(entries) = std::fs::read_dir(dir) else {
-        return Vec::new();
+        return (Vec::new(), 0);
     };
-    entries
+    let mut unrecorded = 0;
+    let records = entries
         .filter_map(Result::ok)
         .map(|e| e.path())
         .filter(|p| p.extension().is_some_and(|x| x == "sigmf-meta"))
         .filter_map(|p| record_from_meta(&p))
-        .collect()
+        .map(|(r, recorded)| {
+            unrecorded += usize::from(!recorded);
+            r
+        })
+        .collect();
+    (records, unrecorded)
 }
 
-fn record_from_meta(meta_path: &Path) -> Option<CaptureRecord> {
+/// The record a meta describes, and whether the meta carried a pin record.
+fn record_from_meta(meta_path: &Path) -> Option<(CaptureRecord, bool)> {
     let json: Value = serde_json::from_slice(&std::fs::read(meta_path).ok()?).ok()?;
     let id = meta_path.file_stem()?.to_str()?.to_string();
     let data_path = meta_path.with_extension("sigmf-data");
@@ -754,34 +822,38 @@ fn record_from_meta(meta_path: &Path) -> Option<CaptureRecord> {
         .ok()
         .and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok())
         .map_or(0, |d| d.as_nanos() as u64);
-    Some(CaptureRecord {
-        id,
-        meta_path: meta_path.to_path_buf(),
-        data_path,
-        source: SourceId(text("zeta:source")?),
-        set: JobId(text("zeta:set")?),
-        // The band's centre, which is the file's `center` unless the file is a wider
-        // recording the record's band was cut from.
-        center_hz: Hz(lower + upper.saturating_sub(lower) / 2),
-        bandwidth_hz: Hz(upper.saturating_sub(lower)),
-        sample_rate_hz: Hz(rate),
-        start_ns,
-        end_ns: start_ns + count.saturating_mul(1_000_000_000) / rate.max(1),
-        bytes: md.len(),
-        features: ann["zeta:features"].clone(),
-        signal: Some(ann["zeta:signal"].clone()).filter(|v| !v.is_null()),
-        job: JobId(text("zeta:job")?),
-        watch: text("zeta:watch").map(JobId),
-        allocations: if ann["zeta:allocations"].is_array() {
-            ann["zeta:allocations"].clone()
-        } else {
-            empty_array()
+    let pin = ann[PIN_KEY].as_bool();
+    Some((
+        CaptureRecord {
+            id,
+            meta_path: meta_path.to_path_buf(),
+            data_path,
+            source: SourceId(text("zeta:source")?),
+            set: JobId(text("zeta:set")?),
+            // The band's centre, which is the file's `center` unless the file is a wider
+            // recording the record's band was cut from.
+            center_hz: Hz(lower + upper.saturating_sub(lower) / 2),
+            bandwidth_hz: Hz(upper.saturating_sub(lower)),
+            sample_rate_hz: Hz(rate),
+            start_ns,
+            end_ns: start_ns + count.saturating_mul(1_000_000_000) / rate.max(1),
+            bytes: md.len(),
+            features: ann["zeta:features"].clone(),
+            signal: Some(ann["zeta:signal"].clone()).filter(|v| !v.is_null()),
+            job: JobId(text("zeta:job")?),
+            watch: text("zeta:watch").map(JobId),
+            allocations: if ann["zeta:allocations"].is_array() {
+                ann["zeta:allocations"].clone()
+            } else {
+                empty_array()
+            },
+            pinned: pin.unwrap_or(false),
+            written_ns,
+            trial: ann["zeta:trial"].as_bool().unwrap_or(false),
+            training: Some(ann["zeta:training"].clone()).filter(|v| !v.is_null()),
         },
-        pinned: false,
-        written_ns,
-        trial: ann["zeta:trial"].as_bool().unwrap_or(false),
-        training: Some(ann["zeta:training"].clone()).filter(|v| !v.is_null()),
-    })
+        pin.is_some(),
+    ))
 }
 
 /// A file name as the index stores it: relative to `dir` when it lies there.
@@ -1498,5 +1570,102 @@ mod tests {
         // The rebuilt index was written: a reopen reads it without moving anything aside.
         drop(s);
         assert_eq!(store(dir.path(), u64::MAX).list().len(), 2);
+    }
+
+    /// A store with the keep limit of one window, so a second unpinned one expires.
+    fn tight(dir: &Path) -> Arc<BurstStore> {
+        store(dir, WINDOW as u64 * 8)
+    }
+
+    fn break_index(dir: &Path) {
+        std::fs::write(dir.join(BURSTS_DIR).join(INDEX_FILE), b"not json").unwrap();
+    }
+
+    /// Remove the pin record from a meta, as a capture written before it has it.
+    fn strip_pin_record(meta: &Path) {
+        write_meta_annotation(meta, PIN_KEY, None).unwrap();
+    }
+
+    #[test]
+    fn a_rebuilt_index_keeps_a_pin_and_expiry_spares_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = store(dir.path(), u64::MAX);
+        let pinned = s.write(new_capture(t(0)), &samples()).unwrap();
+        s.write(new_capture(t(1)), &samples()).unwrap();
+        s.write(new_capture(t(2)), &samples()).unwrap();
+        s.pin(&pinned.id).unwrap();
+        drop(s);
+        break_index(dir.path());
+        let s = tight(dir.path());
+        // Two unpinned windows exceed the limit: one goes, the pinned oldest does not.
+        assert_eq!(s.expire().len(), 1);
+        let kept = s
+            .get(&pinned.id)
+            .expect("the pinned capture is still there");
+        assert!(kept.pinned);
+        // The rebuild was written, so a plain reopen sees the pin too.
+        drop(s);
+        assert!(tight(dir.path()).get(&pinned.id).unwrap().pinned);
+    }
+
+    #[test]
+    fn unpin_is_recorded_in_the_meta_too() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = store(dir.path(), u64::MAX);
+        let a = s.write(new_capture(t(0)), &samples()).unwrap();
+        s.pin(&a.id).unwrap();
+        s.unpin(&a.id).unwrap();
+        drop(s);
+        break_index(dir.path());
+        assert!(!tight(dir.path()).get(&a.id).unwrap().pinned);
+    }
+
+    #[test]
+    fn a_rebuild_over_metas_without_pin_records_expires_nothing_in_that_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = store(dir.path(), u64::MAX);
+        let a = s.write(new_capture(t(0)), &samples()).unwrap();
+        let b = s.write(new_capture(t(1)), &samples()).unwrap();
+        strip_pin_record(&a.meta_path);
+        strip_pin_record(&b.meta_path);
+        drop(s);
+        break_index(dir.path());
+        let s = tight(dir.path());
+        assert!(s.expire().is_empty());
+        assert_eq!(s.list().len(), 2);
+        // The next expiry is the policy's again.
+        assert_eq!(s.expire().len(), 1);
+    }
+
+    #[test]
+    fn a_good_index_writes_the_missing_pin_records() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = store(dir.path(), u64::MAX);
+        let a = s.write(new_capture(t(0)), &samples()).unwrap();
+        s.write(new_capture(t(1)), &samples()).unwrap();
+        s.pin(&a.id).unwrap();
+        strip_pin_record(&a.meta_path);
+        drop(s);
+        let s = tight(dir.path());
+        assert!(meta_has_pin(&a.meta_path));
+        drop(s);
+        break_index(dir.path());
+        let s = tight(dir.path());
+        assert!(s.get(&a.id).unwrap().pinned);
+        assert!(s.expire().is_empty());
+        assert!(s.get(&a.id).is_some());
+    }
+
+    #[test]
+    fn a_read_only_open_writes_no_pin_record() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = store(dir.path(), u64::MAX);
+        let a = s.write(new_capture(t(0)), &samples()).unwrap();
+        strip_pin_record(&a.meta_path);
+        drop(s);
+        let before = std::fs::read(&a.meta_path).unwrap();
+        let r = BurstStore::open_read_only(dir.path(), BurstPolicy::default());
+        assert!(r.expire().is_empty());
+        assert_eq!(std::fs::read(&a.meta_path).unwrap(), before);
     }
 }
