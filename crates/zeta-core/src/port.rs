@@ -648,6 +648,10 @@ pub trait Port: Send + Sync {
     /// is the [`Port::fault_generation`] the node read when it saw the fault: a fault
     /// held since (a further crash and hello) is a later generation, stays held, and is
     /// seen by the next recovery.
+    ///
+    /// The two methods are a pair: a port that overrides one must override the other. A
+    /// wrapper that forwards only `heal_settled` hands the inner port a generation of 0,
+    /// which never matches a worker's, and the fault is held for good.
     fn heal_settled(&self, seen: u64) {
         let _ = seen;
     }

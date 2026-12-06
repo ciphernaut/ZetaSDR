@@ -268,6 +268,44 @@ async fn a_crash_faults_names_the_signal_and_a_respawn_heals_once() {
     port.tune(tuning(100_000_000, 2_000_000)).await.unwrap();
 }
 
+/// A second crash and hello after the node read the fault is a later generation: the
+/// settle of the first leaves it held, and the settle of the current one ends it.
+#[tokio::test]
+async fn heal_settled_with_a_stale_generation_leaves_the_later_fault_held() {
+    let dir = tempdir();
+    // Spawns 0 and 1 say hello and crash; spawn 2 streams.
+    let (cfg, _rec) = cfg_wrapped(
+        dir.path(),
+        "case \"$N\" in\n\
+         0|1) exec \"$FAKE\" --script 'crash-after-ms 300' \"$@\";;\n\
+         *) exec \"$FAKE\" --script stream \"$@\";;\n\
+         esac",
+    );
+    let (port, attach) = open(cfg, None).await;
+    assert!(matches!(attach, Attach::Hello), "{attach:?}");
+    let healed = port.healed().unwrap();
+    assert!(
+        wait_for(Duration::from_secs(5), || *healed.borrow() == 1).await,
+        "no first heal"
+    );
+    let seen = port.fault_generation();
+    let first = port.fault();
+    assert!(first.is_some());
+    assert!(
+        wait_for(Duration::from_secs(5), || *healed.borrow() == 2).await,
+        "no second heal"
+    );
+    let second = port.fault();
+    assert!(second.is_some());
+    assert_ne!(port.fault_generation(), seen);
+    // The first recovery's settle: the later fault stays held.
+    port.heal_settled(seen);
+    assert_eq!(port.fault(), second);
+    // The next pass's settle ends it.
+    port.heal_settled(port.fault_generation());
+    assert_eq!(port.fault(), None);
+}
+
 #[tokio::test]
 async fn not_found_with_a_cache_attaches_faulted_and_polls_at_the_cap() {
     let dir = tempdir();
