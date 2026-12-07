@@ -400,13 +400,66 @@ async fn a_programs_lost_input_is_counted_in_the_jobs_context() {
     assert_eq!(cx["input"]["skipped_frames"], 36, "{cx}");
     assert_eq!(cx["input"]["skipped_ms"], ms, "{cx}");
     assert_eq!(cx["input"]["last_skip_ns"], spans[36].0, "{cx}");
-    // The program goes on reading and the run ends: the counts stay.
+    // A second burst while the program still reads nothing: 100 frames sent at once, past
+    // the input's 64, so more are lost. Their note is held back by the once-a-second limit
+    // when it comes inside the second, as it does unless the host is very slow.
+    for _ in 0..100 {
+        r.tx.send(spanned_frame(at, 480)).unwrap();
+        at += 10_000_000;
+    }
+    // The program reads again and the run keeps up: the next frames through note the
+    // whole count once the second is up, while the run goes on.
     std::fs::write(&gate, "").unwrap();
+    let skipped = || r.context.lock().unwrap()["input"]["skipped_frames"].as_u64();
+    let end = tokio::time::Instant::now() + Duration::from_secs(10);
+    while skipped() == Some(36) {
+        assert!(
+            tokio::time::Instant::now() < end,
+            "the second loss was not noted while the run kept up"
+        );
+        r.tx.send(spanned_frame(at, 480)).unwrap();
+        at += 10_000_000;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let total = skipped().unwrap();
+    assert!(total > 36, "{total}");
+    // The run ends: the counts stay, as noted or above.
     drop(r.tx);
     assert!(matches!(result_within(r.handle, 10).await, Ok(())));
     let cx = r.context.lock().unwrap().clone();
-    assert_eq!(cx["input"]["skipped_frames"], 36, "{cx}");
-    assert_eq!(cx["input"]["skipped_ms"], ms, "{cx}");
+    assert!(skipped().is_some_and(|n| n >= total), "{cx}");
+}
+
+/// A run whose task is aborted, as the node abandons a stage that ignores its cancel past
+/// the stop's bound, kills its program: here one stalled on its input (by its gate file),
+/// which would never end by itself.
+#[tokio::test]
+async fn an_aborted_run_kills_its_program() {
+    let dir = tempfile::tempdir().unwrap();
+    let gate = dir.path().join("gate");
+    let reg = registry(&[json_row(
+        "fake_stalled",
+        "cs16",
+        "stdin",
+        &["--gate", gate.to_str().unwrap()],
+    )]);
+    let stage = ExternalDecodeStage::new(Arc::new(reg)).with_env([
+        ("FAKE_LINES", r#"{"text":"{pid}","n":1}"#),
+        ("FAKE_AFTER_BYTES", "1"),
+    ]);
+    let mut r = start(stage, "fake_stalled");
+    r.tx.send(spanned_frame(1_000_000_000, 480)).unwrap();
+    let v = next_event(&mut r.rx_out, 10).await.expect("an event");
+    let pid = v["text"].as_str().unwrap().to_owned();
+    let proc_dir = format!("/proc/{pid}");
+    assert!(Path::new(&proc_dir).exists(), "{pid} is not running");
+    r.handle.abort();
+    let end = tokio::time::timeout(Duration::from_secs(10), r.handle)
+        .await
+        .expect("the aborted task ends");
+    assert!(end.is_err_and(|e| e.is_cancelled()));
+    // Killed and reaped.
+    until("the program is gone", || !Path::new(&proc_dir).exists()).await;
 }
 
 #[tokio::test]

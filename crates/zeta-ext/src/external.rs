@@ -1275,6 +1275,8 @@ struct SkipCount {
 struct InputSkips {
     ctx: StageContext,
     count: Mutex<SkipCount>,
+    /// A count the rate limit held back: [`tick`](Self::tick) notes it once it is due.
+    unnoted: AtomicBool,
 }
 
 impl InputSkips {
@@ -1282,6 +1284,16 @@ impl InputSkips {
         Self {
             ctx,
             count: Mutex::new(SkipCount::default()),
+            unnoted: AtomicBool::new(false),
+        }
+    }
+
+    /// A frame came through with nothing lost: a count the rate limit held back is noted
+    /// once it is due, so a run that keeps up after a burst of losses does not show a
+    /// stale count until it ends. The lock is taken only while such a count waits.
+    fn tick(&self) {
+        if self.unnoted.load(Ordering::Relaxed) {
+            self.note_locked(&mut lock(&self.count), false);
         }
     }
 
@@ -1306,13 +1318,19 @@ impl InputSkips {
         self.note_locked(&mut lock(&self.count), true);
     }
 
-    /// At most once per [`NOTE_EVERY`] unless `force`, and only when the count changed.
+    /// At most once per [`NOTE_EVERY`] unless `force`, and only when the count changed; a
+    /// count held back is marked for [`tick`](Self::tick).
     /// Noted under the lock, so the notes land in the order of the counts.
     fn note_locked(&self, c: &mut SkipCount, force: bool) {
         let due = force || c.at.is_none_or(|t| t.elapsed() >= NOTE_EVERY);
-        if c.frames == c.noted_frames || !due {
+        if c.frames == c.noted_frames {
             return;
         }
+        if !due {
+            self.unnoted.store(true, Ordering::Relaxed);
+            return;
+        }
+        self.unnoted.store(false, Ordering::Relaxed);
         c.noted_frames = c.frames;
         c.at = Some(Instant::now());
         self.ctx.note(serde_json::json!({ "input": {
@@ -1343,7 +1361,10 @@ impl Feed {
             let frame = match self.first.take() {
                 Some(f) => f,
                 None => match recv(&mut self.rx, &self.id).await {
-                    Some((f, 0)) => f,
+                    Some((f, 0)) => {
+                        self.skips.tick();
+                        f
+                    }
                     Some((f, lost)) => {
                         self.skips.record_gap(lost, prev_end, &f);
                         f
@@ -1557,6 +1578,56 @@ impl Converter {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A count the rate limit held back is noted by the next frame that comes through once
+    /// it is due, not left until the run ends. The clock is moved by hand, so no wait.
+    #[tokio::test]
+    async fn a_lost_input_count_held_back_is_noted_once_due() {
+        let notes = Arc::new(Mutex::new(Vec::<Value>::new()));
+        let n = notes.clone();
+        let ctx = StageContext::new(SourceId("s".into()))
+            .with_note(Arc::new(move |v: Value| n.lock().unwrap().push(v)));
+        let skips = InputSkips::new(ctx);
+        let frame = |start_ns: u64| {
+            Frame::new(
+                StreamId::new(),
+                Provenance {
+                    source: SourceId("s".into()),
+                    job: None,
+                    channel: None,
+                    span: Span {
+                        start_ns: Timestamp(start_ns),
+                        end_ns: Timestamp(start_ns + 10_000_000),
+                    },
+                },
+                Payload::Iq(zeta_core::port::IqBlock {
+                    t0: Timestamp(start_ns),
+                    sample_rate_hz: zeta_core::types::Hz(48_000),
+                    center_hz: zeta_core::types::Hz(144_800_000),
+                    samples: vec![Complex::new(0.0, 0.0); 480].into(),
+                }),
+            )
+        };
+        // How many notes, and the last one's count.
+        let last = |notes: &Mutex<Vec<Value>>| {
+            let notes = notes.lock().unwrap();
+            let n = notes.last().unwrap()["input"]["skipped_frames"].clone();
+            (notes.len(), n)
+        };
+        skips.record_gap(36, None, &frame(1_000_000_000));
+        assert_eq!(last(&notes), (1, 36.into()));
+        // A second loss inside the second is held back, and so is a frame that keeps up.
+        skips.record_gap(5, Some(1_000_000_000), &frame(1_050_000_000));
+        skips.tick();
+        assert_eq!(last(&notes), (1, 36.into()));
+        // Once a second has passed, the next frame through notes the whole count, once.
+        lock(&skips.count).at = Some(Instant::now() - NOTE_EVERY);
+        skips.tick();
+        assert_eq!(last(&notes), (2, 41.into()));
+        lock(&skips.count).at = Some(Instant::now() - NOTE_EVERY);
+        skips.tick();
+        assert_eq!(last(&notes), (2, 41.into()), "nothing new, no note");
+    }
 
     /// Ports are not handed out twice while a child may still be binding one, and lie above
     /// the kernel's ephemeral range where it leaves room, so no `bind` to port 0 or outgoing

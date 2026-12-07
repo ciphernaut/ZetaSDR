@@ -3,8 +3,8 @@
 Reads its input from stdin, or from the file after `--in` (a fifo). Once
 $FAKE_AFTER_BYTES bytes (default 1024; 0 for at once) have arrived it writes
 the lines of $FAKE_LINES (newline-separated), `{bytes}` in them replaced by the
-byte count so far, `{head}` by the first 8 input bytes in hex and `{in}` by the
-input path (`-` for stdin), then keeps
+byte count so far, `{head}` by the first 8 input bytes in hex, `{in}` by the
+input path (`-` for stdin) and `{pid}` by its process id, then keeps
 reading until EOF and exits 0. $FAKE_VIA is `stdout` (the default) or
 `tcp:<flag>`: listen on 127.0.0.1 at the port after <flag> in the arguments,
 accept one connection and write the lines there. FAKE_EXIT_AFTER=1 makes it
@@ -268,7 +268,7 @@ def main() -> int:
     tail = b""
 
     def send() -> None:
-        text = lines.replace("{bytes}", str(total)).replace("{head}", head.hex()).replace("{in}", in_path).replace("{argv}", " ".join(args))
+        text = lines.replace("{bytes}", str(total)).replace("{head}", head.hex()).replace("{in}", in_path).replace("{argv}", " ".join(args)).replace("{pid}", str(os.getpid()))
         out.write((text + "\n").encode())
         out.flush()
         sys.stderr.write(f"fake_lines: sent lines after {total} bytes\n")

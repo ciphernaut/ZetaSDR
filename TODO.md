@@ -172,7 +172,6 @@ One line each, from the round's reviews:
 - **Captures:** with `--bursts-dir`, `iq_read`'s `path` is the capture's meta file and the samples are no longer beside it, so a SigMF tool opened on that path does not find them.
 - **Captures:** a node start still reads a modes directory it cannot read as empty, with no line (`json_files`, `modes/mod.rs`), and rebuilds an index from an unreadable bursts directory as empty the same way; only `modes_reload` reports the first.
 - **Captures:** no run on a real tmpfs yet: the volatile store's reboot is modelled in tests by deleting a temporary directory. An acceptance check for `UAT.md` when the operator turns `--bursts-dir` on.
-- **Handlers:** the lost-input note in a job's context is rate-limited with no trailing write, so after a burst of losses a run that then keeps up shows a stale `input` count until it ends.
 - **Events:** a replay's lines share `events.log`'s 32 MiB rotation, so a large replay can push live lines out sooner. A separate replay log, or a limit, is a question for the DVB-S sprint.
 - **Events:** anything that later reads `events.log` (a playback, subjects seeded from the log) must skip the lines marked `replay: true`; a plain `events tail` now parses every line of the log to hide them.
 - **Modes:** the page learns of a `modes_reload` only when the page itself is reloaded.
