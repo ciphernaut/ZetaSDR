@@ -168,6 +168,9 @@ pub struct BurstStore {
     /// Set when the open rebuilt the index from metas without a pin record: the next
     /// [`BurstStore::expire`] removes nothing, as a pin may have been lost.
     spare_expiry: AtomicBool,
+    /// The index file the open could not read, until [`BurstStore::persist`] has moved it
+    /// aside as `index.json.unread-<ulid>`.
+    unread: Mutex<Option<PathBuf>>,
 }
 
 /// The error a change to a read-only store returns.
@@ -200,10 +203,13 @@ impl Drop for TrialReservation {
 
 impl BurstStore {
     /// Open (making it if missing) `state_dir/bursts`, reading `index.json`; a record
-    /// whose data or meta file is gone is dropped (and the index rewritten). An unreadable
-    /// index is moved aside as `index.json.broken-<ulid>` and rebuilt from the
-    /// `.sigmf-meta` files present, each pin read back from its `zeta:pinned`; a missing
-    /// one is rebuilt the same way (a fresh directory reads as empty). A capture whose
+    /// whose data or meta file is gone is dropped (and the index rewritten). An index
+    /// that does not parse is moved aside as `index.json.broken-<ulid>` and rebuilt from
+    /// the `.sigmf-meta` files present, each pin read back from its `zeta:pinned`; a
+    /// missing one is rebuilt the same way (a fresh directory reads as empty). One that
+    /// cannot be read (a read error other than not-found) is rebuilt in memory the same
+    /// way and moved aside as `index.json.unread-<ulid>` by the first write, which fails
+    /// with the error, leaving it alone, if the move fails. A capture whose
     /// meta has no such record (one written before the record existed) rebuilds
     /// unpinned, so the open warns once and its first [`BurstStore::expire`] removes
     /// nothing. A good index corrects a missing or disagreeing record from itself (a
@@ -214,17 +220,26 @@ impl BurstStore {
         std::fs::create_dir_all(&dir)?;
         let index_path = dir.join(INDEX_FILE);
         let mut unrecorded = 0usize;
+        let mut unread = false;
         let (read, rebuilt) = match std::fs::read(&index_path) {
             // No index: the captures on disk are rebuilt from their metas (nothing to move
-            // aside). Any other read error keeps the old path, so the index is not
-            // overwritten by a rebuild when it could not be read.
+            // aside).
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 let (v, n) = rebuild_index(&dir);
                 unrecorded = n;
                 let found = !v.is_empty();
                 (v, found)
             }
-            Err(_) => (Vec::new(), false),
+            // An index that could not be read is not an empty store: the captures are
+            // rebuilt as for a missing one, and the file is moved aside before the first
+            // write (`persist`), so a rebuild never overwrites it.
+            Err(e) => {
+                eprintln!("zeta: bursts: index could not be read ({e}); rebuilt from the captures");
+                let (v, n) = rebuild_index(&dir);
+                unrecorded = n;
+                unread = true;
+                (v, false)
+            }
             Ok(b) => match serde_json::from_slice::<Vec<CaptureRecord>>(&b) {
                 Ok(v) => (v, false),
                 Err(e) => {
@@ -254,6 +269,7 @@ impl BurstStore {
             reserved: Arc::new(AtomicU64::new(0)),
             read_only: false,
             spare_expiry: AtomicBool::new(unrecorded > 0),
+            unread: Mutex::new(unread.then_some(index_path)),
         };
         if unrecorded > 0 {
             eprintln!(
@@ -281,7 +297,8 @@ impl BurstStore {
                 eprintln!("zeta: bursts: {failed} captures' pin records could not be written");
             }
         }
-        if rebuilt || store.index.lock().unwrap().len() != n {
+        // An index that could not be read stays where it is until a write moves it aside.
+        if !unread && (rebuilt || store.index.lock().unwrap().len() != n) {
             store.persist(&store.index.lock().unwrap())?;
         }
         Ok(Arc::new(store))
@@ -291,13 +308,18 @@ impl BurstStore {
     /// directory while another (`zeta serve`) writes it: the index is read as it is, a
     /// record whose files are gone is left out of the listing only, and no file, index or
     /// directory is made, renamed or rewritten. A missing or unreadable index reads as
-    /// empty (an unreadable one is left in place). Every change ([`write`](Self::write),
+    /// empty (one that does not parse is left in place, as empty; one that cannot be read is rebuilt in memory from the captures). Every change ([`write`](Self::write),
     /// [`pin`](Self::pin), [`delete`](Self::delete) and the rest) is refused, and
     /// [`expire`](Self::expire) removes nothing.
     pub fn open_read_only(state_dir: &Path, policy: BurstPolicy) -> Arc<Self> {
         let dir = state_dir.join(BURSTS_DIR);
         let read: Vec<CaptureRecord> = match std::fs::read(dir.join(INDEX_FILE)) {
-            Err(_) => Vec::new(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+            // Unreadable, not missing: the captures are rebuilt in memory, nothing written.
+            Err(e) => {
+                eprintln!("zeta: bursts: index could not be read ({e}); listed from the captures");
+                rebuild_index(&dir).0
+            }
             Ok(b) => serde_json::from_slice(&b).unwrap_or_else(|e| {
                 eprintln!("zeta: bursts: index unreadable ({e}); listed as empty");
                 Vec::new()
@@ -319,6 +341,7 @@ impl BurstStore {
             reserved: Arc::new(AtomicU64::new(0)),
             read_only: true,
             spare_expiry: AtomicBool::new(false),
+            unread: Mutex::new(None),
         })
     }
 
@@ -765,6 +788,22 @@ impl BurstStore {
             })
             .collect();
         let json = serde_json::to_vec(&relative)?;
+        let mut unread = self.unread.lock().unwrap();
+        if let Some(path) = unread.as_ref() {
+            let aside = self
+                .dir
+                .join(format!("{INDEX_FILE}.unread-{}", ulid::Ulid::generate()));
+            match std::fs::rename(path, &aside) {
+                // Gone since: nothing is left to keep.
+                Ok(()) => eprintln!(
+                    "zeta: bursts: the unreadable index is kept as {}",
+                    aside.display()
+                ),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e),
+            }
+            *unread = None;
+        }
         let tmp = self.dir.join(format!("{INDEX_FILE}.tmp"));
         std::fs::write(&tmp, json)?;
         std::fs::rename(&tmp, self.dir.join(INDEX_FILE))
@@ -996,6 +1035,112 @@ mod tests {
         let none = tempfile::tempdir().unwrap();
         BurstStore::open_read_only(none.path(), BurstPolicy::default());
         assert!(!none.path().join(BURSTS_DIR).exists());
+    }
+
+    /// Put a directory where the index file is: reading it fails, but not as not-found.
+    fn make_index_unreadable(dir: &Path) -> PathBuf {
+        let index = dir.join(BURSTS_DIR).join(INDEX_FILE);
+        std::fs::remove_file(&index).unwrap();
+        std::fs::create_dir(&index).unwrap();
+        index
+    }
+
+    fn names(dir: &Path) -> Vec<String> {
+        let mut v: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        v.sort();
+        v
+    }
+
+    #[test]
+    fn an_unreadable_index_is_rebuilt_with_its_pins_and_moved_aside_at_the_first_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let bursts = dir.path().join(BURSTS_DIR);
+        let s = store(dir.path(), u64::MAX);
+        let a = s.write(new_capture(t(0)), &samples()).unwrap();
+        let b = s.write(new_capture(t(1)), &samples()).unwrap();
+        s.pin(&a.id).unwrap();
+        drop(s);
+        let index = make_index_unreadable(dir.path());
+
+        let s = store(dir.path(), u64::MAX);
+        assert_eq!(s.list().len(), 2, "both captures are listed");
+        assert!(s.get(&a.id).unwrap().pinned);
+        assert!(!s.get(&b.id).unwrap().pinned);
+        // Nothing is written or moved until the first write.
+        assert!(index.is_dir());
+
+        let c = s.write(new_capture(t(2)), &samples()).unwrap();
+        assert!(index.is_file(), "the rebuilt index is written");
+        let aside: Vec<String> = names(&bursts)
+            .into_iter()
+            .filter(|n| n.starts_with("index.json.unread-"))
+            .collect();
+        assert_eq!(aside.len(), 1, "the unreadable index is kept aside");
+        assert!(bursts.join(&aside[0]).is_dir());
+        drop(s);
+
+        // The next open reads the new index: the pin stands, nothing is moved again.
+        let s = store(dir.path(), u64::MAX);
+        assert_eq!(s.list().len(), 3);
+        assert!(s.get(&a.id).unwrap().pinned && s.get(&c.id).is_some());
+        let moved = names(&bursts)
+            .iter()
+            .filter(|n| n.contains(".unread-"))
+            .count();
+        assert_eq!(moved, 1);
+    }
+
+    #[test]
+    fn a_read_only_open_of_an_unreadable_index_lists_the_captures_and_writes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let bursts = dir.path().join(BURSTS_DIR);
+        let s = store(dir.path(), u64::MAX);
+        let a = s.write(new_capture(t(0)), &samples()).unwrap();
+        s.write(new_capture(t(1)), &samples()).unwrap();
+        s.pin(&a.id).unwrap();
+        drop(s);
+        make_index_unreadable(dir.path());
+        let before = names(&bursts);
+
+        let r = BurstStore::open_read_only(dir.path(), BurstPolicy::default());
+        assert_eq!(r.list().len(), 2);
+        assert!(r.get(&a.id).unwrap().pinned);
+        assert!(r.write(new_capture(t(2)), &samples()).is_err());
+        assert_eq!(names(&bursts), before);
+        assert!(bursts.join(INDEX_FILE).is_dir());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_write_fails_and_the_unread_index_stays_when_it_cannot_be_moved_aside() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let bursts = dir.path().join(BURSTS_DIR);
+        let s = store(dir.path(), u64::MAX);
+        s.write(new_capture(t(0)), &samples()).unwrap();
+        drop(s);
+        let index = make_index_unreadable(dir.path());
+        let s = store(dir.path(), u64::MAX);
+        let before = names(&bursts);
+        let mode = std::fs::metadata(&bursts).unwrap().permissions().mode();
+        std::fs::set_permissions(&bursts, std::fs::Permissions::from_mode(0o555)).unwrap();
+        // A privileged user renames regardless: nothing to show then.
+        let privileged = std::fs::File::create(bursts.join("probe")).is_ok();
+        let result = s.persist(&s.index.lock().unwrap());
+        std::fs::set_permissions(&bursts, std::fs::Permissions::from_mode(mode)).unwrap();
+        if privileged {
+            return;
+        }
+        assert!(result.is_err(), "the write fails");
+        assert!(index.is_dir(), "the old file is left alone");
+        assert_eq!(names(&bursts), before);
+        // Once the directory is writable again the move and the write go through.
+        s.persist(&s.index.lock().unwrap()).unwrap();
+        assert!(index.is_file());
     }
 
     #[test]
