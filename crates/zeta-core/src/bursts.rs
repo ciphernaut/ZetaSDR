@@ -693,7 +693,18 @@ impl BurstStore {
             return Ok(());
         }
         let staged = match current.store {
-            CaptureStore::Volatile => Some(self.stage_copy(&current).map_err(io)?),
+            CaptureStore::Volatile => match self.stage_copy(&current) {
+                Ok(tmp) => Some(tmp),
+                // Another pin moved the samples meanwhile: that pin is this one's answer.
+                Err(_)
+                    if self
+                        .get(id)
+                        .is_some_and(|r| pin_record(&r) && r.store == CaptureStore::State) =>
+                {
+                    return Ok(());
+                }
+                Err(e) => return Err(io(e)),
+            },
             CaptureStore::State => None,
         };
         let discard = |staged: Option<PathBuf>| {
@@ -778,6 +789,8 @@ impl BurstStore {
             rec.id,
             ulid::Ulid::generate()
         ));
+        #[cfg(test)]
+        tests::staging();
         let copy = || -> std::io::Result<()> {
             let mut src = std::fs::File::open(&rec.data_path)?;
             let mut dst = std::fs::OpenOptions::new()
@@ -1296,6 +1309,36 @@ mod tests {
         if let Some(f) = WRITING.with_borrow_mut(Option::take) {
             f();
         }
+    }
+
+    thread_local! {
+        /// Run on this thread when a pin starts copying volatile samples.
+        static STAGING: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+            const { std::cell::RefCell::new(None) };
+    }
+
+    /// [`BurstStore::stage_copy`]'s hook: the thread's [`STAGING`], once.
+    pub(super) fn staging() {
+        if let Some(f) = STAGING.with_borrow_mut(Option::take) {
+            f();
+        }
+    }
+
+    #[test]
+    fn a_pin_that_loses_the_race_to_another_pin_still_answers_pinned() {
+        let (state, vol) = two_dirs();
+        let s = split(state.path(), vol.path());
+        let a = s.write(new_capture(t(0)), &samples()).unwrap();
+        // Another pin of the same capture moves it while this one is about to copy.
+        let (other, id) = (s.clone(), a.id.clone());
+        STAGING.with_borrow_mut(|h| *h = Some(Box::new(move || other.pin(&id).unwrap())));
+        assert_eq!(s.pin(&a.id), Ok(()));
+        let r = s.get(&a.id).unwrap();
+        assert!(r.pinned);
+        assert_eq!(r.store, CaptureStore::State);
+        assert_eq!(r.read().unwrap().1, samples());
+        let bursts = state.path().join(BURSTS_DIR);
+        assert!(!names(&bursts).iter().any(|n| n.contains(MOVING)));
     }
 
     /// Samples in one test window.
