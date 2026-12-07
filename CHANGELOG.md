@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- `--bursts-dir PATH` (env `ZETA_BURSTS_DIR`) keeps the samples of unpinned stored captures and
+  trial slices in `PATH`, such as a tmpfs, off the state directory's disk. The index and the metas
+  stay in the state directory, and each record's `store` says where its samples are. A pin moves
+  the samples into the state directory. A start after a reboot drops the unpinned captures whose
+  samples were lost. `capture_pin` and `capture_unpin` (`zeta capture pin|unpin --capture <id>`)
+  are the operator's own pin; the agent needs `allow.delete_captures` to unpin. An older node
+  reads such an index, but its pin leaves the samples in `PATH`.
 - The shipped `zetasdr.service` sets `KillMode=mixed`, so `systemctl stop` signals the node only and the node ends its radio worker itself. Add the same line to a unit you copied.
 - A job whose restart (a `graph_put`, or a watch restarting a decoder's sink) is cut short by the
   node stopping or crashing resumes at the next start with its new graph, or is recorded as failed

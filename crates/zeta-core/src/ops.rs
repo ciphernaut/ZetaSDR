@@ -711,6 +711,24 @@ pub enum Op {
         /// An id from `capture_list`.
         capture: String,
     },
+    /// Pin a stored capture: it is never expired nor deleted until `capture_unpin`, and
+    /// pinning it again changes nothing. The answer is `capture_show`'s.
+    ///
+    /// With `--bursts-dir`, the node keeps unpinned samples in that directory. The pin
+    /// moves them into the state directory first, so the capture outlives a reboot. It
+    /// answers once the record says so. A failed move leaves the capture unpinned, and
+    /// answers the error.
+    CapturePin {
+        /// An id from `capture_list`.
+        capture: String,
+    },
+    /// Unpin a stored capture: it expires with the rest again, under `--bursts-keep-mb`
+    /// and `--bursts-keep-days`. Its samples stay where they are (the record's `store`).
+    /// Unpinning an unpinned capture changes nothing. The answer is `capture_show`'s.
+    CaptureUnpin {
+        /// An id from `capture_list`.
+        capture: String,
+    },
     /// The packet files that `packets` jobs wrote (`job_attach` with `kind: packets`),
     /// newest first. Each record has `id`, `job` (the decoder job captured), `source`,
     /// `center_hz`, `link_type` and `mode` (its row). It also has `access`, `created_ns`,
@@ -4740,7 +4758,9 @@ pub enum OpResult {
     Job(JobId),
     Jobs(Vec<JobRecord>),
     Context(serde_json::Value),
-    /// `path` is the `.sigmf-meta` file; the data file sits beside it.
+    /// `path` is the `.sigmf-meta` file; the data file sits beside it, unless the node
+    /// keeps unpinned samples apart (`--bursts-dir`): the capture's record
+    /// (`capture_show`) names it in `data_path`.
     /// `center_hz` and `bandwidth_hz` are the band actually written (the
     /// ring's), not the selection's. `capture` is the burst store's record of it
     /// (the selection's band within the file): `capture_list` shows it and it
@@ -4945,6 +4965,8 @@ impl Op {
             Op::CaptureShow { .. } => "capture_show",
             Op::CaptureClassify { .. } => "capture_classify",
             Op::CaptureDelete { .. } => "capture_delete",
+            Op::CapturePin { .. } => "capture_pin",
+            Op::CaptureUnpin { .. } => "capture_unpin",
             Op::PacketsList {} => "packets_list",
             Op::PacketsDelete { .. } => "packets_delete",
             Op::SignatureList { .. } => "signature_list",
@@ -7136,13 +7158,24 @@ pub(crate) async fn apply(node: &Node, op: Op, transport: &str) -> Result<OpResu
             }
             Ok(OpResult::Captures(v))
         }
-        Op::CaptureShow { capture } => {
-            let record = capture_record(node, &capture)?;
-            let meta = std::fs::read(&record.meta_path)
-                .map_err(|e| e.to_string())
-                .and_then(|b| serde_json::from_slice(&b).map_err(|e| e.to_string()))
+        Op::CaptureShow { capture } => capture_show(node, &capture),
+        Op::CapturePin { capture } => {
+            capture_record(node, &capture)?;
+            // A volatile capture's samples are copied into the state directory: off the
+            // runtime's workers.
+            let (store, id) = (node.bursts(), capture.clone());
+            tokio::task::spawn_blocking(move || store.pin(&id))
+                .await
+                .map_err(other)?
                 .map_err(|e| other(format!("capture {capture}: {e}")))?;
-            Ok(OpResult::Capture { record, meta })
+            capture_show(node, &capture)
+        }
+        Op::CaptureUnpin { capture } => {
+            capture_record(node, &capture)?;
+            node.bursts()
+                .unpin(&capture)
+                .map_err(|e| other(format!("capture {capture}: {e}")))?;
+            capture_show(node, &capture)
         }
         Op::CaptureClassify { capture } => capture_classify(node, &capture).await,
         Op::CaptureDelete { capture } => {
@@ -10051,6 +10084,16 @@ fn band_edges(center: Hz, bandwidth: Hz) -> (u64, u64) {
     )
 }
 
+/// `capture_show`: the record `id` and its `.sigmf-meta` as JSON.
+fn capture_show(node: &Node, id: &str) -> Result<OpResult, OpError> {
+    let record = capture_record(node, id)?;
+    let meta = std::fs::read(&record.meta_path)
+        .map_err(|e| e.to_string())
+        .and_then(|b| serde_json::from_slice(&b).map_err(|e| e.to_string()))
+        .map_err(|e| other(format!("capture {id}: {e}")))?;
+    Ok(OpResult::Capture { record, meta })
+}
+
 /// The store's record `id`, else an `unknown` error naming `capture` and the known ids.
 fn capture_record(node: &Node, id: &str) -> Result<crate::bursts::CaptureRecord, OpError> {
     let store = node.bursts();
@@ -10097,8 +10140,8 @@ pub(crate) async fn classify_capture(
     set: &crate::classify::ClassifierSet,
     rec: &crate::bursts::CaptureRecord,
 ) -> Result<Classification, String> {
-    let path = rec.meta_path.clone();
-    let (meta, samples) = tokio::task::spawn_blocking(move || crate::capture::read_cf32(&path))
+    let read = rec.clone();
+    let (meta, samples) = tokio::task::spawn_blocking(move || read.read())
         .await
         .map_err(|e| e.to_string())?
         .map_err(|e| format!("capture {}: {e}", rec.id))?;

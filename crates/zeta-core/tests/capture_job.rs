@@ -103,6 +103,7 @@ async fn a_capture_job_ends_stopped_with_its_records_in_the_store() {
         modes_dir: None,
         handlers_dir: None,
         burst_policy: Default::default(),
+        bursts_dir: None,
     };
     let port: Arc<dyn Port> = source.clone();
     let node = Node::open(cfg, registry, vec![port]).await.unwrap();
@@ -225,6 +226,7 @@ async fn a_hand_capture_classifies_its_first_window_and_a_watch_child_does_not()
         modes_dir: None,
         handlers_dir: None,
         burst_policy: Default::default(),
+        bursts_dir: None,
     };
     let port: Arc<dyn Port> = source.clone();
     let node = Node::open(cfg, registry, vec![port]).await.unwrap();

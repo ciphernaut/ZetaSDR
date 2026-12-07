@@ -70,6 +70,7 @@ async fn tone_node(dir: &std::path::Path) -> Arc<Node> {
         source_positions: Default::default(),
         sets_dir: None,
         burst_policy: Default::default(),
+        bursts_dir: None,
         state_dir: dir.join("state"),
         ring_seconds: 10.0,
         ring_budget_bytes: u64::MAX,
@@ -933,6 +934,20 @@ fn gate_covers_every_delete_taking_op() {
         accept_signatures: false,
     };
     assert!(gate(&json!({"op": "capture_delete", "capture": "a"}), stops).is_some());
+    // An unpin makes a capture prunable: gated as a delete. A pin only keeps data.
+    let unpin = json!({"op": "capture_unpin", "capture": "a"});
+    let refused = gate(&unpin, Allow::default()).expect("capture_unpin refused");
+    assert_eq!(refused["error"], "not_allowed", "{refused}");
+    assert_eq!(refused["op"], "capture_unpin", "{refused}");
+    assert!(gate(&unpin, allowed).is_none());
+    assert!(gate(&unpin, stops).is_some());
+    assert!(
+        gate(
+            &json!({"op": "capture_pin", "capture": "a"}),
+            Allow::default()
+        )
+        .is_none()
+    );
     assert!(
         gate(
             &json!({"op": "capture_list", "signal": null}),
@@ -1225,6 +1240,7 @@ async fn two_source_node_ranged(
     let cfg = NodeConfig {
         source_positions: Default::default(),
         burst_policy: Default::default(),
+        bursts_dir: None,
         state_dir: dir.join("state"),
         ring_seconds: 10.0,
         ring_budget_bytes: u64::MAX,

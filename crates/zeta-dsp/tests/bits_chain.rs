@@ -529,6 +529,7 @@ async fn remote_codes_from(
         trial: false,
         trial_pin: true,
         training: None,
+        store: zeta_core::bursts::CaptureStore::State,
     };
     let plan = zeta_core::bits::bits_plan(
         &[record],

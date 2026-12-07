@@ -165,6 +165,10 @@ pub struct Cli {
         value_parser = clap::value_parser!(u32).range(1..)
     )]
     pub bursts_keep_days: Option<u32>,
+    /// Keep the samples of unpinned burst captures and trial slices in PATH (a tmpfs the
+    /// operator mounts, say) instead of the state directory; a pin moves them into it
+    #[arg(long, global = true, env = "ZETA_BURSTS_DIR", value_name = "PATH")]
+    pub bursts_dir: Option<PathBuf>,
     /// Attach the ACMA register service (MCP over HTTP) as a knowledge provider; `reach_km=N`
     /// overrides its search bound, `propagation=PATH` names a JSON file of propagation
     /// assumptions (any of k_factor, beyond_horizon_db_per_km, off_beam_default_db,
@@ -275,6 +279,9 @@ impl Cli {
             if from_env("bursts_keep_days") {
                 cli.bursts_keep_days = None;
             }
+            if from_env("bursts_dir") {
+                cli.bursts_dir = None;
+            }
         }
         cli.checked()
     }
@@ -365,7 +372,7 @@ impl Cli {
     }
 
     /// Whether any flag that configures the local node (sources, plugins, state dir, modes,
-    /// themes, sets and registers dirs, `--knowledge-acma`, `--bursts-keep-*`; with `--node`
+    /// themes, sets and registers dirs, `--knowledge-acma`, `--bursts-*`; with `--node`
     /// their environment variables were already dropped by `try_parse_checked`) was given.
     pub fn configures_local_node(&self) -> bool {
         !self.sources.is_empty()
@@ -381,6 +388,7 @@ impl Cli {
             || self.bursts_keep_mb.is_some()
             || self.bursts_keep_days.is_some()
             || self.bursts_trial_mb.is_some()
+            || self.bursts_dir.is_some()
     }
 }
 
@@ -653,6 +661,19 @@ pub enum CaptureCmd {
     },
     /// Delete a capture and its files (a pinned one is refused)
     Delete {
+        /// A capture id (from `capture list`)
+        #[arg(long)]
+        capture: String,
+    },
+    /// Pin a capture: never expired nor deleted; with --bursts-dir its samples move into
+    /// the state directory
+    Pin {
+        /// A capture id (from `capture list`)
+        #[arg(long)]
+        capture: String,
+    },
+    /// Unpin a capture: it expires with the rest again
+    Unpin {
         /// A capture id (from `capture list`)
         #[arg(long)]
         capture: String,
@@ -1234,7 +1255,8 @@ pub struct AskArgs {
     /// Let the agent stop the holders a conflict names (a non-empty `replace`)
     #[arg(long)]
     pub allow_replace: bool,
-    /// Let the agent delete captures (`capture_delete`)
+    /// Let the agent delete captures (`capture_delete`, `packets_delete`) and unpin them
+    /// (`capture_unpin`)
     #[arg(long)]
     pub allow_delete: bool,
     /// Let the agent accept, reject, retract or delete learned signatures
@@ -2434,6 +2456,8 @@ impl Command {
             Command::Capture(CaptureCmd::Show { capture }) => Op::CaptureShow { capture },
             Command::Capture(CaptureCmd::Classify { capture }) => Op::CaptureClassify { capture },
             Command::Capture(CaptureCmd::Delete { capture }) => Op::CaptureDelete { capture },
+            Command::Capture(CaptureCmd::Pin { capture }) => Op::CapturePin { capture },
+            Command::Capture(CaptureCmd::Unpin { capture }) => Op::CaptureUnpin { capture },
             Command::Capture(CaptureCmd::Decode {
                 capture,
                 kind,

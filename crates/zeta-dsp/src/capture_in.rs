@@ -22,7 +22,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast;
 use tokio_util::sync::CancellationToken;
 use zeta_core::bursts::{BurstStore, CaptureRecord};
-use zeta_core::capture::{CaptureMeta, read_cf32};
+use zeta_core::capture::CaptureMeta;
 use zeta_core::port::IqBlock;
 use zeta_core::stage::{Backend, Stage, StageContext, StageError, StageSpec};
 use zeta_core::stream::{Frame, Payload, StreamBus};
@@ -104,8 +104,7 @@ pub fn load_set(store: &BurstStore, ids: &[String]) -> Result<Vec<Loaded>, Strin
         let record = store
             .get(id)
             .ok_or_else(|| format!("capture {id} not found"))?;
-        let (meta, samples) =
-            read_cf32(&record.meta_path).map_err(|e| format!("capture {id}: {e}"))?;
+        let (meta, samples) = record.read().map_err(|e| format!("capture {id}: {e}"))?;
         if let Some(first) = set.first() {
             let (f, fid) = (&first.meta, &first.record.id);
             if meta.sample_rate_hz != f.sample_rate_hz {

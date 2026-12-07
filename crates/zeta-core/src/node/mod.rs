@@ -164,6 +164,11 @@ pub struct NodeConfig {
     /// What the burst store (`state_dir/bursts`) keeps; `BurstPolicy::default()` is
     /// 256 MiB and 7 days.
     pub burst_policy: crate::bursts::BurstPolicy,
+    /// Where the burst store keeps the samples of unpinned captures and trial slices
+    /// (`--bursts-dir`, a tmpfs, say); a pin moves them into `state_dir/bursts`. `None`
+    /// keeps them there from the start. Only the state directory's owner uses it: a
+    /// read-only open finds them through the store's `volatile-dir`.
+    pub bursts_dir: Option<PathBuf>,
     /// Where the operator said sources are (`--source-position`); a source that
     /// reports its own position (`Port::position`) overrides its entry.
     pub source_positions: BTreeMap<SourceId, SourcePosition>,
@@ -2149,7 +2154,12 @@ impl Node {
         // Only the state dir's owner opens the store to write it; a one-shot beside serve
         // reads it (its index is neither rewritten nor moved aside).
         let bursts = if cfg.owns_state_dir {
-            crate::bursts::BurstStore::open(&cfg.state_dir, cfg.burst_policy).map_err(io)?
+            crate::bursts::BurstStore::open_in(
+                &cfg.state_dir,
+                cfg.bursts_dir.as_deref(),
+                cfg.burst_policy,
+            )
+            .map_err(io)?
         } else {
             crate::bursts::BurstStore::open_read_only(&cfg.state_dir, cfg.burst_policy)
         };
@@ -5208,6 +5218,7 @@ mod tests {
         let cfg = NodeConfig {
             source_positions: Default::default(),
             burst_policy: Default::default(),
+            bursts_dir: None,
             state_dir: dir.path().join("state"),
             ring_seconds: 1.0,
             ring_budget_bytes: u64::MAX,
@@ -5260,6 +5271,7 @@ mod tests {
         let cfg = NodeConfig {
             source_positions: Default::default(),
             burst_policy: Default::default(),
+            bursts_dir: None,
             state_dir: dir.path().join("state"),
             ring_seconds: 1.0,
             ring_budget_bytes: u64::MAX,
@@ -5355,6 +5367,7 @@ mod tests {
         let cfg = |owns_state_dir, resume| NodeConfig {
             source_positions: Default::default(),
             burst_policy: Default::default(),
+            bursts_dir: None,
             state_dir: state.clone(),
             ring_seconds: 1.0,
             ring_budget_bytes: u64::MAX,

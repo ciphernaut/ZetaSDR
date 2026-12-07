@@ -147,8 +147,8 @@ fn proved(c: &Classification) -> bool {
 
 /// Layer 1's measurement of `window`'s band.
 async fn measure(inner: &Arc<Inner>, window: &CaptureRecord) -> Option<Measurement> {
-    let path = window.meta_path.clone();
-    let (meta, samples) = tokio::task::spawn_blocking(move || crate::capture::read_cf32(&path))
+    let read = window.clone();
+    let (meta, samples) = tokio::task::spawn_blocking(move || read.read())
         .await
         .ok()?
         .ok()?;

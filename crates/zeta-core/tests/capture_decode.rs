@@ -243,6 +243,31 @@ async fn a_capture_replays_into_its_mode_and_the_events_carry_the_recording() {
     until_stopped(&node, &id, Duration::from_secs(15)).await;
 }
 
+/// A capture whose samples are kept in the volatile directory (`--bursts-dir`) replays
+/// as one in the state directory does.
+#[tokio::test]
+async fn a_capture_with_volatile_samples_replays_and_decodes() {
+    let dir = tempfile::tempdir().unwrap();
+    let volatile = tempfile::tempdir().unwrap();
+    let cfg = zeta_core::node::NodeConfig {
+        bursts_dir: Some(volatile.path().to_path_buf()),
+        ..h::cfg(dir.path(), false)
+    };
+    let node = Node::open(cfg, h::stages(None), vec![h::Radio::new()])
+        .await
+        .unwrap();
+    let ids = write_aprs(&node, 1);
+    let cap = node.bursts().get(&ids[0]).unwrap();
+    assert!(cap.data_path.starts_with(volatile.path()), "{cap:?}");
+    let mut feed = replay_feed(&node);
+    let id = started(decode(&node, &ids[0], APRS, None, false).await);
+    let f = envelope(&mut feed, Duration::from_secs(15)).await;
+    let ev = event_of(&f).unwrap();
+    assert_eq!(ev["replay"], ids[0].as_str(), "{ev}");
+    assert_eq!(ev["src"], "N0CALL", "{ev}");
+    until_stopped(&node, &id, Duration::from_secs(15)).await;
+}
+
 #[tokio::test]
 async fn the_whole_set_is_replayed_whichever_capture_is_named() {
     let dir = tempfile::tempdir().unwrap();

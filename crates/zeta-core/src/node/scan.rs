@@ -1534,6 +1534,7 @@ mod tests {
         let cfg = super::super::NodeConfig {
             source_positions: Default::default(),
             burst_policy: Default::default(),
+            bursts_dir: None,
             state_dir: dir.path().join("state"),
             ring_seconds: 1.0,
             ring_budget_bytes: u64::MAX,

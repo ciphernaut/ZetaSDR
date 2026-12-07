@@ -144,6 +144,7 @@ async fn open(dir: &Path, iq: Option<&[Complex<f32>]>, row: bool) -> Node {
     });
     let cfg = NodeConfig {
         burst_policy: Default::default(),
+        bursts_dir: None,
         state_dir: dir.join("state"),
         ring_seconds: 4.0,
         ring_budget_bytes: 64 << 20,

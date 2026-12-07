@@ -927,6 +927,71 @@ fn iq_read_one_shot_writes_capture() {
     assert!(v["value"]["capture"].is_string(), "{v}");
 }
 
+/// `--bursts-dir` (or `ZETA_BURSTS_DIR`) keeps a capture's samples apart from its meta;
+/// `capture pin` moves them into the state directory and `capture unpin` leaves them
+/// there. A one-shot without the flag finds them through the store's `volatile-dir`.
+#[test]
+fn bursts_dir_keeps_samples_apart_and_capture_pin_moves_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let volatile = tempfile::tempdir().unwrap();
+    let out = zeta(
+        dir.path(),
+        &[
+            "iq",
+            "read",
+            "--source",
+            "tone",
+            "--start-ns",
+            "0",
+            "--end-ns",
+            "1000000000",
+            "--center-hz",
+            "100000000",
+            "--bandwidth-hz",
+            "48000",
+        ],
+    )
+    .env("ZETA_BURSTS_DIR", volatile.path())
+    .assert()
+    .success()
+    .get_output()
+    .stdout
+    .clone();
+    let v = json(&out);
+    let id = v["value"]["capture"]
+        .as_str()
+        .expect("capture id")
+        .to_string();
+    let bursts = dir.path().join("state").join("bursts");
+    let data = format!("{id}.sigmf-data");
+    assert!(bursts.join(format!("{id}.sigmf-meta")).is_file());
+    assert!(volatile.path().join(&data).is_file());
+    assert!(!bursts.join(&data).exists());
+    let record = |verb: &str, flags: &[&str]| {
+        let mut args = flags.to_vec();
+        args.extend(["capture", verb, "--capture", id.as_str()]);
+        let out = zeta(dir.path(), &args)
+            .assert()
+            .success()
+            .get_output()
+            .stdout
+            .clone();
+        json(&out)["value"]["record"].clone()
+    };
+    let shown = record("show", &[]);
+    assert_eq!(shown["store"], "volatile", "{shown}");
+    let pinned = record("pin", &[]);
+    assert_eq!(pinned["pinned"], true, "{pinned}");
+    assert_eq!(pinned["store"], "state", "{pinned}");
+    assert!(bursts.join(&data).is_file());
+    assert!(!volatile.path().join(&data).exists());
+    let vol = volatile.path().to_str().unwrap();
+    let unpinned = record("unpin", &["--bursts-dir", vol]);
+    assert_eq!(unpinned["pinned"], false, "{unpinned}");
+    assert_eq!(unpinned["store"], "state", "{unpinned}");
+    assert!(bursts.join(&data).is_file());
+}
+
 #[test]
 fn iq_read_is_refused_while_serve_holds_the_state_dir() {
     let dir = tempfile::tempdir().unwrap();
@@ -2449,6 +2514,7 @@ fn knowledge_acma_from_the_environment_is_ignored_with_node() {
         .env("ZETA_KNOWLEDGE_ACMA", "http://127.0.0.1:9")
         .env("ZETA_BURSTS_KEEP_MB", "1")
         .env("ZETA_BURSTS_KEEP_DAYS", "1")
+        .env("ZETA_BURSTS_DIR", "/nonexistent")
         .args([
             "--node",
             "http://127.0.0.1:9",
@@ -2488,6 +2554,14 @@ fn knowledge_acma_from_the_environment_is_ignored_with_node() {
         .assert()
         .code(1)
         .stderr(contains("configured on the serving node"));
+    zeta_bin()
+        .env("ZETA_BURSTS_DIR", "/nonexistent")
+        .args(["--node", "http://127.0.0.1:9", "--secret", "s"])
+        .args(["--bursts-dir", "/nonexistent", "source", "list"])
+        .assert()
+        .code(1)
+        .stderr(contains("configured on the serving node"))
+        .stderr(contains("--bursts-dir"));
 }
 
 #[test]
@@ -4606,7 +4680,7 @@ fn capture_commands_round_trip_on_an_empty_store() {
     run(&["capture", "list", "--center-hz", "433920000"])
         .assert()
         .failure();
-    for verb in ["show", "classify", "delete"] {
+    for verb in ["show", "classify", "delete", "pin", "unpin"] {
         let out = run(&["capture", verb, "--capture", "01NOPE"])
             .assert()
             .code(2)

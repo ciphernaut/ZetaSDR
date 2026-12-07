@@ -456,6 +456,7 @@ async fn run_test(
         true,
         None,
         Default::default(),
+        None,
     )
     .await;
     let node = match opened {

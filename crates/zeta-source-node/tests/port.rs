@@ -487,6 +487,7 @@ async fn local_node_at(
         source_positions,
         sets_dir: None,
         burst_policy: Default::default(),
+        bursts_dir: None,
         state_dir: dir.join("local"),
         ring_seconds: 1.0,
         ring_budget_bytes: u64::MAX,

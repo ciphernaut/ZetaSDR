@@ -37,6 +37,7 @@ fn cfg(dir: &Path) -> NodeConfig {
         source_positions: Default::default(),
         sets_dir: None,
         burst_policy: Default::default(),
+        bursts_dir: None,
         state_dir: dir.join("state"),
         ring_seconds: 1.0,
         ring_budget_bytes: u64::MAX,
@@ -192,6 +193,7 @@ async fn open_without_resume_leaves_records_untouched() {
             source_positions: Default::default(),
             sets_dir: None,
             burst_policy: Default::default(),
+            bursts_dir: None,
             resume: false,
             owns_state_dir: true,
             ..cfg(dir.path())

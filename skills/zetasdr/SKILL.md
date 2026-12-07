@@ -70,7 +70,9 @@ Every command takes these global flags:
 - `--bursts-keep-mb N` (env `ZETA_BURSTS_KEEP_MB`) and `--bursts-keep-days N` (env `ZETA_BURSTS_KEEP_DAYS`): how much the burst capture store keeps. The defaults are 256 MiB and 7 days, and zero is a usage error. Expiry removes the oldest unpinned captures, until the unpinned rest fit the megabytes. Then it removes every unpinned capture written more than the days ago. A pinned capture is never expired.
   - Expiry runs when `zeta serve` opens, and after each write; a capture is spared by its own write. A one-shot expires at open only when given one of these flags while no serve owns the state directory. A plain one-shot never expires on write either. So a plain one-shot never drops what serve's policy keeps.
   - `--bursts-trial-mb N` (env `ZETA_BURSTS_TRIAL_MB`, default 64 MiB) is the separate budget of the trial slices a `choose` job records. They expire oldest first against it alone, and neither kind ever expires the other.
-  - An unreadable `bursts/index.json` is moved aside as `index.json.broken-<ulid>`, and the index rebuilt from the `.sigmf-meta` files; pins are lost. The log reads `zeta: bursts: index unreadable (<e>); moved aside`. All three flags belong to the serving node: with `--node` they are a usage error (exit 1).
+  - `--bursts-dir PATH` (env `ZETA_BURSTS_DIR`) keeps the samples of unpinned captures and trial slices in `PATH`, off the state directory's disk. Point it at a tmpfs: the node neither mounts nor sizes one. The index and each `.sigmf-meta` stay in the state directory's `bursts/`. Each record's `store` says where its samples are: `state` or `volatile`. The two budgets above bound the unpinned captures wherever they are.
+  - A pin (`capture_pin`, or a signature's accept) moves the samples into the state directory, so the capture outlives a reboot. At start, a record whose volatile samples are gone is dropped with its meta. The log reads `zeta: bursts: <n> captures' samples were gone from the volatile directory (emptied by a reboot?); dropped`. The path is kept in `bursts/volatile-dir`, so a one-shot beside `serve` finds the samples without the flag.
+  - An unreadable `bursts/index.json` is moved aside as `index.json.broken-<ulid>`, and the index rebuilt from the `.sigmf-meta` files; pins are lost. The log reads `zeta: bursts: index unreadable (<e>); moved aside`. These four flags belong to the serving node: with `--node` they are a usage error (exit 1).
 - `--knowledge-acma URL[,reach_km=N][,propagation=PATH]` (env `ZETA_KNOWLEDGE_ACMA`): attach the ACMA licence register service, an MCP server over HTTP. `URL` is the service's `http://HOST:PORT`; a trailing `/mcp` is accepted. It becomes the `acma` knowledge provider of `knowledge_lookup` and `classify`. `reach_km=N` (a positive number) replaces the search bound's kilometres. The options come in any order, each once. It needs `station set` for distances.
   - `propagation=PATH` names a JSON file, read at start, that holds any of the propagation estimate's assumptions. They are `k_factor`, `beyond_horizon_db_per_km`, `off_beam_default_db`, `ground_wave_km`, `skywave_min_hz`, `skywave_max_hz`, `in_range_floor_dbm`, `search_margin` and `assumed_site_height_m`. The rest keep their defaults. Every register answer echoes the assumptions it used, in `assumptions`.
   - A file that cannot be read or parsed is a usage error naming the file and the field. So is one that names another field, or breaks a rule. Every number must be finite, and `k_factor` and `ground_wave_km` above 0. `beyond_horizon_db_per_km`, `off_beam_default_db` and `assumed_site_height_m` must be at least 0, and `search_margin` at least 1. `skywave_min_hz` must not be above `skywave_max_hz`.
@@ -105,12 +107,12 @@ There are two ways to run:
   - One-shot commands, read-only ones included, restore the pins and the gain of the sources they attach. So even a one-shot `source list` tunes a pinned radio. One-shot commands, like `zeta serve`, start and probe every `--plugin` program at startup. So with plugins configured, even a one-shot `source list` costs one process start per plugin.
 - `zeta serve`: resumes persisted jobs, and keeps them running until Ctrl-C.
 - Against a running node: `zeta --node URL --secret SECRET <group> <verb> ...`, or the `ZETA_NODE` and `ZETA_SECRET` variables. The operation is sent to that node over HTTP and applied there, so jobs started this way keep running. Start that node with `zeta serve --listen PORT` (binds 127.0.0.1) or `--listen ADDR:PORT` (a LAN address), and a secret.
-  - Some flags belong to the serving node, and are rejected as a usage error (exit 1). They are `--state-dir`, the `--source-*` flags, `--plugin`, `--modes-dir`, `--handlers-dir`, `--themes-dir`, `--sets-dir`, `--registers-dir`, `--run-dir`, `--knowledge-acma`, `--bursts-keep-*` and `--bursts-trial-mb`.
-  - Some belong to it too, but are ignored: `--stt-socket`, `--stt-node`, `--stt-url`, `--stt-url-model`, `--stt-url-languages` and `--soapy-in-process`. So are `ZETA_KNOWLEDGE_ACMA`, `ZETA_REGISTERS_DIR`, `ZETA_RUN_DIR`, `ZETA_BURSTS_KEEP_MB`, `ZETA_BURSTS_KEEP_DAYS`, `ZETA_BURSTS_TRIAL_MB` and `ZETA_RING_BUDGET_MB` from the environment.
+  - Some flags belong to the serving node, and are rejected as a usage error (exit 1). They are `--state-dir`, the `--source-*` flags, `--plugin`, `--modes-dir`, `--handlers-dir`, `--themes-dir`, `--sets-dir`, `--registers-dir`, `--run-dir`, `--knowledge-acma`, `--bursts-keep-*`, `--bursts-trial-mb` and `--bursts-dir`.
+  - Some belong to it too, but are ignored: `--stt-socket`, `--stt-node`, `--stt-url`, `--stt-url-model`, `--stt-url-languages` and `--soapy-in-process`. So are `ZETA_KNOWLEDGE_ACMA`, `ZETA_REGISTERS_DIR`, `ZETA_RUN_DIR`, `ZETA_BURSTS_KEEP_MB`, `ZETA_BURSTS_KEEP_DAYS`, `ZETA_BURSTS_TRIAL_MB`, `ZETA_BURSTS_DIR` and `ZETA_RING_BUDGET_MB` from the environment.
   - `zeta soapy find` always runs locally. `zeta modes check` and `zeta registers check` are refused (exit 1). `zeta handlers list` lists the serving node's handlers, from its `modes_list`. `--then-tail` is not supported with `--node` yet, a usage error (exit 1): start the job, then `stream list` and `stream tail` against the node.
   - `--max-streams N` (env `ZETA_MAX_STREAMS`, default 64) bounds the stream websockets the node holds open at once. Past that, a stream is refused `too many stream connections`. `zeta-mcp --node URL` offers the same operations as MCP tools, and `zeta ask "REQUEST"` lets a local model call them.
 - `zeta serve --listen PORT --llm-url URL --llm-model NAME` enables `POST /ask`; the other `--llm-*` flags of `zeta ask` apply too. Its body is `{"request": "TEXT", "max_turns": 8, "allow": {"stop_jobs": false, "replace": false, "delete_captures": false, "accept_signatures": false}}`, with `max_turns` 1-32, default 8. The node runs the agent against itself, so every operation it applies appears on the `ops` stream.
-  - `allow` is optional, and all false by default. Without it, the agent's `job_stop` and non-empty `replace` calls are refused as `not_allowed`. So are its `capture_delete` and `packets_delete`, and its `signature_accept`, `signature_reject`, `signature_retract` and `signature_delete`.
+  - `allow` is optional, and all false by default. Without it, the agent's `job_stop` and non-empty `replace` calls are refused as `not_allowed`. So are its `capture_delete`, `packets_delete` and `capture_unpin`, and its `signature_accept`, `signature_reject`, `signature_retract` and `signature_delete`.
   - `page_tools` is optional, false by default. The web page sends `true`, which adds the page-only `view_set` tool. The agent answers that tool itself, and the page applies it, never the node.
   - The answer is the transcript as `zeta ask` prints it: `request`, `answer`, `calls` and `turns`. It adds `allow` as the run had it, and `turn_log`: one entry per model completion, with its reasoning, content and call count. One run goes at a time: 409 while one is in progress, and 503 when serve has no `--llm-url`. A failed run is 502, with the error and the transcript so far; 504 comes after 300 s.
 - `zeta serve --listen PORT --stt-socket PATH` enables `POST /stt?lang=CODE`, with `lang` defaulting to `en`. The env is `ZETA_STT_SOCKET`, and the default is `$XDG_RUNTIME_DIR/voiced.sock` when that file exists. The body is a 16 kHz mono `audio/wav`, at most 4 MiB. The node hands it to the speech daemon at that Unix socket, and answers `{"text": "TRANSCRIPT"}`.
@@ -992,6 +994,34 @@ JSON: `{"op":"capture_delete","capture":"<id>"}`
 CLI: `zeta capture delete --capture <id>`
 
 Deleting is the operator's decision. Through `ask` the run needs `allow.delete_captures` (`zeta ask --allow-delete`; on the page, `allow deletes on`). Else the call is refused as `not_allowed`: report that, do not retry. Never delete a capture the request did not name.
+
+### capture_pin
+
+Pin a stored capture: it is never expired nor deleted until `capture_unpin`, and pinning it again changes nothing. The answer is `capture_show`'s.
+
+With `--bursts-dir`, the node keeps unpinned samples in that directory. The pin moves them into the state directory first, so the capture outlives a reboot. It answers once the record says so. A failed move leaves the capture unpinned, and answers the error.
+
+- capture: string
+
+JSON: `{"op":"capture_pin","capture":"<id>"}`
+
+CLI: `zeta capture pin --capture <id>`
+
+Pin a capture the request wants kept: a signal worth replaying later, or a wide capture before it expires. Through `ask` it needs no allowance: it only keeps data. On the CLI, `zeta capture pin --capture <id>`.
+
+With `--bursts-dir`, the pin copies the samples into the state directory before it answers, so a wide capture takes a moment. A failed copy (a full disk, say) is `other`, `capture <id>: io: <error>`, and the capture stays unpinned and readable where it was. The answer's `record.store` is `state` once the samples are moved.
+
+### capture_unpin
+
+Unpin a stored capture: it expires with the rest again, under `--bursts-keep-mb` and `--bursts-keep-days`. Its samples stay where they are (the record's `store`). Unpinning an unpinned capture changes nothing. The answer is `capture_show`'s.
+
+- capture: string
+
+JSON: `{"op":"capture_unpin","capture":"<id>"}`
+
+CLI: `zeta capture unpin --capture <id>`
+
+An unpinned capture expires with the rest, so unpinning is the operator's decision, as deleting is. Through `ask` the run needs `allow.delete_captures`; else the call is refused as `not_allowed`: report that, do not retry. Never unpin a capture the request did not name. It also unpins a capture an accepted signature pinned. On the CLI, `zeta capture unpin --capture <id>`.
 
 ### packets_list
 
@@ -3322,7 +3352,7 @@ A signal nobody has named goes up a ladder. Stop at the first rung that answers,
 4. Captures. A watch's explore policy, `on_unknown: capture` on its `detect` node (default `report`), writes an unknown signal's bursts to disk. It does so once per run, as a `capture` child; the count resets when the watch restarts. It publishes `capturing` and `captured`, and `job_context.watch.signals[].captures` lists the ids. By hand, `job_start` a `capture` job on the signal's measured band, or use the box menu's "Capture bursts".
 5. A signature. The node proposes one, and the operator accepts or rejects it; the last step of "Working layer 4" gives how. The operator takes a wrong accept back with `signature_retract`, which keeps the record as `retracted`. A retracted signature labels nothing more, and its `learned_` row and capture pins are undone on the running node. `signature_delete` removes a record. The ladder ends here.
 
-`capture_list` shows the store of stored captures newest first, and `capture_show` one record. `capture_classify` classifies the band a stored capture recorded, so a signal gone before anyone looked can still be asked "what is this?". `capture_delete` removes one; an agent run needs `allow.delete_captures`. The store keeps 256 MiB and 7 days by default (`--bursts-keep-mb`, `--bursts-keep-days`), and never expires pinned captures. The page's Explore tab (`view set pane explore`) lists them with What is this, Download and Delete.
+`capture_list` shows the store of stored captures newest first, and `capture_show` one record. `capture_classify` classifies the band a stored capture recorded, so a signal gone before anyone looked can still be asked "what is this?". `capture_delete` removes one; an agent run needs `allow.delete_captures`. The store keeps 256 MiB and 7 days by default (`--bursts-keep-mb`, `--bursts-keep-days`), and never expires pinned captures. `capture_pin` keeps one the request wants kept; `capture_unpin` lets it expire, and an agent run needs `allow.delete_captures` for it. The page's Explore tab (`view set pane explore`) lists them with What is this, Download and Delete.
 
 When `classify` answers `too_old`, the ring has moved on. The error carries the ring's earliest start in its detail. Call `classify` again yourself, on the latest span the ring still holds, and say so. When it answers `gap`, the span crosses a break where the source lost samples. The detail's `gap_start_ns` and `gap_end_ns` are the last sample before the break and the first after it, so call it again on either side.
 

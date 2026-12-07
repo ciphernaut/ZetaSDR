@@ -538,6 +538,7 @@ mod tests {
             trial: false,
             trial_pin: true,
             training: None,
+            store: crate::bursts::CaptureStore::State,
         }
     }
 

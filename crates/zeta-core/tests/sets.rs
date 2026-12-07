@@ -108,6 +108,7 @@ fn cfg(dir: &Path, sets_dir: Option<&Path>) -> NodeConfig {
     NodeConfig {
         source_positions: Default::default(),
         burst_policy: Default::default(),
+        bursts_dir: None,
         state_dir: dir.join("state"),
         ring_seconds: 1.0,
         ring_budget_bytes: 64 << 20,

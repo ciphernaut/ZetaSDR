@@ -469,6 +469,7 @@ pub async fn open(
     owns_state_dir: bool,
     ring_budget_mb: Option<u64>,
     burst_policy: BurstPolicy,
+    bursts_dir: Option<PathBuf>,
     modes_dir: Option<PathBuf>,
     handlers_dir: Option<PathBuf>,
     themes_dir: Option<PathBuf>,
@@ -504,6 +505,7 @@ pub async fn open(
         owns_state_dir,
         ring_budget_mb,
         burst_policy,
+        bursts_dir,
     )
     .await?;
     node.set_themes(themes);
@@ -665,6 +667,7 @@ pub async fn open_with(
     owns_state_dir: bool,
     ring_budget_mb: Option<u64>,
     burst_policy: BurstPolicy,
+    bursts_dir: Option<PathBuf>,
 ) -> Result<(Node, RemotePorts), String> {
     let mut remotes = RemotePorts::default();
     let opened = open_into(
@@ -680,6 +683,7 @@ pub async fn open_with(
         owns_state_dir,
         ring_budget_mb,
         burst_policy,
+        bursts_dir,
         &mut remotes,
     )
     .await;
@@ -708,6 +712,7 @@ async fn open_into(
     owns_state_dir: bool,
     ring_budget_mb: Option<u64>,
     burst_policy: BurstPolicy,
+    bursts_dir: Option<PathBuf>,
     remotes: &mut RemotePorts,
 ) -> Result<Node, String> {
     let opts = FileOpts {
@@ -786,6 +791,7 @@ async fn open_into(
     let cfg = NodeConfig {
         source_positions,
         burst_policy,
+        bursts_dir,
         state_dir,
         ring_seconds: 10.0,
         ring_budget_bytes: ring_budget_mb

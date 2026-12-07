@@ -230,6 +230,7 @@ async fn main() -> ExitCode {
         owns_state_dir,
         cli.ring_budget_mb,
         burst_policy,
+        cli.bursts_dir.clone(),
         cli.modes_dir.clone(),
         cli.handlers_dir.clone(),
         cli.themes_dir.clone(),

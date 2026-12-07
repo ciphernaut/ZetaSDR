@@ -21,7 +21,8 @@ pub struct Allow {
     pub stop_jobs: bool,
     /// A non-empty `replace` may be sent (it stops the named jobs).
     pub replace: bool,
-    /// `capture_delete` and `packets_delete` may be applied.
+    /// `capture_delete`, `packets_delete` and `capture_unpin` (an unpinned capture may
+    /// expire) may be applied.
     pub delete_captures: bool,
     /// `signature_accept`, `signature_reject`, `signature_retract` and
     /// `signature_delete` may be applied.
@@ -55,21 +56,27 @@ pub const GATED_REPLACE_OPS: &[&str] = &[
 /// `Some(error)` when `op` would stop jobs and the run is not allowed to:
 /// a `job_stop`, or a gated op with a non-empty `replace`, or a `source_ensure`
 /// with `widen` (it restarts the holders); likewise a
-/// `capture_delete` or `packets_delete` without `delete_captures`, and a signature decision
+/// `capture_delete`, `packets_delete` or `capture_unpin` without `delete_captures`, and a signature decision
 /// ([`GATED_SIGNATURE_OPS`]) without `accept_signatures`. The executor is
 /// never reached; the error goes back to the model as the call's result.
 pub fn gate(op: &Value, allow: Allow) -> Option<Value> {
     // `op_from_call` always inserts `"op"`, so a value without a name never comes from a call.
     let name = op["op"].as_str()?;
-    if matches!(name, "capture_delete" | "packets_delete") {
+    // An unpinned capture may be expired: an unpin is gated as a delete.
+    if matches!(name, "capture_delete" | "packets_delete" | "capture_unpin") {
         if allow.delete_captures {
             return None;
         }
+        let what = if name == "capture_unpin" {
+            "unpinning captures (which lets them expire)"
+        } else {
+            "deleting captures"
+        };
         return Some(json!({
             "error": "not_allowed",
             "field": "op",
             "op": name,
-            "message": "deleting captures is not allowed in this run: report it to the operator; they unlock it by allowing capture deletes for the run",
+            "message": format!("{what} is not allowed in this run: report it to the operator; they unlock it by allowing capture deletes for the run"),
         }));
     }
     if GATED_SIGNATURE_OPS.contains(&name) {

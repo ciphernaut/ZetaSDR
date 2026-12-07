@@ -195,6 +195,7 @@ fn cfg(dir: &Path) -> NodeConfig {
         source_positions: Default::default(),
         sets_dir: None,
         burst_policy: Default::default(),
+        bursts_dir: None,
         state_dir: dir.join("state"),
         ring_seconds: 1.0,
         ring_budget_bytes: 64 << 20,
@@ -498,6 +499,7 @@ async fn replace_stops_a_scan_holder() {
             source_positions: Default::default(),
             sets_dir: None,
             burst_policy: Default::default(),
+            bursts_dir: None,
             scan_dwell_ms: 0,
             ..cfg(dir.path())
         };

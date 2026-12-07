@@ -89,6 +89,7 @@ async fn node_with(src: Arc<KiwiSource>) -> (Node, tempfile::TempDir) {
         source_positions: Default::default(),
         sets_dir: None,
         burst_policy: Default::default(),
+        bursts_dir: None,
         state_dir: dir.path().join("state"),
         ring_seconds: 2.0,
         ring_budget_bytes: u64::MAX,

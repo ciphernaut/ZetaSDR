@@ -81,6 +81,17 @@ The burst store keeps 256 MiB and 7 days by default. `--bursts-keep-mb` and `--b
 change that. Pinned stored captures are kept. A watch with `on_unknown: capture` fills the store by
 itself.
 
+```bash
+zeta capture pin --capture <id>     # kept: never expired nor deleted
+zeta capture unpin --capture <id>   # expires with the rest again
+```
+
+A wide capture fills the store fast: 2 s of a 10 MHz carrier is about 200 MB. To keep such captures
+off the state directory's disk, start `zeta serve` with `--bursts-dir PATH` on a tmpfs you
+mount. The samples of unpinned stored captures go there, and the budgets still bound them. Pinning
+one moves its samples into the state directory, so it outlives a reboot. A reboot empties the
+tmpfs, and the next start drops the unpinned stored captures it held.
+
 ## Work the bits
 
 `bits_start` builds this chain from the stored capture's feature record:

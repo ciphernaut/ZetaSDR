@@ -42,6 +42,7 @@ const WIDE_WIDTH_HZ: u64 = 100_000;
 async fn open(dir: &Path) -> Node {
     let cfg = NodeConfig {
         burst_policy: Default::default(),
+        bursts_dir: None,
         state_dir: dir.join("state"),
         ring_seconds: 1.0,
         ring_budget_bytes: 64 << 20,
@@ -415,6 +416,7 @@ fn files() -> &'static Files {
 async fn open_in(dir: &Path, modes_dir: &Path, file: Option<&Path>) -> Node {
     let cfg = NodeConfig {
         burst_policy: Default::default(),
+        bursts_dir: None,
         state_dir: dir.join("state"),
         ring_seconds: 4.0,
         ring_budget_bytes: u64::MAX,
