@@ -1,5 +1,14 @@
 # TODO
 
+## Models: a bench across models, guide wordings and decision modes (plan 55)
+
+From the operator, 2026-12-07: which local model suits the node, which wording of the system prompt holds across model sizes, and whether a typed one-pass decision ("system-one") helps the classifier. Spec `docs/superpowers/specs/2026-12-07-model-bench-design.md`, plan `docs/superpowers/plans/2026-12-08-model-bench.md`. Not built yet. The bench works on any OpenAI-style endpoint. Later, sized from its results:
+
+- A models view on the page: the model's name and status, and a picker. The page shows nothing about the model today, and the endpoint and model are fixed at node start.
+- A decision operation in the node, if decisions help the classifier.
+- Voice cases, and later signals cases, as new case kinds.
+- Chrome's built-in model as an in-page option: parked by the operator on 2026-12-07.
+
 ## Docs: the cleanup end to end (plan 54)
 
 From the operator, 2026-12-05: the docs feel "vibe coded"; make them polished and professional. Spec `docs/superpowers/specs/2026-12-05-docs-cleanup-design.md`, plan `docs/superpowers/plans/2026-12-05-docs-cleanup.md`. Diátaxis layout read on GitHub (mdBook later, `SUMMARY.md` ready), STE-lite style, a glossary, the missing pages, eight concept diagrams in one style, a doc lint, and a before/after agent check on the generated guide. Rulings: one run, one landing; fail forward. Later: approach B, an mdBook site (the node could serve it at `/docs`).
