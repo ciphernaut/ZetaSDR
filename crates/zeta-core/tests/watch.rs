@@ -4289,6 +4289,230 @@ async fn a_decoder_restarted_while_the_bound_ends_another_is_released() {
     node.job_stop(&second).await.unwrap();
 }
 
+/// An operator's `measure` on `source` at the page's band; its id.
+async fn measure_on(node: &Node, source: SourceId) -> JobId {
+    let op = Op::JobStart {
+        kind: JobKind::Measure,
+        source,
+        center_hz: Hz(POCSAG_HZ),
+        bandwidth_hz: Hz(12_500),
+        deviation_hz: None,
+        sideband: None,
+        dwell_ms: None,
+        average: None,
+        bits: None,
+        method: None,
+        bin_hz: None,
+        audio_policy: None,
+        speech_level: None,
+        dwell_scale: None,
+        elastic: false,
+        replace: vec![],
+        handler: None,
+        needs: vec![],
+        beside: None,
+        choose: None,
+    };
+    match node.apply(op).await {
+        Ok(OpResult::Job(j)) => j,
+        r => panic!("measure: {r:?}"),
+    }
+}
+
+/// List `attached` and `choose` in the watch's `watch.decoding` entry of `job`, as a
+/// choosing watch keeps them (the jobs here stand in for its riders and its `choose`).
+fn list_with(node: &Node, watch: &JobId, job: &JobId, attached: &[&JobId], choose: Option<&JobId>) {
+    let mut w = node.job_context(watch).unwrap()["watch"].clone();
+    let entry = (w["decoding"].as_array_mut().unwrap().iter_mut())
+        .find(|d| d["job"] == job.0.as_str())
+        .unwrap();
+    entry["attached"] = attached
+        .iter()
+        .map(|j| j.0.as_str())
+        .collect::<Vec<_>>()
+        .into();
+    if let Some(c) = choose {
+        entry["choose"] = c.0.as_str().into();
+    }
+    node.job_context_merge(watch, serde_json::json!({ "watch": w }))
+        .unwrap();
+}
+
+/// A failed watch on `rx` whose decoder runs on `rx2`, with `rx_jobs` operator jobs on
+/// `rx` that failed with the watch's fault: the watch's id, the decoder's, and theirs.
+async fn failed_watch_beside(
+    node: &Arc<Node>,
+    port: &zeta_core::test_fixtures::FaultablePort,
+    rx_jobs: usize,
+) -> (JobId, JobId, Vec<JobId>) {
+    let params = serde_json::json!({
+        "decode_on": "free", "prefer": ["rx2"], "gone_ms": READOPT_GONE_MS,
+    });
+    let watch = start_watch(node, params).await;
+    until("a decoder", Duration::from_secs(40), || {
+        !decoding(node, &watch).is_empty()
+    })
+    .await;
+    let job = JobId(decoding(node, &watch)[0]["job"].as_str().unwrap().into());
+    assert_eq!(record(node, &job).unwrap().source, rx2());
+    let mut on_rx = Vec::new();
+    for _ in 0..rx_jobs {
+        on_rx.push(measure_on(node, rx()).await);
+    }
+    fail_the_watch(node, port, &watch).await;
+    for j in &on_rx {
+        until("the job fails with rx", Duration::from_secs(10), || {
+            matches!(state(node, j), Some(JobState::Failed { .. }))
+        })
+        .await;
+    }
+    (watch, job, on_rx)
+}
+
+/// A decoder released from its failed watch takes the jobs attached to it with it, each
+/// noted `released` as it is: the bound ends neither, and the heal of the rider's source
+/// brings back nothing that is neither the watch's nor noted.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_released_decoders_riders_are_released_with_it() {
+    let _one = SERIAL.lock().await;
+    zeta_core::node::watch::test_timing(0, 0);
+    let bound = Bound::set(HOUR_MS);
+    let dir = tempfile::tempdir().unwrap();
+    let (node, port) = faultable_and_free(dir.path()).await;
+    let (watch, job, on_rx) = failed_watch_beside(&node, &port, 1).await;
+    let rider = on_rx[0].clone();
+    list_with(&node, &watch, &job, &[&rider], None);
+    node.job_stop(&job).await.unwrap();
+    match restart(&node, &job).await {
+        Ok(OpResult::Job(j)) => assert_eq!(j, job),
+        r => panic!("job_restart: {r:?}"),
+    }
+    for j in [&job, &rider] {
+        let ctx = node.job_context(j).unwrap();
+        assert_eq!(ctx["released"]["from"], watch.0.as_str(), "{j:?}: {ctx}");
+        assert_eq!(ctx["released"]["by"], "job_restart", "{ctx}");
+    }
+    let t = |j: &JobId| node.job_context(j).unwrap()["released"]["t_ns"].clone();
+    assert_eq!(t(&job), t(&rider));
+    assert!(decoding(&node, &watch).is_empty());
+    // Past the bound and several of its checks (one a second).
+    bound.to(200);
+    tokio::time::sleep(Duration::from_millis(3_000)).await;
+    assert_eq!(state(&node, &job), Some(JobState::Running));
+    let r = record(&node, &rider).expect("the rider is not ended as the watch's");
+    assert_eq!(r.owner, None);
+    assert!(
+        ended(&node, &watch).is_empty(),
+        "{:?}",
+        ended(&node, &watch)
+    );
+
+    port.heal();
+    until(
+        "the rider comes back with rx",
+        Duration::from_secs(15),
+        || state(&node, &rider) == Some(JobState::Running),
+    )
+    .await;
+    // Every job that runs is the watch's, listed, or noted released from it.
+    tokio::time::sleep(Duration::from_millis(1_000)).await;
+    for r in node.job_list() {
+        if r.state != JobState::Running || r.id == watch || lists(&node, &watch, &r.id) {
+            continue;
+        }
+        assert!(
+            r.owner.is_some() || r.context["released"]["from"] == watch.0.as_str(),
+            "{:?} runs, neither the watch's nor noted: {}",
+            r.id,
+            r.context
+        );
+    }
+    stop_all(&node).await;
+}
+
+/// A rider the operator restarts on its own leaves its decoder's entry, noted `released`;
+/// the decoder and the entry stay the watch's, and the bound ends the decoder.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_rider_restarted_on_its_own_is_released_alone() {
+    let _one = SERIAL.lock().await;
+    zeta_core::node::watch::test_timing(0, 0);
+    let bound = Bound::set(HOUR_MS);
+    let dir = tempfile::tempdir().unwrap();
+    let (node, port) = faultable_and_free(dir.path()).await;
+    let (watch, job, _) = failed_watch_beside(&node, &port, 0).await;
+    let rider = measure_on(&node, rx2()).await;
+    list_with(&node, &watch, &job, &[&rider], None);
+    node.job_stop(&rider).await.unwrap();
+    match restart(&node, &rider).await {
+        Ok(OpResult::Job(j)) => assert_eq!(j, rider),
+        r => panic!("job_restart: {r:?}"),
+    }
+    let ctx = node.job_context(&rider).unwrap();
+    assert_eq!(ctx["released"]["from"], watch.0.as_str(), "{ctx}");
+    assert!(lists(&node, &watch, &job), "{:?}", node.job_context(&watch));
+    assert!(
+        listed_attached(&node, &watch, &job).is_empty(),
+        "{:?}",
+        node.job_context(&watch)
+    );
+    assert!(node.job_context(&job).unwrap().get("released").is_none());
+    bound.to(200);
+    until(
+        "the bound stops the decoder",
+        Duration::from_secs(15),
+        || state(&node, &job) == Some(JobState::Stopped),
+    )
+    .await;
+    let ctx = node.job_context(&job).unwrap();
+    assert_eq!(ctx["note"], format!("watch {} failed", watch.0), "{ctx}");
+    tokio::time::sleep(Duration::from_millis(2_000)).await;
+    assert_eq!(state(&node, &rider), Some(JobState::Running));
+    assert!(node.job_context(&rider).unwrap().get("note").is_none());
+    stop_all(&node).await;
+}
+
+/// A decoder released from an entry that holds its `choose` that does not run (here it
+/// failed with the watch's own source) ends that `choose` as the watch's: marked, traced
+/// in `watch.ended`, and the source's heal does not bring it back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_released_decoders_choose_is_ended_as_the_watchs() {
+    let _one = SERIAL.lock().await;
+    zeta_core::node::watch::test_timing(0, 0);
+    let _bound = Bound::set(HOUR_MS);
+    let dir = tempfile::tempdir().unwrap();
+    let (node, port) = faultable_and_free(dir.path()).await;
+    let (watch, job, on_rx) = failed_watch_beside(&node, &port, 1).await;
+    let choose = on_rx[0].clone();
+    list_with(&node, &watch, &job, &[], Some(&choose));
+    node.job_stop(&job).await.unwrap();
+    match restart(&node, &job).await {
+        Ok(OpResult::Job(j)) => assert_eq!(j, job),
+        r => panic!("job_restart: {r:?}"),
+    }
+    until("the choose is ended", Duration::from_secs(10), || {
+        record(&node, &choose).is_none_or(|r| r.owner.as_ref() == Some(&watch))
+    })
+    .await;
+    let ended = ended(&node, &watch);
+    let e = ended
+        .iter()
+        .find(|e| e["job"] == choose.0.as_str())
+        .unwrap_or_else(|| panic!("{ended:?}"));
+    assert_eq!(
+        e["why"], "the watch released its decoder; it had failed: source rx: device unplugged",
+        "{e}"
+    );
+    port.heal();
+    until("the watch runs again", Duration::from_secs(15), || {
+        state(&node, &watch) == Some(JobState::Running)
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(2_000)).await;
+    assert_ne!(state(&node, &choose), Some(JobState::Running));
+    assert_eq!(state(&node, &job), Some(JobState::Running));
+    stop_all(&node).await;
+}
+
 /// With `on_restart: refuse`, the restart of a decoder the watch lists is refused, and
 /// the record is as it was.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -4381,6 +4605,23 @@ async fn a_running_watch_lets_go_of_a_decoder_restarted_before_it_adopts_it() {
         serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
     rec.state = JobState::Stopped;
     std::fs::write(&file, serde_json::to_vec(&rec).unwrap()).unwrap();
+    // A stopped job attached to it, listed in its entry as a choosing watch lists a rider.
+    // An id the loader reads (a ULID): the decoder's, its last digit changed.
+    let (head, last) = job.0.split_at(job.0.len() - 1);
+    let rider = JobId(format!("{head}{}", if last == "0" { "1" } else { "0" }));
+    let mut r = rec.clone();
+    // Of its own kind, so the history does not read it as a re-run of the decoder.
+    (r.id, r.input, r.kind) = (rider.clone(), Some(job.clone()), "transcribe".into());
+    let jobs = dir.path().join("state/jobs");
+    std::fs::write(
+        jobs.join(format!("{}.json", rider.0)),
+        serde_json::to_vec(&r).unwrap(),
+    )
+    .unwrap();
+    let wfile = jobs.join(format!("{}.json", watch.0));
+    let mut w: Value = serde_json::from_slice(&std::fs::read(&wfile).unwrap()).unwrap();
+    w["context"]["watch"]["decoding"][0]["attached"] = serde_json::json!([rider.0]);
+    std::fs::write(&wfile, serde_json::to_vec(&w).unwrap()).unwrap();
 
     let (node, _port) = faultable_and_free(dir.path()).await;
     assert_eq!(state(&node, &watch), Some(JobState::Running));
@@ -4400,6 +4641,11 @@ async fn a_running_watch_lets_go_of_a_decoder_restarted_before_it_adopts_it() {
     .await;
     let e = &events.watch("released")[0];
     assert_eq!(e["job"], job.0.as_str(), "{e}");
+    // Its rider went with it, named in the one event, and noted as it is.
+    assert_eq!(e["riders"], serde_json::json!([rider.0]), "{e}");
+    assert_eq!(events.watch("released").len(), 1, "{:#?}", events.all());
+    let ctx = node.job_context(&rider).unwrap();
+    assert_eq!(ctx["released"]["from"], watch.0.as_str(), "{ctx}");
     until("the watch lists it no more", Duration::from_secs(5), || {
         !lists(&node, &watch, &job)
     })

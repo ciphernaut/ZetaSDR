@@ -959,7 +959,10 @@ pub enum Op {
     /// `on_restart`:
     /// - `release`, the default: the job leaves the watch's list and runs as the
     ///   operator's, noted `released: {from, by: "job_restart", t_ns}`. The watch never
-    ///   stops it, and it no longer counts against `max_decoders`.
+    ///   stops it, and it no longer counts against `max_decoders`. A decoder's attached
+    ///   jobs go with it, noted the same, and the watch ends its `choose`. A job attached
+    ///   to a decoder that stays the watch's is released alone, and still ends when the
+    ///   watch stops that decoder.
     /// - `keep`: the job stays the watch's, noted `kept_by: <watch id>`. The watch can
     ///   stop it.
     /// - `refuse`: the restart is refused.

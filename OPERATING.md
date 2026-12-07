@@ -551,7 +551,7 @@ The watch's own events, `protocol: watch`, go on the same event stream. Each has
 - `unknown`: `features`, the layer-1 record. Report it as unknown, with them.
 - `choosing`: `signal`, `job` (the watch's own `choose`), `source` and `rows`. With `on_signal: choose`, this is a signal the choice cannot tell, whose `could_prove` rows that `choose` tries. Nothing is kept meanwhile.
 - `lost`.
-- `released`: `job`, a decoder the operator restarted under `on_restart: release` (or a job attached to it). It is the operator's now.
+- `released`: `job`, a decoder the operator restarted under `on_restart: release` (or a job attached to it). `riders` lists the jobs attached to a released decoder, which went with it. They are the operator's now.
 - `ended`: `job` and `why`, a decoder the watch ended while it did not run.
 
 `job_context.watch` holds these:
@@ -593,7 +593,7 @@ A fault of the watch's source fails it and leaves its decoders. The source's rec
 
 A `job_stop` of the failed watch ends all its decoders at once. One that runs ends `stopped`, without the note. One that failed leaves the job list. The watch itself stays `failed`, and its source's recovery relaunches it; stop it again then. A decoder that fails because its own source faults is dropped by the watch, and leaves the job list too. The watch starts one again when it next sees the signal.
 
-A `job_restart` of a decoder the watch still lists follows `on_restart`. Under `release`, the default, the decoder leaves the watch's list and is the operator's. The watch and its bound never stop it, it frees its slot, and the watch starts no second decoder on its signal. Under `keep` it stays the watch's, and the bound can stop it. Under `refuse` the restart is refused.
+A `job_restart` of a decoder the watch still lists follows `on_restart`. Under `release`, the default, the decoder leaves the watch's list and is the operator's. The watch and its bound never stop it, it frees its slot, and the watch starts no second decoder on its signal. Its attached jobs go with it, and the watch ends its `choose`. Under `keep` it stays the watch's, and the bound can stop it. Under `refuse` the restart is refused.
 
 These are refused at `job_start` or `graph put`, naming the field, before anything starts or restarts:
 - an `edge_mask` outside 0..0.5;
@@ -1218,7 +1218,7 @@ Run a stopped or failed job again under its id, from the record `job_list` keeps
 `replace` works as on `job_start`. A held source is a `conflict` naming the holders, and an identical job already running is a `duplicate` naming it. A restart that fails changes nothing: the job stays as it ended. The new run starts without the last run's `stopped_after` and `forced` notes.
 
 A decoder a `watch` still lists, or a job attached to it, follows the watch's `on_restart`:
-- `release`, the default: the job leaves the watch's list and runs as the operator's, noted `released: {from, by: "job_restart", t_ns}`. The watch never stops it, and it no longer counts against `max_decoders`.
+- `release`, the default: the job leaves the watch's list and runs as the operator's, noted `released: {from, by: "job_restart", t_ns}`. The watch never stops it, and it no longer counts against `max_decoders`. A decoder's attached jobs go with it, noted the same, and the watch ends its `choose`. A job attached to a decoder that stays the watch's is released alone, and still ends when the watch stops that decoder.
 - `keep`: the job stays the watch's, noted `kept_by: <watch id>`. The watch can stop it.
 - `refuse`: the restart is refused.
 
@@ -1238,7 +1238,7 @@ CLI: `zeta job restart --job <id>`
 
 Use it when the operator asks to run a stopped or failed job again. The job keeps its id, so its transcripts and its colour carry on. Prefer it to a fresh `job_start` of the same band. Read a failed job's reason first: a restart into the same fault fails the same way. A `conflict` or a `duplicate` leaves the job as it ended; `replace` works as on `job_start`, under the same allowance.
 
-A decoder a `watch` still lists follows the watch's `on_restart`. Under `release`, the default, the restarted job is the operator's, noted `released`: the watch never stops it, so it runs until the operator stops it. Under `keep` it stays the watch's, noted `kept_by`, and the watch can stop it. Under `refuse` the restart is refused as `job <id> is listed by watch <watch id> (on_restart: refuse): restart the watch, or start a new job`: report that.
+A decoder a `watch` still lists follows the watch's `on_restart`. Under `release`, the default, the restarted job is the operator's, noted `released`: the watch never stops it, so it runs until the operator stops it. The jobs attached to a released decoder go with it, noted the same. A job attached to a decoder that stays the watch's is released alone, and still ends when the watch stops that decoder as `lost`. Under `keep` it stays the watch's, noted `kept_by`, and the watch can stop it. Under `refuse` the restart is refused as `job <id> is listed by watch <watch id> (on_restart: refuse): restart the watch, or start a new job`: report that.
 
 ### jobs_stop
 
