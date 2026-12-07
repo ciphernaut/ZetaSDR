@@ -1271,6 +1271,9 @@ pub struct AskArgs {
     /// (`signature_accept`, `signature_reject`, `signature_retract`, `signature_delete`)
     #[arg(long)]
     pub allow_signatures: bool,
+    /// Let the agent change which handler runs a mode (`handler_policy_set`)
+    #[arg(long)]
+    pub allow_handler_policy: bool,
     /// The radio a request that names none uses (the default radio); the policy then
     /// defaults to `focus`
     #[arg(long, env = "ZETA_RADIO", value_name = "ID")]

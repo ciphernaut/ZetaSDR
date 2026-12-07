@@ -138,6 +138,7 @@ pub fn allow_of(args: &AskArgs) -> Allow {
         replace: args.allow_replace,
         delete_captures: args.allow_delete,
         accept_signatures: args.allow_signatures,
+        handler_policy: args.allow_handler_policy,
     }
 }
 
@@ -320,6 +321,13 @@ mod tests {
             allow(&["--allow-signatures"]),
             Allow {
                 accept_signatures: true,
+                ..Allow::default()
+            }
+        );
+        assert_eq!(
+            allow(&["--allow-handler-policy"]),
+            Allow {
+                handler_policy: true,
                 ..Allow::default()
             }
         );

@@ -379,6 +379,7 @@ async fn job_stop_is_applied_when_stops_are_allowed() {
         replace: false,
         delete_captures: false,
         accept_signatures: false,
+        handler_policy: false,
     };
     let agent = Agent::new(llm(&fake), &exec, c);
     let t = agent.run("stop it").await.unwrap();
@@ -444,6 +445,7 @@ fn jobs_stop_needs_stops_allowed() {
         replace: false,
         delete_captures: false,
         accept_signatures: false,
+        handler_policy: false,
     };
     assert!(gate(&op, allowed).is_none());
 }
@@ -912,6 +914,75 @@ async fn capture_delete_needs_delete_captures_allowed() {
     assert_eq!(applied_ops(&exec), ["source_list", "capture_delete"]);
 }
 
+#[tokio::test]
+async fn handler_policy_set_needs_handler_policy_allowed() {
+    let set = json!({"mode": "adsb", "order": ["builtin"]});
+    let first = fake(vec![
+        tool_call_response(&[("handler_policy_set", set.clone())]),
+        text_response("done", "stop"),
+    ])
+    .await;
+    let exec = RecordingExecutor::new(vec![]);
+    let agent = Agent::new(llm(&first), &exec, cfg());
+    let t = agent.run("prefer the built-in decoder").await.unwrap();
+    assert_eq!(*exec.calls.lock().unwrap(), [pre_read()]);
+    let r = &t.calls[0].result;
+    assert_eq!(r["error"], "not_allowed");
+    assert_eq!(r["field"], "op");
+    assert_eq!(r["op"], "handler_policy_set");
+    assert!(
+        r["message"]
+            .as_str()
+            .unwrap()
+            .contains("allowing handler policy"),
+        "{r}"
+    );
+
+    let second = fake(vec![
+        tool_call_response(&[("handler_policy_set", set)]),
+        tool_call_response(&[("handler_policy_get", json!({}))]),
+        text_response("done", "stop"),
+    ])
+    .await;
+    let exec = RecordingExecutor::new(vec![]);
+    let mut c = cfg();
+    c.allow = Allow {
+        handler_policy: true,
+        ..Allow::default()
+    };
+    let agent = Agent::new(llm(&second), &exec, c);
+    agent.run("prefer the built-in decoder").await.unwrap();
+    assert_eq!(
+        applied_ops(&exec),
+        ["source_list", "handler_policy_set", "handler_policy_get"]
+    );
+}
+
+#[test]
+fn gate_covers_handler_policy_set_only_under_its_own_allowance() {
+    let set = json!({"op": "handler_policy_set", "mode": "adsb", "order": ["builtin"]});
+    let refused = gate(&set, Allow::default()).expect("handler_policy_set refused");
+    assert_eq!(refused["error"], "not_allowed", "{refused}");
+    assert_eq!(refused["op"], "handler_policy_set", "{refused}");
+    // No other allowance unlocks it.
+    let others = Allow {
+        stop_jobs: true,
+        replace: true,
+        delete_captures: true,
+        accept_signatures: true,
+        handler_policy: false,
+    };
+    assert!(gate(&set, others).is_some());
+    let allowed = Allow {
+        handler_policy: true,
+        ..Allow::default()
+    };
+    assert!(gate(&set, allowed).is_none());
+    // Allowing it allows nothing else, and reading the policy is always open.
+    assert!(gate(&json!({"op": "job_stop", "job": "J1"}), allowed).is_some());
+    assert!(gate(&json!({"op": "handler_policy_get"}), Allow::default()).is_none());
+}
+
 #[test]
 fn gate_covers_every_delete_taking_op() {
     assert!(
@@ -932,6 +1003,7 @@ fn gate_covers_every_delete_taking_op() {
         replace: true,
         delete_captures: false,
         accept_signatures: false,
+        handler_policy: false,
     };
     assert!(gate(&json!({"op": "capture_delete", "capture": "a"}), stops).is_some());
     // An unpin makes a capture prunable: gated as a delete. A pin only keeps data.
@@ -1076,6 +1148,7 @@ async fn view_set_is_not_gated_by_the_allowance() {
         replace: false,
         delete_captures: false,
         accept_signatures: false,
+        handler_policy: false,
     };
     let agent = Agent::new(llm(&fake), RecordingExecutor::new(vec![]), c);
     let t = agent.run("switch to the console theme").await.unwrap();

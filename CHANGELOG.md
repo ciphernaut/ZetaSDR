@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The node's own agent may change the handler ranking (`handler_policy_set`) only under a new
+  allowance, `allow.handler_policy` (`zeta ask --allow-handler-policy`), off by default. Reading the
+  policy stays open, and the operator's own `handler_policy_set` is unchanged.
 - `modes_reload` (`zeta modes reload`, with `--node` for a serving node) reads the mode rows and
   handler files again and probes their programs again, with no restart. It answers the rows
   added, removed and changed, and each row and handler whose state moved. Running jobs are not
