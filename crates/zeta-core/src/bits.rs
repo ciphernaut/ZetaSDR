@@ -536,6 +536,7 @@ mod tests {
             pinned: false,
             written_ns: 0,
             trial: false,
+            trial_pin: true,
             training: None,
         }
     }

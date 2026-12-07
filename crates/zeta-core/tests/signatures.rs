@@ -432,6 +432,41 @@ async fn a_retracted_record_survives_a_restart_and_an_older_record_loads() {
     assert_eq!(node.signatures().get(&retracted.id), Some(retracted));
 }
 
+/// A trial slice a `choose` holds pinned, with the test link's features.
+fn held_slice(node: &Node, set: &str) -> CaptureRecord {
+    let iq = fsk_iq();
+    let held = node.bursts().reserve_trial(iq.len() as u64 * 8).unwrap();
+    let f = serde_json::to_value(features()).unwrap();
+    let trial = NewCapture {
+        trial: true,
+        ..new_capture(set, f)
+    };
+    node.bursts().write_trial(trial, &iq, held).unwrap()
+}
+
+#[tokio::test]
+async fn an_accepted_trial_slice_stays_pinned_across_a_start_and_a_crashed_trials_does_not() {
+    let dir = tempfile::tempdir().unwrap();
+    let (accepted, left) = {
+        let node = open(dir.path()).await;
+        let accepted = held_slice(&node, "01TRIAL");
+        let left = held_slice(&node, "01LEFT");
+        let first = propose(&node, &accepted.id, None).await.unwrap();
+        decided(
+            &node,
+            Op::SignatureAccept {
+                id: first.id,
+                name: None,
+            },
+        )
+        .await
+        .unwrap();
+        (accepted.id, left.id)
+    };
+    let node = open(dir.path()).await;
+    assert_eq!(pinned(&node, &[accepted, left]), [true, false]);
+}
+
 #[tokio::test]
 async fn the_store_reloads_its_records() {
     let dir = tempfile::tempdir().unwrap();

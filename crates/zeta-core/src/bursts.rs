@@ -100,6 +100,11 @@ pub struct CaptureRecord {
     /// operator's budget.
     #[serde(default)]
     pub trial: bool,
+    /// For a trial slice: its pin is its `choose`'s own, which does not survive a restart.
+    /// A pin an accept or the operator places on the slice clears it, and that pin does.
+    /// True in an index older than the field, which unpinned every trial slice.
+    #[serde(default = "yes")]
+    pub trial_pin: bool,
     /// What a settled `choose` trial slice keeps: each source's guess and the answer
     /// ([`BurstStore::annotate`]); `null` for any other capture.
     #[serde(default)]
@@ -115,6 +120,10 @@ impl CaptureRecord {
             self.start_ns
         }
     }
+}
+
+fn yes() -> bool {
+    true
 }
 
 fn empty_array() -> Value {
@@ -213,7 +222,7 @@ impl BurstStore {
     /// meta has no such record (one written before the record existed) rebuilds
     /// unpinned, so the open warns once and its first [`BurstStore::expire`] removes
     /// nothing. A good index corrects a missing or disagreeing record from itself (a
-    /// trial's record is always false). Nothing else is expired here: the node calls
+    /// choose-held trial slice's record is false). Nothing else is expired here: the node calls
     /// [`BurstStore::expire`] once it is open, and its owner [`BurstStore::unpin_trials`].
     pub fn open(state_dir: &Path, policy: BurstPolicy) -> std::io::Result<Arc<Self>> {
         let dir = state_dir.join(BURSTS_DIR);
@@ -345,9 +354,10 @@ impl BurstStore {
         })
     }
 
-    /// Unpin every pinned trial slice and rewrite the index: a trial's pin is its running
-    /// `choose`'s, and none survives a restart, so a slice left pinned by a crash would
-    /// hold trial quota for good. For the node that owns the state directory, at its start
+    /// Unpin every trial slice pinned by a `choose` and rewrite the index: that pin is
+    /// its running `choose`'s, and none survives a restart, so a slice left pinned by a
+    /// crash would hold trial quota for good. A pin an accept or the operator placed on a
+    /// trial slice ([`CaptureRecord::trial_pin`] cleared) stays. For the node that owns the state directory, at its start
     /// only: a one-shot beside a running `serve` would unpin the slices serve's chooses hold
     /// and write serve's index. How many were unpinned; a failed write keeps them pinned.
     pub fn unpin_trials(&self) -> std::io::Result<usize> {
@@ -356,7 +366,7 @@ impl BurstStore {
         }
         let mut index = self.index.lock().unwrap();
         let stale: Vec<usize> = (0..index.len())
-            .filter(|&i| index[i].trial && index[i].pinned)
+            .filter(|&i| index[i].trial && index[i].pinned && index[i].trial_pin)
             .collect();
         if stale.is_empty() {
             return Ok(0);
@@ -486,6 +496,7 @@ impl BurstStore {
             pinned: reservation.is_some(),
             written_ns: now_ns(),
             trial: rec.trial,
+            trial_pin: true,
             training: None,
         };
         let mut index = self.index.lock().unwrap();
@@ -544,7 +555,9 @@ impl BurstStore {
         Ok(rec)
     }
 
-    /// Pin the capture `id`: it is never expired nor deleted from then on.
+    /// Pin the capture `id`: it is never expired nor deleted from then on. On a trial
+    /// slice its `choose` holds, the pin is claimed: it outlives the `choose`'s release
+    /// ([`unpin_trial`](Self::unpin_trial)) and a restart.
     pub fn pin(&self, id: &str) -> Result<(), StoreError> {
         if self.read_only {
             return Err(StoreError::Io(read_only_error().to_string()));
@@ -554,23 +567,20 @@ impl BurstStore {
             .iter_mut()
             .find(|r| r.id == id)
             .ok_or_else(|| StoreError::Unknown(id.into()))?;
-        if rec.pinned {
+        if pin_record(rec) {
             return Ok(());
         }
         let meta_path = rec.meta_path.clone();
-        let recorded = !rec.trial;
-        if recorded {
-            write_meta_annotation(&meta_path, PIN_KEY, Some(&Value::Bool(true)))
-                .map_err(|e| StoreError::Io(e.to_string()))?;
-        }
+        write_meta_annotation(&meta_path, PIN_KEY, Some(&Value::Bool(true)))
+            .map_err(|e| StoreError::Io(e.to_string()))?;
+        let before = (rec.pinned, rec.trial_pin);
         rec.pinned = true;
+        rec.trial_pin = false;
         self.persist(&index).map_err(|e| {
             if let Some(r) = index.iter_mut().find(|r| r.id == id) {
-                r.pinned = false;
+                (r.pinned, r.trial_pin) = before;
             }
-            if recorded {
-                let _ = write_meta_annotation(&meta_path, PIN_KEY, Some(&Value::Bool(false)));
-            }
+            let _ = write_meta_annotation(&meta_path, PIN_KEY, Some(&Value::Bool(false)));
             StoreError::Io(e.to_string())
         })
     }
@@ -605,6 +615,16 @@ impl BurstStore {
     /// Unpin the capture `id` ([`pin`](Self::pin) undone): expiry and delete may take it
     /// again.
     pub fn unpin(&self, id: &str) -> Result<(), StoreError> {
+        self.unpin_if(id, false)
+    }
+
+    /// A `choose` letting go of its trial slice: unpinned unless an accept or the operator
+    /// has pinned it since ([`pin`](Self::pin)), when the pin stays.
+    pub fn unpin_trial(&self, id: &str) -> Result<(), StoreError> {
+        self.unpin_if(id, true)
+    }
+
+    fn unpin_if(&self, id: &str, only_trials: bool) -> Result<(), StoreError> {
         if self.read_only {
             return Err(StoreError::Io(read_only_error().to_string()));
         }
@@ -613,19 +633,22 @@ impl BurstStore {
             .iter_mut()
             .find(|r| r.id == id)
             .ok_or_else(|| StoreError::Unknown(id.into()))?;
-        if !rec.pinned {
+        if !rec.pinned || (only_trials && !(rec.trial && rec.trial_pin)) {
             return Ok(());
         }
         let meta_path = rec.meta_path.clone();
-        let was_recorded = !rec.trial;
+        let was_recorded = pin_record(rec);
         if was_recorded {
             write_meta_annotation(&meta_path, PIN_KEY, Some(&Value::Bool(false)))
                 .map_err(|e| StoreError::Io(e.to_string()))?;
         }
+        let before = rec.trial_pin;
         rec.pinned = false;
+        rec.trial_pin = true;
         self.persist(&index).map_err(|e| {
             if let Some(r) = index.iter_mut().find(|r| r.id == id) {
                 r.pinned = true;
+                r.trial_pin = before;
             }
             if was_recorded {
                 let _ = write_meta_annotation(&meta_path, PIN_KEY, Some(&Value::Bool(true)));
@@ -823,10 +846,10 @@ fn meta_pin(path: &Path) -> Option<bool> {
         .and_then(|j| j["annotations"][0][PIN_KEY].as_bool())
 }
 
-/// What a capture's pin record holds: its pin, except that a trial slice's pin is its
-/// `choose`'s and does not survive a restart, so a trial's record is always false.
+/// What a capture's pin record holds: its pin, except that a trial slice's pin held by
+/// its `choose` does not survive a restart, so that record is false.
 fn pin_record(r: &CaptureRecord) -> bool {
-    r.pinned && !r.trial
+    r.pinned && !(r.trial && r.trial_pin)
 }
 
 /// Set (or, with `None`, remove) `key` in the first annotation of the
@@ -918,6 +941,8 @@ fn record_from_meta(meta_path: &Path) -> Option<(CaptureRecord, bool)> {
             pinned: pin.unwrap_or(false),
             written_ns,
             trial: ann["zeta:trial"].as_bool().unwrap_or(false),
+            // A trial slice whose meta records a pin was pinned by someone else.
+            trial_pin: !(ann["zeta:trial"].as_bool().unwrap_or(false) && pin == Some(true)),
             training: Some(ann["zeta:training"].clone()).filter(|v| !v.is_null()),
         },
         pin.is_some(),
@@ -1143,6 +1168,85 @@ mod tests {
         assert!(index.is_file());
     }
 
+    /// A trial slice stored pinned, as a `choose` holds it.
+    fn held_trial(s: &BurstStore, start_ns: u64) -> CaptureRecord {
+        let held = s.reserve_trial(WINDOW as u64 * 8).unwrap();
+        s.write_trial(new_capture(start_ns), &samples(), held)
+            .unwrap()
+    }
+
+    #[test]
+    fn a_pin_placed_on_a_trial_slice_survives_the_start_and_a_choose_pin_does_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = store(dir.path(), u64::MAX);
+        let kept = held_trial(&s, t(0));
+        let claimed = held_trial(&s, t(1));
+        // An accept or the operator pins a slice a choose still holds: it is theirs too.
+        s.pin(&kept.id).unwrap();
+        s.pin(&claimed.id).unwrap();
+        drop(s);
+
+        let s = store(dir.path(), u64::MAX);
+        assert_eq!(s.unpin_trials().unwrap(), 0);
+        assert!(s.get(&kept.id).unwrap().pinned);
+        assert!(s.get(&claimed.id).unwrap().pinned);
+        drop(s);
+
+        // The pin survives an index rebuilt from the metas as well.
+        std::fs::remove_file(dir.path().join(BURSTS_DIR).join(INDEX_FILE)).unwrap();
+        let s = store(dir.path(), u64::MAX);
+        assert!(s.get(&kept.id).unwrap().pinned && s.get(&claimed.id).unwrap().pinned);
+    }
+
+    #[test]
+    fn a_choose_ending_leaves_a_pin_an_accept_placed_on_its_slice() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = store(dir.path(), u64::MAX);
+        let claimed = held_trial(&s, t(0));
+        let own = held_trial(&s, t(1));
+        s.pin(&claimed.id).unwrap();
+        s.unpin_trial(&claimed.id).unwrap();
+        s.unpin_trial(&own.id).unwrap();
+        assert!(s.get(&claimed.id).unwrap().pinned);
+        assert!(!s.get(&own.id).unwrap().pinned);
+        // The operator's unpin still takes it.
+        s.unpin(&claimed.id).unwrap();
+        assert!(!s.get(&claimed.id).unwrap().pinned);
+    }
+
+    #[test]
+    fn a_trial_slice_left_pinned_by_a_crash_is_unpinned_at_the_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = store(dir.path(), u64::MAX);
+        let left = held_trial(&s, t(0));
+        let other = held_trial(&s, t(1));
+        s.pin(&other.id).unwrap();
+        assert!(left.pinned);
+        drop(s);
+        let s = store(dir.path(), u64::MAX);
+        assert_eq!(s.unpin_trials().unwrap(), 1);
+        assert!(!s.get(&left.id).unwrap().pinned);
+        assert!(s.get(&other.id).unwrap().pinned);
+    }
+
+    #[test]
+    fn an_index_from_before_the_field_reads_a_trial_pin_as_the_trials_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = store(dir.path(), u64::MAX);
+        let left = held_trial(&s, t(0));
+        drop(s);
+        // An older binary's index has no such field.
+        let index = dir.path().join(BURSTS_DIR).join(INDEX_FILE);
+        let mut json: Value = serde_json::from_slice(&std::fs::read(&index).unwrap()).unwrap();
+        for r in json.as_array_mut().unwrap() {
+            r.as_object_mut().unwrap().remove("trial_pin");
+        }
+        std::fs::write(&index, serde_json::to_vec(&json).unwrap()).unwrap();
+        let s = store(dir.path(), u64::MAX);
+        assert!(s.get(&left.id).unwrap().pinned);
+        assert_eq!(s.unpin_trials().unwrap(), 1);
+        assert!(!s.get(&left.id).unwrap().pinned);
+    }
     #[test]
     fn a_read_only_open_keeps_a_record_whose_files_are_gone_in_the_index() {
         let dir = tempfile::tempdir().unwrap();
@@ -1887,19 +1991,20 @@ mod tests {
     }
 
     #[test]
-    fn a_trial_capture_records_no_pin() {
+    fn a_trial_capture_records_a_pin_only_when_it_is_not_the_choose() {
         let dir = tempfile::tempdir().unwrap();
         let s = store(dir.path(), u64::MAX);
-        let mut n = new_capture(t(0));
-        n.trial = true;
-        let a = s.write(n, &samples()).unwrap();
-        s.pin(&a.id).unwrap();
+        let a = held_trial(&s, t(0));
+        // The choose's pin is not recorded.
         assert_eq!(meta_pin(&a.meta_path), Some(false));
+        // An accept's or the operator's is, and the reconcile at open agrees.
+        s.pin(&a.id).unwrap();
+        assert_eq!(meta_pin(&a.meta_path), Some(true));
         s.unpin(&a.id).unwrap();
+        assert_eq!(meta_pin(&a.meta_path), Some(false));
         s.pin(&a.id).unwrap();
         drop(s);
-        // The reconcile agrees with pin and unpin: a trial's record stays false.
         drop(tight(dir.path()));
-        assert_eq!(meta_pin(&a.meta_path), Some(false));
+        assert_eq!(meta_pin(&a.meta_path), Some(true));
     }
 }
