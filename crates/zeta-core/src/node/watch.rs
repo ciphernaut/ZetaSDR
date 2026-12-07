@@ -1892,17 +1892,17 @@ impl Inner {
     /// a released decoder that went with it.
     fn released_event(&self, r: &Run, d: &Decoding, job: &JobId, riders: &[JobId]) {
         let (with, whose) = match riders {
-            [] => (String::new(), "it is theirs now"),
+            [] => (String::new(), "it is no longer the watch's"),
             _ => {
                 let ids: Vec<&str> = riders.iter().map(|j| j.0.as_str()).collect();
                 (
                     format!(" with job {}", ids.join(",")),
-                    "they are theirs now",
+                    "they are no longer the watch's",
                 )
             }
         };
         let summary = format!(
-            "released job {} ({} at {}){with}: restarted by the operator, {whose}",
+            "released job {} ({} at {}){with}: restarted (job_restart), {whose}",
             job.0,
             d.mode,
             d.signal.mhz()
@@ -3526,9 +3526,10 @@ impl Inner {
                 entry = serde_json::from_value::<Decoding>(d).ok();
                 continue;
             }
-            match &mut d["attached"] {
-                serde_json::Value::Array(a) => a.retain(|j| *j != job),
-                a if *a == job => *a = serde_json::Value::Array(Vec::new()),
+            // `get_mut`, not indexing: an entry with no `attached` key is left without one.
+            match d.get_mut("attached") {
+                Some(serde_json::Value::Array(a)) => a.retain(|j| *j != job),
+                Some(a) if *a == job => *a = serde_json::Value::Array(Vec::new()),
                 _ => {}
             }
             kept.push(d);
