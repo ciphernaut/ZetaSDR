@@ -468,6 +468,13 @@ fn variant_name_matches_the_serialised_tag() {
             features: None,
             choice: None,
         },
+        OpResult::ModesReloaded(zeta_core::modes::ModesReloaded {
+            added: vec![],
+            removed: vec![],
+            changed: vec![],
+            states: vec![],
+            report: vec![],
+        }),
         OpResult::Ok,
         OpResult::Schema(serde_json::json!({})),
     ];

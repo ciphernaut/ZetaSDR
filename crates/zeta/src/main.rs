@@ -144,8 +144,16 @@ async fn main() -> ExitCode {
         ))
         && let Some(pid) = serve_lock::owner(&state_dir)
     {
+        // A one-shot's reload would read only its own rows: the serving node's are reached
+        // through it.
+        let how = match cli.command {
+            cli::Command::Modes(cli::ModesCmd::Reload) => {
+                ": reload its modes with --node URL --secret SECRET"
+            }
+            _ => "",
+        };
         let e = OpError::Other {
-            message: format!("zeta serve (pid {pid}) owns this state dir"),
+            message: format!("zeta serve (pid {pid}) owns this state dir{how}"),
         };
         return print(serde_json::to_string_pretty(&e), 2);
     }

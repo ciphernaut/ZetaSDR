@@ -13,7 +13,7 @@ use zeta_core::bursts::BurstPolicy;
 use zeta_core::classify::StubClassifier;
 use zeta_core::host::{AvPolicy, AvRecord, HostProbe};
 use zeta_core::knowledge::StaticKnowledge;
-use zeta_core::modes::{Install, ModeRegistry, ModeState};
+use zeta_core::modes::ModeRegistry;
 use zeta_core::node::{Node, NodeConfig};
 use zeta_core::packet_capture::PacketCaptureStage;
 use zeta_core::port::Port;
@@ -99,143 +99,19 @@ pub fn registry_with(
     registry
 }
 
-/// What a row loses without an optional handler, in its `missing` line and the handler
-/// report: the optional handlers are the voice rows' vocoders.
-const OPTIONAL_LOSS: &str = "voice silent";
-
-/// One distinct `programs` list the rows name: where to get it, and the rows that need
-/// it and those that run without it.
-struct HandlerGroup {
-    programs: Vec<String>,
-    install: Install,
-    required: Vec<String>,
-    optional: Vec<String>,
-}
-
-/// What the probe found for one list: its path, or the lines a missing one gives (the
-/// unavailable rows' reason, the optional rows' `missing` line).
-enum Probed {
-    Found(PathBuf),
-    Missing { reason: String, line: String },
-}
-
-/// Find the handlers of every row that needs programs on the host (a program row's
-/// program, a graph row's `handlers`:
-/// [`handler_blocks`](zeta_core::modes::Decoder::handler_blocks)), one probe per
-/// distinct `programs` list (rows in id order), and record each row in `modes`
-/// (`set_program`, then `set_missing`): every required handler found, the row is ready
-/// with its first handler's path (`None` when that one is optional and missing); a
-/// required one missing, it is unavailable with that list's report line as its reason.
-/// Each optional handler missing adds `<programs[0]>: missing (<hint>; <url>) — voice
-/// silent` to the row's `missing`. The lookup honours `ZETA_HANDLER_<PROGRAM>` (and
-/// `ZETA_DUMP1090` for dump1090), an override naming no executable file being missing.
-/// Returns the handler report, one line per list (spec 5.3): `zeta: handlers:
-/// <programs[0]>: found <path> (<version>)`, or when it is missing `zeta: handlers:
-/// <programs[0]>: missing (<hint>; <url>) — modes: <ids>` for the rows that need it and
-/// `zeta: handlers: <programs[0]>: missing (<hint>; <url>) — voice silent: <ids>` for
-/// those that run without it. The hint is [`Install::hint`] (`bash <script>`, else the
-/// first package), left out (with its `; `) when the row names neither. A program row
-/// whose block names a least version (`decoder.version`) is not among them: it is probed
-/// on its own, its program run once to ask that version
-/// ([`zeta_core::modes::handlers::probe_row_versions`]: `found <path> (version <v>)`, or
-/// unavailable when too old or its version cannot be read). Then each handler file's
-/// program, one line per file ([`zeta_core::modes::handlers::probe_handler_files`]:
-/// looked up, and run only to ask the version a file's `version` block names).
+/// The probe a start runs ([`zeta_core::modes::handlers::probe_programs`]: each row's
+/// programs looked up and asked their version text, then each program row's least version
+/// and each handler file's program), on a blocking thread, off the runtime's workers, as a
+/// `modes_reload` runs it. Returns the handler report, one line per program list.
 pub async fn probe_handlers(modes: &mut ModeRegistry) -> Vec<String> {
-    let mut groups: Vec<HandlerGroup> = Vec::new();
-    // Each row with its lists in order (as indices into `groups`), and whether it runs
-    // without each.
-    let mut rows: Vec<(String, Vec<(usize, bool)>)> = Vec::new();
-    for m in modes.all().iter().filter(|m| m.state != ModeState::Broken) {
-        let blocks = m.row.handler_blocks();
-        if blocks.is_empty() || zeta_core::modes::handlers::row_version(&m.row).is_some() {
-            continue;
-        }
-        let id = m.row.id.0.clone();
-        let mut lists = Vec::new();
-        for b in &blocks {
-            let i = match groups.iter().position(|g| g.programs == b.programs) {
-                Some(i) => i,
-                None => {
-                    groups.push(HandlerGroup {
-                        programs: b.programs.to_vec(),
-                        install: b.install.clone(),
-                        required: vec![],
-                        optional: vec![],
-                    });
-                    groups.len() - 1
-                }
-            };
-            lists.push((i, b.optional));
-            let g = &mut groups[i];
-            let ids = match b.optional {
-                true => &mut g.optional,
-                false => &mut g.required,
-            };
-            if !ids.contains(&id) {
-                ids.push(id.clone());
-            }
-        }
-        rows.push((id, lists));
-    }
-    let mut lines = Vec::new();
-    // Each list's answer, in `groups`' order.
-    let mut found: Vec<Probed> = Vec::new();
-    for g in groups {
-        let first = g.programs.first().cloned().unwrap_or_default();
-        let answer = match zeta_ext::proc::find_handler(&g.programs) {
-            Some(path) => {
-                let version = zeta_ext::proc::handler_version(&path).await;
-                let version = if version.is_empty() {
-                    "version unknown".to_string()
-                } else {
-                    version
-                };
-                lines.push(format!(
-                    "zeta: handlers: {first}: found {} ({version})",
-                    path.display()
-                ));
-                Probed::Found(path)
-            }
-            None => {
-                let hint = g
-                    .install
-                    .hint()
-                    .map(|h| format!("{h}; "))
-                    .unwrap_or_default();
-                let what = format!("{first}: missing ({hint}{})", g.install.url);
-                let reason = format!("{what} — modes: {}", g.required.join(", "));
-                let line = format!("{what} — {OPTIONAL_LOSS}");
-                if !g.required.is_empty() {
-                    lines.push(format!("zeta: handlers: {reason}"));
-                }
-                if !g.optional.is_empty() {
-                    lines.push(format!("zeta: handlers: {line}: {}", g.optional.join(", ")));
-                }
-                Probed::Missing { reason, line }
-            }
-        };
-        found.push(answer);
-    }
-    for (id, lists) in rows {
-        let answers: Vec<(&Probed, bool)> = lists.iter().map(|&(i, o)| (&found[i], o)).collect();
-        let reason = answers.iter().find_map(|(a, optional)| match a {
-            Probed::Missing { reason, .. } if !optional => Some(reason.clone()),
-            _ => None,
-        });
-        let first = match (reason.is_none(), answers.first()) {
-            (true, Some((Probed::Found(p), _))) => Some(p.clone()),
-            _ => None,
-        };
-        modes.set_program(&id, first, reason);
-        for (a, optional) in answers {
-            if let (Probed::Missing { line, .. }, true) = (a, optional) {
-                modes.set_missing(&id, line.clone());
-            }
-        }
-    }
-    lines.extend(zeta_core::modes::handlers::probe_row_versions(modes));
-    lines.extend(zeta_core::modes::handlers::probe_handler_files(modes));
+    let mut taken = std::mem::take(modes);
+    let (back, lines) = tokio::task::spawn_blocking(move || {
+        let lines = zeta_core::modes::handlers::probe_programs(&mut taken);
+        (taken, lines)
+    })
+    .await
+    .expect("the handler probe panicked");
+    *modes = back;
     lines
 }
 
@@ -911,6 +787,7 @@ mod meminfo_tests {
 mod tests {
     use super::*;
     use zeta_core::graph::validate;
+    use zeta_core::modes::ModeState;
     use zeta_core::ops::{AUDIO_RATE_HZ, AttachTo, JobKind, OpError, schema};
     use zeta_core::port::Tuning;
     use zeta_core::types::Hz;

@@ -58,9 +58,9 @@ lists the health figures in `source list`, such as `overflows` and `transport_dr
 
 | Message | Meaning | What to do |
 |---|---|---|
-| `zeta: handlers: <program>: missing (apt install <pkg>; <url>) — modes: <ids>` | A mode's external program is not installed. The modes it names are `unavailable`. | Install the program, then restart the node. [Install a node](install.md#add-the-optional-parts) gives more. |
+| `zeta: handlers: <program>: missing (apt install <pkg>; <url>) — modes: <ids>` | A mode's external program is not installed. The modes it names are `unavailable`. | Install the program, then run `zeta modes reload` (with `--node` against a serving node). [Install a node](install.md#add-the-optional-parts) gives more. |
 | `zeta: handlers: <program>: found <path> (<version>)` | The program is installed | Nothing. |
-| `<program> <version> is older than <least> (...)` | The program is older than the mode needs, so the mode is `unavailable` | Install the newer version the line names, then restart. |
+| `<program> <version> is older than <least> (...)` | The program is older than the mode needs, so the mode is `unavailable` | Install the newer version the line names, then run `zeta modes reload`. |
 | `zeta: mode <id> (<file>): <field>: <error>` | A mode row in that file is broken, often your own in `--modes-dir` | Fix the field. `zeta modes list --state broken` lists the broken rows. |
 | `mode <id> is <state>: <reason>` | `job_start` named a mode that cannot run now | Act on the reason: install its program, or fix its row. |
 | `no decoder of its own, and no handler for it is ready` | The mode runs only through a handler file's program, and none is installed | Install the program the mode's `reason` names, such as `onair-rx`. |

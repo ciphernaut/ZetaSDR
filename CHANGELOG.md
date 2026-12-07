@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `modes_reload` (`zeta modes reload`, with `--node` for a serving node) reads the mode rows and
+  handler files again and probes their programs again, with no restart. It answers the rows
+  added, removed and changed, and each row and handler whose state moved. Running jobs are not
+  touched. A one-shot beside a running `serve` is refused.
 - `--bursts-dir PATH` (env `ZETA_BURSTS_DIR`) keeps the samples of unpinned stored captures and
   trial slices in `PATH`, such as a tmpfs, off the state directory's disk (`PATH` must be outside
   the state directory). The index and the metas

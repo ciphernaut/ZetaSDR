@@ -22,6 +22,7 @@ pub mod derive;
 pub mod handler_file;
 pub mod handlers;
 pub mod policy;
+pub mod reload;
 mod row;
 pub mod score;
 pub mod summary;
@@ -51,6 +52,7 @@ pub use row::{
 pub(crate) use row::{FRAME_DECODE_STAGE, require_all};
 
 pub use handler_file::{BUILTIN, HandlerBlockSpec, HandlerEntry, HandlerFile, NO_DECODER};
+pub use reload::{ModeStateChange, ModesReloaded};
 
 /// The reason of the stand-in own handler of a row with no decoder of its own.
 pub const STAND_IN_REASON: &str = "the row has no decoder of its own";

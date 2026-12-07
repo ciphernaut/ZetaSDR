@@ -1038,6 +1038,10 @@ pub enum ModesCmd {
         /// The mode id (from `modes list`)
         id: String,
     },
+    /// Read the mode rows and handler files again and look up their programs again, with
+    /// no restart: with --node the serving node's (a one-shot beside a running serve is
+    /// refused)
+    Reload,
     /// Run each mode's test on a node over a synthesised capture (local only)
     Check {
         /// Only this mode (from `modes list`)
@@ -2084,8 +2088,9 @@ impl From<SelectionArgs> for Selection {
 }
 
 impl Command {
-    /// Whether the subcommand changes persisted state or a source's tuning;
-    /// these are refused while `zeta serve` owns the state directory.
+    /// Whether the subcommand changes persisted state or a source's tuning, or is meant
+    /// for the serving node (`modes reload`); these are refused while `zeta serve` owns
+    /// the state directory.
     pub fn mutates(&self) -> bool {
         matches!(
             self,
@@ -2111,6 +2116,8 @@ impl Command {
                 | Command::Bits(BitsCmd::Start { .. })
                 | Command::Station(StationCmd::Set { .. } | StationCmd::Clear)
                 | Command::Handlers(HandlersCmd::Policy(HandlerPolicyCmd::Set { .. }))
+                // It is the serving node's rows that want reading again.
+                | Command::Modes(ModesCmd::Reload)
                 | Command::Choice(ChoiceCmd::Policy(ChoicePolicyCmd::Set { .. }))
                 | Command::Capture(CaptureCmd::Delete { .. } | CaptureCmd::Decode { .. })
                 | Command::Packets(PacketsCmd::Delete { .. })
@@ -2507,6 +2514,7 @@ impl Command {
                 role,
             },
             Command::Modes(ModesCmd::Show { id }) => Op::ModesShow { id },
+            Command::Modes(ModesCmd::Reload) => Op::ModesReload {},
             Command::Choice(ChoiceCmd::Policy(ChoicePolicyCmd::Get)) => Op::ChoicePolicyGet {},
             Command::Choice(ChoiceCmd::Policy(ChoicePolicyCmd::Set { file, lease })) => {
                 use zeta_core::choice_policy::LeaseSetting;

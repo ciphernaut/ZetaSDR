@@ -80,7 +80,7 @@ Each part is separate. Add only the ones you need.
 | SoapySDR | Local radios, such as a HackRF or a USRP | Install `libsoapysdr-dev` and your device's SoapySDR module, then build with `RUSTFLAGS="--cfg soapy"`. [Attach a radio](attach-a-radio.md#a-soapysdr-radio) gives the commands. |
 | Speech | Transcripts of voice channels | Run a speech daemon or a Whisper server beside the node. [Speech backends](../reference/speech-backends.md) gives the choices. |
 | The vocoder | P25 and DMR speech | Build `zeta-mbe` with `bash tools/install-vocoders.sh`. [Build the vocoder](build-the-vocoder.md) says what it needs. |
-| External decoders | Modes that run another program, such as dump1090 for ADS-B | Install the program the node names, then restart the node. See below. |
+| External decoders | Modes that run another program, such as dump1090 for ADS-B | Install the program the node names, then run `zeta modes reload`. See below. |
 
 To see which external decoders are missing, list the modes that cannot run:
 
@@ -95,7 +95,8 @@ package to install where one is known:
 zeta: handlers: <program>: missing (apt install <pkg>; <url>) — modes: <ids>
 ```
 
-For example, `sudo apt install multimon-ng` makes `flex_decode` ready at the next start.
+For example, `sudo apt install multimon-ng` makes `flex_decode` ready at the next `zeta modes reload`
+(with `--node` against a serving node), or the next start.
 [handlers/README.md](../../handlers/README.md) describes the handler files that add more programs.
 
 ## Run it as a service

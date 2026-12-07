@@ -2731,7 +2731,10 @@ impl Node {
     /// expanded to. The host probe ([`Node::set_host_probe`]) is told, so trials of
     /// picture rows that changed run again in the background. The broken rows' and handler
     /// files' startup lines ([`ModeRegistry::startup_lines`]), then those probes' report
-    /// lines, for the caller to show.
+    /// lines, for the caller to show. A row new or edited since is not looked up here (a
+    /// graph row whose handler is missing then fails inside its stage, not at
+    /// `job_start`). This is the reload an accepted, retracted or superseded signature
+    /// runs; `modes_reload` probes everything again ([`Node::modes_reload`]).
     pub fn reload_modes(&self) -> Result<Vec<String>, NodeError> {
         let inner = &self.inner;
         // One reload at a time: a later one reads every file an earlier one saw.
@@ -2754,6 +2757,49 @@ impl Node {
             probe.rows_reloaded();
         }
         Ok(lines)
+    }
+
+    /// `modes_reload`: [`Node::reload_modes_probed`] on a blocking thread, off the
+    /// runtime's workers, since it runs programs.
+    pub async fn modes_reload(&self) -> Result<crate::modes::ModesReloaded, NodeError> {
+        let node = Node::handle(&self.inner);
+        tokio::task::spawn_blocking(move || node.reload_modes_probed())
+            .await
+            .map_err(|e| NodeError::Other(format!("modes reload: {e}")))
+    }
+
+    /// Read the mode rows and handler files again as `open` reads them (the embedded ones,
+    /// then `NodeConfig.modes_dir` and `NodeConfig.handlers_dir`), and probe every row's
+    /// and handler file's programs again with nothing carried over: the probe a start runs
+    /// ([`crate::modes::handlers::probe_programs`]). Then read the
+    /// checked times and put the new registry in force whole, so a reader sees the old rows
+    /// or the new ones, never a mix. A file that does not load is listed broken, as at a
+    /// start, and never fails it. Held under the lock [`Node::reload_modes`] takes, so two
+    /// reloads never interleave. Jobs already running keep the graphs they were expanded
+    /// to; the host probe is told, as `reload_modes` tells it. The answer is what changed
+    /// ([`crate::modes::ModesReloaded::between`], under the handler policy), with the
+    /// broken files' startup lines, then the probe's lines. It runs programs: call it off
+    /// the runtime's workers.
+    fn reload_modes_probed(&self) -> crate::modes::ModesReloaded {
+        let inner = &self.inner;
+        let _one = inner.reloading.lock().unwrap_or_else(|e| e.into_inner());
+        let mut modes = ModeRegistry::load_with(
+            &inner.registry,
+            inner.modes_dir.as_deref(),
+            inner.handlers_dir.as_deref(),
+        );
+        let probed = crate::modes::handlers::probe_programs(&mut modes);
+        modes.load_checked(&inner.state_dir.join(MODES_CHECKED_FILE));
+        let mut lines = modes.startup_lines();
+        lines.extend(probed);
+        let old = inner.modes();
+        let policy = inner.handler_policy.lock().unwrap().clone();
+        let answer = crate::modes::ModesReloaded::between(&old, &modes, &policy, lines);
+        inner.modes.set(Arc::new(modes));
+        if let Some(probe) = self.host_probe() {
+            probe.rows_reloaded();
+        }
+        answer
     }
 
     /// The packet store: the pcapng captures `packet_capture` jobs wrote.

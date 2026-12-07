@@ -3807,6 +3807,85 @@ fn a_handler_files_missing_program_is_one_startup_line() {
     );
 }
 
+/// `zeta modes reload`: a one-shot on a state directory no serve holds answers what its
+/// own reload changed (nothing); beside a running `serve` it is refused, saying to use
+/// `--node`; with `--node` it reloads the serving node, which then finds a program put on
+/// its `PATH` since it started, with no restart.
+#[test]
+fn modes_reload_over_node_finds_a_program_installed_since_the_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let bin = dir.path().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let v = json(
+        &zeta(dir.path(), &["modes", "reload"])
+            .env("PATH", &bin)
+            .assert()
+            .success()
+            .get_output()
+            .stdout
+            .clone(),
+    );
+    assert_eq!(v["result"], "modes_reloaded", "{v}");
+    assert_eq!(v["value"]["added"], serde_json::json!([]), "{v}");
+    assert_eq!(v["value"]["removed"], serde_json::json!([]), "{v}");
+
+    // dump1090 can only be found on this `PATH`: the overrides are set empty.
+    let path = bin.to_str().unwrap();
+    let env = [
+        ("PATH", path),
+        ("ZETA_HANDLER_DUMP1090", ""),
+        ("ZETA_DUMP1090", ""),
+    ];
+    let node = common::ServeProc::start_env(dir.path(), NODE_SECRET, &[], &env);
+    let remote = |args: &[&str]| {
+        json(
+            &common::zeta_remote(&node.url, NODE_SECRET, args)
+                .assert()
+                .success()
+                .get_output()
+                .stdout
+                .clone(),
+        )
+    };
+    let adsb = |v: &Value| {
+        v["value"]["modes"]
+            .as_array()
+            .and_then(|a| a.iter().find(|m| m["id"] == "adsb_decode"))
+            .cloned()
+            .unwrap_or_else(|| panic!("no adsb_decode in {v}"))
+    };
+    assert_eq!(adsb(&remote(&["modes", "list"]))["state"], "unavailable");
+
+    let refused = json(
+        &zeta(dir.path(), &["modes", "reload"])
+            .assert()
+            .code(2)
+            .get_output()
+            .stdout
+            .clone(),
+    );
+    let message = refused["message"].as_str().unwrap_or_default();
+    assert!(
+        message.ends_with("owns this state dir: reload its modes with --node URL --secret SECRET"),
+        "{refused}"
+    );
+
+    let program = bin.join("dump1090");
+    std::os::unix::fs::symlink(fake_dump1090(), &program).unwrap();
+    let r = remote(&["modes", "reload"]);
+    assert_eq!(r["result"], "modes_reloaded", "{r}");
+    let moved = r["value"]["states"].as_array().unwrap().iter().any(|s| {
+        s["mode"] == "adsb_decode"
+            && s["handler"].is_null()
+            && s["was"] == "unavailable"
+            && s["now"] == "ready"
+    });
+    assert!(moved, "{r}");
+    let listed = adsb(&remote(&["modes", "list"]));
+    assert_eq!(listed["state"], "ready", "{listed}");
+    assert_eq!(listed["program"], program.display().to_string(), "{listed}");
+}
+
 /// Without `c2dec` the M17 row is ready, as the P25 and DMR rows are without `zeta-mbe`:
 /// the vocoder is optional, listed in its `missing` and reported as voice silent. (An
 /// empty `PATH` holds no package manager, so the hint is the row's first entry.)

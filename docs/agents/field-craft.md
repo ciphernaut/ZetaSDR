@@ -125,7 +125,7 @@ Never invent an id. A `job_start` kind that is neither a built-in nor a row's id
 - `zeta: handlers: <program>: found <path> (<version>)`, or
 - `zeta: handlers: <program>: missing (apt install <pkg>; <url>) — modes: <ids>`.
 
-A missing handler is not an error, and zeta never fetches or builds one. To install it, run the package command from the line, such as `apt install dump1090-fa` for dump1090. Then restart the node: the row turns `ready`. Name a program outside `PATH` with `ZETA_HANDLER_<PROGRAM>`, such as `ZETA_HANDLER_DUMP1090`; `ZETA_DUMP1090` still works. Programs run with a cleared environment, as plugins do.
+A missing handler is not an error, and zeta never fetches or builds one. To install it, run the package command from the line, such as `apt install dump1090-fa` for dump1090. After installing a program or editing a row, call `modes_reload`, then read `modes_list`: the row turns `ready` with no restart. Name a program outside `PATH` with `ZETA_HANDLER_<PROGRAM>`, such as `ZETA_HANDLER_DUMP1090`; `ZETA_DUMP1090` still works. Programs run with a cleared environment, as plugins do.
 
 A graph row can list helper programs (`decoder.handlers`): programs a stage of it needs on the host. A missing one makes the row `unavailable`, as a program row's missing program does. A helper program is not a handler of the mode (next section). The row's own decoder still runs, with the program inside one of its stages.
 
@@ -155,7 +155,7 @@ The synthesised captures are these:
 
 A pass is recorded (`checked` in `modes list`) for program rows, and for graph rows with helper programs. `--handler H` checks the mode's handler `H` instead of the row's own; without an `ID`, it checks every mode that has it. A handler file's result prints and records as `<id>@<H>`, its `checked` in `modes list`'s `handlers`. Some rows miss only optional helper programs: `p25_decode` and `dmr_decode` without `zeta-mbe`, `m17_decode` without `c2dec`. Such a row runs its test without them and passes, records no `checked`, and fails only with `--strict`. The check is local only: it is refused with `--node`, and while `zeta serve` owns the state directory.
 
-**Writing a row.** Put one `*.json` file in the operator directory: `--modes-dir PATH`, default `$XDG_CONFIG_HOME/zetasdr/modes`, else `~/.config/zetasdr/modes`. The node reads it at startup. A row whose `id` matches a built-in replaces it; a new `id` adds a mode. Every field is required unless the schema marks it optional, and unknown fields are rejected. The simplest row is a copy of a built-in with a changed centre:
+**Writing a row.** Put one `*.json` file in the operator directory: `--modes-dir PATH`, default `$XDG_CONFIG_HOME/zetasdr/modes`, else `~/.config/zetasdr/modes`. The node reads it at startup and at each `modes_reload`. A row whose `id` matches a built-in replaces it; a new `id` adds a mode. Every field is required unless the schema marks it optional, and unknown fields are rejected. The simplest row is a copy of a built-in with a changed centre:
 
 1. Take `zeta modes show pocsag_decode`, and keep the whole row.
 2. Give it a new `id` and `name`.

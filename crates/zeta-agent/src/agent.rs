@@ -598,6 +598,12 @@ impl<E: Executor> Agent<E> {
 mod tests {
     use super::*;
 
+    /// A modes reload starts and stops nothing, so a run with nothing allowed may call it.
+    #[test]
+    fn a_modes_reload_needs_no_allowance() {
+        assert!(gate(&json!({"op": "modes_reload"}), Allow::default()).is_none());
+    }
+
     #[test]
     fn a_widen_is_gated_as_a_replace_is() {
         let ensure = |widen: bool| {

@@ -79,12 +79,12 @@ Every command takes these global flags:
   - It prints a line for each query: `<provider>/<id>: ok <rows> rows <ms> ms`, `<provider>/<id>: fail: <reason>` or `<provider>/<id>: skipped: <reason>`. When any was skipped, it then prints `<provider>: skipped <n> of <total> queries (<q> quiet band, <d> not runnable)`. A quiet band, with no `candidates` row to take a register id from, is no failure. A skip the check cannot run fails it, such as a `candidates` row without the id column. Last comes `<provider>: answer <ms> ms of <deadline> ms`, for one whole answer.
   - A register that does not answer prints `<provider>: unreachable: <reason>` alone, and with no register it prints `no register configured`. It exits 0 only when nothing failed.
 - `--plugin KIND=PATH`: register the program at absolute `PATH` as stage kind `KIND`, lowercase and not a built-in kind. It is probed at startup. A failed probe exits 1 naming the kind and the reason; a `hello` of a protocol other than 1 or 2 is refused. A plugin runs with a cleared environment: only `PATH`, `HOME`, `LANG`, `LC_ALL`, `LC_CTYPE`, `TERM` and `PYTHONPATH` pass through. Each `ZETA_PLUGIN_ENV_<NAME>` variable reaches it as `<NAME>`; nothing else, such as `ZETA_SECRET`, does.
-- `--modes-dir PATH`: the operator's decoder mode rows, one `*.json` file each, read after the built-in ones. The default is `$XDG_CONFIG_HOME/zetasdr/modes`, else `~/.config/zetasdr/modes`; a missing directory is no error. A row with a built-in mode's `id` replaces it. A row that does not parse or validate never stops the node. `modes list` lists it `broken`, and startup reports it as `zeta: mode <id> (<file>): <field>: <error>`. A broken file that meant to replace a built-in row leaves that row in force.
+- `--modes-dir PATH`: the operator's decoder mode rows, one `*.json` file each, read after the built-in ones, at startup and at each `modes_reload`. The default is `$XDG_CONFIG_HOME/zetasdr/modes`, else `~/.config/zetasdr/modes`; a missing directory is no error. A row with a built-in mode's `id` replaces it. A row that does not parse or validate never stops the node. `modes list` lists it `broken`, and startup reports it as `zeta: mode <id> (<file>): <field>: <error>`. A broken file that meant to replace a built-in row leaves that row in force.
 - `--handlers-dir PATH`: the operator's handler files, one `*.json` file each, read after the built-in ones. The default is `$XDG_CONFIG_HOME/zetasdr/handlers`, else `~/.config/zetasdr/handlers`; a missing directory is no error. Each adds an external program as a handler of the modes it lists (`handlers/README.md`). A file with a built-in file's `id` replaces it.
   - A file, or a mode entry, that does not load never stops the node; a bad entry breaks only itself. Startup reports it as `zeta: handler <id> (<file>): <reason>`. The file's program is looked up at startup, and on a reload that reads a new or edited file. The log reads `zeta: handlers: <program>: found <path> (handler <id>)`. Or it reads `zeta: handlers: <program>: missing (<hint>; <url>) — modes: <ids>`, and the handler is then unavailable.
   - Without a `version` block, nothing is run. A file with one, `{"args": [...], "match": "<regex with one group>", "min": "<dotted>"}`, has its program run once with those arguments. The embedded `onair.json` names `onair-rx` 0.5.0 this way. The run has a cleared environment, as a plugin's, and at most 2 s and 4096 bytes of its stdout and stderr. The found line then adds `, version <v>`.
   - A program older than `min` leaves the handler unavailable: `<program> <version> is older than <min> (<hint>; <url>)`. So does a version that cannot be read: `<program>: its version could not be read (<what happened>)`. That is no answer within 2 s, a non-zero exit, or nothing matched. `zeta modes check` gives that reason as a skip.
-  - A modes reload follows an accepted or retracted signature. No operation asks for one, so restart the node after installing a program. A reload probes again only when the file changed, or its version could not be read. It also probes when the program found is another: its path, size or modified time.
+  - `modes_reload` (`zeta modes reload`) reads the rows and handler files again, and probes every program again, with no restart. So run it after installing a program. An accepted, retracted or superseded signature reloads the modes too, but probes again only a file that changed, or whose version could not be read. It also probes when the program found is another: its path, size or modified time.
 - `--sets-dir PATH`: the operator's named sets, one `*.json` file each, read after the built-in ones. The built-in sets are `airband`, `airband_vhf`, `airband_vhf_and_sos`, `ais` and `pagers_au`. The default is `$XDG_CONFIG_HOME/zetasdr/sets`, else `~/.config/zetasdr/sets`; a missing directory is no error. A set with a built-in set's `id` replaces it. A set names roles (`radios`), never sources, and never carries `source` or `replace` on a member.
   - A serving node reads the directory again whenever its files have changed. A file added, edited or removed is in force at the next `set_list`, `set_start` or `set_stop`, with no restart. A set already running keeps the jobs it started. `set_stop` stops them, whatever its file now says; the next `set_start` runs the file as it stands.
   - A set that does not parse or validate never stops the node. `zeta sets` (`set_list`) lists it `broken`. It is reported on stderr as `zeta: set <id> (<file>): <field>: <error>`, at startup and when an edit breaks it. A broken file that meant to replace a built-in set leaves that set in force.
@@ -1820,6 +1820,20 @@ Beside `row`, the answer has its `state`, `reason`, `file`, `program`, `checked`
 
 An unknown id is an `unknown` error (`field: "id"`), listing the known ids in `known`. Take ids from `modes list`, never invent them.
 
+### modes_reload
+
+Read the mode rows and handler files again, and look up their programs again, with no restart. It reads the built-in rows, the operator's `--modes-dir` (the learned rows with it) and `--handlers-dir`, as a start does. Each program is looked up again, and each version a file names is asked again. A file that does not load is listed `broken`, as at a start, and never fails the reload.
+
+Running jobs are not touched: each keeps the row it was started with, even a row the reload removed. A job started, restarted or relaunched after it reads the new rows. Named sets are not read again here.
+
+The answer lists the row ids `added`, `removed` and `changed`. `states` holds each row and handler whose state changed: `mode`, `handler` (`null` for the row as `modes_list` reports it), `was`, `now` and `reason`. `report` holds the lines a start prints: each broken file, then each program found or missing.
+
+JSON: `{"op":"modes_reload"}`
+
+CLI: `zeta modes reload`
+
+After a program is installed, or a row or a handler file edited, call `modes_reload`, then read `modes_list`. It starts and stops nothing, so a run needs no allowance for it. Report what `states` says moved, with its reason. A `broken` row's line in `report` names the file to fix. On the CLI, `zeta modes reload`, with `--node` for a serving node; a one-shot beside a running `zeta serve` is refused.
+
 ### handler_policy_set
 
 Rank the handlers of mode `mode`, or with `mode: null` of every mode (the node-wide ranking). The ranking feeds the policy that picks a mode's handler (`modes_list`'s `handler`). Among the mode's ready handlers, the policy orders them so:
@@ -2681,7 +2695,7 @@ Never invent an id. A `job_start` kind that is neither a built-in nor a row's id
 - `zeta: handlers: <program>: found <path> (<version>)`, or
 - `zeta: handlers: <program>: missing (apt install <pkg>; <url>) — modes: <ids>`.
 
-A missing handler is not an error, and zeta never fetches or builds one. To install it, run the package command from the line, such as `apt install dump1090-fa` for dump1090. Then restart the node: the row turns `ready`. Name a program outside `PATH` with `ZETA_HANDLER_<PROGRAM>`, such as `ZETA_HANDLER_DUMP1090`; `ZETA_DUMP1090` still works. Programs run with a cleared environment, as plugins do.
+A missing handler is not an error, and zeta never fetches or builds one. To install it, run the package command from the line, such as `apt install dump1090-fa` for dump1090. After installing a program or editing a row, call `modes_reload`, then read `modes_list`: the row turns `ready` with no restart. Name a program outside `PATH` with `ZETA_HANDLER_<PROGRAM>`, such as `ZETA_HANDLER_DUMP1090`; `ZETA_DUMP1090` still works. Programs run with a cleared environment, as plugins do.
 
 A graph row can list helper programs (`decoder.handlers`): programs a stage of it needs on the host. A missing one makes the row `unavailable`, as a program row's missing program does. A helper program is not a handler of the mode (next section). The row's own decoder still runs, with the program inside one of its stages.
 
@@ -2711,7 +2725,7 @@ The synthesised captures are these:
 
 A pass is recorded (`checked` in `modes list`) for program rows, and for graph rows with helper programs. `--handler H` checks the mode's handler `H` instead of the row's own; without an `ID`, it checks every mode that has it. A handler file's result prints and records as `<id>@<H>`, its `checked` in `modes list`'s `handlers`. Some rows miss only optional helper programs: `p25_decode` and `dmr_decode` without `zeta-mbe`, `m17_decode` without `c2dec`. Such a row runs its test without them and passes, records no `checked`, and fails only with `--strict`. The check is local only: it is refused with `--node`, and while `zeta serve` owns the state directory.
 
-**Writing a row.** Put one `*.json` file in the operator directory: `--modes-dir PATH`, default `$XDG_CONFIG_HOME/zetasdr/modes`, else `~/.config/zetasdr/modes`. The node reads it at startup. A row whose `id` matches a built-in replaces it; a new `id` adds a mode. Every field is required unless the schema marks it optional, and unknown fields are rejected. The simplest row is a copy of a built-in with a changed centre:
+**Writing a row.** Put one `*.json` file in the operator directory: `--modes-dir PATH`, default `$XDG_CONFIG_HOME/zetasdr/modes`, else `~/.config/zetasdr/modes`. The node reads it at startup and at each `modes_reload`. A row whose `id` matches a built-in replaces it; a new `id` adds a mode. Every field is required unless the schema marks it optional, and unknown fields are rejected. The simplest row is a copy of a built-in with a changed centre:
 
 1. Take `zeta modes show pocsag_decode`, and keep the whole row.
 2. Give it a new `id` and `name`.

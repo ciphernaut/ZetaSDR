@@ -1423,6 +1423,21 @@ pub enum Op {
     ModesShow {
         id: String,
     },
+    /// Read the mode rows and handler files again, and look up their programs again, with
+    /// no restart. It reads the built-in rows, the operator's `--modes-dir` (the learned
+    /// rows with it) and `--handlers-dir`, as a start does. Each program is looked up
+    /// again, and each version a file names is asked again. A file that does not load is
+    /// listed `broken`, as at a start, and never fails the reload.
+    ///
+    /// Running jobs are not touched: each keeps the row it was started with, even a row
+    /// the reload removed. A job started, restarted or relaunched after it reads the new
+    /// rows. Named sets are not read again here.
+    ///
+    /// The answer lists the row ids `added`, `removed` and `changed`. `states` holds each
+    /// row and handler whose state changed: `mode`, `handler` (`null` for the row as
+    /// `modes_list` reports it), `was`, `now` and `reason`. `report` holds the lines a
+    /// start prints: each broken file, then each program found or missing.
+    ModesReload {},
     /// Rank the handlers of mode `mode`, or with `mode: null` of every mode (the node-wide
     /// ranking). The ranking feeds the policy that picks a mode's handler (`modes_list`'s
     /// `handler`). Among the mode's ready handlers, the policy orders them so:
@@ -4828,6 +4843,8 @@ pub enum OpResult {
     Mode {
         mode: Box<ModeDetail>,
     },
+    /// `modes_reload`: what the reload changed.
+    ModesReloaded(crate::modes::ModesReloaded),
     /// `handler_policy_set`, `handler_policy_get`: the policy as stored.
     HandlerPolicy(HandlerPolicy),
     /// `choice_policy_set`, `choice_policy_get`: the policy as stored.
@@ -5001,6 +5018,7 @@ impl Op {
             Op::SetStart { .. } => "set_start",
             Op::SetStop { .. } => "set_stop",
             Op::ModesShow { .. } => "modes_show",
+            Op::ModesReload {} => "modes_reload",
             Op::HandlerPolicySet { .. } => "handler_policy_set",
             Op::HandlerPolicyGet {} => "handler_policy_get",
             Op::ChoicePolicySet { .. } => "choice_policy_set",
@@ -5093,6 +5111,7 @@ impl OpResult {
             OpResult::Themes { .. } => "themes",
             OpResult::Sets(_) => "sets",
             OpResult::Mode { .. } => "mode",
+            OpResult::ModesReloaded(_) => "modes_reloaded",
             OpResult::HandlerPolicy(_) => "handler_policy",
             OpResult::ChoicePolicy(_) => "choice_policy",
             OpResult::Classification { .. } => "classification",
@@ -7391,6 +7410,11 @@ pub(crate) async fn apply(node: &Node, op: Op, transport: &str) -> Result<OpResu
                 }),
             }
         }
+        Op::ModesReload {} => node
+            .modes_reload()
+            .await
+            .map(OpResult::ModesReloaded)
+            .map_err(|e| node_error(node, e)),
         Op::HandlerPolicySet { mode, order } => handler_policy_set(node, mode, order),
         Op::HandlerPolicyGet {} => Ok(OpResult::HandlerPolicy(node.handler_policy())),
         Op::ChoicePolicySet { policy, lease } => {
