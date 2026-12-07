@@ -32,9 +32,10 @@ const DEFAULT_CENTER_HZ: u64 = 100_000_000;
 /// Longest the job's event stream may take to appear after the job starts.
 const STREAM_WAIT: Duration = Duration::from_secs(2);
 
-/// The longest a check waits for its event: the cap of one `stream_tail`
-/// (`TAIL_MAX_TIMEOUT_MS`).
-const TAIL_MAX_MS: u64 = 10_000;
+/// The longest a check waits for its event. The wait ends at the first matching event, so a
+/// row that passes costs no more than its decode takes; the cap only bounds a row that fails,
+/// and leaves a slow decoder room on a loaded host.
+const TAIL_MAX_MS: u64 = 30_000;
 
 /// The environment variable naming the directory a relative fixture path resolves under.
 pub const FIXTURES_DIR_ENV: &str = "ZETA_FIXTURES_DIR";

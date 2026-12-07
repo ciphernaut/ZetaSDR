@@ -162,7 +162,6 @@ One line each, from the round's reviews:
 ## Left from cleanup round 6 (2026-12-07)
 
 One line each, from the round's reviews:
-- **Modes check:** `zeta modes check` clamps its wait for a row's tail at `TAIL_MAX_MS`, 10 s (`modes_check.rs`), so a slow decoder's row is cut off on a loaded host.
 - **Stop:** the stop's bound (`STOP_BOUND`, round 7) covers a job's graph stages only. A controller's task (a watch's, an identify's, a choose's, a scan's or a self-sweep's) is still waited for with no bound, since its end stops the jobs it started (`supervise`, `node/launch.rs`).
 - **Tests:** `a_packet_output_closed_by_the_programs_own_end_is_not_noted` (`zeta-ext`, `tests/external.rs`) failed once in round 6's full gate on a loaded host, waiting 10 s for a packet, and passed on the rerun. Cause not found.
 - **Stop:** a process exit while a `job_stop` of a failed watch, or a watch's teardown, still waits on another source's gate leaves that decoder not ended: the tasks that end it (`drop_kept`, the mark repeated in `release`, `node/watch.rs`) stop with the runtime, and the decoder can resume at the next start with no owner.
