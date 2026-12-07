@@ -2122,7 +2122,12 @@ impl Command {
                 // It is the serving node's rows that want reading again.
                 | Command::Modes(ModesCmd::Reload)
                 | Command::Choice(ChoiceCmd::Policy(ChoicePolicyCmd::Set { .. }))
-                | Command::Capture(CaptureCmd::Delete { .. } | CaptureCmd::Decode { .. })
+                | Command::Capture(
+                    CaptureCmd::Delete { .. }
+                        | CaptureCmd::Pin { .. }
+                        | CaptureCmd::Unpin { .. }
+                        | CaptureCmd::Decode { .. }
+                )
                 | Command::Packets(PacketsCmd::Delete { .. })
                 | Command::Signature(
                     SignatureCmd::Propose { .. }
@@ -3250,6 +3255,15 @@ mod cli_capture_decode_tests {
     #[test]
     fn capture_decode_mutates() {
         assert!(parse(&["--capture", "C", "--kind", "aprs_decode"]).mutates());
+    }
+
+    #[test]
+    fn capture_writes_are_refused_beside_serve_and_reads_are_not() {
+        let mutates = |args: &[&str]| Cli::try_parse_from(args).unwrap().command.mutates();
+        assert!(mutates(&["zeta", "capture", "delete", "--capture", "C"]));
+        assert!(mutates(&["zeta", "capture", "pin", "--capture", "C"]));
+        assert!(mutates(&["zeta", "capture", "unpin", "--capture", "C"]));
+        assert!(!mutates(&["zeta", "capture", "list"]));
     }
 }
 
