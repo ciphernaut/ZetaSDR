@@ -2783,16 +2783,15 @@ impl Node {
     fn reload_modes_probed(&self) -> crate::modes::ModesReloaded {
         let inner = &self.inner;
         let _one = inner.reloading.lock().unwrap_or_else(|e| e.into_inner());
-        let mut modes = ModeRegistry::load_with(
-            &inner.registry,
-            inner.modes_dir.as_deref(),
-            inner.handlers_dir.as_deref(),
-        );
-        let probed = crate::modes::handlers::probe_programs(&mut modes);
-        modes.load_checked(&inner.state_dir.join(MODES_CHECKED_FILE));
-        let mut lines = modes.startup_lines();
-        lines.extend(probed);
+        let (modes_dir, handlers_dir) = (inner.modes_dir.as_deref(), inner.handlers_dir.as_deref());
         let old = inner.modes();
+        // A directory that cannot be read loads as empty, as at a start; the answer says so.
+        let mut lines = crate::modes::reload::unreadable_dirs(&old, modes_dir, handlers_dir);
+        let mut modes = ModeRegistry::load_with(&inner.registry, modes_dir, handlers_dir);
+        // The order a start takes (`zeta`'s `load_modes`).
+        modes.load_checked(&inner.state_dir.join(MODES_CHECKED_FILE));
+        lines.extend(modes.startup_lines());
+        lines.extend(crate::modes::handlers::probe_programs(&mut modes));
         let policy = inner.handler_policy.lock().unwrap().clone();
         let answer = crate::modes::ModesReloaded::between(&old, &modes, &policy, lines);
         inner.modes.set(Arc::new(modes));

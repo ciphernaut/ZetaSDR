@@ -3855,13 +3855,13 @@ async fn modes_reload_finds_a_program_installed_since_the_start() {
     let alt = state_change(&r, "adsb_decode", Some("alt")).expect("alt's change");
     assert_eq!(
         (alt.was, alt.now),
-        (ModeState::Unavailable, ModeState::Ready)
+        (Some(ModeState::Unavailable), Some(ModeState::Ready))
     );
     assert_eq!(alt.reason, None);
     let voc_row = state_change(&r, "pocsag_voc", None).expect("pocsag_voc's change");
     assert_eq!(
         (voc_row.was, voc_row.now),
-        (ModeState::Unavailable, ModeState::Ready)
+        (Some(ModeState::Unavailable), Some(ModeState::Ready))
     );
     assert!(r.added.is_empty() && r.removed.is_empty(), "{r:?}");
 }
@@ -3888,7 +3888,10 @@ async fn modes_reload_lists_a_row_edited_to_a_broken_file_as_broken() {
     let r = modes_reload(&node).await;
     assert_eq!(r.changed, ["local_pagers"], "{r:?}");
     let s = state_change(&r, "local_pagers", None).expect("local_pagers' change");
-    assert_eq!((s.was, s.now), (ModeState::Ready, ModeState::Broken));
+    assert_eq!(
+        (s.was, s.now),
+        (Some(ModeState::Ready), Some(ModeState::Broken))
+    );
     let reason = s.reason.clone().unwrap_or_default();
     assert!(reason.contains("\"wide\""), "{reason}");
     assert!(
@@ -3944,4 +3947,124 @@ async fn a_job_on_a_row_modes_reload_removed_keeps_running() {
         "the row is gone"
     );
     assert!(running(&node));
+}
+
+/// A job stopped on a row that `modes_reload` then removed restarts on the graph it was
+/// started with, as it does at a node start: `job_restart` is granted, and the job runs
+/// with its graph as stored.
+#[tokio::test]
+async fn a_job_whose_row_a_reload_removed_restarts_on_its_stored_graph() {
+    let dir = tempfile::tempdir().unwrap();
+    let modes = dir.path().join("modes");
+    std::fs::create_dir_all(&modes).unwrap();
+    let file = modes.join("local_pagers.json");
+    std::fs::write(&file, local_pagers_row()).unwrap();
+    let node = node_with_radio(dir.path(), &modes).await;
+    let Ok(OpResult::Job(id)) = node.apply(local_pagers_start()).await else {
+        panic!("local_pagers did not start");
+    };
+    let record = |node: &Node| {
+        node.job_list()
+            .into_iter()
+            .find(|r| r.id == id)
+            .expect("the job is listed")
+    };
+    let is = |node: &Node, state: zeta_core::job::JobState| record(node).state == state;
+    let within = std::time::Duration::from_secs(10);
+    common::until("the job runs", within, || {
+        is(&node, zeta_core::job::JobState::Running)
+    })
+    .await;
+    let graph = record(&node).graph;
+    node.apply(Op::JobStop { job: id.clone() }).await.unwrap();
+    common::until("the job stops", within, || {
+        is(&node, zeta_core::job::JobState::Stopped)
+    })
+    .await;
+
+    std::fs::remove_file(&file).unwrap();
+    let r = modes_reload(&node).await;
+    assert_eq!(r.removed, ["local_pagers"], "{r:?}");
+    node.apply(Op::JobRestart {
+        job: id.clone(),
+        replace: vec![],
+    })
+    .await
+    .expect("the restart is granted");
+    common::until("the restarted job runs", within, || {
+        is(&node, zeta_core::job::JobState::Running)
+    })
+    .await;
+    assert_eq!(record(&node).graph, graph);
+}
+
+/// A handler file removed since the start, and one added, show in `modes_reload`'s
+/// answer: the one gone with `now` `null`, the new one with `was` `null`.
+#[tokio::test]
+async fn modes_reload_lists_a_handler_file_added_or_removed() {
+    let dir = tempfile::tempdir().unwrap();
+    let (modes, handlers) = (dir.path().join("modes"), dir.path().join("handlers"));
+    std::fs::create_dir_all(&modes).unwrap();
+    std::fs::create_dir_all(&handlers).unwrap();
+    std::fs::write(handlers.join("alt.json"), adsb_handler_file("alt", |_| {})).unwrap();
+    let cfg = NodeConfig {
+        handlers_dir: Some(handlers.clone()),
+        ..cfg(dir.path(), &modes)
+    };
+    let node = Node::open(cfg, stages(), vec![]).await.unwrap();
+    assert!(node.modes().handler("adsb_decode", "alt").is_some());
+
+    std::fs::remove_file(handlers.join("alt.json")).unwrap();
+    std::fs::write(
+        handlers.join("alt2.json"),
+        adsb_handler_file("alt2", |_| {}),
+    )
+    .unwrap();
+    let r = modes_reload(&node).await;
+    let gone = state_change(&r, "adsb_decode", Some("alt")).expect("alt's entry");
+    assert_eq!(
+        (gone.was, gone.now, gone.reason.as_deref()),
+        (Some(ModeState::Unavailable), None, None),
+        "{r:?}"
+    );
+    let new = state_change(&r, "adsb_decode", Some("alt2")).expect("alt2's entry");
+    assert_eq!(
+        (new.was, new.now),
+        (None, Some(ModeState::Unavailable)),
+        "{r:?}"
+    );
+    assert!(new.reason.is_some(), "{r:?}");
+    assert!(node.modes().handler("adsb_decode", "alt").is_none());
+}
+
+/// A `--modes-dir` moved away since the start cannot be read at `modes_reload`: its rows
+/// are gone, and the answer's `report` names the directory and the error. A directory
+/// missing when the node last read it is no error, as at a start.
+#[tokio::test]
+async fn modes_reload_reports_a_modes_dir_it_cannot_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let modes = dir.path().join("modes");
+    std::fs::create_dir_all(&modes).unwrap();
+    std::fs::write(modes.join("local_pagers.json"), local_pagers_row()).unwrap();
+    let node = Node::open(cfg(dir.path(), &modes), stages(), vec![])
+        .await
+        .unwrap();
+    std::fs::remove_dir_all(&modes).unwrap();
+    let r = modes_reload(&node).await;
+    assert_eq!(r.removed, ["local_pagers"], "{r:?}");
+    let want = format!("zeta: modes dir {}: cannot be read (", modes.display());
+    assert!(
+        r.report
+            .iter()
+            .any(|l| l.starts_with(&want) && l.ends_with("); its rows are not loaded")),
+        "{:?}",
+        r.report
+    );
+    // Missing at that reload too, it held nothing: no line.
+    let again = modes_reload(&node).await;
+    assert!(
+        again.report.iter().all(|l| !l.contains("cannot be read")),
+        "{:?}",
+        again.report
+    );
 }

@@ -3892,6 +3892,109 @@ fn modes_reload_over_node_finds_a_program_installed_since_the_start() {
     assert_eq!(listed["program"], program.display().to_string(), "{listed}");
 }
 
+/// A job stopped on a program row that `modes reload` then removed restarts on the graph
+/// it was started with, as at a node start: `job restart` is granted, and its decoder
+/// stage then fails the job, the row unknown to it (`unknown mode <id>`).
+#[test]
+fn a_program_rows_job_restarted_after_a_reload_removed_its_row_fails_unknown_mode() {
+    let dir = tempfile::tempdir().unwrap();
+    let modes = dir.path().join("modes");
+    std::fs::create_dir_all(&modes).unwrap();
+    let row = serde_json::json!({
+        "id": "fake_gone",
+        "name": "Fake rows (tests)",
+        "family": "general",
+        "band": {"bandwidth_hz": 40000, "centers_hz": [999000000], "min_hz": 40000},
+        "modulation": [],
+        "label": "FAKE",
+        "protocol": "fake_gone",
+        "decoder": {
+            "kind": "program",
+            "programs": ["fake_lines"],
+            "args": [],
+            "input": {"stream": "iq", "format": "cs16", "rate_hz": 48000, "via": "stdin",
+                      "container": "raw"},
+            "output": {"via": "stdout", "port": null, "parser": "json_lines"},
+            "install": {"url": "https://example.invalid/fake", "debian": null,
+                        "fedora": null, "brew": null}
+        },
+        "event": {
+            "schema": {"type": "object", "properties": {"id": {"type": "string"}}},
+            "summary": "{id}"
+        },
+        "identify": {"proof": "event", "min_events": 1, "dwell_ms": 3000,
+                     "min_span_ms": 1000, "quick": null},
+        "catalogue": [],
+        "test": null
+    });
+    let file = modes.join("fake_gone.json");
+    std::fs::write(&file, row.to_string()).unwrap();
+    let fake = fake_lines();
+    let node = common::ServeProc::start_env(
+        dir.path(),
+        NODE_SECRET,
+        &["--modes-dir", modes.to_str().unwrap()],
+        &[("ZETA_HANDLER_FAKE_LINES", fake.to_str().unwrap())],
+    );
+    let remote = |args: &[&str]| {
+        json(
+            &common::zeta_remote(&node.url, NODE_SECRET, args)
+                .assert()
+                .success()
+                .get_output()
+                .stdout
+                .clone(),
+        )
+    };
+    let v = remote(&[
+        "job",
+        "start",
+        "--kind",
+        "fake_gone",
+        "--source",
+        "tone",
+        "--center-hz",
+        "100000000",
+        "--bandwidth-hz",
+        "40000",
+    ]);
+    let id = v["value"].as_str().expect("a job id").to_string();
+    let state_of = || {
+        let jobs = remote(&["job", "list"]);
+        jobs["value"]
+            .as_array()
+            .and_then(|a| a.iter().find(|j| j["id"] == id.as_str()))
+            .map(|j| j["state"].clone())
+            .unwrap_or_else(|| panic!("job {id} not in {jobs}"))
+    };
+    let until = |what: &str, ok: &dyn Fn(&Value) -> bool| {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        loop {
+            let state = state_of();
+            if ok(&state) {
+                return state;
+            }
+            assert!(std::time::Instant::now() < deadline, "{what}: {state}");
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+    };
+    until("the job runs", &|s| s["status"] == "running");
+    remote(&["job", "stop", "--job", &id]);
+    until("the job stops", &|s| s["status"] == "stopped");
+
+    std::fs::remove_file(&file).unwrap();
+    let r = remote(&["modes", "reload"]);
+    assert_eq!(
+        r["value"]["removed"],
+        serde_json::json!(["fake_gone"]),
+        "{r}"
+    );
+    remote(&["job", "restart", "--job", &id]);
+    let failed = until("the restarted job fails", &|s| s["status"] == "failed");
+    let reason = failed["reason"].as_str().unwrap_or_default();
+    assert!(reason.contains("unknown mode fake_gone"), "{failed}");
+}
+
 /// Without `c2dec` the M17 row is ready, as the P25 and DMR rows are without `zeta-mbe`:
 /// the vocoder is optional, listed in its `missing` and reported as voice silent. (An
 /// empty `PATH` holds no package manager, so the hint is the row's first entry.)

@@ -105,7 +105,7 @@ From the operator, 2026-11-20 and 2026-11-21. Spec: `docs/superpowers/specs/2026
   - **A hand-written graph row naming `external_decode` is listed with `packet`** (`template::outputs`) while its launch gives it events only: the mismatch `nbfm_demod` has.
   - **Events on tcp with packets on stdout:** stdout is not read until the event port connects, so a program writing packets first can block on a full pipe.
   - **Plans and sets resolve the handler outside the source's gate**, and more than once per start.
-  - **The page falls back to the mode's union `outputs`** for a handler its cached `modes_show` does not list, and that cache never invalidates.
+  - **The page falls back to the mode's union `outputs`** for a handler its cached `modes_show` does not list, and that cache never invalidates, not even at a `modes_reload`.
   - **A handler entry with no `output.fields` map** passes the program's raw keys into the event unfiltered and skips the subject-key rule (true of program rows too).
   - **Test coverage wanted:** a retune re-choosing a handler; recovery re-choosing one; identify, a watch, a set and a plan starting a mode whose own program is missing through a handler file.
   - **OnAir's non-ICAO (DF18) addresses read as plain hex** and can merge with an ICAO address of the same digits in subjects (plans 43 and 45).
@@ -1124,7 +1124,8 @@ From the plan's run (spec `docs/superpowers/specs/2026-11-25-choice-follow-throu
 - **A rider attached to a watch's job by someone else** is not in `watch.decoding[].attached` and is not stopped by the watch (it ends with its input).
 - **A running step 2 can finish after the signal is `gone`,** and a choosing watch's try ends at `gone`, so a repeater idle longer than `gone_ms` loses its try.
 - **A `choose`'s step-3 trial hides an overlapping new signal** (it is skipped as another job's); a transitive owner check would let the watch see it.
-- **The version probe blocks a runtime worker** up to 2 s per file at a node's open and at a signature's reload of the modes (`spawn_blocking`; `modes_reload` and a start's probe run off the workers), runs once per row that names it, and keeps no inode in its stamp.
+- **The version probe blocks a runtime worker** up to 2 s per file at a node's open and at a signature's reload of the modes (`spawn_blocking`; `modes_reload` and a start's probe run off the workers), runs once per row that names it, and keeps no inode in its stamp. A signature's reload also waits on that worker while a `modes_reload` probes its programs, for seconds.
+- **A job whose row was removed still restarts on its stored graph,** after a `modes_reload` as at a node start: a graph row's job runs on, and a program row's job fails in its stage with `unknown mode <id>`. A restart refused with the row's reason needs the job record to say which row its graph came from, and then a node start must agree.
 - **The trial slice write's failure branches are untested.**
 - **The step-2 line (`zeta classify`, the page's hover) can still misstate what step 2 replayed** when step 3 was asked: it overstates when step 2 spent the budget and step 3 noted `not tried: budget` on every row, and understates when step 3 starts no trial but notes it on only some rows. The answer does not say which step noted it; mainly `zeta classify` with step 3, since the menu stops at step 2.
 - **Small index and meta rewrites of the burst store** still take the index lock on the runtime.

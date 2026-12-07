@@ -1822,11 +1822,11 @@ An unknown id is an `unknown` error (`field: "id"`), listing the known ids in `k
 
 ### modes_reload
 
-Read the mode rows and handler files again, and look up their programs again, with no restart. It reads the built-in rows, the operator's `--modes-dir` (the learned rows with it) and `--handlers-dir`, as a start does. Each program is looked up again, and each version a file names is asked again. A file that does not load is listed `broken`, as at a start, and never fails the reload.
+Read the mode rows and handler files again, and look up their programs again, with no restart. It reads the built-in rows, the operator's `--modes-dir` (the learned rows with it) and `--handlers-dir`, as a start does. Each program is looked up again, and each version a file names is asked again. A file that does not load is listed `broken`, as at a start, and never fails the reload. A configured directory that cannot be read loads as empty, and `report` names it first. A missing one is named only when the rows in force held a file of it.
 
-Running jobs are not touched: each keeps the row it was started with, even a row the reload removed. A job started, restarted or relaunched after it reads the new rows. Named sets are not read again here.
+Running jobs are not touched: each keeps the graph it was started with, even on a row the reload removed. A job started after the reload reads the new rows, and so does one restarted or relaunched after it. A job whose row was removed is the exception: a restart or relaunch runs the graph it was started with, as a node start does. A program row's job then fails in its stage with `unknown mode <id>`. Named sets are not read again here.
 
-The answer lists the row ids `added`, `removed` and `changed`. `states` holds each row and handler whose state changed: `mode`, `handler` (`null` for the row as `modes_list` reports it), `was`, `now` and `reason`. `report` holds the lines a start prints: each broken file, then each program found or missing.
+The answer lists the row ids `added`, `removed` and `changed`. `states` holds each row and handler whose state changed: `mode`, `handler` (`null` for the row as `modes_list` reports it), `was`, `now` and `reason`. A handler new to a row has `was` `null`, and one the row lost has `now` `null`. `report` holds the lines a start prints: each broken file, then each program found or missing.
 
 JSON: `{"op":"modes_reload"}`
 
