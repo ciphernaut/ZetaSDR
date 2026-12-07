@@ -899,10 +899,6 @@ From the operator, 2026-11-09: when several licensed sites share one channel, th
 
 Keep live examples out of the repository: no site names, frequencies, distances or bearings from real observations of infrastructure.
 
-## Sets: a `plan_start` member cannot name a channel group
-
-Cleanup round 2 gave plans named channel groups (`channel_plans` `groups`) and `plan_start` a `group` in place of `channels`, but a set's `plan_start` member has no `group` field (`Member::PlanStart` in `sets.rs`, whose check passes `(channels, None)` to `check_plan_start_fields`), so a set file still types a channel list where a group would do. Add `group` to the member, exclusive with `channels`, checked at load and started as `plan_start` takes it.
-
 ## Sets and plans: the operator's own, kept on the host
 
 From the operator, 2026-11-22, parked. A node already reads the operator's sets from `--sets-dir`, but two things an operator's set needs still mean a code change or a step by hand after every `set_start`.

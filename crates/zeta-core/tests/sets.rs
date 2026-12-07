@@ -2343,3 +2343,86 @@ fn the_shipped_sets_still_load() {
         assert_eq!(s.state, SetState::Ready, "{s:?}");
     }
 }
+
+/// A one-role `plan_start` member `cb` of `uhf_cb_au` with `fields` (JSON members) added.
+fn cb_member(fields: &str) -> String {
+    one_member(
+        "grouped",
+        &format!(
+            r#"{{"id": "cb", "radio": "radio", "op": "plan_start", "plan": "uhf_cb_au",
+                "kind": "fm_demod", "deviation_hz": null, "sideband": null,
+                "attach": null, "language": null, {fields}}}"#
+        ),
+    )
+}
+
+#[tokio::test]
+async fn a_plan_start_member_naming_a_group_starts_that_groups_channels() {
+    let dir = tempfile::tempdir().unwrap();
+    let sets = dir.path().join("sets");
+    write_set(
+        &sets,
+        "grouped.json",
+        &cb_member(r#""channels": null, "group": "data""#),
+    );
+    let node = open(dir.path(), Some(&sets)).await;
+    let listed = node.sets().get("grouped").unwrap().clone();
+    assert_eq!(listed.state, SetState::Ready, "{listed:?}");
+    let r = started_set(&node, set_op("grouped", &[("radio", None)], None, &[])).await;
+    assert_eq!(r.started_members(), [("cb", Some(22)), ("cb", Some(23))]);
+    assert!(r.refused.is_empty(), "{:?}", r.refused);
+}
+
+#[test]
+fn a_plan_start_member_with_channels_and_a_group_is_broken_at_load() {
+    let dir = tempfile::tempdir().unwrap();
+    write_set(
+        dir.path(),
+        "both.json",
+        &cb_member(r#""channels": [1, 2], "group": "data""#),
+    );
+    let sets = load(Some(dir.path()));
+    let why = broken(&sets, "grouped");
+    assert!(
+        why.contains("give channels or group, not both") && why.contains("lower40_voice"),
+        "{why}"
+    );
+}
+
+#[test]
+fn a_plan_start_member_naming_an_unknown_group_is_broken_naming_the_plans_groups() {
+    let dir = tempfile::tempdir().unwrap();
+    write_set(
+        dir.path(),
+        "nogroup.json",
+        &cb_member(r#""channels": null, "group": "nowhere""#),
+    );
+    let sets = load(Some(dir.path()));
+    let why = broken(&sets, "grouped");
+    assert!(
+        why.contains("nowhere")
+            && why.contains("lower40_voice")
+            && why.contains("repeater_outputs"),
+        "{why}"
+    );
+}
+
+#[test]
+fn a_plan_start_member_without_a_group_key_loads_as_before() {
+    // The embedded sets have no `group` key.
+    let sets = load(None);
+    let airband = sets.get("airband_vhf").unwrap();
+    assert_eq!(airband.state, SetState::Ready, "{airband:?}");
+    let plan_members = airband
+        .set
+        .members
+        .iter()
+        .filter(|m| m.op_name() == "plan_start")
+        .count();
+    assert!(plan_members > 0);
+    // A file with neither field is every channel of the plan, still ready.
+    let dir = tempfile::tempdir().unwrap();
+    write_set(dir.path(), "plain.json", &cb_member(r#""channels": null"#));
+    let plain = load(Some(dir.path()));
+    assert_eq!(plain.get("grouped").unwrap().state, SetState::Ready);
+}

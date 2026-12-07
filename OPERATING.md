@@ -3086,6 +3086,8 @@ A set file never names a source. The operator's own sets (`--sets-dir`) are refu
 
 A `job_start` member of a row with several voices (`dmr_decode`) can carry `audio_policy`, as `job_start` takes it; absent, it is `first_active`. Its job's record keeps it. On a job kind with one voice, the set is broken at load (`members[<i>].audio_policy: <kind> has one voice`).
 
+A `plan_start` member takes `channels` or a `group` of its plan, as `plan_start` does. A file with no `group` key is as it was. Both together, or a `group` the plan lacks, break the set at load (`members[<i>].group: ...`, naming the plan's groups).
+
 A set can carry a top-level `speech_level` (`auto` or `off`). Each member whose row levels its vocoder speech starts with it, and a member of any other job kind is left alone. A member's own `speech_level` wins. On a job kind with no vocoder speech, a member's `speech_level` breaks the set at load (`members[<i>].speech_level: <kind> has no vocoder speech`). A top-level one that no member takes breaks it at load too (`speech_level`).
 
 ### Listening to many channels

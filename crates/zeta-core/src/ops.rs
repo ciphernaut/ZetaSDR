@@ -7805,7 +7805,7 @@ impl PlanChannels {
 pub(crate) fn plan_check(
     node: &Node,
     plan: &str,
-    channels: Option<Vec<u32>>,
+    (channels, group): (Option<Vec<u32>>, Option<&str>),
     kind: JobKind,
     deviation_hz: Option<u64>,
     sideband: Option<Sideband>,
@@ -7813,7 +7813,7 @@ pub(crate) fn plan_check(
     plan_check_as(
         node,
         plan,
-        (channels, None),
+        (channels, group),
         kind,
         (deviation_hz, sideband),
         (None, None),
@@ -8784,6 +8784,7 @@ async fn set_start(
             crate::sets::Member::PlanStart {
                 plan,
                 channels,
+                group,
                 kind,
                 deviation_hz,
                 sideband,
@@ -8795,7 +8796,7 @@ async fn set_start(
                 let mut pc = match plan_check(
                     node,
                     plan,
-                    channels.clone(),
+                    (channels.clone(), group.as_deref()),
                     kind.clone(),
                     *deviation_hz,
                     *sideband,
