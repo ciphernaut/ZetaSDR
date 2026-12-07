@@ -53,14 +53,29 @@ pub async fn run(
         Ok(None) => return fail("--llm-url and --llm-model are required"),
         Err(e) => return fail(&e),
     };
+    // Read before any model request or node setup, so a bad path fails at once.
+    let guide = match &args.guide_file {
+        Some(path) => match std::fs::read_to_string(path) {
+            Ok(text) => Some(text),
+            Err(e) => return fail(&format!("--guide-file {}: {e}", path.display())),
+        },
+        None => None,
+    };
     let max_turns = args.max_turns;
     let allow = allow_of(&args);
     let radio = radio_context(&args);
     match remote {
         Some(client) => {
-            let (schema, md) = match (client.schema().await, client.operating_guide().await) {
-                (Ok(s), Ok(m)) => (s, m),
-                (Err(e), _) | (_, Err(e)) => return fail(&e.to_string()),
+            let schema = match client.schema().await {
+                Ok(s) => s,
+                Err(e) => return fail(&e.to_string()),
+            };
+            let md = match guide {
+                Some(text) => text,
+                None => match client.operating_guide().await {
+                    Ok(m) => m,
+                    Err(e) => return fail(&e.to_string()),
+                },
             };
             drive(
                 cfg,
@@ -110,7 +125,7 @@ pub async fn run(
                 registers_dir.as_deref(),
             )
             .await;
-            let md = operating_guide::rendering();
+            let md = guide.unwrap_or_else(operating_guide::rendering);
             let schema = node.schema();
             let code = drive(
                 cfg,

@@ -1228,6 +1228,10 @@ pub struct AskArgs {
     /// Most model turns before giving up
     #[arg(long, default_value_t = 8, value_name = "N")]
     pub max_turns: u32,
+    /// Use this file as the operating guide (the system prompt and the tool notes)
+    /// instead of the node's
+    #[arg(long, value_name = "FILE")]
+    pub guide_file: Option<PathBuf>,
     /// Let the agent stop jobs (`job_stop`)
     #[arg(long)]
     pub allow_stop: bool,

@@ -185,6 +185,93 @@ async fn system_prompt_and_tools_come_from_operating_guide() {
     assert_eq!(names, ops);
 }
 
+/// A guide in `OPERATING.md`'s shape whose rule and `source_list` note are markers.
+const MARKED_GUIDE: &str = "# A test guide\n\nThe intro.\n\n## Rules\n\n- MARKER_RULE\n\n\
+## Operations\n\n### source_list\n\nMARKER_NOTE\n";
+
+/// Write [`MARKED_GUIDE`] into `dir` and return its path.
+fn write_marked_guide(dir: &Path) -> String {
+    let path = dir.join("guide.md");
+    std::fs::write(&path, MARKED_GUIDE).unwrap();
+    path.display().to_string()
+}
+
+/// The first request carries the marked guide: its rule in the system prompt, its note
+/// as `source_list`'s tool description.
+fn assert_marked_guide_reached_the_model(fake: &FakeLlm, out: &Output) {
+    let first = match fake.requests.lock().unwrap().first() {
+        Some(r) => r.clone(),
+        None => panic!("no model request: {out:?}"),
+    };
+    let system = first["messages"][0]["content"].as_str().unwrap();
+    assert!(system.contains("MARKER_RULE"), "{system}");
+    let tool = first["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["function"]["name"] == "source_list")
+        .unwrap();
+    let description = tool["function"]["description"].as_str().unwrap();
+    assert!(description.contains("MARKER_NOTE"), "{description}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_guide_file_replaces_the_prompt_and_the_tool_notes() {
+    let dir = tempfile::tempdir().unwrap();
+    let meta = write_tone(dir.path());
+    let guide = write_marked_guide(dir.path());
+    let fake = FakeLlm::start(vec![(200, text_response("ok", "stop"))], vec![]).await;
+    let out = zeta(
+        local_args(
+            dir.path(),
+            &meta,
+            &fake,
+            &["ask", "--guide-file", &guide, "list the sources"],
+        ),
+        None,
+    )
+    .await;
+    assert_marked_guide_reached_the_model(&fake, &out);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_guide_file_wins_over_a_serving_nodes_guide() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = ServeProc::start(dir.path(), SECRET);
+    let guide = write_marked_guide(dir.path());
+    let fake = FakeLlm::start(vec![(200, text_response("ok", "stop"))], vec![]).await;
+    let mut a = s(&["--node", &p.url, "--secret", SECRET, "ask"]);
+    a.extend(s(&["--guide-file", &guide, "list the sources"]));
+    a.extend(s(&["--llm-url", &fake.url, "--llm-model", "fake"]));
+    let out = zeta(a, None).await;
+    assert_marked_guide_reached_the_model(&fake, &out);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_missing_guide_file_fails_before_any_request() {
+    let dir = tempfile::tempdir().unwrap();
+    let meta = write_tone(dir.path());
+    let missing = dir.path().join("no-such-guide.md").display().to_string();
+    let fake = FakeLlm::start(vec![(200, text_response("ok", "stop"))], vec![]).await;
+    let out = zeta(
+        local_args(
+            dir.path(),
+            &meta,
+            &fake,
+            &["ask", "--guide-file", &missing, "list the sources"],
+        ),
+        None,
+    )
+    .await;
+    assert_ne!(out.status.code(), Some(0), "{out:?}");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains(&format!("--guide-file {missing}: ")),
+        "{stderr}"
+    );
+    assert!(fake.requests.lock().unwrap().is_empty());
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn ask_remote_starts_job_on_serving_node() {
     let dir = tempfile::tempdir().unwrap();
