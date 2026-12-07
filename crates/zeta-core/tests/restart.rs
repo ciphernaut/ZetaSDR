@@ -342,3 +342,58 @@ async fn a_restarted_job_resumes_after_a_node_restart() {
     assert_eq!(record(&node, &a).state, JobState::Running);
     assert_eq!(source(&node).await.holders, vec![a]);
 }
+
+/// The record `id` as its file in the state directory holds it.
+fn on_disk(dir: &Path, id: &JobId) -> JobRecord {
+    let file = dir.join("state/jobs").join(format!("{}.json", id.0));
+    serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap()
+}
+
+/// The operator's stop of a failed job keeps the reason as `stopped_after`; a restart is
+/// a new run, so the job runs without it, in memory and on disk.
+#[tokio::test]
+async fn a_restart_clears_the_reason_the_last_run_failed_with() {
+    let dir = tempfile::tempdir().unwrap();
+    let trip = Arc::new(AtomicBool::new(true));
+    let node = open_tripping(dir.path(), &[Radio::new(RADIO)], &trip).await;
+    let a = started(&node, start(band(100_000_000, 48_000), &[])).await;
+    until("the job fails", Duration::from_secs(5), || {
+        matches!(record(&node, &a).state, JobState::Failed { .. })
+    })
+    .await;
+    node.job_stop(&a).await.unwrap();
+    assert_eq!(record(&node, &a).context["stopped_after"], "tripped");
+    trip.store(false, Ordering::SeqCst);
+    assert_eq!(started(&node, restart(&a, &[])).await, a);
+    let rec = record(&node, &a);
+    assert_eq!(rec.state, JobState::Running);
+    assert!(
+        rec.context.get("stopped_after").is_none(),
+        "{}",
+        rec.context
+    );
+    let disk = on_disk(dir.path(), &a);
+    assert!(
+        disk.context.get("stopped_after").is_none(),
+        "{}",
+        disk.context
+    );
+}
+
+/// A stop cut by the stop's bound leaves `forced` on the record (written as `jobs.rs`
+/// tests it); it describes the run that ended, so a restart runs without it.
+#[tokio::test]
+async fn a_restart_clears_the_note_of_a_forced_stop() {
+    let dir = tempfile::tempdir().unwrap();
+    let node = open(dir.path(), &[Radio::new(RADIO)]).await;
+    let a = started(&node, start(band(100_000_000, 48_000), &[])).await;
+    node.job_stop(&a).await.unwrap();
+    let note = serde_json::json!({"forced": "a stage did not end within 5 s"});
+    node.job_context_merge(&a, note).unwrap();
+    assert_eq!(started(&node, restart(&a, &[])).await, a);
+    let rec = record(&node, &a);
+    assert_eq!(rec.state, JobState::Running);
+    assert!(rec.context.get("forced").is_none(), "{}", rec.context);
+    let disk = on_disk(dir.path(), &a);
+    assert!(disk.context.get("forced").is_none(), "{}", disk.context);
+}

@@ -162,8 +162,6 @@ One line each, from the round's reviews:
 ## Left from cleanup round 6 (2026-12-07)
 
 One line each, from the round's reviews:
-- **Watch:** a decoder the operator runs again with `job_restart` while its failed watch still lists it stays the watch's: the bound stops it, or, if it has failed again, marks it and drops it from the history. `job_restart` also reads `owner` before it takes the gate (`restart.rs`). Ruled by the operator, 2026-12-07: it is a policy, and by default the restart takes the decoder off the watch's list (round 7, Task 7: `on_restart` on the `detect` node, `release`, `keep` or `refuse`).
-- **Watch:** a decoder that is not running, ended by the bound or by a watch that drops it, leaves `job_list` with no watch event to say so (the bound writes only a stderr line), so the page and the event feed keep no trace of it.
 - **Modes check:** `zeta modes check` clamps its wait for a row's tail at `TAIL_MAX_MS`, 10 s (`modes_check.rs`), so a slow decoder's row is cut off on a loaded host.
 - **Stop:** the stop's bound (`STOP_BOUND`, round 7) covers a job's graph stages only. A controller's task (a watch's, an identify's, a choose's, a scan's or a self-sweep's) is still waited for with no bound, since its end stops the jobs it started (`supervise`, `node/launch.rs`).
 - **Tests:** `a_packet_output_closed_by_the_programs_own_end_is_not_noted` (`zeta-ext`, `tests/external.rs`) failed once in round 6's full gate on a loaded host, waiting 10 s for a packet, and passed on the rerun. Cause not found.

@@ -952,14 +952,25 @@ pub enum Op {
     ///
     /// `replace` works as on `job_start`. A held source is a `conflict` naming the
     /// holders, and an identical job already running is a `duplicate` naming it. A
-    /// restart that fails changes nothing: the job stays as it ended.
+    /// restart that fails changes nothing: the job stays as it ended. The new run starts
+    /// without the last run's `stopped_after` and `forced` notes.
+    ///
+    /// A decoder a `watch` still lists, or a job attached to it, follows the watch's
+    /// `on_restart`:
+    /// - `release`, the default: the job leaves the watch's list and runs as the
+    ///   operator's, noted `released: {from, by: "job_restart", t_ns}`. The watch never
+    ///   stops it, and it no longer counts against `max_decoders`.
+    /// - `keep`: the job stays the watch's, noted `kept_by: <watch id>`. The watch can
+    ///   stop it.
+    /// - `refuse`: the restart is refused.
     ///
     /// These are refused:
     /// - a running job, or a job a `watch` or an `identify` started;
     /// - a `packets` capture (attach again), a `choose`, or a replay (decode the capture
     ///   again);
     /// - an attached job whose input is not running;
-    /// - a `replace` on a job that holds no radio.
+    /// - a `replace` on a job that holds no radio;
+    /// - a job a watch lists under `on_restart: refuse`.
     JobRestart {
         job: JobId,
         replace: Vec<JobId>,
@@ -3682,8 +3693,8 @@ pub fn fill_squelch_params(graph: &mut Graph) -> bool {
 
 /// The stage kind of a `watch`'s detector (registered by `zeta-dsp`); its params carry
 /// the watch's policy too (`decode_on`, `prefer`, `sink`, `sondehub`, `on_unknown`, `capture`,
-/// `modes`, `max_decoders`, `hold_ms`, `cooldown_ms`, `confirm_ms`, `seed_known`), see
-/// `node::watch`.
+/// `modes`, `max_decoders`, `hold_ms`, `cooldown_ms`, `confirm_ms`, `seed_known`,
+/// `on_signal`, `attach`, `probation`, `on_restart`), see `node::watch`.
 pub const DETECT_STAGE: &str = "detect";
 
 /// The stage kind of the sonde feed a watch appends to its decoders when its `detect`

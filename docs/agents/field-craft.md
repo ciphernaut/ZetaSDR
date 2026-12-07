@@ -255,6 +255,8 @@ With one radio, pin or start the watch on the band, and let the decoder share th
 3. Read `job context --job WATCH`. It holds `watch.signals`, `watch.decoding` (the kept decoder's `mode`, `job`, `source`, `since_ns`) and `watch.current` (the identify run in progress). The decoder is an ordinary job in `job list`; its events carry `id`, `position` and `summary`. The watch owns its own identify runs (`owner` in `job list`), and they leave no history.
 4. `job stop` on the watch stops its identify run and every decoder it keeps. The watch itself stops a decoder whose signal is `gone` and silent for 120 s, such as a landed sonde.
 
+A decoder the watch listed and the operator restarts with `job restart` is the operator's until they stop it, under the watch's default `on_restart: release`. For a signal that comes and goes, that is how a decoder is parked on it; a watch would stop it as `lost` between bursts.
+
 The detector counts a bin occupied when it stands `threshold_db` (6) over the row's median bin, not its floor. It counts a run as a signal only when its energy reaches `energy_db` (30). The energy is the sum over the run's bins of dB over that median. A synthesised RS41 at 6 dB channel SNR clears both. On a noisy receiver, raise `energy_db` before `threshold_db`, with `graph put` on the `detect` node.
 
 `--then-tail` on a watch tails its event stream: frame 1 is the `signal new`, frame 2 the watch's own event.

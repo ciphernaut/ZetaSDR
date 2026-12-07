@@ -551,12 +551,15 @@ The watch's own events, `protocol: watch`, go on the same event stream. Each has
 - `unknown`: `features`, the layer-1 record. Report it as unknown, with them.
 - `choosing`: `signal`, `job` (the watch's own `choose`), `source` and `rows`. With `on_signal: choose`, this is a signal the choice cannot tell, whose `could_prove` rows that `choose` tries. Nothing is kept meanwhile.
 - `lost`.
+- `released`: `job`, a decoder the operator restarted under `on_restart: release` (or a job attached to it). It is the operator's now.
+- `ended`: `job` and `why`, a decoder the watch ended while it did not run.
 
 `job_context.watch` holds these:
 - `signals`, each with `tries`, `next_retry_ns` and `handled`;
 - `decoding`: `mode`, `job`, `source`, `signal`, `since_ns` and `placed`. With `on_signal: choose` it also has `attached`, a list of job ids, absent when none.
 - `choosing`: the signals its `choose` children try with nothing kept, each holding a decoder slot;
-- `current`: the identify run in progress, else `null`.
+- `current`: the identify run in progress, else `null`;
+- `ended`: the decoders the watch ended while they did not run, each `{job, why, t_ns}`, the newest 32. Their records leave the job list, so this is their trace.
 
 `detect` also honours a row's `masked` ranges: those bins take no part in a run. It keeps to the watch's own band. In a wider capture window (a pin, a shared one) the bins outside it take no part either. So a narrow watch announces only signals inside its box.
 
@@ -574,6 +577,7 @@ Tune it with `graph get`, an edit of the `detect` node's params, and `graph put`
 | `gone_ms` | 30000. |
 | `decode_on`, `prefer`, `sink`, `sondehub`, `capture` | The policy. |
 | `on_unknown` | `report`, the default, or `capture`. |
+| `on_restart` | What a `job_restart` of a decoder the watch lists does: `release`, the default, `keep` or `refuse`. |
 
 `sink` (`{kind, params}`, or a list of them) appends a node of stage `kind` with `params` to every decoder the watch keeps, fed by its events. `kind` is a stage with one `event` input and no outputs: `sink_sondehub` today. The schema's `stages` lists every stage's inputs and outputs. Each sink is its own node: its id is the kind, then `<kind>_1` and on for more of one kind. Without a sink, nothing leaves the node.
 
@@ -588,6 +592,8 @@ The identify runs and their trial jobs are the watch's: `owner` is its id in `jo
 A fault of the watch's source fails it and leaves its decoders. The source's recovery relaunches the watch, which re-adopts them. A watch still failed 10 minutes after the fault ends those it placed on other sources. One that runs ends `stopped`, with the note `watch <id> failed` in its context. One that failed too leaves the job list, and its source's recovery does not relaunch it.
 
 A `job_stop` of the failed watch ends all its decoders at once. One that runs ends `stopped`, without the note. One that failed leaves the job list. The watch itself stays `failed`, and its source's recovery relaunches it; stop it again then. A decoder that fails because its own source faults is dropped by the watch, and leaves the job list too. The watch starts one again when it next sees the signal.
+
+A `job_restart` of a decoder the watch still lists follows `on_restart`. Under `release`, the default, the decoder leaves the watch's list and is the operator's. The watch and its bound never stop it, it frees its slot, and the watch starts no second decoder on its signal. Under `keep` it stays the watch's, and the bound can stop it. Under `refuse` the restart is refused.
 
 These are refused at `job_start` or `graph put`, naming the field, before anything starts or restarts:
 - an `edge_mask` outside 0..0.5;
@@ -1209,13 +1215,19 @@ A `forced` note in the stopped job's context means one of its stages did not end
 
 Run a stopped or failed job again under its id, from the record `job_list` keeps of it. It keeps its id, so its colour on the page, its transcripts and its Send to group carry on. It is launched as a node restart resumes a job. A handler the policy chose is chosen again, and the graph is expanded again for the capture it gets. The result is the job's id.
 
-`replace` works as on `job_start`. A held source is a `conflict` naming the holders, and an identical job already running is a `duplicate` naming it. A restart that fails changes nothing: the job stays as it ended.
+`replace` works as on `job_start`. A held source is a `conflict` naming the holders, and an identical job already running is a `duplicate` naming it. A restart that fails changes nothing: the job stays as it ended. The new run starts without the last run's `stopped_after` and `forced` notes.
+
+A decoder a `watch` still lists, or a job attached to it, follows the watch's `on_restart`:
+- `release`, the default: the job leaves the watch's list and runs as the operator's, noted `released: {from, by: "job_restart", t_ns}`. The watch never stops it, and it no longer counts against `max_decoders`.
+- `keep`: the job stays the watch's, noted `kept_by: <watch id>`. The watch can stop it.
+- `refuse`: the restart is refused.
 
 These are refused:
 - a running job, or a job a `watch` or an `identify` started;
 - a `packets` capture (attach again), a `choose`, or a replay (decode the capture again);
 - an attached job whose input is not running;
-- a `replace` on a job that holds no radio.
+- a `replace` on a job that holds no radio;
+- a job a watch lists under `on_restart: refuse`.
 
 - job: string; an id from `job list`
 - replace: array; ids from `job list` (strings), `[]` for none
@@ -1225,6 +1237,8 @@ JSON: `{"op":"job_restart","job":"<id>","replace":[]}`
 CLI: `zeta job restart --job <id>`
 
 Use it when the operator asks to run a stopped or failed job again. The job keeps its id, so its transcripts and its colour carry on. Prefer it to a fresh `job_start` of the same band. Read a failed job's reason first: a restart into the same fault fails the same way. A `conflict` or a `duplicate` leaves the job as it ended; `replace` works as on `job_start`, under the same allowance.
+
+A decoder a `watch` still lists follows the watch's `on_restart`. Under `release`, the default, the restarted job is the operator's, noted `released`: the watch never stops it, so it runs until the operator stops it. Under `keep` it stays the watch's, noted `kept_by`, and the watch can stop it. Under `refuse` the restart is refused as `job <id> is listed by watch <watch id> (on_restart: refuse): restart the watch, or start a new job`: report that.
 
 ### jobs_stop
 
@@ -2135,6 +2149,7 @@ A graph node's `kind` names one of these. Its `params` must match the listed fie
 - params.hold_ms: integer (optional, default 120000)
 - params.max_decoders: integer (optional, default 16)
 - params.modes: array or null (optional, default null)
+- params.on_restart: string (OnRestart: release|keep|refuse) (optional, default "release")
 - params.on_signal: string (OnSignal: identify|choose) (optional, default "identify")
 - params.on_unknown: string (OnUnknown: report|capture) (optional, default "report")
 - params.persist_ms: integer (optional, default 3000)
@@ -2765,6 +2780,8 @@ With one radio, pin or start the watch on the band, and let the decoder share th
 2. Call `stream list`, then `stream tail` the watch's event stream. A `signal` event (`state` `new` or `gone`, `center_hz`, `bandwidth_hz`, `snr_db`) says something appeared. The watch's own events follow it: `identifying`, then `decoding` (`mode`, `job`, `placed`), or `unknown` with the layer-1 `features`. Report an `unknown` as unknown, with those features. The watch tries the signal again after a minute, three times at most.
 3. Read `job context --job WATCH`. It holds `watch.signals`, `watch.decoding` (the kept decoder's `mode`, `job`, `source`, `since_ns`) and `watch.current` (the identify run in progress). The decoder is an ordinary job in `job list`; its events carry `id`, `position` and `summary`. The watch owns its own identify runs (`owner` in `job list`), and they leave no history.
 4. `job stop` on the watch stops its identify run and every decoder it keeps. The watch itself stops a decoder whose signal is `gone` and silent for 120 s, such as a landed sonde.
+
+A decoder the watch listed and the operator restarts with `job restart` is the operator's until they stop it, under the watch's default `on_restart: release`. For a signal that comes and goes, that is how a decoder is parked on it; a watch would stop it as `lost` between bursts.
 
 The detector counts a bin occupied when it stands `threshold_db` (6) over the row's median bin, not its floor. It counts a run as a signal only when its energy reaches `energy_db` (30). The energy is the sum over the run's bins of dB over that median. A synthesised RS41 at 6 dB channel SNR clears both. On a noisy receiver, raise `energy_db` before `threshold_db`, with `graph put` on the `detect` node.
 

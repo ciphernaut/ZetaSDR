@@ -111,6 +111,11 @@ pub struct DetectParams {
     /// demodulator that a decoder row could still prove otherwise starts held (out of
     /// the mix, its transcript kept) until the watch's `choose` settles.
     pub probation: bool,
+    /// Watch policy, ignored by the stage: what a `job_restart` of a decoder the `watch`
+    /// still lists (or of a job listed with it) does: `release` takes it off the watch's
+    /// list, an ordinary job from then on; `keep` leaves it the watch's; `refuse` refuses
+    /// the restart.
+    pub on_restart: OnRestart,
 }
 
 impl DetectParams {
@@ -197,6 +202,18 @@ pub enum OnSignal {
     Choose,
 }
 
+/// What a `job_restart` of a decoder a `watch` lists does (see
+/// [`DetectParams::on_restart`]). Any other value is refused by the params' schema,
+/// naming the three.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, JsonSchema, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OnRestart {
+    #[default]
+    Release,
+    Keep,
+    Refuse,
+}
+
 /// The schema's `edge_mask` default, written as the decimal it is (the `f32` 0.05
 /// would print as 0.05000000074505806).
 fn edge_mask_default() -> f64 {
@@ -229,6 +246,7 @@ impl Default for DetectParams {
             on_signal: OnSignal::Identify,
             attach: Vec::new(),
             probation: true,
+            on_restart: OnRestart::Release,
         }
     }
 }

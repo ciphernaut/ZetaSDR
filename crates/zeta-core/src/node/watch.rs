@@ -19,7 +19,16 @@
 //! `job_stop` or a `replace` of a running watch whose run ended on its port's fault. A
 //! decoder a run drops, or does not re-adopt, because its own source's fault or absence
 //! ended it is ended the same way, so that source's heal does not bring it back unlisted.
-//! Only events in the decoder row's own `protocol` count against its silence (a frame
+//! Each decoder the watch ends while it does not run (by the bound, a drop, or the end of
+//! the watch) leaves `{job, why, t_ns}` in `job_context.watch.ended` (the newest
+//! [`ENDED_MAX`]), and one a running watch drops an `ended` event: its record soon goes.
+//! A `job_restart` of a decoder the watch lists, or of a job listed with it, follows the
+//! `detect` node's `on_restart`, read from the watch's stored graph, so it holds for a
+//! failed watch ([`Inner::restart_policy`]): `release` (the default) takes it off the
+//! list, noted `released`, an ordinary job the watch, its bound and its stops leave alone,
+//! and a running watch lets go of it with a `released` event ([`let_go`]); `keep` leaves
+//! it the watch's, noted `kept_by`; `refuse` refuses the restart. No later run re-adopts a
+//! released decoder or starts another on its signal. Only events in the decoder row's own `protocol` count against its silence (a frame
 //! row's `timing` and forwarded `bits` flow on noise). An unknown signal is tried again
 //! after [`RETRY_MS`] while it persists, at most [`RETRY_MAX`] times, each identify run's rows
 //! dwelling longer ([`IDENTIFY_DWELL_SCALES`]: 1, 3, then 6 times their own
@@ -81,12 +90,13 @@
 //!
 //! Events, `protocol: "watch"`, go on the job's event stream beside `detect`'s `signal`
 //! events: `state` `identifying | choosing | decoding | waiting | unknown | lost |
-//! capturing | captured`, with `signal`, `job` (for `choosing`, its `choose`), `mode`,
-//! `source`, `rows` (for `choosing`, the rows it tries), `placed` (`capture | free`),
-//! `features` and `allocations` and `origins` (for `unknown`), `captures` (for
-//! `captured`), `via` (for `decoding`: `identify | modes | choose`), `why` (for `lost`:
-//! `gone and silent | not seen again | unproven | relaunch failed`), `summary` and `t_ns`
-//! (fields that do not apply are `null`).
+//! capturing | captured | released | ended`, with `signal`, `job` (for `choosing`, its
+//! `choose`), `mode`, `source`, `rows` (for `choosing`, the rows it tries), `placed`
+//! (`capture | free`), `features` and `allocations` and `origins` (for `unknown`),
+//! `captures` (for `captured`), `via` (for `decoding`: `identify | modes | choose`), `why`
+//! (for `lost`: `gone and silent | not seen again | unproven | relaunch failed`; for
+//! `ended`, its `watch.ended` entry's), `summary` and `t_ns` (fields that do not apply
+//! are `null`).
 
 use std::cmp::Ordering;
 use std::collections::HashMap;
@@ -1389,7 +1399,8 @@ impl Drop for State {
 /// as it is, is marked the watch's `watch` first ([`Inner::mark_placed`], under no
 /// gate, as nothing here waits on one), so that source's heal does not bring it back.
 /// On another source the mark is made again under that source's gate, by a task nothing
-/// waits for ([`Inner::end_placed`]), in case a recovery read the record before it.
+/// waits for ([`Inner::end_placed`]), in case a recovery read the record before it. A job
+/// a `job_restart` released from the watch meanwhile is the operator's, and left alone.
 async fn release(
     inner: &Arc<Inner>,
     watch: &JobId,
@@ -1418,9 +1429,12 @@ async fn release(
         let _ = inner.stop_gated(&job).await;
     }
     for (job, on) in decoders {
+        if inner.released_from(watch, &job) {
+            continue;
+        }
         let failed = inner.failed_with_source(&job);
         if failed {
-            inner.mark_placed(watch, &job);
+            inner.mark_placed(watch, &job, Cause::Ended);
         }
         let _ = match on == *source {
             true => inner.stop_gated(&job).await,
@@ -1436,7 +1450,7 @@ async fn release(
             tokio::spawn(async move {
                 tokio::select! {
                     _ = inner.shutdown.cancelled() => {}
-                    _ = inner.end_placed(&watch, &job, &on, None, None, Gate::Plain) => {}
+                    _ = inner.end_placed(&watch, &job, &on, Cause::Ended, None, Gate::Plain) => {}
                 }
             });
         }
@@ -1452,6 +1466,69 @@ pub(super) enum Found {
     Marked,
     /// Already stopped, or no record: left as it was.
     Left,
+}
+
+/// Why a watch ends a job it placed ([`Inner::end_placed`], [`Inner::mark_placed`]): the
+/// start of the `why` of its entry in `job_context.watch.ended` when the job did not run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Cause {
+    /// The watch stayed failed past [`FAILED_BOUND`] ([`Inner::drop_stranded`]): one that
+    /// runs is stopped with the note `watch <id> failed`.
+    Bound,
+    /// A running watch dropped it, or did not re-adopt it ([`Inner::end_dropped`]).
+    Dropped,
+    /// The watch ended: its run's teardown ([`release`]), or a stop of the watch that ends
+    /// what it kept ([`Inner::drop_kept`]).
+    Ended,
+}
+
+impl Cause {
+    fn words(self) -> &'static str {
+        match self {
+            Cause::Bound => "the watch stayed failed past its bound",
+            Cause::Dropped => "the watch dropped it",
+            Cause::Ended => "the watch ended",
+        }
+    }
+}
+
+/// How many entries `job_context.watch.ended` keeps: the newest.
+const ENDED_MAX: usize = 32;
+
+/// Whether `rec` carries the `released` note of the watch `watch`: a `job_restart` took it
+/// off that watch's list (`on_restart: release`), so it is the operator's job.
+fn released_by(rec: &JobRecord, watch: &JobId) -> bool {
+    rec.context["released"]["from"].as_str() == Some(watch.0.as_str())
+}
+
+/// What a `job_restart` of a job a watch lists does: the `detect` node's `on_restart`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum OnRestart {
+    /// Take it off the watch's list, the default: the operator's job from then on.
+    Release,
+    /// Leave it the watch's, noted `kept_by`.
+    Keep,
+    /// Refuse the restart.
+    Refuse,
+}
+
+impl OnRestart {
+    /// The `on_restart` of the watch whose graph is `graph` (an unknown value is refused
+    /// where the `detect` params are checked; read here as the default).
+    fn of(graph: &Graph) -> OnRestart {
+        match policy_of(graph)["on_restart"].as_str() {
+            Some("keep") => OnRestart::Keep,
+            Some("refuse") => OnRestart::Refuse,
+            _ => OnRestart::Release,
+        }
+    }
+}
+
+/// A job a `job_restart` releases from the watch that lists it, taken off the list once
+/// its launch runs ([`Inner::unlist`]).
+pub(super) struct Released {
+    watch: JobId,
+    job: JobId,
 }
 
 /// How [`Inner::end_placed`] comes by the gate of the job's source, to mark one that does
@@ -1570,9 +1647,78 @@ struct Event<'a> {
 }
 
 impl Inner {
-    /// Persist the loop's state as `job_context.watch`.
+    /// Persist the loop's state as `job_context.watch`, keeping its `ended` (written to
+    /// the record itself, [`Inner::mark_placed`]).
     fn watch_save(&self, r: &Run, w: &State) {
-        let _ = self.context_merge(&r.id, w.context());
+        let mut c = w.context();
+        let mut jobs = self.jobs.lock().unwrap();
+        let Some(e) = jobs.get_mut(&r.id) else {
+            return;
+        };
+        if let Some(ended) = e.record.context["watch"].get("ended") {
+            c["watch"]["ended"] = ended.clone();
+        }
+        if !e.record.context.is_object() {
+            e.record.context = serde_json::json!({});
+        }
+        e.record.context["watch"] = c["watch"].take();
+        if let Err(err) = super::persist::persist(&self.jobs_dir, &e.record) {
+            self.persist_errors
+                .lock()
+                .unwrap()
+                .push(format!("job {}: {err}", r.id.0));
+        }
+    }
+
+    /// Whether `job` carries the `released` note of the watch `watch` ([`released_by`]).
+    pub(super) fn released_from(&self, watch: &JobId, job: &JobId) -> bool {
+        (self.jobs.lock().unwrap())
+            .get(job)
+            .is_some_and(|e| released_by(&e.record, watch))
+    }
+
+    /// Append `{job, why, t_ns}` to the watch `watch`'s `job_context.watch.ended` (its
+    /// newest [`ENDED_MAX`] kept) and persist it: a job the watch ended while it did not
+    /// run, which then leaves the job list with no other trace.
+    fn trace_ended(
+        &self,
+        jobs: &mut HashMap<JobId, super::JobEntry>,
+        watch: &JobId,
+        job: &JobId,
+        why: String,
+    ) {
+        let Some(e) = jobs.get_mut(watch) else {
+            return;
+        };
+        if !e.record.context.is_object() {
+            e.record.context = serde_json::json!({});
+        }
+        let w = &mut e.record.context["watch"];
+        if !w.is_object() {
+            *w = serde_json::json!({});
+        }
+        let mut ended = w["ended"].as_array().cloned().unwrap_or_default();
+        ended.push(serde_json::json!({"job": job.0, "why": why, "t_ns": now().0}));
+        let over = ended.len().saturating_sub(ENDED_MAX);
+        ended.drain(..over);
+        w["ended"] = ended.into();
+        if let Err(err) = super::persist::persist(&self.jobs_dir, &e.record) {
+            self.persist_errors
+                .lock()
+                .unwrap()
+                .push(format!("job {}: {err}", watch.0));
+        }
+    }
+
+    /// The `why` of the newest entry for `job` in the watch `watch`'s `watch.ended`.
+    fn ended_why(&self, watch: &JobId, job: &JobId) -> Option<String> {
+        let jobs = self.jobs.lock().unwrap();
+        let ended = jobs.get(watch)?.record.context["watch"]["ended"].as_array()?;
+        ended
+            .iter()
+            .rev()
+            .find(|e| e["job"].as_str() == Some(job.0.as_str()))
+            .and_then(|e| e["why"].as_str().map(str::to_string))
     }
 
     /// Publish one `watch` event on the job's event stream.
@@ -1650,7 +1796,8 @@ impl Inner {
     /// The wait for a source's gate gives way to the watch's own stop (a `replace` holding
     /// that gate waits for the watch to end), and the stops follow [`Inner::stop_started`]:
     /// false when the stop came first, and the caller keeps `d` listed for the watch's
-    /// teardown to end ([`release`]).
+    /// teardown to end ([`release`]). Each job ended while it did not run is traced in
+    /// `watch.ended` and published as an `ended` event.
     async fn end_dropped(&self, r: &Run, d: &Decoding) -> bool {
         if !self.failed_with_source(&d.job) {
             return true;
@@ -1660,16 +1807,55 @@ impl Inner {
                 true => Gate::Gated,
                 false => Gate::Plain,
             };
-            if self
-                .end_placed(&r.id, &job, &on, None, Some(&r.cancel), gate)
+            match self
+                .end_placed(&r.id, &job, &on, Cause::Dropped, Some(&r.cancel), gate)
                 .await
-                .is_none()
             {
-                return false;
+                None => return false,
+                Some(Found::Marked) => {
+                    let why = self.ended_why(&r.id, &job).unwrap_or_default();
+                    let summary = format!(
+                        "ended job {} ({} at {}), not running: {why}",
+                        job.0,
+                        d.mode,
+                        d.signal.mhz()
+                    );
+                    let e = Event {
+                        signal: Some(&d.signal),
+                        job: Some(&job),
+                        mode: Some(&d.mode),
+                        source: Some(&on),
+                        placed: Some(d.placed),
+                        why: Some(why),
+                        ..Event::default()
+                    };
+                    self.watch_event(r, "ended", summary, e);
+                }
+                Some(Found::Runs | Found::Left) => {}
             }
             self.verdicts.lock().unwrap().remove(&job);
         }
         true
+    }
+
+    /// Publish a `released` event for `job`, the decoder of `d` or a job attached to it,
+    /// which a `job_restart` released from the watch.
+    fn released_event(&self, r: &Run, d: &Decoding, job: &JobId) {
+        let summary = format!(
+            "released job {} ({} at {}): restarted by the operator, it is theirs now",
+            job.0,
+            d.mode,
+            d.signal.mhz()
+        );
+        let e = Event {
+            signal: Some(&d.signal),
+            job: Some(job),
+            mode: Some(&d.mode),
+            source: Some(&d.source),
+            placed: Some(d.placed),
+            ..Event::default()
+        };
+        self.watch_event(r, "released", summary, e);
     }
 
     /// Wait up to [`ADOPT_WAIT`] for `id` to run; `None` when cancelled first.
@@ -1751,16 +1937,23 @@ impl Inner {
     }
 
     /// Whether a running job other than the watch's own (itself, its identify run, its
-    /// decoders) holds a band on the watch's source that overlaps `s`.
+    /// decoders) holds a band on the watch's source that overlaps `s`, or a running job a
+    /// `job_restart` released from the watch serves such a band on any source: the watch
+    /// starts no second decoder on the signal a released one serves.
     fn held_elsewhere(&self, r: &Run, w: &State, s: &Signal) -> bool {
-        self.leases
+        let held = self
+            .leases
             .holders(&r.prov.source)
             .into_iter()
             .filter(|(j, _)| *j != r.id)
             .filter(|(j, _)| w.current.as_ref().is_none_or(|(c, _)| c != j))
             .filter(|(j, _)| !w.decoding.iter().any(|d| d.job == *j))
             .filter(|(j, _)| !self.owned_by(j, &r.id))
-            .any(|(_, t)| s.overlaps(t.center_hz.0, t.bandwidth_hz.0))
+            .any(|(_, t)| s.overlaps(t.center_hz.0, t.bandwidth_hz.0));
+        held || (self.jobs.lock().unwrap().values())
+            .filter(|e| e.cancel.is_some() && e.record.state == JobState::Running)
+            .filter(|e| e.record.input.is_none() && released_by(&e.record, &r.id))
+            .any(|e| s.overlaps(e.record.tuning.center_hz.0, e.record.tuning.bandwidth_hz.0))
     }
 
     /// Whether `job`'s record names `owner` as its owner.
@@ -2961,7 +3154,7 @@ impl Inner {
             .partition(|d| held == Some(&d.source));
         for d in &here {
             for (job, _) in d.clone().teardown() {
-                self.mark_placed(id, &job);
+                self.mark_placed(id, &job, Cause::Ended);
             }
         }
         let end = |kept: Vec<Decoding>, gate: Gate| {
@@ -2986,7 +3179,8 @@ impl Inner {
     async fn end_kept(&self, id: &JobId, kept: Vec<Decoding>, gate: Gate) {
         for d in kept {
             for (job, source) in d.teardown() {
-                self.end_placed(id, &job, &source, None, None, gate).await;
+                self.end_placed(id, &job, &source, Cause::Ended, None, gate)
+                    .await;
                 self.verdicts.lock().unwrap().remove(&job);
             }
         }
@@ -3012,12 +3206,11 @@ impl Inner {
         if taken.is_empty() {
             return;
         }
-        let note = serde_json::json!({"note": format!("watch {} failed", id.0)});
         let (mut stopped, mut ended, mut left) = (Vec::new(), Vec::new(), Vec::new());
         for d in taken {
             for (job, source) in d.teardown() {
                 match self
-                    .end_placed(id, &job, &source, Some(&note), None, Gate::Plain)
+                    .end_placed(id, &job, &source, Cause::Bound, None, Gate::Plain)
                     .await
                 {
                     Some(Found::Runs) => stopped.push(job.0.clone()),
@@ -3047,25 +3240,31 @@ impl Inner {
 
     /// End `job`, a decoder (or a job the watch attached to one, or its `choose`) the
     /// watch `watch` placed on `source`, as the watch's, and say what it found
-    /// ([`Found`]). One that runs is stopped, with `note` merged into its context first: it
-    /// stays in the history as an ordinary job. One that does not (it failed, with its
-    /// own source's fault perhaps, or is not yet resumed) is marked the watch's
-    /// ([`Inner::mark_placed`]), then stopped: a record still `running` without a run is
-    /// written `stopped`, and the history drops an owned record that ended, as it drops
-    /// the watch's trials. The mark is made under `source`'s gate, which a recovery holds
-    /// from choosing its records to launching them, so the record is either relaunched
-    /// already (it runs, and is stopped) or marked before the recovery reads it. With
-    /// `cancel`, the wait for the gate gives way to it: `None`, nothing done. `gate` says
-    /// how the gate is come by and the job stopped ([`Gate`]).
+    /// ([`Found`]). One that runs is stopped, under [`Cause::Bound`] with the note `watch
+    /// <id> failed` merged into its context first: it stays in the history as an ordinary
+    /// job. One that does not (it failed, with its own source's fault perhaps, or is not
+    /// yet resumed) is marked the watch's ([`Inner::mark_placed`], traced in `watch.ended`
+    /// for `cause`), then stopped: a record still `running` without a run is written
+    /// `stopped`, and the history drops an owned record that ended, as it drops the
+    /// watch's trials. The mark is made under `source`'s gate, which a recovery holds from
+    /// choosing its records to launching them, so the record is either relaunched already
+    /// (it runs, and is stopped) or marked before the recovery reads it. A job a
+    /// `job_restart` released from the watch (the restart holds the same gate from its
+    /// lookup to its launch) is the operator's, and left: [`Found::Left`]. With `cancel`,
+    /// the wait for the gate gives way to it: `None`, nothing done. `gate` says how the gate
+    /// is come by and the job stopped ([`Gate`]).
     async fn end_placed(
         &self,
         watch: &JobId,
         job: &JobId,
         source: &SourceId,
-        note: Option<&serde_json::Value>,
+        cause: Cause,
         cancel: Option<&CancellationToken>,
         gate: Gate,
     ) -> Option<Found> {
+        if self.released_from(watch, job) {
+            return Some(Found::Left);
+        }
         let found = match self.runs(job) {
             true => Found::Runs,
             false => {
@@ -3090,16 +3289,19 @@ impl Inner {
                         }
                     }
                 };
-                match self.mark_placed(watch, job) {
+                match self.mark_placed(watch, job, cause) {
                     None => return Some(Found::Left),
                     Some(found) => found,
                 }
             }
         };
-        if found == Found::Runs
-            && let Some(note) = note
-        {
-            let _ = self.context_merge(job, note.clone());
+        // Released (and relaunched) while this waited for the gate.
+        if self.released_from(watch, job) {
+            return Some(Found::Left);
+        }
+        if found == Found::Runs && cause == Cause::Bound {
+            let note = serde_json::json!({"note": format!("watch {} failed", watch.0)});
+            let _ = self.context_merge(job, note);
         }
         let _ = match gate {
             Gate::Plain => self.stop(job).await,
@@ -3111,11 +3313,17 @@ impl Inner {
     /// Mark `job`, which the watch `watch` placed, the watch's when it does not run: its
     /// `owner` set (kept when it has one) and, `failed`, written `stopped` with it, so
     /// neither its source's recovery (see `recover::recoverable_entry`) nor the next
-    /// start's resume relaunches it, should its record outlive the history's drop. A
-    /// record already `stopped` is left as it is. `None` when there is no such record.
-    pub(super) fn mark_placed(&self, watch: &JobId, job: &JobId) -> Option<Found> {
+    /// start's resume relaunches it, should its record outlive the history's drop. The
+    /// mark is traced in the watch's `watch.ended` (`why`: `cause`'s words, then what the
+    /// job had done: `failed: <reason>` or `not resumed`), the record soon gone. A record
+    /// already `stopped`, or one a `job_restart` released from the watch, is left as it
+    /// is. `None` when there is no such record.
+    pub(super) fn mark_placed(&self, watch: &JobId, job: &JobId, cause: Cause) -> Option<Found> {
         let mut jobs = self.jobs.lock().unwrap();
         let e = jobs.get_mut(job)?;
+        if released_by(&e.record, watch) {
+            return Some(Found::Left);
+        }
         if e.record.state == JobState::Running && e.cancel.is_some() {
             return Some(Found::Runs);
         }
@@ -3124,6 +3332,10 @@ impl Inner {
         }
         let failed = matches!(e.record.state, JobState::Failed { .. });
         if e.record.owner.is_none() || failed {
+            let had = match &e.record.state {
+                JobState::Failed { reason } => format!("failed: {reason}"),
+                _ => "not resumed".to_string(),
+            };
             e.record.owner.get_or_insert_with(|| watch.clone());
             if failed {
                 e.record.state = JobState::Stopped;
@@ -3134,8 +3346,106 @@ impl Inner {
                     .unwrap()
                     .push(format!("job {}: {err}", job.0));
             }
+            let why = format!("{}; it had {had}", cause.words());
+            self.trace_ended(&mut jobs, watch, job, why);
         }
         Some(Found::Marked)
+    }
+
+    /// Under the gate of `rec`'s source, which the caller (`job_restart`) holds from before
+    /// this to after its launch: refuse a job a controller owns (read again under the
+    /// gate), then apply the `on_restart` of a watch whose `job_context.watch.decoding`
+    /// lists `rec`'s job, as a decoder or as a job its entry's teardown lists with it (a
+    /// job attached to it), read from the watch's stored graph, so it holds for a failed
+    /// watch. `refuse`: refused, the record unchanged. `keep`: `rec` noted `kept_by`.
+    /// `release`: `rec` noted `released` (`{from, by: "job_restart", t_ns}`), and the
+    /// release returned for the caller to take off the list once the launch runs
+    /// ([`Inner::unlist`]); a running watch lets go of it in its own loop (`released`).
+    ///
+    /// A running watch can list a job that does not run: between the job's end and the
+    /// loop's next look at its decoders, while it waits for a gate to end one its own
+    /// source's fault ended, and while a run waits to re-adopt one ([`ADOPT_WAIT`]).
+    pub(super) fn restart_policy(
+        &self,
+        rec: &mut JobRecord,
+    ) -> Result<Option<Released>, super::NodeError> {
+        let jobs = self.jobs.lock().unwrap();
+        let id = &rec.id;
+        if let Some(owner) = jobs.get(id).and_then(|e| e.record.owner.as_ref()) {
+            return Err(super::restart::owned(id, owner));
+        }
+        let lists = |w: &JobRecord| {
+            let decoding = w.context["watch"]["decoding"].as_array();
+            decoding.into_iter().flatten().any(|v| {
+                serde_json::from_value::<Decoding>(v.clone())
+                    .is_ok_and(|d| d.teardown().iter().any(|(j, _)| j == id))
+            })
+        };
+        let Some(watch) = jobs
+            .values()
+            .map(|e| &e.record)
+            .find(|w| w.kind == JobKind::Watch.name() && lists(w))
+        else {
+            return Ok(None);
+        };
+        let w = watch.id.clone();
+        match OnRestart::of(&watch.graph) {
+            OnRestart::Refuse => Err(super::NodeError::Other(format!(
+                "job {} is listed by watch {} (on_restart: refuse): restart the watch, or start a new job",
+                id.0, w.0
+            ))),
+            OnRestart::Keep => {
+                rec.context["kept_by"] = w.0.into();
+                Ok(None)
+            }
+            OnRestart::Release => {
+                let at = now().0;
+                rec.context["released"] =
+                    serde_json::json!({"from": w.0, "by": "job_restart", "t_ns": at});
+                Ok(Some(Released {
+                    watch: w,
+                    job: id.clone(),
+                }))
+            }
+        }
+    }
+
+    /// Take `r.job` off its watch's `job_context.watch.decoding` (under the jobs lock, and
+    /// persisted): a decoder's entry goes, and a job attached to one leaves its entry's
+    /// `attached`. It no longer counts against the watch's `max_decoders`, and the bound
+    /// and the watch's stops leave it alone.
+    pub(super) fn unlist(&self, r: &Released) {
+        let mut jobs = self.jobs.lock().unwrap();
+        let Some(e) = jobs.get_mut(&r.watch) else {
+            return;
+        };
+        let w = &mut e.record.context["watch"];
+        let Some(listed) = w["decoding"].as_array().cloned() else {
+            return;
+        };
+        let job = serde_json::Value::from(r.job.0.as_str());
+        let kept: Vec<serde_json::Value> = listed
+            .into_iter()
+            .filter(|d| d["job"] != job)
+            .map(|mut d| {
+                match &mut d["attached"] {
+                    serde_json::Value::Array(a) => a.retain(|j| *j != job),
+                    a if *a == job => *a = serde_json::Value::Array(Vec::new()),
+                    _ => {}
+                }
+                d
+            })
+            .collect();
+        if w["cap"].is_object() {
+            w["cap"]["decoding"] = kept.len().into();
+        }
+        w["decoding"] = kept.into();
+        if let Err(err) = super::persist::persist(&self.jobs_dir, &e.record) {
+            self.persist_errors
+                .lock()
+                .unwrap()
+                .push(format!("job {}: {err}", r.watch.0));
+        }
     }
 
     /// Take off the watch `id`'s `job_context.watch.decoding` (under the jobs lock, and
@@ -3375,6 +3685,11 @@ async fn run(inner: &Arc<Inner>, r: &mut Run, w: &mut State) -> Result<(), Stage
             }
             Some(true) => {}
         }
+        // Restarted by the operator meanwhile, and released from the watch: theirs.
+        if inner.released_from(&r.id, &d.job) {
+            inner.released_event(r, &d, &d.job);
+            continue;
+        }
         // Kept under another policy's sinks (a `graph_put` of the watch changed them):
         // restarted with this run's.
         match inner.sink_into(r, &d.job, &r.seed.policy.sinks).await {
@@ -3430,6 +3745,7 @@ async fn run(inner: &Arc<Inner>, r: &mut Run, w: &mut State) -> Result<(), Stage
         if r.cancel.is_cancelled() {
             return cancelled();
         }
+        changed |= let_go(inner, r, w).await;
         changed |= decoders(inner, r, w).await;
         changed |= settle(inner, r, w).await;
         match choosing_ended(inner, r, w).await {
@@ -4387,6 +4703,42 @@ pub(super) fn register_says(allocations: &serde_json::Value) -> String {
         out.push_str(&where_.join(", "));
     }
     out
+}
+
+/// Let go of what a `job_restart` released from the watch (`on_restart: release`) while
+/// this run listed it: a decoder leaves `decoding` (its `choose` child, the watch's own
+/// trial of it, stopped) and a job attached to a decoder leaves its `attached`, each with
+/// a `released` event. The restart took them off the persisted list already
+/// ([`Inner::unlist`]); this is the run's own. Its signal stays handled, so this run
+/// starts nothing on it, and a later run leaves it to the released job
+/// ([`Inner::held_elsewhere`]).
+async fn let_go(inner: &Arc<Inner>, r: &Run, w: &mut State) -> bool {
+    let mut changed = false;
+    let mut kept = Vec::with_capacity(w.decoding.len());
+    for mut d in std::mem::take(&mut w.decoding) {
+        if inner.released_from(&r.id, &d.job) {
+            w.subs.remove(&d.job);
+            if let Some(c) = &d.choose {
+                inner.stop_started(r, c, &r.prov.source).await;
+                inner.verdicts.lock().unwrap().remove(c);
+            }
+            inner.released_event(r, &d, &d.job);
+            changed = true;
+            continue;
+        }
+        let released: Vec<JobId> = (d.attached.iter())
+            .filter(|a| inner.released_from(&r.id, a))
+            .cloned()
+            .collect();
+        for a in &released {
+            inner.released_event(r, &d, a);
+        }
+        d.attached.retain(|a| !released.contains(a));
+        changed |= !released.is_empty();
+        kept.push(d);
+    }
+    w.decoding = kept;
+    changed
 }
 
 /// Note the decoders' events; drop those whose job no longer runs (the operator stopped
