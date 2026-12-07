@@ -511,3 +511,88 @@ async fn fit_on_a_source_nothing_holds_is_refused() {
     );
     assert_eq!(radio.tunes(), 0);
 }
+
+/// Attach a `transcribe` job to `input`.
+#[cfg(feature = "test-fixtures")]
+async fn attach(node: &Node, input: &JobId) -> JobId {
+    let op = Op::JobAttach {
+        kind: JobKind::Transcribe,
+        job: input.clone(),
+        language: None,
+        service: None,
+        picture: None,
+        sound: None,
+        stream: None,
+    };
+    match node.apply(op).await {
+        Ok(OpResult::Job(id)) => id,
+        r => panic!("job_attach: {r:?}"),
+    }
+}
+
+/// Poll until `id` runs again after a move (`Running` with a live run, no relaunch or
+/// move mark left on it) and its record satisfies `done`.
+#[cfg(feature = "test-fixtures")]
+async fn runs_again(node: &Node, id: &JobId, what: &str, done: impl Fn(&JobRecord) -> bool) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let (r, run, marked) = (
+            record(node, id),
+            node.debug_has_run(id),
+            node.debug_relaunch_marked(id),
+        );
+        if r.state == JobState::Running && done(&r) && run && !marked {
+            return;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "{what} does not run again (run {run}, marked {marked}): {r:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// A widen whose caller is dropped once it has held a holder's attached job settles on
+/// the node's own task: the holders and the attached job run again on the new capture,
+/// the elastic job the tune displaced is relaunched there, and the gate is let go.
+#[cfg(feature = "test-fixtures")]
+#[tokio::test]
+async fn a_widen_whose_caller_is_dropped_after_its_holds_still_settles() {
+    let dir = tempfile::tempdir().unwrap();
+    let (node, _radio) = open(dir.path()).await;
+    let capture = t(100_000_000, 1_000_000);
+    let a = start(&node, JobKind::Passthrough, capture).await;
+    let fm = start(&node, JobKind::FmDemod, t(100_100_000, 12_500)).await;
+    let el = start_as(&node, JobKind::Spectrum, capture, true).await;
+    let tr = attach(&node, &fm).await;
+    let wide = t(100_000_000, 4_000_000);
+    let (reached, resume) = zeta_core::test_fixtures::pause_at("move_held");
+    let widen = node.apply(Op::SourceEnsure {
+        source: SourceId(RADIO.into()),
+        center_hz: wide.center_hz,
+        bandwidth_hz: wide.bandwidth_hz,
+        replace: vec![],
+        widen: true,
+    });
+    tokio::select! {
+        r = widen => panic!("the widen ended before it held the attached job: {r:?}"),
+        r = reached => r.unwrap(),
+    }
+    // The widen's future is dropped; what it left goes on.
+    let _ = resume.send(());
+    let rate = Some(wide.bandwidth_hz.0);
+    for (id, what) in [(&a, "a holder"), (&fm, "the attached job's input")] {
+        runs_again(&node, id, what, |r| r.capture_rate_hz == rate).await;
+    }
+    runs_again(&node, &tr, "the attached job", |_| true).await;
+    runs_again(&node, &el, "the displaced elastic job", |r| {
+        r.tuning == wide
+    })
+    .await;
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        node.debug_gate(&SourceId(RADIO.into())),
+    )
+    .await
+    .expect("the gate is let go");
+}

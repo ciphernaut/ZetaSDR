@@ -173,7 +173,7 @@ One line each, from the round's reviews:
 - **Captures:** a signature accept's pin on a trial's slice is lost at the next start: `unpin_trials` (`bursts.rs`, called from `node/mod.rs` at open) unpins every trial slice, the accept's among them.
 - **Captures:** a burst index read error other than not-found opens the store empty (`BurstStore::open`), and the index is then overwritten by the next write.
 - **Soapy:** the tune-window fix has no deterministic unloaded test, and `drained_at` (`source.rs`) is not reset on the two other reopen paths: a rate change refused as too narrow, and the restart after samples ran ahead of the clock.
-- **Retune:** the relaunches after a move run in the move's own future (`hold_attached`, `relaunch_attached` and the `afters` in `node/retune.rs`), so a move cut short after it held attached jobs leaves them held, and the elastic jobs it displaced are not relaunched.
+- **Retune:** a move whose caller is dropped inside its lease move (the port's tune in `retune_locked`, `retune_group_locked` or `widen_locked`) is still settled only by its marks' drop (`MoveMarks`, `node/retune.rs`): the elastic jobs a finished tune displaced are not relaunched, and holders that did not fail run on as they were. Round 7 moved everything after the lease move onto the node's own task.
 - **Modes check:** `zeta modes check` reached no verdict for `lte_decode`, `gsmr_decode` and `wifi_decode` in round 6: their handler program was not installed on the host that ran the round. Run the three on a host that has it.
 - **Modes:** the GSM-R row's range (918 to 925 MHz) now overlaps the TETRA row's last range (915 to 921 MHz); check classify and the watch for rows whose ranges overlap.
 
