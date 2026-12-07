@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The shipped `zetasdr.service` sets `KillMode=mixed`, so `systemctl stop` signals the node only and the node ends its radio worker itself. Add the same line to a unit you copied.
 - A job whose restart (a `graph_put`, or a watch restarting a decoder's sink) is cut short by the
   node stopping or crashing resumes at the next start with its new graph, or is recorded as failed
   with the reason. Before, it stayed stopped.
