@@ -397,3 +397,55 @@ async fn a_restart_clears_the_note_of_a_forced_stop() {
     let disk = on_disk(dir.path(), &a);
     assert!(disk.context.get("forced").is_none(), "{}", disk.context);
 }
+
+/// An edit of a kept record.
+type Edit = fn(&mut JobRecord);
+
+/// A node reopened over the radio on `dir`, whose state holds a stopped job edited by
+/// `edit` into another kind of record (as a replay, a `packets` capture or a `choose`
+/// leaves one), and that job's id.
+async fn reopened_with(dir: &Path, edit: Edit) -> (Node, JobId) {
+    let a = {
+        let node = open(dir, &[Radio::new(RADIO)]).await;
+        let a = started(&node, start(band(100_000_000, 48_000), &[])).await;
+        node.job_stop(&a).await.unwrap();
+        a
+    };
+    let mut rec = on_disk(dir, &a);
+    edit(&mut rec);
+    let file = dir.join("state/jobs").join(format!("{}.json", a.0));
+    std::fs::write(file, serde_json::to_vec(&rec).unwrap()).unwrap();
+    (open(dir, &[Radio::new(RADIO)]).await, a)
+}
+
+/// A replay, a `packets` capture and a `choose` each start afresh, never under an old id:
+/// a restart of one is refused in its own words, and the record is as it was.
+#[tokio::test]
+async fn a_replay_a_packet_capture_and_a_choose_are_refused_in_their_own_words() {
+    let cases: [(Edit, &str); 3] = [
+        (
+            |r| r.replay = Some("capture-1".into()),
+            "a replay is not restarted: decode the capture again",
+        ),
+        (
+            |r| r.kind = JobKind::Packets.name().into(),
+            "packet capture does not resume: attach again",
+        ),
+        (
+            |r| r.kind = JobKind::Choose.name().into(),
+            "a choose is not restarted: start a new one",
+        ),
+    ];
+    for (edit, why) in cases {
+        let dir = tempfile::tempdir().unwrap();
+        let (node, a) = reopened_with(dir.path(), edit).await;
+        let before = record(&node, &a);
+        assert_eq!(before.state, JobState::Stopped);
+        match within(node.apply(restart(&a, &[]))).await {
+            Err(OpError::Other { message }) => assert_eq!(message, format!("job {}: {why}", a.0)),
+            other => panic!("{why}: expected a refusal, got {other:?}"),
+        }
+        assert_eq!(record(&node, &a), before);
+        assert!(source(&node).await.holders.is_empty());
+    }
+}

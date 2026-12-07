@@ -590,6 +590,18 @@ fn holding_registry() -> StageRegistry {
     registry_into(r)
 }
 
+/// [`registry`] with `burst_capture` wrapped in [`HoldStop`].
+fn capture_holding_registry() -> StageRegistry {
+    let mut dsp = StageRegistry::new();
+    zeta_dsp::register_all(&mut dsp);
+    let capture = dsp
+        .select("burst_capture", &[Backend::Cpu])
+        .expect("burst_capture");
+    let mut r = StageRegistry::new();
+    r.register(Arc::new(HoldStop(capture)));
+    registry_into(r)
+}
+
 fn registry() -> StageRegistry {
     registry_into(StageRegistry::new())
 }
@@ -4328,6 +4340,67 @@ async fn fsk_node(dir: &Path) -> Arc<Node> {
     )
     .await;
     Arc::new(node)
+}
+
+/// A job a controller started is the controller's to start again: `job_restart` refuses
+/// it naming its owner. An owned record leaves the job list as soon as its run ends, so
+/// the watch's capture child is caught `stopped` while its stage's end is held.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_restart_of_a_job_a_watch_started_is_refused_naming_the_watch() {
+    let _one = SERIAL.lock().await;
+    zeta_core::node::watch::test_timing(1_000, 0);
+    let dir = tempfile::tempdir().unwrap();
+    let src = file_source("rx", &fixtures().fsk);
+    let ports = vec![(src.clone() as Arc<dyn Port>, src)];
+    let stages = capture_holding_registry();
+    let node =
+        Arc::new(node_over_with(dir.path(), ports, Some(&fixtures().quick_modes), stages).await);
+    let params = serde_json::json!({"on_unknown": "capture", "capture": {"bursts": 32}});
+    let watch = start_watch(&node, params).await;
+    let events = Events::of(&node, &watch);
+    until("a capturing event", Duration::from_secs(60), || {
+        !events.watch("capturing").is_empty()
+    })
+    .await;
+    let child = JobId(events.watch("capturing")[0]["job"].as_str().unwrap().into());
+    until("the capture child runs", Duration::from_secs(5), || {
+        state(&node, &child) == Some(JobState::Running)
+    })
+    .await;
+    assert_eq!(record(&node, &child).unwrap().owner, Some(watch.clone()));
+    let hold = hold_stops();
+    let stop = {
+        let (node, child) = (node.clone(), child.clone());
+        tokio::spawn(async move { node.job_stop(&child).await })
+    };
+    until(
+        "the child is stopped, its end held",
+        Duration::from_secs(5),
+        || state(&node, &child) == Some(JobState::Stopped),
+    )
+    .await;
+    // Refused at once, not after the held end.
+    let refused = tokio::time::timeout(Duration::from_secs(5), restart(&node, &child)).await;
+    match refused.expect("the refusal does not wait for the run's end") {
+        Err(zeta_core::ops::OpError::Other { message }) => assert_eq!(
+            message,
+            format!(
+                "job {} was started by job {}: it is that job's to start again; start a new one",
+                child.0, watch.0
+            )
+        ),
+        r => panic!("expected a refusal, got {r:?}"),
+    }
+    hold.release();
+    stop.await.unwrap().unwrap();
+    until(
+        "the child leaves the job list",
+        Duration::from_secs(5),
+        || record(&node, &child).is_none(),
+    )
+    .await;
+    stop_all(&node).await;
+    zeta_core::node::watch::test_timing(0, 0);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

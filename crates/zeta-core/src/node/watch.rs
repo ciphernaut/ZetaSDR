@@ -3353,8 +3353,8 @@ impl Inner {
     }
 
     /// Under the gate of `rec`'s source, which the caller (`job_restart`) holds from before
-    /// this to after its launch: refuse a job a controller owns (read again under the
-    /// gate), then apply the `on_restart` of a watch whose `job_context.watch.decoding`
+    /// this to after its launch: refuse a job no longer listed (`UnknownJob`) or one a
+    /// controller owns (read again under the gate), then apply the `on_restart` of a watch whose `job_context.watch.decoding`
     /// lists `rec`'s job, as a decoder or as a job its entry's teardown lists with it (a
     /// job attached to it), read from the watch's stored graph, so it holds for a failed
     /// watch. `refuse`: refused, the record unchanged. `keep`: `rec` noted `kept_by`.
@@ -3371,7 +3371,11 @@ impl Inner {
     ) -> Result<Option<Released>, super::NodeError> {
         let jobs = self.jobs.lock().unwrap();
         let id = &rec.id;
-        if let Some(owner) = jobs.get(id).and_then(|e| e.record.owner.as_ref()) {
+        // Gone meanwhile (an owned record leaves the list as its run ends): nothing to run.
+        let Some(entry) = jobs.get(id) else {
+            return Err(super::NodeError::UnknownJob(id.clone()));
+        };
+        if let Some(owner) = &entry.record.owner {
             return Err(super::restart::owned(id, owner));
         }
         let lists = |w: &JobRecord| {

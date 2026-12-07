@@ -289,7 +289,6 @@ From the operator, after running a set across several radios:
 From the operator: "can we add a 'restart' option to 'stopped' jobs?" Built the same day, with the operator's ruling that a restart keeps the job's id: `job_restart { job, replace }` (`node/restart.rs`), `zeta job restart`, and a Restart button on a finished row of the Jobs pane. Left:
 - **The button goes with the row.** A finished row is listed for `finished_rows_s` (60 s by default), while the node keeps the last 50 ended jobs, so an older job is restarted only from the CLI or the agent. A "show ended jobs" switch in the pane would reach the rest.
 - **Restarting an input does not restart its riders.** An attached job that ended with its input keeps its own Restart, which works once the input runs.
-- **Untested refusals.** The node tests cover a stopped, a failed, a replaced, a conflicting and a duplicate restart. The refusals of an owned job, a replay, a `packets` capture and a `choose` are not tested.
 
 ## UI: a selected job lit on the waterfall
 
