@@ -261,7 +261,6 @@ pub const SHUTDOWN_RUN_END_MS: u64 = 3_000;
 /// waiting at its own [`SHUTDOWN_RUN_END_MS`], which comes first.
 pub const STOP_BOUND: std::time::Duration = std::time::Duration::from_secs(5);
 
-
 /// The run-end work still to do, each piece by its key, with the job it is for (see
 /// [`Inner::hold_shutdown`]).
 type RunEnds = tokio::sync::watch::Sender<BTreeMap<u64, JobId>>;

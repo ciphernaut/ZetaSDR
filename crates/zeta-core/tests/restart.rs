@@ -416,7 +416,11 @@ async fn a_restart_clears_the_watch_bounds_note_and_only_that_note() {
     let disk = on_disk(dir.path(), &a);
     assert!(disk.context.get("note").is_none(), "{}", disk.context);
     // The operator's own note, or one in another form, is not the bound's.
-    for kept in ["the operator's own words", "watch failed", "a watch 01J failed"] {
+    for kept in [
+        "the operator's own words",
+        "watch failed",
+        "a watch 01J failed",
+    ] {
         node.job_stop(&a).await.unwrap();
         node.job_context_merge(&a, serde_json::json!({ "note": kept }))
             .unwrap();

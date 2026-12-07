@@ -90,7 +90,10 @@ impl Node {
             }
             // The note a failed watch's bound leaves on a decoder it stopped; any other
             // note is the operator's or another mechanism's, and stays.
-            if c.get("note").and_then(|n| n.as_str()).is_some_and(is_bound_note) {
+            if c.get("note")
+                .and_then(|n| n.as_str())
+                .is_some_and(is_bound_note)
+            {
                 c.remove("note");
             }
         }
