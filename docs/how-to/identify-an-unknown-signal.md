@@ -92,6 +92,10 @@ mount. It must be outside the state directory. The samples of unpinned stored ca
 one moves its samples into the state directory, so it outlives a reboot. A reboot empties the
 tmpfs, and the next start drops the unpinned stored captures it held.
 
+The node makes the directory when it is missing and names it in one line at its start, so a tmpfs that is not mounted
+yet leaves the samples on the disk under it. Under systemd, name the path in the unit's
+`RequiresMountsFor=`.
+
 ## Work the bits
 
 `bits_start` builds this chain from the stored capture's feature record:

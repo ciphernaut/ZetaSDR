@@ -294,7 +294,14 @@ impl BurstStore {
                         ),
                     ));
                 }
-                Some(std::path::absolute(v)?)
+                let v = std::path::absolute(v)?;
+                // Made if missing, so a tmpfs not mounted at start would leave the samples
+                // on the disk under it: the line names the directory in use.
+                eprintln!(
+                    "zeta: bursts: unpinned captures' samples are kept in {} (--bursts-dir)",
+                    v.display()
+                );
+                Some(v)
             }
             None => None,
         };

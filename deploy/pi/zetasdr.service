@@ -9,6 +9,8 @@ EnvironmentFile=/etc/zetasdr/env
 # `--listen 7979` serves this host only (127.0.0.1). To serve the LAN, use `--listen 0.0.0.0:7979`
 # with ZETA_SECRET set, or keep it local behind a proxy or tunnel.
 # ZETA_SOURCES is deliberately unquoted so it splits into --source-* arguments.
+# With `--bursts-dir` (or ZETA_BURSTS_DIR) on a tmpfs, add `RequiresMountsFor=<that path>` under
+# [Unit]: the node makes a missing directory, and would write the samples to the disk under it.
 ExecStartPre=/usr/local/bin/zetasdr-check-env
 ExecStart=/usr/local/bin/zeta --state-dir /var/lib/zetasdr $ZETA_SOURCES serve --listen 7979
 # Stop signals the node only; it ends its radio worker itself. TimeoutStopSec stays at its default,
