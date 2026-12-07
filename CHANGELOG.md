@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+- A watch takes `on_restart`: what a `job_restart` of a decoder it lists does. Under `release`,
+  the default, the restarted decoder becomes the operator's, with the jobs attached to it, and the
+  watch never stops it; `keep` leaves it the watch's, and `refuse` refuses the restart. Before,
+  the watch could stop a decoder the operator had restarted. **Rollback:** an older binary refuses
+  a watch graph carrying `on_restart`, so remove an explicit `on_restart` from a watch's graph
+  before rolling back to it.
+- A `job_stop` of a failed job now writes it `stopped`, with the reason it failed kept in its
+  context as `stopped_after`, so a heal of its source no longer relaunches it.
+- A job's stop waits at most 5 s for its stages to end. A stage still running then is abandoned,
+  with its lease and streams released, and the job's context notes `forced`.
+- A replay's events (`capture_decode`) are kept in `events.log` under the replay's job, marked
+  `replay: true`. A plain `zeta events tail` hides them; `--replay`, `--job` of the replay or
+  `--source replay` shows them.
+- A handler whose program reads its input too slowly counts the frames it lost in the job's
+  context: `input.skipped_frames`, `skipped_ms` and `last_skip_ns`.
+- A set's `plan_start` member may name a `group` of its channel plan in place of `channels`. An
+  older binary reads a set file that does so as broken.
 - The node's own agent may change the handler ranking (`handler_policy_set`) only under a new
   allowance, `allow.handler_policy` (`zeta ask --allow-handler-policy`), off by default. Reading the
   policy stays open, and the operator's own `handler_policy_set` is unchanged.
