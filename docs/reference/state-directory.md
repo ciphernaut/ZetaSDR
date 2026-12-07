@@ -43,7 +43,7 @@ what the operations set, so a source that is not named again leaves its record u
 | `signatures/<id>.json` | One learned signature each | None: `signature_delete` removes one |
 | `sessions/<job id>.json` | What one exploration job (`capture`, `bits`, `graph`, a frame row's job) saw and what came of it | `zeta serve` removes it when it starts, once none of the captures it lists is left in `bursts/`. It also removes one that ended over 24 hours ago and holds nothing. A capture, a live proposal, a signature that names its job or proposal, or a proved outcome keeps a session. |
 
-An unreadable `index.json` is moved aside as `index.json.broken-<id>`. The burst store then
+An `index.json` that does not parse is moved aside as `index.json.broken-<id>`. The burst store then
 rebuilds its index from the `.sigmf-meta` files, and reads each capture's pin from its
 `zeta:pinned` record. A missing `index.json` is rebuilt the same way. A capture written before
 that record existed comes back unpinned, so the start that rebuilds such an index expires
