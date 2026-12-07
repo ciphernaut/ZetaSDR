@@ -1069,6 +1069,37 @@ async fn view_set_is_not_gated_by_the_allowance() {
 }
 
 #[tokio::test]
+async fn view_set_takes_dir_and_time_flow_with_their_values() {
+    let call = |key: &str, value: &str| ("view_set", json!({"key": key, "value": value}));
+    let fake = fake(vec![
+        tool_call_response(&[call("dir", "rtl"), call("time_flow", "left")]),
+        text_response("Flipped.", "stop"),
+    ])
+    .await;
+    let agent = Agent::new(llm(&fake), RecordingExecutor::new(vec![]), page_cfg());
+    let t = agent.run("read the waterfall right to left").await.unwrap();
+    assert_eq!(t.calls.len(), 2);
+    for c in &t.calls {
+        assert!(c.ok, "{c:?}");
+        assert_eq!(c.result["page"], true, "{c:?}");
+    }
+    assert_eq!(t.calls[0].result["value"], "rtl");
+    assert_eq!(t.calls[1].result["value"], "left");
+    let reqs = requests(&fake);
+    let tool = reqs[0]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["function"]["name"] == "view_set")
+        .unwrap()
+        .clone();
+    let keys = tool["function"]["parameters"]["properties"]["key"]["enum"]
+        .as_array()
+        .unwrap();
+    assert!(keys.contains(&json!("dir")) && keys.contains(&json!("time_flow")));
+}
+
+#[tokio::test]
 async fn view_set_is_an_unknown_tool_without_page_tools() {
     let fake = fake(vec![
         tool_call_response(&[("view_set", json!({"key": "theme", "value": "plain"}))]),

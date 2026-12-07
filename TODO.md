@@ -441,11 +441,11 @@ Found in plan 16 task 7 (pre-existing): the debug-build bank path at 2.048 MHz d
 
 ## UI: `view set dir ltr|rtl|auto`
 
-`view set dir` is built (the frame, rail, axis tick side, tab strips, menus' text alignment and the Subjects table's sticky column mirror; the waterfall's time side is `time_flow`'s). Left: the map (Leaflet's own controls, the map notes and tile note are placed with physical `left`/`right` and are not mirrored), the plan-24 themes' decorative inset shadows and clip corners (physical), the narrow drawer's shadow, and `dir` is not among the agent's `view_set` keys (`VIEW_KEYS` in `zeta-agent`); add it there if the agent should be able to flip it.
+`view set dir` is built (the frame, rail, axis tick side, tab strips, menus' text alignment and the Subjects table's sticky column mirror; the waterfall's time side is `time_flow`'s). Left: the map (Leaflet's own controls, the map notes and tile note are placed with physical `left`/`right` and are not mirrored), the plan-24 themes' decorative inset shadows and clip corners (physical), and the narrow drawer's shadow.
 
 ## UI: `view set time_flow left|right`
 
-`view set time_flow` is built: the waterfall (frequency vertical, time horizontal, the newest column on the named side), its ribbons, time spans and marks, and the labels' side read `wf.newestSide()`. Left: the rail and the axis are frequency parts, not time ones, so they stay on the frame's start side (the rail's thin-tag strip and the squelch tags have no time direction); `time_flow` is not among the agent's `view_set` keys (`VIEW_KEYS` in `zeta-agent`); add it there with `dir` if the agent should be able to flip it.
+`view set time_flow` is built: the waterfall (frequency vertical, time horizontal, the newest column on the named side), its ribbons, time spans and marks, and the labels' side read `wf.newestSide()`. Left: the rail and the axis are frequency parts, not time ones, so they stay on the frame's start side (the rail's thin-tag strip and the squelch tags have no time direction).
 
 ## UI: staircase transcript ribbons on the waterfall
 
