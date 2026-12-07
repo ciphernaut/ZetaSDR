@@ -971,7 +971,8 @@ pub enum Op {
     /// `replace` works as on `job_start`. A held source is a `conflict` naming the
     /// holders, and an identical job already running is a `duplicate` naming it. A
     /// restart that fails changes nothing: the job stays as it ended. The new run starts
-    /// without the last run's `stopped_after` and `forced` notes.
+    /// without the last run's `stopped_after`, `forced` and `input` notes, or the
+    /// `note: "watch <id> failed"` of a failed watch's bound.
     ///
     /// A decoder a `watch` still lists, or a job attached to it, follows the watch's
     /// `on_restart`:

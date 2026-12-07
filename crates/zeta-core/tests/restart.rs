@@ -398,6 +398,33 @@ async fn a_restart_clears_the_note_of_a_forced_stop() {
     assert!(disk.context.get("forced").is_none(), "{}", disk.context);
 }
 
+/// A watch's bound that stops a decoder leaves `note: "watch <id> failed"` (written as
+/// `watch.rs` tests it); it describes the run that ended, so a restart runs without it.
+/// Any other note is someone else's and stays.
+#[tokio::test]
+async fn a_restart_clears_the_watch_bounds_note_and_only_that_note() {
+    let dir = tempfile::tempdir().unwrap();
+    let node = open(dir.path(), &[Radio::new(RADIO)]).await;
+    let a = started(&node, start(band(100_000_000, 48_000), &[])).await;
+    node.job_stop(&a).await.unwrap();
+    let note = serde_json::json!({"note": "watch 01JWATCH failed"});
+    node.job_context_merge(&a, note).unwrap();
+    assert_eq!(started(&node, restart(&a, &[])).await, a);
+    let rec = record(&node, &a);
+    assert_eq!(rec.state, JobState::Running);
+    assert!(rec.context.get("note").is_none(), "{}", rec.context);
+    let disk = on_disk(dir.path(), &a);
+    assert!(disk.context.get("note").is_none(), "{}", disk.context);
+    // The operator's own note, or one in another form, is not the bound's.
+    for kept in ["the operator's own words", "watch failed", "a watch 01J failed"] {
+        node.job_stop(&a).await.unwrap();
+        node.job_context_merge(&a, serde_json::json!({ "note": kept }))
+            .unwrap();
+        assert_eq!(started(&node, restart(&a, &[])).await, a);
+        assert_eq!(record(&node, &a).context["note"], kept);
+    }
+}
+
 /// An edit of a kept record.
 type Edit = fn(&mut JobRecord);
 

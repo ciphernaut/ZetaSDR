@@ -26,7 +26,8 @@ impl Node {
     /// the job's `owner` is read again and a watch that lists it applies its `on_restart`
     /// ([`Inner::restart_policy`]); a release takes it off the list once the launch runs.
     /// The run that ended leaves nothing on the new one: `stopped_after`, `forced`, `input`
-    /// (a handler's lost input) and an old `kept_by` are cleared from its context.
+    /// (a handler's lost input), an old `kept_by` and a failed watch's bound's
+    /// `note: "watch <id> failed"` are cleared from its context.
     pub async fn job_restart(&self, id: &JobId, replace: &[JobId]) -> Result<(), NodeError> {
         // Under the job's restart lock, as a retune or a `graph_put` restart: one at a time.
         let _restart = self
@@ -86,6 +87,11 @@ impl Node {
         if let Some(c) = rec.context.as_object_mut() {
             for key in ["stopped_after", "forced", "input", "kept_by"] {
                 c.remove(key);
+            }
+            // The note a failed watch's bound leaves on a decoder it stopped; any other
+            // note is the operator's or another mechanism's, and stays.
+            if c.get("note").and_then(|n| n.as_str()).is_some_and(is_bound_note) {
+                c.remove("note");
             }
         }
         if !on_radio {
@@ -187,4 +193,12 @@ pub(super) fn owned(id: &JobId, owner: &JobId) -> NodeError {
         "job {} was started by job {}: it is that job's to start again; start a new one",
         id.0, owner.0
     ))
+}
+
+/// Whether `note` is the one a failed watch's bound leaves on a decoder it stopped:
+/// `watch <id> failed`, the id one word.
+fn is_bound_note(note: &str) -> bool {
+    note.strip_prefix("watch ")
+        .and_then(|n| n.strip_suffix(" failed"))
+        .is_some_and(|id| !id.is_empty() && !id.contains(char::is_whitespace))
 }
