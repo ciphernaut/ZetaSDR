@@ -1196,6 +1196,8 @@ Stopped and failed jobs are kept as history, newest 50 only, and older ones are 
 
 ### job_stop
 
+Stop a job: its record is written `stopped`, and its lease and streams are released. A stop waits at most 5 s for the job's stages to end. A stage still running then is abandoned, and the job's context notes `forced: "a stage did not end within 5 s"`; the stop still succeeds.
+
 - job: string; an id from `job list`
 
 JSON: `{"op":"job_stop","job":"<id>"}`
@@ -1205,6 +1207,8 @@ CLI: `zeta job stop --job <id>`
 Stopping a job is the operator's decision: never `job_stop` a job the request did not name, except one you started in this run. That is a job from `job_start`, `plan_start`, `job_attach`, `graph_start` or `bits_start`, or the `verdict.job` of your own `identify` once you have read it. Stop your own `measure` and `identify` leftovers when done.
 
 Through `ask` any other stop needs the run to allow stops, else it is refused as `not_allowed`: report that, do not retry. A job a running controller started (its `owner`: a watch's identify run or its trial) is refused naming the owner: `job <id> is run by <kind> <owner>: stop that job`. It ends with its owner.
+
+A `forced` note in the stopped job's context means one of its stages did not end within the stop's 5 s. Report it to the operator.
 
 ### job_restart
 

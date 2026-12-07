@@ -852,6 +852,138 @@ async fn a_strangers_record_survives_reruns_of_another_job() {
     assert_eq!(ids, want, "the stranger and the last re-run");
 }
 
+/// A stage that ignores its cancel and its input: it ends only when its task is aborted,
+/// which drops it and sets `dropped`.
+#[cfg(feature = "test-fixtures")]
+struct DeafStage {
+    spec: zeta_core::stage::StageSpec,
+    dropped: Arc<std::sync::atomic::AtomicBool>,
+}
+
+/// Sets its flag when dropped: the deaf stage's run holds one.
+#[cfg(feature = "test-fixtures")]
+struct SetOnDrop(Arc<std::sync::atomic::AtomicBool>);
+
+#[cfg(feature = "test-fixtures")]
+impl Drop for SetOnDrop {
+    fn drop(&mut self) {
+        self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+#[cfg(feature = "test-fixtures")]
+#[async_trait]
+impl zeta_core::stage::Stage for DeafStage {
+    fn spec(&self) -> &zeta_core::stage::StageSpec {
+        &self.spec
+    }
+    fn backend(&self) -> Backend {
+        Backend::Cpu
+    }
+    async fn run(
+        &self,
+        _params: serde_json::Value,
+        _inputs: Vec<tokio::sync::broadcast::Receiver<zeta_core::stream::Frame>>,
+        _outputs: Vec<zeta_core::types::StreamId>,
+        _bus: Arc<zeta_core::stream::StreamBus>,
+        _cancel: tokio_util::sync::CancellationToken,
+        _ctx: zeta_core::stage::StageContext,
+    ) -> Result<(), zeta_core::stage::StageError> {
+        let _flag = SetOnDrop(self.dropped.clone());
+        std::future::pending::<()>().await;
+        Ok(())
+    }
+}
+
+/// A stop of a job whose stage ignores its cancel answers once the stop's bound has
+/// passed: the stage's task is aborted, the record is `stopped` with the `forced` note,
+/// and the run's lease and streams are released as at any end.
+#[cfg(feature = "test-fixtures")]
+#[tokio::test]
+async fn a_stage_that_ignores_its_cancel_is_abandoned_after_the_stop_bound() {
+    // Every run of this test binary: its other stages end at once on their cancel.
+    zeta_core::node::test_stop_bound_ms(2000);
+    let dir = tempfile::tempdir().unwrap();
+    let meta = fixtures::write_tone(dir.path());
+    let opts = FileOpts {
+        realtime: false,
+        block_samples: 4800,
+        repeat: true,
+        tune_range: Some((Hz(90_000_000), Hz(110_000_000))),
+    };
+    let src = Arc::new(FileSource::open(SourceId("file0".into()), &meta, opts).unwrap());
+    let port: Arc<dyn Port> = src.clone();
+    let dropped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let mut reg = registry();
+    reg.register(Arc::new(DeafStage {
+        spec: zeta_core::stage::StageSpec {
+            kind: "deaf",
+            inputs: vec![zeta_core::types::StreamKind::Iq],
+            outputs: vec![zeta_core::types::StreamKind::Event],
+            params_schema: schemars::json_schema!({"type": "object"}),
+        },
+        dropped: dropped.clone(),
+    }));
+    let node = Node::open(cfg(dir.path()), reg, vec![port]).await.unwrap();
+    src.start();
+    let file0 = SourceId("file0".into());
+    let mut deaf = graph("deaf");
+    deaf.nodes[0].params = serde_json::json!({});
+    let id = node
+        .job_start("monitor", file0.clone(), tuning(), deaf, None, false)
+        .await
+        .unwrap();
+    // While the deaf job holds the source, a rigid job on another band is a conflict.
+    let elsewhere = Tuning {
+        center_hz: Hz(105_000_000),
+        ..tuning()
+    };
+    let r = node
+        .job_start(
+            "monitor",
+            file0.clone(),
+            elsewhere,
+            graph("passthrough"),
+            None,
+            false,
+        )
+        .await;
+    assert!(matches!(r, Err(NodeError::Lease(_))), "{r:?}");
+    assert!(job_streams(&node, &id) > 0);
+
+    let t = std::time::Instant::now();
+    tokio::time::timeout(Duration::from_secs(5), node.job_stop(&id))
+        .await
+        .expect("the stop answers within its bound and a margin")
+        .unwrap();
+    assert!(t.elapsed() >= Duration::from_secs(2), "{:?}", t.elapsed());
+    let rec = node.job_list().into_iter().find(|r| r.id == id).unwrap();
+    assert_eq!(rec.state, JobState::Stopped);
+    assert_eq!(rec.context["forced"], "a stage did not end within 2 s");
+    assert_eq!(on_disk(dir.path(), &id).state, JobState::Stopped);
+    assert_eq!(
+        on_disk(dir.path(), &id).context["forced"],
+        "a stage did not end within 2 s"
+    );
+    assert!(node.lease_holders(&file0).is_empty());
+    assert_eq!(job_streams(&node, &id), 0);
+    common::until("the deaf stage is dropped", Duration::from_secs(2), || {
+        dropped.load(std::sync::atomic::Ordering::SeqCst)
+    })
+    .await;
+    // The source is free: a rigid job on the other band starts.
+    node.job_start(
+        "monitor",
+        file0.clone(),
+        elsewhere,
+        graph("passthrough"),
+        None,
+        false,
+    )
+    .await
+    .unwrap();
+}
+
 // Plan 42: a job runs the handler it names or the one the policy picks.
 
 mod common;

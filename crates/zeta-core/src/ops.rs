@@ -937,6 +937,10 @@ pub enum Op {
         #[serde(default)]
         all: bool,
     },
+    /// Stop a job: its record is written `stopped`, and its lease and streams are
+    /// released. A stop waits at most 5 s for the job's stages to end. A stage still
+    /// running then is abandoned, and the job's context notes
+    /// `forced: "a stage did not end within 5 s"`; the stop still succeeds.
     JobStop {
         job: JobId,
     },

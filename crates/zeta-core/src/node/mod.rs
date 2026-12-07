@@ -250,6 +250,34 @@ const REPLACE_RELEASE_TIMEOUT: std::time::Duration = std::time::Duration::from_s
 /// still running then is abandoned.
 pub const SHUTDOWN_RUN_END_MS: u64 = 3_000;
 
+/// How long a job's graph stages have to end once its run is cancelled (a `job_stop`, a
+/// `replace`'s stop, a retune's or a restart's own stop): a stage still running then is
+/// abandoned, its task aborted, and the run ends as any run does. A node shutdown stops
+/// waiting at its own [`SHUTDOWN_RUN_END_MS`], which comes first.
+pub const STOP_BOUND: std::time::Duration = std::time::Duration::from_secs(5);
+
+#[cfg(feature = "test-fixtures")]
+static STOP_BOUND_OVERRIDE_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Tests only: use `ms` for [`STOP_BOUND`] in every run of the process from now on (0
+/// restores the constant).
+#[cfg(feature = "test-fixtures")]
+pub fn test_stop_bound_ms(ms: u64) {
+    STOP_BOUND_OVERRIDE_MS.store(ms, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// [`STOP_BOUND`], or the tests' override.
+pub(crate) fn stop_bound() -> std::time::Duration {
+    #[cfg(feature = "test-fixtures")]
+    {
+        let v = STOP_BOUND_OVERRIDE_MS.load(std::sync::atomic::Ordering::SeqCst);
+        if v > 0 {
+            return std::time::Duration::from_millis(v);
+        }
+    }
+    STOP_BOUND
+}
+
 /// The run-end work still to do, each piece by its key, with the job it is for (see
 /// [`Inner::hold_shutdown`]).
 type RunEnds = tokio::sync::watch::Sender<BTreeMap<u64, JobId>>;
@@ -1179,9 +1207,14 @@ impl Inner {
     /// Stop `id`, gated or not (see [`Inner::stop_gated`]). A gated stop sets a fresh
     /// token in [`JobEntry::gated_stop`] (over any earlier one) and returns it when it
     /// was this stop that ended the record (else `None`: the record was already
-    /// stopped or failed); an ungated stop returns `None`. `restart` is a restart's own
-    /// stop ([`Inner::store_graph`]); any other stop of a job mid-restart sets
-    /// [`JobEntry::restart_stopped`], so the restart's relaunch is refused.
+    /// stopped or failed); an ungated stop returns `None`. An ungated stop that is not a
+    /// restart's writes a `Failed` record `stopped`, the reason kept in its context's
+    /// `stopped_after`, so its source's heal does not relaunch it; a gated one leaves it
+    /// as it is. `restart` is a restart's own stop ([`Inner::store_graph`]); any other
+    /// stop of a job mid-restart sets [`JobEntry::restart_stopped`], so the restart's
+    /// relaunch is refused. The wait for
+    /// the run is bounded: its stages have [`STOP_BOUND`] to end before the supervisor
+    /// abandons them and ends the run (see [`launch::supervise`]).
     async fn stop_with(
         &self,
         id: &JobId,
@@ -3966,13 +3999,15 @@ impl Node {
     }
 
     /// Persist the job as `Stopped`, then cancel its stages and wait for its
-    /// supervisor to release the lease and unregister its streams. If the
-    /// record cannot be written the job is left running and `Io` is returned.
-    /// A `Failed` job keeps its state and reason. A `watch` whose run ended on its port's
-    /// fault kept its decoders for the recovery: the operator's stop ends them as the
-    /// watch's too (see [`Inner::drop_kept_stopped`]), on every source, as a `replace`
-    /// of it does. Those of a watch stopped during its `graph_put` restart are the
-    /// restart's to end, once its relaunch is refused ([`Inner::swap_graph`]).
+    /// supervisor to release the lease and unregister its streams. A stage that has not
+    /// ended [`STOP_BOUND`] after the cancel is abandoned, and the job's context notes
+    /// `forced`; the stop still succeeds. If the record cannot be written the job is
+    /// left running and `Io` is returned. A `Failed` job is written `Stopped` too, the
+    /// reason it failed with kept in its context as `stopped_after`. A `watch` whose run
+    /// ended on its port's fault kept its decoders for the recovery: the operator's stop
+    /// ends them as the watch's too (see [`Inner::drop_kept_stopped`]), on every source,
+    /// as a `replace` of it does. Those of a watch stopped during its `graph_put` restart
+    /// are the restart's to end, once its relaunch is refused ([`Inner::swap_graph`]).
     pub async fn job_stop(&self, id: &JobId) -> Result<(), NodeError> {
         self.inner.stop(id).await?;
         self.inner.drop_kept_stopped(id, None).await;

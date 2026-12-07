@@ -417,6 +417,43 @@ async fn graph_validation_uses_plugin_schema() {
     assert_eq!(validate(&graph(json!({})), &reg), Ok(()));
 }
 
+/// A run whose task is aborted, as the node abandons a stage that ignores its cancel, is
+/// dropped where it waits: the plugin and what it started are killed all the same.
+#[tokio::test]
+async fn an_aborted_run_kills_the_plugins_children() {
+    let dir = tempfile::tempdir().unwrap();
+    let pids = dir.path().join("pids");
+    let stage = probe("fake", fake_pids("fork", &pids)).await.unwrap();
+    assert!(
+        all_gone_within(&pids, Duration::from_secs(3)).await,
+        "probe left {:?}",
+        pids_in(&pids)
+    );
+    let mut rig = start(stage, StreamKind::Iq, 16, 0);
+    rig.tx.send(iq(0)).unwrap();
+    tokio::time::timeout(Duration::from_secs(5), rig.rx_out.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    let run_pids = pids_in(&pids).split_off(2);
+    assert_eq!(run_pids.len(), 2);
+    assert!(
+        run_pids
+            .iter()
+            .all(|p| Path::new(&format!("/proc/{p}")).exists())
+    );
+    rig.run.abort();
+    let r = tokio::time::timeout(Duration::from_secs(3), rig.run)
+        .await
+        .unwrap();
+    assert!(r.is_err_and(|e| e.is_cancelled()));
+    assert!(
+        all_gone_within(&pids, Duration::from_secs(3)).await,
+        "still alive: {:?}",
+        pids_in(&pids)
+    );
+}
+
 #[tokio::test]
 async fn cancel_kills_the_plugins_children() {
     let dir = tempfile::tempdir().unwrap();
