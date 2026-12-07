@@ -74,7 +74,7 @@ with `--node`:
 ```
 
 `events tail [--job ID] [--source ID] [--protocol NAME] [--replay]` keeps only the lines that match each filter
-given. A replay's lines carry `replay: true` and the recording's time in `t_ns`. They are left out unless `--job` names a replay job or `--replay` is given. A log that cannot be written never fails an operation.
+given. A replay's lines carry `replay: true` and the recording's time in `t_ns`. They are left out unless `--job` names a replay job, `--source replay` or `--replay` is given. A log that cannot be written never fails an operation.
 
 ## Working files
 

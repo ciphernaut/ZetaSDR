@@ -122,19 +122,20 @@ async fn main() -> ExitCode {
     }) = cli.command
     {
         return tail_log(&state_dir, "events.log", lines, |line| {
-            // A replay's line (`replay: true`) is shown for `--replay`, or when `--job`
-            // is given: a live job's id never matches one, so it names a replay job.
-            if job.is_none() && source.is_none() && protocol.is_none() && replay {
-                return true;
-            }
-            serde_json::from_str::<serde_json::Value>(line).is_ok_and(|v| {
-                (replay || job.is_some() || v["replay"] != true)
-                    && job.as_deref().is_none_or(|id| v["job"] == id)
-                    && source.as_deref().is_none_or(|id| v["source"] == id)
-                    && protocol
-                        .as_deref()
-                        .is_none_or(|p| v["event"]["protocol"] == p)
-            })
+            // A replay's line (`replay: true`) is shown for `--replay`, or when `--job` or
+            // `--source replay` is given: a live job's id never matches one, so it names
+            // a replay job. A line that does not parse (a torn write) is printed by a
+            // tail with no filter, as it always was, and dropped by one with any.
+            let named = job.is_some() || source.as_deref() == Some(zeta_core::node::REPLAY_SOURCE);
+            let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else {
+                return job.is_none() && source.is_none() && protocol.is_none();
+            };
+            (replay || named || v["replay"] != true)
+                && job.as_deref().is_none_or(|id| v["job"] == id)
+                && source.as_deref().is_none_or(|id| v["source"] == id)
+                && protocol
+                    .as_deref()
+                    .is_none_or(|p| v["event"]["protocol"] == p)
         });
     }
     if (cli.command.mutates()
