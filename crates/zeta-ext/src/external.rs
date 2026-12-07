@@ -395,6 +395,7 @@ pub async fn run_row(
     let mut rx = inputs.remove(0);
     let name = program.display().to_string();
 
+    let skips = Arc::new(InputSkips::new(ctx.clone()));
     // `$center_hz` is the first frame's centre: wait for it only when it is used.
     let mut first = None;
     if block
@@ -406,7 +407,12 @@ pub async fn run_row(
             biased;
             _ = cancel.cancelled() => return Err(StageError::Cancelled),
             f = recv(&mut rx, id) => match f {
-                Some(f) => first = Some(f),
+                Some((f, lost)) => {
+                    if lost > 0 {
+                        skips.record_gap(lost, None, &f);
+                    }
+                    first = Some(f);
+                }
                 None => return Ok(()),
             },
         }
@@ -510,6 +516,7 @@ pub async fn run_row(
         origin: origin.clone(),
         last_prov: last_prov.clone(),
         input_done: input_done.clone(),
+        skips: skips.clone(),
     };
     // A fifo is opened by both ends at once: feed it from the start, so a program that
     // opens its input before its output port never waits on us. Stdin is fed once the
@@ -622,6 +629,7 @@ pub async fn run_row(
     let result = pump(reader, &mut writer, &mut child, &publisher, ends).await;
     publisher.note_unparsed(true);
     writer.0.abort();
+    skips.note_final();
     // A run whose input is done reads the packets the program still writes as it ends,
     // until it closes its packet output (or a cancel); a cancelled or failed run drops
     // them.
@@ -1245,6 +1253,74 @@ struct Feed {
     last_prov: Arc<Mutex<Option<Provenance>>>,
     origin: Arc<std::sync::OnceLock<Timestamp>>,
     input_done: Arc<AtomicBool>,
+    /// What the input dropped, counted for the job's context.
+    skips: Arc<InputSkips>,
+}
+
+/// The frames the input dropped because the program read too slowly, and when the count
+/// was last noted.
+#[derive(Default)]
+struct SkipCount {
+    frames: u64,
+    /// The time the dropped frames spanned, in ns.
+    ns: u64,
+    /// Where the latest loss ended on the frames' own clock, in ns.
+    last_ns: u64,
+    noted_frames: u64,
+    at: Option<Instant>,
+}
+
+/// Counts the input a program lost and notes it as `{"input": {"skipped_frames",
+/// "skipped_ms", "last_skip_ns"}}` in the job's context.
+struct InputSkips {
+    ctx: StageContext,
+    count: Mutex<SkipCount>,
+}
+
+impl InputSkips {
+    fn new(ctx: StageContext) -> Self {
+        Self {
+            ctx,
+            count: Mutex::new(SkipCount::default()),
+        }
+    }
+
+    /// Count `lost` frames dropped between the frame ending at `prev_end` and `next`: the
+    /// time between them is what the lost frames spanned, whatever their lengths. With no
+    /// frame before them, each is taken to be as long as `next`.
+    fn record_gap(&self, lost: u64, prev_end: Option<u64>, next: &Frame) {
+        let span = &next.provenance.span;
+        let ns = match prev_end {
+            Some(end) => span.start_ns.0.saturating_sub(end),
+            None => lost * span.end_ns.0.saturating_sub(span.start_ns.0),
+        };
+        let mut c = lock(&self.count);
+        c.frames += lost;
+        c.ns += ns;
+        c.last_ns = span.start_ns.0;
+        self.note_locked(&mut c, false);
+    }
+
+    /// Note the count now when it changed since the last note: at the end of the run.
+    fn note_final(&self) {
+        self.note_locked(&mut lock(&self.count), true);
+    }
+
+    /// At most once per [`NOTE_EVERY`] unless `force`, and only when the count changed.
+    /// Noted under the lock, so the notes land in the order of the counts.
+    fn note_locked(&self, c: &mut SkipCount, force: bool) {
+        let due = force || c.at.is_none_or(|t| t.elapsed() >= NOTE_EVERY);
+        if c.frames == c.noted_frames || !due {
+            return;
+        }
+        c.noted_frames = c.frames;
+        c.at = Some(Instant::now());
+        self.ctx.note(serde_json::json!({ "input": {
+            "skipped_frames": c.frames,
+            "skipped_ms": c.ns / 1_000_000,
+            "last_skip_ns": c.last_ns,
+        }}));
+    }
 }
 
 impl Feed {
@@ -1261,11 +1337,17 @@ impl Feed {
             },
         };
         let mut conv: Option<Converter> = None;
+        // Where the last frame fed ended, to measure a gap after it.
+        let mut prev_end: Option<u64> = None;
         loop {
             let frame = match self.first.take() {
                 Some(f) => f,
                 None => match recv(&mut self.rx, &self.id).await {
-                    Some(f) => f,
+                    Some((f, 0)) => f,
+                    Some((f, lost)) => {
+                        self.skips.record_gap(lost, prev_end, &f);
+                        f
+                    }
                     None => {
                         let _ = w.flush().await;
                         // Before returning drops the writer (the child's EOF).
@@ -1296,6 +1378,7 @@ impl Feed {
                 Ok(b) => b,
                 Err(e) => return FeedEnd::Failed(e),
             };
+            prev_end = Some(frame.provenance.span.end_ns.0);
             self.origin.get_or_init(|| frame.provenance.span.start_ns);
             *lock(&self.last_prov) = Some(frame.provenance.clone());
             if let Some(h) = self.header.take()
@@ -1324,13 +1407,16 @@ fn converter(
     }
 }
 
-/// The next frame, skipping (and reporting) lagged ones; `None` once the input closed.
-async fn recv(rx: &mut broadcast::Receiver<Frame>, id: &str) -> Option<Frame> {
+/// The next frame and how many frames were skipped before it, each skip reported;
+/// `None` once the input closed.
+async fn recv(rx: &mut broadcast::Receiver<Frame>, id: &str) -> Option<(Frame, u64)> {
+    let mut lost = 0;
     loop {
         match rx.recv().await {
-            Ok(f) => return Some(f),
+            Ok(f) => return Some((f, lost)),
             Err(broadcast::error::RecvError::Lagged(n)) => {
                 eprintln!("[{id}] input lagged, {n} frames skipped");
+                lost += n;
             }
             Err(broadcast::error::RecvError::Closed) => return None,
         }

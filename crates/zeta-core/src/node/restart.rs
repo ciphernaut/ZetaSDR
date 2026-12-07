@@ -25,8 +25,8 @@ impl Node {
     /// Under the gate of the job's source (an attached job's too, held over its launch),
     /// the job's `owner` is read again and a watch that lists it applies its `on_restart`
     /// ([`Inner::restart_policy`]); a release takes it off the list once the launch runs.
-    /// The run that ended leaves nothing on the new one: `stopped_after`, `forced` and an
-    /// old `kept_by` are cleared from its context.
+    /// The run that ended leaves nothing on the new one: `stopped_after`, `forced`, `input`
+    /// (a handler's lost input) and an old `kept_by` are cleared from its context.
     pub async fn job_restart(&self, id: &JobId, replace: &[JobId]) -> Result<(), NodeError> {
         // Under the job's restart lock, as a retune or a `graph_put` restart: one at a time.
         let _restart = self
@@ -84,7 +84,7 @@ impl Node {
             rec.context = serde_json::json!({});
         }
         if let Some(c) = rec.context.as_object_mut() {
-            for key in ["stopped_after", "forced", "kept_by"] {
+            for key in ["stopped_after", "forced", "input", "kept_by"] {
                 c.remove(key);
             }
         }

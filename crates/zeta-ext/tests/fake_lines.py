@@ -32,6 +32,8 @@ later and closes the connection, as a program whose last packets leave as it end
 instead of a port (the lines then go by $FAKE_VIA=tcp:...), with SIGPIPE at its
 default as a C program has it, so a write to a pipe nobody reads kills it; with
 `--pcap-again-ms N` the file's bytes are written again every 100 ms for N ms after.
+`--gate PATH` stops it reading stdin, once its first chunk and the lines are in, until the
+file PATH exists: a reader that is blocked for certain, however fast the host.
 """
 
 import json
@@ -278,10 +280,15 @@ def main() -> int:
         next_at = repeat
         if exit_after:
             return 3
+    gate = args[args.index("--gate") + 1] if "--gate" in args else None
     while True:
         chunk = src.read1(65536)
         if not chunk:
             break
+        if gate is not None and sent:
+            while not os.path.exists(gate):
+                time.sleep(0.01)
+            gate = None
         if wav:
             if b"RIFF" in tail + chunk:
                 sys.stderr.write("fake_lines: error: a second wav header\n")

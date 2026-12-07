@@ -326,6 +326,87 @@ async fn unparsable_lines_are_counted_not_fatal() {
     assert!(next_event(&mut r.rx_out, 0).await.is_none());
     let cx = r.context.lock().unwrap().clone();
     assert_eq!(cx["external"]["unparsed"], 1, "{cx}");
+    assert!(cx.get("input").is_none(), "no frame lost, no note: {cx}");
+}
+
+/// An IQ frame of `samples` at 48 kHz whose span starts at `start_ns`.
+fn spanned_frame(start_ns: u64, samples: usize) -> Frame {
+    let mut p = prov();
+    p.span = Span {
+        start_ns: Timestamp(start_ns),
+        end_ns: Timestamp(start_ns + samples as u64 * 1_000_000_000 / 48_000),
+    };
+    Frame::new(
+        StreamId::new(),
+        p,
+        Payload::Iq(IqBlock {
+            t0: Timestamp(start_ns),
+            sample_rate_hz: Hz(48_000),
+            center_hz: Hz(144_800_000),
+            samples: tone(samples).into(),
+        }),
+    )
+}
+
+/// Poll until `f` holds, for 10 s.
+async fn until(what: &str, mut f: impl FnMut() -> bool) {
+    let end = tokio::time::Instant::now() + Duration::from_secs(10);
+    while !f() {
+        assert!(tokio::time::Instant::now() < end, "timed out: {what}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// A program that stops reading (certain, by its gate file) while frames of different
+/// lengths pile up behind it: the frames the input drops are counted in the job's
+/// context, their time from the gap in the frames' own spans.
+#[tokio::test]
+async fn a_programs_lost_input_is_counted_in_the_jobs_context() {
+    let dir = tempfile::tempdir().unwrap();
+    let gate = dir.path().join("gate");
+    let reg = registry(&[json_row(
+        "fake_slow",
+        "cs16",
+        "stdin",
+        &["--gate", gate.to_str().unwrap()],
+    )]);
+    let stage = ExternalDecodeStage::new(Arc::new(reg)).with_env([
+        ("FAKE_LINES", r#"{"text":"up","n":1}"#),
+        ("FAKE_AFTER_BYTES", "1"),
+    ]);
+    let mut r = start(stage, "fake_slow");
+    // One frame, read by the program, which then reads no more until the gate opens.
+    r.tx.send(spanned_frame(1_000_000_000, 480)).unwrap();
+    next_event(&mut r.rx_out, 10).await.expect("an event");
+    // Frames of 10, 20 and 30 ms, one after another, more than the input holds (64), sent
+    // at once: the first of them are dropped.
+    let mut at = 1_010_000_000u64;
+    let mut spans = Vec::new();
+    for i in 0..100 {
+        let samples = 480 * (1 + i % 3);
+        spans.push((at, samples));
+        r.tx.send(spanned_frame(at, samples)).unwrap();
+        at += samples as u64 * 1_000_000_000 / 48_000;
+    }
+    until("the loss is noted", || {
+        r.context.lock().unwrap().get("input").is_some()
+    })
+    .await;
+    // The feed took the 64 newest frames: the first 36 were lost, the time from the
+    // first frame's end to the next one's start.
+    let lost = &spans[..36];
+    let ms: u64 = lost.iter().map(|(_, n)| *n as u64 * 1000 / 48_000).sum();
+    let cx = r.context.lock().unwrap().clone();
+    assert_eq!(cx["input"]["skipped_frames"], 36, "{cx}");
+    assert_eq!(cx["input"]["skipped_ms"], ms, "{cx}");
+    assert_eq!(cx["input"]["last_skip_ns"], spans[36].0, "{cx}");
+    // The program goes on reading and the run ends: the counts stay.
+    std::fs::write(&gate, "").unwrap();
+    drop(r.tx);
+    assert!(matches!(result_within(r.handle, 10).await, Ok(())));
+    let cx = r.context.lock().unwrap().clone();
+    assert_eq!(cx["input"]["skipped_frames"], 36, "{cx}");
+    assert_eq!(cx["input"]["skipped_ms"], ms, "{cx}");
 }
 
 #[tokio::test]
