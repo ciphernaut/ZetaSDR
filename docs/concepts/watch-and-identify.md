@@ -94,6 +94,10 @@ A `job_stop` on the watch stops its identify job and every decoder it keeps. So 
 not: the next run of the watch takes the decoders back. It drops a decoder that no longer runs.
 It stops a decoder whose signal does not come back within the detector's `gone_ms`.
 
+A `job_restart` of a decoder the watch keeps follows the `detect` node's `on_restart`. Under
+`release`, the default, the decoder leaves the watch with the jobs attached to it, and the watch
+never stops it. Under `keep` it stays the watch's, and under `refuse` the restart is refused.
+
 When the watch's radio faults, the decoders in its capture window fail with the same fault. The
 [radio worker's recovery](radio-worker.md#recovery) relaunches them, and the watch takes them
 back.
