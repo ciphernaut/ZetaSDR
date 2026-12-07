@@ -3127,11 +3127,27 @@ async fn faultable_and_free_over(
     dir: &Path,
     meta: &Path,
 ) -> (Arc<Node>, Arc<zeta_core::test_fixtures::FaultablePort>) {
+    faultable_and_free_with(dir, meta, registry(), &["rx2"]).await
+}
+
+/// [`faultable_and_free_over`] with the stages `stages` and the free sources `free`.
+async fn faultable_and_free_with(
+    dir: &Path,
+    meta: &Path,
+    stages: StageRegistry,
+    free: &[&str],
+) -> (Arc<Node>, Arc<zeta_core::test_fixtures::FaultablePort>) {
     let a = file_source("rx", meta);
     let port = zeta_core::test_fixtures::FaultablePort::new(a.clone());
-    let b = file_source_with("rx2", meta, false);
-    let ports: Vec<(Arc<dyn Port>, Arc<FileSource>)> = vec![(port.clone(), a), (b.clone(), b)];
-    (Arc::new(node_over(dir, ports, None).await), port)
+    let mut ports: Vec<(Arc<dyn Port>, Arc<FileSource>)> = vec![(port.clone(), a)];
+    for id in free {
+        let b = file_source_with(id, meta, false);
+        ports.push((b.clone(), b));
+    }
+    (
+        Arc::new(node_over_with(dir, ports, None, stages).await),
+        port,
+    )
 }
 
 /// Start a watch on `rx` that places its decoder on `rx2`: the watch's id and the
@@ -4200,6 +4216,77 @@ async fn a_restarted_decoder_kept_by_its_failed_watch_is_stopped_at_the_bound() 
         ended.iter().all(|e| e["job"] != job.0.as_str()),
         "{ended:?}"
     );
+}
+
+/// The bound takes a failed watch's decoders off its list at once, then ends them one at
+/// a time. A decoder the operator restarts meanwhile, before the bound reaches it, is
+/// still the watch's to release: it runs on, noted `released`, without the bound's note.
+/// Here the bound waits on the first decoder's stop (on `rx2`), its stage's end held,
+/// while the second (on `rx3`) is restarted.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_decoder_restarted_while_the_bound_ends_another_is_released() {
+    let _one = SERIAL.lock().await;
+    zeta_core::node::watch::test_timing(0, 0);
+    let bound = Bound::set(HOUR_MS);
+    let dir = tempfile::tempdir().unwrap();
+    let free = ["rx2", "rx3"];
+    let (node, port) =
+        faultable_and_free_with(dir.path(), &fixtures().pocsag3, holding_registry(), &free).await;
+    let mut params = span_params(&["pocsag_decode"]);
+    params["decode_on"] = "free".into();
+    params["prefer"] = serde_json::json!(free);
+    let watch = start_watch(&node, params).await;
+    let placed = |n: &Node| {
+        let on = |j: &JobId| record(n, j).map(|r| r.source.0);
+        let ids = decoder_ids(n, &watch);
+        let at = |s: &str| ids.iter().find(|j| on(j).as_deref() == Some(s)).cloned();
+        at("rx2").zip(at("rx3"))
+    };
+    until("a decoder on each free source", SPAN_ALL_THREE, || {
+        placed(&node).is_some()
+    })
+    .await;
+    let (mut first, mut second) = placed(&node).unwrap();
+    // The bound ends them in list order: `first` is the one it reaches first.
+    let ids = decoder_ids(&node, &watch);
+    let pos = |j: &JobId| ids.iter().position(|i| i == j);
+    if pos(&second) < pos(&first) {
+        std::mem::swap(&mut first, &mut second);
+    }
+    fail_the_watch(&node, &port, &watch).await;
+    node.job_stop(&second).await.unwrap();
+    assert_eq!(state(&node, &first), Some(JobState::Running));
+    assert!(lists(&node, &watch, &second));
+
+    let hold = hold_stops();
+    bound.to(200);
+    until(
+        "the bound stops the first decoder",
+        Duration::from_secs(15),
+        || state(&node, &first) == Some(JobState::Stopped),
+    )
+    .await;
+    assert!(!lists(&node, &watch, &second), "taken with the first");
+    match restart(&node, &second).await {
+        Ok(OpResult::Job(j)) => assert_eq!(j, second),
+        r => panic!("job_restart: {r:?}"),
+    }
+    hold.release();
+    let on = record(&node, &first).unwrap().source;
+    until("the bound is done", Duration::from_secs(15), || {
+        node.lease_holders(&on).iter().all(|(j, _)| *j != first)
+    })
+    .await;
+    // Several of the bound's checks (one a second) past its end of the first.
+    tokio::time::sleep(Duration::from_millis(2_500)).await;
+    assert_eq!(state(&node, &second), Some(JobState::Running));
+    let ctx = node.job_context(&second).unwrap();
+    assert_eq!(ctx["released"]["from"], watch.0.as_str(), "{ctx}");
+    assert!(ctx.get("note").is_none(), "{ctx}");
+    assert!(decoding(&node, &watch).is_empty());
+    node.job_stop(&watch).await.unwrap();
+    assert_eq!(state(&node, &second), Some(JobState::Running));
+    node.job_stop(&second).await.unwrap();
 }
 
 /// With `on_restart: refuse`, the restart of a decoder the watch lists is refused, and

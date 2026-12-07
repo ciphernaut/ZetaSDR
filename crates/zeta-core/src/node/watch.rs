@@ -100,7 +100,7 @@
 
 use std::cmp::Ordering;
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -1529,6 +1529,38 @@ impl OnRestart {
 pub(super) struct Released {
     watch: JobId,
     job: JobId,
+}
+
+/// The jobs of one decoder's entry ([`Decoding::teardown`]) that the watch took off its
+/// list to end ([`Inner::take_kept`]), held in the node's `ending` set until each is
+/// ended ([`Ending::done`]). Whatever is left goes from the set when this drops, so a
+/// caller that returns early, or is cancelled or dropped, leaves nothing in it.
+pub(super) struct Ending {
+    set: Arc<Mutex<HashMap<JobId, JobId>>>,
+    watch: JobId,
+    jobs: Vec<JobId>,
+}
+
+impl Ending {
+    /// `job` is ended: a restart of it now is an ordinary job's.
+    fn done(&mut self, job: &JobId) {
+        let mut set = self.set.lock().unwrap();
+        if set.get(job) == Some(&self.watch) {
+            set.remove(job);
+        }
+        self.jobs.retain(|j| j != job);
+    }
+}
+
+impl Drop for Ending {
+    fn drop(&mut self) {
+        let mut set = self.set.lock().unwrap();
+        for job in &self.jobs {
+            if set.get(job) == Some(&self.watch) {
+                set.remove(job);
+            }
+        }
+    }
 }
 
 /// How [`Inner::end_placed`] comes by the gate of the job's source, to mark one that does
@@ -3151,13 +3183,13 @@ impl Inner {
         let (here, elsewhere): (Vec<_>, Vec<_>) = self
             .take_kept(id, |_| true, |_, _, _| true)
             .into_iter()
-            .partition(|d| held == Some(&d.source));
-        for d in &here {
+            .partition(|(d, _)| held == Some(&d.source));
+        for (d, _) in &here {
             for (job, _) in d.clone().teardown() {
                 self.mark_placed(id, &job, Cause::Ended);
             }
         }
-        let end = |kept: Vec<Decoding>, gate: Gate| {
+        let end = |kept: Vec<(Decoding, Ending)>, gate: Gate| {
             let (inner, id) = (self.clone(), id.clone());
             tokio::spawn(async move { inner.end_kept(&id, kept, gate).await })
         };
@@ -3175,12 +3207,14 @@ impl Inner {
     }
 
     /// End `kept`, decoders the watch `id` kept, each with what its teardown lists, as the
-    /// watch's ([`Inner::end_placed`], by `gate`).
-    async fn end_kept(&self, id: &JobId, kept: Vec<Decoding>, gate: Gate) {
-        for d in kept {
+    /// watch's ([`Inner::end_placed`], by `gate`), each let go of the `ending` set once
+    /// ended.
+    async fn end_kept(&self, id: &JobId, kept: Vec<(Decoding, Ending)>, gate: Gate) {
+        for (d, mut ending) in kept {
             for (job, source) in d.teardown() {
                 self.end_placed(id, &job, &source, Cause::Ended, None, gate)
                     .await;
+                ending.done(&job);
                 self.verdicts.lock().unwrap().remove(&job);
             }
         }
@@ -3193,7 +3227,9 @@ impl Inner {
     /// `watch <id> failed`. Nothing when the watch ran again since (it is not `Failed`,
     /// or failed again later): that run re-adopted them. Those on the watch's own source
     /// failed with the fault, and stay listed for the recovery, which relaunches them
-    /// with the watch.
+    /// with the watch. Each taken job stays the watch's until its end is done
+    /// ([`Ending`]), so the operator's restart of one the bound has not reached yet is
+    /// released by the watch's `on_restart`, and that end leaves it.
     pub(super) async fn drop_stranded(&self, id: &JobId, failed_ns: u64) {
         let taken = self.take_kept(
             id,
@@ -3207,7 +3243,7 @@ impl Inner {
             return;
         }
         let (mut stopped, mut ended, mut left) = (Vec::new(), Vec::new(), Vec::new());
-        for d in taken {
+        for (d, mut ending) in taken {
             for (job, source) in d.teardown() {
                 match self
                     .end_placed(id, &job, &source, Cause::Bound, None, Gate::Plain)
@@ -3217,6 +3253,7 @@ impl Inner {
                     Some(Found::Left) => left.push(job.0.clone()),
                     Some(Found::Marked) | None => ended.push(job.0.clone()),
                 }
+                ending.done(&job);
                 self.verdicts.lock().unwrap().remove(&job);
             }
         }
@@ -3356,8 +3393,10 @@ impl Inner {
     /// this to after its launch: refuse a job no longer listed (`UnknownJob`) or one a
     /// controller owns (read again under the gate), then apply the `on_restart` of a watch whose `job_context.watch.decoding`
     /// lists `rec`'s job, as a decoder or as a job its entry's teardown lists with it (a
-    /// job attached to it), read from the watch's stored graph, so it holds for a failed
-    /// watch. `refuse`: refused, the record unchanged. `keep`: `rec` noted `kept_by`.
+    /// job attached to it), or that took it off that list to end it and has not yet
+    /// (the node's `ending` set, [`Ending`]), read from the watch's stored graph, so it
+    /// holds for a failed watch. A release during that end is noted on the job, and the
+    /// end ([`Inner::end_placed`], under the same gate) then leaves it. `refuse`: refused, the record unchanged. `keep`: `rec` noted `kept_by`.
     /// `release`: `rec` noted `released` (`{from, by: "job_restart", t_ns}`), and the
     /// release returned for the caller to take off the list once the launch runs
     /// ([`Inner::unlist`]); a running watch lets go of it in its own loop (`released`).
@@ -3385,10 +3424,14 @@ impl Inner {
                     .is_ok_and(|d| d.teardown().iter().any(|(j, _)| j == id))
             })
         };
+        // Listed, or taken off the list by the watch to end and not yet ended (`ending`,
+        // filled under the jobs lock with the take): the watch's either way.
+        let ending = self.ending.lock().unwrap().get(id).cloned();
         let Some(watch) = jobs
             .values()
             .map(|e| &e.record)
             .find(|w| w.kind == JobKind::Watch.name() && lists(w))
+            .or_else(|| ending.and_then(|w| jobs.get(&w)).map(|e| &e.record))
         else {
             return Ok(None);
         };
@@ -3456,13 +3499,15 @@ impl Inner {
     /// persisted) the decoders `pick` chooses, given the watch's record and the node's
     /// jobs, when `guard` holds for that record; returns them for the caller to stop.
     /// Nothing for a job of any other kind. An entry that does not read as a decoder
-    /// stays listed.
+    /// stays listed. In the same hold, each taken entry's jobs go into the node's
+    /// `ending` set, the watch's still until the caller ends them ([`Ending`]): a
+    /// `job_restart` meanwhile applies the watch's `on_restart` ([`Inner::restart_policy`]).
     fn take_kept(
         &self,
         id: &JobId,
         guard: impl Fn(&JobRecord) -> bool,
         pick: impl Fn(&JobRecord, &Decoding, &HashMap<JobId, super::JobEntry>) -> bool,
-    ) -> Vec<Decoding> {
+    ) -> Vec<(Decoding, Ending)> {
         let mut jobs = self.jobs.lock().unwrap();
         let Some(rec) = jobs.get(id).map(|e| &e.record) else {
             return Vec::new();
@@ -3482,7 +3527,7 @@ impl Inner {
             }
         }
         if taken.is_empty() {
-            return taken;
+            return Vec::new();
         }
         let e = jobs.get_mut(id).expect("looked up above");
         let w = &mut e.record.context["watch"];
@@ -3496,7 +3541,21 @@ impl Inner {
                 .unwrap()
                 .push(format!("job {}: {err}", id.0));
         }
-        taken
+        let mut set = self.ending.lock().unwrap();
+        (taken.into_iter())
+            .map(|d| {
+                let jobs: Vec<JobId> = d.clone().teardown().into_iter().map(|(j, _)| j).collect();
+                for j in &jobs {
+                    set.insert(j.clone(), id.clone());
+                }
+                let ending = Ending {
+                    set: self.ending.clone(),
+                    watch: id.clone(),
+                    jobs,
+                };
+                (d, ending)
+            })
+            .collect()
     }
 
     /// At [`Node::open`]: for every watch a fault of its own source left failed with
