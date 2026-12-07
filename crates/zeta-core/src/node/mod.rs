@@ -1027,7 +1027,7 @@ impl Inner {
             // for the run that will not come, and the relaunch's lease may have tuned the
             // port after the last run idled it, with nobody holding it now.
             if let Ok(Err(NodeError::Stopped(_))) = &r {
-                self.drop_kept(id).await;
+                self.drop_kept(id, None).await;
                 if let Some(port) = port {
                     self.leases.idle_if_unheld(port.as_ref()).await;
                 }
@@ -3970,17 +3970,12 @@ impl Node {
     /// record cannot be written the job is left running and `Io` is returned.
     /// A `Failed` job keeps its state and reason. A `watch` whose run ended on its port's
     /// fault kept its decoders for the recovery: the operator's stop ends them as the
-    /// watch's too (see [`Inner::drop_kept`]), on every source. Those of a watch stopped
-    /// during its `graph_put` restart are the restart's to end, once its relaunch is
-    /// refused ([`Inner::swap_graph`]).
+    /// watch's too (see [`Inner::drop_kept_stopped`]), on every source, as a `replace`
+    /// of it does. Those of a watch stopped during its `graph_put` restart are the
+    /// restart's to end, once its relaunch is refused ([`Inner::swap_graph`]).
     pub async fn job_stop(&self, id: &JobId) -> Result<(), NodeError> {
         self.inner.stop(id).await?;
-        let restarting = (self.inner.jobs.lock().unwrap())
-            .get(id)
-            .is_some_and(|e| e.restarting);
-        if !restarting {
-            self.inner.drop_kept(id).await;
-        }
+        self.inner.drop_kept_stopped(id, None).await;
         Ok(())
     }
 
@@ -5019,10 +5014,12 @@ impl Inner {
     /// it. Every id is checked first ([`Inner::check_replace`]), and nothing is
     /// stopped unless all pass. Each is then stopped as by [`Node::job_stop`]
     /// (persisted `Stopped`, streams unregistered) but without idling the port,
-    /// and its lease is gone when this returns. A stop that cannot be persisted
-    /// is `Io`, that job left running.
+    /// and its lease is gone when this returns. A watch's kept decoders end as at a
+    /// `job_stop` ([`Inner::drop_kept_stopped`]): those on `source` under this hold
+    /// before the request, those on other sources by a task this does not wait for. A
+    /// stop that cannot be persisted is `Io`, that job left running.
     pub(crate) async fn replace_holders(
-        &self,
+        self: &Arc<Self>,
         source: &SourceId,
         replace: &[JobId],
         guard: &OwnedMutexGuard<()>,
@@ -5036,6 +5033,7 @@ impl Inner {
             }
             seen.push(id);
             self.stop_gated(id).await?;
+            self.drop_kept_stopped(id, Some(source)).await;
             // Another stop may have taken the supervisor, or a restart (`graph_put`)
             // may hold the new lease on its way to the launch `record_running`
             // refuses: either release is near (nothing before it takes the gate),

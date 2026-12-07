@@ -163,7 +163,6 @@ One line each, from the round's reviews:
 ## Left from cleanup round 6 (2026-12-07)
 
 One line each, from the round's reviews:
-- **Watch:** `replace` stops a watch through `stop_gated`, not `Node::job_stop`, so a running watch replaced while its port is faulted ends `stopped` still listing its decoders, and nothing ends them (the bound acts only on a `Failed` watch).
 - **Watch:** a decoder the operator runs again with `job_restart` while its failed watch still lists it stays the watch's: the bound stops it, or, if it has failed again, marks it and drops it from the history. `job_restart` also reads `owner` before it takes the gate (`restart.rs`). Ruled by the operator, 2026-12-07: it is a policy, and by default the restart takes the decoder off the watch's list (round 7, Task 7: `on_restart` on the `detect` node, `release`, `keep` or `refuse`).
 - **Watch:** a decoder that is not running, ended by the bound or by a watch that drops it, leaves `job_list` with no watch event to say so (the bound writes only a stderr line), so the page and the event feed keep no trace of it.
 - **Modes check:** `zeta modes check` clamps its wait for a row's tail at `TAIL_MAX_MS`, 10 s (`modes_check.rs`), so a slow decoder's row is cut off on a loaded host.

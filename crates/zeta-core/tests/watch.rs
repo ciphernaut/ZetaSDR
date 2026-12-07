@@ -3303,9 +3303,21 @@ async fn faultable_both(
     Arc<zeta_core::test_fixtures::FaultablePort>,
     Arc<zeta_core::test_fixtures::FaultablePort>,
 ) {
-    let a = file_source("rx", &fixtures().pocsag);
+    faultable_both_over(dir, &fixtures().pocsag).await
+}
+
+/// [`faultable_both`] with both sources over `meta`.
+async fn faultable_both_over(
+    dir: &Path,
+    meta: &Path,
+) -> (
+    Arc<Node>,
+    Arc<zeta_core::test_fixtures::FaultablePort>,
+    Arc<zeta_core::test_fixtures::FaultablePort>,
+) {
+    let a = file_source("rx", meta);
     let port = zeta_core::test_fixtures::FaultablePort::new(a.clone());
-    let b = file_source_with("rx2", &fixtures().pocsag, false);
+    let b = file_source_with("rx2", meta, false);
     let port2 = zeta_core::test_fixtures::FaultablePort::new(b.clone());
     let ports: Vec<(Arc<dyn Port>, Arc<FileSource>)> = vec![(port.clone(), a), (port2.clone(), b)];
     (Arc::new(node_over(dir, ports, None).await), port, port2)
@@ -3780,6 +3792,114 @@ async fn a_watch_stopped_while_another_sources_gate_is_held_ends_its_decoder_the
     );
     assert!(node.lease_holders(&rx2()).is_empty());
     assert_eq!(state(&node, &watch), Some(JobState::Stopped));
+}
+
+/// A running watch replaced by a rigid job while its port faults (the fault comes between
+/// the replace's stop and the run's exit, which then keeps its decoders for a recovery)
+/// ends what it kept as a `job_stop` does: the decoder in its capture and the one it
+/// placed on another source, both failed with their sources' faults, end, its list is
+/// empty, and the heal of either source relaunches neither.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_replace_of_a_watch_whose_port_faults_ends_its_decoders() {
+    let _one = SERIAL.lock().await;
+    zeta_core::node::watch::test_timing(0, 0);
+    let dir = tempfile::tempdir().unwrap();
+    let (node, port, port2) = faultable_both_over(dir.path(), &fixtures().pocsag3).await;
+    // The first page goes to rx2, which is then not free: the second stays in the capture.
+    let mut params = span_params(&["pocsag_decode"]);
+    params["decode_on"] = "free".into();
+    params["prefer"] = serde_json::json!(["rx2"]);
+    params["max_decoders"] = 2.into();
+    let watch = start_watch(&node, params).await;
+    let jobs = n_decoders_without_identify(&node, &watch, 2).await;
+    let mut on: Vec<String> = jobs
+        .iter()
+        .map(|j| record(&node, j).unwrap().source.0)
+        .collect();
+    on.sort();
+    assert_eq!(on, ["rx", "rx2"], "{:?}", node.job_context(&watch));
+
+    let (reached, resume) = zeta_core::test_fixtures::pause_at("watch_end");
+    let op = Op::JobStart {
+        kind: JobKind::Measure,
+        source: rx(),
+        center_hz: Hz(POCSAG_HZ),
+        bandwidth_hz: Hz(POCSAG_WIDTH_HZ),
+        deviation_hz: None,
+        sideband: None,
+        dwell_ms: None,
+        average: None,
+        bits: None,
+        method: None,
+        bin_hz: None,
+        audio_policy: None,
+        speech_level: None,
+        dwell_scale: None,
+        elastic: false,
+        replace: vec![watch.clone()],
+        handler: None,
+        needs: vec![],
+        beside: None,
+        choose: None,
+    };
+    let replace = tokio::spawn({
+        let node = node.clone();
+        async move { node.apply(op).await }
+    });
+    tokio::time::timeout(Duration::from_secs(10), reached)
+        .await
+        .expect("the watch's run ends")
+        .unwrap();
+    // Both radios fault while the replace holds rx's gate and the run is still to exit,
+    // and both decoders fail with them: each source's heal would relaunch its own.
+    port.set_fault(Some("device unplugged".into()));
+    port2.set_fault(Some("device unplugged".into()));
+    until("both decoders fail", Duration::from_secs(10), || {
+        jobs.iter()
+            .all(|j| matches!(state(&node, j), Some(JobState::Failed { .. })))
+    })
+    .await;
+    resume.send(()).unwrap();
+    let r = tokio::time::timeout(Duration::from_secs(15), replace)
+        .await
+        .expect("the replace returns")
+        .unwrap();
+    assert_eq!(state(&node, &watch), Some(JobState::Stopped), "{r:?}");
+    let ended = |j: &JobId| matches!(state(&node, j), None | Some(JobState::Stopped));
+    until(
+        "both decoders end, off the watch's list",
+        Duration::from_secs(15),
+        || decoding(&node, &watch).is_empty() && jobs.iter().all(ended),
+    )
+    .await;
+
+    for (id, p) in [(rx(), &port), (rx2(), &port2)] {
+        until("the fault episode is open", Duration::from_secs(10), || {
+            node.debug_fault_episode(&id).is_some()
+        })
+        .await;
+        p.heal();
+        until("the recovery is over", Duration::from_secs(15), || {
+            node.debug_fault_episode(&id).is_none()
+        })
+        .await;
+    }
+    for j in &jobs {
+        let left = state(&node, j);
+        assert!(
+            matches!(left, None | Some(JobState::Stopped)),
+            "{j:?}: {left:?}"
+        );
+        for s in [rx(), rx2()] {
+            assert!(
+                node.lease_holders(&s).iter().all(|(h, _)| h != j),
+                "{:?}",
+                node.lease_holders(&s)
+            );
+        }
+    }
+    assert_eq!(state(&node, &watch), Some(JobState::Stopped));
+    stop_all(&node).await;
 }
 
 /// A failed watch inside its bound that lists a decoder on another source is kept from
