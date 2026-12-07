@@ -1203,11 +1203,21 @@ impl Inner {
                 && entry.restarting
                 && entry.record.state == JobState::Stopped
                 && !entry.restart_stopped;
-            if live || cuts_restart {
-                let rec = JobRecord {
+            // The operator's stop of a failed job is a stop: written, so its source's
+            // heal does not relaunch it. The reason it failed with stays in the context.
+            let ends_failed =
+                !restart && !gated && matches!(entry.record.state, JobState::Failed { .. });
+            if live || cuts_restart || ends_failed {
+                let mut rec = JobRecord {
                     state: JobState::Stopped,
                     ..entry.record.clone()
                 };
+                if let JobState::Failed { reason } = &entry.record.state {
+                    if !rec.context.is_object() {
+                        rec.context = serde_json::json!({});
+                    }
+                    rec.context["stopped_after"] = reason.clone().into();
+                }
                 // A restart's own stop is not written: the record on disk keeps the state
                 // that resumes the job until the relaunch records it running or the
                 // restart ends without one (see `Inner::end_unlaunched_restart`), so a

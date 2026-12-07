@@ -3613,6 +3613,35 @@ async fn a_job_stop_of_a_failed_watch_stops_the_decoder_it_placed_elsewhere() {
     node.job_stop(&hand).await.unwrap();
 }
 
+/// The operator's `job_stop` of a watch its port's fault failed is a stop: the heal of its
+/// source does not run it again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_job_stop_of_a_failed_watch_is_not_undone_by_the_heal() {
+    let _one = SERIAL.lock().await;
+    zeta_core::node::watch::test_timing(0, 0);
+    let dir = tempfile::tempdir().unwrap();
+    let src = file_source("rx", &fixtures().pocsag);
+    let port = zeta_core::test_fixtures::FaultablePort::new(src.clone());
+    let node = Arc::new(node_over(dir.path(), vec![(port.clone(), src)], None).await);
+    let watch = start_watch(&node, serde_json::json!({})).await;
+    fail_the_watch(&node, &port, &watch).await;
+
+    node.job_stop(&watch).await.unwrap();
+    assert_eq!(state(&node, &watch), Some(JobState::Stopped));
+    port.heal();
+    until("the recovery is over", Duration::from_secs(10), || {
+        node.debug_fault_episode(&rx()).is_none()
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(state(&node, &watch), Some(JobState::Stopped));
+    assert!(
+        node.job_list().iter().all(|r| r.state != JobState::Running),
+        "{:?}",
+        running(&node)
+    );
+}
+
 /// The operator's `job_stop` of a watch its port's fault failed ends the decoder it kept
 /// on that source too, failed with the same fault: it leaves the history, so the heal
 /// does not relaunch it.

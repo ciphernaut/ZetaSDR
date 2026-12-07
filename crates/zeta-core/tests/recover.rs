@@ -528,6 +528,63 @@ async fn recovery_leaves_stopped_and_self_failed_jobs_alone() {
     stop_all(&node).await;
 }
 
+/// The operator's `job_stop` of a job its source's fault failed is a stop: it reads
+/// `stopped` with the reason kept in its context, and the heal does not relaunch it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stop_of_a_failed_job_is_a_stop_the_heal_leaves() {
+    let dir = tempfile::tempdir().unwrap();
+    let (node, port, _srcs) = node_on(dir.path(), true, &[]).await;
+    let a = start_passthrough(&node, "s").await;
+    let b = start_measure(&node).await;
+    fault(&node, &port, &[&a, &b]).await;
+
+    node.job_stop(&a).await.unwrap();
+    assert_eq!(state(&node, &a), Some(JobState::Stopped));
+    assert_eq!(
+        node.job_context(&a).unwrap()["stopped_after"],
+        format!("source s: {UNPLUGGED}")
+    );
+    // A second stop is a no-op, and keeps the reason.
+    node.job_stop(&a).await.unwrap();
+    assert_eq!(
+        node.job_context(&a).unwrap()["stopped_after"],
+        format!("source s: {UNPLUGGED}")
+    );
+
+    port.heal();
+    until("b runs again", Duration::from_secs(5), || {
+        state(&node, &b) == Some(JobState::Running)
+    })
+    .await;
+    until("the recovery is over", Duration::from_secs(10), || {
+        node.debug_fault_episode(&s()).is_none()
+    })
+    .await;
+    assert_eq!(state(&node, &a), Some(JobState::Stopped));
+    stop_all(&node).await;
+}
+
+/// The same across a node reopen: the stopped record is not resumed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stop_of_a_failed_job_survives_a_reopen() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = {
+        let (node, port, _srcs) = node_on(dir.path(), true, &[]).await;
+        let a = start_passthrough(&node, "s").await;
+        fault(&node, &port, &[&a]).await;
+        node.job_stop(&a).await.unwrap();
+        a
+    };
+    let (node, _port, _srcs) = node_on(dir.path(), true, &[]).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(state(&node, &a), Some(JobState::Stopped));
+    assert_eq!(
+        node.job_context(&a).unwrap()["stopped_after"],
+        format!("source s: {UNPLUGGED}")
+    );
+    stop_all(&node).await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_record_failed_in_an_earlier_episode_is_not_recovered() {
     let dir = tempfile::tempdir().unwrap();
