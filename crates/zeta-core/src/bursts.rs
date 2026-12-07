@@ -479,7 +479,7 @@ impl BurstStore {
         }
         let mut index = self.index.lock().unwrap();
         let stale: Vec<usize> = (0..index.len())
-            .filter(|&i| index[i].trial && index[i].pinned && index[i].trial_pin)
+            .filter(|&i| choose_held(&index[i]))
             .collect();
         if stale.is_empty() {
             return Ok(0);
@@ -952,21 +952,23 @@ impl BurstStore {
             .collect()
     }
 
-    /// The bytes of the pinned trial captures (the slices `choose` jobs are replaying),
-    /// which no expiry removes: what a new slice must fit beside under
-    /// `trial_keep_bytes`.
+    /// The bytes of the trial slices `choose` jobs hold now (pinned by their own pin, the
+    /// slices they are replaying), which no expiry removes: what a new slice must fit
+    /// beside under `trial_keep_bytes`. A trial slice an accept or the operator has pinned
+    /// is theirs, as any pinned capture is, and counts against no budget.
     pub fn pinned_trial_bytes(&self) -> u64 {
         self.index
             .lock()
             .unwrap()
             .iter()
-            .filter(|r| r.pinned && r.trial)
+            .filter(|r| choose_held(r))
             .map(|r| r.bytes)
             .sum()
     }
 
-    /// The trial bytes free for a new slice: `trial_keep_bytes` less the pinned trial
-    /// captures and the reservations held. A size, not a hold:
+    /// The trial bytes free for a new slice: `trial_keep_bytes` less the slices `choose`
+    /// jobs hold ([`pinned_trial_bytes`](Self::pinned_trial_bytes)) and the reservations
+    /// held. A size, not a hold:
     /// [`reserve_trial`](Self::reserve_trial) may still refuse it once another slice
     /// reserved. A read-only store has none.
     pub fn trial_room(&self) -> u64 {
@@ -979,7 +981,7 @@ impl BurstStore {
 
     /// Hold `bytes` of the trial quota for a slice to be written
     /// ([`write_trial`](Self::write_trial)); `None` when they do not fit beside the
-    /// pinned trial captures and the reservations held. Taken under the index lock, so
+    /// slices `choose` jobs hold and the reservations held. Taken under the index lock, so
     /// two slices reserved at once never both pass the quota.
     pub fn reserve_trial(&self, bytes: u64) -> Option<TrialReservation> {
         if self.read_only {
@@ -1000,7 +1002,7 @@ impl BurstStore {
     fn room(&self, index: &[CaptureRecord]) -> u64 {
         let pinned: u64 = index
             .iter()
-            .filter(|r| r.pinned && r.trial)
+            .filter(|r| choose_held(r))
             .map(|r| r.bytes)
             .sum();
         self.policy
@@ -1065,6 +1067,12 @@ fn meta_pin(path: &Path) -> Option<bool> {
         .ok()
         .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
         .and_then(|j| j["annotations"][0][PIN_KEY].as_bool())
+}
+
+/// Whether `r` is a trial slice its `choose` holds by its own pin: what the trial quota
+/// counts. A keeping pin (an accept's or the operator's) on a trial slice is not one.
+fn choose_held(r: &CaptureRecord) -> bool {
+    r.pinned && r.trial && r.trial_pin
 }
 
 /// What a capture's pin record holds: its pin, except that a trial slice's pin held by
@@ -1888,20 +1896,46 @@ mod tests {
     }
 
     #[test]
-    fn pinned_trial_bytes_count_only_pinned_trials() {
+    fn pinned_trial_bytes_count_only_the_slices_a_choose_holds() {
         let dir = tempfile::tempdir().unwrap();
         let s = two_budgets(dir.path(), u64::MAX, u64::MAX);
-        let a = s.write(trial_capture(t(0)), &samples()).unwrap();
-        let b = s.write(trial_capture(t(1)), &samples()).unwrap();
-        let operator = s.write(new_capture(t(2)), &samples()).unwrap();
+        let loose = s.write(trial_capture(t(0)), &samples()).unwrap();
+        let operator = s.write(new_capture(t(1)), &samples()).unwrap();
         assert_eq!(s.pinned_trial_bytes(), 0);
-        s.pin(&a.id).unwrap();
+        let a = held_trial(&s, t(2));
         s.pin(&operator.id).unwrap();
         assert_eq!(s.pinned_trial_bytes(), a.bytes);
-        s.pin(&b.id).unwrap();
+        let b = held_trial(&s, t(3));
         assert_eq!(s.pinned_trial_bytes(), a.bytes + b.bytes);
-        s.unpin(&a.id).unwrap();
+        s.unpin_trial(&a.id).unwrap();
         assert_eq!(s.pinned_trial_bytes(), b.bytes);
+        // A keeping pin on a trial slice is the operator's, not a choose's hold.
+        s.pin(&loose.id).unwrap();
+        assert_eq!(s.pinned_trial_bytes(), b.bytes);
+    }
+
+    #[test]
+    fn a_held_trial_slice_claimed_by_a_pin_gives_its_bytes_back_to_the_trial_quota() {
+        let dir = tempfile::tempdir().unwrap();
+        let w = WINDOW as u64 * 8;
+        let s = two_budgets(dir.path(), u64::MAX, w * 2);
+        let slice = held_trial(&s, t(0));
+        assert_eq!(s.trial_room(), w);
+        // An accept or the operator keeps it: the slice is theirs, held by no choose.
+        s.pin(&slice.id).unwrap();
+        assert_eq!(s.trial_room(), w * 2);
+        assert!(s.reserve_trial(w * 2).is_some());
+        // The choose lets go: the keeping pin stays, and the room with it.
+        s.unpin_trial(&slice.id).unwrap();
+        assert!(s.get(&slice.id).unwrap().pinned);
+        assert_eq!(s.trial_room(), w * 2);
+        // And after a reopen and the owner's start.
+        drop(s);
+        let s = two_budgets(dir.path(), u64::MAX, w * 2);
+        assert_eq!(s.unpin_trials().unwrap(), 0);
+        assert!(s.get(&slice.id).unwrap().pinned);
+        assert_eq!(s.trial_room(), w * 2);
+        assert_eq!(s.pinned_trial_bytes(), 0);
     }
 
     #[test]
