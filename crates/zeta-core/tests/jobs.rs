@@ -144,6 +144,9 @@ async fn stop_releases_lease_and_persists() {
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert_eq!(on_disk(dir.path(), &id).state, JobState::Stopped);
     assert_eq!(node.job_list()[0].state, JobState::Stopped);
+    // An ordinary stop, its stages ended on their cancel: nothing was forced.
+    assert!(node.job_list()[0].context.get("forced").is_none());
+    assert!(on_disk(dir.path(), &id).context.get("forced").is_none());
 }
 
 #[tokio::test]
@@ -903,8 +906,6 @@ impl zeta_core::stage::Stage for DeafStage {
 #[cfg(feature = "test-fixtures")]
 #[tokio::test]
 async fn a_stage_that_ignores_its_cancel_is_abandoned_after_the_stop_bound() {
-    // Every run of this test binary: its other stages end at once on their cancel.
-    zeta_core::node::test_stop_bound_ms(2000);
     let dir = tempfile::tempdir().unwrap();
     let meta = fixtures::write_tone(dir.path());
     let opts = FileOpts {
@@ -927,6 +928,8 @@ async fn a_stage_that_ignores_its_cancel_is_abandoned_after_the_stop_bound() {
         dropped: dropped.clone(),
     }));
     let node = Node::open(cfg(dir.path()), reg, vec![port]).await.unwrap();
+    // This node's bound only: the other tests' nodes keep the constant.
+    node.test_stop_bound_ms(2000);
     src.start();
     let file0 = SourceId("file0".into());
     let mut deaf = graph("deaf");

@@ -575,8 +575,8 @@ async fn a_stop_of_a_failed_job_survives_a_reopen() {
         node.job_stop(&a).await.unwrap();
         a
     };
+    // The resume is done when `open` returns: nothing later relaunches the record.
     let (node, _port, _srcs) = node_on(dir.path(), true, &[]).await;
-    tokio::time::sleep(Duration::from_millis(500)).await;
     assert_eq!(state(&node, &a), Some(JobState::Stopped));
     assert_eq!(
         node.job_context(&a).unwrap()["stopped_after"],

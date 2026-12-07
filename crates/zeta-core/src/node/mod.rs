@@ -261,27 +261,6 @@ pub const SHUTDOWN_RUN_END_MS: u64 = 3_000;
 /// waiting at its own [`SHUTDOWN_RUN_END_MS`], which comes first.
 pub const STOP_BOUND: std::time::Duration = std::time::Duration::from_secs(5);
 
-#[cfg(feature = "test-fixtures")]
-static STOP_BOUND_OVERRIDE_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
-/// Tests only: use `ms` for [`STOP_BOUND`] in every run of the process from now on (0
-/// restores the constant).
-#[cfg(feature = "test-fixtures")]
-pub fn test_stop_bound_ms(ms: u64) {
-    STOP_BOUND_OVERRIDE_MS.store(ms, std::sync::atomic::Ordering::SeqCst);
-}
-
-/// [`STOP_BOUND`], or the tests' override.
-pub(crate) fn stop_bound() -> std::time::Duration {
-    #[cfg(feature = "test-fixtures")]
-    {
-        let v = STOP_BOUND_OVERRIDE_MS.load(std::sync::atomic::Ordering::SeqCst);
-        if v > 0 {
-            return std::time::Duration::from_millis(v);
-        }
-    }
-    STOP_BOUND
-}
 
 /// The run-end work still to do, each piece by its key, with the job it is for (see
 /// [`Inner::hold_shutdown`]).
@@ -788,12 +767,41 @@ struct Inner {
     /// relaunch, by id: they hold their handlers in their groups before they run (see
     /// [`Inner::resolve_for_relaunch`]). Locked after `jobs` when both are held.
     resuming: Mutex<HashMap<JobId, JobRecord>>,
+    /// Tests only: this node's [`STOP_BOUND`] in ms, 0 for the constant
+    /// ([`Node::test_stop_bound_ms`]).
+    #[cfg(feature = "test-fixtures")]
+    stop_bound_override_ms: std::sync::atomic::AtomicU64,
 }
 
 /// A port's heal counter ([`Port::healed`]) with its source, for `recover::watch_healed`.
 type HealCounter = (SourceId, tokio::sync::watch::Receiver<u64>);
 
+#[cfg(feature = "test-fixtures")]
+impl Node {
+    /// Tests only: use `ms` for [`STOP_BOUND`] in this node's runs from now on (0 restores
+    /// the constant). The node's own, so other tests in the process keep the constant.
+    pub fn test_stop_bound_ms(&self, ms: u64) {
+        self.inner
+            .stop_bound_override_ms
+            .store(ms, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
 impl Inner {
+    /// [`STOP_BOUND`], or this node's test override.
+    pub(crate) fn stop_bound(&self) -> std::time::Duration {
+        #[cfg(feature = "test-fixtures")]
+        {
+            let v = self
+                .stop_bound_override_ms
+                .load(std::sync::atomic::Ordering::SeqCst);
+            if v > 0 {
+                return std::time::Duration::from_millis(v);
+            }
+        }
+        STOP_BOUND
+    }
+
     /// Hold the node's awaited shutdown ([`Node::shutdown`]) for run-end work of job `id`
     /// until the hold is dropped. Take it before the task doing the work is spawned, and
     /// move it into that task, so a shutdown that begins in between still waits for it.
@@ -2338,6 +2346,8 @@ impl Node {
                 restarts: Mutex::new(HashMap::new()),
                 unwatched_heals: Mutex::new(Some(Vec::new())),
                 resuming: Mutex::new(HashMap::new()),
+                #[cfg(feature = "test-fixtures")]
+                stop_bound_override_ms: std::sync::atomic::AtomicU64::new(0),
             }),
             load_errors,
             job_load_errors,

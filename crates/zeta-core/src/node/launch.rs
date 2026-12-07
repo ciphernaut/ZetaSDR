@@ -1478,7 +1478,7 @@ async fn supervise_run(
     // The stop's bound: when the run's cancel gave the bounded stages still running
     // `stop_bound` to end, whether it has passed, the stage tasks abandoned at it (left
     // in `set`, never joined) and whether there were any.
-    let stop_bound = super::stop_bound();
+    let stop_bound = inner.stop_bound();
     let mut stop_at: Option<tokio::time::Instant> = None;
     let mut bound_passed = false;
     let mut abandoned: HashSet<tokio::task::Id> = HashSet::new();
