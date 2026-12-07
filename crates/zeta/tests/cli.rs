@@ -990,6 +990,14 @@ fn bursts_dir_keeps_samples_apart_and_capture_pin_moves_them() {
     assert_eq!(unpinned["pinned"], false, "{unpinned}");
     assert_eq!(unpinned["store"], "state", "{unpinned}");
     assert!(bursts.join(&data).is_file());
+    // A directory inside the state directory is refused, and the capture stays whole.
+    let inside = bursts.to_str().unwrap();
+    zeta(dir.path(), &["--bursts-dir", inside, "capture", "list"])
+        .assert()
+        .failure()
+        .stderr(contains("must be outside the state directory"));
+    assert_eq!(record("show", &[])["store"], "state");
+    assert!(bursts.join(&data).is_file());
 }
 
 #[test]

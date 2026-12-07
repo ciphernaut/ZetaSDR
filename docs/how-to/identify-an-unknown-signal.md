@@ -88,7 +88,7 @@ zeta capture unpin --capture <id>   # expires with the rest again
 
 A wide capture fills the store fast: 2 s of a 10 MHz carrier is about 200 MB. To keep such captures
 off the state directory's disk, start `zeta serve` with `--bursts-dir PATH` on a tmpfs you
-mount. The samples of unpinned stored captures go there, and the budgets still bound them. Pinning
+mount. It must be outside the state directory. The samples of unpinned stored captures go there, and the budgets still bound them. Pinning
 one moves its samples into the state directory, so it outlives a reboot. A reboot empties the
 tmpfs, and the next start drops the unpinned stored captures it held.
 

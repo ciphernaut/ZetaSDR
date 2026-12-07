@@ -281,6 +281,19 @@ impl BurstStore {
         let volatile = match volatile {
             Some(v) => {
                 std::fs::create_dir_all(v)?;
+                // Compared as resolved paths: a relative or symlinked spelling of the state
+                // directory is still inside it, and a pin there would remove its own copy.
+                let (state, resolved) = (state_dir.canonicalize()?, v.canonicalize()?);
+                if resolved.starts_with(&state) {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidInput,
+                        format!(
+                            "--bursts-dir {} is inside the state directory {}: the volatile directory must be outside the state directory",
+                            v.display(),
+                            state_dir.display()
+                        ),
+                    ));
+                }
                 Some(std::path::absolute(v)?)
             }
             None => None,
@@ -699,14 +712,21 @@ impl BurstStore {
         match staged {
             Some(tmp) if rec.store == CaptureStore::Volatile => {
                 let dest = self.dir.join(format!("{id}.sigmf-data"));
-                if let Err(e) = std::fs::rename(&tmp, &dest) {
+                // The samples are already the state directory's file under another name:
+                // nothing to move, and nothing to remove afterwards.
+                if dest == rec.data_path || same_file(&dest, &rec.data_path) {
+                    discard(Some(tmp));
+                    rec.data_path = dest;
+                    rec.store = CaptureStore::State;
+                } else if let Err(e) = std::fs::rename(&tmp, &dest) {
                     discard(Some(tmp));
                     return Err(io(e));
+                } else {
+                    sync_dir(&self.dir);
+                    rec.data_path = dest.clone();
+                    rec.store = CaptureStore::State;
+                    moved = Some(dest);
                 }
-                sync_dir(&self.dir);
-                rec.data_path = dest.clone();
-                rec.store = CaptureStore::State;
-                moved = Some(dest);
             }
             // Moved by another pin meanwhile.
             other => discard(other),
@@ -1070,6 +1090,16 @@ fn read_volatile_dir(dir: &Path) -> Option<PathBuf> {
     (!bytes.is_empty()).then(|| PathBuf::from(std::ffi::OsString::from_vec(bytes)))
 }
 
+/// Whether `a` and `b` name the same file (device and inode), whatever their spelling: a
+/// relative or symlinked path to one file is never removed as "the other copy".
+fn same_file(a: &Path, b: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    match (std::fs::metadata(a), std::fs::metadata(b)) {
+        (Ok(x), Ok(y)) => x.dev() == y.dev() && x.ino() == y.ino(),
+        _ => false,
+    }
+}
+
 /// Sync the directory `dir`, so a rename into it is on disk; best effort.
 fn sync_dir(dir: &Path) {
     if let Ok(d) = std::fs::File::open(dir) {
@@ -1116,7 +1146,14 @@ fn locate(dir: &Path, known: Option<&Path>, r: &mut CaptureRecord) -> (bool, Opt
         r.data_path = k.join(n);
     }
     let state_copy = name.map(|n| dir.join(n));
-    if let Some(copy) = state_copy.filter(|c| c.is_file() && *c != r.data_path) {
+    if let Some(copy) = state_copy.filter(|c| c.is_file()) {
+        // The same file under another name (the volatile directory resolved into
+        // `bursts/`): it is the state directory's already, and nothing is removed.
+        if copy == r.data_path || same_file(&copy, &r.data_path) {
+            r.data_path = copy;
+            r.store = CaptureStore::State;
+            return (true, None);
+        }
         let volatile = std::mem::replace(&mut r.data_path, copy);
         r.store = CaptureStore::State;
         return (true, Some(volatile));
@@ -2517,5 +2554,78 @@ mod tests {
         .unwrap();
         assert_eq!(s.expire(), std::slice::from_ref(&b.id));
         assert!(!b.data_path.exists() && !b.meta_path.exists());
+    }
+
+    /// `path` spelled relative to the current directory (no `cd`: tests share the process).
+    fn relative(path: &Path) -> PathBuf {
+        let cwd = std::env::current_dir().unwrap();
+        let up = cwd.components().count() - 1;
+        let mut rel: PathBuf = std::iter::repeat_n("..", up).collect();
+        rel.push(path.strip_prefix("/").unwrap());
+        rel
+    }
+
+    /// A volatile directory that is the state directory's `bursts/` under another
+    /// spelling is refused at open, naming both, and what the store held stays whole.
+    fn refused_and_whole(state: &Path, volatile: &Path) {
+        let s = store(state, u64::MAX);
+        let a = s.write(new_capture(t(0)), &samples()).unwrap();
+        drop(s);
+        for _ in 0..2 {
+            let err = match BurstStore::open_in(state, Some(volatile), BurstPolicy::default()) {
+                Ok(_) => panic!("a volatile directory inside the state directory was accepted"),
+                Err(e) => e.to_string(),
+            };
+            assert!(err.contains("outside the state directory"), "{err}");
+            assert!(err.contains(&volatile.display().to_string()), "{err}");
+            assert!(err.contains(&state.display().to_string()), "{err}");
+        }
+        let s = store(state, u64::MAX);
+        assert_eq!(s.get(&a.id).unwrap().read().unwrap().1, samples());
+    }
+
+    #[test]
+    fn a_volatile_dir_that_is_bursts_under_another_spelling_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        // A relative state directory, and the absolute path of its `bursts/`.
+        let state = relative(dir.path());
+        refused_and_whole(&state, &dir.path().join(BURSTS_DIR));
+        // The state directory itself, and a directory inside it, are refused too.
+        refused_and_whole(&state, dir.path());
+        refused_and_whole(&state, &dir.path().join("inside"));
+    }
+
+    #[test]
+    fn a_volatile_dir_that_is_bursts_through_a_symlink_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path().join("state");
+        std::fs::create_dir_all(state.join(BURSTS_DIR)).unwrap();
+        let alias = dir.path().join("alias");
+        std::os::unix::fs::symlink(state.join(BURSTS_DIR), &alias).unwrap();
+        refused_and_whole(&state, &alias);
+    }
+
+    #[test]
+    fn a_superseded_volatile_file_that_is_the_kept_copy_is_not_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        let bursts = dir.path().join(BURSTS_DIR);
+        std::fs::create_dir_all(&bursts).unwrap();
+        let alias = dir.path().join("alias");
+        std::os::unix::fs::symlink(&bursts, &alias).unwrap();
+        let s = store(dir.path(), u64::MAX);
+        let mut r = s.write(new_capture(t(0)), &samples()).unwrap();
+        drop(s);
+        // A record naming the samples through the alias as volatile: one file, two names.
+        r.data_path = alias.join(format!("{}.sigmf-data", r.id));
+        r.store = CaptureStore::Volatile;
+        let (_, superseded) = locate(&bursts, Some(&alias), &mut r);
+        if let Some(p) = superseded {
+            std::fs::remove_file(p).unwrap();
+        }
+        assert_eq!(r.read().unwrap().1, samples());
+        assert!(same_file(
+            &r.data_path,
+            &alias.join(format!("{}.sigmf-data", r.id))
+        ));
     }
 }

@@ -166,7 +166,8 @@ pub struct Cli {
     )]
     pub bursts_keep_days: Option<u32>,
     /// Keep the samples of unpinned burst captures and trial slices in PATH (a tmpfs the
-    /// operator mounts, say) instead of the state directory; a pin moves them into it
+    /// operator mounts, say) instead of the state directory; a pin moves them into it. PATH
+    /// must be outside the state directory
     #[arg(long, global = true, env = "ZETA_BURSTS_DIR", value_name = "PATH")]
     pub bursts_dir: Option<PathBuf>,
     /// Attach the ACMA register service (MCP over HTTP) as a knowledge provider; `reach_km=N`

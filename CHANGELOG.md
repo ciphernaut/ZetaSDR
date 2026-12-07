@@ -3,7 +3,8 @@
 ## Unreleased
 
 - `--bursts-dir PATH` (env `ZETA_BURSTS_DIR`) keeps the samples of unpinned stored captures and
-  trial slices in `PATH`, such as a tmpfs, off the state directory's disk. The index and the metas
+  trial slices in `PATH`, such as a tmpfs, off the state directory's disk (`PATH` must be outside
+  the state directory). The index and the metas
   stay in the state directory, and each record's `store` says where its samples are. A pin moves
   the samples into the state directory. A start after a reboot drops the unpinned captures whose
   samples were lost. `capture_pin` and `capture_unpin` (`zeta capture pin|unpin --capture <id>`)
