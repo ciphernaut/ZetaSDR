@@ -34,6 +34,10 @@ that later work is in this plan.
 
 ## Anti-goals
 
+- **Nothing tailored to one endpoint.** The bench works against any OpenAI-style chat
+  completions endpoint. Model managers, decision protocols and per-model quirks enter only
+  through the profile file and the ensure command.
+
 - **The bench must not take the model away from a working node by surprise.** Loading another
   model unloads the one the node's agent is using. The bench swaps models only when it is given
   an ensure command, and prints before the first swap that the endpoint's model is about to
@@ -86,6 +90,10 @@ A JSON file lists the models to run, given with `--models FILE`. Each entry:
 ```
 
 - `id` is sent as `ZETA_LLM_MODEL`.
+- `url` and `key_env` are optional: the endpoint this model is served at, and the name of the
+  environment variable that holds its key. They default to `ZETA_LLM_URL` and `ZETA_LLM_KEY`.
+  One server for every model and one server per model both work. A key is never written to the
+  profile file, the results or the output.
 - `llm.thinking` and `llm.max_tokens` become `--llm-thinking` and `--llm-max-tokens` on `ask`.
   The bench passes neither today. `--max-turns` and `--timeout` stay global to a run.
 - `decide` is optional. `protocol` is `decision` or `systemone`; `model` is the id decision
@@ -191,7 +199,7 @@ checks.
 
 - The bench holds one adapter per protocol behind one function: fields and state in, a value
   and a probability per field out.
-- Both routes are resolved against `ZETA_LLM_URL` the way the agent resolves its chat route
+- Both routes are resolved against the model's endpoint URL the way the agent resolves its chat route
   (`endpoint()` in `crates/zeta-agent/src/llm.rs`).
 - For `systemone`, the instructions go at the head of `state`, an enum becomes `choice`, a
   boolean becomes `noul` and a small integer becomes `score`.
@@ -260,6 +268,8 @@ a worst-case duration before it starts.
 These are the author's, not the operator's, and are open to change:
 
 - The profile file, not model-manager probing, carries what each model needs.
+- A profile may name its own endpoint URL and key variable (added 2026-12-08, after the
+  operator asked whether the bench is generic).
 - The ensure command is external; the bench knows nothing of any manager's routes.
 - Restoring the previous model is left to the ensure command.
 - `--guide-file` replaces the tool notes as well as the system prompt.
