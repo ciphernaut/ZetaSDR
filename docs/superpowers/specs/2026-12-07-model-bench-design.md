@@ -104,6 +104,20 @@ The tracked file is `scripts/agent-check/models.example.json` with made-up ids. 
 own file is untracked. Without `--models`, the bench runs the one model in `ZETA_LLM_MODEL`, as
 today.
 
+### Listing what an endpoint has
+
+`GET /v1/models` is the one listing every OpenAI-style server offers. It gives ids only;
+context size, tool support and the like have no common route.
+
+- `--list-models` prints the ids each endpoint in play serves (the profile file's URLs, or
+  `ZETA_LLM_URL` without one), and marks the ids the profile file covers.
+- `--make-profiles FILE` writes a starter profile file from that list: one entry per id with
+  default settings and no `decide` block. It guesses nothing about a model. It refuses to
+  overwrite a file.
+- At the start of a run, a profile id its endpoint does not list is a warning that names the
+  id, not a refusal: some servers accept aliases they do not list. An endpoint without the
+  route gets one line saying so.
+
 ### Swapping models
 
 `--ensure-cmd 'CMD {model}'` names a command the bench runs before each model's block of runs,
@@ -268,6 +282,8 @@ a worst-case duration before it starts.
 These are the author's, not the operator's, and are open to change:
 
 - The profile file, not model-manager probing, carries what each model needs.
+- The bench lists an endpoint's model ids and drafts a profile file from them, and reads no
+  richer catalogue (added 2026-12-08, from the operator's question).
 - A profile may name its own endpoint URL and key variable (added 2026-12-08, after the
   operator asked whether the bench is generic).
 - The ensure command is external; the bench knows nothing of any manager's routes.
