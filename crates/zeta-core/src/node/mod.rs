@@ -2260,8 +2260,9 @@ impl Node {
                 end_ns: t,
             }),
         );
-        // The replays' one feed, open before any replay starts; with no `events.log`
-        // tee, the log stays a record of what was received.
+        // The replays' one feed, open before any replay starts. Its `events.log` tee
+        // (below) writes its lines marked `replay`, which readers of the log take as not
+        // live: `events tail` leaves them out unless asked.
         bus.register_feed(&SourceId(REPLAY_SOURCE.into()));
         let mut node = Node {
             inner: Arc::new(Inner {
@@ -2342,6 +2343,7 @@ impl Node {
             job_load_errors,
             owner: true,
         };
+        node.inner.tee_events(&SourceId(REPLAY_SOURCE.into()));
         for port in ports {
             node.add_port(port)?;
         }

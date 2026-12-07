@@ -1182,6 +1182,9 @@ pub enum EventsCmd {
         /// Only lines whose event's `protocol` is this (e.g. acars, aprs, pocsag)
         #[arg(long, value_name = "NAME")]
         protocol: Option<String>,
+        /// Also show what replays of stored captures decoded (`replay: true` lines); without it they show only when `--job` names a replay job
+        #[arg(long)]
+        replay: bool,
     },
 }
 

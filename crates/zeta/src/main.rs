@@ -118,14 +118,18 @@ async fn main() -> ExitCode {
         job,
         source,
         protocol,
+        replay,
     }) = cli.command
     {
         return tail_log(&state_dir, "events.log", lines, |line| {
-            if job.is_none() && source.is_none() && protocol.is_none() {
+            // A replay's line (`replay: true`) is shown for `--replay`, or when `--job`
+            // is given: a live job's id never matches one, so it names a replay job.
+            if job.is_none() && source.is_none() && protocol.is_none() && replay {
                 return true;
             }
             serde_json::from_str::<serde_json::Value>(line).is_ok_and(|v| {
-                job.as_deref().is_none_or(|id| v["job"] == id)
+                (replay || job.is_some() || v["replay"] != true)
+                    && job.as_deref().is_none_or(|id| v["job"] == id)
                     && source.as_deref().is_none_or(|id| v["source"] == id)
                     && protocol
                         .as_deref()

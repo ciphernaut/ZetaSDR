@@ -144,7 +144,7 @@ Every operation the node applies is appended to `ops.log` in the state directory
 
 Every `transcript` event of a `transcribe` job is appended to `transcripts.log` in the state directory, rotated at 8 MiB. A line has the job, its input, the source and the channel's centre. `zeta transcripts tail --lines N [--job ID]` prints the last N (local only).
 
-Every event of every job on a source is appended to `events.log` in the state directory, rotated at 32 MiB. That is what the source's feed carries, whether or not a page or a `stream tail` is open. It covers every decoded frame, detection and transcript, a `watch`'s and an `identify`'s own events, and an `origin_lookup`'s `origin` answer; an `fft`'s rows stay out. A line has `t_ns`, `source`, `job`, `channel`, `center_hz`, `bandwidth_hz`, `start_ns`, `end_ns` and the event itself under `event`. `zeta events tail --lines N [--job ID] [--source ID] [--protocol NAME]` prints the last N (local only). So "what did ACARS hear overnight" is `zeta events tail --protocol acars --lines 500` after the fact, and the sites lit for a job are `zeta events tail --protocol origin --job ID`.
+Every event of every job on a source is appended to `events.log` in the state directory, rotated at 32 MiB. That is what the source's feed carries, whether or not a page or a `stream tail` is open. It covers every decoded frame, detection and transcript, a `watch`'s and an `identify`'s own events, and an `origin_lookup`'s `origin` answer; an `fft`'s rows stay out. A line has `t_ns`, `source`, `job`, `channel`, `center_hz`, `bandwidth_hz`, `start_ns`, `end_ns` and the event itself under `event`. `zeta events tail --lines N [--job ID] [--source ID] [--protocol NAME] [--replay]` prints the last N (local only), without a replay's `replay: true` lines unless `--job` names the replay or `--replay` is given. So "what did ACARS hear overnight" is `zeta events tail --protocol acars --lines 500` after the fact, and the sites lit for a job are `zeta events tail --protocol origin --job ID`.
 
 ## Operations
 
@@ -1437,7 +1437,7 @@ The job is leaseless: it holds no lease, tunes no radio, and its record's source
 - `source`, the radio that recorded it;
 - `start_ns`, the first capture's start, and `end_ns`, the last one's end.
 
-Every decoded event (each event a decoder gives in the mode's envelope) carries `replay: <capture>`, and the recording's own times (`t_ns`). Its events go only to the `replay` feed, never to a radio's feed or `events.log`. That is the event feed of the source `replay`, a name no radio can take. The job ends `stopped` once the set has played and the decoder has drained, and never resumes.
+Every decoded event (each event a decoder gives in the mode's envelope) carries `replay: <capture>`, and the recording's own times (`t_ns`). Its events go only to the `replay` feed, never to a radio's feed. That is the event feed of the source `replay`, a name no radio can take. They are also in `events.log`, under the job's id and marked `replay: true`, with the recording's time as the line's `t_ns`. The job ends `stopped` once the set has played and the decoder has drained, and never resumes.
 
 A job attached to it (`job_attach`) is a replay too. Its `replay` is its input's, and its events go only to the `replay` feed. No transcript of it reaches `transcripts.log`, no mix reads it, and it never resumes. The result is the job's id, as `job_start` answers.
 
@@ -3053,7 +3053,7 @@ Every transcript event of an attached job is also written to the node's `transcr
 
 ### Reading past events
 
-Every event of every job on a source is also written to the node's `events.log`. That is every decoded frame, detection or transcript the source's feed carried, whether or not a page or a `stream tail` was open. `zeta events tail --lines N [--job ID] [--source ID] [--protocol NAME]` reads the last lines: default 50, one JSON line each. A line holds `t_ns`, `source`, `job`, `channel`, `center_hz`, `bandwidth_hz`, `start_ns`, `end_ns` and the event under `event`. So "what did ACARS hear overnight" is `zeta events tail --protocol acars --lines 500` after the fact. "Which aircraft were up on 131.450" is the same, filtered by `--job`.
+Every event of every job on a source is also written to the node's `events.log`. That is every decoded frame, detection or transcript the source's feed carried, whether or not a page or a `stream tail` was open. `zeta events tail --lines N [--job ID] [--source ID] [--protocol NAME] [--replay]` reads the last lines: default 50, one JSON line each. A line holds `t_ns`, `source`, `job`, `channel`, `center_hz`, `bandwidth_hz`, `start_ns`, `end_ns` and the event under `event`. So "what did ACARS hear overnight" is `zeta events tail --protocol acars --lines 500` after the fact. "Which aircraft were up on 131.450" is the same, filtered by `--job`. A replay's events are marked `replay: true` and shown only for `--job` of the replay or `--replay`.
 
 It reads the state directory, so it does not work with `--node`. The log holds the last 32 MiB plus one rotated file; a job's events before that are gone.
 

@@ -58,7 +58,8 @@ A replay of the same recording, mode and handler while one runs is a `duplicate`
 
 ## Events and times
 
-- A replay's events go only to the `replay` feed, never to a radio's feed or `events.log`.
+- A replay's events go only to the `replay` feed, never to a radio's feed.
+- They are also written to `events.log`, marked `replay: true`, with the recording's time as the line's `t_ns`. `zeta events tail --job <job id>` reads them back, and `--replay` adds them to a read of every job.
 - Every decoded event carries `replay: <capture>`.
 - Its events carry the recording's own time in `t_ns`. Read it against the stored capture's `start_ns`, not the clock.
 

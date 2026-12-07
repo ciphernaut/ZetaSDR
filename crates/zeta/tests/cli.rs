@@ -3354,6 +3354,56 @@ fn events_tail_prints_the_last_lines_filtered_by_job_source_and_protocol() {
         ));
 }
 
+/// A replay's lines (`replay: true`) are left out of `events tail` unless `--job` names a
+/// replay job or `--replay` is given; the other filters compose with either.
+#[test]
+fn events_tail_leaves_replay_lines_out_unless_asked() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("state");
+    std::fs::create_dir_all(&state).unwrap();
+    let live = r#"{"t_ns":1,"source":"b210","job":"J1","channel":null,"center_hz":144800000,"bandwidth_hz":12500,"start_ns":10,"end_ns":20,"event":{"protocol":"aprs","src":"VK1ABC"}}"#;
+    let replayed = r#"{"t_ns":5,"source":"replay","job":"R1","channel":null,"center_hz":144800000,"bandwidth_hz":12500,"start_ns":4,"end_ns":6,"replay":true,"event":{"protocol":"aprs","src":"VK2ABC","replay":"C1"}}"#;
+    let other = r#"{"t_ns":7,"source":"replay","job":"R2","channel":null,"center_hz":131450000,"bandwidth_hz":12500,"start_ns":6,"end_ns":8,"replay":true,"event":{"protocol":"acars","replay":"C2"}}"#;
+    std::fs::write(
+        state.join("events.log"),
+        format!("{live}\n{replayed}\n{other}\n"),
+    )
+    .unwrap();
+    let tail = |args: &[&str]| {
+        let out = zeta_bin()
+            .arg("--state-dir")
+            .arg(&state)
+            .args(["events", "tail"])
+            .args(args)
+            .assert()
+            .success()
+            .get_output()
+            .stdout
+            .clone();
+        String::from_utf8(out).unwrap()
+    };
+    // Plain, and by a live filter: live lines only.
+    assert_eq!(tail(&[]), format!("{live}\n"));
+    assert_eq!(tail(&["--protocol", "aprs"]), format!("{live}\n"));
+    assert_eq!(tail(&["--source", "replay"]), String::new());
+    // A replay job named: its lines.
+    assert_eq!(tail(&["--job", "R1"]), format!("{replayed}\n"));
+    // `--replay` adds them to the rest, and the filters apply to both.
+    assert_eq!(
+        tail(&["--replay"]),
+        format!("{live}\n{replayed}\n{other}\n")
+    );
+    assert_eq!(
+        tail(&["--replay", "--protocol", "aprs"]),
+        format!("{live}\n{replayed}\n")
+    );
+    assert_eq!(tail(&["--replay", "--lines", "1"]), format!("{other}\n"));
+    assert_eq!(
+        tail(&["--replay", "--source", "replay"]),
+        format!("{replayed}\n{other}\n")
+    );
+}
+
 /// `source gain` takes exactly one of `--db N` and `--auto` (a usage error, exit
 /// 1, otherwise); a file source has no adjustable gain (`other`, exit 2).
 #[test]

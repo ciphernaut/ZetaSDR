@@ -1198,8 +1198,9 @@ pub enum Op {
     ///
     /// Every decoded event (each event a decoder gives in the mode's envelope) carries
     /// `replay: <capture>`, and the recording's own times (`t_ns`). Its events go only to
-    /// the `replay` feed, never to a radio's feed or `events.log`. That is the event feed
-    /// of the source `replay`, a name no radio can take. The job ends `stopped` once the
+    /// the `replay` feed, never to a radio's feed. That is the event feed of the source
+    /// `replay`, a name no radio can take. They are also in `events.log`, under the job's
+    /// id and marked `replay: true`, with the recording's time as the line's `t_ns`. The job ends `stopped` once the
     /// set has played and the decoder has drained, and never resumes.
     ///
     /// A job attached to it (`job_attach`) is a replay too. Its `replay` is its input's,

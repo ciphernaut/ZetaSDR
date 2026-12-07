@@ -796,7 +796,8 @@ impl Inner {
 
     /// Append every event frame of `source`'s feed (every event of every job on it,
     /// as a page watching the source sees them; an `fft`'s rows stay out, as they
-    /// stay out of the feed) to `events.log`, one task per source, subscribed
+    /// stay out of the feed) to `events.log`, a replay's marked `replay` (see
+    /// [`event_line`]), one task per source, subscribed
     /// before this returns. The tee ends on the node's shutdown (draining what is
     /// buffered) or when the feed is unregistered; it keeps the feed fed whether or
     /// not a page is open. A lag is recorded once per source in `persist_errors`.
@@ -1964,14 +1965,24 @@ fn transcript_line(job: &serde_json::Value, frame: &Frame) -> Option<serde_json:
 /// `job`, `channel`, `start_ns`, `end_ns`), the job's `center_hz` and
 /// `bandwidth_hz` (`tuning`; `null` for a job no longer listed) and the event
 /// itself as `event` (`null` for a frame that is not an event).
+///
+/// A replay's frame (its source is [`super::REPLAY_SOURCE`]) is marked `replay: true`,
+/// and its `t_ns` is the recording's: the event's own `t_ns`, else the end of the frame's
+/// span, so the line says when the event was on the air, not when it was decoded. A live
+/// line has no `replay` key.
 fn event_line(frame: &Frame, tuning: Option<Tuning>) -> serde_json::Value {
     let prov = &frame.provenance;
     let event = match &frame.payload {
         Payload::Event(v) => v.clone(),
         _ => serde_json::Value::Null,
     };
-    serde_json::json!({
-        "t_ns": now().0,
+    let replay = prov.source.0 == super::REPLAY_SOURCE;
+    let t_ns = match replay {
+        true => event["t_ns"].as_u64().unwrap_or(prov.span.end_ns.0),
+        false => now().0,
+    };
+    let mut line = serde_json::json!({
+        "t_ns": t_ns,
         "source": prov.source.0,
         "job": prov.job.as_ref().map(|j| j.0.clone()),
         "channel": prov.channel.as_ref().map(|c| c.0.clone()),
@@ -1980,7 +1991,11 @@ fn event_line(frame: &Frame, tuning: Option<Tuning>) -> serde_json::Value {
         "start_ns": prov.span.start_ns.0,
         "end_ns": prov.span.end_ns.0,
         "event": event,
-    })
+    });
+    if replay {
+        line["replay"] = true.into();
+    }
+    line
 }
 
 /// Register a job stream; the rows of an `fft` stage are spectrum data, not events a
