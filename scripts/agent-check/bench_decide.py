@@ -63,6 +63,82 @@ def _range(name, field):
     return field["minimum"], field["maximum"]
 
 
+def allowed(field, value):
+    """Whether `value` is one the (well-formed) field allows: one of an enum's choices, a
+    boolean for a boolean, an integer in range for an integer."""
+    if field["type"] == "enum":
+        return isinstance(value, str) and value in field["choices"]
+    if field["type"] == "boolean":
+        return isinstance(value, bool)
+    return _int(value) and field["minimum"] <= value <= field["maximum"]
+
+
+def _shown(value):
+    return json.dumps(value)
+
+
+def case_problems(case):
+    """What is wrong with a decision case, one line per problem; [] when nothing. `state`
+    is non-empty text; `fields` a non-empty object of well-formed fields; `expect` a
+    non-empty object of fields and values they allow; `dsp`, when present, the same."""
+    problems, good = [], {}
+    if not isinstance(case.get("state"), str) or not case["state"]:
+        problems.append("state must be a non-empty string")
+    fields = case.get("fields")
+    if not isinstance(fields, dict) or not fields:
+        problems.append("fields must be a non-empty object")
+        fields = {}
+    for name, f in fields.items():
+        try:
+            _check_field(name, f)
+            good[name] = f
+        except BenchError as e:
+            problems.append(str(e))
+    for key in ("expect", "dsp"):
+        values = case.get(key)
+        if key == "dsp" and values is None:
+            continue
+        if not isinstance(values, dict) or not values:
+            problems.append(f"{key} must be a non-empty object")
+            continue
+        for name, value in values.items():
+            if name not in fields:
+                problems.append(f"{key} names {name}, which is not one of its fields")
+            elif name in good and not allowed(good[name], value):
+                problems.append(f"{key}: {_shown(value)} is not allowed for {name}")
+    return problems
+
+
+def protocol_problem(protocol, fields):
+    """Why `protocol` cannot ask the (well-formed) `fields`, or None."""
+    if protocol != "systemone":
+        return None
+    try:
+        systemone_request("", "", fields)
+    except BenchError as e:
+        return str(e)
+    return None
+
+
+def check_decide_cases(cases, profiles):
+    """BenchError, naming the case and the problem, for a decision case of `cases` that is
+    malformed (`case_problems`), or that a profile's decision protocol cannot ask (named
+    with the model); a profile that skips decision cases asks nothing."""
+    decide = [c for c in cases if c.get("kind", "agent") == "decide"]
+    problems = [f"decision case {c.get('id')}: {p}" for c in decide for p in case_problems(c)]
+    if problems:
+        raise BenchError("; ".join(problems))
+    for p in profiles:
+        if not p.get("decide") or (p.get("skip") or {}).get("decide"):
+            continue
+        for c in decide:
+            why = protocol_problem(p["decide"]["protocol"], c["fields"])
+            if why:
+                problems.append(f"model {p['id']}, case {c['id']}: {why}")
+    if problems:
+        raise BenchError("; ".join(problems))
+
+
 def _top(probs):
     """The key of the largest numeric probability, or None."""
     if not isinstance(probs, dict):
@@ -261,6 +337,8 @@ def _ask(arm, profile, case, post):
     """The answers of one arm: {name: {"value", "probability"} | {"missing": True}}."""
     fields = case["fields"]
     if arm == "dsp":
+        for name, f in fields.items():
+            _check_field(name, f)
         rec = case.get("dsp") or {}
         return {n: ({"value": rec[n], "probability": None} if n in rec
                     else {"missing": True}) for n in fields}
@@ -290,24 +368,37 @@ def _ask(arm, profile, case, post):
 
 def run_arm(arm, profile, case, post=post_json):
     """One arm over one case: {"correct", "fields": {name: {"value", "probability",
-    "correct"}}, "seconds", "reason"}. Every field of `case["expect"]` must match."""
+    "correct"}}, "seconds", "reason"}. Every field of `case["expect"]` must match. A
+    non-null `reason` makes the cell an error, not an answer: a request that failed, an
+    answer that left an expected field out (`missing field <name>`), or one outside the
+    field's allowed values (`answer <value> is not allowed for <name>`)."""
     started = time.monotonic()
     out = {"correct": False, "fields": {}, "seconds": 0.0, "reason": None}
-    try:
-        answers = _ask(arm, profile, case, post)
-    except BenchError as e:
-        out["reason"] = str(e)
-        answers = None
-    except (KeyError, TypeError, ValueError) as e:  # a malformed profile or case
-        out["reason"] = f"malformed profile or case: {type(e).__name__}: {e}"
-        answers = None
+    expect = case.get("expect")
+    answers = None
+    if not isinstance(expect, dict) or not expect:
+        out["reason"] = "the case has no expect"
+    else:
+        try:
+            answers = _ask(arm, profile, case, post)
+        except BenchError as e:
+            out["reason"] = str(e)
+        except (KeyError, TypeError, ValueError, AttributeError) as e:  # a malformed
+            # profile or case
+            out["reason"] = f"malformed profile or case: {type(e).__name__}: {e}"
     if answers is not None:
-        for name, want in case["expect"].items():
+        for name, want in expect.items():
             a = answers.get(name, {"missing": True})
+            field = case["fields"].get(name)
             if a.get("missing"):
                 out["fields"][name] = {"value": None, "probability": None,
                                        "correct": False}
                 out["reason"] = out["reason"] or f"missing field {name}"
+            elif isinstance(field, dict) and not allowed(field, a["value"]):
+                out["fields"][name] = {"value": a["value"], "probability": a["probability"],
+                                       "correct": False}
+                out["reason"] = out["reason"] or (
+                    f"answer {_shown(a['value'])} is not allowed for {name}")
             else:
                 out["fields"][name] = {"value": a["value"],
                                        "probability": a["probability"],
@@ -529,7 +620,86 @@ def self_test():
     ok(not r["correct"], "boolean expected against the string true")
     r = run_arm("dsp", None, dict(_case(mode="aprs"), dsp={"mode": "other"}),
                 post=must_not_be_called)
-    ok(not r["correct"] and not r["fields"]["mode"]["correct"], "value outside choices")
+    ok(not r["correct"] and not r["fields"]["mode"]["correct"]
+       and r["reason"] == 'answer "other" is not allowed for mode', f"value outside choices {r}")
+
+    # an empty or absent expect never scores right, and never crashes
+    for case in (dict(_case(), expect={}), {k: v for k, v in _case().items() if k != "expect"}):
+        r = run_arm("dsp", None, case, post=must_not_be_called)
+        ok(not r["correct"] and r["reason"] == "the case has no expect", f"no expect {r}")
+
+    # an answer outside the field's allowed values is an error, on every request arm
+    def answering(content):
+        return lambda *a: {"choices": [{"message": {"content": json.dumps(content)}}]}
+
+    for got, want, needle in (({"mode": "APRS"}, {"mode": "aprs"}, '"APRS"'),
+                              ({"voice": "true"}, {"voice": True}, '"true"'),
+                              ({"level": 12}, {"level": 3}, "12"),
+                              ({"level": 2.0}, {"level": 2}, "2.0")):
+        name = next(iter(got))
+        r = run_arm("chat", prof(), dict(_case(**want)), post=answering(got))
+        ok(not r["correct"] and not r["fields"][name]["correct"]
+           and r["reason"] == f"answer {needle} is not allowed for {name}",
+           f"chat: {got} outside {name}: {r}")
+    r = run_arm("decide", prof(), _case(level=3), post=lambda *a: {"results": [{"fields": {
+        "level": {"value": -1, "probability": 0.9}}}]})
+    ok(r["reason"] == "answer -1 is not allowed for level", f"decision: out of range {r}")
+    r = run_arm("decide", prof(protocol="systemone"), _case(mode="aprs"),
+                post=lambda *a: {"answers": {"mode": {"type": "choice", "choice": "am_voice",
+                                                      "confidence": 0.9}}})
+    ok(r["reason"] == 'answer "am_voice" is not allowed for mode', f"systemone: choice {r}")
+    r = run_arm("decide", prof(protocol="systemone"), _case(level=3),
+                post=lambda *a: {"answers": {"level": {"type": "score",
+                                                       "probabilities": {"12": 0.9}}}})
+    ok(r["reason"] == "answer 12 is not allowed for level", f"systemone: score index {r}")
+    # a choice answer as a live systemone endpoint gives it: probabilities keyed by label
+    live_choice = {"type": "choice", "choice": "nfm_voice",
+                   "probabilities": {"nfm_voice": 0.976, "am_voice": 0.022, "aprs": 0.002},
+                   "confidence": 0.971}
+    r = run_arm("decide", prof(protocol="systemone"), _case(mode="nfm_voice"),
+                post=lambda *a: {"answers": {"mode": live_choice}})
+    ok(r["correct"] and r["reason"] is None
+       and abs(r["fields"]["mode"]["probability"] - 0.971) < 1e-9, f"live choice {r}")
+
+    # the cases a run is given are checked before it plans
+    good = dict(_case(mode="aprs"), id="d1", kind="decide")
+    ok(case_problems(good) == [], f"a good case {case_problems(good)}")
+    for change, want in (
+            ({"expect": {}}, ["expect must be a non-empty object"]),
+            ({"expect": None}, ["expect must be a non-empty object"]),
+            ({"expect": {"x": 1}}, ["expect names x, which is not one of its fields"]),
+            ({"expect": {"mode": "other"}}, ['expect: "other" is not allowed for mode']),
+            ({"expect": {"voice": 1}}, ["expect: 1 is not allowed for voice"]),
+            ({"expect": {"level": 10}}, ["expect: 10 is not allowed for level"]),
+            ({"state": ""}, ["state must be a non-empty string"]),
+            ({"state": 5}, ["state must be a non-empty string"]),
+            ({"fields": {}, "expect": {"mode": "aprs"}},
+             ["fields must be a non-empty object", "expect names mode, which is not one of "
+              "its fields", "dsp names mode, which is not one of its fields",
+              "dsp names voice, which is not one of its fields",
+              "dsp names level, which is not one of its fields"]),
+            ({"fields": {"x": {"type": "text"}}, "expect": {"x": "a"}, "dsp": None},
+             ["field x: type must be enum, boolean or integer"]),
+            ({"dsp": {"voice": "true"}}, ['dsp: "true" is not allowed for voice']),
+            ({"dsp": {}}, ["dsp must be a non-empty object"])):
+        got = case_problems(dict(good, **change))
+        ok(got == want, f"case_problems {change}: {got}")
+    no_dsp = {k: v for k, v in good.items() if k != "dsp"}
+    ok(case_problems(no_dsp) == [], "a case without dsp")
+    so = {"id": "so-model", "decide": {"protocol": "systemone", "model": "so"}, "skip": {}}
+    big = dict(good, id="d-big", fields={"x": _enum_of(27)}, expect={"x": "c0"}, dsp=None)
+    raises(check_decide_cases, ([good, dict(good, id="d2", expect={})], [so]),
+           "decision case d2: expect must be a non-empty object", "check: a bad case")
+    raises(check_decide_cases, ([good, big], [so]),
+           "model so-model, case d-big: field x: systemone takes at most 26 choices, not 27",
+           "check: a field the protocol cannot ask")
+    check_decide_cases([good, big], [dict(so, skip={"decide": "why"}),
+                                     dict(so, decide={"protocol": "decision", "model": "d"}),
+                                     dict(so, decide=None)])
+    raises(check_decide_cases, ([dict(good, id="d-wide", fields={"x": _integer(0, 10)},
+                                      expect={"x": 0}, dsp=None)], [so]),
+           "model so-model, case d-wide: field x: systemone takes at most 10 levels, not 11",
+           "check: too many levels")
 
     # answers shaped by a live endpoint
     so = systemone_answers({"answers": {"x": {"type": "score", "score": 5.0,
@@ -548,7 +718,7 @@ def self_test():
     # malformed input becomes a reason, never an exception
     for bad_field in ({}, {"type": "integer", "minimum": "0", "maximum": 3},
                       {"type": "enum"}, {"type": "enum", "choices": []}):
-        for arm in ("chat", "decide"):
+        for arm in ("chat", "decide", "dsp"):
             r = run_arm(arm, prof(protocol="systemone"),
                         dict(_case(), fields={"x": bad_field}, expect={"x": 1}),
                         post=must_not_be_called)

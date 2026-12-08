@@ -47,6 +47,19 @@ def _text(where, field, value):
         raise BenchError(f"{where}: {field} must be a non-empty string")
 
 
+def route_leaf(where, path):
+    """`decide.path` as the leaf `route` puts under `/v1`: a leading `/` and a leading
+    `v1/` are dropped (`/v1/systemone` is `systemone`). A URL, whitespace or an empty leaf
+    is a BenchError."""
+    leaf = path.lstrip("/")
+    if leaf == "v1" or leaf.startswith("v1/"):
+        leaf = leaf[2:].lstrip("/")
+    if "://" in path or any(ch.isspace() for ch in path) or not leaf:
+        raise BenchError(f"{where}: decide.path is a route under /v1, such as "
+                         f"systemone-backend, not {path!r}")
+    return leaf
+
+
 def parse_profiles(data, env=None):
     """The profiles of a parsed JSON list, with defaults filled in."""
     env = os.environ if env is None else env
@@ -83,11 +96,13 @@ def parse_profiles(data, env=None):
                                  f"{', '.join(PROTOCOLS)}, not {decide.get('protocol')!r}")
             if "model" in decide:
                 _text(where, "decide.model", decide["model"])
-            if decide.get("path") is not None:
-                _text(where, "decide.path", decide["path"])
+            path = decide.get("path")
+            if path is not None:
+                _text(where, "decide.path", path)
+                path = route_leaf(where, path)
             decide = {"protocol": decide["protocol"],
                       "model": decide.get("model") or pid,
-                      "path": decide.get("path")}
+                      "path": path}
         skip = entry.get("skip")
         skip = {} if skip is None else skip
         if not isinstance(skip, dict):
@@ -377,6 +392,9 @@ def self_test():
     ok("profiles: the example file loads", [p["id"] for p in example]
        == ["example-12b", "example-30b", "example-7b"] and example[2]["skip"]
        and example[1]["decide"]["model"] == "example-30b-decide")
+    ok("profiles: the example's decide.path is a leaf",
+       route(example[2]["url"], example[2]["decide"]["path"])
+       == "http://llm-host:8081/v1/systemone", example[2]["decide"])
     bad = lambda name, entry, text: raises(  # noqa: E731
         "profiles: " + name, load, [dict({"id": "a"}, **entry)], text)
     bad("thinking must be a boolean", {"llm": {"thinking": "false"}}, "a: llm.thinking")
@@ -389,6 +407,18 @@ def self_test():
         "a: decide.model")
     bad("decide.path empty", {"decide": {"protocol": "decision", "path": ""}},
         "a: decide.path")
+    leaf = lambda path: load([{"id": "a", "decide": {  # noqa: E731
+        "protocol": "systemone", "path": path}}])[0]["decide"]["path"]
+    ok("profiles: decide.path is a leaf under /v1",
+       [leaf(p) for p in ("systemone-backend", "/systemone", "/v1/systemone", "v1/so2",
+                          "//v1//so2")] == ["systemone-backend", "systemone", "systemone",
+                                            "so2", "so2"],
+       [leaf(p) for p in ("systemone-backend", "/systemone", "/v1/systemone", "v1/so2",
+                          "//v1//so2")])
+    for path in ("http://llm-host:8080/v1/systemone", "/v1/system one", "so\t2", "/v1/", "/"):
+        bad(f"decide.path {path!r} refused", {"decide": {"protocol": "systemone",
+                                                        "path": path}},
+            "a: decide.path is a route under /v1")
     bad("skip kind typo", {"skip": {"agnt": "why"}}, "skip kind `agnt`")
     bad("skip reason not a string", {"skip": {"agent": True}}, "a: skip.agent")
     bad("skip reason empty", {"skip": {"decide": ""}}, "a: skip.decide")

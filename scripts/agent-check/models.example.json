@@ -12,7 +12,7 @@
     "id": "example-7b",
     "url": "http://llm-host:8081",
     "key_env": "EXAMPLE_LLM_KEY",
-    "decide": {"protocol": "systemone", "path": "/v1/systemone"},
+    "decide": {"protocol": "systemone", "path": "systemone"},
     "skip": {"agent": "no tool calling"}
   }
 ]
