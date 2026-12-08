@@ -531,15 +531,15 @@ def run_ensure_cmd(argv):
     """(ok, message): the ensure command's exit, and on failure the last non-empty line
     of its output, or the error that kept it from running."""
     try:
-        p = subprocess.run(argv, capture_output=True, text=True, timeout=ENSURE_S,
-                           stdin=subprocess.DEVNULL)
+        p = subprocess.run(argv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                           timeout=ENSURE_S, stdin=subprocess.DEVNULL)
     except subprocess.TimeoutExpired:
         return False, f"timeout after {ENSURE_S} s"
     except OSError as e:
         return False, f"{argv[0]}: {e.strerror or e}"
     if p.returncode == 0:
         return True, ""
-    lines = [ln.strip() for ln in (p.stdout + p.stderr).splitlines() if ln.strip()]
+    lines = [ln.strip() for ln in p.stdout.splitlines() if ln.strip()]
     return False, lines[-1] if lines else f"exit {p.returncode}"
 
 
@@ -613,11 +613,17 @@ def run_bench(args, run_cell=None, run_ensure=None, get=bench.http_get):
     zeta = os.path.abspath(args["zeta"])
     work = os.path.abspath(args.get("work") or DEFAULT_WORK)
     fx = os.path.abspath(args.get("fixtures") or os.path.join(work, "fx"))
+    folder = os.path.dirname(os.path.abspath(args["out"]))
+    if not os.path.isdir(folder) or not os.access(folder, os.W_OK):
+        raise bench.BenchError(f"{folder} does not exist or is not writable")
     blocks = bench.plan(profiles, styles, cases, runs, kinds)
     count, worst = bench.duration(blocks, timeout)
     print(f"agent-check: {count} cells to run, worst case {fmt_duration(worst)}", flush=True)
     warn_unlisted(profiles, get)
     cmd = args.get("ensure-cmd")
+    if cmd is None and len(bench.ensure_sequence(blocks)) > 1:
+        raise bench.BenchError("several models need --ensure-cmd 'CMD {model}', "
+                               "or --only-models to run one")
     if cmd and any(b["ensure"] for b in blocks):
         print("agent-check: the endpoint's model is about to change", flush=True)
     if run_cell is None:
@@ -698,7 +704,7 @@ def pick_cases(cases, only):
 # ---------------------------------------------------------------- compare
 
 
-LIKE =("runs", "model", "max_turns", "timeout_s")
+LIKE = ("runs", "model", "max_turns", "timeout_s")
 
 
 def compare_data(old, new):
@@ -968,7 +974,12 @@ def bench_self_test():
         url = "http://llm-host:8080"
         with open(join("models.json"), "w") as f:
             json.dump([{"id": "A", "url": url}, {"id": "B", "url": url},
-                       {"id": "S", "url": url, "skip": {"agent": "no tool calling"}}], f)
+                       {"id": "S", "url": url, "skip": {"agent": "no tool calling"}},
+                       {"id": "D", "url": url,
+                        "decide": {"protocol": "decision", "model": "D-decide"}}], f)
+        with open(join("cases_d.json"), "w") as f:
+            json.dump([{"id": "c1", "request": "r"},
+                       {"id": "d1", "kind": "decide", "request": "r"}], f)
         listed = lambda url, key=None: (200, {"data": [{"id": "A"}, {"id": "S"}]})  # noqa: E731
 
         def bench_run(only_models="A,B", run_cell=None, run_ensure=None, **extra):
@@ -977,6 +988,7 @@ def bench_self_test():
                     "styles": join("styles"), "ensure-cmd": "swap {model}",
                     "only-models": only_models}
             args.update(extra)
+            args = {k: v for k, v in args.items() if v is not None}
             asked, ensured = [], []
 
             def cell(p, st, c, n):
@@ -1057,18 +1069,45 @@ def bench_self_test():
 
         done = []
         code, data, asked, ensured, text = bench_run("A", run_cell=interrupt)
+        # The in-flight node is stopped by `run_once`'s `finally`, not here: what run_bench
+        # owns is that it returns 130 and asks for no further cell.
         ok("bench: an interrupt leaves a valid file of the finished cells and exits 130",
-           code == 130 and data is not None and len(data["cells"]) == 2,
-           (code, data and len(data["cells"])))
+           code == 130 and data is not None and len(data["cells"]) == 2
+           and len(asked) == 3, (code, data and len(data["cells"]), len(asked)))
 
         code, data, *_ = bench_run("A", run_cell=lambda p, st, c, n: {
             "pass": False, "seconds": 2, "turns": 7, "reason": "timeout after 180 s"})
         ok("bench: a failed run carries its reason kind", data["cells"][0]["passes"] == 0
            and data["cells"][0]["runs"][0]["reason_kind"] == "timeout")
 
-        code, data, *_ = bench_run("A", kinds="agent")
+        dcases = {"cases": join("cases_d.json")}
+        code, data, asked, ensured, text = bench_run("D", **dcases)
+        dec = [c for c in data["cells"] if c["kind"] == "decide"]
+        ok("bench: decide cells are written na by the stub, dsp has no model",
+           [(c["arm"], c["model"], c["na"]) for c in dec] == [
+               ("chat", "D", DECIDE_NA), ("decide", "D", DECIDE_NA), ("dsp", None, DECIDE_NA)]
+           and sum(c["kind"] == "agent" for c in data["cells"]) == 2, dec)
+        ok("bench: the ensure ids are the profile id, then decide.model",
+           ensured == [["swap", "D"], ["swap", "D-decide"]], ensured)
+        code, data, *_ = bench_run("D", run_ensure=lambda a: (
+            (False, "boom") if a[-1] == "D-decide" else (True, "")), **dcases)
+        dec = {c["arm"]: c for c in data["cells"] if c["kind"] == "decide"}
+        ok("bench: a failed decide.model ensure marks only the decide arm",
+           dec["decide"]["na"] == "ensure failed: boom" and dec["chat"]["na"] == DECIDE_NA
+           and dec["dsp"]["na"] == DECIDE_NA
+           and all("passes" in c for c in data["cells"] if c["kind"] == "agent"), dec)
+        code, data, asked, ensured, text = bench_run("D", kinds="agent", **dcases)
         ok("bench: --kinds agent has no decide cells",
-           all(c["kind"] == "agent" for c in data["cells"]))
+           code == 0 and len(data["cells"]) == 2
+           and all(c["kind"] == "agent" for c in data["cells"]) and ensured == [["swap", "D"]],
+           ensured)
+        ok("bench: one profile with a decide model needs --ensure-cmd",
+           "several models need --ensure-cmd" in str(
+               bench_run("D", **{"ensure-cmd": None}, **dcases)[0]))
+        ok("bench: one profile with --kinds agent needs no ensure command",
+           bench_run("D", kinds="agent", **{"ensure-cmd": None}, **dcases)[0] == 0)
+        ok("bench: a missing results directory is found before anything runs",
+           "does not exist" in str(bench_run(out=join("nodir", "o.json"))[0]))
         out = {"cells": []}
         block = {"model": prof(), "kind": "decide", "arm": "chat", "ensure": "m", "cells": [
             {"arm": "chat", "case": "d1"}, {"arm": "chat", "case": "d2", "na": "its own"}]}
