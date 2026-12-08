@@ -1,0 +1,18 @@
+[
+  {
+    "id": "example-12b",
+    "llm": {"thinking": false}
+  },
+  {
+    "id": "example-30b",
+    "llm": {"thinking": true, "max_tokens": 8192},
+    "decide": {"protocol": "decision", "model": "example-30b-decide"}
+  },
+  {
+    "id": "example-7b",
+    "url": "http://llm-host:8081",
+    "key_env": "EXAMPLE_LLM_KEY",
+    "decide": {"protocol": "systemone", "path": "/v1/systemone"},
+    "skip": {"agent": "no tool calling"}
+  }
+]

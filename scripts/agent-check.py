@@ -13,11 +13,26 @@ Usage:
       [--cases scripts/agent-check/cases.json] [--only ID,ID] [--work DIR]
       [--fixtures DIR] [--timeout 180] [--max-turns 32]
   python3 -I scripts/agent-check.py --compare OLD.json NEW.json
+  python3 -I scripts/agent-check.py --list-models [--models FILE]
+  python3 -I scripts/agent-check.py --make-profiles FILE
   python3 -I scripts/agent-check.py --self-test
 
 The model comes from ZETA_LLM_URL and ZETA_LLM_MODEL (and ZETA_LLM_KEY, if the endpoint
 wants one; it is passed on in the environment and never printed or written). `ask` gets
 `--max-turns 32` by default, as the web page sends it.
+
+Model bench (the helpers are in scripts/agent-check/bench_profiles.py; running a plan is
+not built yet):
+- `--models FILE`: model profiles, a JSON list of {id, url, key_env, llm, decide, skip}
+  (see scripts/agent-check/models.example.json). A key is never in the file: `key_env`
+  names the environment variable. Without it the run is the one model of ZETA_LLM_MODEL.
+- `--ensure-cmd 'CMD {model}'`: how to load a model on the endpoint; required for more
+  than one profile (see scripts/agent-check/ensure-example.sh).
+- `--styles DIR`: system-prompt wordings, one `*.md` each, beside the node's own `default`.
+- `--kinds agent,decide`, `--only-models a,b`, `--only-styles a,b`: narrow a run.
+- `--list-models`: the ids each endpoint serves, `*` before those the profiles cover.
+- `--make-profiles FILE`: write a starter profile file from the endpoint's model list.
+- `--report`, `--make-decide-cases`, `--from-capture`, `--mode`: later tasks.
 
 `--compare` prints `case | old passes | new passes | verdict` and exits 1 when a case
 passes fewer runs with the new binary than with the old one, unless the old one never
@@ -58,6 +73,8 @@ import sys
 import time
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(REPO, "scripts", "agent-check"))
+import bench_profiles as bench  # noqa: E402
 DATA = os.path.join(REPO, "crates", "zeta-dsp", "tests", "data")
 DEFAULT_CASES = os.path.join(REPO, "scripts", "agent-check", "cases.json")
 DEFAULT_WORK = os.path.join(REPO, "scratch", "agent-check")
@@ -629,6 +646,7 @@ def self_test():
     for key, other in (("runs", 1), ("model", "x"), ("max_turns", 8), ("timeout_s", 60)):
         compared(f"compare: a different {key} refuses", res({"a": 2}),
                  res({"a": 2}, **{key: other}), 1, f"settings differ: {key}")
+    fails += bench.self_test()
     print(f"self-test: {'all ok' if not fails else f'{fails} failed'}")
     return 1 if fails else 0
 
@@ -636,7 +654,9 @@ def self_test():
 def parse_args(argv):
     args, i = {}, 0
     flags = {"--zeta", "--runs", "--out", "--cases", "--only", "--work", "--fixtures",
-             "--timeout", "--max-turns"}
+             "--timeout", "--max-turns", "--models", "--styles", "--ensure-cmd", "--kinds",
+             "--only-models", "--only-styles", "--make-profiles", "--report",
+             "--make-decide-cases", "--from-capture", "--mode"}
     while i < len(argv):
         a = argv[i]
         if a == "--compare":
@@ -645,12 +665,81 @@ def parse_args(argv):
         elif a == "--self-test":
             args["self_test"] = True
             i += 1
+        elif a == "--list-models":
+            args["list-models"] = True
+            i += 1
         elif a in flags and i + 1 < len(argv):
             args[a[2:]] = argv[i + 1]
             i += 2
         else:
             sys.exit(f"agent-check: unknown argument {a!r}; see the docstring")
     return args
+
+
+NOT_BUILT = ("--report", "--make-decide-cases", "--from-capture", "--mode")
+KINDS = {"agent", "decide"}
+
+
+def pick(items, only, what):
+    """`items` (dicts with an id or name) narrowed to the comma list `only`."""
+    if not only:
+        return items
+    want = set(only.split(","))
+    key = "id" if what == "model" else "name"
+    unknown = want - {i[key] for i in items}
+    if unknown:
+        raise bench.BenchError(f"unknown {what}: {', '.join(sorted(unknown))}")
+    return [i for i in items if i[key] in want]
+
+
+def bench_profiles(args):
+    """The profiles of this run, narrowed by --only-models; several need --ensure-cmd."""
+    if "models" in args:
+        profiles = pick(bench.load_profiles(args["models"]), args.get("only-models"), "model")
+    else:
+        profiles = bench.single_profile()
+    if "ensure-cmd" in args:
+        bench.ensure_argv(args["ensure-cmd"], "model")  # fail early on a bad command
+    if len(profiles) > 1 and "ensure-cmd" not in args:
+        raise bench.BenchError("several models need --ensure-cmd 'CMD {model}', "
+                               "or --only-models to run one")
+    return profiles
+
+
+def run(args):
+    for flag in NOT_BUILT:
+        if flag[2:] in args:
+            raise bench.BenchError(f"{flag} is not built yet")
+    if "make-profiles" in args:
+        if os.path.exists(args["make-profiles"]):
+            raise bench.BenchError(f"{args['make-profiles']} exists")
+        url = os.environ.get("ZETA_LLM_URL")
+        if not url:
+            raise bench.BenchError("ZETA_LLM_URL is not set")
+        ids = bench.list_models(url, os.environ.get("ZETA_LLM_KEY"))
+        if ids is None:
+            raise bench.BenchError(f"no /v1/models route at {url}")
+        bench.make_profiles(args["make-profiles"], ids)
+        print(f"wrote {len(ids)} profiles to {args['make-profiles']}")
+        return 0
+    if "list-models" in args:
+        profiles = (bench.load_profiles(args["models"]) if "models" in args
+                    else bench.single_profile())
+        print("\n".join(bench.listing(profiles)))
+        return 0
+    kinds = set(args["kinds"].split(",")) if "kinds" in args else KINDS
+    if kinds - KINDS:
+        raise bench.BenchError(f"unknown kind: {', '.join(sorted(kinds - KINDS))}")
+    if any(k in args for k in ("models", "styles", "ensure-cmd", "kinds", "only-models",
+                               "only-styles")):
+        bench_profiles(args)
+        pick(bench.load_styles(args.get("styles")), args.get("only-styles"), "style")
+        raise bench.BenchError("running a model bench is not built yet")
+    if "zeta" not in args or "out" not in args:
+        sys.exit("agent-check: --zeta BIN and --out RESULTS.json are required")
+    args.setdefault("cases", DEFAULT_CASES)
+    args.setdefault("work", DEFAULT_WORK)
+    return run_all(args)
 
 
 def main(argv):
@@ -661,11 +750,11 @@ def main(argv):
         if len(args["compare"]) != 2:
             sys.exit("agent-check: --compare OLD.json NEW.json")
         return compare(*args["compare"])
-    if "zeta" not in args or "out" not in args:
-        sys.exit("agent-check: --zeta BIN and --out RESULTS.json are required")
-    args.setdefault("cases", DEFAULT_CASES)
-    args.setdefault("work", DEFAULT_WORK)
-    return run_all(args)
+    try:
+        return run(args)
+    except bench.BenchError as e:
+        print(f"agent-check: {e}", file=sys.stderr)
+        return 2
 
 
 if __name__ == "__main__":
