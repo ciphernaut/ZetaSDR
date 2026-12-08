@@ -125,8 +125,9 @@ with `{model}` replaced by the id (the decision id before decision cases). The b
 it to exit 0, and fails that model's block with the command's output if it does not.
 
 - Runs are ordered model-major, so each model is loaded once per case kind at most.
-- Without `--ensure-cmd` and with more than one model in the profile file, the bench stops with
-  a usage error that names the flag. It never assumes the endpoint swaps on request.
+- Without `--ensure-cmd`, a run that must load more than one model id (two profiles, or one
+  profile whose `decide.model` differs from its `id`) stops with a usage error that names the
+  flag. It never assumes the endpoint swaps on request.
 - `scripts/agent-check/ensure-example.sh` shows the shape for a manager with an "ensure" route
   and a status route, using a placeholder URL.
 - Restoring the model that was resident before the run is the ensure command's business, since
@@ -211,7 +212,7 @@ checks.
 
 | | `decision` | `systemone` |
 |---|---|---|
-| Route | `POST /v1/decision` | `POST /v1/systemone` (path overridable in the profile) |
+| Route | `POST /v1/decision` | `POST /v1/systemone` (the leaf under `/v1` overridable in the profile's `decide.path`, such as `systemone-backend`) |
 | Request | `model`, `instructions`, `schema` (the compact fields), `contexts` (a list), `return_probs` | `model`, `state`, `questions` (`choice`, `noul`, `score`), thinking off |
 | Answer | per context, per field: `value`, `probability` | per question: `probabilities`, `confidence` |
 
@@ -234,24 +235,50 @@ A run with `--models` writes a bench results file, marked `"format": "bench"`. A
 it writes today's file unchanged, so `--compare` keeps working on those.
 
 ```json
-{"zeta": "...", "started": "...", "runs": 3,
+{"format": "bench", "zeta": "...", "started": "...", "runs": 3,
+ "models": [{"id": "example-12b", "llm": {"thinking": false, "max_tokens": null},
+             "decide": {"protocol": "decision", "model": "example-12b-decide"}}],
+ "filters": {"kinds": ["agent", "decide"], "only": null, "only_models": null,
+             "only_styles": null},
+ "planned": 40,
+ "case_fields": {"choose-nfm-voice": {"job": {"type": "enum", "choices": ["..."]}}},
  "cells": [{"model": "...", "style": "default", "kind": "agent", "case": "decode-aprs",
-            "passes": 3, "runs": [{"pass": true, "seconds": 21.4, "turns": 4, "reason": null}]},
+            "passes": 3, "runs": [{"pass": true, "seconds": 21.4, "turns": 4, "reason": null,
+                                   "reason_kind": null}]},
            {"model": "...", "arm": "decide", "kind": "decide", "case": "choose-nfm-voice",
-            "correct": true, "probability": 0.97, "seconds": 0.27}]}
+            "correct": true,
+            "fields": {"job": {"value": "nfm_voice", "probability": 0.97, "correct": true}},
+            "seconds": 0.27, "reason": null}],
+ "seconds": 1234.5, "complete": true}
 ```
+
+(Abbreviated. Amended 2026-12-08 after the final review.) The file records what was run:
+each model's settings (never its URL or key), the filters, the number of cells in the plan
+(`planned`) and each decision case's fields. `complete` is written only when the run ends
+normally, so an interrupted run is told apart from a whole one. Older files without these
+keys still read.
 
 `--report FILE` prints:
 
+- **A header:** `interrupted run: <done> of <planned> cells` when `complete` is not true; a
+  line per model with its settings; the filters, when the run had any.
 - **Agent table:** a row per model, a column per style, each cell `passes/total`, with the mean
   seconds per run.
 - **Agent failures:** per case, which model and style failed, grouped by reason kind
   (`call_cut_off`, `no_tool_call`, `token_budget`, `turn_limit`, timeout, wrong end state).
 - **Decision table:** a row per model, a column per arm (`decide`, `chat`, `dsp`), each cell
   accuracy, with mean seconds per case; and for `decide`, the mean probability given to the
-  right answer and to the wrong answers it chose.
+  right answer and to the wrong answers it chose. Above it, how many cases the classifier's
+  first step does not name the mode, split into `abstained` (it answered `unknown`) and
+  `chose wrong`, and the chance level (`chance: 1 in N`) when every case asks one and the
+  same enum field.
+- **Errors apart from answers:** a decision cell with a `reason` is an error, not an answer: a
+  failed request (an HTTP error, a timeout, empty or unparseable content, a field the protocol
+  cannot ask), an answer that left a field out, or a value the field does not allow. An arm's
+  cell counts errors apart (`9/12  (2 errors)`, 12 counting the answered cells), leaves them
+  out of the means, and an `errors:` list groups them by reason with the model, arm and count.
 - **Where a decision helped:** the cases where `dsp` was wrong and an arm was right, and the
-  reverse.
+  reverse. Errors are left out on both sides.
 
 Guide style applies to agent cases only. Decision cases have no style column.
 

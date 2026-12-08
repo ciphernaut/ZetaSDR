@@ -7,8 +7,15 @@ From the operator, 2026-12-07: which local model suits the node, which wording o
 - Better guide styles: the standing research. Each wording is a file beside the node's own guide; run the bench on a new one and keep what holds across model sizes.
 - A mode-blind classify band for the case generator: today the band is sized from the expected mode's row width, which hands the classifier a hint.
 - The classifier's later steps as a stronger baseline: the bench scores only its first-step answer, which names a mode where a quick in-process decode proves it.
-- Split `scripts/agent-check.py` (about 1400 lines) and move the bench run into a `bench_run.py`.
-
+- Split `scripts/agent-check.py` (about 1860 lines) and move the bench run into a `bench_run.py`.
+- Bench: small debts from the final review.
+  - `route()` differs from the agent's endpoint rule for a URL that ends `/chat/completions` without `/v1`.
+  - An unset `key_env` variable is only seen as a 401; a warning at the start of the run would help.
+  - urllib keeps `Authorization` across a redirect to another host.
+  - `--from-capture --mode` is not checked against the node's mode ids.
+  - `load_styles` has no error handling for a style file it cannot read.
+  - The report's `(k n/a)` sits in a column without a heading.
+  - A `--kinds decide` run still makes the APRS fixture, a cargo build that only the agent cases need.
 - A models view on the page: the model's name and status, and a picker. The page shows nothing about the model today, and the endpoint and model are fixed at node start.
 - A decision operation in the node, if decisions help the classifier.
 - Voice cases, and later signals cases, as new case kinds.
