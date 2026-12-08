@@ -367,7 +367,7 @@ Spec: "Results and the report".
 - Produces: `report(results: dict) -> str`, four sections in this order, each under a line `== <title> ==`:
   1. `Agent cases`: a row per model, a column per style; a cell is `passes/total  mean_s` or `n/a`. Below it, per style, `notes: <n> of the operations have a note`.
   2. `Agent failures`: per case, lines `model / style: <reason_kind> ×<count>`; omitted when there are none.
-  3. `Decision cases`: first the line `the classifier is wrong on <M> of <N> cases`; then a row per model with columns `decide`, `chat`, each `correct/total  mean_s`, and for `decide` the mean probability on right answers and on wrong ones; then a `classifier` row from the `dsp` cells. When `M` is 0, add `this case set cannot show a model helping the classifier`.
+  3. `Decision cases`: first the line `the classifier's first step does not name the mode on <M> of <N> cases`; then a row per model with columns `decide`, `chat`, each `correct/total  mean_s`, and for `decide` the mean probability on right answers and on wrong ones; then a `classifier` row from the `dsp` cells. When `M` is 0, add `this case set cannot show a model helping the classifier`.
   4. `Where a decision helped`: per model and arm, the case ids where `dsp` was wrong and the arm right, and the reverse.
   A results file without `"format": "bench"` raises `BenchError("not a bench results file")`.
 
@@ -376,7 +376,7 @@ Spec: "Results and the report".
 ```python
 t = report(R)
 ok("A" in t and "3/6" in t and "n/a" in t)
-ok("the classifier is wrong on 1 of 3 cases" in t)
+ok("the classifier's first step does not name the mode on 1 of 3 cases" in t)
 ok("call_cut_off ×2" in t)
 ok("decide-pocsag" in section(t, "Where a decision helped"))
 ok("cannot show a model helping" in report(R_WITH_DSP_ALWAYS_RIGHT))

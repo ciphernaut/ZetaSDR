@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- Model bench (`scripts/agent-check.py`, no node change): the agent check runs the agent cases
+  and typed decision cases across several models and system-prompt wordings on any
+  OpenAI-style endpoint, and `--report` prints the comparison as tables. It reads model
+  profiles (`--models`), loads each model through the operator's `--ensure-cmd`, and keeps the
+  operator's profiles, ensure script and own cases in untracked files. `--make-decide-cases`
+  builds the tracked decision cases from the captures `zeta modes check --keep` leaves, and
+  `--from-capture` adds a case from one of the operator's own captures. The bench reports the
+  classifier's first answer as the baseline.
+- `zeta ask --guide-file FILE` reads the operating guide (the system prompt and the tool
+  notes) from a file instead of the node's.
+- `zeta modes check --keep DIR` copies each capture a row's test ran on into `DIR`, with a
+  `kept.json` index.
 - A job whose restart (a `graph_put`, or a watch restarting a decoder's sink) is cut short by the
   node stopping or crashing resumes at the next start with its new graph, or is recorded as failed
   with the reason. Before, it stayed stopped.

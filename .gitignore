@@ -9,3 +9,6 @@
 __pycache__/
 /deploy/pi/out/
 /docs/research/
+/scripts/agent-check/models.json
+/scripts/agent-check/*.local.json
+/scripts/agent-check/ensure.sh

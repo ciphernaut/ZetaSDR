@@ -131,7 +131,8 @@ def _decide_sections(cells):
     live_dsp = [c for c in dsp if "na" not in c]
     wrong = [c for c in live_dsp if not c["correct"]]
     if live_dsp:
-        out.append("the classifier is wrong on %d of %d cases" % (len(wrong), len(live_dsp)))
+        out.append("the classifier's first step does not name the mode on %d of %d cases"
+                   % (len(wrong), len(live_dsp)))
         if not wrong:
             out.append("this case set cannot show a model helping the classifier")
     elif dsp:
@@ -353,7 +354,7 @@ def self_test():
         "decode-adsb:", "example-12b / default: call_cut_off ×2"], "failures")
 
     eq(_norm(_section(t, "Decision cases")),
-       ["the classifier is wrong on 1 of 3 cases",
+       ["the classifier's first step does not name the mode on 1 of 3 cases",
         "model decide chat",
         "example-12b 2/3 0.3s p(right) 0.93 p(wrong) 0.61 2/3 0.3s",
         "example-4b 1/2 0.3s p(right) - p(wrong) 0.40 - (1 n/a)",

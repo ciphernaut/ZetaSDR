@@ -2,7 +2,12 @@
 
 ## Models: a bench across models, guide wordings and decision modes (plan 55)
 
-From the operator, 2026-12-07: which local model suits the node, which wording of the system prompt holds across model sizes, and whether a typed one-pass decision ("system-one") helps the classifier. Spec `docs/superpowers/specs/2026-12-07-model-bench-design.md`, plan `docs/superpowers/plans/2026-12-08-model-bench.md`. Not built yet. The bench works on any OpenAI-style endpoint. Later, sized from its results:
+From the operator, 2026-12-07: which local model suits the node, which wording of the system prompt holds across model sizes, and whether a typed one-pass decision ("system-one") helps the classifier. Spec `docs/superpowers/specs/2026-12-07-model-bench-design.md`, plan `docs/superpowers/plans/2026-12-08-model-bench.md`. Built: `scripts/agent-check.py` and `scripts/agent-check/` run the agent cases and typed decision cases across models and guide styles on any OpenAI-style endpoint, with `zeta ask --guide-file` and `zeta modes check --keep` beside it; `--report` prints the tables. The docstring of `scripts/agent-check.py` is its manual. Later, sized from its results:
+
+- Better guide styles: the standing research. Each wording is a file beside the node's own guide; run the bench on a new one and keep what holds across model sizes.
+- A mode-blind classify band for the case generator: today the band is sized from the expected mode's row width, which hands the classifier a hint.
+- The classifier's later steps as a stronger baseline: the bench scores only its first-step answer, which names a mode where a quick in-process decode proves it.
+- Split `scripts/agent-check.py` (about 1400 lines) and move the bench run into a `bench_run.py`.
 
 - A models view on the page: the model's name and status, and a picker. The page shows nothing about the model today, and the endpoint and model are fixed at node start.
 - A decision operation in the node, if decisions help the classifier.

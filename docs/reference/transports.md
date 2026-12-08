@@ -152,6 +152,9 @@ readiness wait:
 | `--max-turns N` | — | Bounds the model turns |
 | `--allow-stop` | — | Lets the agent stop jobs. Refused otherwise. |
 | `--allow-replace` | — | Lets the agent stop the holders a conflict names. Refused otherwise. |
+| `--allow-delete` | — | Lets the agent delete stored captures (`capture_delete`). Refused otherwise. |
+| `--allow-signatures` | — | Lets the agent accept, reject, retract or delete learned signatures. Refused otherwise. |
+| `--guide-file FILE` | — | Reads the operating guide (the system prompt and the tool notes) from FILE, in place of the node's. |
 | `--radio ID` | `ZETA_RADIO` | The default radio |
 | `--radio-policy focus\|focus-fallback\|free-first\|ask` | `ZETA_RADIO_POLICY` | The radio policy |
 | `--radio-prefer IDS` | `ZETA_RADIO_PREFER` | The preference order, comma-separated |

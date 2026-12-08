@@ -24,7 +24,8 @@ zeta job start --kind <mode id> --source S --center-hz C --bandwidth-hz B
 
 `job start --kind` takes any ready row's id. `zeta modes check` prints `<id>: ok`,
 `fail: <reason>` or `skipped: <reason>` per row, and `--strict` fails a skip. It is local only,
-and is refused while `zeta serve` owns the state directory.
+and is refused while `zeta serve` owns the state directory. `--keep DIR` copies each test
+recording into `DIR`, so you can replay or measure it later.
 [Field craft: Decoding modes](../agents/field-craft.md#decoding-modes) has the details and a
 worked operator row.
 

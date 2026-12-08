@@ -24,22 +24,52 @@ wants one; it is passed on in the environment and never printed or written). `as
 Model bench (the helpers are in scripts/agent-check/bench_profiles.py; a run with any of
 these writes a bench results file, `"format": "bench"`, after every cell, and `--compare`
 refuses it):
-- `--models FILE`: model profiles, a JSON list of {id, url, key_env, llm, decide, skip}
-  (see scripts/agent-check/models.example.json). A key is never in the file: `key_env`
-  names the environment variable. Without it the run is the one model of ZETA_LLM_MODEL.
-- `--ensure-cmd 'CMD {model}'`: how to load a model on the endpoint; required for more
-  than one profile (see scripts/agent-check/ensure-example.sh).
-- `--styles DIR`: system-prompt wordings, one `*.md` each, beside the node's own `default`.
-- `--kinds agent,decide`, `--only-models a,b`, `--only-styles a,b`: narrow a run.
-- `--list-models`: the ids each endpoint serves, `*` before those the profiles cover.
-- `--make-profiles FILE`: write a starter profile file from the endpoint's model list.
-- `--report RESULTS.json`: print a bench results file as tables.
+- `--models FILE`: model profiles (the format is below). Without it the run is the one
+  model of ZETA_LLM_MODEL.
+- `--only-models a,b`: run only those profile ids.
+- `--ensure-cmd 'CMD {model}'`: how to load a model on the endpoint. It is required for more
+  than one profile (see scripts/agent-check/ensure-example.sh). `{model}` is replaced inside
+  each argument, and no shell sees the id. The command must exit 0 once the model is loaded.
+  A bench run changes which model the endpoint holds: restoring the model it held before is
+  the ensure command's business, and the run prints a note naming the last model loaded.
+- `--styles DIR`: system-prompt wordings (guide styles), one `*.md` each, run beside the
+  node's own guide, which is always the style `default`. A style file is the text
+  `zeta ask --guide-file` takes: a `## Rules` section and an `## Operations` section with a
+  `### ` heading per operation. A file named default.md is refused. Two examples are in
+  scripts/agent-check/styles/.
+- `--only-styles a,b`: run only those styles (`default` is one).
+- `--kinds agent,decide`: run only agent cases, or only decision cases.
+- `--list-models`: the ids each profile's endpoint serves, `*` before those the profiles
+  cover.
+- `--make-profiles FILE`: write a starter profile file from the model list at ZETA_LLM_URL.
+- `--report RESULTS.json`: print a bench results file as four sections (the agent table, the
+  agent failures, the decision cases and where a decision helped). It contacts no one.
 - `--cases FILE` may be given more than once; the lists are joined and an id repeated
   across them is an error. Without it the two tracked files are read: cases.json (agent
   cases) and decide-cases.json (decision cases). A run without the bench flags above
   runs only the agent cases, as before.
+- `--runs N` is the runs of an agent cell; a decision case runs once per arm.
 
-Decision cases (scripts/agent-check/bench_gen.py makes them; no model is asked):
+Model profile file: a JSON list, one object per model (see
+scripts/agent-check/models.example.json). A key is never in the file.
+- `id`: the model id the endpoint serves (required, unique).
+- `url`: the endpoint, for a model on a different server; default ZETA_LLM_URL.
+- `key_env`: the name of the environment variable that holds the key; default ZETA_LLM_KEY.
+- `llm.thinking`: true to let the model think (default false); `llm.max_tokens`: a token
+  budget per turn (default the node's).
+- `decide.protocol`: `decision` or `systemone`, the way this model answers a decision case;
+  without a `decide` object the decide column reads `n/a`. `decide.model`: the id the
+  decision arm is asked, when it is not `id` (the ensure command loads it, too).
+  `decide.path`: a route on the endpoint, where the protocol needs one.
+- `skip`: a map from a case kind (`agent` or `decide`) to the reason the model does not run
+  it; the report shows `n/a` with the reason.
+
+Decision cases (scripts/agent-check/bench_gen.py makes them; no model is asked). A case is
+{id, kind: "decide", state, fields, expect, dsp}: `state` is the measurement text the model
+reads, `fields` the typed questions (an enum with its `choices` and a `description`),
+`expect` the right answer for each field and `dsp` the classifier's answer, the baseline.
+Each case runs in up to three arms: `decide` (the model's decision protocol), `chat` (a
+chat completion with a JSON schema over the same fields) and `dsp` (scored, never asked).
   python3 -I scripts/agent-check.py --make-decide-cases KEEP_DIR --zeta BIN --out FILE
       [--work DIR]
 reads the captures `zeta modes check --keep KEEP_DIR` left, has a scratch node classify
@@ -52,10 +82,33 @@ the repository root, or with ZETA_FIXTURES_DIR=<repo>/modes, so the fixture capt
 found. A mode whose external program is not installed is not kept, so the case set
 depends on the host that made it.
   python3 -I scripts/agent-check.py --from-capture META --mode ID --cases FILE --zeta BIN
+      [--work DIR]
 appends the case of one of the operator's own captures (`decide-local-<stem>`, mode ID)
-to FILE, creating it. Its state keeps the frequencies: a real signal's is fair evidence.
-That makes it an observed frequency: FILE must stay out of the repository, and the two
-tracked case files are refused.
+to FILE, creating it. It measures the capture's first two seconds, so the signal must be
+present there. Its state keeps the frequencies: a real signal's is fair evidence. That
+makes it an observed frequency: FILE must stay out of the repository (scripts/agent-check/
+*.local.json is ignored), and the two tracked case files are refused.
+
+Bench results file (written to --out): {format: "bench", zeta, started, runs, max_turns,
+timeout_s, styles, cells, seconds}. A cell is {model, style, kind: "agent", case, passes,
+runs: [{pass, seconds, turns, reason}]} for an agent case, {model, arm, kind: "decide",
+case, correct, probability, seconds} for a decision case, or carries `na` (the reason it
+did not run). `--report` reads it, and an interrupted run leaves a valid file of the cells
+finished.
+
+Worked command lines (the host, key and model ids are examples):
+  export ZETA_LLM_URL=http://llm-host:8080
+  python3 -I scripts/agent-check.py --list-models
+  python3 -I scripts/agent-check.py --make-profiles scripts/agent-check/models.local.json
+  python3 -I scripts/agent-check.py --zeta target/debug/zeta --runs 3 --out bench.json \\
+      --models scripts/agent-check/models.local.json --only-models example-12b,example-30b \\
+      --styles scripts/agent-check/styles --ensure-cmd './my-ensure.sh {model}'
+  python3 -I scripts/agent-check.py --report bench.json
+  zeta modes check --keep scratch/kept
+  python3 -I scripts/agent-check.py --make-decide-cases scratch/kept --zeta target/debug/zeta \\
+      --out scripts/agent-check/decide-cases.json
+  python3 -I scripts/agent-check.py --from-capture my.sigmf-meta --mode pocsag_decode \\
+      --cases scripts/agent-check/my.local.json --zeta target/debug/zeta
 
 `--compare` prints `case | old passes | new passes | verdict` and exits 1 when a case
 passes fewer runs with the new binary than with the old one, unless the old one never
@@ -964,6 +1017,11 @@ def self_test():
     for key, other in (("runs", 1), ("model", "x"), ("max_turns", 8), ("timeout_s", 60)):
         compared(f"compare: a different {key} refuses", res({"a": 2}),
                  res({"a": 2}, **{key: other}), 1, f"settings differ: {key}")
+    missing = sorted(f for f in VALUE_FLAGS | OTHER_FLAGS
+                     if not re.search(re.escape(f) + r"(?![\w-])", __doc__))
+    fails += bool(missing)
+    print(f"{'FAIL' if missing else 'ok  '} docstring names every flag parse_args accepts"
+          f"{': missing ' + ', '.join(missing) if missing else ''}")
     fails += bench_self_test()
     fails += bench.self_test()
     for name, module in (("bench_decide", bench_decide), ("bench_report", bench_report),
@@ -1292,7 +1350,7 @@ def bench_self_test():
             code_gone = main(["--report", join("nofile.json")])
         ok("--report prints the tables", code_ok == 0
            and "== Decision cases ==" in shown.getvalue()
-           and "the classifier is wrong on 1 of 1 cases" in shown.getvalue(), shown.getvalue())
+           and "the classifier's first step does not name the mode on 1 of 1 cases" in shown.getvalue(), shown.getvalue())
         ok("--report: not a bench file or no file exits 2 with the reason",
            code_bad == 2 and code_gone == 2
            and "agent-check: not a bench results file" in err.getvalue()
@@ -1383,12 +1441,16 @@ def bench_self_test():
     return fails
 
 
+VALUE_FLAGS = {"--zeta", "--runs", "--out", "--only", "--work", "--fixtures",
+               "--timeout", "--max-turns", "--models", "--styles", "--ensure-cmd", "--kinds",
+               "--only-models", "--only-styles", "--make-profiles", "--report",
+               "--make-decide-cases", "--from-capture", "--mode"}
+OTHER_FLAGS = {"--compare", "--self-test", "--list-models", "--cases"}
+
+
 def parse_args(argv):
     args, i = {}, 0
-    flags = {"--zeta", "--runs", "--out", "--only", "--work", "--fixtures",
-             "--timeout", "--max-turns", "--models", "--styles", "--ensure-cmd", "--kinds",
-             "--only-models", "--only-styles", "--make-profiles", "--report",
-             "--make-decide-cases", "--from-capture", "--mode"}
+    flags = VALUE_FLAGS
     while i < len(argv):
         a = argv[i]
         if a == "--compare":
