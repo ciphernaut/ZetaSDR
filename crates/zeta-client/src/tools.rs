@@ -40,6 +40,7 @@ pub fn op_tools(schema: &Value, md: &str) -> Vec<ToolDef> {
             if hit_limit && let Some(o) = input_schema.as_object_mut() {
                 o.insert("$defs".into(), defs.clone());
             }
+            spell_out_bool_subschemas(&mut input_schema);
             let description = sections.get(&name).cloned().unwrap_or_else(|| {
                 desc.as_ref()
                     .and_then(Value::as_str)
@@ -90,6 +91,39 @@ fn inline(v: Value, defs: &Value, depth: usize, hit_limit: &mut bool) -> Value {
             }
         }
         other => other,
+    }
+}
+
+/// Write a bare `true` sub-schema as `{}` and a bare `false` as `{"not": {}}`, which mean
+/// the same. schemars writes `true` for a free-form JSON field (a graph node's `params`),
+/// and some endpoints that turn tool schemas into a grammar refuse the whole request
+/// ("Unrecognized schema: true"). A boolean `additionalProperties` is left as it is:
+/// those endpoints read it, and keywords such as `const` and `default` are values.
+fn spell_out_bool_subschemas(v: &mut Value) {
+    fn schema(v: &mut Value) {
+        match v {
+            Value::Bool(true) => *v = Value::Object(Map::new()),
+            Value::Bool(false) => *v = serde_json::json!({"not": {}}),
+            _ => spell_out_bool_subschemas(v),
+        }
+    }
+    let Some(o) = v.as_object_mut() else { return };
+    for (k, x) in o.iter_mut() {
+        match k.as_str() {
+            "items" | "not" | "if" | "then" | "else" | "contains" | "propertyNames" => schema(x),
+            "additionalProperties" if !x.is_boolean() => schema(x),
+            "properties" | "$defs" | "patternProperties" => {
+                if let Some(m) = x.as_object_mut() {
+                    m.values_mut().for_each(schema);
+                }
+            }
+            "oneOf" | "anyOf" | "allOf" | "prefixItems" => {
+                if let Some(a) = x.as_array_mut() {
+                    a.iter_mut().for_each(schema);
+                }
+            }
+            _ => {}
+        }
     }
 }
 

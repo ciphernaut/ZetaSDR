@@ -55,6 +55,75 @@ fn tools_are_strict_and_ref_free() {
     }
 }
 
+/// Paths of bare `true`/`false` used as a sub-schema, outside `additionalProperties`.
+/// Some endpoints turn tool schemas into a grammar and refuse a whole request
+/// with "Unrecognized schema: true" when any tool carries one.
+fn bool_subschemas(v: &Value, path: &str, out: &mut Vec<String>) {
+    let Some(o) = v.as_object() else {
+        if v.is_boolean() {
+            out.push(path.to_string());
+        }
+        return;
+    };
+    for (k, x) in o {
+        let p = format!("{path}/{k}");
+        match k.as_str() {
+            "items" | "not" | "if" | "then" | "else" | "contains" | "propertyNames" => {
+                bool_subschemas(x, &p, out)
+            }
+            "properties" | "$defs" | "patternProperties" => {
+                for (n, y) in x.as_object().into_iter().flatten() {
+                    bool_subschemas(y, &format!("{p}/{n}"), out);
+                }
+            }
+            "oneOf" | "anyOf" | "allOf" | "prefixItems" => {
+                for (i, y) in x.as_array().into_iter().flatten().enumerate() {
+                    bool_subschemas(y, &format!("{p}/{i}"), out);
+                }
+            }
+            "additionalProperties" if !x.is_boolean() => bool_subschemas(x, &p, out),
+            _ => {}
+        }
+    }
+}
+
+#[test]
+fn tools_carry_no_bare_boolean_subschema() {
+    for t in op_tools(&schema(), MD) {
+        let mut hits = Vec::new();
+        bool_subschemas(&t.input_schema, "", &mut hits);
+        assert!(hits.is_empty(), "{}: {hits:?}", t.name);
+    }
+}
+
+#[test]
+fn a_bare_true_subschema_becomes_an_empty_schema() {
+    let s = json!({"op": {"$defs": {}, "oneOf": [{
+        "type": "object",
+        "properties": {
+            "op": {"const": "x"},
+            "any": true,
+            "list": {"type": "array", "items": true},
+            "either": {"anyOf": [true, {"type": "string"}]},
+            "flag": {"type": "boolean", "const": true, "default": true},
+            "map": {"type": "object", "additionalProperties": true}
+        },
+        "required": ["op", "any", "list", "either", "flag", "map"],
+        "additionalProperties": false
+    }]}});
+    let t = &op_tools(&s, "")[0];
+    let p = &t.input_schema["properties"];
+    assert_eq!(p["any"], json!({}));
+    assert_eq!(p["list"]["items"], json!({}));
+    assert_eq!(p["either"]["anyOf"][0], json!({}));
+    assert_eq!(
+        p["flag"],
+        json!({"type": "boolean", "const": true, "default": true})
+    );
+    assert_eq!(p["map"]["additionalProperties"], json!(true));
+    assert_eq!(t.input_schema["additionalProperties"], json!(false));
+}
+
 #[test]
 fn source_ensure_tool_shape() {
     let tools = op_tools(&schema(), MD);
