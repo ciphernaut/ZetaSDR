@@ -720,6 +720,11 @@ def run_bench(args, run_cell=None, run_ensure=None, get=bench.http_get, run_arm=
     styles = pick(bench.load_styles(args.get("styles")), args.get("only-styles"), "style")
     cases = pick_cases(load_cases(args.get("cases") or DEFAULT_CASE_FILES), args.get("only"))
     kinds = set(args["kinds"].split(",")) if "kinds" in args else KINDS
+    for c in cases:
+        if c.get("kind", "agent") not in KINDS:
+            raise bench.BenchError(f"case {c['id']}: unknown kind {c['kind']!r}")
+    if "decide" in kinds:
+        bench_decide.check_decide_cases(cases, profiles)
     runs = int(args.get("runs", 3))
     timeout = int(args.get("timeout", 180))
     max_turns = int(args.get("max-turns", MAX_TURNS))
@@ -730,13 +735,15 @@ def run_bench(args, run_cell=None, run_ensure=None, get=bench.http_get, run_arm=
     if not os.path.isdir(folder) or not os.access(folder, os.W_OK):
         raise bench.BenchError(f"{folder} does not exist or is not writable")
     blocks = bench.plan(profiles, styles, cases, runs, kinds)
+    cmd = args.get("ensure-cmd")
+    ids = list(dict.fromkeys(bench.ensure_sequence(blocks)))
+    if cmd is None and len(ids) > 1:
+        raise bench.BenchError(f"this run loads {len(ids)} model ids ({', '.join(ids)}); it "
+                               "needs --ensure-cmd 'CMD {model}', or fewer ids "
+                               "(--only-models, --kinds agent)")
     count, worst = bench.duration(blocks, timeout)
     print(f"agent-check: {count} cells to run, worst case {fmt_duration(worst)}", flush=True)
     warn_unlisted(profiles, get)
-    cmd = args.get("ensure-cmd")
-    if cmd is None and len(bench.ensure_sequence(blocks)) > 1:
-        raise bench.BenchError("several models need --ensure-cmd 'CMD {model}', "
-                               "or --only-models to run one")
     if cmd and any(b["ensure"] for b in blocks):
         print("agent-check: the endpoint's model is about to change", flush=True)
     if run_cell is None:
@@ -745,9 +752,20 @@ def run_bench(args, run_cell=None, run_ensure=None, get=bench.http_get, run_arm=
             zeta, c, work, fx, timeout, max_turns, n, p, st)
     run_ensure = run_ensure or run_ensure_cmd
     by_id = {c["id"]: c for c in cases}
+    listed = lambda flag: args[flag].split(",") if args.get(flag) else None  # noqa: E731
     out = {"format": "bench", "zeta": zeta, "started": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
            "runs": runs, "max_turns": max_turns, "timeout_s": timeout,
+           "models": [{"id": p["id"], "llm": dict(p["llm"]),
+                       "decide": {"protocol": p["decide"]["protocol"],
+                                  "model": p["decide"]["model"]} if p["decide"] else None}
+                      for p in profiles],
+           "filters": {"kinds": sorted(kinds), "only": listed("only"),
+                       "only_models": listed("only-models"),
+                       "only_styles": listed("only-styles")},
            "styles": [{"name": s["name"], "notes": s["notes"]} for s in styles],
+           "planned": sum(len(b["cells"]) for b in blocks),
+           "case_fields": {c["id"]: c["fields"] for c in cases
+                           if "decide" in kinds and c.get("kind") == "decide"},
            "cells": []}
     began = time.time()
 
@@ -793,6 +811,7 @@ def run_bench(args, run_cell=None, run_ensure=None, get=bench.http_get, run_arm=
                 out["cells"].append(dict(base, passes=sum(r["pass"] for r in records),
                                          runs=records))
                 save()
+        out["complete"] = True
     except KeyboardInterrupt:
         print("agent-check: interrupted; the results so far are saved", file=sys.stderr)
         code = 130
@@ -1120,11 +1139,18 @@ def bench_self_test():
             json.dump([{"id": "A", "url": url}, {"id": "B", "url": url},
                        {"id": "S", "url": url, "skip": {"agent": "no tool calling"}},
                        {"id": "D", "url": url,
-                        "decide": {"protocol": "decision", "model": "D-decide"}}], f)
+                        "decide": {"protocol": "decision", "model": "D-decide"}},
+                       {"id": "SO", "url": url, "decide": {"protocol": "systemone"}}], f)
+        mode = {"type": "enum", "choices": ["x", "y", "unknown"], "description": "Which?"}
+        d1 = {"id": "d1", "kind": "decide", "state": "s", "fields": {"mode": mode},
+              "expect": {"mode": "x"}, "dsp": {"mode": "unknown"}}
         with open(join("cases_d.json"), "w") as f:
-            json.dump([{"id": "c1", "request": "r"},
-                       {"id": "d1", "kind": "decide", "request": "r"}], f)
-        listed = lambda url, key=None: (200, {"data": [{"id": "A"}, {"id": "S"}]})  # noqa: E731
+            json.dump([{"id": "c1", "request": "r"}, d1], f)
+        lists = []
+
+        def listed(url, key=None):
+            lists.append(url)
+            return 200, {"data": [{"id": "A"}, {"id": "S"}]}
 
         armed = []
 
@@ -1170,9 +1196,18 @@ def bench_self_test():
         ok("bench: a plain run", code == 0 and len(data["cells"]) == 12 and len(asked) == 12
            and ensured == [["swap", "A"], ["swap", "B"]], (code, len(asked), ensured))
         ok("bench: results file shape", set(data) == {"format", "zeta", "started", "runs",
-           "max_turns", "timeout_s", "styles", "cells", "seconds"} and data["format"] == "bench"
+           "max_turns", "timeout_s", "models", "filters", "styles", "planned", "case_fields",
+           "cells", "seconds", "complete"} and data["format"] == "bench"
            and data["styles"] == [{"name": "default", "notes": None},
                                   {"name": "terse", "notes": 1}], sorted(data))
+        ok("bench: the file records the run: models, filters, plan size, an end",
+           data["models"] == [{"id": i, "llm": {"thinking": False, "max_tokens": None},
+                               "decide": None} for i in ("A", "B")]
+           and data["filters"] == {"kinds": ["agent", "decide"], "only": None,
+                                   "only_models": ["A", "B"], "only_styles": None}
+           and data["planned"] == 12 and data["complete"] is True
+           and data["case_fields"] == {} and "llm-host" not in json.dumps(data["models"]),
+           {k: data[k] for k in ("models", "filters", "planned", "complete")})
         c0 = data["cells"][0]
         ok("bench: an agent cell", c0 == {
             "model": "A", "style": "default", "kind": "agent", "case": "c1", "passes": 1,
@@ -1227,6 +1262,10 @@ def bench_self_test():
         ok("bench: an interrupt leaves a valid file of the finished cells and exits 130",
            code == 130 and data is not None and len(data["cells"]) == 2
            and len(asked) == 3, (code, data and len(data["cells"]), len(asked)))
+        ok("bench: an interrupted file is not complete, and the report says so",
+           data["planned"] == 6 and "complete" not in data
+           and bench_report.report(data).splitlines()[0]
+           == "interrupted run: 2 of 6 cells", data and data.get("planned"))
 
         code, data, *_ = bench_run("A", run_cell=lambda p, st, c, n: {
             "pass": False, "seconds": 2, "turns": 7, "reason": "timeout after 180 s"})
@@ -1266,10 +1305,43 @@ def bench_self_test():
            and all(c["kind"] == "agent" for c in data["cells"]) and ensured == [["swap", "D"]],
            ensured)
         ok("bench: one profile with a decide model needs --ensure-cmd",
-           "several models need --ensure-cmd" in str(
-               bench_run("D", **{"ensure-cmd": None}, **dcases)[0]))
+           bench_run("D", **{"ensure-cmd": None}, **dcases)[0]
+           == "this run loads 2 model ids (D, D-decide); it needs --ensure-cmd 'CMD {model}', "
+           "or fewer ids (--only-models, --kinds agent)")
+        del lists[:]
+        ok("bench: two profiles need --ensure-cmd, and no endpoint is asked first",
+           bench_run("A,B", **{"ensure-cmd": None})[0]
+           == "this run loads 2 model ids (A, B); it needs --ensure-cmd 'CMD {model}', "
+           "or fewer ids (--only-models, --kinds agent)" and lists == [], lists)
         ok("bench: one profile with --kinds agent needs no ensure command",
            bench_run("D", kinds="agent", **{"ensure-cmd": None}, **dcases)[0] == 0)
+        ok("bench: a run of decision cases records their fields",
+           bench_run("D", **dcases)[1]["case_fields"] == {"d1": {"mode": mode}})
+
+        def cases_file(name, cases):
+            with open(join(name), "w") as f:
+                json.dump(cases, f)
+            return {"cases": join(name)}
+
+        bad_d = cases_file("bad_d.json", [{"id": "c1", "request": "r"}, d1,
+                                          dict(d1, id="d9", expect={})])
+        del armed[:]
+        code, data, asked, *_ = bench_run("D", **bad_d)
+        ok("bench: a malformed decision case stops the run before it starts",
+           code == "decision case d9: expect must be a non-empty object" and data is None
+           and asked == [] and armed == [], code)
+        ok("bench: --kinds agent does not read the decision cases",
+           bench_run("D", kinds="agent", **bad_d)[0] == 0)
+        wide = cases_file("wide_d.json", [dict(d1, fields={"mode": dict(
+            mode, choices=[f"c{i}" for i in range(25)] + ["x", "unknown"])})])
+        ok("bench: a field the model's protocol cannot ask is refused by name",
+           bench_run("SO", **wide)[0] == "model SO, case d1: field mode: systemone takes "
+           "at most 26 choices, not 27", bench_run("SO", **wide)[0])
+        ok("bench: the same field on the decision protocol runs",
+           bench_run("D", **wide)[0] == 0)
+        ok("bench: an unknown case kind names the case",
+           bench_run("A", **cases_file("kind.json", [{"id": "v1", "kind": "voice"}]))[0]
+           == "case v1: unknown kind 'voice'")
         ok("bench: a missing results directory is found before anything runs",
            "does not exist" in str(bench_run(out=join("nodir", "o.json"))[0]))
         out, saves = {"cells": []}, []
@@ -1438,6 +1510,121 @@ def bench_self_test():
     code, lines = compare_data(bench_file, bench_file)
     ok("compare refuses bench results files",
        code == 1 and "bench results" in "\n".join(lines), lines)
+    return fails + endpoint_self_test()
+
+
+def endpoint_self_test():
+    """The tracked example profiles, `--list-models` and the flags that need `--models`,
+    against a fake endpoint on 127.0.0.1; returns the failures."""
+    import contextlib
+    import io
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    fails = 0
+
+    def ok(name, cond, shown=""):
+        nonlocal fails
+        fails += not cond
+        print(f"{'ok  ' if cond else 'FAIL'} {name}{'' if cond or not shown else ': ' + str(shown)}")
+
+    posted = []
+    answers = {
+        "/v1/decision": {"results": [{"fields": {"mode": {"value": "unknown",
+                                                          "probability": 0.6}}}]},
+        "/v1/systemone": {"answers": {"mode": {"type": "choice", "choice": "unknown",
+                                               "probabilities": {"unknown": 0.6},
+                                               "confidence": 0.6}}},
+        "/v1/chat/completions": {"choices": [{"message": {"content": '{"mode": "unknown"}'}}]},
+    }
+
+    class Endpoint(BaseHTTPRequestHandler):
+        def reply(self, status, body):
+            raw = json.dumps(body).encode()
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def do_GET(self):
+            if self.path == "/v1/models":
+                self.reply(200, {"data": [{"id": "example-12b"}, {"id": "other-4b"}]})
+            else:
+                self.reply(404, {"error": "no route"})
+
+        def do_POST(self):
+            self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            posted.append(self.path)
+            self.reply(*((200, answers[self.path]) if self.path in answers
+                         else (404, {"error": "no route"})))
+
+        def log_message(self, *a):
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), Endpoint)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    url = f"http://127.0.0.1:{server.server_address[1]}"
+    env = dict(os.environ)
+    try:
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(REPO, "scripts", "agent-check", "models.example.json")) as f:
+                example = json.load(f)
+            for p in example:
+                p["url"] = url
+            models = os.path.join(d, "models.json")
+            with open(models, "w") as f:
+                json.dump(example, f)
+            tracked = load_cases(DECIDE_CASES)
+            out = os.path.join(d, "bench.json")
+            args = {"zeta": "/z", "out": out, "runs": "1", "models": models, "work": d,
+                    "ensure-cmd": "true {model}", "only": f"decode-aprs,{tracked[0]['id']}"}
+            shown = io.StringIO()
+            with contextlib.redirect_stdout(shown), contextlib.redirect_stderr(shown):
+                code = run_bench(args, run_cell=lambda *a: {
+                    "pass": True, "seconds": 1, "turns": 2, "reason": None},
+                    run_ensure=lambda argv: (True, ""))
+            with open(out) as f:
+                data = json.load(f)
+            dec = [c for c in data["cells"] if c["kind"] == "decide" and "na" not in c]
+            text = bench_report.report(data)
+            ok("the tracked example profiles run against an endpoint without an error",
+               code == 0 and len(dec) == 6 and all(c["reason"] is None for c in dec)
+               and "errors:" not in text and "/v1/systemone" in posted
+               and set(posted) <= set(answers),
+               (code, [c["reason"] for c in dec], sorted(set(posted))))
+            ok("the report opens with the example's models",
+               text.splitlines()[:3] == [
+                   "model example-12b: thinking off, max_tokens default, decide: none",
+                   "model example-30b: thinking on, max_tokens 8192, decide: decision "
+                   "(example-30b-decide)",
+                   "model example-7b: thinking off, max_tokens default, decide: systemone "
+                   "(example-7b)"], text.splitlines()[:4])
+
+            os.environ["ZETA_LLM_URL"] = url
+            os.environ.pop("ZETA_LLM_MODEL", None)
+            shown, err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(shown), contextlib.redirect_stderr(err):
+                code = main(["--list-models"])
+            ok("--list-models needs only ZETA_LLM_URL", code == 0 and shown.getvalue()
+               == f"{url}   example-12b\n{url}   other-4b\n", (code, shown.getvalue(),
+                                                             err.getvalue()))
+            os.environ["ZETA_LLM_MODEL"] = "other-4b"
+            shown = io.StringIO()
+            with contextlib.redirect_stdout(shown):
+                main(["--list-models"])
+            ok("--list-models marks ZETA_LLM_MODEL", f"{url} * other-4b" in shown.getvalue(),
+               shown.getvalue())
+            for flag in ("--only-models",):
+                err = io.StringIO()
+                with contextlib.redirect_stderr(err):
+                    code = main([flag, "x", "--zeta", "/z", "--out", out])
+                ok(f"{flag} without --models is refused", code == 2 and err.getvalue()
+                   == f"agent-check: {flag} needs --models FILE\n", err.getvalue())
+    finally:
+        os.environ.clear()
+        os.environ.update(env)
+        server.shutdown()
+        server.server_close()
     return fails
 
 
@@ -1489,16 +1676,16 @@ def pick(items, only, what):
 
 
 def bench_profiles(args):
-    """The profiles of this run, narrowed by --only-models; several need --ensure-cmd."""
+    """The profiles of this run, narrowed by --only-models. Whether the run needs
+    --ensure-cmd is decided on its plan (`run_bench`)."""
     if "models" in args:
         profiles = pick(bench.load_profiles(args["models"]), args.get("only-models"), "model")
+    elif "only-models" in args:
+        raise bench.BenchError("--only-models needs --models FILE")
     else:
         profiles = bench.single_profile()
     if "ensure-cmd" in args:
         bench.ensure_argv(args["ensure-cmd"], "model")  # fail early on a bad command
-    if len(profiles) > 1 and "ensure-cmd" not in args:
-        raise bench.BenchError("several models need --ensure-cmd 'CMD {model}', "
-                               "or --only-models to run one")
     return profiles
 
 
@@ -1598,8 +1785,15 @@ def run(args):
         print(f"wrote {len(ids)} profiles to {args['make-profiles']}")
         return 0
     if "list-models" in args:
-        profiles = (bench.load_profiles(args["models"]) if "models" in args
-                    else bench.single_profile())
+        if "models" in args:
+            profiles = bench.load_profiles(args["models"])
+        elif os.environ.get("ZETA_LLM_URL"):
+            # ZETA_LLM_URL alone: listing needs no model id; ZETA_LLM_MODEL, if set, is marked
+            profiles = [{"id": os.environ.get("ZETA_LLM_MODEL"),
+                         "url": os.environ["ZETA_LLM_URL"], "key_env": "ZETA_LLM_KEY",
+                         "decide": None}]
+        else:
+            raise bench.BenchError("ZETA_LLM_URL is not set")
         print("\n".join(bench.listing(profiles)))
         return 0
     kinds = set(args["kinds"].split(",")) if "kinds" in args else KINDS
