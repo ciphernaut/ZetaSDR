@@ -19,6 +19,7 @@ PROFILE_KEYS = {"id", "url", "key_env", "llm", "decide", "skip"}
 LLM_KEYS = {"thinking", "max_tokens"}
 DECIDE_KEYS = {"protocol", "model", "path"}
 PROTOCOLS = ("decision", "systemone")
+SKIP_KINDS = ("agent", "decide")
 DECIDE_CELL_S = 120  # worst case of one chat or decide-arm cell
 NO_DECIDE = "no decision protocol in the profile"
 
@@ -41,6 +42,11 @@ def _check_keys(where, obj, allowed):
             raise BenchError(f"{where}: unknown key `{k}`")
 
 
+def _text(where, field, value):
+    if not isinstance(value, str) or not value:
+        raise BenchError(f"{where}: {field} must be a non-empty string")
+
+
 def parse_profiles(data, env=None):
     """The profiles of a parsed JSON list, with defaults filled in."""
     env = os.environ if env is None else env
@@ -56,25 +62,45 @@ def parse_profiles(data, env=None):
             raise BenchError(f"duplicate id {pid}")
         seen.add(pid)
         where = f"profile {pid}"
-        llm = entry.get("llm") or {}
+        llm = entry.get("llm")
+        llm = {} if llm is None else llm
         _check_keys(where + " llm", llm, LLM_KEYS)
+        thinking = llm.get("thinking", False)
+        if not isinstance(thinking, bool):
+            raise BenchError(f"{where}: llm.thinking must be true or false")
+        max_tokens = llm.get("max_tokens")
+        if max_tokens is not None and (isinstance(max_tokens, bool)
+                                       or not isinstance(max_tokens, int) or max_tokens <= 0):
+            raise BenchError(f"{where}: llm.max_tokens must be a positive integer")
+        for field in ("url", "key_env"):
+            if field in entry:
+                _text(where, field, entry[field])
         decide = entry.get("decide")
         if decide is not None:
             _check_keys(where + " decide", decide, DECIDE_KEYS)
             if decide.get("protocol") not in PROTOCOLS:
                 raise BenchError(f"{where}: protocol must be one of "
                                  f"{', '.join(PROTOCOLS)}, not {decide.get('protocol')!r}")
+            if "model" in decide:
+                _text(where, "decide.model", decide["model"])
+            if decide.get("path") is not None:
+                _text(where, "decide.path", decide["path"])
             decide = {"protocol": decide["protocol"],
                       "model": decide.get("model") or pid,
                       "path": decide.get("path")}
-        skip = entry.get("skip") or {}
+        skip = entry.get("skip")
+        skip = {} if skip is None else skip
         if not isinstance(skip, dict):
             raise BenchError(f"{where}: skip must map a kind to a reason")
+        for kind, why in skip.items():
+            if kind not in SKIP_KINDS:
+                raise BenchError(f"{where}: skip kind `{kind}` is not one of "
+                                 f"{', '.join(SKIP_KINDS)}")
+            _text(where, f"skip.{kind}", why)
         out.append({"id": pid,
                     "url": entry.get("url") or env.get("ZETA_LLM_URL"),
                     "key_env": entry.get("key_env") or "ZETA_LLM_KEY",
-                    "llm": {"thinking": bool(llm.get("thinking", False)),
-                            "max_tokens": llm.get("max_tokens")},
+                    "llm": {"thinking": thinking, "max_tokens": max_tokens},
                     "decide": decide,
                     "skip": dict(skip)})
     return out
@@ -106,9 +132,11 @@ def starter_profiles(ids):
 
 def make_profiles(path, ids):
     """Write starter profiles for `ids` to `path`, never over an existing file."""
-    if os.path.exists(path):
+    try:
+        f = open(path, "x")
+    except FileExistsError:
         raise BenchError(f"{path} exists")
-    with open(path, "w") as f:
+    with f:
         json.dump(starter_profiles(ids), f, indent=2)
         f.write("\n")
 
@@ -162,7 +190,10 @@ def load_styles(directory):
 def ensure_argv(cmd, model):
     """`cmd` split into arguments, `{model}` replaced inside each. The model id is
     never seen by a shell."""
-    argv = shlex.split(cmd)
+    try:
+        argv = shlex.split(cmd)
+    except ValueError as e:
+        raise BenchError(f"--ensure-cmd: {e}")
     if not any("{model}" in a for a in argv):
         raise BenchError("--ensure-cmd must contain {model}")
     return [a.replace("{model}", model) for a in argv]
@@ -346,6 +377,26 @@ def self_test():
     ok("profiles: the example file loads", [p["id"] for p in example]
        == ["example-12b", "example-30b", "example-7b"] and example[2]["skip"]
        and example[1]["decide"]["model"] == "example-30b-decide")
+    bad = lambda name, entry, text: raises(  # noqa: E731
+        "profiles: " + name, load, [dict({"id": "a"}, **entry)], text)
+    bad("thinking must be a boolean", {"llm": {"thinking": "false"}}, "a: llm.thinking")
+    bad("max_tokens a string", {"llm": {"max_tokens": "9"}}, "a: llm.max_tokens")
+    bad("max_tokens a bool", {"llm": {"max_tokens": True}}, "a: llm.max_tokens")
+    bad("max_tokens zero", {"llm": {"max_tokens": 0}}, "a: llm.max_tokens")
+    bad("url not a string", {"url": 5}, "a: url")
+    bad("key_env empty", {"key_env": ""}, "a: key_env")
+    bad("decide.model not a string", {"decide": {"protocol": "decision", "model": 3}},
+        "a: decide.model")
+    bad("decide.path empty", {"decide": {"protocol": "decision", "path": ""}},
+        "a: decide.path")
+    bad("skip kind typo", {"skip": {"agnt": "why"}}, "skip kind `agnt`")
+    bad("skip reason not a string", {"skip": {"agent": True}}, "a: skip.agent")
+    bad("skip reason empty", {"skip": {"decide": ""}}, "a: skip.decide")
+    bad("skip not an object", {"skip": ["agent"]}, "a: skip")
+    raises("profiles: id not a string", load, [{"id": 4}], "profile 1 has no id")
+    ok("profiles: null optional fields", load([{"id": "a", "llm": {"max_tokens": None},
+       "decide": {"protocol": "decision", "path": None}, "skip": None}])[0]["llm"]
+       ["max_tokens"] is None)
     raises("profiles: not a list", load, {"id": "a"}, "list")
     raises("profiles: missing id", load, [{}], "no id")
     ok("single profile", single_profile({"ZETA_LLM_MODEL": "m"})[0]["id"] == "m")
@@ -379,6 +430,8 @@ def self_test():
     ok("ensure: the id is one argument",
        ensure_argv("swap --to {model}", "a b;rm") == ["swap", "--to", "a b;rm"])
     ok("ensure: inside an argument", ensure_argv("swap --to={model}", "m") == ["swap", "--to=m"])
+    raises("ensure: unbalanced quote", lambda a: ensure_argv(*a), ("x '{model}", "m"),
+           "--ensure-cmd")
     raises("ensure: needs {model}", lambda a: ensure_argv(*a), ("swap", "m"), "{model}")
     # routes
     ok("route: base", route("http://h:1", "models") == "http://h:1/v1/models")
@@ -417,6 +470,7 @@ def self_test():
     ok("listing: no route", listing(parse_profiles([{"id": "x", "url": base + "/nowhere"}],
                                                    env)) == [f"no /v1/models route at {base}/nowhere"])
     server.shutdown()
+    server.server_close()
     try:
         http_get(base + "/v1/models", timeout=2)
     except BenchError as e:

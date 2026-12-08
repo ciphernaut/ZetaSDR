@@ -711,8 +711,6 @@ def run(args):
         if flag[2:] in args:
             raise bench.BenchError(f"{flag} is not built yet")
     if "make-profiles" in args:
-        if os.path.exists(args["make-profiles"]):
-            raise bench.BenchError(f"{args['make-profiles']} exists")
         url = os.environ.get("ZETA_LLM_URL")
         if not url:
             raise bench.BenchError("ZETA_LLM_URL is not set")
