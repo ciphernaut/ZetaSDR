@@ -21,8 +21,9 @@ The model comes from ZETA_LLM_URL and ZETA_LLM_MODEL (and ZETA_LLM_KEY, if the e
 wants one; it is passed on in the environment and never printed or written). `ask` gets
 `--max-turns 32` by default, as the web page sends it.
 
-Model bench (the helpers are in scripts/agent-check/bench_profiles.py; running a plan is
-not built yet):
+Model bench (the helpers are in scripts/agent-check/bench_profiles.py; a run with any of
+these writes a bench results file, `"format": "bench"`, after every cell, and `--compare`
+refuses it):
 - `--models FILE`: model profiles, a JSON list of {id, url, key_env, llm, decide, skip}
   (see scripts/agent-check/models.example.json). A key is never in the file: `key_env`
   names the environment variable. Without it the run is the one model of ZETA_LLM_MODEL.
@@ -70,6 +71,7 @@ import signal
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -240,11 +242,21 @@ def free_port():
         return s.getsockname()[1]
 
 
-def base_env():
-    """The caller's environment without any ZETA_ variable but the model's."""
+def base_env(profile=None):
+    """The caller's environment without any ZETA_ variable but the model's. With a
+    profile, the model is the profile's: its url and id, and the key its `key_env` names
+    when that variable is set (a key of another endpoint is never passed on)."""
     keep = {"ZETA_LLM_URL", "ZETA_LLM_MODEL", "ZETA_LLM_KEY"}
-    return {k: v for k, v in os.environ.items()
-            if not k.startswith("ZETA_") or k in keep}
+    env = {k: v for k, v in os.environ.items()
+           if not k.startswith("ZETA_") or k in keep}
+    if profile is not None:
+        env["ZETA_LLM_URL"] = profile["url"]
+        env["ZETA_LLM_MODEL"] = profile["id"]
+        env.pop("ZETA_LLM_KEY", None)
+        key = os.environ.get(profile["key_env"])
+        if key:
+            env["ZETA_LLM_KEY"] = key
+    return env
 
 
 def source_flags(names, fx):
@@ -262,7 +274,7 @@ def source_flags(names, fx):
 class Node:
     """A scratch `zeta serve` on 127.0.0.1 with its own state directory."""
 
-    def __init__(self, zeta, run_dir, sources, fx):
+    def __init__(self, zeta, run_dir, sources, fx, profile=None):
         self.zeta, self.dir = zeta, run_dir
         self.state = os.path.join(run_dir, "state")
         cfg = os.path.join(run_dir, "cfg")
@@ -275,7 +287,7 @@ class Node:
             json.dump(HANDLER_FILE, f)
         self.port = free_port()
         self.url = f"http://127.0.0.1:{self.port}"
-        self.env = dict(base_env(), ZETA_SECRET=SECRET)
+        self.env = dict(base_env(profile), ZETA_SECRET=SECRET)
         self.client_env = dict(self.env, ZETA_NODE=self.url)
         argv = [zeta, "--state-dir", self.state,
                 "--sets-dir", os.path.join(cfg, "sets"),
@@ -342,10 +354,23 @@ class Node:
         self.log.close()
 
 
-def ask(node, case, timeout, max_turns):
+def ask_argv(zeta, case, max_turns, profile=None, style=None):
+    """The `zeta ask` command line: the profile's model settings and the style's guide
+    file come before the case's `allow` flags and the request, which is last."""
+    argv = [zeta, "ask", "--max-turns", str(max_turns)]
+    if profile:
+        if profile["llm"].get("thinking"):
+            argv.append("--llm-thinking")
+        if profile["llm"].get("max_tokens"):
+            argv += ["--llm-max-tokens", str(profile["llm"]["max_tokens"])]
+    if style and style.get("path"):
+        argv += ["--guide-file", style["path"]]
+    return argv + [*case.get("allow", []), case["request"]]
+
+
+def ask(node, case, timeout, max_turns, profile=None, style=None):
     """(transcript or None, failure reason or None, exit code)."""
-    argv = [node.zeta, "ask", "--max-turns", str(max_turns), *case.get("allow", []),
-            case["request"]]
+    argv = ask_argv(node.zeta, case, max_turns, profile, style)
     try:
         p = subprocess.run(argv, env=node.client_env, capture_output=True, text=True,
                            timeout=timeout, stdin=subprocess.DEVNULL)
@@ -371,8 +396,13 @@ def parse_transcript(text):
         return None
 
 
-def run_once(zeta, case, work, fx, timeout, max_turns, n):
-    run_dir = os.path.join(work, f"{case['id']}-{n}")
+def safe_name(text):
+    return re.sub(r"[^A-Za-z0-9._-]", "_", text)
+
+
+def run_once(zeta, case, work, fx, timeout, max_turns, n, profile=None, style=None):
+    sub = [safe_name(profile["id"]), style["name"]] if profile else []
+    run_dir = os.path.join(work, *sub, f"{case['id']}-{n}")
     shutil.rmtree(run_dir, ignore_errors=True)
     os.makedirs(run_dir)
     started = time.time()
@@ -380,7 +410,7 @@ def run_once(zeta, case, work, fx, timeout, max_turns, n):
               "calls": [], "dir": run_dir}
     node = None
     try:
-        node = Node(zeta, run_dir, case["sources"], fx)
+        node = Node(zeta, run_dir, case["sources"], fx, profile)
         setup_jobs = {}
         for args in case.get("setup_ops", []):
             v = node.cli(args)
@@ -389,7 +419,8 @@ def run_once(zeta, case, work, fx, timeout, max_turns, n):
         time.sleep(SETTLE_S)
         before = node.cli(["job", "list"])["value"]
         last_t = max([l.get("t_ns", 0) for l in node.ops()] or [0])
-        transcript, failure, code = ask(node, case, timeout, max_turns)
+        transcript, failure, code = ask(
+            node, case, timeout, max_turns, profile, style)
         time.sleep(SETTLE_S)
         after = node.cli(["job", "list"])["value"]
         ops = [l for l in node.ops() if l.get("t_ns", 0) > last_t]
@@ -399,6 +430,11 @@ def run_once(zeta, case, work, fx, timeout, max_turns, n):
         transcript = transcript or {}
         calls = transcript.get("calls") or []
         record["answer"] = transcript.get("answer")
+        if profile:
+            turns = transcript.get("turns")
+            log = transcript.get("turn_log")
+            record["turns"] = turns if isinstance(turns, int) else (
+                len(log) if isinstance(log, list) else None)
         record["calls"] = [c.get("tool") for c in calls]
         ctx = {"setup_jobs": setup_jobs, "jobs_before": {j["id"] for j in before},
                "jobs_after": after, "ops": ops, "calls": calls,
@@ -467,14 +503,209 @@ def run_all(args):
     return 0
 
 
+# ---------------------------------------------------------------- the bench
+
+
+AGENT_ERRORS = ("call_cut_off", "no_tool_call", "token_budget", "turn_limit")
+ENSURE_S = 900
+DECIDE_NA = "decision cases are not built yet"
+
+
+def reason_kind(record):
+    """Why a run failed, as one word, or None for a pass. The agent's own error tag is in
+    the reason (`agent failed: {"error": "turn_limit", ...}`, the JSON `zeta ask` prints)."""
+    if record.get("pass"):
+        return None
+    reason = record.get("reason") or ""
+    if reason.startswith("timeout after"):
+        return "timeout"
+    if reason.startswith("agent failed:"):
+        m = re.search(r'"error":\s*"(\w+)"', reason)
+        return m.group(1) if m and m.group(1) in AGENT_ERRORS else "other"
+    if reason.startswith("failed:"):
+        return "end_state"
+    return "other"
+
+
+def run_ensure_cmd(argv):
+    """(ok, message): the ensure command's exit, and on failure the last non-empty line
+    of its output, or the error that kept it from running."""
+    try:
+        p = subprocess.run(argv, capture_output=True, text=True, timeout=ENSURE_S,
+                           stdin=subprocess.DEVNULL)
+    except subprocess.TimeoutExpired:
+        return False, f"timeout after {ENSURE_S} s"
+    except OSError as e:
+        return False, f"{argv[0]}: {e.strerror or e}"
+    if p.returncode == 0:
+        return True, ""
+    lines = [ln.strip() for ln in (p.stdout + p.stderr).splitlines() if ln.strip()]
+    return False, lines[-1] if lines else f"exit {p.returncode}"
+
+
+def save_results(path, out):
+    """Write `out` to `path` through a temp file, so the file is always whole JSON."""
+    tmp = path + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(out, f, indent=1)
+    os.replace(tmp, path)
+
+
+def decide_cell(block, cell, **extra):
+    """A decision cell of the results file: its arm, case and model, then `extra`."""
+    model = block["model"]["id"] if block.get("model") else None
+    return dict({"model": model, "arm": cell["arm"], "kind": "decide", "case": cell["case"]},
+                **extra)
+
+
+def run_decide_block(block, args, out):
+    """Run the decision cells of a plan block, appending each to `out["cells"]`. Not
+    built yet: every cell is `na`, a cell the plan marked `na` keeps its own reason."""
+    for cell in block["cells"]:
+        out["cells"].append(decide_cell(block, cell, na=cell.get("na", DECIDE_NA)))
+
+
+def warn_unlisted(profiles, get):
+    """Warn about each profile id its endpoint does not list; never stops the run."""
+    served, seen = {}, set()
+    for p in profiles:
+        key = (p["url"], p["key_env"])
+        if not p["url"]:
+            raise bench.BenchError("no endpoint: set ZETA_LLM_URL or `url` in the profile")
+        if key not in served:
+            try:
+                served[key] = bench.list_models(p["url"], os.environ.get(p["key_env"]), get)
+            except bench.BenchError as e:
+                served[key] = e
+        found = served[key]
+        if isinstance(found, bench.BenchError):
+            if key not in seen:
+                print(f"agent-check: warning: {found}", file=sys.stderr)
+        elif found is None:
+            if key not in seen:
+                print(f"agent-check: {p['url']} has no /v1/models route", file=sys.stderr)
+        elif p["id"] not in found:
+            print(f"agent-check: warning: {p['id']} is not in {p['url']}'s model list",
+                  file=sys.stderr)
+        seen.add(key)
+
+
+def fmt_duration(seconds):
+    h, rest = divmod(int(seconds), 3600)
+    return f"{h} h {rest // 60} min" if h else f"{rest // 60} min"
+
+
+def run_bench(args, run_cell=None, run_ensure=None, get=bench.http_get):
+    """Run the plan over the profiles, styles and cases, writing the bench results file
+    after every cell. `run_cell(profile, style, case, n)` returns one run's record and
+    `run_ensure(argv)` returns (ok, message); both are injected by the self-test."""
+    for need in ("zeta", "out"):
+        if need not in args:
+            sys.exit("agent-check: --zeta BIN and --out RESULTS.json are required")
+    profiles = bench_profiles(args)
+    styles = pick(bench.load_styles(args.get("styles")), args.get("only-styles"), "style")
+    with open(args.get("cases") or DEFAULT_CASES) as f:
+        cases = pick_cases(json.load(f), args.get("only"))
+    kinds = set(args["kinds"].split(",")) if "kinds" in args else KINDS
+    runs = int(args.get("runs", 3))
+    timeout = int(args.get("timeout", 180))
+    max_turns = int(args.get("max-turns", MAX_TURNS))
+    zeta = os.path.abspath(args["zeta"])
+    work = os.path.abspath(args.get("work") or DEFAULT_WORK)
+    fx = os.path.abspath(args.get("fixtures") or os.path.join(work, "fx"))
+    blocks = bench.plan(profiles, styles, cases, runs, kinds)
+    count, worst = bench.duration(blocks, timeout)
+    print(f"agent-check: {count} cells to run, worst case {fmt_duration(worst)}", flush=True)
+    warn_unlisted(profiles, get)
+    cmd = args.get("ensure-cmd")
+    if cmd and any(b["ensure"] for b in blocks):
+        print("agent-check: the endpoint's model is about to change", flush=True)
+    if run_cell is None:
+        ensure_aprs(fx)
+        run_cell = lambda p, st, c, n: run_once(  # noqa: E731
+            zeta, c, work, fx, timeout, max_turns, n, p, st)
+    run_ensure = run_ensure or run_ensure_cmd
+    by_id = {c["id"]: c for c in cases}
+    out = {"format": "bench", "zeta": zeta, "started": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+           "runs": runs, "max_turns": max_turns, "timeout_s": timeout,
+           "styles": [{"name": s["name"], "notes": s["notes"]} for s in styles],
+           "cells": []}
+    began = time.time()
+
+    def save():
+        out["seconds"] = round(time.time() - began, 1)
+        save_results(args["out"], out)
+
+    last, asked, failed = None, None, {}
+    code = 0
+    try:
+        for block in blocks:
+            want = block["ensure"]
+            if cmd and want is not None and want not in failed and want != last:
+                asked = last = want
+                ok_, why = run_ensure(bench.ensure_argv(cmd, want))
+                if not ok_:
+                    failed[want] = f"ensure failed: {why}"
+                    last = None
+                    print(f"agent-check: {failed[want]} ({want})", file=sys.stderr)
+            if want in failed:
+                for cell in block["cells"]:
+                    cell.setdefault("na", failed[want])
+            if block["kind"] == "decide":
+                run_decide_block(block, args, out)
+                save()
+                continue
+            for cell in block["cells"]:
+                base = {"model": block["model"]["id"], "style": cell["style"],
+                        "kind": "agent", "case": cell["case"]}
+                if "na" in cell:
+                    out["cells"].append(dict(base, na=cell["na"]))
+                    save()
+                    continue
+                style = next(s for s in styles if s["name"] == cell["style"])
+                records = []
+                for n in range(1, runs + 1):
+                    r = run_cell(block["model"], style, by_id[cell["case"]], n)
+                    records.append({"pass": bool(r["pass"]), "seconds": r.get("seconds"),
+                                    "turns": r.get("turns"), "reason": r.get("reason"),
+                                    "reason_kind": reason_kind(r)})
+                    print(f"{block['model']['id']} {cell['style']} {cell['case']} run {n}: "
+                          f"{'pass' if r['pass'] else 'FAIL'} ({r.get('seconds')} s)"
+                          f"{'' if r['pass'] else ': ' + str(r.get('reason'))}", flush=True)
+                out["cells"].append(dict(base, passes=sum(r["pass"] for r in records),
+                                         runs=records))
+                save()
+    except KeyboardInterrupt:
+        print("agent-check: interrupted; the results so far are saved", file=sys.stderr)
+        code = 130
+    save()
+    if asked is not None:
+        print(f"last model asked for: {asked}")
+    return code
+
+
+def pick_cases(cases, only):
+    """`cases` narrowed to the comma list `only`; an id that matches nothing is an error."""
+    if not only:
+        return cases
+    want = set(only.split(","))
+    unknown = want - {c["id"] for c in cases}
+    if unknown:
+        raise bench.BenchError(f"unknown case: {', '.join(sorted(unknown))}")
+    return [c for c in cases if c["id"] in want]
+
+
 # ---------------------------------------------------------------- compare
 
 
-LIKE = ("runs", "model", "max_turns", "timeout_s")
+LIKE =("runs", "model", "max_turns", "timeout_s")
 
 
 def compare_data(old, new):
     """(exit code, lines): the table, or why the two results cannot be compared."""
+    if old.get("format") == "bench" or new.get("format") == "bench":
+        return 1, ["agent-check: cannot compare: bench results files are read with --report, "
+                   "not --compare"]
     unlike = [f"{k}: old {old.get(k)!r}, new {new.get(k)!r}" for k in LIKE
               if old.get(k) != new.get(k)]
     missing = [c for c in old["cases"] if c not in new["cases"]]
@@ -646,9 +877,245 @@ def self_test():
     for key, other in (("runs", 1), ("model", "x"), ("max_turns", 8), ("timeout_s", 60)):
         compared(f"compare: a different {key} refuses", res({"a": 2}),
                  res({"a": 2}, **{key: other}), 1, f"settings differ: {key}")
+    fails += bench_self_test()
     fails += bench.self_test()
     print(f"self-test: {'all ok' if not fails else f'{fails} failed'}")
     return 1 if fails else 0
+
+
+# ---------------------------------------------------------------- bench self-test
+
+
+def bench_self_test():
+    """The bench run on injected cells and ensure commands; returns the failures."""
+    import contextlib
+    import io
+
+    fails = 0
+
+    def ok(name, cond, shown=""):
+        nonlocal fails
+        fails += not cond
+        print(f"{'ok  ' if cond else 'FAIL'} {name}{'' if cond or not shown else ': ' + str(shown)}")
+
+    prof = lambda **llm: {"id": "m", "url": "http://llm-host:8080", "key_env": "K",  # noqa: E731
+                          "llm": dict({"thinking": False, "max_tokens": None}, **llm),
+                          "decide": None, "skip": {}}
+    case = {"id": "c", "request": "do it", "allow": ["--allow-stop"]}
+    argv = ask_argv("/z", case, 32, prof(thinking=True, max_tokens=8192),
+                    {"name": "terse", "path": "/s/terse.md"})
+    want = ["--llm-thinking", "--llm-max-tokens", "8192", "--guide-file", "/s/terse.md"]
+    at = argv.index("--llm-thinking")
+    ok("ask_argv: flags in order, request last",
+       argv[at:at + 5] == want and argv[-1] == "do it" and argv.index("--allow-stop") > at + 4,
+       argv)
+    ok("ask_argv: no profile or style is today's argv",
+       ask_argv("/z", case, 32) == ["/z", "ask", "--max-turns", "32", "--allow-stop", "do it"])
+    ok("ask_argv: the default style adds no guide file",
+       "--guide-file" not in ask_argv("/z", case, 32, prof(), {"name": "default", "path": None}))
+    env = dict(os.environ)
+    os.environ["ZETA_LLM_KEY"] = "other-endpoint"
+    os.environ["K"] = "the-key"
+    try:
+        e = base_env(prof())
+        none = base_env()
+        os.environ.pop("K")
+        e2 = base_env(prof())
+    finally:
+        os.environ.clear()
+        os.environ.update(env)
+    ok("base_env: the profile's url, model and key",
+       e["ZETA_LLM_URL"] == "http://llm-host:8080" and e["ZETA_LLM_MODEL"] == "m"
+       and e["ZETA_LLM_KEY"] == "the-key")
+    ok("base_env: no key_env variable, no key", "ZETA_LLM_KEY" not in e2)
+    ok("base_env: without a profile it is the caller's",
+       none.get("ZETA_LLM_KEY") == "other-endpoint")
+
+    kind = lambda reason, passed=False: reason_kind(  # noqa: E731
+        {"pass": passed, "reason": reason})
+    ok("reason_kind: pass is null", kind(None, True) is None)
+    ok("reason_kind: agent errors",
+       [kind('agent failed: {"error": "%s", "turns": 3}' % k)
+        for k in ("call_cut_off", "no_tool_call", "token_budget", "turn_limit")]
+       == ["call_cut_off", "no_tool_call", "token_budget", "turn_limit"])
+    ok("reason_kind: another agent error is other",
+       kind('agent failed: {"error": "unreachable", "url": "x"}') == "other")
+    ok("reason_kind: timeout", kind("timeout after 180 s") == "timeout")
+    ok("reason_kind: end state", kind("failed: jobs_started aprs_decode") == "end_state")
+    ok("reason_kind: harness and ask exit are other",
+       kind("harness: boom") == "other" and kind("ask exit 2: x") == "other")
+
+    styles_dir = os.path.join(REPO, "scripts", "agent-check", "styles")
+    try:
+        found = bench.load_styles(styles_dir)
+        ok("starter styles pass check_style", [s["name"] for s in found]
+           == ["default", "examples", "terse"] and all(s["notes"] for s in found[1:]),
+           [(s["name"], s["notes"]) for s in found])
+        size = lambda n: os.path.getsize(os.path.join(styles_dir, n))  # noqa: E731
+        ok("terse is much shorter than the generated guide",
+           size("terse.md") * 3 < os.path.getsize(os.path.join(REPO, "OPERATING.md")))
+    except (bench.BenchError, OSError) as e:
+        ok("starter styles pass check_style", False, e)
+
+    with tempfile.TemporaryDirectory() as d:
+        join = lambda *p: os.path.join(d, *p)  # noqa: E731
+        os.makedirs(join("styles"))
+        with open(join("styles", "terse.md"), "w") as f:
+            f.write("# T\n## Rules\n- r\n## Operations\n### a\nx\n")
+        with open(join("cases.json"), "w") as f:
+            json.dump([{"id": "c1", "request": "r"}, {"id": "c2", "request": "r"},
+                       {"id": "c3", "request": "r"}], f)
+        url = "http://llm-host:8080"
+        with open(join("models.json"), "w") as f:
+            json.dump([{"id": "A", "url": url}, {"id": "B", "url": url},
+                       {"id": "S", "url": url, "skip": {"agent": "no tool calling"}}], f)
+        listed = lambda url, key=None: (200, {"data": [{"id": "A"}, {"id": "S"}]})  # noqa: E731
+
+        def bench_run(only_models="A,B", run_cell=None, run_ensure=None, **extra):
+            args = {"zeta": "/z", "out": join("out.json"), "cases": join("cases.json"),
+                    "work": d, "fixtures": d, "runs": "1", "models": join("models.json"),
+                    "styles": join("styles"), "ensure-cmd": "swap {model}",
+                    "only-models": only_models}
+            args.update(extra)
+            asked, ensured = [], []
+
+            def cell(p, st, c, n):
+                asked.append((p["id"], st["name"], c["id"]))
+                return (run_cell or (lambda *a: {"pass": True, "seconds": 1.5, "turns": 4,
+                                                 "reason": None}))(p, st, c, n)
+
+            def ens(argv):
+                ensured.append(argv)
+                return (run_ensure or (lambda a: (True, "")))(argv)
+
+            out = err = io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                try:
+                    code = run_bench(args, run_cell=cell, run_ensure=ens, get=listed)
+                except bench.BenchError as e:
+                    code = str(e)
+            data = None
+            if os.path.exists(join("out.json")):
+                with open(join("out.json")) as f:
+                    data = json.load(f)
+                os.remove(join("out.json"))
+            return code, data, asked, ensured, out.getvalue()
+
+        code, data, asked, ensured, text = bench_run()
+        ok("bench: a plain run", code == 0 and len(data["cells"]) == 12 and len(asked) == 12
+           and ensured == [["swap", "A"], ["swap", "B"]], (code, len(asked), ensured))
+        ok("bench: results file shape", set(data) == {"format", "zeta", "started", "runs",
+           "max_turns", "timeout_s", "styles", "cells", "seconds"} and data["format"] == "bench"
+           and data["styles"] == [{"name": "default", "notes": None},
+                                  {"name": "terse", "notes": 1}], sorted(data))
+        c0 = data["cells"][0]
+        ok("bench: an agent cell", c0 == {
+            "model": "A", "style": "default", "kind": "agent", "case": "c1", "passes": 1,
+            "runs": [{"pass": True, "seconds": 1.5, "turns": 4, "reason": None,
+                      "reason_kind": None}]}, c0)
+        ok("bench: model-major order",
+           [c["model"] for c in data["cells"]] == ["A"] * 6 + ["B"] * 6)
+        ok("bench: prints the plan, the warning and the swap note, then the last model",
+           "12 cells" in text and "agent-check: warning: B is not in http://llm-host:8080's "
+           "model list" in text and "the endpoint's model is about to change" in text
+           and text.rstrip().endswith("last model asked for: B"), text)
+
+        code, data, asked, ensured, text = bench_run(run_ensure=lambda a: (
+            (False, "manager: no such model") if a[-1] == "A" else (True, "")))
+        a_cells = [c for c in data["cells"] if c["model"] == "A"]
+        b_cells = [c for c in data["cells"] if c["model"] == "B"]
+        ok("bench: a failed ensure marks that model na and goes on", code == 0
+           and len(a_cells) == 6 and all(c["na"] == "ensure failed: manager: no such model"
+                                         for c in a_cells)
+           and all("passes" in c for c in b_cells) and len(b_cells) == 6
+           and all(m == "B" for m, _, _ in asked), (a_cells[0], len(asked)))
+
+        code, data, asked, ensured, text = bench_run("S,A")
+        s_cells = [c for c in data["cells"] if c["model"] == "S"]
+        ok("bench: a plan na cell is written as is and never run",
+           len(s_cells) == 6 and s_cells[0] == {"model": "S", "style": "default",
+           "kind": "agent", "case": "c1", "na": "no tool calling"}
+           and not any(m == "S" for m, _, _ in asked) and ensured == [["swap", "A"]], ensured)
+
+        seen = []
+
+        def peek(p, st, c, n):
+            if os.path.exists(join("out.json")):
+                with open(join("out.json")) as f:
+                    seen.append(len(json.load(f)["cells"]))
+            return {"pass": True, "seconds": 1, "turns": None, "reason": None}
+
+        bench_run("A", run_cell=peek)
+        ok("bench: the file on disk is valid JSON after every cell",
+           seen[-5:] == [1, 2, 3, 4, 5], seen)
+
+        def interrupt(p, st, c, n):
+            if len(done) == 2:
+                raise KeyboardInterrupt
+            done.append(c["id"])
+            return {"pass": True, "seconds": 1, "turns": 1, "reason": None}
+
+        done = []
+        code, data, asked, ensured, text = bench_run("A", run_cell=interrupt)
+        ok("bench: an interrupt leaves a valid file of the finished cells and exits 130",
+           code == 130 and data is not None and len(data["cells"]) == 2,
+           (code, data and len(data["cells"])))
+
+        code, data, *_ = bench_run("A", run_cell=lambda p, st, c, n: {
+            "pass": False, "seconds": 2, "turns": 7, "reason": "timeout after 180 s"})
+        ok("bench: a failed run carries its reason kind", data["cells"][0]["passes"] == 0
+           and data["cells"][0]["runs"][0]["reason_kind"] == "timeout")
+
+        code, data, *_ = bench_run("A", kinds="agent")
+        ok("bench: --kinds agent has no decide cells",
+           all(c["kind"] == "agent" for c in data["cells"]))
+        out = {"cells": []}
+        block = {"model": prof(), "kind": "decide", "arm": "chat", "ensure": "m", "cells": [
+            {"arm": "chat", "case": "d1"}, {"arm": "chat", "case": "d2", "na": "its own"}]}
+        run_decide_block(block, {}, out)
+        ok("bench: the decide stub marks each cell na and keeps a cell's own reason",
+           [c.get("na") for c in out["cells"]] == ["decision cases are not built yet", "its own"]
+           and out["cells"][0]["kind"] == "decide" and out["cells"][0]["arm"] == "chat", out)
+
+        ok("bench: an unknown style filter names it",
+           "unknown style: nope" in str(bench_run(**{"only-styles": "nope"})[0]))
+        ok("bench: an unknown case filter names it", "unknown case: zz" in str(
+            bench_run(only="zz")[0]))
+        ok("bench: only narrows the cases", len(bench_run(only="c2")[1]["cells"]) == 4)
+        ok("bench: only-styles narrows the styles",
+           {c["style"] for c in bench_run(**{"only-styles": "terse"})[1]["cells"]} == {"terse"})
+        text = bench_run("S")[4]
+        ok("bench: no cell to run is no swap note",
+           "the endpoint's model is about to change" not in text, text)
+
+    # a run without --models keeps today's file shape
+    saved = {k: globals()[k] for k in ("run_once", "ensure_aprs")}
+    env = dict(os.environ)
+    os.environ["ZETA_LLM_URL"], os.environ["ZETA_LLM_MODEL"] = "http://llm-host:8080", "m"
+    try:
+        with tempfile.TemporaryDirectory() as d:
+            globals()["run_once"] = lambda *a, **k: {
+                "run": a[6], "pass": True, "reason": None, "seconds": 1.0}
+            globals()["ensure_aprs"] = lambda fx: None
+            with open(os.path.join(d, "cases.json"), "w") as f:
+                json.dump([{"id": "c1", "request": "r"}], f)
+            with contextlib.redirect_stdout(io.StringIO()):
+                run_all({"zeta": "/z", "out": os.path.join(d, "o.json"), "work": d,
+                         "cases": os.path.join(d, "cases.json"), "runs": "1"})
+            with open(os.path.join(d, "o.json")) as f:
+                single = json.load(f)
+    finally:
+        globals().update(saved)
+        os.environ.clear()
+        os.environ.update(env)
+    ok("single model run: today's file keys", set(single) == {
+        "zeta", "model", "started", "runs", "max_turns", "timeout_s", "cases", "seconds"},
+       sorted(single))
+    bench_file = {"format": "bench", "cells": []}
+    code, lines = compare_data(bench_file, bench_file)
+    ok("compare refuses bench results files",
+       code == 1 and "bench results" in "\n".join(lines), lines)
+    return fails
 
 
 def parse_args(argv):
@@ -730,9 +1197,7 @@ def run(args):
         raise bench.BenchError(f"unknown kind: {', '.join(sorted(kinds - KINDS))}")
     if any(k in args for k in ("models", "styles", "ensure-cmd", "kinds", "only-models",
                                "only-styles")):
-        bench_profiles(args)
-        pick(bench.load_styles(args.get("styles")), args.get("only-styles"), "style")
-        raise bench.BenchError("running a model bench is not built yet")
+        return run_bench(args)
     if "zeta" not in args or "out" not in args:
         sys.exit("agent-check: --zeta BIN and --out RESULTS.json are required")
     args.setdefault("cases", DEFAULT_CASES)
