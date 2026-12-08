@@ -34,7 +34,7 @@ If the station's RDS did not decode in that time, the answer is `wfm_demod` as a
 `attach: []`. Attach the rider by hand in step 4 all the same.
 
 On the CLI, step 4 is `zeta job attach --kind rds_decode --job <id>`. On the page, the choice
-entry's Start does steps 3 and 4. A running `wfm_demod`'s menu also offers Next, Decode: RDS.
+entry's Start does steps 3 and 4. A running `wfm_demod`'s menu also offers Send to, RDS.
 
 ## Check the result
 
@@ -54,7 +54,7 @@ To keep the audio without RDS, `job_stop` the `rds_decode` job alone.
 | Symptom | Cause | Fix |
 |---|---|---|
 | The rider fails while the audio runs on | The rider reads the demodulator's channel. A retune moves it, and a retune under the mode row's `min_hz` (150 kHz) fails it. | Retune the demodulator to 150 kHz or wider. |
-| `rds_decode` has a channel of its own | `rds_decode` started on its own (`job_start`, the Decode entry, Send to) is a second job, as before | Stop it, and attach it as a rider instead. |
+| `rds_decode` has a channel of its own | `rds_decode` started on its own (`job_start`, the Decode entry, Send to) is a second job, as before | Stop it, and attach it as a rider instead. To hear the station beside it, choose Send to, FM broadcast audio in its menu: that starts a `wfm_demod` of its own. |
 | OnAir's RDS does not ride | A mode row's handler files never ride | Use the mode row's own decoder as the rider. |
 | The rider loses frames | The rider is slower than its job. Its context counts the loss as `stream_in.lagged_frames`. | Lower the load on the host. |
 | The node has no riders | A node built before riders existed knows none | Upgrade the node. |

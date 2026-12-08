@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- The page's job menu: Send to now leads between a demodulator and the modes that ride with it.
+  On FM broadcast audio it lists RDS, which attaches the rider; this replaces Next, Decode: RDS.
+  On an `rds_decode` job running on its own it lists FM broadcast audio, which starts a
+  `wfm_demod` on the job's centre and band and leaves the job running.
 - A watch takes `on_restart`: what a `job_restart` of a decoder it lists does. Under `release`,
   the default, the restarted decoder becomes the operator's, with the jobs attached to it, and the
   watch never stops it; `keep` leaves it the watch's, and `refuse` refuses the restart. Before,
