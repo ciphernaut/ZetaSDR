@@ -2,6 +2,21 @@
 """Print a bench results file as terminal tables.
 
 Usage: python3 -I bench_report.py RESULTS.json | --self-test
+
+The report opens with a line per model (its settings, when the file records them) and the
+run's filters, then four sections: the agent table, the agent failures, the decision cases
+and where a decision helped.
+
+A decision cell with a non-null `reason` is an error, not an answer: a request that failed
+(an HTTP error, a timeout, empty or unparseable content, a field the protocol cannot ask), an
+answer that left an asked field out (`missing field <name>`) or an answer outside the field's
+allowed values (`answer <value> is not allowed for <name>`). In each arm the report counts
+errors apart from answers (`9/12  (2 errors)`, where 12 counts the answered cells), leaves
+them out of the mean seconds and probabilities and out of "helped" and "hurt", and lists them
+under `errors:` by reason, with the model, arm and count.
+
+A file of a run that did not finish (`complete` is not true) opens with `interrupted run:
+<done> of <planned> cells`. A file from before `planned` was written gets no such line.
 """
 import contextlib
 import io
@@ -99,19 +114,32 @@ def _agent_sections(cells, styles):
     return out, (fails if len(fails) > 1 else [])
 
 
+def _answered(cells):
+    """The cells that ran and gave an answer: not n/a, no error `reason`."""
+    return [c for c in cells if "na" not in c and c.get("reason") is None]
+
+
 def _arm_cell(cs, with_prob):
-    """(text, number of na cells) for a model's cells in one arm."""
+    """(text, number of na cells) for a model's cells in one arm: right of answered, the
+    errors apart, the mean seconds of the answered cells and, `with_prob`, the mean
+    probability given to right and to wrong answers."""
     live = [c for c in cs if "na" not in c]
     na = len(cs) - len(live)
     if not cs:
         return "-", 0
     if not live:
         return "n/a", na
-    text = "%d/%d  %.1fs" % (sum(1 for c in live if c["correct"]), len(live),
-                             _mean([c["seconds"] for c in live]))
+    answered = _answered(live)
+    errors = len(live) - len(answered)
+    text = "%d/%d" % (sum(1 for c in answered if c["correct"]), len(answered))
+    if errors:
+        text += "  (%d error%s)" % (errors, "" if errors == 1 else "s")
+    if not answered:
+        return text, na
+    text += "  %.1fs" % _mean([c["seconds"] for c in answered])
     if with_prob:
         right, wrong = [], []
-        for c in live:
+        for c in answered:
             for f in c.get("fields", {}).values():
                 p = f.get("probability")
                 if not f.get("missing") and isinstance(p, (int, float)) \
@@ -122,24 +150,76 @@ def _arm_cell(cs, with_prob):
     return text, na
 
 
-def _decide_sections(cells):
+def _one_line(text):
+    return " ".join(str(text).split())
+
+
+def _error_lines(cells):
+    """`errors:`, then per reason (in the order met) its models and arms with a count."""
+    groups = {}
+    for c in cells:
+        if "na" in c or c.get("reason") is None:
+            continue
+        who = groups.setdefault(_one_line(c["reason"]), {})
+        key = (c.get("model") or "classifier", c["arm"])
+        who[key] = who.get(key, 0) + 1
+    if not groups:
+        return []
+    out = ["errors:"]
+    for why, who in groups.items():
+        out.append("  %s:" % why)
+        out += ["    %s / %s ×%d" % (m, arm, n) for (m, arm), n in who.items()]
+    return out
+
+
+def _chance(case_fields, cases):
+    """`chance: 1 in N` when every case of `cases` has one and the same enum field of N
+    choices in `case_fields`; None otherwise."""
+    shapes = []
+    for case in cases:
+        fields = case_fields.get(case)
+        if not isinstance(fields, dict) or len(fields) != 1:
+            return None
+        (name, f), = fields.items()
+        if not isinstance(f, dict) or f.get("type") != "enum" \
+                or not isinstance(f.get("choices"), list):
+            return None
+        shapes.append((name, sorted(map(str, f["choices"]))))
+    if not shapes or any(s != shapes[0] for s in shapes):
+        return None
+    return "chance: 1 in %d" % len(shapes[0][1])
+
+
+def _abstained(cell):
+    """Whether a wrong classifier answer is `unknown`: it named no mode."""
+    return any(f.get("value") == "unknown" for f in cell.get("fields", {}).values()
+               if isinstance(f, dict))
+
+
+def _decide_sections(cells, case_fields):
     dec = [c for c in cells if c.get("kind") == "decide"]
     out = ["== Decision cases =="]
     if not dec:
         return out + ["none in this file"], ["== Where a decision helped ==", "none in this file"]
     dsp = [c for c in dec if c["arm"] == "dsp"]
-    live_dsp = [c for c in dsp if "na" not in c]
-    wrong = [c for c in live_dsp if not c["correct"]]
-    if live_dsp:
-        out.append("the classifier's first step does not name the mode on %d of %d cases"
-                   % (len(wrong), len(live_dsp)))
+    base_cells = _answered(dsp)
+    wrong = [c for c in base_cells if not c["correct"]]
+    if base_cells:
+        quiet = sum(1 for c in wrong if _abstained(c))
+        out.append("the classifier's first step does not name the mode on %d of %d cases "
+                   "(%d abstained, %d chose wrong)"
+                   % (len(wrong), len(base_cells), quiet, len(wrong) - quiet))
         if not wrong:
             out.append("this case set cannot show a model helping the classifier")
     elif dsp:
-        why = "; ".join(_order(str(c["na"]) for c in dsp))
-        out.append("no classifier baseline in this file: %s" % why)
+        why = _order([str(c["na"]) for c in dsp if "na" in c]
+                     + ["errors, listed below" for c in dsp if "na" not in c])
+        out.append("no classifier baseline in this file: %s" % "; ".join(why))
     else:
         out.append("no classifier baseline in this file")
+    chance = _chance(case_fields, _order(c["case"] for c in dec))
+    if chance:
+        out.append(chance)
     models = _order(c["model"] for c in dec if c["arm"] != "dsp")
     rows = [["model", "decide", "chat"]]
     for m in models:
@@ -152,19 +232,20 @@ def _decide_sections(cells):
             na += k
         rows.append(row + ["(%d n/a)" % na] if na else row)
     out += _table(rows)
-    if live_dsp:
+    if base_cells:
         text, k = _arm_cell(dsp, False)
         out.append("classifier: %s%s" % (text, "  (%d n/a)" % k if k else ""))
     out += _na_lines(dec)
+    out += _error_lines(dec)
 
-    if not live_dsp:
+    if not base_cells:
         return out, []
     helped = ["== Where a decision helped =="]
-    base = {c["case"]: c["correct"] for c in live_dsp}
+    base = {c["case"]: c["correct"] for c in base_cells}
     for m in models:
         for arm in ("decide", "chat"):
-            mine = [c for c in dec if c["model"] == m and c["arm"] == arm
-                    and "na" not in c and c["case"] in base]
+            mine = [c for c in _answered(dec) if c["model"] == m and c["arm"] == arm
+                    and c["case"] in base]
             good = [c["case"] for c in mine if c["correct"] and not base[c["case"]]]
             bad = [c["case"] for c in mine if not c["correct"] and base[c["case"]]]
             if mine:
@@ -222,21 +303,67 @@ def _check(results):
             if not isinstance(fields, dict) or not all(isinstance(f, dict)
                                                        for f in fields.values()):
                 bad(i, "fields is not an object of objects")
+            if c.get("reason") is not None and not isinstance(c["reason"], str):
+                bad(i, "reason is not text")
         else:
             bad(i, "unknown kind %r" % (kind,))
+
+
+def _check_run(results):
+    """Raise BenchError for a malformed record of the run; each key is optional, since
+    a file from before it was written lacks it."""
+    planned = results.get("planned", 0)
+    if isinstance(planned, bool) or not isinstance(planned, int) or planned < 0:
+        raise BenchError("planned is not a whole number")
+    if not isinstance(results.get("complete", False), bool):
+        raise BenchError("complete is not true or false")
+    models = results.get("models", [])
+    if not isinstance(models, list) or not all(
+            isinstance(m, dict) and isinstance(m.get("id"), str)
+            and isinstance(m.get("llm", {}), dict)
+            and isinstance(m.get("decide") or {}, dict) for m in models):
+        raise BenchError("models is not a list of {id, llm, decide}")
+    for key in ("filters", "case_fields"):
+        if not isinstance(results.get(key, {}), dict):
+            raise BenchError("%s is not an object" % key)
+
+
+def _header(results):
+    """The interrupted line, a line per recorded model with its settings, and the run's
+    filters when it had any."""
+    lines = []
+    cells = results.get("cells", [])
+    if "planned" in results and results.get("complete") is not True:
+        lines.append("interrupted run: %d of %d cells" % (len(cells), results["planned"]))
+    for m in results.get("models", []):
+        llm = m.get("llm") or {}
+        decide = m.get("decide")
+        lines.append("model %s: thinking %s, max_tokens %s, decide: %s" % (
+            m["id"], "on" if llm.get("thinking") else "off",
+            llm.get("max_tokens") or "default",
+            "%s (%s)" % (decide.get("protocol"), decide.get("model")) if decide else "none"))
+    filters = results.get("filters", {})
+    kinds = filters.get("kinds")
+    parts = ["kinds %s" % ", ".join(kinds)] if kinds and set(kinds) != {"agent", "decide"} \
+        else []
+    for key in ("only", "only_models", "only_styles"):
+        if filters.get(key):
+            parts.append("%s %s" % (key, ", ".join(map(str, filters[key]))))
+    if parts:
+        lines.append("filters: " + "; ".join(parts))
+    return lines
 
 
 def report(results):
     if not isinstance(results, dict) or results.get("format") != "bench":
         raise BenchError("not a bench results file")
     _check(results)
+    _check_run(results)
     cells = results.get("cells", [])
     styles = results.get("styles", [])
-    lines = []
-    if "seconds" not in results:
-        lines.append("interrupted run: %d cells" % len(cells))
+    lines = _header(results)
     agent, failures = _agent_sections(cells, styles)
-    decision, helped = _decide_sections(cells)
+    decision, helped = _decide_sections(cells, results.get("case_fields", {}))
     for block in (agent, failures, decision, helped):
         if block:
             if lines:
@@ -255,11 +382,11 @@ def _agent(model, style, case, outcomes):
             "passes": sum(1 for r in runs if r["pass"]), "runs": runs}
 
 
-def _decide(model, arm, case, correct, prob, seconds=0.3, fields=None):
+def _decide(model, arm, case, correct, prob, seconds=0.3, fields=None, reason=None):
     if fields is None:
         fields = {"mode": {"value": "x", "probability": prob, "correct": correct}}
     return {"model": model, "arm": arm, "kind": "decide", "case": case,
-            "correct": correct, "fields": fields, "seconds": seconds, "reason": None}
+            "correct": correct, "fields": fields, "seconds": seconds, "reason": reason}
 
 
 def _na_decide(model, arm, case, why):
@@ -297,6 +424,49 @@ def _canned(dsp_wrong=True):
             "timeout_s": 180, "seconds": 100.0,
             "styles": [{"name": "default", "notes": None}, {"name": "terse", "notes": 12}],
             "cells": cells}
+
+
+HTTP_404 = "HTTP 404 from http://llm-host:8080/v1/systemone: no route"
+MODE = {"type": "enum", "choices": ["aprs_decode", "fm_demod", "unknown"],
+        "description": "Which decoder mode fits this signal best?"}
+
+
+def _canned_errors():
+    """Decision cells of two models: example-7b with failed requests and an answer left
+    out, example-12b clean with one n/a cell; the classifier abstains once and chooses
+    wrong once. The file of a whole run that recorded its models, filters and fields."""
+    unknown = {"mode": {"value": "unknown", "probability": None, "correct": False}}
+    other = {"mode": {"value": "fm_demod", "probability": None, "correct": False}}
+    left_out = {"mode": {"value": None, "probability": None, "correct": False}}
+    cells = [
+        _decide("example-7b", "chat", "d1", True, None),
+        _decide("example-7b", "chat", "d2", False, None),
+        _decide("example-7b", "chat", "d3", False, None, fields=left_out,
+                reason="missing field mode"),
+        _decide("example-7b", "decide", "d1", False, None, fields={}, reason=HTTP_404),
+        _decide("example-7b", "decide", "d2", False, None, fields={}, reason=HTTP_404),
+        _decide("example-7b", "decide", "d3", True, 0.8),
+        _na_decide("example-12b", "chat", "d1", "no json schema on this endpoint"),
+        _decide("example-12b", "chat", "d2", True, None),
+        _decide("example-12b", "chat", "d3", True, None),
+        _decide("example-12b", "decide", "d1", True, 0.9),
+        _decide("example-12b", "decide", "d2", True, 0.7),
+        _decide("example-12b", "decide", "d3", False, 0.6),
+        _decide(None, "dsp", "d1", True, None, 0.01),
+        _decide(None, "dsp", "d2", False, None, 0.01, fields=unknown),
+        _decide(None, "dsp", "d3", False, None, 0.01, fields=other),
+    ]
+    return {"format": "bench", "zeta": "test", "started": "t", "runs": 1, "max_turns": 32,
+            "timeout_s": 180,
+            "models": [{"id": "example-7b", "llm": {"thinking": False, "max_tokens": None},
+                        "decide": {"protocol": "systemone", "model": "example-7b"}},
+                       {"id": "example-12b", "llm": {"thinking": True, "max_tokens": 8192},
+                        "decide": {"protocol": "decision", "model": "example-12b-decide"}}],
+            "filters": {"kinds": ["decide"], "only": None, "only_models": None,
+                        "only_styles": None},
+            "styles": [{"name": "default", "notes": None}], "planned": len(cells),
+            "case_fields": {c: {"mode": MODE} for c in ("d1", "d2", "d3")},
+            "cells": cells, "seconds": 9.0, "complete": True}
 
 
 def _section(text, title):
@@ -354,7 +524,8 @@ def self_test():
         "decode-adsb:", "example-12b / default: call_cut_off ×2"], "failures")
 
     eq(_norm(_section(t, "Decision cases")),
-       ["the classifier's first step does not name the mode on 1 of 3 cases",
+       ["the classifier's first step does not name the mode on 1 of 3 cases "
+        "(0 abstained, 1 chose wrong)",
         "model decide chat",
         "example-12b 2/3 0.3s p(right) 0.93 p(wrong) 0.61 2/3 0.3s",
         "example-4b 1/2 0.3s p(right) - p(wrong) 0.40 - (1 n/a)",
@@ -369,8 +540,76 @@ def self_test():
     ok("cannot show a model helping" in report(_canned(dsp_wrong=False)), "dsp always right")
 
     R3 = _canned()
-    del R3["seconds"]
-    ok(report(R3).startswith("interrupted run: 18 cells"), "interrupted")
+    R3["planned"] = 20
+    eq(report(R3).splitlines()[0], "interrupted run: 18 of 20 cells", "interrupted")
+    R3["complete"] = True
+    ok("interrupted" not in report(R3), "a complete run is not interrupted")
+    ok("interrupted" not in report(_canned()), "an older file without planned reads as is")
+
+    # failed requests are errors, apart from answers
+    E = _canned_errors()
+    te = report(E)
+    eq(te.split("\n\n")[0].splitlines(),
+       ["model example-7b: thinking off, max_tokens default, decide: systemone (example-7b)",
+        "model example-12b: thinking on, max_tokens 8192, decide: decision "
+        "(example-12b-decide)",
+        "filters: kinds decide"], "header: a line per model, then the filters")
+    eq(_norm(_section(te, "Decision cases")),
+       ["the classifier's first step does not name the mode on 2 of 3 cases "
+        "(1 abstained, 1 chose wrong)",
+        "chance: 1 in 3",
+        "model decide chat",
+        "example-7b 1/1 (2 errors) 0.3s p(right) 0.80 p(wrong) - 1/2 (1 error) 0.3s",
+        "example-12b 2/3 0.3s p(right) 0.80 p(wrong) 0.60 2/2 0.3s (1 n/a)",
+        "classifier: 1/3 0.0s",
+        "n/a: no json schema on this endpoint: example-12b",
+        "errors:",
+        "missing field mode:",
+        "example-7b / chat ×1",
+        HTTP_404 + ":",
+        "example-7b / decide ×2"], "decision section with errors")
+    eq(_norm(_section(te, "Where a decision helped")),
+       ["example-7b / decide: helped: d3; hurt: none",
+        "example-7b / chat: helped: none; hurt: none",
+        "example-12b / decide: helped: d2; hurt: none",
+        "example-12b / chat: helped: d2, d3; hurt: none"], "errors left out of helped")
+    all_err = [c for c in E["cells"] if c["model"] != "example-7b" or c["arm"] != "decide"
+               or c["reason"]]
+    eq(_norm(_section(report(dict(E, cells=all_err)), "Decision cases"))[3],
+       "example-7b 0/0 (2 errors) 1/2 (1 error) 0.3s", "an arm of errors only")
+    eq(_norm(_section(report(dict(E, cells=all_err)), "Where a decision helped"))[0],
+       "example-7b / chat: helped: none; hurt: none", "an arm of errors has no helped line")
+    dsp_err = [dict(c, reason="missing field mode") if c["arm"] == "dsp" and c["case"] == "d1"
+               else c for c in E["cells"]]
+    td = _norm(_section(report(dict(E, cells=dsp_err)), "Decision cases"))
+    eq((td[0], td[5], td[8:11]),
+       ("the classifier's first step does not name the mode on 2 of 2 cases "
+        "(1 abstained, 1 chose wrong)", "classifier: 0/2 (1 error) 0.0s",
+        ["missing field mode:", "example-7b / chat ×1", "classifier / dsp ×1"]),
+       "a classifier error")
+    ok("example-12b / decide: helped: d2; hurt: none" in report(dict(E, cells=dsp_err)),
+       "a classifier error is no baseline for helped")
+    raises(dict(E, planned="20"), "planned is not a whole number", "planned not a number")
+    raises(dict(E, complete="yes"), "complete is not true or false", "complete not bool")
+    raises(dict(E, models=[{"llm": {}}]), "models is not a list of {id, llm, decide}",
+           "models without id")
+    raises(dict(E, filters=["x"]), "filters is not an object", "filters not an object")
+    raises(dict(E, case_fields=[]), "case_fields is not an object", "case_fields")
+    multi = dict(E["case_fields"], d3={"mode": MODE, "voice": {"type": "boolean"}})
+    ok("chance:" not in report(dict(E, case_fields=multi)), "no chance line for two fields")
+    other = dict(E["case_fields"], d3={"mode": dict(MODE, choices=["a", "b"])})
+    ok("chance:" not in report(dict(E, case_fields=other)), "no chance line, other choices")
+    ok("chance:" not in report(dict(E, case_fields={})), "no chance line without fields")
+    flat = dict(E, cells=[dict(c, reason="HTTP 500 from u: <html>\n<body>boom</body>")
+                          if c["case"] == "d1" and c["arm"] == "decide" and c["model"]
+                          == "example-7b" else c for c in E["cells"]])
+    ok("  HTTP 500 from u: <html> <body>boom</body>:" in report(flat),
+       "an error's reason is one line")
+    old = {k: v for k, v in E.items() if k not in ("models", "filters", "planned",
+                                                    "case_fields", "complete")}
+    to = report(old)
+    ok(to.startswith("== Agent cases ==") and "chance:" not in to and "errors:" in to,
+       "an older file without the run's record still reads")
 
     t4 = report(with_cells([c for c in _canned()["cells"] if c.get("arm") != "dsp"]))
     ok("no classifier baseline in this file" in _norm(t4), "no dsp cells")
