@@ -51,6 +51,9 @@
   notes) from a file instead of the node's.
 - `zeta modes check --keep DIR` copies each capture a row's test ran on into `DIR`, with a
   `kept.json` index.
+- The agent's and the MCP server's tool schemas write a free-form field (a graph node's
+  `params`) as `{}` instead of a bare `true`. Endpoints that build a grammar from the tools
+  refused every request carrying the bare `true` ("Unrecognized schema: true").
 - A job whose restart (a `graph_put`, or a watch restarting a decoder's sink) is cut short by the
   node stopping or crashing resumes at the next start with its new graph, or is recorded as failed
   with the reason. Before, it stayed stopped.
