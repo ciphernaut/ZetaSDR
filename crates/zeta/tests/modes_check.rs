@@ -369,6 +369,37 @@ fn keep_copies_a_fixture_test_capture() {
     assert_eq!(kept[0]["center_hz"], 144_800_000);
 }
 
+/// A check that fails still keeps its capture, and lists it.
+#[test]
+fn keep_keeps_the_capture_of_a_failed_check() {
+    let dir = tempfile::tempdir().unwrap();
+    let iq = aprs_packet_iq("VK3ABC", "APRS", ">hi", 48_000, 0.0);
+    let meta = write_fixture(dir.path(), "aprs", &iq, 48_000, 144_800_000);
+    write_row(
+        dir.path(),
+        "aprs_fixture",
+        serde_json::json!({
+            "kind": "fixture",
+            "path": meta.display().to_string(),
+            "expect": {"src": "NOBODY"},
+            "within_ms": 5000
+        }),
+    );
+    let keep = dir.path().join("kept");
+    let keep_arg = keep.display().to_string();
+    let (out, code) = stdout(&mut check(
+        dir.path(),
+        &["aprs_fixture", "--keep", &keep_arg],
+    ));
+    assert!(out.starts_with("aprs_fixture: fail: "), "{out}");
+    assert_eq!(code, 1);
+    assert!(keep.join("aprs_fixture.sigmf-data").is_file());
+    assert!(keep.join("aprs_fixture.sigmf-meta").is_file());
+    let kept = kept(&keep);
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    assert_eq!(kept[0]["mode"], "aprs_fixture");
+}
+
 /// A fixture row (`aprs_fixture`) whose test path is `path`.
 fn write_fixture_row(dir: &Path, path: &str) {
     write_row(

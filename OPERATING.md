@@ -1613,7 +1613,8 @@ A riding row's proof answers the demodulator, with the row in `choice.job.attach
 On the CLI:
 - `--family` and `--state` narrow the list.
 - `zeta handlers list` prints one line per handler of each mode, `<mode> <id> <state> <outputs>`, then `checked=<UNIX seconds>` when a check passed it. It lists this machine's rows and handler files, or with `--node` the serving node's (its programs and checks).
-- `zeta modes check [ID] [--strict] [--handler H]` runs each row's test on a node, over a synthesised capture. It is local only, not with `--node`. It prints `<id>: ok`, `<id>: fail: <reason>` or `<id>: skipped: <reason>`. A row with no test, or with its program missing, is skipped; `--strict` makes that a fail. It exits 0 when no row failed.
+- `zeta modes check [ID] [--strict] [--handler H] [--keep DIR]` runs each row's test on a node, over a synthesised capture. It is local only, not with `--node`. It prints `<id>: ok`, `<id>: fail: <reason>` or `<id>: skipped: <reason>`. A row with no test, or with its program missing, is skipped; `--strict` makes that a fail. It exits 0 when no row failed.
+- `--keep DIR` leaves each capture a test ran on in `DIR`, passed or failed, as `<id>.sigmf-data` and `<id>.sigmf-meta`, listed in `DIR/kept.json`.
 - With `--handler H`, it runs the test of each mode that has handler `H` (of `ID` only, when given), by a job of that handler. A handler file's result is printed and recorded as `<id>@<H>`.
 - A row with no decoder of its own is checked by the handler the policy picks, printed and recorded the same way. It is `<id>: skipped: no decoder of its own and no handler ready` when none is ready.
 
