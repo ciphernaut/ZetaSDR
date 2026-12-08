@@ -149,6 +149,7 @@ async fn main() -> ExitCode {
         id,
         strict,
         handler,
+        keep,
     }) = cli.command
     {
         return modes_check::run(
@@ -160,6 +161,7 @@ async fn main() -> ExitCode {
             id,
             handler,
             strict,
+            keep,
         )
         .await;
     }

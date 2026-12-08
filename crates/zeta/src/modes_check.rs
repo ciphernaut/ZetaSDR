@@ -1,11 +1,14 @@
-//! `zeta modes check [ID] [--strict] [--handler H]`: run each mode row's `test` on a node
-//! over a synthesised (or fixture) capture and print one line per row (per mode's handler
-//! `H`, with `--handler`). Local only: it opens its
-//! own nodes, one per row, in a scratch directory under the state directory.
+//! `zeta modes check [ID] [--strict] [--handler H] [--keep DIR]`: run each mode row's `test`
+//! on a node over a synthesised (or fixture) capture and print one line per row (per mode's
+//! handler `H`, with `--handler`). Local only: it opens its
+//! own nodes, one per row, in a scratch directory under the state directory. With `--keep`,
+//! each capture a test ran on is copied into `DIR` before the scratch directory goes.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
@@ -83,6 +86,73 @@ struct Ctx {
     modes: ModesHandle,
     modes_dir: Option<PathBuf>,
     handlers_dir: Option<PathBuf>,
+    keep: Option<Keep>,
+}
+
+/// `--keep DIR`: where each mode's test capture is left, and the `kept.json` entries so far
+/// by mode (a mode checked again, by another handler, replaces its entry and its files).
+struct Keep {
+    dir: PathBuf,
+    kept: Mutex<std::collections::BTreeMap<String, Value>>,
+    /// A copy failed: the run exits non-zero.
+    failed: AtomicBool,
+}
+
+impl Keep {
+    /// The index `--keep` writes into its directory.
+    const INDEX: &'static str = "kept.json";
+
+    /// Copy the SigMF pair at `meta` (its data beside it, as the file source reads it) into
+    /// the directory as `<mode>.sigmf-data` and `<mode>.sigmf-meta`, and list it with the
+    /// centre the check's job ran at. A failure is reported and fails the run.
+    fn add(&self, mode: &str, meta: &Path, center_hz: u64, synthesised: bool) {
+        let name = format!("{mode}.sigmf-meta");
+        let copied = copy(
+            &meta.with_extension("sigmf-data"),
+            &self.dir.join(format!("{mode}.sigmf-data")),
+        )
+        .and_then(|()| copy(meta, &self.dir.join(&name)));
+        if let Err(e) = copied {
+            eprintln!("zeta: --keep {mode}: {}: {e}", meta.display());
+            self.failed.store(true, Ordering::Relaxed);
+            return;
+        }
+        let entry = serde_json::json!({
+            "mode": mode,
+            "meta": name,
+            "center_hz": center_hz,
+            "synthesised": synthesised,
+        });
+        let mut kept = self.kept.lock().unwrap_or_else(|p| p.into_inner());
+        kept.insert(mode.to_string(), entry);
+    }
+
+    /// Write `kept.json`, the entries sorted by mode; `false` when it or a copy failed.
+    fn finish(&self) -> bool {
+        let kept = self.kept.lock().unwrap_or_else(|p| p.into_inner());
+        let list: Vec<&Value> = kept.values().collect();
+        let path = self.dir.join(Self::INDEX);
+        let written = serde_json::to_vec_pretty(&list)
+            .map_err(std::io::Error::other)
+            .and_then(|bytes| std::fs::write(&path, bytes));
+        if let Err(e) = written {
+            eprintln!("zeta: {}: {e}", path.display());
+            return false;
+        }
+        !self.failed.load(Ordering::Relaxed)
+    }
+}
+
+/// Copy `from` to `to`, unless they are the same file (a fixture kept into its own
+/// directory under its own name), which a copy would truncate.
+fn copy(from: &Path, to: &Path) -> std::io::Result<()> {
+    if to
+        .canonicalize()
+        .is_ok_and(|t| from.canonicalize().is_ok_and(|f| f == t))
+    {
+        return Ok(());
+    }
+    std::fs::copy(from, to).map(drop)
 }
 
 /// How one row's check ended.
@@ -99,6 +169,9 @@ enum Outcome {
 /// row missing only optional handlers runs without them, and fails only with `strict`).
 /// A pass of a row with handlers, every one of them found, is recorded in
 /// `modes-checked.json` in `state_dir`.
+///
+/// With `keep`, the directory (created) holds each capture a test ran on, passed or
+/// failed, and `kept.json` lists them; a copy or the list failing to write fails the run.
 ///
 /// With `handler`, each mode's handler of that id is checked in place of the row's own
 /// (the row's own when it is that id): every mode that has one, or `only` (which must).
@@ -117,6 +190,7 @@ pub async fn run(
     only: Option<String>,
     handler: Option<String>,
     strict: bool,
+    keep: Option<PathBuf>,
 ) -> ExitCode {
     let loaded =
         node_setup::load_modes(&state_dir, run_dir, plugins, None, modes_dir, handlers_dir).await;
@@ -156,12 +230,23 @@ pub async fn run(
     // The ranking a row with no decoder of its own is checked by: the one a node on this
     // state directory reads.
     let policy = zeta_core::node::read_handler_policy(&state_dir);
+    if let Some(dir) = &keep
+        && let Err(e) = std::fs::create_dir_all(dir)
+    {
+        eprintln!("zeta: --keep {}: {e}", dir.display());
+        return ExitCode::FAILURE;
+    }
     let ctx = Ctx {
         state_dir,
         registry,
         modes: handle.clone(),
         modes_dir,
         handlers_dir,
+        keep: keep.map(|dir| Keep {
+            dir,
+            kept: Mutex::default(),
+            failed: AtomicBool::new(false),
+        }),
     };
     let state_dir = &ctx.state_dir;
     let mut failed = false;
@@ -221,6 +306,11 @@ pub async fn run(
             Outcome::Fail(_) => failed = true,
             Outcome::Skipped(_) => {}
         }
+    }
+    if let Some(keep) = &ctx.keep
+        && !keep.finish()
+    {
+        failed = true;
     }
     if failed {
         ExitCode::FAILURE
@@ -379,8 +469,8 @@ async fn check_handler(
 }
 
 /// Run `test` of row `m` by `handler` (named, never the policy's choice) in a scratch
-/// directory of its own under the state directory, removed after; a fixture not found is
-/// skipped (failed with `strict`).
+/// directory of its own under the state directory, removed after (its capture first kept,
+/// with `--keep`); a fixture not found is skipped (failed with `strict`).
 async fn run_in_scratch(
     m: &LoadedMode,
     test: &RowTest,
@@ -397,7 +487,17 @@ async fn run_in_scratch(
         .state_dir
         .join(format!("check-{}-{}", std::process::id(), m.row.id.0));
     let outcome = match std::fs::create_dir_all(&scratch) {
-        Ok(()) => run_test(m, test, handler, &scratch, ctx).await,
+        Ok(()) => match capture(m, test, &scratch) {
+            Ok((meta, center_hz)) => {
+                let outcome = run_test(m, test, handler, &meta, center_hz, &scratch, ctx).await;
+                if let Some(keep) = &ctx.keep {
+                    let synthesised = matches!(test.kind, TestSpec::Synth(_));
+                    keep.add(&m.row.id.0, &meta, center_hz, synthesised);
+                }
+                outcome
+            }
+            Err(why) => Outcome::Fail(why),
+        },
         Err(e) => Outcome::Fail(format!("{}: {e}", scratch.display())),
     };
     remove_scratch(&scratch).await;
@@ -422,22 +522,20 @@ async fn remove_scratch(scratch: &Path) {
     }
 }
 
-/// Run `test` of row `m` on a node over its capture, the job naming `handler`, with
-/// `scratch` as the node's state directory parent.
+/// Run `test` of row `m` on a node over its capture (the SigMF pair at `meta`), the job
+/// naming `handler` at `center_hz`, with `scratch` as the node's state directory parent.
 async fn run_test(
     m: &LoadedMode,
     test: &RowTest,
     handler: &str,
+    meta: &Path,
+    center_hz: u64,
     scratch: &Path,
     ctx: &Ctx,
 ) -> Outcome {
-    let (capture, center_hz) = match capture(m, test, scratch) {
-        Ok(c) => c,
-        Err(why) => return Outcome::Fail(why),
-    };
     let source = SourceSpec::File {
         id: SOURCE.into(),
-        path: capture,
+        path: meta.to_path_buf(),
         tune_range: None,
     };
     // No knowledge provider (`--knowledge-acma`) is attached here: a row check needs none.

@@ -1027,6 +1027,10 @@ pub enum ModesCmd {
         /// a mode id, every mode that has it. A pass is recorded as `<mode>@<handler>`
         #[arg(long, value_name = "ID")]
         handler: Option<String>,
+        /// Leave each mode's test capture in DIR (created if absent), passed or failed, as
+        /// `<mode>.sigmf-data` and `<mode>.sigmf-meta`, listed in `DIR/kept.json`
+        #[arg(long, value_name = "DIR")]
+        keep: Option<PathBuf>,
     },
 }
 

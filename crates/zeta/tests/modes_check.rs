@@ -307,6 +307,68 @@ fn a_fixture_test_row_is_checked() {
     assert_eq!(code, 0);
 }
 
+/// `kept.json` in `keep`, parsed.
+fn kept(keep: &Path) -> Vec<serde_json::Value> {
+    serde_json::from_slice(&std::fs::read(keep.join("kept.json")).unwrap()).unwrap()
+}
+
+/// `--keep DIR` leaves the synthesised capture a mode's check ran on in `DIR` (created),
+/// named for the mode, and lists it in `kept.json`.
+#[test]
+fn keep_leaves_each_checked_modes_capture() {
+    let dir = tempfile::tempdir().unwrap();
+    let keep = dir.path().join("kept");
+    let id = "aprs_decode";
+    let keep_arg = keep.display().to_string();
+    let (out, code) = stdout(&mut check(dir.path(), &[id, "--keep", &keep_arg]));
+    assert_eq!(out.trim(), format!("{id}: ok"), "{out}");
+    assert_eq!(code, 0);
+    assert!(keep.join(format!("{id}.sigmf-data")).is_file());
+    assert!(keep.join(format!("{id}.sigmf-meta")).is_file());
+    let kept = kept(&keep);
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    assert_eq!(kept[0]["mode"], id);
+    assert_eq!(kept[0]["meta"], format!("{id}.sigmf-meta"));
+    assert_eq!(kept[0]["synthesised"], true);
+    assert!(kept[0]["center_hz"].as_u64().unwrap() > 0);
+}
+
+/// A fixture's pair is kept too, copied under the mode's name, and marked not synthesised.
+#[test]
+fn keep_copies_a_fixture_test_capture() {
+    let dir = tempfile::tempdir().unwrap();
+    let iq = aprs_packet_iq("VK3ABC", "APRS", ">hi", 48_000, 0.0);
+    let meta = write_fixture(dir.path(), "aprs", &iq, 48_000, 144_800_000);
+    write_row(
+        dir.path(),
+        "aprs_fixture",
+        serde_json::json!({
+            "kind": "fixture",
+            "path": meta.display().to_string(),
+            "expect": {"src": "VK3ABC", "fcs_ok": true},
+            "within_ms": 5000
+        }),
+    );
+    let keep = dir.path().join("kept");
+    let keep_arg = keep.display().to_string();
+    let (out, code) = stdout(&mut check(
+        dir.path(),
+        &["aprs_fixture", "--keep", &keep_arg],
+    ));
+    assert_eq!(out.trim(), "aprs_fixture: ok", "{out}");
+    assert_eq!(code, 0);
+    assert_eq!(
+        std::fs::read(keep.join("aprs_fixture.sigmf-data")).unwrap(),
+        std::fs::read(meta.with_extension("sigmf-data")).unwrap()
+    );
+    assert!(keep.join("aprs_fixture.sigmf-meta").is_file());
+    let kept = kept(&keep);
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    assert_eq!(kept[0]["mode"], "aprs_fixture");
+    assert_eq!(kept[0]["synthesised"], false);
+    assert_eq!(kept[0]["center_hz"], 144_800_000);
+}
+
 /// A fixture row (`aprs_fixture`) whose test path is `path`.
 fn write_fixture_row(dir: &Path, path: &str) {
     write_row(
