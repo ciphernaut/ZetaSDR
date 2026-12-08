@@ -6,6 +6,7 @@ From the operator, 2026-12-07: which local model suits the node, which wording o
 
 - Better guide styles: the standing research. Each wording is a file beside the node's own guide; run the bench on a new one and keep what holds across model sizes.
 - Decision cases that a model can answer: the first live pass (one model, both arms, 2026-12-08) scored 0 of 14, almost every answer `unknown`. The state is a bare line of measured features, and nothing tells the model what each mode looks like. Options: put each mode's expected features (from the mode rows) beside the measurement, ask narrower questions (voice or data, burst or continuous), or take `unknown` out of the choices. Until then the decision tables measure the case design more than the model.
+- A third decision protocol in the bench, `decisions`: `POST /v1/decisions` takes `input` and a list of typed questions (a choice names its `choices`). Seen on a proxy that also serves `systemone`; the answer shape is not yet read.
 - A mode-blind classify band for the case generator: today the band is sized from the expected mode's row width, which hands the classifier a hint.
 - The classifier's later steps as a stronger baseline: the bench scores only its first-step answer, which names a mode where a quick in-process decode proves it.
 - Split `scripts/agent-check.py` (about 1860 lines) and move the bench run into a `bench_run.py`.
