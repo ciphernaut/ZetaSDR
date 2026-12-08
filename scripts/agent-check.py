@@ -33,7 +33,23 @@ refuses it):
 - `--kinds agent,decide`, `--only-models a,b`, `--only-styles a,b`: narrow a run.
 - `--list-models`: the ids each endpoint serves, `*` before those the profiles cover.
 - `--make-profiles FILE`: write a starter profile file from the endpoint's model list.
-- `--report`, `--make-decide-cases`, `--from-capture`, `--mode`: later tasks.
+- `--report RESULTS.json`: print a bench results file as tables.
+- `--cases FILE` may be given more than once; the lists are joined and an id repeated
+  across them is an error. Without it the two tracked files are read: cases.json (agent
+  cases) and decide-cases.json (decision cases). A run without the bench flags above
+  runs only the agent cases, as before.
+
+Decision cases (scripts/agent-check/bench_gen.py makes them; no model is asked):
+  python3 -I scripts/agent-check.py --make-decide-cases KEEP_DIR --zeta BIN --out FILE
+      [--work DIR]
+reads the captures `zeta modes check --keep KEEP_DIR` left, has a scratch node classify
+each one's newest two seconds, writes one case per capture with a measurement (the
+others are printed as `skipped <mode>: <reason>`) and prints `N cases, M where the
+classifier's answer differs from the mode`. The tracked decide-cases.json is made so.
+  python3 -I scripts/agent-check.py --from-capture META --mode ID --cases FILE --zeta BIN
+appends the case of one of the operator's own captures (`decide-local-<stem>`, mode ID)
+to FILE, creating it. A real capture's measurement carries observed frequencies: keep
+FILE out of the repository.
 
 `--compare` prints `case | old passes | new passes | verdict` and exits 1 when a case
 passes fewer runs with the new binary than with the old one, unless the old one never
@@ -77,14 +93,20 @@ import time
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(REPO, "scripts", "agent-check"))
 import bench_profiles as bench  # noqa: E402
+import bench_decide  # noqa: E402
+import bench_gen  # noqa: E402
+import bench_report  # noqa: E402
 DATA = os.path.join(REPO, "crates", "zeta-dsp", "tests", "data")
 DEFAULT_CASES = os.path.join(REPO, "scripts", "agent-check", "cases.json")
+DECIDE_CASES = os.path.join(REPO, "scripts", "agent-check", "decide-cases.json")
+DEFAULT_CASE_FILES = [DEFAULT_CASES, DECIDE_CASES]
 DEFAULT_WORK = os.path.join(REPO, "scratch", "agent-check")
 SECRET = "agent-check-scratch-secret-0123456789"
 READY_S = 60
 SETTLE_S = 1.0
 STOP_S = 20
 MAX_TURNS = 32  # what the page sends with POST /ask
+GEN_CALL_S = 300  # one generator CLI call: an 8 Msps classify takes ~25 s in a debug build
 
 # Source name -> (recording, tune range or None). `@fx` is the fixtures directory.
 SOURCES = {
@@ -260,9 +282,13 @@ def base_env(profile=None):
 
 
 def source_flags(names, fx):
+    """`--source-file` flags for source names from SOURCES, or (id, path) pairs."""
     flags = []
     for name in names:
-        path, tune = SOURCES[name]
+        if isinstance(name, tuple):
+            (name, path), tune = name, None
+        else:
+            path, tune = SOURCES[name]
         path = path.replace("@fx", fx)
         spec = f"{name}={path}"
         if tune:
@@ -272,19 +298,21 @@ def source_flags(names, fx):
 
 
 class Node:
-    """A scratch `zeta serve` on 127.0.0.1 with its own state directory."""
+    """A scratch `zeta serve` on 127.0.0.1 with its own state directory. With
+    `operator_files` it reads the case's set and handler files (SET_FILE, HANDLER_FILE)."""
 
-    def __init__(self, zeta, run_dir, sources, fx, profile=None):
+    def __init__(self, zeta, run_dir, sources, fx, profile=None, operator_files=True):
         self.zeta, self.dir = zeta, run_dir
         self.state = os.path.join(run_dir, "state")
         cfg = os.path.join(run_dir, "cfg")
         for d in ("sets", "handlers", "modes", "themes", "registers"):
             os.makedirs(os.path.join(cfg, d), exist_ok=True)
         os.makedirs(self.state, exist_ok=True)
-        with open(os.path.join(cfg, "sets", "aprs_watch.json"), "w") as f:
-            json.dump(SET_FILE, f)
-        with open(os.path.join(cfg, "handlers", "relay.json"), "w") as f:
-            json.dump(HANDLER_FILE, f)
+        if operator_files:
+            with open(os.path.join(cfg, "sets", "aprs_watch.json"), "w") as f:
+                json.dump(SET_FILE, f)
+            with open(os.path.join(cfg, "handlers", "relay.json"), "w") as f:
+                json.dump(HANDLER_FILE, f)
         self.port = free_port()
         self.url = f"http://127.0.0.1:{self.port}"
         self.env = dict(base_env(profile), ZETA_SECRET=SECRET)
@@ -328,6 +356,20 @@ class Node:
             raise RuntimeError(f"zeta {' '.join(args)}: exit {p.returncode}: "
                                f"{(p.stdout + p.stderr).strip()[:300]}")
         return json.loads(p.stdout)
+
+    def call(self, args, timeout=GEN_CALL_S):
+        """One CLI call that may fail: (exit code, its JSON answer or None, stderr). An
+        error answer (`{"error", "detail"}`) is printed on stdout with a non-zero exit."""
+        try:
+            p = subprocess.run([self.zeta, *args], env=self.client_env, capture_output=True,
+                               text=True, timeout=timeout, stdin=subprocess.DEVNULL)
+        except subprocess.TimeoutExpired:
+            return None, None, f"zeta {args[0]}: timed out after {timeout} s"
+        try:
+            value = json.loads(p.stdout)
+        except ValueError:
+            value = None
+        return p.returncode, value, p.stderr
 
     def ops(self):
         lines = []
@@ -468,8 +510,7 @@ def run_all(args):
         if not os.environ.get(var):
             sys.exit(f"agent-check: {var} is not set")
     zeta = os.path.abspath(args["zeta"])
-    with open(args["cases"]) as f:
-        cases = json.load(f)
+    cases = [c for c in load_cases(args["cases"]) if c.get("kind", "agent") == "agent"]
     if args.get("only"):
         only = set(args["only"].split(","))
         cases = [c for c in cases if c["id"] in only]
@@ -508,7 +549,6 @@ def run_all(args):
 
 AGENT_ERRORS = ("call_cut_off", "no_tool_call", "token_budget", "turn_limit")
 ENSURE_S = 900
-DECIDE_NA = "decision cases are not built yet"
 
 
 def reason_kind(record):
@@ -558,11 +598,25 @@ def decide_cell(block, cell, **extra):
                 **extra)
 
 
-def run_decide_block(block, args, out):
-    """Run the decision cells of a plan block, appending each to `out["cells"]`. Not
-    built yet: every cell is `na`, a cell the plan marked `na` keeps its own reason."""
+def run_decide_block(block, by_id, out, save=lambda: None, run_arm=None):
+    """Run the decision cells of a plan block, one `run_arm(arm, profile, case)` each
+    (the profile is None for the dsp arm), appending each to `out["cells"]` and calling
+    `save` after it. A cell the plan marked `na` is written with its reason, not run."""
+    run_arm = run_arm or bench_decide.run_arm
     for cell in block["cells"]:
-        out["cells"].append(decide_cell(block, cell, na=cell.get("na", DECIDE_NA)))
+        if "na" in cell:
+            out["cells"].append(decide_cell(block, cell, na=cell["na"]))
+            save()
+            continue
+        r = run_arm(cell["arm"], block["model"], by_id[cell["case"]])
+        out["cells"].append(decide_cell(block, cell, correct=bool(r["correct"]),
+                                        fields=r["fields"], seconds=round(r["seconds"], 3),
+                                        reason=r["reason"]))
+        who = block["model"]["id"] if block.get("model") else "classifier"
+        print(f"{who} {cell['arm']} {cell['case']}: {'right' if r['correct'] else 'WRONG'} "
+              f"({round(r['seconds'], 1)} s){': ' + str(r['reason']) if r['reason'] else ''}",
+              flush=True)
+        save()
 
 
 def warn_unlisted(profiles, get):
@@ -595,17 +649,17 @@ def fmt_duration(seconds):
     return f"{h} h {rest // 60} min" if h else f"{rest // 60} min"
 
 
-def run_bench(args, run_cell=None, run_ensure=None, get=bench.http_get):
+def run_bench(args, run_cell=None, run_ensure=None, get=bench.http_get, run_arm=None):
     """Run the plan over the profiles, styles and cases, writing the bench results file
-    after every cell. `run_cell(profile, style, case, n)` returns one run's record and
-    `run_ensure(argv)` returns (ok, message); both are injected by the self-test."""
+    after every cell. `run_cell(profile, style, case, n)` returns one run's record,
+    `run_ensure(argv)` returns (ok, message) and `run_arm(arm, profile, case)` one
+    decision cell's answer; all three are injected by the self-test."""
     for need in ("zeta", "out"):
         if need not in args:
             sys.exit("agent-check: --zeta BIN and --out RESULTS.json are required")
     profiles = bench_profiles(args)
     styles = pick(bench.load_styles(args.get("styles")), args.get("only-styles"), "style")
-    with open(args.get("cases") or DEFAULT_CASES) as f:
-        cases = pick_cases(json.load(f), args.get("only"))
+    cases = pick_cases(load_cases(args.get("cases") or DEFAULT_CASE_FILES), args.get("only"))
     kinds = set(args["kinds"].split(",")) if "kinds" in args else KINDS
     runs = int(args.get("runs", 3))
     timeout = int(args.get("timeout", 180))
@@ -658,8 +712,7 @@ def run_bench(args, run_cell=None, run_ensure=None, get=bench.http_get):
                 for cell in block["cells"]:
                     cell.setdefault("na", failed[want])
             if block["kind"] == "decide":
-                run_decide_block(block, args, out)
-                save()
+                run_decide_block(block, by_id, out, save, run_arm)
                 continue
             for cell in block["cells"]:
                 base = {"model": block["model"]["id"], "style": cell["style"],
@@ -688,6 +741,28 @@ def run_bench(args, run_cell=None, run_ensure=None, get=bench.http_get):
     if asked is not None:
         print(f"last model asked for: {asked}")
     return code
+
+
+def load_cases(paths):
+    """The cases of the files `paths` (one path or a list), joined in order. A file that
+    cannot be read, is not a list of cases with ids, or repeats an id is a BenchError."""
+    cases, seen = [], {}
+    for path in [paths] if isinstance(paths, str) else paths:
+        try:
+            with open(path) as f:
+                data = json.load(f)
+        except (OSError, ValueError) as e:
+            raise bench.BenchError(f"cases {path}: {e}")
+        if not isinstance(data, list) or not all(
+                isinstance(c, dict) and isinstance(c.get("id"), str) for c in data):
+            raise bench.BenchError(f"cases {path}: not a list of cases with an id each")
+        for c in data:
+            if c["id"] in seen:
+                raise bench.BenchError(f"duplicate case id {c['id']}: in {seen[c['id']]} "
+                                       f"and {path}")
+            seen[c["id"]] = path
+            cases.append(c)
+    return cases
 
 
 def pick_cases(cases, only):
@@ -885,6 +960,11 @@ def self_test():
                  res({"a": 2}, **{key: other}), 1, f"settings differ: {key}")
     fails += bench_self_test()
     fails += bench.self_test()
+    for name, module in (("bench_decide", bench_decide), ("bench_report", bench_report),
+                         ("bench_gen", bench_gen)):
+        n = module.self_test()
+        fails += n
+        print(f"{'ok  ' if not n else 'FAIL'} {name} self-test{f': {n} failed' if n else ''}")
     print(f"self-test: {'all ok' if not fails else f'{fails} failed'}")
     return 1 if fails else 0
 
@@ -982,6 +1062,14 @@ def bench_self_test():
                        {"id": "d1", "kind": "decide", "request": "r"}], f)
         listed = lambda url, key=None: (200, {"data": [{"id": "A"}, {"id": "S"}]})  # noqa: E731
 
+        armed = []
+
+        def fake_arm(arm, profile, case):
+            armed.append((arm, profile and profile["id"], case["id"]))
+            return {"correct": arm != "chat", "seconds": 0.25, "reason": None,
+                    "fields": {"mode": {"value": "x", "probability": None,
+                                        "correct": arm != "chat"}}}
+
         def bench_run(only_models="A,B", run_cell=None, run_ensure=None, **extra):
             args = {"zeta": "/z", "out": join("out.json"), "cases": join("cases.json"),
                     "work": d, "fixtures": d, "runs": "1", "models": join("models.json"),
@@ -1003,7 +1091,8 @@ def bench_self_test():
             out = err = io.StringIO()
             with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
                 try:
-                    code = run_bench(args, run_cell=cell, run_ensure=ens, get=listed)
+                    code = run_bench(args, run_cell=cell, run_ensure=ens, get=listed,
+                                     run_arm=fake_arm)
                 except bench.BenchError as e:
                     code = str(e)
             data = None
@@ -1081,20 +1170,31 @@ def bench_self_test():
            and data["cells"][0]["runs"][0]["reason_kind"] == "timeout")
 
         dcases = {"cases": join("cases_d.json")}
+        del armed[:]
         code, data, asked, ensured, text = bench_run("D", **dcases)
         dec = [c for c in data["cells"] if c["kind"] == "decide"]
-        ok("bench: decide cells are written na by the stub, dsp has no model",
-           [(c["arm"], c["model"], c["na"]) for c in dec] == [
-               ("chat", "D", DECIDE_NA), ("decide", "D", DECIDE_NA), ("dsp", None, DECIDE_NA)]
-           and sum(c["kind"] == "agent" for c in data["cells"]) == 2, dec)
+        ok("bench: decide cells run their arm, dsp has no model",
+           [(c["arm"], c["model"], c["correct"]) for c in dec] == [
+               ("chat", "D", False), ("decide", "D", True), ("dsp", None, True)]
+           and armed == [("chat", "D", "d1"), ("decide", "D", "d1"), ("dsp", None, "d1")]
+           and sum(c["kind"] == "agent" for c in data["cells"]) == 2, (dec, armed))
+        ok("bench: a decide cell's shape", dec[0] == {
+            "model": "D", "arm": "chat", "kind": "decide", "case": "d1", "correct": False,
+            "fields": {"mode": {"value": "x", "probability": None, "correct": False}},
+            "seconds": 0.25, "reason": None}, dec[0])
+        ok("bench: a decide cell is printed",
+           "D chat d1: WRONG (0.2 s)" in text and "classifier dsp d1: right" in text, text)
         ok("bench: the ensure ids are the profile id, then decide.model",
            ensured == [["swap", "D"], ["swap", "D-decide"]], ensured)
+        del armed[:]
         code, data, *_ = bench_run("D", run_ensure=lambda a: (
             (False, "boom") if a[-1] == "D-decide" else (True, "")), **dcases)
         dec = {c["arm"]: c for c in data["cells"] if c["kind"] == "decide"}
         ok("bench: a failed decide.model ensure marks only the decide arm",
-           dec["decide"]["na"] == "ensure failed: boom" and dec["chat"]["na"] == DECIDE_NA
-           and dec["dsp"]["na"] == DECIDE_NA
+           dec["decide"] == {"model": "D", "arm": "decide", "kind": "decide", "case": "d1",
+                             "na": "ensure failed: boom"}
+           and "na" not in dec["chat"] and "na" not in dec["dsp"]
+           and [a for a, _, _ in armed] == ["chat", "dsp"]
            and all("passes" in c for c in data["cells"] if c["kind"] == "agent"), dec)
         code, data, asked, ensured, text = bench_run("D", kinds="agent", **dcases)
         ok("bench: --kinds agent has no decide cells",
@@ -1108,13 +1208,89 @@ def bench_self_test():
            bench_run("D", kinds="agent", **{"ensure-cmd": None}, **dcases)[0] == 0)
         ok("bench: a missing results directory is found before anything runs",
            "does not exist" in str(bench_run(out=join("nodir", "o.json"))[0]))
-        out = {"cells": []}
+        out, saves = {"cells": []}, []
         block = {"model": prof(), "kind": "decide", "arm": "chat", "ensure": "m", "cells": [
             {"arm": "chat", "case": "d1"}, {"arm": "chat", "case": "d2", "na": "its own"}]}
-        run_decide_block(block, {}, out)
-        ok("bench: the decide stub marks each cell na and keeps a cell's own reason",
-           [c.get("na") for c in out["cells"]] == ["decision cases are not built yet", "its own"]
-           and out["cells"][0]["kind"] == "decide" and out["cells"][0]["arm"] == "chat", out)
+        del armed[:]
+        with contextlib.redirect_stdout(io.StringIO()):
+            run_decide_block(block, {"d1": {"id": "d1"}, "d2": {"id": "d2"}}, out,
+                             lambda: saves.append(len(out["cells"])), fake_arm)
+        ok("bench: run_decide_block runs a cell, keeps a na cell's reason, saves after each",
+           [c.get("na") for c in out["cells"]] == [None, "its own"]
+           and out["cells"][0]["correct"] is False and armed == [("chat", "m", "d1")]
+           and saves == [1, 2], (out, saves))
+
+        # the tracked decision cases: one dsp cell each, scored without a request
+        try:
+            tracked = load_cases(DECIDE_CASES)
+        except bench.BenchError as e:
+            tracked = []
+            ok("tracked decision cases load", False, e)
+
+        def refuse(*a, **k):
+            raise AssertionError("the dsp arm made a request")
+
+        dsp = [b for b in bench.plan([], [], tracked, 1, {"decide"}) if b["arm"] == "dsp"]
+        out = {"cells": []}
+        with contextlib.redirect_stdout(io.StringIO()):
+            for b in dsp:
+                run_decide_block(b, {c["id"]: c for c in tracked}, out,
+                                 run_arm=lambda a, p, c: bench_decide.run_arm(
+                                     a, p, c, post=refuse))
+        right = sum(c["dsp"] == c["expect"] for c in tracked)
+        ok("tracked cases: one dsp cell each, model None, scored as recorded",
+           len(tracked) >= 1 and [c["case"] for c in out["cells"]]
+           == [c["id"] for c in tracked]
+           and all(c["model"] is None and c["arm"] == "dsp" and c["reason"] is None
+                   for c in out["cells"])
+           and sum(c["correct"] for c in out["cells"]) == right, out["cells"][:2])
+        problems = bench_gen.check_cases(tracked)
+        ok("tracked cases are well formed", not problems, problems)
+
+        with open(join("one.json"), "w") as f:
+            json.dump([{"id": "a1", "request": "r"}], f)
+        with open(join("two.json"), "w") as f:
+            json.dump([{"id": "d9", "kind": "decide"}, {"id": "a1", "kind": "decide"}], f)
+        with open(join("three.json"), "w") as f:
+            json.dump([{"id": "d9", "kind": "decide"}], f)
+        ok("load_cases: files joined in order",
+           [c["id"] for c in load_cases([join("one.json"), join("three.json")])]
+           == ["a1", "d9"])
+        try:
+            load_cases([join("one.json"), join("two.json")])
+            ok("load_cases: a duplicate id is an error", False)
+        except bench.BenchError as e:
+            ok("load_cases: a duplicate id is an error", "duplicate case id a1" in str(e), e)
+        for bad_file, body in (("bad1.json", "{"), ("bad2.json", '{"id": "x"}'),
+                               ("bad3.json", '[{"request": "r"}]')):
+            with open(join(bad_file), "w") as f:
+                f.write(body)
+            try:
+                load_cases(join(bad_file))
+                ok(f"load_cases: {bad_file} is an error", False)
+            except bench.BenchError as e:
+                ok(f"load_cases: {bad_file} is an error", bad_file in str(e), e)
+        ok("parse_args: --cases given twice is a list",
+           parse_args(["--cases", "a", "--cases", "b"])["cases"] == ["a", "b"])
+
+        with open(join("bench.json"), "w") as f:
+            json.dump({"format": "bench", "seconds": 1, "styles": [], "cells": [
+                {"model": "M", "arm": "chat", "kind": "decide", "case": "d1",
+                 "correct": True, "fields": {}, "seconds": 0.5, "reason": None},
+                {"model": None, "arm": "dsp", "kind": "decide", "case": "d1",
+                 "correct": False, "fields": {}, "seconds": 0.0, "reason": None}]}, f)
+        shown, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(shown), contextlib.redirect_stderr(err):
+            code_ok = main(["--report", join("bench.json")])
+            code_bad = main(["--report", join("one.json")])
+            code_gone = main(["--report", join("nofile.json")])
+        ok("--report prints the tables", code_ok == 0
+           and "== Decision cases ==" in shown.getvalue()
+           and "the classifier is wrong on 1 of 1 cases" in shown.getvalue(), shown.getvalue())
+        ok("--report: not a bench file or no file exits 2 with the reason",
+           code_bad == 2 and code_gone == 2
+           and "agent-check: not a bench results file" in err.getvalue()
+           and "agent-check: " + join("nofile.json") in err.getvalue(), err.getvalue())
 
         ok("bench: an unknown style filter names it",
            "unknown style: nope" in str(bench_run(**{"only-styles": "nope"})[0]))
@@ -1138,9 +1314,12 @@ def bench_self_test():
             globals()["ensure_aprs"] = lambda fx: None
             with open(os.path.join(d, "cases.json"), "w") as f:
                 json.dump([{"id": "c1", "request": "r"}], f)
+            with open(os.path.join(d, "decide.json"), "w") as f:
+                json.dump([{"id": "d1", "kind": "decide", "state": "s"}], f)
             with contextlib.redirect_stdout(io.StringIO()):
                 run_all({"zeta": "/z", "out": os.path.join(d, "o.json"), "work": d,
-                         "cases": os.path.join(d, "cases.json"), "runs": "1"})
+                         "cases": [os.path.join(d, "cases.json"),
+                                   os.path.join(d, "decide.json")], "runs": "1"})
             with open(os.path.join(d, "o.json")) as f:
                 single = json.load(f)
     finally:
@@ -1150,6 +1329,10 @@ def bench_self_test():
     ok("single model run: today's file keys", set(single) == {
         "zeta", "model", "started", "runs", "max_turns", "timeout_s", "cases", "seconds"},
        sorted(single))
+    ok("single model run: decision cases are left out", list(single["cases"]) == ["c1"],
+       list(single["cases"]))
+    ok("the default cases are both tracked files", parse_args([]).get("cases") is None
+       and DEFAULT_CASE_FILES == [DEFAULT_CASES, DECIDE_CASES])
     bench_file = {"format": "bench", "cells": []}
     code, lines = compare_data(bench_file, bench_file)
     ok("compare refuses bench results files",
@@ -1159,7 +1342,7 @@ def bench_self_test():
 
 def parse_args(argv):
     args, i = {}, 0
-    flags = {"--zeta", "--runs", "--out", "--cases", "--only", "--work", "--fixtures",
+    flags = {"--zeta", "--runs", "--out", "--only", "--work", "--fixtures",
              "--timeout", "--max-turns", "--models", "--styles", "--ensure-cmd", "--kinds",
              "--only-models", "--only-styles", "--make-profiles", "--report",
              "--make-decide-cases", "--from-capture", "--mode"}
@@ -1174,6 +1357,9 @@ def parse_args(argv):
         elif a == "--list-models":
             args["list-models"] = True
             i += 1
+        elif a == "--cases" and i + 1 < len(argv):
+            args.setdefault("cases", []).append(argv[i + 1])
+            i += 2
         elif a in flags and i + 1 < len(argv):
             args[a[2:]] = argv[i + 1]
             i += 2
@@ -1182,7 +1368,6 @@ def parse_args(argv):
     return args
 
 
-NOT_BUILT = ("--report", "--make-decide-cases", "--from-capture", "--mode")
 KINDS = {"agent", "decide"}
 
 
@@ -1212,10 +1397,80 @@ def bench_profiles(args):
     return profiles
 
 
+def print_report(path):
+    try:
+        with open(path) as f:
+            results = json.load(f)
+    except (OSError, ValueError) as e:
+        raise bench.BenchError(f"{path}: {e}")
+    print(bench_report.report(results))
+    return 0
+
+
+def start_gen_node(zeta, run_dir, meta):
+    """A scratch node playing the capture `meta` as its one file source, with no
+    operator files; the generator's `start_node`."""
+    return Node(zeta, run_dir, [(bench_gen.SOURCE, meta)], "", operator_files=False)
+
+
+def gen_setup(args, need):
+    """(zeta, work) for a generator command. The model variables are dropped from this
+    process's environment: the scratch nodes need no model, and must contact none."""
+    missing = [f"--{n}" for n in need if n not in args]
+    if missing:
+        raise bench.BenchError(f"{' and '.join(missing)} required")
+    for var in ("ZETA_LLM_URL", "ZETA_LLM_MODEL", "ZETA_LLM_KEY"):
+        os.environ.pop(var, None)
+    return (os.path.abspath(args["zeta"]),
+            os.path.join(os.path.abspath(args.get("work") or DEFAULT_WORK), "gen"))
+
+
+def make_decide_cases(args):
+    zeta, work = gen_setup(args, ("zeta", "out"))
+    cases = bench_gen.make_cases(zeta, args["make-decide-cases"], work, start_gen_node)
+    if not cases:
+        raise bench.BenchError("no capture gave a measurement; nothing written")
+    with open(args["out"], "w") as f:
+        json.dump(cases, f, indent=1)
+        f.write("\n")
+    print(bench_gen.summary(cases))
+    return 0
+
+
+def tracked_modes():
+    """The mode choices of the tracked decision cases (without `unknown`)."""
+    modes = set()
+    for c in load_cases(DECIDE_CASES):
+        modes.update(m for m in c["fields"]["mode"]["choices"] if m != "unknown")
+    return sorted(modes)
+
+
+def from_capture(args):
+    zeta, work = gen_setup(args, ("zeta", "mode", "cases"))
+    if len(args["cases"]) != 1:
+        raise bench.BenchError("--from-capture appends to one --cases FILE")
+    path, mode = args["cases"][0], args["mode"]
+    cases = load_cases(path) if os.path.exists(path) else []
+    modes = sorted(set(tracked_modes()) | {mode})
+    case = bench_gen.case_from_capture(zeta, args["from-capture"], mode, modes, work,
+                                       start_gen_node)
+    if any(c["id"] == case["id"] for c in cases):
+        raise bench.BenchError(f"{path} already has {case['id']}")
+    save_results(path, cases + [case])
+    print(f"{case['id']}: {mode}, the classifier answered {case['dsp']['mode']}; "
+          f"appended to {path}")
+    return 0
+
+
 def run(args):
-    for flag in NOT_BUILT:
-        if flag[2:] in args:
-            raise bench.BenchError(f"{flag} is not built yet")
+    if "report" in args:
+        return print_report(args["report"])
+    if "make-decide-cases" in args:
+        return make_decide_cases(args)
+    if "from-capture" in args:
+        return from_capture(args)
+    if "mode" in args:
+        raise bench.BenchError("--mode goes with --from-capture META")
     if "make-profiles" in args:
         url = os.environ.get("ZETA_LLM_URL")
         if not url:
@@ -1239,7 +1494,7 @@ def run(args):
         return run_bench(args)
     if "zeta" not in args or "out" not in args:
         sys.exit("agent-check: --zeta BIN and --out RESULTS.json are required")
-    args.setdefault("cases", DEFAULT_CASES)
+    args.setdefault("cases", DEFAULT_CASE_FILES)
     args.setdefault("work", DEFAULT_WORK)
     return run_all(args)
 
