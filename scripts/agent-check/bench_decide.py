@@ -9,8 +9,10 @@ environment only to send in a request header; it is never printed or stored.
     python3 -I scripts/agent-check/bench_decide.py --self-test
 """
 
+import http.client
 import json
 import os
+import socket
 import sys
 import threading
 import time
@@ -36,18 +38,44 @@ def _num(x):
 # ---------------------------------------------------------------- the compact fields
 
 
+def _int(x):
+    return isinstance(x, int) and not isinstance(x, bool)
+
+
+def _check_field(name, f):
+    """The field's type, after checking it is well formed; BenchError names the field."""
+    if not isinstance(f, dict) or f.get("type") not in ("enum", "boolean", "integer"):
+        raise BenchError(f"field {name}: type must be enum, boolean or integer")
+    if f["type"] == "enum":
+        c = f.get("choices")
+        if not isinstance(c, list) or not c or not all(isinstance(x, str) for x in c):
+            raise BenchError(f"field {name}: an enum needs a list of string choices")
+    if f["type"] == "integer":
+        if not _int(f.get("minimum")) or not _int(f.get("maximum")):
+            raise BenchError(f"field {name}: an integer needs integer minimum and maximum")
+        if f["maximum"] < f["minimum"]:
+            raise BenchError(f"field {name}: maximum is below minimum")
+    return f["type"]
+
+
 def _range(name, field):
-    lo, hi = field["minimum"], field["maximum"]
-    if hi < lo:
-        raise BenchError(f"field {name}: maximum is below minimum")
-    return lo, hi
+    _check_field(name, field)
+    return field["minimum"], field["maximum"]
+
+
+def _top(probs):
+    """The key of the largest numeric probability, or None."""
+    if not isinstance(probs, dict):
+        return None
+    nums = {k: v for k, v in probs.items() if _num(v)}
+    return max(nums, key=nums.get) if nums else None
 
 
 def json_schema(fields):
     """A strict JSON schema object over the compact fields; every field is required."""
     props = {}
     for name, f in fields.items():
-        t, desc = f["type"], f.get("description", "")
+        t, desc = _check_field(name, f), f.get("description", "")
         if t == "enum":
             props[name] = {"type": "string", "enum": list(f["choices"]),
                            "description": desc}
@@ -57,8 +85,6 @@ def json_schema(fields):
             lo, hi = _range(name, f)
             props[name] = {"type": "integer", "minimum": lo, "maximum": hi,
                            "description": desc}
-        else:
-            raise BenchError(f"field {name}: unknown type {t!r}")
     return {"type": "object", "properties": props, "required": list(fields),
             "additionalProperties": False}
 
@@ -97,7 +123,7 @@ def systemone_request(model, state, fields):
                          f"not {len(fields)}")
     questions = {}
     for name, f in fields.items():
-        t, desc = f["type"], f.get("description", "")
+        t, desc = _check_field(name, f), f.get("description", "")
         if t == "enum":
             if len(f["choices"]) > SO_MAX_CHOICES:
                 raise BenchError(f"field {name}: systemone takes at most "
@@ -113,8 +139,6 @@ def systemone_request(model, state, fields):
                                  f"{SO_MAX_LEVELS} levels, not {hi - lo + 1}")
             questions[name] = {"type": "score", "instructions": desc,
                                "criteria": [str(i) for i in range(lo, hi + 1)]}
-        else:
-            raise BenchError(f"field {name}: unknown type {t!r}")
     return {"model": model, "state": INSTRUCTIONS + "\n\n" + state,
             "questions": questions,
             "chat_template_kwargs": {"enable_thinking": False}}
@@ -124,8 +148,8 @@ def _confidence(a, probs):
     """The answer's `confidence`, else its top probability."""
     if _num(a.get("confidence")):
         return float(a["confidence"])
-    vals = [v for v in probs.values() if _num(v)] if isinstance(probs, dict) else []
-    return float(max(vals)) if vals else None
+    top = _top(probs)
+    return float(probs[top]) if top is not None else None
 
 
 def systemone_answers(resp, fields):
@@ -138,8 +162,8 @@ def systemone_answers(resp, fields):
         if not isinstance(a, dict):
             continue
         probs = a.get("probabilities")
-        has_probs = isinstance(probs, dict) and probs
-        t = f["type"]
+        top = _top(probs)
+        t = _check_field(name, f)
         if t == "boolean":
             # `noul` is the probability of yes (spec, 2026-12-08)
             n = a.get("noul")
@@ -148,14 +172,14 @@ def systemone_answers(resp, fields):
                 out[name] = {"value": yes, "probability": float(n if yes else 1 - n)}
         elif t == "enum":
             c = a.get("choice")
-            if c is None and has_probs:
-                c = max(probs, key=lambda k: probs[k])
-            if c is not None:
+            if c is None:
+                c = top
+            if isinstance(c, str):
                 out[name] = {"value": c, "probability": _confidence(a, probs)}
-        elif t == "integer" and has_probs:
+        elif t == "integer" and top is not None:
             try:
-                value = _range(name, f)[0] + int(max(probs, key=lambda k: probs[k]))
-            except (ValueError, TypeError):
+                value = _range(name, f)[0] + int(top)  # keyed by index; `legend` unused
+            except ValueError:
                 continue
             out[name] = {"value": value, "probability": _confidence(a, probs)}
     return out
@@ -211,10 +235,16 @@ def post_json(url, body, key=None, timeout=120):
         with urllib.request.urlopen(req, timeout=timeout) as r:
             raw = r.read()
     except urllib.error.HTTPError as e:
-        text = e.read().decode("utf-8", "replace")[:200]
+        try:
+            text = e.read().decode("utf-8", "replace")[:200]
+        except (OSError, http.client.HTTPException):
+            text = ""
         raise BenchError(f"HTTP {e.code} from {url}: {text}")
-    except (urllib.error.URLError, OSError) as e:
-        raise BenchError(f"cannot reach {url}: {getattr(e, 'reason', e)}")
+    except (urllib.error.URLError, OSError, http.client.HTTPException) as e:
+        why = getattr(e, "reason", e)
+        if isinstance(e, TimeoutError) or isinstance(why, TimeoutError):
+            raise BenchError(f"timed out after {timeout} s: {url}")
+        raise BenchError(f"cannot reach {url}: {why}")
     try:
         return json.loads(raw)
     except ValueError:
@@ -248,6 +278,8 @@ def _ask(arm, profile, case, post):
     d = profile.get("decide")
     if not d:
         raise BenchError(NO_DECIDE)
+    if d.get("protocol") not in ("decision", "systemone"):
+        raise BenchError(f"unknown decision protocol {d.get('protocol')!r}")
     if d["protocol"] == "systemone":
         body = systemone_request(d["model"], case["state"], fields)
         resp = post(route(url, d.get("path") or "systemone"), body, key)
@@ -265,6 +297,9 @@ def run_arm(arm, profile, case, post=post_json):
         answers = _ask(arm, profile, case, post)
     except BenchError as e:
         out["reason"] = str(e)
+        answers = None
+    except (KeyError, TypeError, ValueError) as e:  # a malformed profile or case
+        out["reason"] = f"malformed profile or case: {type(e).__name__}: {e}"
         answers = None
     if answers is not None:
         for name, want in case["expect"].items():
@@ -472,6 +507,7 @@ def self_test():
     finally:
         srv.shutdown()
         srv.server_close()
+        os.environ.pop("BENCH_DECIDE_TEST_KEY", None)
     r = run_arm("decide", prof(), _case(mode="nfm_voice"))  # server is gone now
     ok(not r["correct"] and url in r["reason"] and "sekrit" not in r["reason"],
        f"unreachable {r}")
@@ -487,6 +523,90 @@ def self_test():
     r = run_arm("dsp", None, _case(mode="unknown", voice=False), post=must_not_be_called)
     ok(r["correct"], "dsp right")
     ok(_same_value(True, 1) is False, "bool is not an integer")
+    ok(_same_value("true", True) is False, "string is not a boolean")
+    r = run_arm("dsp", None, dict(_case(voice=True), dsp={"voice": "true"}),
+                post=must_not_be_called)
+    ok(not r["correct"], "boolean expected against the string true")
+    r = run_arm("dsp", None, dict(_case(mode="aprs"), dsp={"mode": "other"}),
+                post=must_not_be_called)
+    ok(not r["correct"] and not r["fields"]["mode"]["correct"], "value outside choices")
+
+    # answers shaped by a live endpoint
+    so = systemone_answers({"answers": {"x": {"type": "score", "score": 5.0,
+                            "legend": {"0": "3", "1": "4", "2": "5", "3": "6"},
+                            "probabilities": {"0": 0.0, "1": 0.0, "2": 0.9999, "3": 0.0}}}},
+                           {"x": _integer(3, 6)})
+    ok(so["x"]["value"] == 5 and abs(so["x"]["probability"] - 0.9999) < 1e-9,
+       f"score with a legend {so}")
+    ok(systemone_request("m", "S", {"x": _integer(3, 6)})["questions"]["x"]["criteria"]
+       == ["3", "4", "5", "6"], "criteria from the minimum")
+    so = systemone_answers({"answers": {"mode": {"type": "choice",
+                            "probabilities": {"aprs": 0.7, "unknown": 0.3}}}},
+                           {"mode": F["mode"]})
+    ok(so["mode"] == {"value": "aprs", "probability": 0.7}, f"choice from probabilities {so}")
+
+    # malformed input becomes a reason, never an exception
+    for bad_field in ({}, {"type": "integer", "minimum": "0", "maximum": 3},
+                      {"type": "enum"}, {"type": "enum", "choices": []}):
+        for arm in ("chat", "decide"):
+            r = run_arm(arm, prof(protocol="systemone"),
+                        dict(_case(), fields={"x": bad_field}, expect={"x": 1}),
+                        post=must_not_be_called)
+            ok(not r["correct"] and "field x" in str(r["reason"]),
+               f"bad field {bad_field} on {arm}: {r}")
+    p = prof()
+    del p["id"]
+    r = run_arm("chat", p, _case(mode="aprs"), post=must_not_be_called)
+    ok(not r["correct"] and r["reason"].startswith("malformed profile or case: KeyError"),
+       f"profile without id {r}")
+    r = run_arm("decide", dict(prof(), decide={"protocol": "systemon", "model": "m"}),
+                _case(mode="aprs"), post=must_not_be_called)
+    ok(not r["correct"] and "systemon" in r["reason"], f"unknown protocol {r}")
+    r = run_arm("decide", dict(prof(), decide={"protocol": "decision"}),
+                _case(mode="aprs"), post=must_not_be_called)
+    ok(not r["correct"] and r["reason"].startswith("malformed"), f"decide without model {r}")
+    r = run_arm("decide", prof(protocol="systemone"), _case(mode="aprs"),
+                post=lambda *a: {"answers": {"mode": {"probabilities": {"a": "x", "b": None}}}})
+    ok(not r["correct"] and r["reason"] == "missing field mode", f"non-numeric probs {r}")
+
+    # transport failures: a broken status line, and a server that never answers
+    def raw_server(reply):
+        ls = socket.socket()
+        ls.bind(("127.0.0.1", 0))
+        ls.listen(4)
+        held = []
+
+        def serve():
+            while True:
+                try:
+                    c, _ = ls.accept()
+                except OSError:
+                    return
+                held.append(c)
+                if reply is not None:
+                    c.recv(65536)
+                    c.sendall(reply)
+                    c.close()
+
+        threading.Thread(target=serve, daemon=True).start()
+        return ls, held, f"http://127.0.0.1:{ls.getsockname()[1]}/v1/decision"
+
+    ls, held, u = raw_server(b"garbage\r\n\r\n")
+    try:
+        post_json(u, {}, None, timeout=5)
+        bad.append("a broken status line: no BenchError")
+    except BenchError as e:
+        ok(u in str(e), f"broken status line: {e}")
+    ls.close()
+    ls, held, u = raw_server(None)
+    try:
+        post_json(u, {}, None, timeout=0.3)
+        bad.append("timeout: no BenchError")
+    except BenchError as e:
+        ok(str(e) == f"timed out after 0.3 s: {u}", f"timeout: {e}")
+    ls.close()
+    for c in held:
+        c.close()
 
     for b in bad:
         print("bench_decide self-test FAIL:", b)
