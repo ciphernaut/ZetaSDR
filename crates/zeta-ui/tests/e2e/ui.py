@@ -5891,7 +5891,7 @@ MENU_ACTION_IDS = [
     "ssb_usb", "ssb_lsb", "wfm_transcribe", "fm_transcribe", "am_transcribe",
     "ssb_usb_transcribe", "ssb_lsb_transcribe", "measure", "plan", "set", "scan", "iq_read",
     "ask", "fit", "w2500", "w5000", "w6250", "w12500", "w25000", "denoise", "stereo", "mute",
-    "send_to", "packets", "stop", "replay", "replay_elsewhere", "ride",
+    "send_to", "packets", "stop", "replay", "replay_elsewhere",
 ]
 
 
@@ -7045,33 +7045,64 @@ def scenario_the_first_entry_on_a_station_with_rds_starts_wfm_with_rds_attached(
             stop_job(url, secret, demod)
 
 
-# actions.js's `ride` elements on a job of `wfm_wide`, a variant row of wfm_demod: with its
-# row's `builtin` (`variant`), without (an older node: `no_builtin`), with an rds_decode
-# attached to it still `created`, and with one `stopped`; [mode, label, greyed] each.
+# actions.js's Send to elements ([key, label, the reason it is greyed or null] each). On a job
+# of `wfm_wide`, a variant row of wfm_demod: with its row's `builtin` (`variant`), without (an
+# older node: `no_builtin`), with an rds_decode attached to it still `created`, with one
+# `stopped`, and as a watch's job (`owned`: its riders still). On an rds_decode job whose row
+# has a second handler: running on its own (`alone`: the handler, then the demodulator its row
+# rides with), with a wfm_demod running at its centre (`audio_there`) or elsewhere
+# (`audio_elsewhere`), with no band (`no_band`), attached (`attached`), a replay (`replay`),
+# and a watch's (`owned_alone`: no sibling, the demodulator still).
 RIDE_VARIANTS_JS = """async () => {
   const a = await import('./actions.js');
+  const handlers = [
+    {id: 'builtin', name: 'Built in', state: 'ready', reason: null, outputs: ['event']},
+    {id: 'other', name: 'Other', state: 'ready', reason: null, outputs: ['event']}];
   const rds = {id: 'rds_decode', name: 'RDS broadcast data', label: 'RDS', role: 'decoder',
     state: 'ready', reason: null, rides: {with: ['wfm_demod'], stream: 'iq'},
     band: {bandwidth_hz: 200000, min_hz: 150000}, handlers: []};
   const wide = {id: 'wfm_wide', name: 'Wide FM', label: 'wfm', role: 'demodulator',
     builtin: 'wfm_demod', state: 'ready', reason: null, rides: null,
     band: {bandwidth_hz: 200000, min_hz: null}, handlers: []};
+  const tuning = {center_hz: 100e6, bandwidth_hz: 200000};
   const job = {id: 'j1', kind: 'wfm_wide', source: 's', state: {status: 'running'},
-    tuning: {center_hz: 100e6, bandwidth_hz: 200000}, graph: {nodes: [], edges: []}};
+    tuning, graph: {nodes: [], edges: []}};
   const rider = (status) => ({id: 'r1', kind: 'rds_decode', input: 'j1', state: {status}});
-  const ride = (rows, jobs) => {
-    const c = {surface: 'job', host: null, job, sel: null, mute: null, packets: null, jobs,
+  const sel = {sourceId: 's', centerHz: 100e6, bandwidthHz: 200000, startNs: null, endNs: null,
+    clamped: false};
+  const sent = (rows, jobs, j = job, s = null) => {
+    const c = {surface: 'job', host: null, job: j, sel: s, mute: null, packets: null, jobs,
       rows, audio: false, running: true, playing: false, role: null};
-    return a.offered('job', c).filter((e) => e.id === 'ride')
-      .map((e) => [e.mode, e.label, e.disabled ? e.disabled(c) : null]);
+    const e = a.offered('job', c).find((x) => x.id === 'send_to');
+    return e ? a.subOf(e, c).map((x) => [x.key, x.label, x.disabled ? x.title : null]) : [];
   };
+  const rows = [{...rds, handlers}, wide];
+  const alone = {id: 'd1', kind: 'rds_decode', source: 's', state: {status: 'running'},
+    tuning, graph: {nodes: [], edges: []}};
+  const audio = (center_hz) => ({id: 'w1', kind: 'wfm_demod', source: 's',
+    state: {status: 'running'}, tuning: {center_hz, bandwidth_hz: 200000}});
   return {
-    variant: ride([rds, wide], []),
-    no_builtin: ride([rds, {...wide, builtin: undefined}], []),
-    created: ride([rds, wide], [rider('created')]),
-    stopped: ride([rds, wide], [rider('stopped')]),
+    variant: sent([rds, wide], []),
+    no_builtin: sent([rds, {...wide, builtin: undefined}], []),
+    created: sent([rds, wide], [rider('created')]),
+    stopped: sent([rds, wide], [rider('stopped')]),
+    owned: sent([rds, wide], [], {...job, owner: 'w0'}),
+    alone: sent(rows, [alone], alone, sel),
+    audio_there: sent(rows, [alone, audio(100e6)], alone, sel),
+    audio_elsewhere: sent(rows, [alone, audio(101e6)], alone, sel),
+    no_band: sent(rows, [alone], alone, null),
+    attached: sent(rows, [alone], {...alone, input: 'w1'}, sel),
+    replay: sent(rows, [alone], {...alone, replay: 'c1'}, sel),
+    owned_alone: sent(rows, [alone], {...alone, owner: 'w0'}, sel),
   };
 }"""
+
+
+def sendto_item(page, mode):
+    """The open job menu's Send to element `mode` (a handler, rider row or demodulator kind),
+    its panel opened."""
+    menu_click(page, "send_to", "#ctx-outline")
+    return page.locator(f'#ctx-outline .ctx-sub[data-for="send_to"] .ctx-item[data-mode="{mode}"]')
 
 
 def open_job_menu(page, job):
@@ -7086,14 +7117,17 @@ def open_job_menu(page, job):
 
 
 def scenario_a_running_wfm_demod_offers_its_riders(page, url, secret):
-    # Spec 49.3: a running demodulator's menu offers, under Next, each row that rides with its
-    # kind (modes_list's `rides`) and is not attached to it: `Decode: <row name>`. Choosing it
-    # attaches the rider (job_attach, stream and language null), drawn under its input; once
-    # it rides, the entry is gone. A rider that is not ready is offered greyed with its reason
-    # (here modes_list's answer altered on its way to the page), and one under the job's band
-    # with the widths. A variant row of wfm_demod (its `builtin`) is ridden as wfm_demod is,
-    # and a rider still being created counts as attached (actions.js, on rows of its own: a
-    # variant demodulator row on the page test node would take part in its every choose).
+    # Spec 49.3, moved by the send-to-riders design: a running demodulator's menu offers, in
+    # Send to, each row that rides with its kind (modes_list's `rides`) and is not attached to
+    # it, by the row's short name. Choosing it attaches the rider (job_attach, stream and
+    # language null), drawn under its input; once it rides, Send to is gone (a demodulator has
+    # no handlers to list). A rider that is not ready is offered greyed with its reason (here
+    # modes_list's answer altered on its way to the page), and one under the job's band with
+    # the widths. A variant row of wfm_demod (its `builtin`) is ridden as wfm_demod is, a
+    # rider still being created counts as attached, and a watch's demodulator offers its
+    # riders too (actions.js, on rows of its own: a variant demodulator row on the page test
+    # node would take part in its every choose). The same table gives the other direction's
+    # cases (scenario_a_decoder_on_its_own_sends_to_its_demodulator runs it on the page).
     name = rider_name(url, secret, "rds_decode")
     assert name == "RDS", name
     reason = "rds_stage: not built on this host"
@@ -7120,16 +7154,25 @@ def scenario_a_running_wfm_demod_offers_its_riders(page, url, secret):
         select_source(page, url, secret, "rds")
         wait_on_page(page, rows, 10, "the page's modes_list answered")
         rides = page.evaluate(RIDE_VARIANTS_JS)
+        fm = ["wfm_demod", "FM broadcast audio", None]
         assert rides == {
-            "variant": [["rds_decode", "Decode: RDS", None]],
+            "variant": [["rds_decode", "RDS", None]],
             "no_builtin": [],
             "created": [],
-            "stopped": [["rds_decode", "Decode: RDS", None]],
+            "stopped": [["rds_decode", "RDS", None]],
+            "owned": [["rds_decode", "RDS", None]],
+            "alone": [["other", "Other", None], fm],
+            "audio_there": [["other", "Other", None]],
+            "audio_elsewhere": [["other", "Other", None], fm],
+            "no_band": [["other", "Other", None]],
+            "attached": [],
+            "replay": [],
+            "owned_alone": [fm],
         }, rides
         menu = open_job_menu(page, demod)
-        item = menu_item(page, "ride", "#ctx-outline")
-        expect(item).to_have_attribute("data-mode", "rds_decode")
-        expect(item).to_have_text(f"Decode: {name}")
+        expect(menu.locator('.ctx-item[data-action="ride"]')).to_have_count(0)
+        item = sendto_item(page, "rds_decode")
+        expect(item).to_have_text(name)
         expect(item).to_have_attribute("aria-disabled", "true")
         expect(item).to_have_attribute("title", reason)
         close_menu(page, "#ctx-outline")
@@ -7146,19 +7189,18 @@ def scenario_a_running_wfm_demod_offers_its_riders(page, url, secret):
         job_row(page, narrow).locator("button.more").click()
         menu = page.locator("#ctx-outline")
         expect(menu).to_be_visible()
-        item = menu_item(page, "ride", "#ctx-outline")
+        item = sendto_item(page, "rds_decode")
         expect(item).to_have_attribute("aria-disabled", "true")
         expect(item).to_have_attribute("title", "needs 150.0 kHz, the job's band is 120.0 kHz")
         close_menu(page, "#ctx-outline")
         stop_job(url, secret, narrow)
         narrow = None
         menu = open_job_menu(page, demod)
-        nxt = menu.locator('.ctx-sub[data-group="next"]')
-        item = menu_item(page, "ride", "#ctx-outline")
-        expect(item).to_have_text(f"Decode: {name}")
+        level = first_level(page)
+        assert level.index("group:next") < level.index("send_to") < level.index("stop"), level
+        item = sendto_item(page, "rds_decode")
+        assert sendto_panel_labels(page) == [name], sendto_panel_labels(page)
         expect(item).not_to_have_attribute("aria-disabled", "true")
-        seq = nxt.evaluate(NEXT_SEQ_JS)
-        assert seq.index("ride") == seq.index("transcribe") + 1, f"Next {seq}"
         with page.expect_request(is_op("job_attach")) as req:
             item.click()
         body = json.loads(req.value.post_data)
@@ -7168,16 +7210,63 @@ def scenario_a_running_wfm_demod_offers_its_riders(page, url, secret):
         rider = wait_until(lambda: riders_on(url, secret, demod), 15,
                            "rds_decode riding on the wfm_demod")[0]["id"]
         drawn_under(page, rider, demod)
-        # It rides: the entry is gone.
+        # It rides: Send to is gone.
         menu = open_job_menu(page, demod)
         menu_item(page, "transcribe", "#ctx-outline")
-        expect(menu.locator('.ctx-item[data-action="ride"]')).to_have_count(0)
+        assert "send_to" not in first_level(page), first_level(page)
         close_menu(page, "#ctx-outline")
     finally:
         page.unroute("**/op", unready)
         for j in (narrow, demod):
             if j:
                 stop_job(url, secret, j)
+
+
+def scenario_a_decoder_on_its_own_sends_to_its_demodulator(page, url, secret):
+    # The send-to-riders design's other direction: an rds_decode job running on its own (not
+    # attached) offers, in Send to, the demodulator its row rides with (`rides.with`), by the
+    # box menu's name for it. Choosing it starts a wfm_demod on the job's source, centre and
+    # band, as the box's Listen entry would (75 kHz deviation, nothing `beside`), and the
+    # decoder runs on, on its own. With the audio running at its centre the element is gone.
+    rows = rows_answered(page)
+    select_source(page, url, secret, "rds")
+    wait_on_page(page, rows, 10, "the page's modes_list answered")
+    rds = start_job(url, secret, "rds_decode", "rds", RDS_CENTER_HZ, 200_000)
+    menu = page.locator("#ctx-outline")
+
+    def labels():
+        if "send_to" not in first_level(page):
+            return []
+        menu_click(page, "send_to", "#ctx-outline")
+        return sendto_panel_labels(page)
+
+    try:
+        job_row(page, rds).locator("button.more").click()
+        expect(menu).to_be_visible()
+        wait_until(lambda: "send_to" in first_level(page), 10, "the Send to group")
+        item = sendto_item(page, "wfm_demod")
+        expect(item).to_have_text("FM broadcast audio")
+        assert sendto_panel_labels(page)[-1] == "FM broadcast audio", sendto_panel_labels(page)
+        with page.expect_request(is_op("job_start")) as req:
+            item.click()
+        body = json.loads(req.value.post_data)
+        assert (body["kind"], body["source"], body["center_hz"], body["bandwidth_hz"],
+                body["deviation_hz"]) == ("wfm_demod", "rds", RDS_CENTER_HZ, 200_000, 75_000) \
+            and "beside" not in body and body["replace"] == [], body
+        wait_until(lambda: running_jobs(url, secret, "wfm_demod", "rds"), 15,
+                   "a running wfm_demod on rds")
+        mine = [j for j in running_jobs(url, secret, "rds_decode", "rds") if j["id"] == rds]
+        assert len(mine) == 1 and not mine[0].get("input"), mine
+        close_menu(page, "#ctx-outline")
+        job_row(page, rds).locator("button.more").click()
+        expect(menu).to_be_visible()
+        menu_item(page, "stop", "#ctx-outline")
+        assert "FM broadcast audio" not in labels(), labels()
+    finally:
+        close_menu(page, "#ctx-outline")
+        for j in running_jobs(url, secret, "wfm_demod", "rds"):
+            stop_job(url, secret, j["id"])
+        stop_job(url, secret, rds)
 
 
 def start_choose_watch(url, secret, source):

@@ -13,6 +13,7 @@ async fn open(dir: &Path) -> Node {
         source_positions: Default::default(),
         sets_dir: None,
         burst_policy: Default::default(),
+        bursts_dir: None,
         state_dir: dir.join("state"),
         ring_seconds: 1.0,
         ring_budget_bytes: 64 << 20,

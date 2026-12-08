@@ -65,7 +65,9 @@ Every command takes these global flags:
 - `--bursts-keep-mb N` (env `ZETA_BURSTS_KEEP_MB`) and `--bursts-keep-days N` (env `ZETA_BURSTS_KEEP_DAYS`): how much the burst capture store keeps. The defaults are 256 MiB and 7 days, and zero is a usage error. Expiry removes the oldest unpinned captures, until the unpinned rest fit the megabytes. Then it removes every unpinned capture written more than the days ago. A pinned capture is never expired.
   - Expiry runs when `zeta serve` opens, and after each write; a capture is spared by its own write. A one-shot expires at open only when given one of these flags while no serve owns the state directory. A plain one-shot never expires on write either. So a plain one-shot never drops what serve's policy keeps.
   - `--bursts-trial-mb N` (env `ZETA_BURSTS_TRIAL_MB`, default 64 MiB) is the separate budget of the trial slices a `choose` job records. They expire oldest first against it alone, and neither kind ever expires the other.
-  - An unreadable `bursts/index.json` is moved aside as `index.json.broken-<ulid>`, and the index rebuilt from the `.sigmf-meta` files; pins are lost. The log reads `zeta: bursts: index unreadable (<e>); moved aside`. All three flags belong to the serving node: with `--node` they are a usage error (exit 1).
+  - `--bursts-dir PATH` (env `ZETA_BURSTS_DIR`) keeps the samples of unpinned captures and trial slices in `PATH`, off the state directory's disk. Point it at a tmpfs: the node neither mounts nor sizes one, and makes a missing directory, so name the path in the unit's `RequiresMountsFor=`. It must be outside the state directory: a path inside it, however spelled, stops the start. The index and each `.sigmf-meta` stay in the state directory's `bursts/`. Each record's `store` says where its samples are: `state` or `volatile`. The two budgets above bound the unpinned captures wherever they are.
+  - A pin (`capture_pin`, or a signature's accept) moves the samples into the state directory, so the capture outlives a reboot. At start, a record whose volatile samples are gone is dropped with its meta. The log reads `zeta: bursts: <n> captures' samples were gone from the volatile directory (emptied by a reboot?); dropped`. The path is kept in `bursts/volatile-dir`, so a one-shot beside `serve` finds the samples without the flag. At start the log names the directory in use: `zeta: bursts: unpinned captures' samples are kept in <path> (--bursts-dir)`.
+  - A broken `bursts/index.json` is rebuilt from the `.sigmf-meta` files, each capture's pin read back from its meta's `zeta:pinned`. One that does not parse is moved aside as `index.json.broken-<ulid>`, logged `zeta: bursts: index unreadable (<e>); moved aside`. One that cannot be read is moved aside as `index.json.unread-<ulid>` at the first write, logged `zeta: bursts: index could not be read (<e>); rebuilt from the captures`. A capture written before the pin record rebuilds unpinned, so that open expires nothing. These four flags belong to the serving node: with `--node` they are a usage error (exit 1).
 - `--knowledge-acma URL[,reach_km=N][,propagation=PATH]` (env `ZETA_KNOWLEDGE_ACMA`): attach the ACMA licence register service, an MCP server over HTTP. `URL` is the service's `http://HOST:PORT`; a trailing `/mcp` is accepted. It becomes the `acma` knowledge provider of `knowledge_lookup` and `classify`. `reach_km=N` (a positive number) replaces the search bound's kilometres. The options come in any order, each once. It needs `station set` for distances.
   - `propagation=PATH` names a JSON file, read at start, that holds any of the propagation estimate's assumptions. They are `k_factor`, `beyond_horizon_db_per_km`, `off_beam_default_db`, `ground_wave_km`, `skywave_min_hz`, `skywave_max_hz`, `in_range_floor_dbm`, `search_margin` and `assumed_site_height_m`. The rest keep their defaults. Every register answer echoes the assumptions it used, in `assumptions`.
   - A file that cannot be read or parsed is a usage error naming the file and the field. So is one that names another field, or breaks a rule. Every number must be finite, and `k_factor` and `ground_wave_km` above 0. `beyond_horizon_db_per_km`, `off_beam_default_db` and `assumed_site_height_m` must be at least 0, and `search_margin` at least 1. `skywave_min_hz` must not be above `skywave_max_hz`.
@@ -77,12 +79,12 @@ Every command takes these global flags:
   - It prints a line for each query: `<provider>/<id>: ok <rows> rows <ms> ms`, `<provider>/<id>: fail: <reason>` or `<provider>/<id>: skipped: <reason>`. When any was skipped, it then prints `<provider>: skipped <n> of <total> queries (<q> quiet band, <d> not runnable)`. A quiet band, with no `candidates` row to take a register id from, is no failure. A skip the check cannot run fails it, such as a `candidates` row without the id column. Last comes `<provider>: answer <ms> ms of <deadline> ms`, for one whole answer.
   - A register that does not answer prints `<provider>: unreachable: <reason>` alone, and with no register it prints `no register configured`. It exits 0 only when nothing failed.
 - `--plugin KIND=PATH`: register the program at absolute `PATH` as stage kind `KIND`, lowercase and not a built-in kind. It is probed at startup. A failed probe exits 1 naming the kind and the reason; a `hello` of a protocol other than 1 or 2 is refused. A plugin runs with a cleared environment: only `PATH`, `HOME`, `LANG`, `LC_ALL`, `LC_CTYPE`, `TERM` and `PYTHONPATH` pass through. Each `ZETA_PLUGIN_ENV_<NAME>` variable reaches it as `<NAME>`; nothing else, such as `ZETA_SECRET`, does.
-- `--modes-dir PATH`: the operator's decoder mode rows, one `*.json` file each, read after the built-in ones. The default is `$XDG_CONFIG_HOME/zetasdr/modes`, else `~/.config/zetasdr/modes`; a missing directory is no error. A row with a built-in mode's `id` replaces it. A row that does not parse or validate never stops the node. `modes list` lists it `broken`, and startup reports it as `zeta: mode <id> (<file>): <field>: <error>`. A broken file that meant to replace a built-in row leaves that row in force.
+- `--modes-dir PATH`: the operator's decoder mode rows, one `*.json` file each, read after the built-in ones, at startup and at each `modes_reload`. The default is `$XDG_CONFIG_HOME/zetasdr/modes`, else `~/.config/zetasdr/modes`; a missing directory is no error. A row with a built-in mode's `id` replaces it. A row that does not parse or validate never stops the node. `modes list` lists it `broken`, and startup reports it as `zeta: mode <id> (<file>): <field>: <error>`. A broken file that meant to replace a built-in row leaves that row in force.
 - `--handlers-dir PATH`: the operator's handler files, one `*.json` file each, read after the built-in ones. The default is `$XDG_CONFIG_HOME/zetasdr/handlers`, else `~/.config/zetasdr/handlers`; a missing directory is no error. Each adds an external program as a handler of the modes it lists (`handlers/README.md`). A file with a built-in file's `id` replaces it.
   - A file, or a mode entry, that does not load never stops the node; a bad entry breaks only itself. Startup reports it as `zeta: handler <id> (<file>): <reason>`. The file's program is looked up at startup, and on a reload that reads a new or edited file. The log reads `zeta: handlers: <program>: found <path> (handler <id>)`. Or it reads `zeta: handlers: <program>: missing (<hint>; <url>) — modes: <ids>`, and the handler is then unavailable.
   - Without a `version` block, nothing is run. A file with one, `{"args": [...], "match": "<regex with one group>", "min": "<dotted>"}`, has its program run once with those arguments. The embedded `onair.json` names `onair-rx` 0.5.0 this way. The run has a cleared environment, as a plugin's, and at most 2 s and 4096 bytes of its stdout and stderr. The found line then adds `, version <v>`.
   - A program older than `min` leaves the handler unavailable: `<program> <version> is older than <min> (<hint>; <url>)`. So does a version that cannot be read: `<program>: its version could not be read (<what happened>)`. That is no answer within 2 s, a non-zero exit, or nothing matched. `zeta modes check` gives that reason as a skip.
-  - A modes reload follows an accepted or retracted signature. No operation asks for one, so restart the node after installing a program. A reload probes again only when the file changed, or its version could not be read. It also probes when the program found is another: its path, size or modified time.
+  - `modes_reload` (`zeta modes reload`) reads the rows and handler files again, and probes every program again, with no restart. So run it after installing a program. An accepted, retracted or superseded signature reloads the modes too, but probes again only a file that changed, or whose version could not be read. It also probes when the program found is another: its path, size or modified time.
 - `--sets-dir PATH`: the operator's named sets, one `*.json` file each, read after the built-in ones. The built-in sets are `airband`, `airband_vhf`, `airband_vhf_and_sos`, `ais` and `pagers_au`. The default is `$XDG_CONFIG_HOME/zetasdr/sets`, else `~/.config/zetasdr/sets`; a missing directory is no error. A set with a built-in set's `id` replaces it. A set names roles (`radios`), never sources, and never carries `source` or `replace` on a member.
   - A serving node reads the directory again whenever its files have changed. A file added, edited or removed is in force at the next `set_list`, `set_start` or `set_stop`, with no restart. A set already running keeps the jobs it started. `set_stop` stops them, whatever its file now says; the next `set_start` runs the file as it stands.
   - A set that does not parse or validate never stops the node. `zeta sets` (`set_list`) lists it `broken`. It is reported on stderr as `zeta: set <id> (<file>): <field>: <error>`, at startup and when an edit breaks it. A broken file that meant to replace a built-in set leaves that set in force.
@@ -100,12 +102,12 @@ There are two ways to run:
   - One-shot commands, read-only ones included, restore the pins and the gain of the sources they attach. So even a one-shot `source list` tunes a pinned radio. One-shot commands, like `zeta serve`, start and probe every `--plugin` program at startup. So with plugins configured, even a one-shot `source list` costs one process start per plugin.
 - `zeta serve`: resumes persisted jobs, and keeps them running until Ctrl-C.
 - Against a running node: `zeta --node URL --secret SECRET <group> <verb> ...`, or the `ZETA_NODE` and `ZETA_SECRET` variables. The operation is sent to that node over HTTP and applied there, so jobs started this way keep running. Start that node with `zeta serve --listen PORT` (binds 127.0.0.1) or `--listen ADDR:PORT` (a LAN address), and a secret.
-  - Some flags belong to the serving node, and are rejected as a usage error (exit 1). They are `--state-dir`, the `--source-*` flags, `--plugin`, `--modes-dir`, `--handlers-dir`, `--themes-dir`, `--sets-dir`, `--registers-dir`, `--run-dir`, `--knowledge-acma`, `--bursts-keep-*` and `--bursts-trial-mb`.
-  - Some belong to it too, but are ignored: `--stt-socket`, `--stt-node`, `--stt-url`, `--stt-url-model`, `--stt-url-languages` and `--soapy-in-process`. So are `ZETA_KNOWLEDGE_ACMA`, `ZETA_REGISTERS_DIR`, `ZETA_RUN_DIR`, `ZETA_BURSTS_KEEP_MB`, `ZETA_BURSTS_KEEP_DAYS`, `ZETA_BURSTS_TRIAL_MB` and `ZETA_RING_BUDGET_MB` from the environment.
+  - Some flags belong to the serving node, and are rejected as a usage error (exit 1). They are `--state-dir`, the `--source-*` flags, `--plugin`, `--modes-dir`, `--handlers-dir`, `--themes-dir`, `--sets-dir`, `--registers-dir`, `--run-dir`, `--knowledge-acma`, `--bursts-keep-*`, `--bursts-trial-mb` and `--bursts-dir`.
+  - Some belong to it too, but are ignored: `--stt-socket`, `--stt-node`, `--stt-url`, `--stt-url-model`, `--stt-url-languages` and `--soapy-in-process`. So are `ZETA_KNOWLEDGE_ACMA`, `ZETA_REGISTERS_DIR`, `ZETA_RUN_DIR`, `ZETA_BURSTS_KEEP_MB`, `ZETA_BURSTS_KEEP_DAYS`, `ZETA_BURSTS_TRIAL_MB`, `ZETA_BURSTS_DIR` and `ZETA_RING_BUDGET_MB` from the environment.
   - `zeta soapy find` always runs locally. `zeta modes check` and `zeta registers check` are refused (exit 1). `zeta handlers list` lists the serving node's handlers, from its `modes_list`. `--then-tail` is not supported with `--node` yet, a usage error (exit 1): start the job, then `stream list` and `stream tail` against the node.
   - `--max-streams N` (env `ZETA_MAX_STREAMS`, default 64) bounds the stream websockets the node holds open at once. Past that, a stream is refused `too many stream connections`. `zeta-mcp --node URL` offers the same operations as MCP tools, and `zeta ask "REQUEST"` lets a local model call them.
-- `zeta serve --listen PORT --llm-url URL --llm-model NAME` enables `POST /ask`; the other `--llm-*` flags of `zeta ask` apply too. Its body is `{"request": "TEXT", "max_turns": 8, "allow": {"stop_jobs": false, "replace": false, "delete_captures": false, "accept_signatures": false}}`, with `max_turns` 1-32, default 8. The node runs the agent against itself, so every operation it applies appears on the `ops` stream.
-  - `allow` is optional, and all false by default. Without it, the agent's `job_stop` and non-empty `replace` calls are refused as `not_allowed`. So are its `capture_delete` and `packets_delete`, and its `signature_accept`, `signature_reject`, `signature_retract` and `signature_delete`.
+- `zeta serve --listen PORT --llm-url URL --llm-model NAME` enables `POST /ask`; the other `--llm-*` flags of `zeta ask` apply too. Its body is `{"request": "TEXT", "max_turns": 8, "allow": {"stop_jobs": false, "replace": false, "delete_captures": false, "accept_signatures": false, "handler_policy": false}}`, with `max_turns` 1-32, default 8. The node runs the agent against itself, so every operation it applies appears on the `ops` stream.
+  - `allow` is optional, and all false by default. Without it, the agent's `job_stop` and non-empty `replace` calls are refused as `not_allowed`. So are its `capture_delete`, `packets_delete` and `capture_unpin`, its `signature_accept`, `signature_reject`, `signature_retract` and `signature_delete`, and its `handler_policy_set`.
   - `page_tools` is optional, false by default. The web page sends `true`, which adds the page-only `view_set` tool. The agent answers that tool itself, and the page applies it, never the node.
   - The answer is the transcript as `zeta ask` prints it: `request`, `answer`, `calls` and `turns`. It adds `allow` as the run had it, and `turn_log`: one entry per model completion, with its reasoning, content and call count. One run goes at a time: 409 while one is in progress, and 503 when serve has no `--llm-url`. A failed run is 502, with the error and the transcript so far; 504 comes after 300 s.
 - `zeta serve --listen PORT --stt-socket PATH` enables `POST /stt?lang=CODE`, with `lang` defaulting to `en`. The env is `ZETA_STT_SOCKET`, and the default is `$XDG_RUNTIME_DIR/voiced.sock` when that file exists. The body is a 16 kHz mono `audio/wav`, at most 4 MiB. The node hands it to the speech daemon at that Unix socket, and answers `{"text": "TRANSCRIPT"}`.
@@ -137,7 +139,7 @@ Every operation the node applies is appended to `ops.log` in the state directory
 
 Every `transcript` event of a `transcribe` job is appended to `transcripts.log` in the state directory, rotated at 8 MiB. A line has the job, its input, the source and the channel's centre. `zeta transcripts tail --lines N [--job ID]` prints the last N (local only).
 
-Every event of every job on a source is appended to `events.log` in the state directory, rotated at 32 MiB. That is what the source's feed carries, whether or not a page or a `stream tail` is open. It covers every decoded frame, detection and transcript, a `watch`'s and an `identify`'s own events, and an `origin_lookup`'s `origin` answer; an `fft`'s rows stay out. A line has `t_ns`, `source`, `job`, `channel`, `center_hz`, `bandwidth_hz`, `start_ns`, `end_ns` and the event itself under `event`. `zeta events tail --lines N [--job ID] [--source ID] [--protocol NAME]` prints the last N (local only). So "what did ACARS hear overnight" is `zeta events tail --protocol acars --lines 500` after the fact, and the sites lit for a job are `zeta events tail --protocol origin --job ID`.
+Every event of every job on a source is appended to `events.log` in the state directory, rotated at 32 MiB. That is what the source's feed carries, whether or not a page or a `stream tail` is open. It covers every decoded frame, detection and transcript, a `watch`'s and an `identify`'s own events, and an `origin_lookup`'s `origin` answer; an `fft`'s rows stay out. A line has `t_ns`, `source`, `job`, `channel`, `center_hz`, `bandwidth_hz`, `start_ns`, `end_ns` and the event itself under `event`. `zeta events tail --lines N [--job ID] [--source ID] [--protocol NAME] [--replay]` prints the last N (local only), without a replay's `replay: true` lines unless `--job` names the replay, `--source replay` or `--replay` is given. So "what did ACARS hear overnight" is `zeta events tail --protocol acars --lines 500` after the fact, and the sites lit for a job are `zeta events tail --protocol origin --job ID`.
 
 ## Operations
 
@@ -551,12 +553,15 @@ The watch's own events, `protocol: watch`, go on the same event stream. Each has
 - `unknown`: `features`, the layer-1 record. Report it as unknown, with them.
 - `choosing`: `signal`, `job` (the watch's own `choose`), `source` and `rows`. With `on_signal: choose`, this is a signal the choice cannot tell, whose `could_prove` rows that `choose` tries. Nothing is kept meanwhile.
 - `lost`.
+- `released`: `job`, a decoder the operator restarted under `on_restart: release` (or a job attached to it). `riders` lists the jobs attached to a released decoder, which went with it. They are the operator's now.
+- `ended`: `job` and `why`, a decoder the watch ended while it did not run.
 
 `job_context.watch` holds these:
 - `signals`, each with `tries`, `next_retry_ns` and `handled`;
 - `decoding`: `mode`, `job`, `source`, `signal`, `since_ns` and `placed`. With `on_signal: choose` it also has `attached`, a list of job ids, absent when none.
 - `choosing`: the signals its `choose` children try with nothing kept, each holding a decoder slot;
-- `current`: the identify run in progress, else `null`.
+- `current`: the identify run in progress, else `null`;
+- `ended`: the decoders the watch ended while they did not run, each `{job, why, t_ns}`, the newest 32. Their records leave the job list, so this is their trace.
 
 `detect` also honours a row's `masked` ranges: those bins take no part in a run. It keeps to the watch's own band. In a wider capture window (a pin, a shared one) the bins outside it take no part either. So a narrow watch announces only signals inside its box.
 
@@ -574,6 +579,7 @@ Tune it with `graph get`, an edit of the `detect` node's params, and `graph put`
 | `gone_ms` | 30000. |
 | `decode_on`, `prefer`, `sink`, `sondehub`, `capture` | The policy. |
 | `on_unknown` | `report`, the default, or `capture`. |
+| `on_restart` | What a `job_restart` of a decoder the watch lists does: `release`, the default, `keep` or `refuse`. |
 
 `sink` (`{kind, params}`, or a list of them) appends a node of stage `kind` with `params` to every decoder the watch keeps, fed by its events. `kind` is a stage with one `event` input and no outputs: `sink_sondehub` today. The schema's `stages` lists every stage's inputs and outputs. Each sink is its own node: its id is the kind, then `<kind>_1` and on for more of one kind. Without a sink, nothing leaves the node.
 
@@ -588,6 +594,8 @@ The identify runs and their trial jobs are the watch's: `owner` is its id in `jo
 A fault of the watch's source fails it and leaves its decoders. The source's recovery relaunches the watch, which re-adopts them. A watch still failed 10 minutes after the fault ends those it placed on other sources. One that runs ends `stopped`, with the note `watch <id> failed` in its context. One that failed too leaves the job list, and its source's recovery does not relaunch it.
 
 A `job_stop` of the failed watch ends all its decoders at once. One that runs ends `stopped`, without the note. One that failed leaves the job list. The watch itself stays `failed`, and its source's recovery relaunches it; stop it again then. A decoder that fails because its own source faults is dropped by the watch, and leaves the job list too. The watch starts one again when it next sees the signal.
+
+A `job_restart` of a decoder the watch still lists follows `on_restart`. Under `release`, the default, the decoder leaves the watch's list and is the operator's. The watch and its bound never stop it, it frees its slot, and the watch starts no second decoder on its signal. Its attached jobs go with it, and the watch ends its `choose`. Under `keep` it stays the watch's, and the bound can stop it. Under `refuse` the restart is refused.
 
 These are refused at `job_start` or `graph put`, naming the field, before anything starts or restarts:
 - an `edge_mask` outside 0..0.5;
@@ -982,6 +990,34 @@ CLI: `zeta capture delete --capture <id>`
 
 Deleting is the operator's decision. Through `ask` the run needs `allow.delete_captures` (`zeta ask --allow-delete`; on the page, `allow deletes on`). Else the call is refused as `not_allowed`: report that, do not retry. Never delete a capture the request did not name.
 
+### capture_pin
+
+Pin a stored capture: it is never expired nor deleted until `capture_unpin`, and pinning it again changes nothing. The answer is `capture_show`'s.
+
+With `--bursts-dir`, the node keeps unpinned samples in that directory. The pin moves them into the state directory first, so the capture outlives a reboot. It answers once the record says so. A failed move leaves the capture unpinned, and answers the error.
+
+- capture: string
+
+JSON: `{"op":"capture_pin","capture":"<id>"}`
+
+CLI: `zeta capture pin --capture <id>`
+
+Pin a capture the request wants kept: a signal worth replaying later, or a wide capture before it expires. Through `ask` it needs no allowance: it only keeps data. On the CLI, `zeta capture pin --capture <id>`.
+
+With `--bursts-dir`, the pin copies the samples into the state directory before it answers, so a wide capture takes a moment. A failed copy (a full disk, say) is `other`, `capture <id>: io: <error>`, and the capture stays unpinned and readable where it was. The answer's `record.store` is `state` once the samples are moved.
+
+### capture_unpin
+
+Unpin a stored capture: it expires with the rest again, under `--bursts-keep-mb` and `--bursts-keep-days`. Its samples stay where they are (the record's `store`). Unpinning an unpinned capture changes nothing. The answer is `capture_show`'s.
+
+- capture: string
+
+JSON: `{"op":"capture_unpin","capture":"<id>"}`
+
+CLI: `zeta capture unpin --capture <id>`
+
+An unpinned capture expires with the rest, so unpinning is the operator's decision, as deleting is. Through `ask` the run needs `allow.delete_captures`; else the call is refused as `not_allowed`: report that, do not retry. Never unpin a capture the request did not name. It also unpins a capture an accepted signature pinned. On the CLI, `zeta capture unpin --capture <id>`.
+
 ### packets_list
 
 The packet files that `packets` jobs wrote (`job_attach` with `kind: packets`), newest first. Each record has `id`, `job` (the decoder job captured), `source`, `center_hz`, `link_type` and `mode` (its row). It also has `access`, `created_ns`, `last_ns` (its last packet), `bytes`, `packets`, and `writing` while a job appends to it.
@@ -1191,6 +1227,8 @@ Stopped and failed jobs are kept as history, newest 50 only, and older ones are 
 
 ### job_stop
 
+Stop a job: its record is written `stopped`, and its lease and streams are released. A stop waits at most 5 s for the job's stages to end. A stage still running then is abandoned, and the job's context notes `forced: "a stage did not end within 5 s"`; the stop still succeeds.
+
 - job: string; an id from `job list`
 
 JSON: `{"op":"job_stop","job":"<id>"}`
@@ -1201,17 +1239,25 @@ Stopping a job is the operator's decision: never `job_stop` a job the request di
 
 Through `ask` any other stop needs the run to allow stops, else it is refused as `not_allowed`: report that, do not retry. A job a running controller started (its `owner`: a watch's identify run or its trial) is refused naming the owner: `job <id> is run by <kind> <owner>: stop that job`. It ends with its owner.
 
+A `forced` note in the stopped job's context means one of its stages did not end within the stop's 5 s. Report it to the operator.
+
 ### job_restart
 
 Run a stopped or failed job again under its id, from the record `job_list` keeps of it. It keeps its id, so its colour on the page, its transcripts and its Send to group carry on. It is launched as a node restart resumes a job. A handler the policy chose is chosen again, and the graph is expanded again for the capture it gets. The result is the job's id.
 
-`replace` works as on `job_start`. A held source is a `conflict` naming the holders, and an identical job already running is a `duplicate` naming it. A restart that fails changes nothing: the job stays as it ended.
+`replace` works as on `job_start`. A held source is a `conflict` naming the holders, and an identical job already running is a `duplicate` naming it. A restart that fails changes nothing: the job stays as it ended. The new run starts without the last run's `stopped_after`, `forced` and `input` notes, or the `note: "watch <id> failed"` of a failed watch's bound.
+
+A decoder a `watch` still lists, or a job attached to it, follows the watch's `on_restart`:
+- `release`, the default: the job leaves the watch's list and runs as the operator's, noted `released: {from, by: "job_restart", t_ns}`. The watch never stops it, and it no longer counts against `max_decoders`. A decoder's attached jobs go with it, noted the same, and the watch ends its `choose`. A job attached to a decoder that stays the watch's is released alone, and still ends when the watch stops that decoder.
+- `keep`: the job stays the watch's, noted `kept_by: <watch id>`. The watch can stop it.
+- `refuse`: the restart is refused.
 
 These are refused:
 - a running job, or a job a `watch` or an `identify` started;
 - a `packets` capture (attach again), a `choose`, or a replay (decode the capture again);
 - an attached job whose input is not running;
-- a `replace` on a job that holds no radio.
+- a `replace` on a job that holds no radio;
+- a job a watch lists under `on_restart: refuse`.
 
 - job: string; an id from `job list`
 - replace: array; ids from `job list` (strings), `[]` for none
@@ -1221,6 +1267,8 @@ JSON: `{"op":"job_restart","job":"<id>","replace":[]}`
 CLI: `zeta job restart --job <id>`
 
 Use it when the operator asks to run a stopped or failed job again. The job keeps its id, so its transcripts and its colour carry on. Prefer it to a fresh `job_start` of the same band. Read a failed job's reason first: a restart into the same fault fails the same way. A `conflict` or a `duplicate` leaves the job as it ended; `replace` works as on `job_start`, under the same allowance.
+
+A decoder a `watch` still lists follows the watch's `on_restart`. Under `release`, the default, the restarted job is the operator's, noted `released`: the watch never stops it, so it runs until the operator stops it. The jobs attached to a released decoder go with it, noted the same. A job attached to a decoder that stays the watch's is released alone, and still ends when the watch stops that decoder as `lost`. Under `keep` it stays the watch's, noted `kept_by`, and the watch can stop it. Under `refuse` the restart is refused as `job <id> is listed by watch <watch id> (on_restart: refuse): restart the watch, or start a new job`: report that.
 
 ### jobs_stop
 
@@ -1384,7 +1432,7 @@ The job is leaseless: it holds no lease, tunes no radio, and its record's source
 - `source`, the radio that recorded it;
 - `start_ns`, the first capture's start, and `end_ns`, the last one's end.
 
-Every decoded event (each event a decoder gives in the mode's envelope) carries `replay: <capture>`, and the recording's own times (`t_ns`). Its events go only to the `replay` feed, never to a radio's feed or `events.log`. That is the event feed of the source `replay`, a name no radio can take. The job ends `stopped` once the set has played and the decoder has drained, and never resumes.
+Every decoded event (each event a decoder gives in the mode's envelope) carries `replay: <capture>`, and the recording's own times (`t_ns`). Its events go only to the `replay` feed, never to a radio's feed. That is the event feed of the source `replay`, a name no radio can take. They are also in `events.log`, under the job's id and marked `replay: true`, with the recording's time as the line's `t_ns`. The job ends `stopped` once the set has played and the decoder has drained, and never resumes.
 
 A job attached to it (`job_attach`) is a replay too. Its `replay` is its input's, and its events go only to the `replay` feed. No transcript of it reaches `transcripts.log`, no mix reads it, and it never resumes. The result is the job's id, as `job_start` answers.
 
@@ -1773,6 +1821,20 @@ Beside `row`, the answer has its `state`, `reason`, `file`, `program`, `checked`
 
 An unknown id is an `unknown` error (`field: "id"`), listing the known ids in `known`. Take ids from `modes list`, never invent them.
 
+### modes_reload
+
+Read the mode rows and handler files again, and look up their programs again, with no restart. It reads the built-in rows, the operator's `--modes-dir` (the learned rows with it) and `--handlers-dir`, as a start does. Each program is looked up again, and each version a file names is asked again. A file that does not load is listed `broken`, as at a start, and never fails the reload. A configured directory that cannot be read loads as empty, and `report` names it first. A missing one is named only when the rows in force held a file of it.
+
+Running jobs are not touched: each keeps the graph it was started with, even on a row the reload removed. A job started after the reload reads the new rows, and so does one restarted or relaunched after it. A job whose row was removed is the exception: a restart or relaunch runs the graph it was started with, as a node start does. A program row's job then fails in its stage with `unknown mode <id>`. Named sets are not read again here.
+
+The answer lists the row ids `added`, `removed` and `changed`. `states` holds each row and handler whose state changed: `mode`, `handler` (`null` for the row as `modes_list` reports it), `was`, `now` and `reason`. A handler new to a row has `was` `null`, and one the row lost has `now` `null`. `report` holds the lines a start prints: each broken file, then each program found or missing.
+
+JSON: `{"op":"modes_reload"}`
+
+CLI: `zeta modes reload`
+
+After a program is installed, or a row or a handler file edited, call `modes_reload`, then read `modes_list`. It starts and stops nothing, so a run needs no allowance for it. Report what `states` says moved, with its reason. A `broken` row's line in `report` names the file to fix. On the CLI, `zeta modes reload`, with `--node` for a serving node; a one-shot beside a running `zeta serve` is refused.
+
 ### handler_policy_set
 
 Rank the handlers of mode `mode`, or with `mode: null` of every mode (the node-wide ranking). The ranking feeds the policy that picks a mode's handler (`modes_list`'s `handler`). Among the mode's ready handlers, the policy orders them so:
@@ -1793,7 +1855,7 @@ JSON: `{"op":"handler_policy_set","mode":"adsb_decode","order":["dump1090"]}`
 
 CLI: `zeta handlers policy set --mode adsb_decode dump1090 [HANDLER]... (no --mode: the node-wide ranking; no handlers: clears it)`
 
-The ranking is the operator's choice, as a job is. Set it only when the request asks for it. Read the ids from `modes_list`'s `handlers` first, and report the policy it leaves. It changes which handler a later start with `handler: null` runs: a set's, a watch's and an identify's decoders included. It never changes a running job's.
+The ranking is the operator's choice, as a job is. Set it only when the request asks for it. Through `ask` the run needs `allow.handler_policy` (`zeta ask --allow-handler-policy`); else the call is refused as `not_allowed`: report the ranking you would set, do not retry. Read the ids from `modes_list`'s `handlers` first, and report the policy it leaves. It changes which handler a later start with `handler: null` runs: a set's, a watch's and an identify's decoders included. It never changes a running job's.
 
 Rank such a handler (one lacking an output the row's own decoder gives) for the mode, or name it in `job_start`'s `handler`, to run it. Nothing is excluded, and it still runs when it is the only one ready. Nothing says a node-wide ranking was passed over: the result is the policy as stored. So report what a plain start runs from `modes_list`'s `handler`, not from the ranking. A capture needs no ranking: start the job with `needs: ["packet"]`.
 
@@ -2132,6 +2194,7 @@ A graph node's `kind` names one of these. Its `params` must match the listed fie
 - params.hold_ms: integer (optional, default 120000)
 - params.max_decoders: integer (optional, default 16)
 - params.modes: array or null (optional, default null)
+- params.on_restart: string (OnRestart: release|keep|refuse) (optional, default "release")
 - params.on_signal: string (OnSignal: identify|choose) (optional, default "identify")
 - params.on_unknown: string (OnUnknown: report|capture) (optional, default "report")
 - params.persist_ms: integer (optional, default 3000)
@@ -2633,7 +2696,7 @@ Never invent an id. A `job_start` kind that is neither a built-in nor a row's id
 - `zeta: handlers: <program>: found <path> (<version>)`, or
 - `zeta: handlers: <program>: missing (apt install <pkg>; <url>) — modes: <ids>`.
 
-A missing handler is not an error, and zeta never fetches or builds one. To install it, run the package command from the line, such as `apt install dump1090-fa` for dump1090. Then restart the node: the row turns `ready`. Name a program outside `PATH` with `ZETA_HANDLER_<PROGRAM>`, such as `ZETA_HANDLER_DUMP1090`; `ZETA_DUMP1090` still works. Programs run with a cleared environment, as plugins do.
+A missing handler is not an error, and zeta never fetches or builds one. To install it, run the package command from the line, such as `apt install dump1090-fa` for dump1090. After installing a program or editing a row, call `modes_reload`, then read `modes_list`: the row turns `ready` with no restart. Name a program outside `PATH` with `ZETA_HANDLER_<PROGRAM>`, such as `ZETA_HANDLER_DUMP1090`; `ZETA_DUMP1090` still works. Programs run with a cleared environment, as plugins do.
 
 A graph row can list helper programs (`decoder.handlers`): programs a stage of it needs on the host. A missing one makes the row `unavailable`, as a program row's missing program does. A helper program is not a handler of the mode (next section). The row's own decoder still runs, with the program inside one of its stages.
 
@@ -2663,7 +2726,7 @@ The synthesised captures are these:
 
 A pass is recorded (`checked` in `modes list`) for program rows, and for graph rows with helper programs. `--handler H` checks the mode's handler `H` instead of the row's own; without an `ID`, it checks every mode that has it. A handler file's result prints and records as `<id>@<H>`, its `checked` in `modes list`'s `handlers`. Some rows miss only optional helper programs: `p25_decode` and `dmr_decode` without `zeta-mbe`, `m17_decode` without `c2dec`. Such a row runs its test without them and passes, records no `checked`, and fails only with `--strict`. The check is local only: it is refused with `--node`, and while `zeta serve` owns the state directory.
 
-**Writing a row.** Put one `*.json` file in the operator directory: `--modes-dir PATH`, default `$XDG_CONFIG_HOME/zetasdr/modes`, else `~/.config/zetasdr/modes`. The node reads it at startup. A row whose `id` matches a built-in replaces it; a new `id` adds a mode. Every field is required unless the schema marks it optional, and unknown fields are rejected. The simplest row is a copy of a built-in with a changed centre:
+**Writing a row.** Put one `*.json` file in the operator directory: `--modes-dir PATH`, default `$XDG_CONFIG_HOME/zetasdr/modes`, else `~/.config/zetasdr/modes`. The node reads it at startup and at each `modes_reload`. A row whose `id` matches a built-in replaces it; a new `id` adds a mode. Every field is required unless the schema marks it optional, and unknown fields are rejected. The simplest row is a copy of a built-in with a changed centre:
 
 1. Take `zeta modes show pocsag_decode`, and keep the whole row.
 2. Give it a new `id` and `name`.
@@ -2723,10 +2786,11 @@ A mode can have several handlers, each decoding the same signal into the row's e
 - Z-Wave's packet file is link type `USER2` (149), since 148 is the node's Mode S. It needs Wireshark's DLT_USER table pointed at OnAir's Z-Wave dissector (`onair-rx --lua`). One job reads one channel for Bluetooth LE, Zigbee and Thread; a second channel is a second job. Wi-Fi and LTE need 20 MHz, and a source that holds that rate without dropping samples. Read the dropped count and `input lagged` on the node's stderr.
 - LTE's entry runs `--drop`, since it cannot keep real time without it. So a replay is read at real time, and a faster feed misses. `dvbs_ip_decode` is tried by identify, classify and a watch only when named (`identify.when_named`); started by hand, it runs anywhere. Install `onair-rx` 0.5.0, the least version `handlers/onair.json` names, before you start the node. An older wrapper is `unavailable` with `onair-rx <version> is older than 0.5.0`.
 - A job's record names what runs: `handler`, and `handler_named` (asked for, or the policy's). Its events carry `handler`. Judge what a job outputs by that handler's `outputs`, not the mode's: the mode's `outputs` are the union over its ready handlers. A handler without `audio`, such as OnAir's on DMR, P25 and M17, gives the calls as events only. They cannot be heard, and a transcriber attached to that job is refused (`job <id> has no audio stream`). To listen or transcribe, start the mode with `needs: ["audio"]` (`--needs audio`), which passes over such a handler.
-- `handler_policy_set` is the operator's standing choice, kept across restarts: set it only on their word. On the CLI it is `zeta handlers policy set --mode <mode> <id>...`; no ids clears it, and no `--mode` is the node-wide ranking. A running job keeps its handler. A restarted job whose chosen handler is no longer ready is chosen again, and its context says why.
+- `handler_policy_set` is the operator's standing choice, kept across restarts: set it only on their word. Through `ask` the run needs `allow.handler_policy` (`zeta ask --allow-handler-policy`); else the call is refused as `not_allowed`: report the ranking you would set, do not retry. On the CLI it is `zeta handlers policy set --mode <mode> <id>...`; no ids clears it, and no `--mode` is the node-wide ranking. A running job keeps its handler. A restarted job whose chosen handler is no longer ready is chosen again, and its context says why.
 - To check a decoder, or two handlers, against a stored capture instead of the air, replay it with `capture_decode`. Give `capture` (an id from `capture_list`), `kind` (a mode id from `modes_list`), `handler` (`null` for the policy's) and `packets`. On the CLI: `zeta capture decode --capture <id> --kind <mode> [--handler <id>] [--packets]`. The replay holds no lease and tunes no radio, so it never disturbs a live job. It ends `stopped`, with a note of how many events it decoded. A replay never resumes: run it again after a restart.
 - A local `zeta capture decode` waits for the replay to end, and prints its record, note included. With `--node` it answers the job at once. A replay proves nothing live: it supersedes no signature, keeps no session, tallies nothing at the station and uploads nothing. Its events carry the recording's own time in `t_ns`: read them against the stored capture's `start_ns`, not the clock. A silent replay says the decoder found nothing in that recording, not that the band is empty.
 - To compare two handlers, replay the same stored capture once per handler, and read each job's events. To get a packet file of a replay, ask with `packets: true` (`--packets`). That packet file starts before the first sample, whereas a `job_attach` of `packets` to a running replay misses what was already decoded. The handler must output `packet`; a mode with none is refused.
+- A program that reads its input too slowly loses frames, and the job says so. `job_context.input` holds `skipped_frames`, `skipped_ms` (the time those frames spanned) and `last_skip_ns`, counted for the run and noted once a second. A job that lost nothing has no `input`. A wide band, such as a DVB-S one, loses frames sooner: read this before you blame the signal for a decoder that goes quiet. A `job_restart` starts the count again.
 - A row's `decoder.handlers` are helper programs, not handlers. They are programs one stage of the row's own decoder needs, such as `zeta-mbe` for DMR and P25 voice. They do not appear in `handlers`.
 
 ### Frame rows and signatures
@@ -2762,6 +2826,8 @@ With one radio, pin or start the watch on the band, and let the decoder share th
 2. Call `stream list`, then `stream tail` the watch's event stream. A `signal` event (`state` `new` or `gone`, `center_hz`, `bandwidth_hz`, `snr_db`) says something appeared. The watch's own events follow it: `identifying`, then `decoding` (`mode`, `job`, `placed`), or `unknown` with the layer-1 `features`. Report an `unknown` as unknown, with those features. The watch tries the signal again after a minute, three times at most.
 3. Read `job context --job WATCH`. It holds `watch.signals`, `watch.decoding` (the kept decoder's `mode`, `job`, `source`, `since_ns`) and `watch.current` (the identify run in progress). The decoder is an ordinary job in `job list`; its events carry `id`, `position` and `summary`. The watch owns its own identify runs (`owner` in `job list`), and they leave no history.
 4. `job stop` on the watch stops its identify run and every decoder it keeps. The watch itself stops a decoder whose signal is `gone` and silent for 120 s, such as a landed sonde.
+
+A decoder the watch listed and the operator restarts with `job restart` is the operator's until they stop it, under the watch's default `on_restart: release`. For a signal that comes and goes, that is how a decoder is parked on it; a watch would stop it as `lost` between bursts.
 
 The detector counts a bin occupied when it stands `threshold_db` (6) over the row's median bin, not its floor. It counts a run as a signal only when its energy reaches `energy_db` (30). The energy is the sum over the run's bins of dB over that median. A synthesised RS41 at 6 dB channel SNR clears both. On a noisy receiver, raise `energy_db` before `threshold_db`, with `graph put` on the `detect` node.
 
@@ -2997,7 +3063,7 @@ Every transcript event of an attached job is also written to the node's `transcr
 
 ### Reading past events
 
-Every event of every job on a source is also written to the node's `events.log`. That is every decoded frame, detection or transcript the source's feed carried, whether or not a page or a `stream tail` was open. `zeta events tail --lines N [--job ID] [--source ID] [--protocol NAME]` reads the last lines: default 50, one JSON line each. A line holds `t_ns`, `source`, `job`, `channel`, `center_hz`, `bandwidth_hz`, `start_ns`, `end_ns` and the event under `event`. So "what did ACARS hear overnight" is `zeta events tail --protocol acars --lines 500` after the fact. "Which aircraft were up on 131.450" is the same, filtered by `--job`.
+Every event of every job on a source is also written to the node's `events.log`. That is every decoded frame, detection or transcript the source's feed carried, whether or not a page or a `stream tail` was open. `zeta events tail --lines N [--job ID] [--source ID] [--protocol NAME] [--replay]` reads the last lines: default 50, one JSON line each. A line holds `t_ns`, `source`, `job`, `channel`, `center_hz`, `bandwidth_hz`, `start_ns`, `end_ns` and the event under `event`. So "what did ACARS hear overnight" is `zeta events tail --protocol acars --lines 500` after the fact. "Which aircraft were up on 131.450" is the same, filtered by `--job`. A replay's events are marked `replay: true` and shown only for `--job` of the replay, `--source replay` or `--replay`.
 
 It reads the state directory, so it does not work with `--node`. The log holds the last 32 MiB plus one rotated file; a job's events before that are gone.
 
@@ -3066,6 +3132,8 @@ A set file never names a source. The operator's own sets (`--sets-dir`) are refu
 
 A `job_start` member of a row with several voices (`dmr_decode`) can carry `audio_policy`, as `job_start` takes it; absent, it is `first_active`. Its job's record keeps it. On a job kind with one voice, the set is broken at load (`members[<i>].audio_policy: <kind> has one voice`).
 
+A `plan_start` member takes `channels` or a `group` of its plan, as `plan_start` does. A file with no `group` key is as it was. Both together, or a `group` the plan lacks, break the set at load (`members[<i>].group: ...`, naming the plan's groups).
+
 A set can carry a top-level `speech_level` (`auto` or `off`). Each member whose row levels its vocoder speech starts with it, and a member of any other job kind is left alone. A member's own `speech_level` wins. On a job kind with no vocoder speech, a member's `speech_level` breaks the set at load (`members[<i>].speech_level: <kind> has no vocoder speech`). A top-level one that no member takes breaks it at load too (`speech_level`).
 
 ### Listening to many channels
@@ -3086,7 +3154,9 @@ An unfolded idle channel is not broken. `view set side both|transcript|jobs|none
 
 View settings live on the page, for the tab that asked. `radio_policy` and `radio_prefer` are the exception: they are kept in the browser for every tab. View settings are not node operations. From the page, change one with the `view_set` tool, such as `{"key": "theme", "value": "terminal"}`. Read `themes_list` first for a theme, and never invent an id. Never change a view setting with a `graph_put` or any job operation.
 
-`view_set` takes the presentation keys only: `theme`, `side`, `dock`, `main`, `map`, `pane`, `subjects`, `finished_rows_s`, `subject_dim_s`, `subject_drop_s`, `plan`, `follow`, `origin_fade_s` and `map_tiles`. `map_tiles` picks the map's tiles: `auto`, `osm`, `osm-dark`, `opentopo`, `esri-street` or `esri-imagery`. `zoom_out`, `scanner`, `auto_scan_stop` (they drive the page's scans) and `home` are the operator's to type. Any other key is refused with the list. A `view_set` takes effect only when the run's answer reaches the page: a failed run applies nothing. Without that tool (`zeta ask`, MCP), answer with the command to type, for instance `view set theme terminal`.
+`view_set` takes the presentation keys only: `theme`, `side`, `dock`, `main`, `map`, `pane`, `subjects`, `finished_rows_s`, `subject_dim_s`, `subject_drop_s`, `plan`, `follow`, `origin_fade_s`, `map_tiles`, `video`, `dir` and `time_flow`. `map_tiles` picks the map's tiles: `auto`, `osm`, `osm-dark`, `opentopo`, `esri-street` or `esri-imagery`. `dir` takes `ltr`, `rtl` or `auto`, and `time_flow` takes `left` or `right` (the side the newest column is on).
+
+`zoom_out`, `scanner`, `auto_scan_stop` (they drive the page's scans) and `home` are the operator's to type. Any other key is refused with the list. A `view_set` takes effect only when the run's answer reaches the page: a failed run applies nothing. Without that tool (`zeta ask`, MCP), answer with the command to type, for instance `view set theme terminal`.
 
 The default radio is the one the page has focused. Its tab carries an accent dot, on the RF view and on the Map's kept tab; its hover reads `default radio for the agent (policy <p>)`. `view set radio_policy focus|focus-fallback|free-first|ask` chooses what the agent does with it (default `focus`). `view set radio_prefer none|a,b` sets the preference order for the fallback. Both are saved in the browser across tabs and restarts, and `view reset` clears them. The agent cannot set them: they are the operator's to type.
 
@@ -3295,7 +3365,7 @@ A signal nobody has named goes up a ladder. Stop at the first rung that answers,
 4. Captures. A watch's explore policy, `on_unknown: capture` on its `detect` node (default `report`), writes an unknown signal's bursts to disk. It does so once per run, as a `capture` child; the count resets when the watch restarts. It publishes `capturing` and `captured`, and `job_context.watch.signals[].captures` lists the ids. By hand, `job_start` a `capture` job on the signal's measured band, or use the box menu's "Capture bursts".
 5. A signature. The node proposes one, and the operator accepts or rejects it; the last step of "Working layer 4" gives how. The operator takes a wrong accept back with `signature_retract`, which keeps the record as `retracted`. A retracted signature labels nothing more, and its `learned_` row and capture pins are undone on the running node. `signature_delete` removes a record. The ladder ends here.
 
-`capture_list` shows the store of stored captures newest first, and `capture_show` one record. `capture_classify` classifies the band a stored capture recorded, so a signal gone before anyone looked can still be asked "what is this?". `capture_delete` removes one; an agent run needs `allow.delete_captures`. The store keeps 256 MiB and 7 days by default (`--bursts-keep-mb`, `--bursts-keep-days`), and never expires pinned captures. The page's Explore tab (`view set pane explore`) lists them with What is this, Download and Delete.
+`capture_list` shows the store of stored captures newest first, and `capture_show` one record. `capture_classify` classifies the band a stored capture recorded, so a signal gone before anyone looked can still be asked "what is this?". `capture_delete` removes one; an agent run needs `allow.delete_captures`. The store keeps 256 MiB and 7 days by default (`--bursts-keep-mb`, `--bursts-keep-days`), and never expires pinned captures. `capture_pin` keeps one the request wants kept; `capture_unpin` lets it expire, and an agent run needs `allow.delete_captures` for it. The page's Explore tab (`view set pane explore`) lists them with What is this, Download and Delete.
 
 When `classify` answers `too_old`, the ring has moved on. The error carries the ring's earliest start in its detail. Call `classify` again yourself, on the latest span the ring still holds, and say so. When it answers `gap`, the span crosses a break where the source lost samples. The detail's `gap_start_ns` and `gap_end_ns` are the last sample before the break and the first after it, so call it again on either side.
 

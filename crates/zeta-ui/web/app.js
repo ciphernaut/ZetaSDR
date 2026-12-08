@@ -1207,14 +1207,16 @@ async function askAgent(text, allowOverride = null) {
     }
     const refused = (r.calls || []).filter((c) => c.result && c.result.error === "not_allowed");
     if (refused.length) {
-      // A refused `capture_delete` or `packets_delete` needs `delete_captures`, a refused
+      // A refused `capture_delete`, `packets_delete` or `capture_unpin` (an unpinned capture
+      // may expire) needs `delete_captures`, a refused
       // `signature_accept`, `signature_reject`, `signature_retract` or `signature_delete` needs
       // `accept_signatures` (the note names the verbs refused); any other refusal is a stop
       // or a replace. The retry re-sends this one request with the refused flags true on top
       // of the switches; the session stays as it was (`allow stops|deletes|signatures on`
       // are the switches).
       const isSignature = (c) => SIGNATURE_DECISIONS.includes(c.tool);
-      const isDelete = (c) => c.tool === "capture_delete" || c.tool === "packets_delete";
+      const isDelete = (c) =>
+        c.tool === "capture_delete" || c.tool === "packets_delete" || c.tool === "capture_unpin";
       const deletes = refused.some(isDelete);
       const signatures = refused.some(isSignature);
       const stopsRefused = refused.some((c) => !isDelete(c) && !isSignature(c));

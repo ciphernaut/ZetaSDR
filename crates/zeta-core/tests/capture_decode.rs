@@ -243,6 +243,31 @@ async fn a_capture_replays_into_its_mode_and_the_events_carry_the_recording() {
     until_stopped(&node, &id, Duration::from_secs(15)).await;
 }
 
+/// A capture whose samples are kept in the volatile directory (`--bursts-dir`) replays
+/// as one in the state directory does.
+#[tokio::test]
+async fn a_capture_with_volatile_samples_replays_and_decodes() {
+    let dir = tempfile::tempdir().unwrap();
+    let volatile = tempfile::tempdir().unwrap();
+    let cfg = zeta_core::node::NodeConfig {
+        bursts_dir: Some(volatile.path().to_path_buf()),
+        ..h::cfg(dir.path(), false)
+    };
+    let node = Node::open(cfg, h::stages(None), vec![h::Radio::new()])
+        .await
+        .unwrap();
+    let ids = write_aprs(&node, 1);
+    let cap = node.bursts().get(&ids[0]).unwrap();
+    assert!(cap.data_path.starts_with(volatile.path()), "{cap:?}");
+    let mut feed = replay_feed(&node);
+    let id = started(decode(&node, &ids[0], APRS, None, false).await);
+    let f = envelope(&mut feed, Duration::from_secs(15)).await;
+    let ev = event_of(&f).unwrap();
+    assert_eq!(ev["replay"], ids[0].as_str(), "{ev}");
+    assert_eq!(ev["src"], "N0CALL", "{ev}");
+    until_stopped(&node, &id, Duration::from_secs(15)).await;
+}
+
 #[tokio::test]
 async fn the_whole_set_is_replayed_whichever_capture_is_named() {
     let dir = tempfile::tempdir().unwrap();
@@ -301,7 +326,7 @@ async fn a_replay_holds_no_lease_and_tunes_nothing() {
 }
 
 #[tokio::test]
-async fn a_replay_stays_out_of_the_radios_feed_and_the_event_log() {
+async fn a_replay_stays_out_of_the_radios_feed_and_is_logged_marked_replay() {
     let dir = tempfile::tempdir().unwrap();
     let (node, _radio) = open(dir.path()).await;
     let ids = write_aprs(&node, 1);
@@ -320,14 +345,41 @@ async fn a_replay_stays_out_of_the_radios_feed_and_the_event_log() {
             Err(e) => panic!("radio feed: {e}"),
         }
     }
-    // And `events.log` (the record of what was received) has no line of it.
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    let log =
-        std::fs::read_to_string(dir.path().join("state").join("events.log")).unwrap_or_default();
-    for line in log.lines() {
-        let l: Value = serde_json::from_str(line).unwrap();
-        assert_ne!(l["job"], id.0.as_str(), "{line}");
-        assert!(l["event"].get("replay").is_none(), "{line}");
+    // `events.log` has the replay's decoded events under its job, marked `replay`, with
+    // the recording's own times; every line of the job is marked, and no other line is.
+    let path = dir.path().join("state").join("events.log");
+    let read = || -> Vec<Value> {
+        std::fs::read_to_string(&path)
+            .unwrap_or_default()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect()
+    };
+    until(
+        "the replay's decoded event is logged",
+        Duration::from_secs(10),
+        || {
+            read()
+                .iter()
+                .any(|l| l["job"] == id.0.as_str() && l["event"]["src"] == "N0CALL")
+        },
+    )
+    .await;
+    let cap = node.bursts().get(&ids[0]).unwrap();
+    for l in read() {
+        let ours = l["job"] == id.0.as_str();
+        assert_eq!(l["replay"] == true, ours, "{l}");
+        if ours {
+            assert_eq!(l["source"], REPLAY_SOURCE, "{l}");
+            assert_eq!(l["event"]["replay"], ids[0].as_str(), "{l}");
+            if l["event"]["src"] == "N0CALL" {
+                let t = l["event"]["t_ns"].as_u64().unwrap();
+                assert!((cap.start_ns..=cap.end_ns).contains(&t), "{l}");
+                assert_eq!(l["t_ns"], t, "{l}");
+            }
+        } else {
+            assert!(l.get("replay").is_none(), "{l}");
+        }
     }
 }
 

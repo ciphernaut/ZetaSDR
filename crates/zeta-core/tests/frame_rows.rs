@@ -130,6 +130,7 @@ async fn open(dir: &Path, modes_dir: &Path) -> Node {
 async fn open_over(dir: &Path, modes_dir: &Path, iq: &Path) -> Node {
     let cfg = NodeConfig {
         burst_policy: Default::default(),
+        bursts_dir: None,
         state_dir: dir.join("state"),
         ring_seconds: 4.0,
         ring_budget_bytes: 64 << 20,

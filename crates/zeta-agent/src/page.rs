@@ -28,6 +28,8 @@ pub const VIEW_KEYS: &[&str] = &[
     "origin_fade_s",
     "map_tiles",
     "video",
+    "dir",
+    "time_flow",
 ];
 
 /// What a run with page tools knows about the page it serves.

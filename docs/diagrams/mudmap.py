@@ -176,7 +176,7 @@ line([(390, 236), (480, 236)]); text(435, 229, "tools, transcript", size=9.5, an
 line([(480, 300), (390, 300)]); text(435, 315, "one tool call", size=9.5, anchor="middle")
 line([(215, 164), (215, 196)])
 box(40, 376, 640, 96, "The allowance gate (in the loop, before the node)",
-    "job_stop, jobs_stop, a non-empty replace, a widen, capture_delete, packets_delete and a signature decision come back to the model as not_allowed unless the run allows them (allow.stop_jobs / replace / delete_captures / accept_signatures; zeta ask --allow-stop / --allow-replace / --allow-delete / --allow-signatures); jobs this run started itself may be stopped. Under the focus policy a radio op off the default radio is refused too. Code enforces it, not the prompt.", size=10.2)
+    "job_stop, jobs_stop, a non-empty replace, a widen, capture_delete, packets_delete, a signature decision and handler_policy_set come back to the model as not_allowed unless the run allows them (allow.stop_jobs / replace / delete_captures / accept_signatures / handler_policy; zeta ask --allow-stop / --allow-replace / --allow-delete / --allow-signatures / --allow-handler-policy); jobs this run started itself may be stopped. Under the focus policy a radio op off the default radio is refused too. Code enforces it, not the prompt.", size=10.2)
 line([(215, 358), (215, 376)])
 
 # B

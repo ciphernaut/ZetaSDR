@@ -471,7 +471,10 @@ static PAUSES: Mutex<Vec<Pause>> = Mutex::new(Vec::new());
 /// until the second's sender is sent or dropped. A future dropped there stays dropped.
 /// The points:
 /// - `relaunch`: a relaunch in place, the old run ended and the new one not launched;
-/// - `cut_settle`: the settle of a capture move cut short, before it takes the gate.
+/// - `cut_settle`: the settle of a capture move cut short, before it takes the gate;
+/// - `move_held`: a capture move (a retune of one job, a widen or a fit) that has held a
+///   job's attached jobs, before that job's relaunch;
+/// - `watch_end`: a watch's run ended, before its exit path reads its port's fault.
 pub fn pause_at(
     point: &'static str,
 ) -> (

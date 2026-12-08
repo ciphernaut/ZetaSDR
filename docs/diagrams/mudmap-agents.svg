@@ -52,11 +52,11 @@
 <rect x="40" y="376" width="640" height="96" rx="7" fill="currentColor" fill-opacity="0.05" stroke="currentColor" stroke-width="1.2"/>
 <text x="49" y="394" font-size="12.5" font-weight="700">The allowance gate (in the loop, before the node)</text>
 <text x="49" y="411" font-size="10.2">
-<tspan x="49" dy="0">job_stop, jobs_stop, a non-empty replace, a widen, capture_delete, packets_delete and a signature decision come</tspan>
-<tspan x="49" dy="12.7">back to the model as not_allowed unless the run allows them (allow.stop_jobs / replace / delete_captures /</tspan>
-<tspan x="49" dy="12.7">accept_signatures; zeta ask --allow-stop / --allow-replace / --allow-delete / --allow-signatures); jobs this run</tspan>
-<tspan x="49" dy="12.7">started itself may be stopped. Under the focus policy a radio op off the default radio is refused too. Code</tspan>
-<tspan x="49" dy="12.7">enforces it, not the prompt.</tspan>
+<tspan x="49" dy="0">job_stop, jobs_stop, a non-empty replace, a widen, capture_delete, packets_delete, a signature decision and</tspan>
+<tspan x="49" dy="12.7">handler_policy_set come back to the model as not_allowed unless the run allows them (allow.stop_jobs / replace /</tspan>
+<tspan x="49" dy="12.7">delete_captures / accept_signatures / handler_policy; zeta ask --allow-stop / --allow-replace / --allow-delete /</tspan>
+<tspan x="49" dy="12.7">--allow-signatures / --allow-handler-policy); jobs this run started itself may be stopped. Under the focus policy a</tspan>
+<tspan x="49" dy="12.7">radio op off the default radio is refused too. Code enforces it, not the prompt.</tspan>
 </text>
 <path d="M 215 358 L 215 376" fill="none" stroke="currentColor" stroke-width="1.4" marker-end="url(#arrow)"/>
 <rect x="760" y="110" width="640" height="54" rx="7" fill="currentColor" fill-opacity="0.05" stroke="currentColor" stroke-width="1.2"/>

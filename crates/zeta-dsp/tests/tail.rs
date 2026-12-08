@@ -28,6 +28,7 @@ async fn stream_tail_returns_events_from_running_job() {
         source_positions: Default::default(),
         sets_dir: None,
         burst_policy: Default::default(),
+        bursts_dir: None,
         state_dir: dir.path().join("state"),
         ring_seconds: 1.0,
         ring_budget_bytes: u64::MAX,

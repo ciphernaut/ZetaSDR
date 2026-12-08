@@ -148,6 +148,8 @@ export const AGENT_VIEW_KEYS = [
   "origin_fade_s",
   "map_tiles",
   "video",
+  "dir",
+  "time_flow",
 ];
 
 const SOURCE_ID = /^[A-Za-z0-9_.:-]+$/;

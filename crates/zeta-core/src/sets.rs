@@ -164,6 +164,11 @@ pub enum Member {
         #[serde(deserialize_with = "crate::modes::nullable")]
         #[schemars(required, schema_with = "crate::types::nullable::<Vec<u32>>")]
         channels: Option<Vec<u32>>,
+        /// A group id of `plan` (`channel_plans`' `groups`), in place of `channels`, as
+        /// `plan_start` takes it; absent (or `null`): `channels` decides. Not with `channels`.
+        #[serde(default, deserialize_with = "crate::modes::nullable")]
+        #[schemars(schema_with = "crate::types::nullable::<String>")]
+        group: Option<String>,
         kind: JobKind,
         #[serde(deserialize_with = "crate::modes::nullable")]
         #[schemars(required, schema_with = "crate::types::nullable::<u64>")]
@@ -272,13 +277,15 @@ impl Member {
                 kind,
                 plan,
                 channels,
+                group,
                 attach,
                 speech_level,
                 ..
             } => {
-                let on = match channels {
-                    None => format!("every channel of {plan}"),
-                    Some(c) => {
+                let on = match (channels, group) {
+                    (_, Some(g)) => format!("group {g} of {plan}"),
+                    (None, None) => format!("every channel of {plan}"),
+                    (Some(c), None) => {
                         let list: Vec<String> = c.iter().map(u32::to_string).collect();
                         format!("channels {} of {plan}", list.join(", "))
                     }
@@ -498,6 +505,7 @@ fn validate_member(
         Member::PlanStart {
             plan,
             channels,
+            group,
             deviation_hz,
             sideband,
             attach,
@@ -507,7 +515,7 @@ fn validate_member(
         } => {
             crate::ops::check_plan_start_fields(
                 plan,
-                (channels.as_deref(), None),
+                (channels.as_deref(), group.as_deref()),
                 kind,
                 (*deviation_hz, *sideband),
                 (attach.as_ref(), language.as_deref()),

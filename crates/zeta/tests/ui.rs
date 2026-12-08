@@ -33,8 +33,9 @@
 //!
 //! The scenarios run in [`SHARDS`] shards at once (`ZETA_UI_SHARDS=<n>` overrides), each
 //! against its own set of those nodes and its own Chromium: ui.py's `SHARD_STARTS` cuts the
-//! scenarios into contiguous blocks. A shard still running after [`DEADLINE`] (450 s) of wall
-//! clock, or `ZETA_UI_DEADLINE_S` seconds when set, is killed and the test fails; ui.py runs
+//! scenarios into contiguous blocks. A shard still running after [`shard_deadline`] of wall
+//! clock (450 s with five shards, longer with fewer: 450 s times five over the shard count),
+//! or `ZETA_UI_DEADLINE_S` seconds when set, is killed and the test fails; ui.py runs
 //! unbuffered, so a killed shard still shows the scenarios it passed. `ZETA_UI_ONLY=a,b` runs
 //! only those scenarios, in one shard.
 //!
@@ -427,6 +428,9 @@ fn video_fixture(dir: &Path) -> PathBuf {
 /// SHARD_STARTS from a `ZETA_UI_PROFILE` run, or add a shard, before raising this. CI's hosted
 /// runner takes about 1.8 times as long per scenario (2026-11-22: shards at 426-450 s), so
 /// `ci.yml` sets its own `ZETA_UI_DEADLINE_S` instead of moving this.
+///
+/// This is the limit with [`SHARDS`] shards. With fewer shards each holds more scenarios, so
+/// the limit grows in proportion ([`shard_deadline`]).
 const DEADLINE: Duration = Duration::from_secs(450);
 
 /// The shards run at once by default (ui.py's `SHARD_STARTS` says where each begins), each
@@ -1583,12 +1587,28 @@ fn kiwi_carriers() -> String {
         .join(",")
 }
 
-/// The wall-clock limit on each shard: `ZETA_UI_DEADLINE_S`, else [`DEADLINE`].
-fn deadline() -> Duration {
+/// The limit on each shard with `shards` of them: [`DEADLINE`] times [`SHARDS`] over `shards`,
+/// and never under [`DEADLINE`].
+fn shard_deadline(shards: usize) -> Duration {
+    DEADLINE * SHARDS as u32 / shards.clamp(1, SHARDS) as u32
+}
+
+/// The wall-clock limit on each of `shards` shards: `ZETA_UI_DEADLINE_S`, else
+/// [`shard_deadline`].
+fn deadline(shards: usize) -> Duration {
     match std::env::var("ZETA_UI_DEADLINE_S") {
         Ok(s) => Duration::from_secs(s.parse().expect("ZETA_UI_DEADLINE_S is whole seconds")),
-        Err(_) => DEADLINE,
+        Err(_) => shard_deadline(shards),
     }
+}
+
+#[test]
+fn the_shard_deadline_grows_as_the_shards_get_fewer() {
+    let secs = |n| shard_deadline(n).as_secs();
+    assert_eq!(secs(5), 450);
+    assert_eq!(secs(3), 750);
+    assert_eq!(secs(1), 2250);
+    assert_eq!(secs(8), 450, "never under the five-shard limit");
 }
 
 /// How many shards run at once: `ZETA_UI_SHARDS`, else [`SHARDS`]; 1 with `ZETA_UI_ONLY`.
@@ -1610,7 +1630,7 @@ fn ui_scenarios_pass_in_headless_chromium() {
     }
     let only = std::env::var_os("ZETA_UI_ONLY");
     let shards = shard_count(only.is_some());
-    let limit = deadline();
+    let limit = deadline(shards);
     let nodes: Vec<Nodes> = (0..shards).map(|_| Nodes::start()).collect();
     let started = Instant::now();
     let runs: Vec<_> = nodes

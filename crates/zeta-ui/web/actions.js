@@ -275,16 +275,6 @@
 //                          attached one (a service with sound is offered it)
 //   transcribe Transcribe  (Next) the row's Transcribe: transcribe(job, {role}), job_attach
 //                          kind=transcribe; a running job with audio
-//   ride   Decode: <rider>  (Next, after Transcribe; the rider row's `label`, else its name)
-//                          one per modes_list row whose `rides` names the job's kind or its
-//                          row's `builtin` (rds_decode on a wfm_demod or a variant of it; no
-//                          entry is written per rider) and that is not attached to it (no record
-//                          of the row, stopped or failed aside, with the job as its `input`):
-//                          host.attachRider, job_attach
-//                          kind=<row> job=<id> language null stream null, the rider drawn under
-//                          its input in the Jobs pane; greyed with the row's reason while it is
-//                          not ready, or `needs <w> kHz, the job's band is <bw> kHz` under the
-//                          row's narrowest; a running job that is not itself attached
 //   packets Capture packets  (Next, after Transcribe) job_attach kind=packets on a running job
 //                          whose own outputs list `packet` (jobOutputs: the `outputs` of the
 //                          handler it runs, from its modes_list row's `handlers`, never the
@@ -298,12 +288,30 @@
 //                          there), else sends host.sendTo(job, handler, ["packet"]) and attaches
 //                          to the job that starts; on a replay (a record with `replay`, plan 44)
 //                          only its own handler's packets are offered: nothing starts beside it
-//   send_to  Send to ›      (its own group, between Next and Stop) opens one element per handler
-//                          of the mode that the job's group does not run (groupHandlers): a
-//                          ready one starts a sibling (job_start beside=<job>), another is
-//                          drawn disabled with its reason as the title; not offered for an
-//                          attached or owned job, a replay (no one's sibling: the node refuses
-//                          it), a mode with one handler, or nothing to list
+//   send_to  Send to ›      (its own group, between Next and Stop) opens, in this order:
+//                          one element per handler of the mode that the job's group does not
+//                          run (groupHandlers): a ready one starts a sibling (job_start
+//                          beside=<job>), another is drawn disabled with its reason as the
+//                          title; none for an owned job, a replay (no one's sibling: the node
+//                          refuses it) or a mode with one handler.
+//                          One per modes_list row whose `rides` names the job's kind or its
+//                          row's `builtin` (rds_decode on a wfm_demod or a variant of it) and
+//                          that is not attached to it (no record of the row, stopped or failed
+//                          aside, with the job as its `input`), by the row's `label`, else its
+//                          name (`RDS`): host.attachRider, job_attach kind=<row> job=<id>
+//                          language null stream null, the rider drawn under its input in the
+//                          Jobs pane; greyed, its title the row's reason while it is not
+//                          ready, or `needs <w> kHz, the job's band is <bw> kHz` under the
+//                          row's narrowest.
+//                          One per demodulator the job's own row rides with (its `rides.with`:
+//                          wfm_demod on an rds_decode job running on its own), by that
+//                          demodulator's box entry's label (`FM broadcast audio`):
+//                          host.startJob(<kind>, sel), the box entry's job_start on the job's
+//                          source, centre and band, the job itself left running; left out
+//                          while a running, unattached job of that kind sits on the job's
+//                          source at its centre, for a replay, and for a kind with no box
+//                          entry.
+//                          Not offered for an attached job, or with nothing to list
 //   Decode ›  a decoder entry whose mode has two or more ready handlers opens `<policy's pick>
 //                          (policy)` (no handler sent) then each ready handler by name
 //                          (startJob's `handler`)
@@ -512,19 +520,28 @@ function packetsEntry(c) {
   };
 }
 
-// The Send to submenu's elements for ctx `c`: every handler of the job's mode its group does not
-// run, in the mode's order; a ready one starts the sibling, another is drawn disabled with its
-// reason.
-function sendToSub(c) {
+// The Send to submenu's handler elements for ctx `c`: every handler of the job's mode its group
+// does not run, in the mode's order; a ready one starts the sibling, another is drawn disabled
+// with its reason. None for an owned job or a replay (the node refuses a sibling of either) or
+// a mode with one handler.
+function siblingsSub(c) {
   const row = rowOf(c, c.job.kind);
+  if (c.job.owner != null || c.job.replay || (row?.handlers?.length ?? 0) < 2) return [];
   const taken = groupHandlers(c.job, c.jobs, row);
-  return (row?.handlers || [])
+  return row.handlers
     .filter((h) => !taken.includes(h.id))
     .map((h) =>
       h.state === "ready"
         ? { key: h.id, label: h.name, run: (k) => k.host.sendTo(k.job, h.id) }
         : { key: h.id, label: h.name, disabled: true, title: h.reason },
     );
+}
+
+// The Send to submenu's elements for ctx `c` (a running job that is not attached): its mode's
+// other handlers (siblingsSub), the rows that ride with it (riders), then the demodulators its
+// own row rides with (ridden).
+function sendToSub(c) {
+  return [...siblingsSub(c), ...riders(c), ...ridden(c)];
 }
 
 // A job's band as usable for its next steps: a tuning with a width (a mix has none).
@@ -647,13 +664,13 @@ function chosenListenId(c) {
   return j.kind;
 }
 
-// The riders a running job's menu offers (spec 49.3): modes_list's rows whose `rides.with`
+// The riders a running job's Send to offers (spec 49.3): modes_list's rows whose `rides.with`
 // names the job's kind or the built-in kind its row runs (its `builtin`: a variant of
 // wfm_demod is ridden as wfm_demod is), not already attached to it (a record of the row whose
-// `input` is the job, in any state but stopped or failed), each `Decode: <rider name>`
-// (riderName), attached by host.attachRider; greyed with the row's reason while it is not
-// ready, or with the width when the job's band is under the row's narrowest (`min_hz`, else
-// `bandwidth_hz`: the node refuses it).
+// `input` is the job, in any state but stopped or failed), each by its name (riderName),
+// attached by host.attachRider; greyed with the row's reason while it is not ready, or with
+// the width when the job's band is under the row's narrowest (`min_hz`, else `bandwidth_hz`:
+// the node refuses it).
 function riders(c) {
   const job = c.job;
   const ended = (j) => j.state?.status === "stopped" || j.state?.status === "failed";
@@ -667,13 +684,30 @@ function riders(c) {
       const need = r.band?.min_hz ?? r.band?.bandwidth_hz;
       const narrow = Number.isFinite(need) && Number.isFinite(bw) && bw < need
         ? `needs ${khzText(need)} kHz, the job's band is ${khzText(bw)} kHz` : null;
-      return {
-        key: r.id,
-        label: `Decode: ${riderName(r)}`,
-        disabled: r.state !== "ready" ? (r.reason ?? r.state) : narrow,
-        run: (k) => k.host.attachRider(k.job, r.id),
-      };
+      const why = r.state !== "ready" ? (r.reason ?? r.state) : narrow;
+      return why != null
+        ? { key: r.id, label: riderName(r), disabled: true, title: why }
+        : { key: r.id, label: riderName(r), run: (k) => k.host.attachRider(k.job, r.id) };
     });
+}
+
+// The demodulators a job's Send to offers: each kind its own row rides with (`rides.with`)
+// that the box menu has a demodulator entry for, by that entry's label, started by
+// host.startJob as that entry starts it on the job's band (`sel`: its source, centre and
+// width), the job itself left running. None for a replay (its band is a recording's) or a job
+// with no band; a kind is left out while a running, unattached job of it sits on the job's
+// source at its centre.
+function ridden(c) {
+  const job = c.job;
+  if (job.replay || !c.sel) return [];
+  const there = (kind) => (c.jobs || []).some((j) =>
+    j.kind === kind && j.source === job.source && !j.input
+    && j.state?.status === "running" && j.tuning?.center_hz === job.tuning.center_hz);
+  const withKinds = (c.rows || []).find((r) => r.id === job.kind)?.rides?.with ?? [];
+  return withKinds
+    .map((kind) => ACTIONS.find((a) => a.group === "listen" && !a.twin && a.id === kind))
+    .filter((a) => a && !there(a.id))
+    .map((a) => ({ key: a.id, label: a.label, run: (k) => k.host.startJob(a.id, k.sel) }));
 }
 
 const start = (id) => (c) => c.host.startJob(id, c.sel);
@@ -786,11 +820,6 @@ export const ACTIONS = [
     applies: (c) => c.audio && c.running,
     run: (c) => c.transcribe(c.job, { role: c.role }),
   },
-  // The rows that ride with the job's kind and are not attached to it (riders).
-  {
-    id: "ride", group: "next", on: ["job"],
-    each: (c) => (c.running && !c.job.input ? riders(c) : []),
-  },
   // On a job: its band over the newest span of its source, which the page has only for the
   // shown source (menu.js jobCtx).
   // The node's choice for the box (menu.js Menu.pursueChoice: a transient `choose` job's
@@ -817,8 +846,7 @@ export const ACTIONS = [
   },
   {
     id: "send_to", label: "Send to", group: "sendto", on: ["job"],
-    applies: (c) => c.running && !c.job.input && c.job.owner == null && !c.job.replay
-      && (rowOf(c, c.job.kind)?.handlers?.length ?? 0) > 1,
+    applies: (c) => c.running && !c.job.input,
     sub: sendToSub,
   },
   demod("fm_demod", "NBFM audio", job("fm_demod", 5000)),

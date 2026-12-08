@@ -234,9 +234,20 @@ Nothing the node would start is hidden, but the menu reads `modes_list` to order
 | Denoise or Stereo | Where the kind takes them |
 | Mute in mix | When a mix covers the job |
 | Next | Listen and Transcribe on a job with audio, and on its band and source What is this?, for a job on the shown source, Identify, a `measure` job and Watch |
+| Send to | See below. Left out when it has nothing to list |
 | Stop | — |
 
-A decoder's or a passthrough's menu holds Next and Stop only.
+A decoder's or a passthrough's menu holds Next, Send to and Stop only.
+
+Send to lists what the job's signal can also go to. An attached job has no Send to.
+
+| Send to entry | On | Does |
+|---|---|---|
+| A handler's name | A decoder whose mode has another handler | Starts that handler beside the job, on its band (`job_start` with `beside`). |
+| A rider's name, such as RDS | A demodulator a mode rides with, such as `wfm_demod` | Attaches the rider to the job (`job_attach`). |
+| A demodulator's name, such as FM broadcast audio | A rider's job that runs on its own, such as `rds_decode` | Starts the demodulator on the job's centre and band. The job itself keeps running. |
+
+An entry that cannot run is greyed, with the reason as its title.
 
 ### Fit to signal
 

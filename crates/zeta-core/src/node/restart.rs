@@ -21,6 +21,13 @@ impl Node {
     /// naming it, then the lease (a `conflict` names the holders). An attached job is
     /// launched on its input's current streams (`InputNotRunning` while the input is
     /// not running). A launch that fails records nothing: the job stays as it ended.
+    ///
+    /// Under the gate of the job's source (an attached job's too, held over its launch),
+    /// the job's `owner` is read again and a watch that lists it applies its `on_restart`
+    /// ([`Inner::restart_policy`]); a release takes it off the list once the launch runs.
+    /// The run that ended leaves nothing on the new one: `stopped_after`, `forced`, `input`
+    /// (a handler's lost input), an old `kept_by` and a failed watch's bound's
+    /// `note: "watch <id> failed"` are cleared from its context.
     pub async fn job_restart(&self, id: &JobId, replace: &[JobId]) -> Result<(), NodeError> {
         // Under the job's restart lock, as a retune or a `graph_put` restart: one at a time.
         let _restart = self
@@ -39,11 +46,9 @@ impl Node {
             (e.record.clone(), e.ended.clone())
         };
         let refused = |why: &str| Err(NodeError::Other(format!("job {}: {why}", id.0)));
+        // Read again under the gate, with the watch's policy (`Inner::restart_policy`).
         if let Some(owner) = &rec.owner {
-            return Err(NodeError::Other(format!(
-                "job {} was started by job {}: it is that job's to start again; start a new one",
-                id.0, owner.0
-            )));
+            return Err(owned(id, owner));
         }
         if rec.kind == JobKind::Packets.name() {
             return refused("packet capture does not resume: attach again");
@@ -73,9 +78,40 @@ impl Node {
             e.restart_stopped = false;
         }
         let mut rec = rec;
+        // What the last run left on the record describes that run, and a `kept_by` the
+        // watch that kept it then: this is a new one (a watch's `on_restart` notes it
+        // again below).
+        if !rec.context.is_object() {
+            rec.context = serde_json::json!({});
+        }
+        if let Some(c) = rec.context.as_object_mut() {
+            for key in ["stopped_after", "forced", "input", "kept_by"] {
+                c.remove(key);
+            }
+            // The note a failed watch's bound leaves on a decoder it stopped; any other
+            // note is the operator's or another mechanism's, and stays.
+            if c.get("note")
+                .and_then(|n| n.as_str())
+                .is_some_and(is_bound_note)
+            {
+                c.remove("note");
+            }
+        }
         if !on_radio {
+            // A job attached to a decoder a watch lists: the policy under its source's
+            // gate, held over the launch, which takes no gate (an attached job never
+            // touches the radio).
+            let _gate = match self.port(&rec.source) {
+                Some(_) => Some(self.gate_guard(&rec.source).await),
+                None => None,
+            };
+            let released = self.inner.restart_policy(&mut rec)?;
             self.inner.rehandle(&mut rec)?;
-            return self.inner.launch(rec).await;
+            let started = self.inner.launch(rec).await;
+            if let (Ok(()), Some(r)) = (&started, &released) {
+                self.inner.unlist(r);
+            }
+            return started;
         }
         let port = self
             .port(&rec.source)
@@ -87,7 +123,14 @@ impl Node {
             true => self.gate_for_replace(&rec.source, replace).await,
             false => Some(self.gate_guard(&rec.source).await),
         };
+        // A scan without one takes the gate for the policy alone (a watch lists no scan).
+        let policy_gate = match guard {
+            Some(_) => None,
+            None => Some(self.gate_guard(&rec.source).await),
+        };
+        let mut released = None;
         let checked = (|| {
+            released = self.inner.restart_policy(&mut rec)?;
             self.inner.rehandle(&mut rec)?;
             if !rec.elastic
                 && let Some(kind) = self.inner.expandable_kind(&rec.kind)
@@ -115,6 +158,7 @@ impl Node {
             }
             Ok(())
         })();
+        drop(policy_gate);
         let (started, after) = match checked {
             Err(e) => (Err(e), AfterGate::Nothing),
             Ok(()) if scan => {
@@ -132,6 +176,11 @@ impl Node {
                 g => self.inner.launch_gated(rec, g).await,
             },
         };
+        // Off the watch's list once the launch ran, still under the gate: a launch that
+        // fails records nothing, and the job stays as it ended, listed.
+        if let (Ok(()), Some(r)) = (&started, &released) {
+            self.inner.unlist(r);
+        }
         drop(guard);
         self.inner.after_gate(after).await;
         if started.is_err() && !replace.is_empty() {
@@ -139,4 +188,20 @@ impl Node {
         }
         started
     }
+}
+
+/// The refusal of a restart of `id`, a job the controller `owner` started.
+pub(super) fn owned(id: &JobId, owner: &JobId) -> NodeError {
+    NodeError::Other(format!(
+        "job {} was started by job {}: it is that job's to start again; start a new one",
+        id.0, owner.0
+    ))
+}
+
+/// Whether `note` is the one a failed watch's bound leaves on a decoder it stopped:
+/// `watch <id> failed`, the id one word.
+fn is_bound_note(note: &str) -> bool {
+    note.strip_prefix("watch ")
+        .and_then(|n| n.strip_suffix(" failed"))
+        .is_some_and(|id| !id.is_empty() && !id.contains(char::is_whitespace))
 }

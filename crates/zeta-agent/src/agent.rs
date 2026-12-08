@@ -21,11 +21,15 @@ pub struct Allow {
     pub stop_jobs: bool,
     /// A non-empty `replace` may be sent (it stops the named jobs).
     pub replace: bool,
-    /// `capture_delete` and `packets_delete` may be applied.
+    /// `capture_delete`, `packets_delete` and `capture_unpin` (an unpinned capture may
+    /// expire) may be applied.
     pub delete_captures: bool,
     /// `signature_accept`, `signature_reject`, `signature_retract` and
     /// `signature_delete` may be applied.
     pub accept_signatures: bool,
+    /// `handler_policy_set` may be applied: the ranking decides which program decodes
+    /// every later start of a mode, node-wide. Reading the policy is always open.
+    pub handler_policy: bool,
 }
 
 /// The operations that answer a signature proposal or take an answer back: the
@@ -55,21 +59,39 @@ pub const GATED_REPLACE_OPS: &[&str] = &[
 /// `Some(error)` when `op` would stop jobs and the run is not allowed to:
 /// a `job_stop`, or a gated op with a non-empty `replace`, or a `source_ensure`
 /// with `widen` (it restarts the holders); likewise a
-/// `capture_delete` or `packets_delete` without `delete_captures`, and a signature decision
-/// ([`GATED_SIGNATURE_OPS`]) without `accept_signatures`. The executor is
+/// `capture_delete`, `packets_delete` or `capture_unpin` without `delete_captures`, and a signature decision
+/// ([`GATED_SIGNATURE_OPS`]) without `accept_signatures`, and a `handler_policy_set` without
+/// `handler_policy`. The executor is
 /// never reached; the error goes back to the model as the call's result.
 pub fn gate(op: &Value, allow: Allow) -> Option<Value> {
     // `op_from_call` always inserts `"op"`, so a value without a name never comes from a call.
     let name = op["op"].as_str()?;
-    if matches!(name, "capture_delete" | "packets_delete") {
+    // An unpinned capture may be expired: an unpin is gated as a delete.
+    if matches!(name, "capture_delete" | "packets_delete" | "capture_unpin") {
         if allow.delete_captures {
+            return None;
+        }
+        let what = if name == "capture_unpin" {
+            "unpinning captures (which lets them expire)"
+        } else {
+            "deleting captures"
+        };
+        return Some(json!({
+            "error": "not_allowed",
+            "field": "op",
+            "op": name,
+            "message": format!("{what} is not allowed in this run: report it to the operator; they unlock it by allowing capture deletes for the run"),
+        }));
+    }
+    if name == "handler_policy_set" {
+        if allow.handler_policy {
             return None;
         }
         return Some(json!({
             "error": "not_allowed",
             "field": "op",
             "op": name,
-            "message": "deleting captures is not allowed in this run: report it to the operator; they unlock it by allowing capture deletes for the run",
+            "message": "changing the handler ranking decides which program decodes every later start of a mode, node-wide, and is the operator's decision: report the ranking you would set to the operator; they unlock it by allowing handler policy for the run",
         }));
     }
     if GATED_SIGNATURE_OPS.contains(&name) {
@@ -591,6 +613,12 @@ impl<E: Executor> Agent<E> {
 mod tests {
     use super::*;
 
+    /// A modes reload starts and stops nothing, so a run with nothing allowed may call it.
+    #[test]
+    fn a_modes_reload_needs_no_allowance() {
+        assert!(gate(&json!({"op": "modes_reload"}), Allow::default()).is_none());
+    }
+
     #[test]
     fn a_widen_is_gated_as_a_replace_is() {
         let ensure = |widen: bool| {
@@ -638,6 +666,7 @@ mod tests {
                 replace: true,
                 delete_captures: true,
                 accept_signatures: false,
+                handler_policy: true,
             };
             assert!(gate(op, others).is_some());
             let allowed = Allow {

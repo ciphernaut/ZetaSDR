@@ -42,10 +42,11 @@ decoder.
 - The startup line names the version read (`found <path> (handler <id>, version <v>)`).
   `zeta modes check` prints that line, and skips a refused handler with its reason.
 - Without the block nothing is run: the program is only looked up.
-- A probe is carried over a modes reload while the program found has the same path, size and
-  modified time. So a newer one installed is probed again at the next reload.
-- No operation asks for a reload (an accepted or retracted signature brings one). So after
-  installing a program, restart the node.
+- After installing a program, or editing a handler file, run `zeta modes reload` (`modes_reload`):
+  it reads the files again and probes every program again, with no restart.
+- The reload an accepted, retracted or superseded signature brings carries a probe over while
+  the program found has the same path, size and modified time. So a newer one installed is
+  probed again at that reload too.
 
 ### `modes`
 

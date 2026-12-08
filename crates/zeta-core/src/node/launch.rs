@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use tokio::sync::OwnedMutexGuard;
 use tokio::sync::broadcast::error::{RecvError, TryRecvError};
-use tokio::task::{JoinHandle, JoinSet};
+use tokio::task::{AbortHandle, JoinHandle, JoinSet};
 use tokio::time::MissedTickBehavior;
 use tokio_util::sync::CancellationToken;
 
@@ -42,6 +42,11 @@ pub const REPLAY_DRAIN_TIMEOUT_MS: u64 = 8000;
 /// A draining job's stage tasks with the streams each outputs to.
 pub(super) type Drain = HashMap<tokio::task::Id, Vec<StreamId>>;
 
+/// A job's graph stage tasks, each with its node's kind and its abort handle: those
+/// [`supervise`] abandons when they have not ended within [`super::STOP_BOUND`] of the
+/// run's cancel.
+pub(super) type Bounded = HashMap<tokio::task::Id, (String, AbortHandle)>;
+
 /// A replay's count of the events it decoded, and the tees that count them (see
 /// [`Inner::tee_replay`]).
 #[derive(Default)]
@@ -60,16 +65,22 @@ pub(super) struct Ending {
     pub(super) watchers: Vec<JoinHandle<()>>,
     /// A replay's count of what it decoded.
     pub(super) tally: Option<ReplayTally>,
+    /// The job's graph stage tasks, bounded at its stop. A controller's task (a watch's,
+    /// an identify's) is not among them: its end stops the jobs it started, which it is
+    /// left to finish.
+    pub(super) bounded: Bounded,
 }
 
 impl Ending {
-    /// Only `streams`: a job that does not drain, watch for proposals or replay.
+    /// Only `streams`: a job that does not drain, watch for proposals or replay, and runs
+    /// no graph stage (a controller job's).
     pub(super) fn streams(streams: Vec<StreamId>) -> Self {
         Self {
             streams,
             drain: None,
             watchers: Vec::new(),
             tally: None,
+            bounded: HashMap::new(),
         }
     }
 }
@@ -431,6 +442,7 @@ impl Inner {
             .collect();
         let mut set = JoinSet::new();
         let mut drain: Drain = HashMap::new();
+        let mut bounded: Bounded = HashMap::new();
         // The proposal watchers, awaited by `supervise` before the session record.
         let mut watchers = Vec::new();
         for (n, stage) in graph.nodes.iter().zip(stages) {
@@ -513,6 +525,7 @@ impl Inner {
                 stage.run(params, inputs, ids, bus, cancel, ctx).await
             });
             drain.insert(task.id(), own);
+            bounded.insert(task.id(), (n.kind.clone(), task));
         }
         if let (Some((seed, tuning)), Some(port)) = (watch, &port) {
             // The controller reads `detect`'s events and publishes its own beside them.
@@ -561,6 +574,7 @@ impl Inner {
                 drain: drains.then_some((drain, drain_ms)),
                 watchers,
                 tally,
+                bounded,
             },
         ));
         if let Some(e) = self.jobs.lock().unwrap().get_mut(&id)
@@ -782,7 +796,8 @@ impl Inner {
 
     /// Append every event frame of `source`'s feed (every event of every job on it,
     /// as a page watching the source sees them; an `fft`'s rows stay out, as they
-    /// stay out of the feed) to `events.log`, one task per source, subscribed
+    /// stay out of the feed) to `events.log`, a replay's marked `replay` (see
+    /// [`event_line`]), one task per source, subscribed
     /// before this returns. The tee ends on the node's shutdown (draining what is
     /// buffered) or when the feed is unregistered; it keeps the feed fed whether or
     /// not a page is open. A lag is recorded once per source in `persist_errors`.
@@ -1407,6 +1422,15 @@ fn node_outputs(
 /// replay that did not fail notes in its context what it decoded (see [`replay_note`])
 /// before its record is finished.
 ///
+/// `bounded` (the job's graph stage tasks) have [`super::STOP_BOUND`] from the run's
+/// cancel (a stop, a failure, a node shutdown) to end. Those still running then are
+/// abandoned: their tasks are aborted, which drops each stage with what it holds (a
+/// child program is killed with its process group), and never waited for. The run then
+/// ends as any run does, below: its lease released, its streams unregistered, its record
+/// finished. One stderr line names the job and the abandoned stages' kinds, and a record
+/// that ends with the run notes `forced` in its context, both but at a node shutdown
+/// (whose own wait, [`super::SHUTDOWN_RUN_END_MS`], is shorter and names the job).
+///
 /// The supervisor holds the node's awaited shutdown ([`Inner::hold_shutdown`], taken
 /// here, before it is spawned) until its run-end work is done, so
 /// [`super::Node::shutdown`] waits for that work: all it does but the port's idle, which
@@ -1438,6 +1462,7 @@ async fn supervise_run(
         drain,
         watchers,
         tally,
+        mut bounded,
     }: Ending,
     hold: super::ShutdownHold,
 ) {
@@ -1450,18 +1475,68 @@ async fn supervise_run(
     let mut stage_ended = false;
     // When a draining job's first clean end gave the rest `drain_ms`.
     let mut deadline: Option<tokio::time::Instant> = None;
+    // The stop's bound: when the run's cancel gave the bounded stages still running
+    // `stop_bound` to end, whether it has passed, the stage tasks abandoned at it (left
+    // in `set`, never joined) and whether there were any.
+    let stop_bound = inner.stop_bound();
+    let mut stop_at: Option<tokio::time::Instant> = None;
+    let mut bound_passed = false;
+    let mut abandoned: HashSet<tokio::task::Id> = HashSet::new();
+    let mut forced = false;
     loop {
-        let next = match deadline.filter(|_| !token.is_cancelled()) {
-            Some(at) => match tokio::time::timeout_at(at, set.join_next_with_id()).await {
-                Ok(next) => next,
-                Err(_) => {
-                    token.cancel();
-                    continue;
+        if stop_at.is_none() && token.is_cancelled() && !bounded.is_empty() {
+            stop_at = Some(tokio::time::Instant::now() + stop_bound);
+        }
+        // All that is left was abandoned.
+        if !abandoned.is_empty() && set.len() == abandoned.len() {
+            break;
+        }
+        let draining = deadline.filter(|_| !token.is_cancelled());
+        let bound = stop_at.filter(|_| !bound_passed);
+        let now = tokio::time::Instant::now();
+        let next = tokio::select! {
+            biased;
+            next = set.join_next_with_id() => next,
+            // The drain's bound passed: the rest are cancelled.
+            _ = tokio::time::sleep_until(draining.unwrap_or(now)), if draining.is_some() => {
+                token.cancel();
+                continue;
+            }
+            // The run's cancel starts the stop's bound (above).
+            _ = token.cancelled(), if stop_at.is_none() && !bounded.is_empty() => continue,
+            _ = tokio::time::sleep_until(bound.unwrap_or(now)), if bound.is_some() => {
+                bound_passed = true;
+                if !bounded.is_empty() {
+                    let mut kinds = Vec::new();
+                    for (task, (kind, handle)) in bounded.drain() {
+                        handle.abort();
+                        abandoned.insert(task);
+                        kinds.push(kind);
+                    }
+                    kinds.sort();
+                    if !inner.shutdown.is_cancelled() {
+                        eprintln!(
+                            "zeta: job {}: abandoned {} after its cancel, its stages still running: {}",
+                            id.0,
+                            seconds(stop_bound),
+                            kinds.join(", ")
+                        );
+                    }
+                    forced = true;
                 }
-            },
-            None => set.join_next_with_id().await,
+                continue;
+            }
         };
         let Some(r) = next else { break };
+        let task = match &r {
+            Ok((task, _)) => *task,
+            Err(e) => e.id(),
+        };
+        bounded.remove(&task);
+        // An abandoned stage's end (its abort, as a rule) is no part of the run's.
+        if abandoned.remove(&task) {
+            continue;
+        }
         match r {
             Ok((_, Err(StageError::Cancelled))) => {}
             Ok((task, Ok(()))) => {
@@ -1537,6 +1612,11 @@ async fn supervise_run(
     let keep = relaunch || !ours;
     // After node shutdown the record must stay `Running` so the job resumes.
     if !inner.shutdown.is_cancelled() && !keep {
+        // A record that ends with a run whose stages were abandoned says so.
+        if forced {
+            let note = format!("a stage did not end within {}", seconds(stop_bound));
+            let _ = inner.context_merge(&id, serde_json::json!({ "forced": note }));
+        }
         let capture = inner
             .jobs
             .lock()
@@ -1631,6 +1711,11 @@ async fn supervise_run(
     {
         inner.leases.idle_if_unheld(port.as_ref()).await;
     }
+}
+
+/// `d` in seconds, as the stop's note and line give it: `5 s`, `1.5 s`.
+fn seconds(d: Duration) -> String {
+    format!("{} s", d.as_secs_f64())
 }
 
 /// The context patch a replay ends with, from its `context` and the `events` it decoded:
@@ -1880,14 +1965,24 @@ fn transcript_line(job: &serde_json::Value, frame: &Frame) -> Option<serde_json:
 /// `job`, `channel`, `start_ns`, `end_ns`), the job's `center_hz` and
 /// `bandwidth_hz` (`tuning`; `null` for a job no longer listed) and the event
 /// itself as `event` (`null` for a frame that is not an event).
+///
+/// A replay's frame (its source is [`super::REPLAY_SOURCE`]) is marked `replay: true`,
+/// and its `t_ns` is the recording's: the event's own `t_ns`, else the end of the frame's
+/// span, so the line says when the event was on the air, not when it was decoded. A live
+/// line has no `replay` key.
 fn event_line(frame: &Frame, tuning: Option<Tuning>) -> serde_json::Value {
     let prov = &frame.provenance;
     let event = match &frame.payload {
         Payload::Event(v) => v.clone(),
         _ => serde_json::Value::Null,
     };
-    serde_json::json!({
-        "t_ns": now().0,
+    let replay = prov.source.0 == super::REPLAY_SOURCE;
+    let t_ns = match replay {
+        true => event["t_ns"].as_u64().unwrap_or(prov.span.end_ns.0),
+        false => now().0,
+    };
+    let mut line = serde_json::json!({
+        "t_ns": t_ns,
         "source": prov.source.0,
         "job": prov.job.as_ref().map(|j| j.0.clone()),
         "channel": prov.channel.as_ref().map(|c| c.0.clone()),
@@ -1896,7 +1991,11 @@ fn event_line(frame: &Frame, tuning: Option<Tuning>) -> serde_json::Value {
         "start_ns": prov.span.start_ns.0,
         "end_ns": prov.span.end_ns.0,
         "event": event,
-    })
+    });
+    if replay {
+        line["replay"] = true.into();
+    }
+    line
 }
 
 /// Register a job stream; the rows of an `fft` stage are spectrum data, not events a

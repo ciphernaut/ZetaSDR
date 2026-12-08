@@ -14,7 +14,7 @@ use super::{Inner, Node, NodeError};
 use crate::job::{JobRecord, JobState};
 use crate::lease::LeaseError;
 use crate::ops::{JobKind, RETUNE_CARRIED_PARAMS};
-use crate::port::{PortError, Tuning};
+use crate::port::{Port, PortError, Tuning};
 use crate::types::{JobId, SourceId};
 
 impl Node {
@@ -27,7 +27,8 @@ impl Node {
     /// ([`Inner::relaunch_in_place`]). A graph that cannot be expanded for `want` puts
     /// the old band's lease back (best effort) and is `Expand`, the job left running as
     /// it was. Once the gate is let go, a tune relaunches the elastic jobs on the new
-    /// capture.
+    /// capture. Once the lease move has returned, the rest runs on the node's own task
+    /// ([`Inner::on_move_task`]), so a caller dropped then leaves nothing held.
     ///
     /// A job of a Send to group with another member running is moved with the whole
     /// group ([`Node::group_retune`]).
@@ -46,7 +47,7 @@ impl Node {
         }
         // The restart and its attached jobs' relaunch under the job's restart lock,
         // taken before the gate: another restart of it waits its turn.
-        let _restart = self.inner.restart_guard(id).await;
+        let restart = self.inner.restart_guard(id).await;
         let mut rec = {
             let jobs = self.inner.jobs.lock().unwrap();
             let e = jobs
@@ -71,12 +72,16 @@ impl Node {
         if !replace.is_empty() {
             self.replace_holders(&rec.source, replace, &guard).await?;
         }
-        let leases = &self.inner.leases;
         // Marked before the tune: a bank-path run fails at the new band's first block.
         let marks = self
             .inner
             .mark_for_move(&rec.source, std::slice::from_ref(id));
-        let (capture, tuned) = match leases.retune_locked(port.as_ref(), id, want, &guard).await {
+        let moved = self
+            .inner
+            .leases
+            .retune_locked(port.as_ref(), id, want, &guard)
+            .await;
+        let (capture, tuned) = match moved {
             Ok(r) => r,
             Err(e) => {
                 let (afters, released) = marks.settle(&guard).await;
@@ -85,91 +90,98 @@ impl Node {
                 // the restored one must not outlive the job.
                 self.inner.release_unless_live(id);
                 drop(guard);
-                for after in afters {
-                    self.inner.after_gate(after).await;
-                }
-                if released {
-                    self.idle_if_unheld(port.as_ref()).await;
-                }
+                let idle = released.then_some(port);
+                self.inner.after_refused(&rec.source, afters, idle).await;
                 return Err(match e {
                     LeaseError::Port(p) => NodeError::SourcePort(rec.source.clone(), p),
                     e => NodeError::Lease(e),
                 });
             }
         };
-        let bin_rate = match tuned {
-            true => {
-                let moving = (std::slice::from_ref(id), want);
-                self.inner.decide_bank(&rec.source, capture, Some(moving))
-            }
-            false => self.inner.bank_bin_rate(&rec.source, capture),
-        };
-        let graph = kind
-            .reexpand_carrying(
-                &rec.source,
-                want,
-                capture.bandwidth_hz,
-                bin_rate,
-                &rec.graph,
-                rec.start_opts(),
-                &self.inner.modes(),
-                &RETUNE_CARRIED_PARAMS,
-            )
-            .map_err(NodeError::Expand)
-            // A watch's decoder keeps its feed (`JobRecord::sinks`).
-            .and_then(|g| self.inner.sinked(g, &rec.sinks));
-        let graph = match graph {
-            Ok(g) => g,
-            Err(e) => {
-                // Best effort: the old band back, the job still running on it.
-                let back = leases
-                    .retune_locked(port.as_ref(), id, rec.tuning, &guard)
-                    .await;
-                let (afters, released) = marks.settle(&guard).await;
-                // As above: no lease outlives a run that ended meanwhile.
-                self.inner.release_unless_live(id);
-                drop(guard);
-                for after in afters {
-                    self.inner.after_gate(after).await;
-                }
-                if released {
-                    self.idle_if_unheld(port.as_ref()).await;
-                }
-                if tuned || back.is_ok_and(|(_, t)| t) {
-                    let _ = self.inner.relaunch_elastic(&rec.source, Some(id)).await;
-                }
-                return Err(e);
-            }
-        };
+        // The lease has moved (and a tune displaced the elastic jobs): the rest runs on
+        // the node's own task, which owns the gate, the marks and the restart lock.
+        let (inner, id, kind) = (self.inner.clone(), id.clone(), kind.clone());
         let source = rec.source.clone();
-        let new = JobRecord {
-            graph,
-            tuning: want,
-            capture_rate_hz: Some(capture.bandwidth_hz.0),
-            operator_graph: false,
-            ..rec
+        let rest = async move {
+            let _restart = restart;
+            let mut holds = Holds::new(&inner);
+            if tuned {
+                // The job's own launch finds its lease inside the new capture and tunes
+                // nothing, so nobody else relaunches the elastic jobs.
+                holds.displace(&rec.source, Some(&id));
+            }
+            let bin_rate = match tuned {
+                true => {
+                    let moving = (std::slice::from_ref(&id), want);
+                    inner.decide_bank(&rec.source, capture, Some(moving))
+                }
+                false => inner.bank_bin_rate(&rec.source, capture),
+            };
+            let graph = kind
+                .reexpand_carrying(
+                    &rec.source,
+                    want,
+                    capture.bandwidth_hz,
+                    bin_rate,
+                    &rec.graph,
+                    rec.start_opts(),
+                    &inner.modes(),
+                    &RETUNE_CARRIED_PARAMS,
+                )
+                .map_err(NodeError::Expand)
+                // A watch's decoder keeps its feed (`JobRecord::sinks`).
+                .and_then(|g| inner.sinked(g, &rec.sinks));
+            let graph = match graph {
+                Ok(g) => g,
+                Err(e) => {
+                    // Best effort: the old band back, the job still running on it.
+                    let back = inner
+                        .leases
+                        .retune_locked(port.as_ref(), &id, rec.tuning, &guard)
+                        .await;
+                    if back.is_ok_and(|(_, t)| t) {
+                        holds.displace(&rec.source, Some(&id));
+                    }
+                    let (afters, released) = marks.settle(&guard).await;
+                    // As above: no lease outlives a run that ended meanwhile.
+                    inner.release_unless_live(&id);
+                    drop(guard);
+                    for after in afters {
+                        inner.after_gate(after).await;
+                    }
+                    if released {
+                        inner.leases.idle_if_unheld(port.as_ref()).await;
+                    }
+                    holds.relaunch_displaced().await;
+                    return Err(e);
+                }
+            };
+            let new = JobRecord {
+                graph,
+                tuning: want,
+                capture_rate_hz: Some(capture.bandwidth_hz.0),
+                operator_graph: false,
+                ..rec
+            };
+            // Before the run stops: its attached jobs' supervisors keep them `Running`.
+            held_pause(holds.hold(&id)).await;
+            let (r, after) = inner.relaunch_in_place(new, Some(&guard)).await;
+            let (afters, released) = marks.settle(&guard).await;
+            drop(guard);
+            inner.after_gate(after).await;
+            for after in afters {
+                inner.after_gate(after).await;
+            }
+            holds.relaunch_displaced().await;
+            if r.is_err() || released {
+                // The relaunch failed or was stopped meanwhile: its lease is gone.
+                inner.leases.idle_if_unheld(port.as_ref()).await;
+            }
+            // On the input's new stream, or `failed` as `input job <id> not running`.
+            holds.relaunch_attached().await;
+            r
         };
-        // Before the run stops: its attached jobs' supervisors keep them `Running`.
-        let held = self.inner.hold_attached(id);
-        let (r, after) = self.inner.relaunch_in_place(new, Some(&guard)).await;
-        let (afters, released) = marks.settle(&guard).await;
-        drop(guard);
-        self.inner.after_gate(after).await;
-        for after in afters {
-            self.inner.after_gate(after).await;
-        }
-        // The job's own launch found its lease inside the new capture and tuned
-        // nothing, so nobody else relaunches the elastic jobs.
-        if tuned {
-            let _ = self.inner.relaunch_elastic(&source, Some(id)).await;
-        }
-        if r.is_err() || released {
-            // The relaunch failed or was stopped meanwhile: its lease is gone.
-            self.idle_if_unheld(port.as_ref()).await;
-        }
-        // On the input's new stream, or `failed` as `input job <id> not running`.
-        self.inner.relaunch_attached(held).await;
-        r
+        self.inner.on_move_task(&source, rest).await
     }
 
     /// [`Node::job_retune`] of `id`, a member of the Send to group `group` on `source`:
@@ -199,7 +211,7 @@ impl Node {
         let port = self
             .port(source)
             .ok_or_else(|| NodeError::UnknownSource(source.clone()))?;
-        let (members, _restarts, guard) = self.inner.group_restarts_then_gate(group, source).await;
+        let (members, restarts, guard) = self.inner.group_restarts_then_gate(group, source).await;
         if !members.iter().any(|r| &r.id == id) {
             // Stopped (or ended) since the op's check: say so, as that check does.
             let state = self
@@ -262,98 +274,98 @@ impl Node {
                     self.inner.release_unless_live(m);
                 }
                 drop(guard);
-                for after in afters {
-                    self.inner.after_gate(after).await;
-                }
-                if released {
-                    self.idle_if_unheld(port.as_ref()).await;
-                }
+                let idle = released.then_some(port);
+                self.inner.after_refused(source, afters, idle).await;
                 return Err(match e {
                     LeaseError::Port(p) => NodeError::SourcePort(source.clone(), p),
                     e => NodeError::Lease(e),
                 });
             }
         };
-        let bin_rate = match tuned {
-            true => self
-                .inner
-                .decide_bank(source, capture, Some((ids.as_slice(), want))),
-            false => self.inner.bank_bin_rate(source, capture),
-        };
-        let modes = self.inner.modes();
-        // The job named first, then the others oldest first (the sort is stable).
-        settled.sort_by_key(|r| &r.id != id);
-        let mut named = Ok(());
-        let mut failed = false;
-        let mut afters = Vec::new();
-        let mut held = Vec::new();
-        for rec in settled {
-            let graph = self
-                .inner
-                .expandable_kind(&rec.kind)
-                .ok_or_else(|| {
-                    NodeError::Other(format!("{} is not a kind the node expands", rec.kind))
-                })
-                .and_then(|kind| {
-                    kind.reexpand_carrying(
-                        source,
-                        want,
-                        capture.bandwidth_hz,
-                        bin_rate,
-                        &rec.graph,
-                        rec.start_opts(),
-                        &modes,
-                        &RETUNE_CARRIED_PARAMS,
-                    )
-                    .map_err(NodeError::Expand)
-                })
-                .and_then(|g| self.inner.sinked(g, &rec.sinks));
-            let member = rec.id.clone();
-            // Before the run stops: its attached jobs' supervisors keep them `Running`.
-            held.extend(self.inner.hold_attached(&member));
-            let r = match graph {
-                Ok(graph) => {
-                    let new = JobRecord {
-                        graph,
-                        tuning: want,
-                        capture_rate_hz: Some(capture.bandwidth_hz.0),
-                        operator_graph: false,
-                        ..rec
-                    };
-                    let (r, after) = self.inner.relaunch_in_place(new, Some(&guard)).await;
-                    afters.push(after);
-                    r
-                }
-                Err(e) => {
-                    // Its lease has moved with the others: it cannot run on as it was.
-                    self.inner.fail_in_place(&member, &e).await;
-                    Err(e)
-                }
-            };
-            failed |= r.is_err();
-            if &member == id {
-                named = r;
+        // The leases have moved: the rest runs on the node's own task, as for one job.
+        let (inner, id, src) = (self.inner.clone(), id.clone(), source.clone());
+        let rest = async move {
+            let (source, _restarts) = (&src, restarts);
+            let mut holds = Holds::new(&inner);
+            if tuned {
+                // The members' launches find their leases inside the new capture and
+                // tune nothing, so nobody else relaunches the elastic jobs.
+                holds.displace(source, Some(&id));
             }
-        }
-        let (more, released) = marks.settle(&guard).await;
-        afters.extend(more);
-        failed |= released;
-        drop(guard);
-        for after in afters {
-            self.inner.after_gate(after).await;
-        }
-        // The members' launches found their leases inside the new capture and tuned
-        // nothing, so nobody else relaunches the elastic jobs.
-        if tuned {
-            let _ = self.inner.relaunch_elastic(source, Some(id)).await;
-        }
-        if failed {
-            // A relaunch that failed let its lease go: perhaps the last one.
-            self.idle_if_unheld(port.as_ref()).await;
-        }
-        // On their inputs' new streams, or `failed` as `input job <id> not running`.
-        self.inner.relaunch_attached(held).await;
-        named
+            let bin_rate = match tuned {
+                true => inner.decide_bank(source, capture, Some((ids.as_slice(), want))),
+                false => inner.bank_bin_rate(source, capture),
+            };
+            let modes = inner.modes();
+            // The job named first, then the others oldest first (the sort is stable).
+            settled.sort_by_key(|r| r.id != id);
+            let mut named = Ok(());
+            let mut failed = false;
+            let mut afters = Vec::new();
+            for rec in settled {
+                let graph = inner
+                    .expandable_kind(&rec.kind)
+                    .ok_or_else(|| {
+                        NodeError::Other(format!("{} is not a kind the node expands", rec.kind))
+                    })
+                    .and_then(|kind| {
+                        kind.reexpand_carrying(
+                            source,
+                            want,
+                            capture.bandwidth_hz,
+                            bin_rate,
+                            &rec.graph,
+                            rec.start_opts(),
+                            &modes,
+                            &RETUNE_CARRIED_PARAMS,
+                        )
+                        .map_err(NodeError::Expand)
+                    })
+                    .and_then(|g| inner.sinked(g, &rec.sinks));
+                let member = rec.id.clone();
+                // Before the run stops: its attached jobs' supervisors keep them `Running`.
+                holds.hold(&member);
+                let r = match graph {
+                    Ok(graph) => {
+                        let new = JobRecord {
+                            graph,
+                            tuning: want,
+                            capture_rate_hz: Some(capture.bandwidth_hz.0),
+                            operator_graph: false,
+                            ..rec
+                        };
+                        let (r, after) = inner.relaunch_in_place(new, Some(&guard)).await;
+                        afters.push(after);
+                        r
+                    }
+                    Err(e) => {
+                        // Its lease has moved with the others: it cannot run on as it was.
+                        inner.fail_in_place(&member, &e).await;
+                        Err(e)
+                    }
+                };
+                failed |= r.is_err();
+                if member == id {
+                    named = r;
+                }
+            }
+            let (more, released) = marks.settle(&guard).await;
+            afters.extend(more);
+            failed |= released;
+            drop(guard);
+            for after in afters {
+                inner.after_gate(after).await;
+            }
+            holds.relaunch_displaced().await;
+            if failed {
+                // A relaunch that failed let its lease go: perhaps the last one.
+                inner.leases.idle_if_unheld(port.as_ref()).await;
+            }
+            // On their inputs' new streams, or `failed` as `input job <id> not running`.
+            holds.relaunch_attached().await;
+            named
+        };
+        self.inner.on_move_task(source, rest).await
     }
 }
 
@@ -420,7 +432,7 @@ impl Node {
             .ok_or_else(|| NodeError::UnknownSource(source.clone()))?;
         // The holders' restart locks (held until their attached jobs are relaunched),
         // then the gate.
-        let (_restarts, guard) = self.inner.restarts_then_gate(source).await;
+        let (restarts, guard) = self.inner.restarts_then_gate(source).await;
         let narrow = want.is_none();
         if trial.is_some_and(CancellationToken::is_cancelled) {
             return Err(NodeError::Other(format!(
@@ -516,64 +528,77 @@ impl Node {
             Err(e) => {
                 let (afters, released) = marks.settle(&guard).await;
                 drop(guard);
-                for after in afters {
-                    self.inner.after_gate(after).await;
-                }
-                let e = match e {
-                    LeaseError::Port(p) => {
-                        self.inner.note_fault_if_faulted(source);
-                        NodeError::SourcePort(source.clone(), p)
+                // What the settle left for after the gate, on the node's own task (see
+                // `Inner::after_refused`), the fault noted between as before.
+                let inner = self.inner.clone();
+                let src = source.clone();
+                let idle = (!replace.is_empty() || released).then_some(port);
+                let rest = async move {
+                    for after in afters {
+                        inner.after_gate(after).await;
                     }
-                    e => NodeError::Lease(e),
+                    let e = match e {
+                        LeaseError::Port(p) => {
+                            inner.note_fault_if_faulted(&src);
+                            NodeError::SourcePort(src, p)
+                        }
+                        e => NodeError::Lease(e),
+                    };
+                    if let Some(port) = idle {
+                        inner.leases.idle_if_unheld(port.as_ref()).await;
+                    }
+                    Err(e)
                 };
-                if !replace.is_empty() || released {
-                    self.idle_if_unheld(port.as_ref()).await;
-                }
-                return Err(e);
+                return self.inner.on_move_task(source, rest).await;
             }
         };
-        if tuned {
-            self.inner.decide_bank(source, got, None);
-        }
-        let mut afters = Vec::new();
-        let mut attached = Vec::new();
-        let mut failed = false;
-        for id in &holders {
-            // A holder that is no running job here (a band a starting set holds)
-            // has no run to restart.
-            let rec = {
-                let jobs = self.inner.jobs.lock().unwrap();
-                jobs.get(id)
-                    .filter(|e| e.cancel.is_some() && e.record.state == JobState::Running)
-                    .map(|e| e.record.clone())
-            };
-            let Some(rec) = rec else {
-                continue;
-            };
-            // Before the run stops: its attached jobs' supervisors keep them `Running`.
-            attached.extend(self.inner.hold_attached(id));
-            let (r, after) = self.inner.relaunch_in_place(rec, Some(&guard)).await;
-            failed |= r.is_err();
-            afters.push(after);
-        }
-        let (more, released) = marks.settle(&guard).await;
-        afters.extend(more);
-        failed |= released;
-        drop(guard);
-        for after in afters {
-            self.inner.after_gate(after).await;
-        }
-        if tuned {
-            // The holders' launches found their leases inside the new capture and
-            // tuned nothing, so nobody else relaunches the elastic jobs.
-            let _ = self.inner.relaunch_elastic(source, None).await;
-        }
-        if failed {
-            // A relaunch that failed let its lease go: perhaps the last one.
-            self.idle_if_unheld(port.as_ref()).await;
-        }
-        self.inner.relaunch_attached(attached).await;
-        Ok(got)
+        // The capture has moved: the rest runs on the node's own task, as a retune's.
+        let (inner, src) = (self.inner.clone(), source.clone());
+        let rest = async move {
+            let (source, _restarts) = (&src, restarts);
+            let mut holds = Holds::new(&inner);
+            if tuned {
+                // The holders' launches find their leases inside the new capture and
+                // tune nothing, so nobody else relaunches the elastic jobs.
+                holds.displace(source, None);
+                inner.decide_bank(source, got, None);
+            }
+            let mut afters = Vec::new();
+            let mut failed = false;
+            for id in &holders {
+                // A holder that is no running job here (a band a starting set holds)
+                // has no run to restart.
+                let rec = {
+                    let jobs = inner.jobs.lock().unwrap();
+                    jobs.get(id)
+                        .filter(|e| e.cancel.is_some() && e.record.state == JobState::Running)
+                        .map(|e| e.record.clone())
+                };
+                let Some(rec) = rec else {
+                    continue;
+                };
+                // Before the run stops: its attached jobs' supervisors keep them `Running`.
+                held_pause(holds.hold(id)).await;
+                let (r, after) = inner.relaunch_in_place(rec, Some(&guard)).await;
+                failed |= r.is_err();
+                afters.push(after);
+            }
+            let (more, released) = marks.settle(&guard).await;
+            afters.extend(more);
+            failed |= released;
+            drop(guard);
+            for after in afters {
+                inner.after_gate(after).await;
+            }
+            holds.relaunch_displaced().await;
+            if failed {
+                // A relaunch that failed let its lease go: perhaps the last one.
+                inner.leases.idle_if_unheld(port.as_ref()).await;
+            }
+            holds.relaunch_attached().await;
+            Ok(got)
+        };
+        self.inner.on_move_task(source, rest).await
     }
 }
 
@@ -897,8 +922,10 @@ struct Unmarked {
 }
 
 /// The holders a capture move marked ([`Inner::mark_for_move`]). Settled under the
-/// source's gate by [`MoveMarks::settle`]. Dropped unsettled (the move's future dropped:
-/// a transport's timeout, a client gone) the marks are cleared at once, and a task of
+/// source's gate by [`MoveMarks::settle`]. Dropped unsettled (the move's future dropped
+/// inside its lease move, a transport's timeout or a client gone; or the move's own task
+/// ended by a panic or the shutdown, [`Inner::on_move_task`]) the marks are cleared at
+/// once, and a task of
 /// their own relaunches the runs that failed while marked on the capture as it stands,
 /// under the gate, and ends `Failed` ("move cut short") a job whose relaunch the move or
 /// its settle had begun, so no job stays `Running` with nothing running.
@@ -1034,6 +1061,155 @@ impl Drop for MoveMarks {
             if let Some(port) = port.filter(|_| idle) {
                 inner.leases.idle_if_unheld(port.as_ref()).await;
             }
+        });
+    }
+}
+
+impl Inner {
+    /// Run `rest`, what is left of a capture move on `source` once its lease move has
+    /// returned, on a task the node owns, and wait for it. From there the move holds and
+    /// displaces jobs (attached jobs held for their input's relaunch, elastic jobs a tune
+    /// moved), and its relaunches and the release of those holds must not hang on the
+    /// caller: a caller dropped meanwhile (a transport's timeout, a client gone) leaves
+    /// the task to finish, and one that waits reads the move's result as before.
+    ///
+    /// `rest` owns what the move holds: the source's gate, the move's marks
+    /// ([`MoveMarks`]), the restart locks and the [`Holds`]. The gate is let go where
+    /// `rest` lets it go, once the marks are settled under it, and never by the caller;
+    /// if `rest` ends before that (a panic, the shutdown) the gate goes with it, the
+    /// marks settle as dropped ones do and the holds are let go by their own drop.
+    ///
+    /// The node's shutdown ends the task where it is: `rest` is dropped, what it held is
+    /// left as a shutdown leaves it for the resume, and the caller is told
+    /// `Other("the node is shutting down: ...")`. A task that panicked is `Other` too.
+    pub(super) async fn on_move_task<T: Send + 'static>(
+        self: &Arc<Self>,
+        source: &SourceId,
+        rest: impl Future<Output = Result<T, NodeError>> + Send + 'static,
+    ) -> Result<T, NodeError> {
+        let (shutdown, src) = (self.shutdown.clone(), source.clone());
+        let task = tokio::spawn(async move {
+            tokio::select! {
+                biased;
+                r = rest => r,
+                () = shutdown.cancelled() => Err(NodeError::Other(format!(
+                    "the node is shutting down: the move on source {} is left to resume",
+                    src.0
+                ))),
+            }
+        });
+        task.await.unwrap_or_else(|e| {
+            Err(NodeError::Other(format!(
+                "the move on source {} ended: {e}",
+                source.0
+            )))
+        })
+    }
+
+    /// The end of a capture move its lease move refused, once the gate is let go: what
+    /// the marks' settle left for after the gate (`afters`), then the port idled when
+    /// `idle` is given, on the node's own task ([`Inner::on_move_task`]).
+    async fn after_refused(
+        self: &Arc<Self>,
+        source: &SourceId,
+        afters: Vec<AfterGate>,
+        idle: Option<Arc<dyn Port>>,
+    ) {
+        if afters.is_empty() && idle.is_none() {
+            return;
+        }
+        let inner = self.clone();
+        let rest = async move {
+            for after in afters {
+                inner.after_gate(after).await;
+            }
+            if let Some(port) = idle {
+                inner.leases.idle_if_unheld(port.as_ref()).await;
+            }
+            Ok(())
+        };
+        let _ = self.on_move_task(source, rest).await;
+    }
+}
+
+/// The `move_held` pause point ([`crate::test_fixtures::pause_at`]) when `held`, the
+/// move having just held a job's attached jobs; nothing without `test-fixtures`.
+async fn held_pause(held: bool) {
+    #[cfg(feature = "test-fixtures")]
+    if held {
+        crate::test_fixtures::pause("move_held").await;
+    }
+    #[cfg(not(feature = "test-fixtures"))]
+    let _ = held;
+}
+
+/// What a capture move holds for after its gate: the attached jobs it held
+/// ([`Inner::hold_attached`]), each with its run, and, once a tune displaced them, the
+/// source whose elastic jobs it relaunches (but the one job named). Let go in the move's
+/// order by [`Holds::relaunch_displaced`] and [`Holds::relaunch_attached`]. Dropped
+/// before (a panic on the move's task) a task of its own relaunches what is left, the
+/// elastic jobs first; once the node's shutdown has begun nothing is done, and the
+/// records resume.
+struct Holds {
+    inner: Arc<Inner>,
+    attached: Vec<(JobId, u64)>,
+    displaced: Option<(SourceId, Option<JobId>)>,
+}
+
+impl Holds {
+    fn new(inner: &Arc<Inner>) -> Self {
+        Self {
+            inner: inner.clone(),
+            attached: Vec::new(),
+            displaced: None,
+        }
+    }
+
+    /// Hold the jobs attached to `input`; whether it has any.
+    fn hold(&mut self, input: &JobId) -> bool {
+        let held = self.inner.hold_attached(input);
+        let any = !held.is_empty();
+        self.attached.extend(held);
+        any
+    }
+
+    /// A tune displaced the elastic jobs on `source`: all but `except` are relaunched.
+    fn displace(&mut self, source: &SourceId, except: Option<&JobId>) {
+        self.displaced = Some((source.clone(), except.cloned()));
+    }
+
+    /// Relaunch the elastic jobs a tune displaced, if one did. Never under the gate.
+    async fn relaunch_displaced(&mut self) {
+        if let Some((source, except)) = self.displaced.take() {
+            let _ = self.inner.relaunch_elastic(&source, except.as_ref()).await;
+        }
+    }
+
+    /// Relaunch the attached jobs held ([`Inner::relaunch_attached`]).
+    async fn relaunch_attached(mut self) {
+        let held = std::mem::take(&mut self.attached);
+        self.inner.relaunch_attached(held).await;
+    }
+}
+
+impl Drop for Holds {
+    fn drop(&mut self) {
+        if self.attached.is_empty() && self.displaced.is_none() {
+            return;
+        }
+        if self.inner.shutdown.is_cancelled() {
+            return;
+        }
+        let Ok(rt) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let inner = self.inner.clone();
+        let (attached, displaced) = (std::mem::take(&mut self.attached), self.displaced.take());
+        rt.spawn(async move {
+            if let Some((source, except)) = displaced {
+                let _ = inner.relaunch_elastic(&source, except.as_ref()).await;
+            }
+            inner.relaunch_attached(attached).await;
         });
     }
 }
@@ -1221,13 +1397,20 @@ impl Node {
                 {
                     p.insert("bin_hz".into(), b.into());
                 }
-                let (r, after) = self.inner.relaunch_in_place(new, Some(&guard)).await;
-                drop(guard);
-                self.inner.after_gate(after).await;
-                if r.is_err() {
-                    self.idle_if_unheld(port.as_ref()).await;
-                }
-                r
+                // On the node's own task, as a retune's relaunch: a caller dropped
+                // meanwhile leaves no run ended without its relaunch, and what the launch
+                // left for after the gate is done.
+                let inner = self.inner.clone();
+                let rest = async move {
+                    let (r, after) = inner.relaunch_in_place(new, Some(&guard)).await;
+                    drop(guard);
+                    inner.after_gate(after).await;
+                    if r.is_err() {
+                        inner.leases.idle_if_unheld(port.as_ref()).await;
+                    }
+                    r
+                };
+                self.inner.on_move_task(&source, rest).await
             }
             Err(e) => Err(NodeError::Other(format!(
                 "sweep on source {}: {}",

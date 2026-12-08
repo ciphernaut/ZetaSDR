@@ -1765,7 +1765,7 @@ struct Pinned {
 
 impl Drop for Pinned {
     fn drop(&mut self) {
-        let _ = self.store.unpin(&self.id);
+        let _ = self.store.unpin_trial(&self.id);
     }
 }
 

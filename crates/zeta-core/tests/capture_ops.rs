@@ -1,12 +1,13 @@
 //! The `capture_*` ops over a node's burst store: list (narrowed by a signal band),
-//! show (with the meta), classify (the window run through the classifiers) and delete.
+//! show (with the meta), classify (the window run through the classifiers), delete, and
+//! pin and unpin (with the samples of unpinned captures kept in a volatile directory).
 
 use std::path::Path;
 
 use std::sync::Arc;
 
 use num_complex::Complex;
-use zeta_core::bursts::NewCapture;
+use zeta_core::bursts::{CaptureStore, NewCapture};
 use zeta_core::node::{Node, NodeConfig};
 use zeta_core::ops::{Op, OpError, OpResult, SignalBand};
 use zeta_core::stage::{Backend, PassthroughStage, StageRegistry};
@@ -21,10 +22,16 @@ async fn open(dir: &Path) -> Node {
 
 /// A node over `dir`'s state, its owner (`serve`) or not (a one-shot beside it).
 async fn open_as(dir: &Path, owns_state_dir: bool) -> Node {
+    open_with(dir, owns_state_dir, None).await
+}
+
+/// [`open_as`] keeping unpinned captures' samples in `bursts_dir` (`--bursts-dir`).
+async fn open_with(dir: &Path, owns_state_dir: bool, bursts_dir: Option<&Path>) -> Node {
     let cfg = NodeConfig {
         source_positions: Default::default(),
         sets_dir: None,
         burst_policy: Default::default(),
+        bursts_dir: bursts_dir.map(Path::to_path_buf),
         state_dir: dir.join("state"),
         ring_seconds: 1.0,
         ring_budget_bytes: 64 << 20,
@@ -185,6 +192,12 @@ async fn an_unknown_capture_is_unknown_naming_the_field() {
             capture: "nope".into(),
         },
         Op::CaptureDelete {
+            capture: "nope".into(),
+        },
+        Op::CapturePin {
+            capture: "nope".into(),
+        },
+        Op::CaptureUnpin {
             capture: "nope".into(),
         },
     ] {
@@ -388,4 +401,122 @@ async fn only_the_owner_unpins_a_trial_slice_at_start() {
         .find(|r| r["id"] == slice.id.as_str())
         .unwrap();
     assert_eq!(rec["pinned"], false, "{rec}");
+}
+
+/// The record `capture_pin` or `capture_unpin` answered.
+fn answered(r: Result<OpResult, OpError>) -> zeta_core::bursts::CaptureRecord {
+    match r {
+        Ok(OpResult::Capture { record, .. }) => record,
+        other => panic!("a capture: {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn capture_pin_moves_volatile_samples_into_the_state_dir_and_unpin_leaves_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let volatile = tempfile::tempdir().unwrap();
+    let node = open_with(dir.path(), true, Some(volatile.path())).await;
+    let rec = node
+        .bursts()
+        .write(new_capture(433_920_000, 10_000, 1), &tone(480))
+        .unwrap();
+    assert_eq!(rec.store, CaptureStore::Volatile);
+    assert!(rec.data_path.starts_with(volatile.path()));
+    let bursts = dir.path().join("state").join("bursts");
+    let pin = || Op::CapturePin {
+        capture: rec.id.clone(),
+    };
+    let unpin = || Op::CaptureUnpin {
+        capture: rec.id.clone(),
+    };
+    let pinned = answered(node.apply(pin()).await);
+    assert!(pinned.pinned);
+    assert_eq!(pinned.store, CaptureStore::State);
+    assert!(pinned.data_path.starts_with(&bursts), "{pinned:?}");
+    assert!(!rec.data_path.exists());
+    assert_eq!(pinned.read().unwrap().1, tone(480));
+    // Pinning it again changes nothing.
+    assert_eq!(answered(node.apply(pin()).await), pinned);
+    // An unpin leaves the samples where they are: they expire with the rest.
+    let unpinned = answered(node.apply(unpin()).await);
+    assert!(!unpinned.pinned);
+    assert_eq!(unpinned.store, CaptureStore::State);
+    assert_eq!(unpinned.data_path, pinned.data_path);
+    assert_eq!(answered(node.apply(unpin()).await), unpinned);
+    // And a capture never pinned unpins to itself.
+    let other = node
+        .bursts()
+        .write(new_capture(433_920_000, 10_000, 2), &tone(480))
+        .unwrap();
+    let same = answered(
+        node.apply(Op::CaptureUnpin {
+            capture: other.id.clone(),
+        })
+        .await,
+    );
+    assert_eq!(same, other);
+}
+
+#[tokio::test]
+async fn a_reopen_after_the_volatile_dir_is_lost_keeps_only_the_pinned_captures() {
+    let dir = tempfile::tempdir().unwrap();
+    let volatile = tempfile::tempdir().unwrap();
+    let node = open_with(dir.path(), true, Some(volatile.path())).await;
+    let kept = node
+        .bursts()
+        .write(new_capture(433_920_000, 10_000, 1), &tone(480))
+        .unwrap();
+    let lost = node
+        .bursts()
+        .write(new_capture(148_637_500, 12_500, 2), &tone(480))
+        .unwrap();
+    answered(
+        node.apply(Op::CapturePin {
+            capture: kept.id.clone(),
+        })
+        .await,
+    );
+    drop(node);
+    // A reboot empties the tmpfs.
+    std::fs::remove_dir_all(volatile.path()).unwrap();
+    let node = open_with(dir.path(), true, Some(volatile.path())).await;
+    let OpResult::Captures(all) = node.apply(Op::CaptureList { signal: None }).await.unwrap()
+    else {
+        panic!("captures")
+    };
+    assert_eq!(all.iter().map(|r| &r.id).collect::<Vec<_>>(), [&kept.id]);
+    assert!(!lost.meta_path.exists());
+    // The pinned capture still classifies from its samples in the state directory.
+    node.apply(Op::CaptureClassify {
+        capture: kept.id.clone(),
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn a_one_shot_finds_volatile_samples_without_the_flag() {
+    let dir = tempfile::tempdir().unwrap();
+    let volatile = tempfile::tempdir().unwrap();
+    let node = open_with(dir.path(), true, Some(volatile.path())).await;
+    let rec = node
+        .bursts()
+        .write(new_capture(433_920_000, 10_000, 1), &tone(480))
+        .unwrap();
+    // A one-shot beside the running node, given no `--bursts-dir`.
+    let one_shot = open_as(dir.path(), false).await;
+    let seen = one_shot.bursts().get(&rec.id).unwrap();
+    assert_eq!(seen.data_path, rec.data_path);
+    assert_eq!(seen.read().unwrap().1, tone(480));
+    // A read-only store refuses the pin, which would move serve's files.
+    assert!(
+        one_shot
+            .apply(Op::CapturePin {
+                capture: rec.id.clone()
+            })
+            .await
+            .is_err()
+    );
+    assert!(rec.data_path.is_file());
+    drop(node);
 }

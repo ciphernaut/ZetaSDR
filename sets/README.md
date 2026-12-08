@@ -63,6 +63,8 @@ A `plan_start` member:
 - `id`, `radio`, `kind`, `deviation_hz`, `sideband`: as above.
 - `plan`: a channel plan's id, from `channel_plans`.
 - `channels`: the plan's channel numbers to start, or `null` for every channel.
+- `group` (optional): a group id of the plan (`lower40_voice`), in place of `channels`. Give
+  `channels` or `group`, not both. An unknown group breaks the set, naming the plan's groups.
 - `attach`: a kind to attach to each started job (`transcribe`), or `null`.
 - `language`: the attached transcriber's language, or `null`.
 - `speech_level` (optional): as on a `job_start` member.

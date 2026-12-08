@@ -118,19 +118,24 @@ async fn main() -> ExitCode {
         job,
         source,
         protocol,
+        replay,
     }) = cli.command
     {
         return tail_log(&state_dir, "events.log", lines, |line| {
-            if job.is_none() && source.is_none() && protocol.is_none() {
-                return true;
-            }
-            serde_json::from_str::<serde_json::Value>(line).is_ok_and(|v| {
-                job.as_deref().is_none_or(|id| v["job"] == id)
-                    && source.as_deref().is_none_or(|id| v["source"] == id)
-                    && protocol
-                        .as_deref()
-                        .is_none_or(|p| v["event"]["protocol"] == p)
-            })
+            // A replay's line (`replay: true`) is shown for `--replay`, or when `--job` or
+            // `--source replay` is given: a live job's id never matches one, so it names
+            // a replay job. A line that does not parse (a torn write) is printed by a
+            // tail with no filter, as it always was, and dropped by one with any.
+            let named = job.is_some() || source.as_deref() == Some(zeta_core::node::REPLAY_SOURCE);
+            let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else {
+                return job.is_none() && source.is_none() && protocol.is_none();
+            };
+            (replay || named || v["replay"] != true)
+                && job.as_deref().is_none_or(|id| v["job"] == id)
+                && source.as_deref().is_none_or(|id| v["source"] == id)
+                && protocol
+                    .as_deref()
+                    .is_none_or(|p| v["event"]["protocol"] == p)
         });
     }
     if (cli.command.mutates()
@@ -140,8 +145,16 @@ async fn main() -> ExitCode {
         ))
         && let Some(pid) = serve_lock::owner(&state_dir)
     {
+        // A one-shot's reload would read only its own rows: the serving node's are reached
+        // through it.
+        let how = match cli.command {
+            cli::Command::Modes(cli::ModesCmd::Reload) => {
+                ": reload its modes with --node URL --secret SECRET"
+            }
+            _ => "",
+        };
         let e = OpError::Other {
-            message: format!("zeta serve (pid {pid}) owns this state dir"),
+            message: format!("zeta serve (pid {pid}) owns this state dir{how}"),
         };
         return print(serde_json::to_string_pretty(&e), 2);
     }
@@ -232,6 +245,7 @@ async fn main() -> ExitCode {
         owns_state_dir,
         cli.ring_budget_mb,
         burst_policy,
+        cli.bursts_dir.clone(),
         cli.modes_dir.clone(),
         cli.handlers_dir.clone(),
         cli.themes_dir.clone(),

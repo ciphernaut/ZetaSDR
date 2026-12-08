@@ -164,6 +164,11 @@ pub struct NodeConfig {
     /// What the burst store (`state_dir/bursts`) keeps; `BurstPolicy::default()` is
     /// 256 MiB and 7 days.
     pub burst_policy: crate::bursts::BurstPolicy,
+    /// Where the burst store keeps the samples of unpinned captures and trial slices
+    /// (`--bursts-dir`, a tmpfs, say); a pin moves them into `state_dir/bursts`. `None`
+    /// keeps them there from the start. Only the state directory's owner uses it: a
+    /// read-only open finds them through the store's `volatile-dir`.
+    pub bursts_dir: Option<PathBuf>,
     /// Where the operator said sources are (`--source-position`); a source that
     /// reports its own position (`Port::position`) overrides its entry.
     pub source_positions: BTreeMap<SourceId, SourcePosition>,
@@ -249,6 +254,12 @@ const REPLACE_RELEASE_TIMEOUT: std::time::Duration = std::time::Duration::from_s
 /// How long [`Node::shutdown`] waits, in all, for the jobs' run-end work (ms): what is
 /// still running then is abandoned.
 pub const SHUTDOWN_RUN_END_MS: u64 = 3_000;
+
+/// How long a job's graph stages have to end once its run is cancelled (a `job_stop`, a
+/// `replace`'s stop, a retune's or a restart's own stop): a stage still running then is
+/// abandoned, its task aborted, and the run ends as any run does. A node shutdown stops
+/// waiting at its own [`SHUTDOWN_RUN_END_MS`], which comes first.
+pub const STOP_BOUND: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// The run-end work still to do, each piece by its key, with the job it is for (see
 /// [`Inner::hold_shutdown`]).
@@ -721,6 +732,12 @@ struct Inner {
     /// `watch`) takes them: an owned record is dropped as soon as it ends, context and
     /// all (see [`Inner::prune_history`]).
     verdicts: Mutex<HashMap<JobId, serde_json::Value>>,
+    /// The jobs a watch took off its `job_context.watch.decoding` to end (the bound, or a
+    /// stop of the watch), by job, with the watch: still the watch's until that end is
+    /// done, so a `job_restart` meanwhile applies its `on_restart`
+    /// ([`Inner::restart_policy`]). Put in under the jobs lock, with the take; locked after
+    /// `jobs` when both are held. See `watch::Ending`.
+    ending: Arc<Mutex<HashMap<JobId, JobId>>>,
     /// What the `choose` jobs share: the trial slices' gate, the node-wide trial slots.
     choosing: choose::Choosing,
     /// How owned `capture` runs ended (`{capture, failed}`, see [`capture::capture_finished`]),
@@ -749,12 +766,41 @@ struct Inner {
     /// relaunch, by id: they hold their handlers in their groups before they run (see
     /// [`Inner::resolve_for_relaunch`]). Locked after `jobs` when both are held.
     resuming: Mutex<HashMap<JobId, JobRecord>>,
+    /// Tests only: this node's [`STOP_BOUND`] in ms, 0 for the constant
+    /// ([`Node::test_stop_bound_ms`]).
+    #[cfg(feature = "test-fixtures")]
+    stop_bound_override_ms: std::sync::atomic::AtomicU64,
 }
 
 /// A port's heal counter ([`Port::healed`]) with its source, for `recover::watch_healed`.
 type HealCounter = (SourceId, tokio::sync::watch::Receiver<u64>);
 
+#[cfg(feature = "test-fixtures")]
+impl Node {
+    /// Tests only: use `ms` for [`STOP_BOUND`] in this node's runs from now on (0 restores
+    /// the constant). The node's own, so other tests in the process keep the constant.
+    pub fn test_stop_bound_ms(&self, ms: u64) {
+        self.inner
+            .stop_bound_override_ms
+            .store(ms, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
 impl Inner {
+    /// [`STOP_BOUND`], or this node's test override.
+    pub(crate) fn stop_bound(&self) -> std::time::Duration {
+        #[cfg(feature = "test-fixtures")]
+        {
+            let v = self
+                .stop_bound_override_ms
+                .load(std::sync::atomic::Ordering::SeqCst);
+            if v > 0 {
+                return std::time::Duration::from_millis(v);
+            }
+        }
+        STOP_BOUND
+    }
+
     /// Hold the node's awaited shutdown ([`Node::shutdown`]) for run-end work of job `id`
     /// until the hold is dropped. Take it before the task doing the work is spawned, and
     /// move it into that task, so a shutdown that begins in between still waits for it.
@@ -1027,7 +1073,7 @@ impl Inner {
             // for the run that will not come, and the relaunch's lease may have tuned the
             // port after the last run idled it, with nobody holding it now.
             if let Ok(Err(NodeError::Stopped(_))) = &r {
-                self.drop_kept(id).await;
+                self.drop_kept(id, None).await;
                 if let Some(port) = port {
                     self.leases.idle_if_unheld(port.as_ref()).await;
                 }
@@ -1179,9 +1225,14 @@ impl Inner {
     /// Stop `id`, gated or not (see [`Inner::stop_gated`]). A gated stop sets a fresh
     /// token in [`JobEntry::gated_stop`] (over any earlier one) and returns it when it
     /// was this stop that ended the record (else `None`: the record was already
-    /// stopped or failed); an ungated stop returns `None`. `restart` is a restart's own
-    /// stop ([`Inner::store_graph`]); any other stop of a job mid-restart sets
-    /// [`JobEntry::restart_stopped`], so the restart's relaunch is refused.
+    /// stopped or failed); an ungated stop returns `None`. An ungated stop that is not a
+    /// restart's writes a `Failed` record `stopped`, the reason kept in its context's
+    /// `stopped_after`, so its source's heal does not relaunch it; a gated one leaves it
+    /// as it is. `restart` is a restart's own stop ([`Inner::store_graph`]); any other
+    /// stop of a job mid-restart sets [`JobEntry::restart_stopped`], so the restart's
+    /// relaunch is refused. The wait for
+    /// the run is bounded: its stages have [`STOP_BOUND`] to end before the supervisor
+    /// abandons them and ends the run (see [`launch::supervise`]).
     async fn stop_with(
         &self,
         id: &JobId,
@@ -1203,11 +1254,21 @@ impl Inner {
                 && entry.restarting
                 && entry.record.state == JobState::Stopped
                 && !entry.restart_stopped;
-            if live || cuts_restart {
-                let rec = JobRecord {
+            // The operator's stop of a failed job is a stop: written, so its source's
+            // heal does not relaunch it. The reason it failed with stays in the context.
+            let ends_failed =
+                !restart && !gated && matches!(entry.record.state, JobState::Failed { .. });
+            if live || cuts_restart || ends_failed {
+                let mut rec = JobRecord {
                     state: JobState::Stopped,
                     ..entry.record.clone()
                 };
+                if let JobState::Failed { reason } = &entry.record.state {
+                    if !rec.context.is_object() {
+                        rec.context = serde_json::json!({});
+                    }
+                    rec.context["stopped_after"] = reason.clone().into();
+                }
                 // A restart's own stop is not written: the record on disk keeps the state
                 // that resumes the job until the relaunch records it running or the
                 // restart ends without one (see `Inner::end_unlaunched_restart`), so a
@@ -2100,7 +2161,12 @@ impl Node {
         // Only the state dir's owner opens the store to write it; a one-shot beside serve
         // reads it (its index is neither rewritten nor moved aside).
         let bursts = if cfg.owns_state_dir {
-            crate::bursts::BurstStore::open(&cfg.state_dir, cfg.burst_policy).map_err(io)?
+            crate::bursts::BurstStore::open_in(
+                &cfg.state_dir,
+                cfg.bursts_dir.as_deref(),
+                cfg.burst_policy,
+            )
+            .map_err(io)?
         } else {
             crate::bursts::BurstStore::open_read_only(&cfg.state_dir, cfg.burst_policy)
         };
@@ -2201,8 +2267,9 @@ impl Node {
                 end_ns: t,
             }),
         );
-        // The replays' one feed, open before any replay starts; with no `events.log`
-        // tee, the log stays a record of what was received.
+        // The replays' one feed, open before any replay starts. Its `events.log` tee
+        // (below) writes its lines marked `replay`, which readers of the log take as not
+        // live: `events tail` leaves them out unless asked.
         bus.register_feed(&SourceId(REPLAY_SOURCE.into()));
         let mut node = Node {
             inner: Arc::new(Inner {
@@ -2271,17 +2338,21 @@ impl Node {
                 run_end_keys: std::sync::atomic::AtomicU64::new(0),
                 ops_stream,
                 verdicts: Mutex::new(HashMap::new()),
+                ending: Arc::new(Mutex::new(HashMap::new())),
                 choosing: choose::Choosing::default(),
                 captured: Mutex::new(HashMap::new()),
                 episodes: Mutex::new(HashMap::new()),
                 restarts: Mutex::new(HashMap::new()),
                 unwatched_heals: Mutex::new(Some(Vec::new())),
                 resuming: Mutex::new(HashMap::new()),
+                #[cfg(feature = "test-fixtures")]
+                stop_bound_override_ms: std::sync::atomic::AtomicU64::new(0),
             }),
             load_errors,
             job_load_errors,
             owner: true,
         };
+        node.inner.tee_events(&SourceId(REPLAY_SOURCE.into()));
         for port in ports {
             node.add_port(port)?;
         }
@@ -2669,7 +2740,10 @@ impl Node {
     /// expanded to. The host probe ([`Node::set_host_probe`]) is told, so trials of
     /// picture rows that changed run again in the background. The broken rows' and handler
     /// files' startup lines ([`ModeRegistry::startup_lines`]), then those probes' report
-    /// lines, for the caller to show.
+    /// lines, for the caller to show. A row new or edited since is not looked up here (a
+    /// graph row whose handler is missing then fails inside its stage, not at
+    /// `job_start`). This is the reload an accepted, retracted or superseded signature
+    /// runs; `modes_reload` probes everything again ([`Node::modes_reload`]).
     pub fn reload_modes(&self) -> Result<Vec<String>, NodeError> {
         let inner = &self.inner;
         // One reload at a time: a later one reads every file an earlier one saw.
@@ -2692,6 +2766,48 @@ impl Node {
             probe.rows_reloaded();
         }
         Ok(lines)
+    }
+
+    /// `modes_reload`: [`Node::reload_modes_probed`] on a blocking thread, off the
+    /// runtime's workers, since it runs programs.
+    pub async fn modes_reload(&self) -> Result<crate::modes::ModesReloaded, NodeError> {
+        let node = Node::handle(&self.inner);
+        tokio::task::spawn_blocking(move || node.reload_modes_probed())
+            .await
+            .map_err(|e| NodeError::Other(format!("modes reload: {e}")))
+    }
+
+    /// Read the mode rows and handler files again as `open` reads them (the embedded ones,
+    /// then `NodeConfig.modes_dir` and `NodeConfig.handlers_dir`), and probe every row's
+    /// and handler file's programs again with nothing carried over: the probe a start runs
+    /// ([`crate::modes::handlers::probe_programs`]). Then read the
+    /// checked times and put the new registry in force whole, so a reader sees the old rows
+    /// or the new ones, never a mix. A file that does not load is listed broken, as at a
+    /// start, and never fails it. Held under the lock [`Node::reload_modes`] takes, so two
+    /// reloads never interleave. Jobs already running keep the graphs they were expanded
+    /// to; the host probe is told, as `reload_modes` tells it. The answer is what changed
+    /// ([`crate::modes::ModesReloaded::between`], under the handler policy), with the
+    /// broken files' startup lines, then the probe's lines. It runs programs: call it off
+    /// the runtime's workers.
+    fn reload_modes_probed(&self) -> crate::modes::ModesReloaded {
+        let inner = &self.inner;
+        let _one = inner.reloading.lock().unwrap_or_else(|e| e.into_inner());
+        let (modes_dir, handlers_dir) = (inner.modes_dir.as_deref(), inner.handlers_dir.as_deref());
+        let old = inner.modes();
+        // A directory that cannot be read loads as empty, as at a start; the answer says so.
+        let mut lines = crate::modes::reload::unreadable_dirs(&old, modes_dir, handlers_dir);
+        let mut modes = ModeRegistry::load_with(&inner.registry, modes_dir, handlers_dir);
+        // The order a start takes (`zeta`'s `load_modes`).
+        modes.load_checked(&inner.state_dir.join(MODES_CHECKED_FILE));
+        lines.extend(modes.startup_lines());
+        lines.extend(crate::modes::handlers::probe_programs(&mut modes));
+        let policy = inner.handler_policy.lock().unwrap().clone();
+        let answer = crate::modes::ModesReloaded::between(&old, &modes, &policy, lines);
+        inner.modes.set(Arc::new(modes));
+        if let Some(probe) = self.host_probe() {
+            probe.rows_reloaded();
+        }
+        answer
     }
 
     /// The packet store: the pcapng captures `packet_capture` jobs wrote.
@@ -3956,21 +4072,18 @@ impl Node {
     }
 
     /// Persist the job as `Stopped`, then cancel its stages and wait for its
-    /// supervisor to release the lease and unregister its streams. If the
-    /// record cannot be written the job is left running and `Io` is returned.
-    /// A `Failed` job keeps its state and reason. A `watch` whose run ended on its port's
-    /// fault kept its decoders for the recovery: the operator's stop ends them as the
-    /// watch's too (see [`Inner::drop_kept`]), on every source. Those of a watch stopped
-    /// during its `graph_put` restart are the restart's to end, once its relaunch is
-    /// refused ([`Inner::swap_graph`]).
+    /// supervisor to release the lease and unregister its streams. A stage that has not
+    /// ended [`STOP_BOUND`] after the cancel is abandoned, and the job's context notes
+    /// `forced`; the stop still succeeds. If the record cannot be written the job is
+    /// left running and `Io` is returned. A `Failed` job is written `Stopped` too, the
+    /// reason it failed with kept in its context as `stopped_after`. A `watch` whose run
+    /// ended on its port's fault kept its decoders for the recovery: the operator's stop
+    /// ends them as the watch's too (see [`Inner::drop_kept_stopped`]), on every source,
+    /// as a `replace` of it does. Those of a watch stopped during its `graph_put` restart
+    /// are the restart's to end, once its relaunch is refused ([`Inner::swap_graph`]).
     pub async fn job_stop(&self, id: &JobId) -> Result<(), NodeError> {
         self.inner.stop(id).await?;
-        let restarting = (self.inner.jobs.lock().unwrap())
-            .get(id)
-            .is_some_and(|e| e.restarting);
-        if !restarting {
-            self.inner.drop_kept(id).await;
-        }
+        self.inner.drop_kept_stopped(id, None).await;
         Ok(())
     }
 
@@ -5009,10 +5122,12 @@ impl Inner {
     /// it. Every id is checked first ([`Inner::check_replace`]), and nothing is
     /// stopped unless all pass. Each is then stopped as by [`Node::job_stop`]
     /// (persisted `Stopped`, streams unregistered) but without idling the port,
-    /// and its lease is gone when this returns. A stop that cannot be persisted
-    /// is `Io`, that job left running.
+    /// and its lease is gone when this returns. A watch's kept decoders end as at a
+    /// `job_stop` ([`Inner::drop_kept_stopped`]): those on `source` under this hold
+    /// before the request, those on other sources by a task this does not wait for. A
+    /// stop that cannot be persisted is `Io`, that job left running.
     pub(crate) async fn replace_holders(
-        &self,
+        self: &Arc<Self>,
         source: &SourceId,
         replace: &[JobId],
         guard: &OwnedMutexGuard<()>,
@@ -5026,6 +5141,7 @@ impl Inner {
             }
             seen.push(id);
             self.stop_gated(id).await?;
+            self.drop_kept_stopped(id, Some(source)).await;
             // Another stop may have taken the supervisor, or a restart (`graph_put`)
             // may hold the new lease on its way to the launch `record_running`
             // refuses: either release is near (nothing before it takes the gate),
@@ -5158,6 +5274,7 @@ mod tests {
         let cfg = NodeConfig {
             source_positions: Default::default(),
             burst_policy: Default::default(),
+            bursts_dir: None,
             state_dir: dir.path().join("state"),
             ring_seconds: 1.0,
             ring_budget_bytes: u64::MAX,
@@ -5210,6 +5327,7 @@ mod tests {
         let cfg = NodeConfig {
             source_positions: Default::default(),
             burst_policy: Default::default(),
+            bursts_dir: None,
             state_dir: dir.path().join("state"),
             ring_seconds: 1.0,
             ring_budget_bytes: u64::MAX,
@@ -5305,6 +5423,7 @@ mod tests {
         let cfg = |owns_state_dir, resume| NodeConfig {
             source_positions: Default::default(),
             burst_policy: Default::default(),
+            bursts_dir: None,
             state_dir: state.clone(),
             ring_seconds: 1.0,
             ring_budget_bytes: u64::MAX,

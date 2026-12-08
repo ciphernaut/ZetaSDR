@@ -2,9 +2,10 @@
 //! handler file's program on this host: `PATH`, an absolute path, or the
 //! `ZETA_HANDLER_<PROGRAM>` override. One lookup, shared by the startup probe, the
 //! external-program stage and any stage of a graph row that runs a helper program. The
-//! lookup never runs the program; only a block naming the least version its program must
+//! lookup never runs the program. A block naming the least version its program must
 //! report ([`VersionProbe`]) has the probe run the program found, once, to ask it
-//! ([`probe_version`]).
+//! ([`probe_version`]); a start's probe and a `modes_reload` also ask each row's program
+//! found its version text for the report ([`version_text`]).
 
 use std::ffi::OsString;
 use std::io::Read;
@@ -167,6 +168,147 @@ pub fn probe_handler_files(modes: &mut ModeRegistry) -> Vec<String> {
     lines
 }
 
+/// What a row loses without an optional handler, in its `missing` line and the handler
+/// report: the optional handlers are the voice rows' vocoders.
+const OPTIONAL_LOSS: &str = "voice silent";
+
+/// One distinct `programs` list the rows name: where to get it, and the rows that need
+/// it and those that run without it.
+struct HandlerGroup {
+    programs: Vec<String>,
+    install: Install,
+    required: Vec<String>,
+    optional: Vec<String>,
+}
+
+/// What the lookup found for one list: its path, or the lines a missing one gives (the
+/// unavailable rows' reason, the optional rows' `missing` line).
+enum Found {
+    Path(PathBuf),
+    Missing { reason: String, line: String },
+}
+
+/// The probe a start runs, and a `modes_reload`. Find the handlers of every row that is
+/// not broken and needs programs on the host (a program row's program, a graph row's
+/// `handlers`: [`Decoder::handler_blocks`]), one
+/// lookup per distinct `programs` list (rows in id order), and record each row in `modes`
+/// ([`ModeRegistry::set_program`], then [`ModeRegistry::set_missing`]): every required
+/// handler found, the row is ready with its first handler's path (`None` when that one is
+/// optional and missing); a required one missing, it is unavailable with that list's
+/// report line as its reason. Each optional handler missing adds `<programs[0]>: missing
+/// (<hint>; <url>) — voice silent` to the row's `missing`. The lookup honours
+/// `ZETA_HANDLER_<PROGRAM>` (and `ZETA_DUMP1090` for dump1090), an override naming no
+/// executable file being missing.
+///
+/// Returns the handler report, one line per list (spec 5.3): `zeta: handlers:
+/// <programs[0]>: found <path> (<version>)` (the program's [`version_text`], `version
+/// unknown` when it gives none), or when it is missing `zeta: handlers: <programs[0]>: missing (<hint>;
+/// <url>) — modes: <ids>` for the rows that need it and `zeta: handlers: <programs[0]>:
+/// missing (<hint>; <url>) — voice silent: <ids>` for those that run without it. The hint
+/// is [`Install::hint`], left out (with its `; `) when the row names neither. A program row
+/// whose block names a least version (`decoder.version`) is not among them: it is probed
+/// on its own ([`probe_row_versions`]). Then each handler file's program, one line per
+/// file ([`probe_handler_files`]). Both of those take only what is not probed yet.
+///
+/// It runs programs (the version text, a version floor): call it off an async runtime's
+/// workers.
+pub fn probe_programs(modes: &mut ModeRegistry) -> Vec<String> {
+    let mut groups: Vec<HandlerGroup> = Vec::new();
+    // Each row with its lists in order (as indices into `groups`), and whether it runs
+    // without each.
+    let mut rows: Vec<(String, Vec<(usize, bool)>)> = Vec::new();
+    for m in modes.all().iter().filter(|m| m.state != ModeState::Broken) {
+        let blocks = m.row.handler_blocks();
+        if blocks.is_empty() || row_version(&m.row).is_some() {
+            continue;
+        }
+        let id = m.row.id.0.clone();
+        let mut lists = Vec::new();
+        for b in &blocks {
+            let i = match groups.iter().position(|g| g.programs == b.programs) {
+                Some(i) => i,
+                None => {
+                    groups.push(HandlerGroup {
+                        programs: b.programs.to_vec(),
+                        install: b.install.clone(),
+                        required: vec![],
+                        optional: vec![],
+                    });
+                    groups.len() - 1
+                }
+            };
+            lists.push((i, b.optional));
+            let g = &mut groups[i];
+            let ids = match b.optional {
+                true => &mut g.optional,
+                false => &mut g.required,
+            };
+            if !ids.contains(&id) {
+                ids.push(id.clone());
+            }
+        }
+        rows.push((id, lists));
+    }
+    let mut lines = Vec::new();
+    // Each list's answer, in `groups`' order.
+    let mut found: Vec<Found> = Vec::new();
+    for g in groups {
+        let first = g.programs.first().cloned().unwrap_or_default();
+        let answer = match find_handler(&g.programs) {
+            Some(path) => {
+                let version = version_text(&path);
+                let version = match version.is_empty() {
+                    true => "version unknown".to_string(),
+                    false => version,
+                };
+                lines.push(format!(
+                    "zeta: handlers: {first}: found {} ({version})",
+                    path.display()
+                ));
+                Found::Path(path)
+            }
+            None => {
+                let hint = g
+                    .install
+                    .hint()
+                    .map(|h| format!("{h}; "))
+                    .unwrap_or_default();
+                let what = format!("{first}: missing ({hint}{})", g.install.url);
+                let reason = format!("{what} — modes: {}", g.required.join(", "));
+                let line = format!("{what} — {OPTIONAL_LOSS}");
+                if !g.required.is_empty() {
+                    lines.push(format!("zeta: handlers: {reason}"));
+                }
+                if !g.optional.is_empty() {
+                    lines.push(format!("zeta: handlers: {line}: {}", g.optional.join(", ")));
+                }
+                Found::Missing { reason, line }
+            }
+        };
+        found.push(answer);
+    }
+    for (id, lists) in rows {
+        let answers: Vec<(&Found, bool)> = lists.iter().map(|&(i, o)| (&found[i], o)).collect();
+        let reason = answers.iter().find_map(|(a, optional)| match a {
+            Found::Missing { reason, .. } if !optional => Some(reason.clone()),
+            _ => None,
+        });
+        let first = match (reason.is_none(), answers.first()) {
+            (true, Some((Found::Path(p), _))) => Some(p.clone()),
+            _ => None,
+        };
+        modes.set_program(&id, first, reason);
+        for (a, optional) in answers {
+            if let (Found::Missing { line, .. }, true) = (a, optional) {
+                modes.set_missing(&id, line.clone());
+            }
+        }
+    }
+    lines.extend(probe_row_versions(modes));
+    lines.extend(probe_handler_files(modes));
+    lines
+}
+
 /// The version block of `row`'s own program: a program row's `decoder.version`; `None`
 /// for any other row, and a program row without one.
 pub fn row_version(row: &ModeRow) -> Option<&VersionProbe> {
@@ -270,11 +412,91 @@ fn probe_version_within(
     v: &VersionProbe,
     timeout: Duration,
 ) -> Result<String, String> {
-    use std::process::{Command, Stdio};
     let re = regex::Regex::new(&v.pattern)
         .map_err(|e| format!("its match is not a regular expression: {e}"))?;
+    let ran = run_capped(program, &v.args, timeout)?;
+    // Stopped at the cap: what it read is all there is, and how it ended says nothing.
+    if !ran.cut {
+        let Some(status) = ran.status else {
+            return Err(format!("no answer within {} s", timeout.as_secs_f64()));
+        };
+        if !status.success() {
+            return Err(exit_text(status));
+        }
+    }
+    if let Some(version) = ran
+        .texts
+        .iter()
+        .find_map(|t| Some(re.captures(t)?.get(1)?.as_str().to_string()))
+    {
+        return Ok(version);
+    }
+    Err(
+        match (ran.cut, ran.texts.iter().all(|t| t.trim().is_empty())) {
+            (true, _) => format!(
+                "nothing in the first {VERSION_READ_CAP} bytes it printed matched {}",
+                v.pattern
+            ),
+            (false, true) => "it printed nothing".into(),
+            (false, false) => format!("nothing it printed matched {}", v.pattern),
+        },
+    )
+}
+
+/// The longest version text [`version_text`] keeps.
+const VERSION_MAX: usize = 80;
+
+/// The program's version text, for the handler report: `<program> --version`, then `-V`
+/// when that fails or prints nothing, each run as [`probe_version`] runs it, bounded by
+/// [`VERSION_TIMEOUT`] and [`VERSION_READ_CAP`]. The first line with a letter or digit
+/// (stdout, else stderr), box-drawing `|` and `-` trimmed off and spaces collapsed, at most
+/// 80 characters. Empty when neither answers. It runs the program: call it off an async
+/// runtime's workers.
+pub fn version_text(program: &Path) -> String {
+    for flag in ["--version", "-V"] {
+        let Ok(ran) = run_capped(program, &[flag.to_string()], VERSION_TIMEOUT) else {
+            continue;
+        };
+        if !ran.cut && !ran.status.is_some_and(|s| s.success()) {
+            continue;
+        }
+        if let Some(v) = ran.texts.iter().find_map(|t| version_line(t)) {
+            return v;
+        }
+    }
+    String::new()
+}
+
+/// The first line of `text` holding a letter or digit, tidied (see [`version_text`]).
+fn version_line(text: &str) -> Option<String> {
+    let line = text
+        .lines()
+        .find(|l| l.chars().any(|c| c.is_alphanumeric()))?;
+    let tidy = line
+        .trim_matches(|c: char| c == '|' || c == '-' || c.is_whitespace())
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    Some(tidy.chars().take(VERSION_MAX).collect())
+}
+
+/// What one run of a probed program gave: its stdout and stderr as read (at most
+/// [`VERSION_READ_CAP`] bytes each), whether it was stopped at that cap, and how it ended
+/// (`None`: it gave no answer in time, or was stopped at the cap first).
+struct Ran {
+    texts: [String; 2],
+    cut: bool,
+    status: Option<std::process::ExitStatus>,
+}
+
+/// Run `program` once with `args` (no shell, stdin closed, the cleared environment of
+/// [`crate::child::plugin_env`], its own process group, killed whole on every way out)
+/// and read what it prints, waiting at most `timeout`. `Err` only when it could not be
+/// run.
+fn run_capped(program: &Path, args: &[String], timeout: Duration) -> Result<Ran, String> {
+    use std::process::{Command, Stdio};
     let mut cmd = Command::new(program);
-    cmd.args(&v.args)
+    cmd.args(args)
         .env_clear()
         .envs(crate::child::plugin_env(std::env::vars_os()))
         .stdin(Stdio::null())
@@ -344,33 +566,11 @@ fn probe_version_within(
         let _ = child.kill();
         let _ = child.wait();
     }
-    // Stopped at the cap: what it read is all there is, and how it ended says nothing.
-    if !cut {
-        let Some(status) = status else {
-            return Err(format!("no answer within {} s", timeout.as_secs_f64()));
-        };
-        if !status.success() {
-            return Err(exit_text(status));
-        }
-    }
     let texts = readers.map(|(got, _)| {
         let got = got.lock().unwrap_or_else(|e| e.into_inner());
         String::from_utf8_lossy(&got).into_owned()
     });
-    if let Some(version) = texts
-        .iter()
-        .find_map(|t| Some(re.captures(t)?.get(1)?.as_str().to_string()))
-    {
-        return Ok(version);
-    }
-    Err(match (cut, texts.iter().all(|t| t.trim().is_empty())) {
-        (true, _) => format!(
-            "nothing in the first {VERSION_READ_CAP} bytes it printed matched {}",
-            v.pattern
-        ),
-        (false, true) => "it printed nothing".into(),
-        (false, false) => format!("nothing it printed matched {}", v.pattern),
-    })
+    Ok(Ran { texts, cut, status })
 }
 
 /// Read `pipe` into `into` until its end or [`VERSION_READ_CAP`] bytes: [`AT_END`] or
@@ -643,6 +843,20 @@ mod tests {
             find_program(&progs, Some(plain.clone().into()), None),
             Some(plain)
         );
+    }
+
+    #[test]
+    fn version_line_skips_borders() {
+        let text = "-----\n| dump1090 ModeS Receiver      dump1090-fa 8.2-1 |\n| build |\n";
+        assert_eq!(
+            version_line(text).unwrap(),
+            "dump1090 ModeS Receiver dump1090-fa 8.2-1"
+        );
+        assert_eq!(
+            version_line("multimon-ng 1.3.0\n").unwrap(),
+            "multimon-ng 1.3.0"
+        );
+        assert!(version_line("\n---\n").is_none());
     }
 
     #[test]

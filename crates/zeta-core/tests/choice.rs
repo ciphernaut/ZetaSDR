@@ -83,6 +83,7 @@ async fn node_over(dir: &Path, iq: &[Complex<f32>], rate_hz: u32, center_hz: u64
         source_positions: Default::default(),
         sets_dir: None,
         burst_policy: Default::default(),
+        bursts_dir: None,
         state_dir: dir.join("state"),
         // Long enough that the first 2 s are still held while the test classifies.
         ring_seconds: 20.0,

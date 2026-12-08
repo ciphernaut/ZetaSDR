@@ -1,13 +1,13 @@
 //! The mode registry: the embedded rows under `modes/`, the operator directory layered
-//! over them, and the `modes_list`/`modes_show` ops.
+//! over them, and the `modes_list`/`modes_show`/`modes_reload` ops.
 
 use std::path::Path;
 
 use zeta_core::graph::NodeId;
 use zeta_core::modes::{
     Access, Container, Decoder, DecoderKind, Family, Identity, InputStream, ModeId, ModeRegistry,
-    ModeState, Role, SERVED_BY_HANDLERS, SubjectWaterfall, parse, policy::HandlerPolicy, template,
-    validate,
+    ModeState, ModeStateChange, ModesReloaded, Role, SERVED_BY_HANDLERS, SubjectWaterfall, parse,
+    policy::HandlerPolicy, template, validate,
 };
 use zeta_core::node::{Node, NodeConfig};
 use zeta_core::ops::{ModeDetail, ModeInfo, Op, OpError, OpResult};
@@ -62,6 +62,7 @@ fn cfg(dir: &Path, modes_dir: &Path) -> NodeConfig {
         source_positions: Default::default(),
         sets_dir: None,
         burst_policy: Default::default(),
+        bursts_dir: None,
         state_dir: dir.join("state"),
         ring_seconds: 1.0,
         ring_budget_bytes: 64 << 20,
@@ -264,6 +265,7 @@ async fn a_node_without_a_modes_dir_lists_only_the_embedded_rows() {
         source_positions: Default::default(),
         sets_dir: None,
         burst_policy: Default::default(),
+        bursts_dir: None,
         modes_dir: None,
         handlers_dir: None,
         ..cfg(dir.path(), dir.path())
@@ -3713,4 +3715,356 @@ async fn modes_list_says_which_rows_take_a_speech_level() {
     assert_eq!(info("p25_decode")["speech_level"], "auto");
     assert_eq!(info("m17_decode")["speech_level"], "off");
     assert_eq!(info("fm_demod")["speech_level"], serde_json::Value::Null);
+}
+
+/// What `modes_reload` answers on `node`.
+async fn modes_reload(node: &Node) -> ModesReloaded {
+    match node.apply(Op::ModesReload {}).await {
+        Ok(OpResult::ModesReloaded(r)) => r,
+        other => panic!("expected the reload's answer, got {other:?}"),
+    }
+}
+
+/// The entry of `r.states` for `mode` (`handler` `None`: the row as `modes_list` reports
+/// it).
+fn state_change<'a>(
+    r: &'a ModesReloaded,
+    mode: &str,
+    handler: Option<&str>,
+) -> Option<&'a ModeStateChange> {
+    r.states
+        .iter()
+        .find(|s| s.mode == mode && s.handler.as_deref() == handler)
+}
+
+/// `local_pagers`: the embedded `pocsag_decode` graph row under another id.
+fn local_pagers_row() -> String {
+    let mut row: serde_json::Value = serde_json::from_str(&renamed_pocsag("Local pagers")).unwrap();
+    row["id"] = "local_pagers".into();
+    row.to_string()
+}
+
+/// A stub program at `path`, executable: the node looks it up, never needs it to run.
+fn install_stub(path: &Path) {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, "#!/bin/sh\nexit 0\n").unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+/// A node on `modes` (its operator rows) with the stand-in radio of the handler fixtures.
+async fn node_with_radio(dir: &Path, modes: &Path) -> Node {
+    let radio = common::handlers::Radio::new();
+    let ports: Vec<std::sync::Arc<dyn zeta_core::port::Port>> = vec![radio];
+    Node::open(cfg(dir, modes), stages(), ports).await.unwrap()
+}
+
+/// A `job_start` of `local_pagers` on the stand-in radio.
+fn local_pagers_start() -> Op {
+    common::handlers::start_kind_op(
+        zeta_core::ops::JobKind::Mode(ModeId("local_pagers".into())),
+        153_350_000,
+        12_500,
+        None,
+        &[],
+    )
+}
+
+/// A row file written to `--modes-dir` after the start is listed after `modes_reload`,
+/// and not before; the answer names it among the rows added. A reload with nothing
+/// changed adds, removes and changes nothing.
+#[tokio::test]
+async fn modes_reload_lists_a_row_file_added_since_the_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let modes = dir.path().join("modes");
+    std::fs::create_dir_all(&modes).unwrap();
+    let node = Node::open(cfg(dir.path(), &modes), stages(), vec![])
+        .await
+        .unwrap();
+    std::fs::write(modes.join("local_pagers.json"), local_pagers_row()).unwrap();
+    assert!(
+        listed(&node).await.iter().all(|m| m.id.0 != "local_pagers"),
+        "not before the reload"
+    );
+    let r = modes_reload(&node).await;
+    assert_eq!(r.added, ["local_pagers"], "{r:?}");
+    assert!(r.removed.is_empty() && r.changed.is_empty(), "{r:?}");
+    assert_eq!(
+        listed_one(&node, "local_pagers").await.state,
+        ModeState::Ready
+    );
+    let again = modes_reload(&node).await;
+    assert!(
+        again.added.is_empty() && again.removed.is_empty() && again.changed.is_empty(),
+        "{again:?}"
+    );
+}
+
+/// A program installed after the start is found by `modes_reload`, with no restart: a
+/// handler file's handler and a graph row's handler program, both missing, move from
+/// `unavailable` to ready, and the answer says so with the old and new state.
+#[tokio::test]
+async fn modes_reload_finds_a_program_installed_since_the_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let (modes, handlers) = (dir.path().join("modes"), dir.path().join("handlers"));
+    std::fs::create_dir_all(&modes).unwrap();
+    std::fs::create_dir_all(&handlers).unwrap();
+    let bin = dir.path().join("bin");
+    let (alt_rx, voc) = (bin.join("zeta-alt-decoder"), bin.join("zeta-voc"));
+    let alt = adsb_handler_file("alt", |f| {
+        f["programs"] = serde_json::json!([alt_rx.display().to_string()]);
+    });
+    std::fs::write(handlers.join("alt.json"), alt).unwrap();
+    let mut row = pocsag_with_a_missing_handler("pocsag_voc");
+    row["decoder"]["handlers"][0]["programs"] = serde_json::json!([voc.display().to_string()]);
+    std::fs::write(modes.join("pocsag_voc.json"), row.to_string()).unwrap();
+    let cfg = NodeConfig {
+        handlers_dir: Some(handlers),
+        ..cfg(dir.path(), &modes)
+    };
+    let node = Node::open(cfg, stages(), vec![]).await.unwrap();
+    let alt_state = |node: &Node| node.modes().handler("adsb_decode", "alt").unwrap().state;
+    assert_eq!(
+        alt_state(&node),
+        ModeState::Unavailable,
+        "missing at the start"
+    );
+    // A reload looks the graph row's handler program up too: missing.
+    modes_reload(&node).await;
+    assert_eq!(
+        listed_one(&node, "pocsag_voc").await.state,
+        ModeState::Unavailable
+    );
+
+    install_stub(&alt_rx);
+    install_stub(&voc);
+    let r = modes_reload(&node).await;
+    assert_eq!(alt_state(&node), ModeState::Ready);
+    assert_eq!(
+        node.modes()
+            .handler("adsb_decode", "alt")
+            .unwrap()
+            .program
+            .as_deref(),
+        Some(alt_rx.as_path())
+    );
+    assert_eq!(
+        listed_one(&node, "pocsag_voc").await.state,
+        ModeState::Ready
+    );
+    let alt = state_change(&r, "adsb_decode", Some("alt")).expect("alt's change");
+    assert_eq!(
+        (alt.was, alt.now),
+        (Some(ModeState::Unavailable), Some(ModeState::Ready))
+    );
+    assert_eq!(alt.reason, None);
+    let voc_row = state_change(&r, "pocsag_voc", None).expect("pocsag_voc's change");
+    assert_eq!(
+        (voc_row.was, voc_row.now),
+        (Some(ModeState::Unavailable), Some(ModeState::Ready))
+    );
+    assert!(r.added.is_empty() && r.removed.is_empty(), "{r:?}");
+}
+
+/// A row file edited into a broken one is listed `broken` after `modes_reload`, with the
+/// parse error, as at a start: the good row it was is no longer served, and a start of it
+/// is refused. The answer lists the row changed, ready before and broken now, and
+/// reports the file.
+#[tokio::test]
+async fn modes_reload_lists_a_row_edited_to_a_broken_file_as_broken() {
+    let dir = tempfile::tempdir().unwrap();
+    let modes = dir.path().join("modes");
+    std::fs::create_dir_all(&modes).unwrap();
+    let file = modes.join("local_pagers.json");
+    std::fs::write(&file, local_pagers_row()).unwrap();
+    let node = node_with_radio(dir.path(), &modes).await;
+    assert_eq!(
+        listed_one(&node, "local_pagers").await.state,
+        ModeState::Ready
+    );
+    let mut broken: serde_json::Value = serde_json::from_str(&local_pagers_row()).unwrap();
+    broken["band"]["bandwidth_hz"] = "wide".into();
+    std::fs::write(&file, broken.to_string()).unwrap();
+    let r = modes_reload(&node).await;
+    assert_eq!(r.changed, ["local_pagers"], "{r:?}");
+    let s = state_change(&r, "local_pagers", None).expect("local_pagers' change");
+    assert_eq!(
+        (s.was, s.now),
+        (Some(ModeState::Ready), Some(ModeState::Broken))
+    );
+    let reason = s.reason.clone().unwrap_or_default();
+    assert!(reason.contains("\"wide\""), "{reason}");
+    assert!(
+        r.report
+            .iter()
+            .any(|l| l.starts_with("zeta: mode local_pagers (") && l.contains("local_pagers.json")),
+        "{:?}",
+        r.report
+    );
+    assert_eq!(
+        listed_one(&node, "local_pagers").await.state,
+        ModeState::Broken
+    );
+    let e = node.apply(local_pagers_start()).await.unwrap_err();
+    assert!(e.to_string().contains("broken"), "{e}");
+}
+
+/// A job running on a row that `modes_reload` removes is not touched: it runs on, its
+/// graph as it was. A start of the row after the reload is refused.
+#[tokio::test]
+async fn a_job_on_a_row_modes_reload_removed_keeps_running() {
+    let dir = tempfile::tempdir().unwrap();
+    let modes = dir.path().join("modes");
+    std::fs::create_dir_all(&modes).unwrap();
+    let file = modes.join("local_pagers.json");
+    std::fs::write(&file, local_pagers_row()).unwrap();
+    let node = node_with_radio(dir.path(), &modes).await;
+    let Ok(OpResult::Job(id)) = node.apply(local_pagers_start()).await else {
+        panic!("local_pagers did not start");
+    };
+    let record = |node: &Node| {
+        node.job_list()
+            .into_iter()
+            .find(|r| r.id == id)
+            .expect("the job is listed")
+    };
+    let running = |node: &Node| record(node).state == zeta_core::job::JobState::Running;
+    common::until("the job runs", std::time::Duration::from_secs(10), || {
+        running(&node)
+    })
+    .await;
+    let graph = record(&node).graph;
+
+    std::fs::remove_file(&file).unwrap();
+    let r = modes_reload(&node).await;
+    assert_eq!(r.removed, ["local_pagers"], "{r:?}");
+    assert!(listed(&node).await.iter().all(|m| m.id.0 != "local_pagers"));
+    let rec = record(&node);
+    assert_eq!(rec.state, zeta_core::job::JobState::Running, "{rec:?}");
+    assert_eq!(rec.graph, graph);
+    assert!(
+        node.apply(local_pagers_start()).await.is_err(),
+        "the row is gone"
+    );
+    assert!(running(&node));
+}
+
+/// A job stopped on a row that `modes_reload` then removed restarts on the graph it was
+/// started with, as it does at a node start: `job_restart` is granted, and the job runs
+/// with its graph as stored.
+#[tokio::test]
+async fn a_job_whose_row_a_reload_removed_restarts_on_its_stored_graph() {
+    let dir = tempfile::tempdir().unwrap();
+    let modes = dir.path().join("modes");
+    std::fs::create_dir_all(&modes).unwrap();
+    let file = modes.join("local_pagers.json");
+    std::fs::write(&file, local_pagers_row()).unwrap();
+    let node = node_with_radio(dir.path(), &modes).await;
+    let Ok(OpResult::Job(id)) = node.apply(local_pagers_start()).await else {
+        panic!("local_pagers did not start");
+    };
+    let record = |node: &Node| {
+        node.job_list()
+            .into_iter()
+            .find(|r| r.id == id)
+            .expect("the job is listed")
+    };
+    let is = |node: &Node, state: zeta_core::job::JobState| record(node).state == state;
+    let within = std::time::Duration::from_secs(10);
+    common::until("the job runs", within, || {
+        is(&node, zeta_core::job::JobState::Running)
+    })
+    .await;
+    let graph = record(&node).graph;
+    node.apply(Op::JobStop { job: id.clone() }).await.unwrap();
+    common::until("the job stops", within, || {
+        is(&node, zeta_core::job::JobState::Stopped)
+    })
+    .await;
+
+    std::fs::remove_file(&file).unwrap();
+    let r = modes_reload(&node).await;
+    assert_eq!(r.removed, ["local_pagers"], "{r:?}");
+    node.apply(Op::JobRestart {
+        job: id.clone(),
+        replace: vec![],
+    })
+    .await
+    .expect("the restart is granted");
+    common::until("the restarted job runs", within, || {
+        is(&node, zeta_core::job::JobState::Running)
+    })
+    .await;
+    assert_eq!(record(&node).graph, graph);
+}
+
+/// A handler file removed since the start, and one added, show in `modes_reload`'s
+/// answer: the one gone with `now` `null`, the new one with `was` `null`.
+#[tokio::test]
+async fn modes_reload_lists_a_handler_file_added_or_removed() {
+    let dir = tempfile::tempdir().unwrap();
+    let (modes, handlers) = (dir.path().join("modes"), dir.path().join("handlers"));
+    std::fs::create_dir_all(&modes).unwrap();
+    std::fs::create_dir_all(&handlers).unwrap();
+    std::fs::write(handlers.join("alt.json"), adsb_handler_file("alt", |_| {})).unwrap();
+    let cfg = NodeConfig {
+        handlers_dir: Some(handlers.clone()),
+        ..cfg(dir.path(), &modes)
+    };
+    let node = Node::open(cfg, stages(), vec![]).await.unwrap();
+    assert!(node.modes().handler("adsb_decode", "alt").is_some());
+
+    std::fs::remove_file(handlers.join("alt.json")).unwrap();
+    std::fs::write(
+        handlers.join("alt2.json"),
+        adsb_handler_file("alt2", |_| {}),
+    )
+    .unwrap();
+    let r = modes_reload(&node).await;
+    let gone = state_change(&r, "adsb_decode", Some("alt")).expect("alt's entry");
+    assert_eq!(
+        (gone.was, gone.now, gone.reason.as_deref()),
+        (Some(ModeState::Unavailable), None, None),
+        "{r:?}"
+    );
+    let new = state_change(&r, "adsb_decode", Some("alt2")).expect("alt2's entry");
+    assert_eq!(
+        (new.was, new.now),
+        (None, Some(ModeState::Unavailable)),
+        "{r:?}"
+    );
+    assert!(new.reason.is_some(), "{r:?}");
+    assert!(node.modes().handler("adsb_decode", "alt").is_none());
+}
+
+/// A `--modes-dir` moved away since the start cannot be read at `modes_reload`: its rows
+/// are gone, and the answer's `report` names the directory and the error. A directory
+/// missing when the node last read it is no error, as at a start.
+#[tokio::test]
+async fn modes_reload_reports_a_modes_dir_it_cannot_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let modes = dir.path().join("modes");
+    std::fs::create_dir_all(&modes).unwrap();
+    std::fs::write(modes.join("local_pagers.json"), local_pagers_row()).unwrap();
+    let node = Node::open(cfg(dir.path(), &modes), stages(), vec![])
+        .await
+        .unwrap();
+    std::fs::remove_dir_all(&modes).unwrap();
+    let r = modes_reload(&node).await;
+    assert_eq!(r.removed, ["local_pagers"], "{r:?}");
+    let want = format!("zeta: modes dir {}: cannot be read (", modes.display());
+    assert!(
+        r.report
+            .iter()
+            .any(|l| l.starts_with(&want) && l.ends_with("); its rows are not loaded")),
+        "{:?}",
+        r.report
+    );
+    // Missing at that reload too, it held nothing: no line.
+    let again = modes_reload(&node).await;
+    assert!(
+        again.report.iter().all(|l| !l.contains("cannot be read")),
+        "{:?}",
+        again.report
+    );
 }

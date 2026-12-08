@@ -34,6 +34,7 @@ pub async fn run(
     plugins: &[PluginSpec],
     ring_budget_mb: Option<u64>,
     burst_policy: zeta_core::bursts::BurstPolicy,
+    bursts_dir: Option<PathBuf>,
     modes_dir: Option<PathBuf>,
     handlers_dir: Option<PathBuf>,
     themes_dir: Option<PathBuf>,
@@ -106,6 +107,7 @@ pub async fn run(
                 true,
                 ring_budget_mb,
                 burst_policy,
+                bursts_dir,
                 modes_dir,
                 handlers_dir,
                 themes_dir,
@@ -151,6 +153,7 @@ pub fn allow_of(args: &AskArgs) -> Allow {
         replace: args.allow_replace,
         delete_captures: args.allow_delete,
         accept_signatures: args.allow_signatures,
+        handler_policy: args.allow_handler_policy,
     }
 }
 
@@ -333,6 +336,13 @@ mod tests {
             allow(&["--allow-signatures"]),
             Allow {
                 accept_signatures: true,
+                ..Allow::default()
+            }
+        );
+        assert_eq!(
+            allow(&["--allow-handler-policy"]),
+            Allow {
+                handler_policy: true,
                 ..Allow::default()
             }
         );

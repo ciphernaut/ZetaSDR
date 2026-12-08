@@ -70,6 +70,7 @@ async fn tone_node(dir: &std::path::Path) -> Arc<Node> {
         source_positions: Default::default(),
         sets_dir: None,
         burst_policy: Default::default(),
+        bursts_dir: None,
         state_dir: dir.join("state"),
         ring_seconds: 10.0,
         ring_budget_bytes: u64::MAX,
@@ -378,6 +379,7 @@ async fn job_stop_is_applied_when_stops_are_allowed() {
         replace: false,
         delete_captures: false,
         accept_signatures: false,
+        handler_policy: false,
     };
     let agent = Agent::new(llm(&fake), &exec, c);
     let t = agent.run("stop it").await.unwrap();
@@ -443,6 +445,7 @@ fn jobs_stop_needs_stops_allowed() {
         replace: false,
         delete_captures: false,
         accept_signatures: false,
+        handler_policy: false,
     };
     assert!(gate(&op, allowed).is_none());
 }
@@ -911,6 +914,75 @@ async fn capture_delete_needs_delete_captures_allowed() {
     assert_eq!(applied_ops(&exec), ["source_list", "capture_delete"]);
 }
 
+#[tokio::test]
+async fn handler_policy_set_needs_handler_policy_allowed() {
+    let set = json!({"mode": "adsb", "order": ["builtin"]});
+    let first = fake(vec![
+        tool_call_response(&[("handler_policy_set", set.clone())]),
+        text_response("done", "stop"),
+    ])
+    .await;
+    let exec = RecordingExecutor::new(vec![]);
+    let agent = Agent::new(llm(&first), &exec, cfg());
+    let t = agent.run("prefer the built-in decoder").await.unwrap();
+    assert_eq!(*exec.calls.lock().unwrap(), [pre_read()]);
+    let r = &t.calls[0].result;
+    assert_eq!(r["error"], "not_allowed");
+    assert_eq!(r["field"], "op");
+    assert_eq!(r["op"], "handler_policy_set");
+    assert!(
+        r["message"]
+            .as_str()
+            .unwrap()
+            .contains("allowing handler policy"),
+        "{r}"
+    );
+
+    let second = fake(vec![
+        tool_call_response(&[("handler_policy_set", set)]),
+        tool_call_response(&[("handler_policy_get", json!({}))]),
+        text_response("done", "stop"),
+    ])
+    .await;
+    let exec = RecordingExecutor::new(vec![]);
+    let mut c = cfg();
+    c.allow = Allow {
+        handler_policy: true,
+        ..Allow::default()
+    };
+    let agent = Agent::new(llm(&second), &exec, c);
+    agent.run("prefer the built-in decoder").await.unwrap();
+    assert_eq!(
+        applied_ops(&exec),
+        ["source_list", "handler_policy_set", "handler_policy_get"]
+    );
+}
+
+#[test]
+fn gate_covers_handler_policy_set_only_under_its_own_allowance() {
+    let set = json!({"op": "handler_policy_set", "mode": "adsb", "order": ["builtin"]});
+    let refused = gate(&set, Allow::default()).expect("handler_policy_set refused");
+    assert_eq!(refused["error"], "not_allowed", "{refused}");
+    assert_eq!(refused["op"], "handler_policy_set", "{refused}");
+    // No other allowance unlocks it.
+    let others = Allow {
+        stop_jobs: true,
+        replace: true,
+        delete_captures: true,
+        accept_signatures: true,
+        handler_policy: false,
+    };
+    assert!(gate(&set, others).is_some());
+    let allowed = Allow {
+        handler_policy: true,
+        ..Allow::default()
+    };
+    assert!(gate(&set, allowed).is_none());
+    // Allowing it allows nothing else, and reading the policy is always open.
+    assert!(gate(&json!({"op": "job_stop", "job": "J1"}), allowed).is_some());
+    assert!(gate(&json!({"op": "handler_policy_get"}), Allow::default()).is_none());
+}
+
 #[test]
 fn gate_covers_every_delete_taking_op() {
     assert!(
@@ -931,8 +1003,23 @@ fn gate_covers_every_delete_taking_op() {
         replace: true,
         delete_captures: false,
         accept_signatures: false,
+        handler_policy: false,
     };
     assert!(gate(&json!({"op": "capture_delete", "capture": "a"}), stops).is_some());
+    // An unpin makes a capture prunable: gated as a delete. A pin only keeps data.
+    let unpin = json!({"op": "capture_unpin", "capture": "a"});
+    let refused = gate(&unpin, Allow::default()).expect("capture_unpin refused");
+    assert_eq!(refused["error"], "not_allowed", "{refused}");
+    assert_eq!(refused["op"], "capture_unpin", "{refused}");
+    assert!(gate(&unpin, allowed).is_none());
+    assert!(gate(&unpin, stops).is_some());
+    assert!(
+        gate(
+            &json!({"op": "capture_pin", "capture": "a"}),
+            Allow::default()
+        )
+        .is_none()
+    );
     assert!(
         gate(
             &json!({"op": "capture_list", "signal": null}),
@@ -1061,11 +1148,43 @@ async fn view_set_is_not_gated_by_the_allowance() {
         replace: false,
         delete_captures: false,
         accept_signatures: false,
+        handler_policy: false,
     };
     let agent = Agent::new(llm(&fake), RecordingExecutor::new(vec![]), c);
     let t = agent.run("switch to the console theme").await.unwrap();
     assert!(t.calls[0].ok, "{:?}", t.calls[0]);
     assert_eq!(t.calls[0].result["page"], true);
+}
+
+#[tokio::test]
+async fn view_set_takes_dir_and_time_flow_with_their_values() {
+    let call = |key: &str, value: &str| ("view_set", json!({"key": key, "value": value}));
+    let fake = fake(vec![
+        tool_call_response(&[call("dir", "rtl"), call("time_flow", "left")]),
+        text_response("Flipped.", "stop"),
+    ])
+    .await;
+    let agent = Agent::new(llm(&fake), RecordingExecutor::new(vec![]), page_cfg());
+    let t = agent.run("read the waterfall right to left").await.unwrap();
+    assert_eq!(t.calls.len(), 2);
+    for c in &t.calls {
+        assert!(c.ok, "{c:?}");
+        assert_eq!(c.result["page"], true, "{c:?}");
+    }
+    assert_eq!(t.calls[0].result["value"], "rtl");
+    assert_eq!(t.calls[1].result["value"], "left");
+    let reqs = requests(&fake);
+    let tool = reqs[0]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["function"]["name"] == "view_set")
+        .unwrap()
+        .clone();
+    let keys = tool["function"]["parameters"]["properties"]["key"]["enum"]
+        .as_array()
+        .unwrap();
+    assert!(keys.contains(&json!("dir")) && keys.contains(&json!("time_flow")));
 }
 
 #[tokio::test]
@@ -1194,6 +1313,7 @@ async fn two_source_node_ranged(
     let cfg = NodeConfig {
         source_positions: Default::default(),
         burst_policy: Default::default(),
+        bursts_dir: None,
         state_dir: dir.join("state"),
         ring_seconds: 10.0,
         ring_budget_bytes: u64::MAX,

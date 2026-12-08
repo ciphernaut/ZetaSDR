@@ -57,10 +57,12 @@ Not for: stored IQ. That is a [stored capture](#stored-capture).
 
 ### stored capture
 
-IQ that the node recorded and keeps in its state directory.
+IQ that the node recorded and keeps in its state directory. With `--bursts-dir`, the samples of an
+unpinned one are kept in that directory instead.
 
-API names: `capture_list`, `capture_show`, `capture_classify`, `capture_delete`; `capture_decode`,
-which replays one; `bits_start`; the job kind `capture`, which records one.
+API names: `capture_list`, `capture_show`, `capture_classify`, `capture_delete`, `capture_pin`,
+`capture_unpin`; `capture_decode`, which replays one; `bits_start`; the job kind `capture`, which
+records one.
 
 Not for: the tuned band. That is the [capture window](#capture-window).
 
@@ -124,7 +126,8 @@ A lease that the operator holds, not a job.
 
 API names: `source_pin`, `source_unpin`; `pin` in `source_list` and `source_free`.
 
-Not for: "holder". A pin never appears in `holders`.
+Not for: "holder". A pin never appears in `holders`. Not for: a pinned stored capture
+(`capture_pin`), which is kept from expiry.
 
 <a id="rigid"></a><a id="elastic"></a>
 

@@ -927,6 +927,79 @@ fn iq_read_one_shot_writes_capture() {
     assert!(v["value"]["capture"].is_string(), "{v}");
 }
 
+/// `--bursts-dir` (or `ZETA_BURSTS_DIR`) keeps a capture's samples apart from its meta;
+/// `capture pin` moves them into the state directory and `capture unpin` leaves them
+/// there. A one-shot without the flag finds them through the store's `volatile-dir`.
+#[test]
+fn bursts_dir_keeps_samples_apart_and_capture_pin_moves_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let volatile = tempfile::tempdir().unwrap();
+    let out = zeta(
+        dir.path(),
+        &[
+            "iq",
+            "read",
+            "--source",
+            "tone",
+            "--start-ns",
+            "0",
+            "--end-ns",
+            "1000000000",
+            "--center-hz",
+            "100000000",
+            "--bandwidth-hz",
+            "48000",
+        ],
+    )
+    .env("ZETA_BURSTS_DIR", volatile.path())
+    .assert()
+    .success()
+    .get_output()
+    .stdout
+    .clone();
+    let v = json(&out);
+    let id = v["value"]["capture"]
+        .as_str()
+        .expect("capture id")
+        .to_string();
+    let bursts = dir.path().join("state").join("bursts");
+    let data = format!("{id}.sigmf-data");
+    assert!(bursts.join(format!("{id}.sigmf-meta")).is_file());
+    assert!(volatile.path().join(&data).is_file());
+    assert!(!bursts.join(&data).exists());
+    let record = |verb: &str, flags: &[&str]| {
+        let mut args = flags.to_vec();
+        args.extend(["capture", verb, "--capture", id.as_str()]);
+        let out = zeta(dir.path(), &args)
+            .assert()
+            .success()
+            .get_output()
+            .stdout
+            .clone();
+        json(&out)["value"]["record"].clone()
+    };
+    let shown = record("show", &[]);
+    assert_eq!(shown["store"], "volatile", "{shown}");
+    let pinned = record("pin", &[]);
+    assert_eq!(pinned["pinned"], true, "{pinned}");
+    assert_eq!(pinned["store"], "state", "{pinned}");
+    assert!(bursts.join(&data).is_file());
+    assert!(!volatile.path().join(&data).exists());
+    let vol = volatile.path().to_str().unwrap();
+    let unpinned = record("unpin", &["--bursts-dir", vol]);
+    assert_eq!(unpinned["pinned"], false, "{unpinned}");
+    assert_eq!(unpinned["store"], "state", "{unpinned}");
+    assert!(bursts.join(&data).is_file());
+    // A directory inside the state directory is refused, and the capture stays whole.
+    let inside = bursts.to_str().unwrap();
+    zeta(dir.path(), &["--bursts-dir", inside, "capture", "list"])
+        .assert()
+        .failure()
+        .stderr(contains("must be outside the state directory"));
+    assert_eq!(record("show", &[])["store"], "state");
+    assert!(bursts.join(&data).is_file());
+}
+
 #[test]
 fn iq_read_is_refused_while_serve_holds_the_state_dir() {
     let dir = tempfile::tempdir().unwrap();
@@ -2449,6 +2522,7 @@ fn knowledge_acma_from_the_environment_is_ignored_with_node() {
         .env("ZETA_KNOWLEDGE_ACMA", "http://127.0.0.1:9")
         .env("ZETA_BURSTS_KEEP_MB", "1")
         .env("ZETA_BURSTS_KEEP_DAYS", "1")
+        .env("ZETA_BURSTS_DIR", "/nonexistent")
         .args([
             "--node",
             "http://127.0.0.1:9",
@@ -2488,6 +2562,14 @@ fn knowledge_acma_from_the_environment_is_ignored_with_node() {
         .assert()
         .code(1)
         .stderr(contains("configured on the serving node"));
+    zeta_bin()
+        .env("ZETA_BURSTS_DIR", "/nonexistent")
+        .args(["--node", "http://127.0.0.1:9", "--secret", "s"])
+        .args(["--bursts-dir", "/nonexistent", "source", "list"])
+        .assert()
+        .code(1)
+        .stderr(contains("configured on the serving node"))
+        .stderr(contains("--bursts-dir"));
 }
 
 #[test]
@@ -3272,6 +3354,62 @@ fn events_tail_prints_the_last_lines_filtered_by_job_source_and_protocol() {
         ));
 }
 
+/// A replay's lines (`replay: true`) are left out of `events tail` unless `--job` names a
+/// replay job, `--source replay` or `--replay` is given; the other filters compose with either.
+#[test]
+fn events_tail_leaves_replay_lines_out_unless_asked() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("state");
+    std::fs::create_dir_all(&state).unwrap();
+    let live = r#"{"t_ns":1,"source":"b210","job":"J1","channel":null,"center_hz":144800000,"bandwidth_hz":12500,"start_ns":10,"end_ns":20,"event":{"protocol":"aprs","src":"VK1ABC"}}"#;
+    let replayed = r#"{"t_ns":5,"source":"replay","job":"R1","channel":null,"center_hz":144800000,"bandwidth_hz":12500,"start_ns":4,"end_ns":6,"replay":true,"event":{"protocol":"aprs","src":"VK2ABC","replay":"C1"}}"#;
+    let other = r#"{"t_ns":7,"source":"replay","job":"R2","channel":null,"center_hz":131450000,"bandwidth_hz":12500,"start_ns":6,"end_ns":8,"replay":true,"event":{"protocol":"acars","replay":"C2"}}"#;
+    // A line that does not parse, and a last line cut short by a crash.
+    let (garbage, torn) = ("not json at all", r#"{"t_ns":9,"source":"b210","job":"#);
+    std::fs::write(
+        state.join("events.log"),
+        format!("{live}\n{replayed}\nnot json at all\n{other}\n{torn}"),
+    )
+    .unwrap();
+    let tail = |args: &[&str]| {
+        let out = zeta_bin()
+            .arg("--state-dir")
+            .arg(&state)
+            .args(["events", "tail"])
+            .args(args)
+            .assert()
+            .success()
+            .get_output()
+            .stdout
+            .clone();
+        String::from_utf8(out).unwrap()
+    };
+    // Plain, and by a live filter: live lines only. A line that does not parse is printed
+    // with no filter, as ever, and dropped with any.
+    assert_eq!(tail(&[]), format!("{live}\n{garbage}\n{torn}\n"));
+    assert_eq!(tail(&["--protocol", "aprs"]), format!("{live}\n"));
+    assert_eq!(
+        tail(&["--source", "replay"]),
+        format!("{replayed}\n{other}\n")
+    );
+    // A replay job named: its lines.
+    assert_eq!(tail(&["--job", "R1"]), format!("{replayed}\n"));
+    // `--replay` adds them to the rest, and the filters apply to both.
+    assert_eq!(
+        tail(&["--replay"]),
+        format!("{live}\n{replayed}\n{garbage}\n{other}\n{torn}\n")
+    );
+    assert_eq!(
+        tail(&["--replay", "--protocol", "aprs"]),
+        format!("{live}\n{replayed}\n")
+    );
+    assert_eq!(tail(&["--replay", "--lines", "1"]), format!("{torn}\n"));
+    assert_eq!(
+        tail(&["--replay", "--source", "replay"]),
+        format!("{replayed}\n{other}\n")
+    );
+}
+
 /// `source gain` takes exactly one of `--db N` and `--auto` (a usage error, exit
 /// 1, otherwise); a file source has no adjustable gain (`other`, exit 2).
 #[test]
@@ -3673,6 +3811,188 @@ fn a_handler_files_missing_program_is_one_startup_line() {
         ],
         "{seen}"
     );
+}
+
+/// `zeta modes reload`: a one-shot on a state directory no serve holds answers what its
+/// own reload changed (nothing); beside a running `serve` it is refused, saying to use
+/// `--node`; with `--node` it reloads the serving node, which then finds a program put on
+/// its `PATH` since it started, with no restart.
+#[test]
+fn modes_reload_over_node_finds_a_program_installed_since_the_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let bin = dir.path().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let v = json(
+        &zeta(dir.path(), &["modes", "reload"])
+            .env("PATH", &bin)
+            .assert()
+            .success()
+            .get_output()
+            .stdout
+            .clone(),
+    );
+    assert_eq!(v["result"], "modes_reloaded", "{v}");
+    assert_eq!(v["value"]["added"], serde_json::json!([]), "{v}");
+    assert_eq!(v["value"]["removed"], serde_json::json!([]), "{v}");
+
+    // dump1090 can only be found on this `PATH`: the overrides are set empty.
+    let path = bin.to_str().unwrap();
+    let env = [
+        ("PATH", path),
+        ("ZETA_HANDLER_DUMP1090", ""),
+        ("ZETA_DUMP1090", ""),
+    ];
+    let node = common::ServeProc::start_env(dir.path(), NODE_SECRET, &[], &env);
+    let remote = |args: &[&str]| {
+        json(
+            &common::zeta_remote(&node.url, NODE_SECRET, args)
+                .assert()
+                .success()
+                .get_output()
+                .stdout
+                .clone(),
+        )
+    };
+    let adsb = |v: &Value| {
+        v["value"]["modes"]
+            .as_array()
+            .and_then(|a| a.iter().find(|m| m["id"] == "adsb_decode"))
+            .cloned()
+            .unwrap_or_else(|| panic!("no adsb_decode in {v}"))
+    };
+    assert_eq!(adsb(&remote(&["modes", "list"]))["state"], "unavailable");
+
+    let refused = json(
+        &zeta(dir.path(), &["modes", "reload"])
+            .assert()
+            .code(2)
+            .get_output()
+            .stdout
+            .clone(),
+    );
+    let message = refused["message"].as_str().unwrap_or_default();
+    assert!(
+        message.ends_with("owns this state dir: reload its modes with --node URL --secret SECRET"),
+        "{refused}"
+    );
+
+    let program = bin.join("dump1090");
+    std::os::unix::fs::symlink(fake_dump1090(), &program).unwrap();
+    let r = remote(&["modes", "reload"]);
+    assert_eq!(r["result"], "modes_reloaded", "{r}");
+    let moved = r["value"]["states"].as_array().unwrap().iter().any(|s| {
+        s["mode"] == "adsb_decode"
+            && s["handler"].is_null()
+            && s["was"] == "unavailable"
+            && s["now"] == "ready"
+    });
+    assert!(moved, "{r}");
+    let listed = adsb(&remote(&["modes", "list"]));
+    assert_eq!(listed["state"], "ready", "{listed}");
+    assert_eq!(listed["program"], program.display().to_string(), "{listed}");
+}
+
+/// A job stopped on a program row that `modes reload` then removed restarts on the graph
+/// it was started with, as at a node start: `job restart` is granted, and its decoder
+/// stage then fails the job, the row unknown to it (`unknown mode <id>`).
+#[test]
+fn a_program_rows_job_restarted_after_a_reload_removed_its_row_fails_unknown_mode() {
+    let dir = tempfile::tempdir().unwrap();
+    let modes = dir.path().join("modes");
+    std::fs::create_dir_all(&modes).unwrap();
+    let row = serde_json::json!({
+        "id": "fake_gone",
+        "name": "Fake rows (tests)",
+        "family": "general",
+        "band": {"bandwidth_hz": 40000, "centers_hz": [999000000], "min_hz": 40000},
+        "modulation": [],
+        "label": "FAKE",
+        "protocol": "fake_gone",
+        "decoder": {
+            "kind": "program",
+            "programs": ["fake_lines"],
+            "args": [],
+            "input": {"stream": "iq", "format": "cs16", "rate_hz": 48000, "via": "stdin",
+                      "container": "raw"},
+            "output": {"via": "stdout", "port": null, "parser": "json_lines"},
+            "install": {"url": "https://example.invalid/fake", "debian": null,
+                        "fedora": null, "brew": null}
+        },
+        "event": {
+            "schema": {"type": "object", "properties": {"id": {"type": "string"}}},
+            "summary": "{id}"
+        },
+        "identify": {"proof": "event", "min_events": 1, "dwell_ms": 3000,
+                     "min_span_ms": 1000, "quick": null},
+        "catalogue": [],
+        "test": null
+    });
+    let file = modes.join("fake_gone.json");
+    std::fs::write(&file, row.to_string()).unwrap();
+    let fake = fake_lines();
+    let node = common::ServeProc::start_env(
+        dir.path(),
+        NODE_SECRET,
+        &["--modes-dir", modes.to_str().unwrap()],
+        &[("ZETA_HANDLER_FAKE_LINES", fake.to_str().unwrap())],
+    );
+    let remote = |args: &[&str]| {
+        json(
+            &common::zeta_remote(&node.url, NODE_SECRET, args)
+                .assert()
+                .success()
+                .get_output()
+                .stdout
+                .clone(),
+        )
+    };
+    let v = remote(&[
+        "job",
+        "start",
+        "--kind",
+        "fake_gone",
+        "--source",
+        "tone",
+        "--center-hz",
+        "100000000",
+        "--bandwidth-hz",
+        "40000",
+    ]);
+    let id = v["value"].as_str().expect("a job id").to_string();
+    let state_of = || {
+        let jobs = remote(&["job", "list"]);
+        jobs["value"]
+            .as_array()
+            .and_then(|a| a.iter().find(|j| j["id"] == id.as_str()))
+            .map(|j| j["state"].clone())
+            .unwrap_or_else(|| panic!("job {id} not in {jobs}"))
+    };
+    let until = |what: &str, ok: &dyn Fn(&Value) -> bool| {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        loop {
+            let state = state_of();
+            if ok(&state) {
+                return state;
+            }
+            assert!(std::time::Instant::now() < deadline, "{what}: {state}");
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+    };
+    until("the job runs", &|s| s["status"] == "running");
+    remote(&["job", "stop", "--job", &id]);
+    until("the job stops", &|s| s["status"] == "stopped");
+
+    std::fs::remove_file(&file).unwrap();
+    let r = remote(&["modes", "reload"]);
+    assert_eq!(
+        r["value"]["removed"],
+        serde_json::json!(["fake_gone"]),
+        "{r}"
+    );
+    remote(&["job", "restart", "--job", &id]);
+    let failed = until("the restarted job fails", &|s| s["status"] == "failed");
+    let reason = failed["reason"].as_str().unwrap_or_default();
+    assert!(reason.contains("unknown mode fake_gone"), "{failed}");
 }
 
 /// Without `c2dec` the M17 row is ready, as the P25 and DMR rows are without `zeta-mbe`:
@@ -4606,7 +4926,7 @@ fn capture_commands_round_trip_on_an_empty_store() {
     run(&["capture", "list", "--center-hz", "433920000"])
         .assert()
         .failure();
-    for verb in ["show", "classify", "delete"] {
+    for verb in ["show", "classify", "delete", "pin", "unpin"] {
         let out = run(&["capture", verb, "--capture", "01NOPE"])
             .assert()
             .code(2)

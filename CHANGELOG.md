@@ -2,6 +2,43 @@
 
 ## Unreleased
 
+- The page's job menu: Send to now leads between a demodulator and the modes that ride with it.
+  On FM broadcast audio it lists RDS, which attaches the rider; this replaces Next, Decode: RDS.
+  On an `rds_decode` job running on its own it lists FM broadcast audio, which starts a
+  `wfm_demod` on the job's centre and band and leaves the job running.
+- A watch takes `on_restart`: what a `job_restart` of a decoder it lists does. Under `release`,
+  the default, the restarted decoder becomes the operator's, with the jobs attached to it, and the
+  watch never stops it; `keep` leaves it the watch's, and `refuse` refuses the restart. Before,
+  the watch could stop a decoder the operator had restarted. **Rollback:** an older binary refuses
+  a watch graph carrying `on_restart`, so remove an explicit `on_restart` from a watch's graph
+  before rolling back to it.
+- A `job_stop` of a failed job now writes it `stopped`, with the reason it failed kept in its
+  context as `stopped_after`, so a heal of its source no longer relaunches it.
+- A job's stop waits at most 5 s for its stages to end. A stage still running then is abandoned,
+  with its lease and streams released, and the job's context notes `forced`.
+- A replay's events (`capture_decode`) are kept in `events.log` under the replay's job, marked
+  `replay: true`. A plain `zeta events tail` hides them; `--replay`, `--job` of the replay or
+  `--source replay` shows them.
+- A handler whose program reads its input too slowly counts the frames it lost in the job's
+  context: `input.skipped_frames`, `skipped_ms` and `last_skip_ns`.
+- A set's `plan_start` member may name a `group` of its channel plan in place of `channels`. An
+  older binary reads a set file that does so as broken.
+- The node's own agent may change the handler ranking (`handler_policy_set`) only under a new
+  allowance, `allow.handler_policy` (`zeta ask --allow-handler-policy`), off by default. Reading the
+  policy stays open, and the operator's own `handler_policy_set` is unchanged.
+- `modes_reload` (`zeta modes reload`, with `--node` for a serving node) reads the mode rows and
+  handler files again and probes their programs again, with no restart. It answers the rows
+  added, removed and changed, and each row and handler whose state moved. Running jobs are not
+  touched. A one-shot beside a running `serve` is refused.
+- `--bursts-dir PATH` (env `ZETA_BURSTS_DIR`) keeps the samples of unpinned stored captures and
+  trial slices in `PATH`, such as a tmpfs, off the state directory's disk (`PATH` must be outside
+  the state directory). The index and the metas
+  stay in the state directory, and each record's `store` says where its samples are. A pin moves
+  the samples into the state directory. A start after a reboot drops the unpinned captures whose
+  samples were lost. `capture_pin` and `capture_unpin` (`zeta capture pin|unpin --capture <id>`)
+  are the operator's own pin; the agent needs `allow.delete_captures` to unpin. An older node
+  reads such an index, but its pin leaves the samples in `PATH`.
+- The shipped `zetasdr.service` sets `KillMode=mixed`, so `systemctl stop` signals the node only and the node ends its radio worker itself. Add the same line to a unit you copied.
 - Model bench (`scripts/agent-check.py`, no node change): the agent check runs the agent cases
   and typed decision cases across several models and system-prompt wordings on any
   OpenAI-style endpoint, and `--report` prints the comparison as tables. It reads model

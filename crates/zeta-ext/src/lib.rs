@@ -30,5 +30,4 @@ pub use external::{
     prepare_run_dir,
 };
 pub use parsers::sbs;
-pub use proc::HANDLER_VERSION_TIMEOUT;
 pub use sink_sondehub::{BATCH_MS, SONDEHUB_KIND, SONDEHUB_URL, SondehubParams, SondehubStage};

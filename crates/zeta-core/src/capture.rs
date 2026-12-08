@@ -46,12 +46,25 @@ pub fn write_cf32(
     meta: &CaptureMeta,
     samples: &[Complex<f32>],
 ) -> std::io::Result<PathBuf> {
+    write_cf32_split(dir, dir, stem, meta, samples)
+}
+
+/// [`write_cf32`] with the `.sigmf-data` written into `data_dir` and the `.sigmf-meta`
+/// into `meta_dir` (both must exist); the meta path.
+pub fn write_cf32_split(
+    meta_dir: &Path,
+    data_dir: &Path,
+    stem: &str,
+    meta: &CaptureMeta,
+    samples: &[Complex<f32>],
+) -> std::io::Result<PathBuf> {
     let mut bytes = Vec::with_capacity(samples.len() * 8);
     for s in samples {
         bytes.extend_from_slice(&s.re.to_le_bytes());
         bytes.extend_from_slice(&s.im.to_le_bytes());
     }
-    std::fs::write(dir.join(format!("{stem}.sigmf-data")), bytes)?;
+    std::fs::write(data_dir.join(format!("{stem}.sigmf-data")), bytes)?;
+    let dir = meta_dir;
     let json = serde_json::json!({
         "global": {
             "core:datatype": "cf32_le",
@@ -105,6 +118,15 @@ pub(crate) fn parse_iso8601(s: &str) -> Option<Timestamp> {
 /// rate, centre frequency and start from the meta, the annotations verbatim, and the
 /// samples from the sibling `.sigmf-data`.
 pub fn read_cf32(meta_path: &Path) -> std::io::Result<(CaptureMeta, Vec<Complex<f32>>)> {
+    read_cf32_pair(meta_path, &meta_path.with_extension("sigmf-data"))
+}
+
+/// [`read_cf32`] with the samples read from `data_path`, wherever it lies (a burst
+/// capture's samples may be kept apart from its meta).
+pub fn read_cf32_pair(
+    meta_path: &Path,
+    data_path: &Path,
+) -> std::io::Result<(CaptureMeta, Vec<Complex<f32>>)> {
     let bad = |m: &str| std::io::Error::new(std::io::ErrorKind::InvalidData, m.to_string());
     let json: serde_json::Value = serde_json::from_slice(&std::fs::read(meta_path)?)?;
     if json["global"]["core:datatype"].as_str() != Some("cf32_le") {
@@ -123,7 +145,7 @@ pub fn read_cf32(meta_path: &Path) -> std::io::Result<(CaptureMeta, Vec<Complex<
         .as_str()
         .and_then(parse_iso8601)
         .unwrap_or(Timestamp(0));
-    let bytes = std::fs::read(meta_path.with_extension("sigmf-data"))?;
+    let bytes = std::fs::read(data_path)?;
     let samples = bytes
         .chunks_exact(8)
         .map(|c| {

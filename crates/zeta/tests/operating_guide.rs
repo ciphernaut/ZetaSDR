@@ -21,7 +21,7 @@ fn rendering_lists_every_op_variant() {
         .clone();
     let v: Value = serde_json::from_slice(&out).unwrap();
     let variants = v["value"]["op"]["oneOf"].as_array().unwrap();
-    assert_eq!(variants.len(), 61);
+    assert_eq!(variants.len(), 64);
     let md = zeta()
         .arg("operating-guide")
         .assert()
@@ -338,6 +338,9 @@ fn bursts_keep_flags_are_in_the_running_section() {
         "ZETA_BURSTS_KEEP_MB",
         "--bursts-keep-days N",
         "ZETA_BURSTS_KEEP_DAYS",
+        "--bursts-dir PATH",
+        "ZETA_BURSTS_DIR",
+        "bursts/volatile-dir",
     ] {
         assert!(md.contains(needle), "missing {needle}");
     }

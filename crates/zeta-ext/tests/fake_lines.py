@@ -3,8 +3,8 @@
 Reads its input from stdin, or from the file after `--in` (a fifo). Once
 $FAKE_AFTER_BYTES bytes (default 1024; 0 for at once) have arrived it writes
 the lines of $FAKE_LINES (newline-separated), `{bytes}` in them replaced by the
-byte count so far, `{head}` by the first 8 input bytes in hex and `{in}` by the
-input path (`-` for stdin), then keeps
+byte count so far, `{head}` by the first 8 input bytes in hex, `{in}` by the
+input path (`-` for stdin) and `{pid}` by its process id, then keeps
 reading until EOF and exits 0. $FAKE_VIA is `stdout` (the default) or
 `tcp:<flag>`: listen on 127.0.0.1 at the port after <flag> in the arguments,
 accept one connection and write the lines there. FAKE_EXIT_AFTER=1 makes it
@@ -32,6 +32,8 @@ later and closes the connection, as a program whose last packets leave as it end
 instead of a port (the lines then go by $FAKE_VIA=tcp:...), with SIGPIPE at its
 default as a C program has it, so a write to a pipe nobody reads kills it; with
 `--pcap-again-ms N` the file's bytes are written again every 100 ms for N ms after.
+`--gate PATH` stops it reading stdin, once its first chunk and the lines are in, until the
+file PATH exists: a reader that is blocked for certain, however fast the host.
 """
 
 import json
@@ -266,7 +268,7 @@ def main() -> int:
     tail = b""
 
     def send() -> None:
-        text = lines.replace("{bytes}", str(total)).replace("{head}", head.hex()).replace("{in}", in_path).replace("{argv}", " ".join(args))
+        text = lines.replace("{bytes}", str(total)).replace("{head}", head.hex()).replace("{in}", in_path).replace("{argv}", " ".join(args)).replace("{pid}", str(os.getpid()))
         out.write((text + "\n").encode())
         out.flush()
         sys.stderr.write(f"fake_lines: sent lines after {total} bytes\n")
@@ -278,10 +280,15 @@ def main() -> int:
         next_at = repeat
         if exit_after:
             return 3
+    gate = args[args.index("--gate") + 1] if "--gate" in args else None
     while True:
         chunk = src.read1(65536)
         if not chunk:
             break
+        if gate is not None and sent:
+            while not os.path.exists(gate):
+                time.sleep(0.01)
+            gate = None
         if wav:
             if b"RIFF" in tail + chunk:
                 sys.stderr.write("fake_lines: error: a second wav header\n")

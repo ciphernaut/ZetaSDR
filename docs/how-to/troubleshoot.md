@@ -58,9 +58,9 @@ lists the health figures in `source list`, such as `overflows` and `transport_dr
 
 | Message | Meaning | What to do |
 |---|---|---|
-| `zeta: handlers: <program>: missing (apt install <pkg>; <url>) — modes: <ids>` | A mode's external program is not installed. The modes it names are `unavailable`. | Install the program, then restart the node. [Install a node](install.md#add-the-optional-parts) gives more. |
+| `zeta: handlers: <program>: missing (apt install <pkg>; <url>) — modes: <ids>` | A mode's external program is not installed. The modes it names are `unavailable`. | Install the program, then run `zeta modes reload` (with `--node` against a serving node). [Install a node](install.md#add-the-optional-parts) gives more. |
 | `zeta: handlers: <program>: found <path> (<version>)` | The program is installed | Nothing. |
-| `<program> <version> is older than <least> (...)` | The program is older than the mode needs, so the mode is `unavailable` | Install the newer version the line names, then restart. |
+| `<program> <version> is older than <least> (...)` | The program is older than the mode needs, so the mode is `unavailable` | Install the newer version the line names, then run `zeta modes reload`. |
 | `zeta: mode <id> (<file>): <field>: <error>` | A mode row in that file is broken, often your own in `--modes-dir` | Fix the field. `zeta modes list --state broken` lists the broken rows. |
 | `mode <id> is <state>: <reason>` | `job_start` named a mode that cannot run now | Act on the reason: install its program, or fix its row. |
 | `no decoder of its own, and no handler for it is ready` | The mode runs only through a handler file's program, and none is installed | Install the program the mode's `reason` names, such as `onair-rx`. |
@@ -75,7 +75,10 @@ lists the health figures in `source list`, such as `overflows` and `transport_dr
 | `zeta serve (pid N) owns this state dir` | A one-shot command would change the state that a running `zeta serve` owns | Send it to the running node with `--node`. |
 | `zeta serve (pid N) already owns <dir>` | A second `zeta serve` was started on the same directory | Stop the first one, or give the second its own `--state-dir`. |
 | `zeta: warning: unreadable job record <file>` | A job record could not be read, often one from a newer build | See [Upgrade and roll back](upgrade-and-roll-back.md#troubleshooting). |
-| `zeta: bursts: index unreadable (...); moved aside` | The stored captures' index was damaged. It is kept as `index.json.broken-<id>` and rebuilt from the files. | Nothing. Captures that were pinned are unpinned. |
+| `zeta: bursts: index unreadable (...); moved aside` | The stored captures' index was damaged. It is kept as `index.json.broken-<id>` and rebuilt from the files. | Nothing. Each capture's pin is read back from its meta file. |
+| `zeta: bursts: index could not be read (...); rebuilt from the captures` | The index is there but could not be read, such as for its permissions. The captures are listed from their files, and the first write moves the index aside as `index.json.unread-<id>`. | Fix what kept the file from being read. Nothing is lost. |
+| `zeta: bursts: unpinned captures' samples are kept in <path> (--bursts-dir)` | The start names the volatile directory in use. The node makes it when it is missing. | Check that `<path>` is the tmpfs you mounted, not a directory on the disk under it. |
+| `zeta: bursts: N captures' samples were gone from the volatile directory (emptied by a reboot?); dropped` | The `--bursts-dir` directory no longer holds the samples of N stored captures, as after a reboot empties a tmpfs. Their records and meta files are removed. | Nothing. Pin a capture to keep it across a reboot. |
 | `zeta: packets: index unreadable (...); moved aside` | The packet files' index could not be read, such as by an older build. It is kept as `index.json.broken-<id>`, and the files stay on disk, unlisted. | Go forward to the newer build. With the node stopped, you can rename the newest `index.json.broken-<id>` to `index.json`. That index no longer lists the packet files written since it was moved aside, though their files stay on disk. This step is untested. |
 | `run directory <path>: not a directory`, or `cannot be written` | `zeta serve` cannot use its run directory | Fix the path, or `--run-dir`. [The state directory](../reference/state-directory.md#the-run-directory) gives its rules. |
 

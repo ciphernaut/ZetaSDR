@@ -342,3 +342,141 @@ async fn a_restarted_job_resumes_after_a_node_restart() {
     assert_eq!(record(&node, &a).state, JobState::Running);
     assert_eq!(source(&node).await.holders, vec![a]);
 }
+
+/// The record `id` as its file in the state directory holds it.
+fn on_disk(dir: &Path, id: &JobId) -> JobRecord {
+    let file = dir.join("state/jobs").join(format!("{}.json", id.0));
+    serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap()
+}
+
+/// The operator's stop of a failed job keeps the reason as `stopped_after`; a restart is
+/// a new run, so the job runs without it, in memory and on disk.
+#[tokio::test]
+async fn a_restart_clears_the_reason_the_last_run_failed_with() {
+    let dir = tempfile::tempdir().unwrap();
+    let trip = Arc::new(AtomicBool::new(true));
+    let node = open_tripping(dir.path(), &[Radio::new(RADIO)], &trip).await;
+    let a = started(&node, start(band(100_000_000, 48_000), &[])).await;
+    until("the job fails", Duration::from_secs(5), || {
+        matches!(record(&node, &a).state, JobState::Failed { .. })
+    })
+    .await;
+    node.job_stop(&a).await.unwrap();
+    assert_eq!(record(&node, &a).context["stopped_after"], "tripped");
+    trip.store(false, Ordering::SeqCst);
+    assert_eq!(started(&node, restart(&a, &[])).await, a);
+    let rec = record(&node, &a);
+    assert_eq!(rec.state, JobState::Running);
+    assert!(
+        rec.context.get("stopped_after").is_none(),
+        "{}",
+        rec.context
+    );
+    let disk = on_disk(dir.path(), &a);
+    assert!(
+        disk.context.get("stopped_after").is_none(),
+        "{}",
+        disk.context
+    );
+}
+
+/// A stop cut by the stop's bound leaves `forced` on the record (written as `jobs.rs`
+/// tests it); it describes the run that ended, so a restart runs without it.
+#[tokio::test]
+async fn a_restart_clears_the_note_of_a_forced_stop() {
+    let dir = tempfile::tempdir().unwrap();
+    let node = open(dir.path(), &[Radio::new(RADIO)]).await;
+    let a = started(&node, start(band(100_000_000, 48_000), &[])).await;
+    node.job_stop(&a).await.unwrap();
+    let note = serde_json::json!({"forced": "a stage did not end within 5 s"});
+    node.job_context_merge(&a, note).unwrap();
+    assert_eq!(started(&node, restart(&a, &[])).await, a);
+    let rec = record(&node, &a);
+    assert_eq!(rec.state, JobState::Running);
+    assert!(rec.context.get("forced").is_none(), "{}", rec.context);
+    let disk = on_disk(dir.path(), &a);
+    assert!(disk.context.get("forced").is_none(), "{}", disk.context);
+}
+
+/// A watch's bound that stops a decoder leaves `note: "watch <id> failed"` (written as
+/// `watch.rs` tests it); it describes the run that ended, so a restart runs without it.
+/// Any other note is someone else's and stays.
+#[tokio::test]
+async fn a_restart_clears_the_watch_bounds_note_and_only_that_note() {
+    let dir = tempfile::tempdir().unwrap();
+    let node = open(dir.path(), &[Radio::new(RADIO)]).await;
+    let a = started(&node, start(band(100_000_000, 48_000), &[])).await;
+    node.job_stop(&a).await.unwrap();
+    let note = serde_json::json!({"note": "watch 01JWATCH failed"});
+    node.job_context_merge(&a, note).unwrap();
+    assert_eq!(started(&node, restart(&a, &[])).await, a);
+    let rec = record(&node, &a);
+    assert_eq!(rec.state, JobState::Running);
+    assert!(rec.context.get("note").is_none(), "{}", rec.context);
+    let disk = on_disk(dir.path(), &a);
+    assert!(disk.context.get("note").is_none(), "{}", disk.context);
+    // The operator's own note, or one in another form, is not the bound's.
+    for kept in [
+        "the operator's own words",
+        "watch failed",
+        "a watch 01J failed",
+    ] {
+        node.job_stop(&a).await.unwrap();
+        node.job_context_merge(&a, serde_json::json!({ "note": kept }))
+            .unwrap();
+        assert_eq!(started(&node, restart(&a, &[])).await, a);
+        assert_eq!(record(&node, &a).context["note"], kept);
+    }
+}
+
+/// An edit of a kept record.
+type Edit = fn(&mut JobRecord);
+
+/// A node reopened over the radio on `dir`, whose state holds a stopped job edited by
+/// `edit` into another kind of record (as a replay, a `packets` capture or a `choose`
+/// leaves one), and that job's id.
+async fn reopened_with(dir: &Path, edit: Edit) -> (Node, JobId) {
+    let a = {
+        let node = open(dir, &[Radio::new(RADIO)]).await;
+        let a = started(&node, start(band(100_000_000, 48_000), &[])).await;
+        node.job_stop(&a).await.unwrap();
+        a
+    };
+    let mut rec = on_disk(dir, &a);
+    edit(&mut rec);
+    let file = dir.join("state/jobs").join(format!("{}.json", a.0));
+    std::fs::write(file, serde_json::to_vec(&rec).unwrap()).unwrap();
+    (open(dir, &[Radio::new(RADIO)]).await, a)
+}
+
+/// A replay, a `packets` capture and a `choose` each start afresh, never under an old id:
+/// a restart of one is refused in its own words, and the record is as it was.
+#[tokio::test]
+async fn a_replay_a_packet_capture_and_a_choose_are_refused_in_their_own_words() {
+    let cases: [(Edit, &str); 3] = [
+        (
+            |r| r.replay = Some("capture-1".into()),
+            "a replay is not restarted: decode the capture again",
+        ),
+        (
+            |r| r.kind = JobKind::Packets.name().into(),
+            "packet capture does not resume: attach again",
+        ),
+        (
+            |r| r.kind = JobKind::Choose.name().into(),
+            "a choose is not restarted: start a new one",
+        ),
+    ];
+    for (edit, why) in cases {
+        let dir = tempfile::tempdir().unwrap();
+        let (node, a) = reopened_with(dir.path(), edit).await;
+        let before = record(&node, &a);
+        assert_eq!(before.state, JobState::Stopped);
+        match within(node.apply(restart(&a, &[]))).await {
+            Err(OpError::Other { message }) => assert_eq!(message, format!("job {}: {why}", a.0)),
+            other => panic!("{why}: expected a refusal, got {other:?}"),
+        }
+        assert_eq!(record(&node, &a), before);
+        assert!(source(&node).await.holders.is_empty());
+    }
+}

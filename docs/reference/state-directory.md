@@ -38,12 +38,12 @@ what the operations set, so a source that is not named again leaves its record u
 
 | Path | What it holds | Limits |
 |---|---|---|
-| `bursts/` | Stored captures, each a SigMF pair `<id>.sigmf-meta` and `<id>.sigmf-data`, with `index.json`. A `capture` job, `iq read` and a `choose` job's trial slices write them. | 256 MiB of unpinned captures and 7 days (`--bursts-keep-mb`, `--bursts-keep-days`); 64 MiB of trial slices (`--bursts-trial-mb`) |
+| `bursts/` | Stored captures, each a SigMF pair `<id>.sigmf-meta` and `<id>.sigmf-data`, with `index.json`. A `capture` job, `iq read` and a `choose` job's trial slices write them. With `--bursts-dir`, the samples of unpinned captures are in that directory instead, and `volatile-dir` names it. Each record's `store` says where its samples are: `state` or `volatile`. An index that could not be read is kept as `index.json.unread-<id>`, and one that did not parse as `index.json.broken-<id>`. | 256 MiB of unpinned captures and 7 days (`--bursts-keep-mb`, `--bursts-keep-days`); 64 MiB of trial slices (`--bursts-trial-mb`) |
 | `packets/` | Packet files, each `<id>.pcapng`, with `index.json`. A `packets` job writes them. | One file grows to 256 MiB, then a new one starts. The store keeps 4 GiB and the same days as `bursts/`. |
 | `signatures/<id>.json` | One learned signature each | None: `signature_delete` removes one |
 | `sessions/<job id>.json` | What one exploration job (`capture`, `bits`, `graph`, a frame row's job) saw and what came of it | `zeta serve` removes it when it starts, once none of the captures it lists is left in `bursts/`. It also removes one that ended over 24 hours ago and holds nothing. A capture, a live proposal, a signature that names its job or proposal, or a proved outcome keeps a session. |
 
-An unreadable `index.json` is moved aside as `index.json.broken-<id>`. The burst store then
+An `index.json` that does not parse is moved aside as `index.json.broken-<id>`. The burst store then
 rebuilds its index from the `.sigmf-meta` files, and reads each capture's pin from its
 `zeta:pinned` record. A missing `index.json` is rebuilt the same way. A capture written before
 that record existed comes back unpinned, so the start that rebuilds such an index expires
@@ -61,7 +61,7 @@ any older `.1` file. So at most two files of each log exist.
 | Path | One line per | Fields | Rotated |
 |---|---|---|---|
 | `<state-dir>/ops.log` | Applied operation | The op's payload plus `t_ns` and the `transport` that asked. A read-only op that succeeds, such as `source list` or `stream tail`, is logged without its result. | To `ops.log.1` past 8 MiB |
-| `<state-dir>/events.log` | Event of every job on every source: what the source's feed carries, every decoded frame, detection or transcript, whether or not a page or a `stream tail` is open. An `fft`'s rows stay out. | `t_ns`, `source`, `job`, `channel`, `center_hz`, `bandwidth_hz`, `start_ns`, `end_ns`, and the event itself under `event` | To `events.log.1` past 32 MiB |
+| `<state-dir>/events.log` | Event of every job on every source: what the source's feed carries, every decoded frame, detection or transcript, whether or not a page or a `stream tail` is open. An `fft`'s rows stay out. | `t_ns`, `source`, `job`, `channel`, `center_hz`, `bandwidth_hz`, `start_ns`, `end_ns`, and the event itself under `event`; `replay: true` on a replay's line | To `events.log.1` past 32 MiB |
 | `<state-dir>/transcripts.log` | Transcript event of an attached `transcribe` job | `t_ns`, `job`, `input`, `source`, `center_hz`, `bandwidth_hz`, `start_ns`, `end_ns`, `text`, `language`, `dropped`, `error` | To `transcripts.log.1` past 8 MiB |
 
 Three commands read the logs. Each reads the local state directory only, and is a usage error
@@ -73,8 +73,8 @@ with `--node`:
 ./target/debug/zeta transcripts tail --lines 20 --job job-7    # default 50 lines
 ```
 
-`events tail [--job ID] [--source ID] [--protocol NAME]` keeps only the lines that match each filter
-given. A log that cannot be written never fails an operation.
+`events tail [--job ID] [--source ID] [--protocol NAME] [--replay]` keeps only the lines that match each filter
+given. A replay's lines carry `replay: true` and the recording's time in `t_ns`. They are left out unless `--job` names a replay job, `--source replay` or `--replay` is given. A log that cannot be written never fails an operation.
 
 ## Working files
 

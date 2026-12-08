@@ -19,6 +19,7 @@ fn cfg(dir: &Path) -> NodeConfig {
         source_positions: Default::default(),
         sets_dir: None,
         burst_policy: Default::default(),
+        bursts_dir: None,
         state_dir: dir.join("state"),
         ring_seconds: 1.0,
         ring_budget_bytes: u64::MAX,
@@ -467,6 +468,13 @@ fn variant_name_matches_the_serialised_tag() {
             features: None,
             choice: None,
         },
+        OpResult::ModesReloaded(zeta_core::modes::ModesReloaded {
+            added: vec![],
+            removed: vec![],
+            changed: vec![],
+            states: vec![],
+            report: vec![],
+        }),
         OpResult::Ok,
         OpResult::Schema(serde_json::json!({})),
     ];

@@ -65,7 +65,7 @@ When it can't run, it **passes** and prints `ui e2e skipped: <reason>`, so check
 It runs the scenarios in five shards at once, each with its own nodes (ui.py's `SHARD_STARTS`;
 `ZETA_UI_SHARDS=<n>` overrides, `ZETA_UI_ONLY=a,b` runs those in one shard).
 `ZETA_UI_PROFILE=<file>` writes the slowest lines of each scenario there.
-A shard is killed after ui.rs's `DEADLINE`, or `ZETA_UI_DEADLINE_S` seconds.
+A shard is killed after 450 s times five over the shard count (750 s in three shards, 2250 s in one), or `ZETA_UI_DEADLINE_S` seconds.
 
 On a push, CI's `ui` job runs only a smoke set (`SMOKE` in `ci.yml`). On the hosted runner the
 whole suite is CPU-bound, and it failed on load. The whole suite is a local gate before

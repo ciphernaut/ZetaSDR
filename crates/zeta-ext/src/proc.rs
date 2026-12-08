@@ -1,7 +1,8 @@
 //! Everything process-shaped about running an external decoder program: finding it
 //! (`PATH`, an absolute path, the `ZETA_HANDLER_<PROGRAM>` override: the lookup lives
-//! in [`zeta_core::modes::handlers`], re-exported here), its version, the cleared
-//! environment, its process group, reaping it, and copying its stderr.
+//! in [`zeta_core::modes::handlers`], re-exported here, beside the probe that asks a
+//! program its version), the cleared environment, its process group, reaping it, and
+//! copying its stderr.
 //!
 //! **Process policy** (the plugin host's): spawned directly, never through a shell,
 //! with a cleared environment ([`cleared_env`]); `kill_on_drop`; on Unix the leader of
@@ -18,7 +19,7 @@ use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, BufReader};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, BufReader};
 use tokio::process::{Child, ChildStderr, Command};
 use tokio::task::JoinHandle;
 
@@ -33,10 +34,6 @@ pub const EXIT_GRACE: Duration = Duration::from_secs(5);
 pub const REAP: Duration = Duration::from_secs(5);
 /// Stderr lines kept for error messages.
 pub const STDERR_TAIL: usize = 8;
-/// How long a program has to answer `--version` (and again `-V`).
-pub const HANDLER_VERSION_TIMEOUT: Duration = Duration::from_secs(2);
-/// Longest version text kept.
-const VERSION_MAX: usize = 80;
 
 /// The environment a program gets: the plugin host's rule
 /// ([`zeta_plugin::host::plugin_env`]: `PASS_ENV` as is, `ZETA_PLUGIN_ENV_<NAME>` as
@@ -177,62 +174,6 @@ pub(crate) fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// The program's version text: `<program> --version`, then `-V` when that fails or
-/// prints nothing, each bounded by [`HANDLER_VERSION_TIMEOUT`]; the first line with a
-/// letter or digit (stdout, else stderr), box-drawing `|` and `-` trimmed off and
-/// spaces collapsed, at most 80 characters. Empty when neither answers.
-pub async fn handler_version(program: &Path) -> String {
-    for flag in ["--version", "-V"] {
-        if let Some(v) = version_with(program, flag).await {
-            return v;
-        }
-    }
-    String::new()
-}
-
-async fn version_with(program: &Path, flag: &str) -> Option<String> {
-    let mut p = spawn(
-        program,
-        &[flag.to_string()],
-        &[],
-        Pipes {
-            stdin: false,
-            stdout: true,
-        },
-    )
-    .ok()?;
-    let (out, err) = (p.child.stdout.take()?, p.child.stderr.take()?);
-    let read = async {
-        let (mut o, mut e) = (Vec::new(), Vec::new());
-        let (mut out, mut err) = (out.take(64 * 1024), err.take(64 * 1024));
-        let _ = tokio::join!(out.read_to_end(&mut o), err.read_to_end(&mut e));
-        let status = p.child.wait().await.ok()?;
-        Some((status, o, e))
-    };
-    let got = tokio::time::timeout(HANDLER_VERSION_TIMEOUT, read).await;
-    reap(&mut p, "handlers").await;
-    let (status, o, e) = got.ok()??;
-    if !status.success() {
-        return None;
-    }
-    [o, e]
-        .iter()
-        .find_map(|b| version_line(&String::from_utf8_lossy(b)))
-}
-
-/// The first line of `text` holding a letter or digit, tidied (see [`handler_version`]).
-fn version_line(text: &str) -> Option<String> {
-    let line = text
-        .lines()
-        .find(|l| l.chars().any(|c| c.is_alphanumeric()))?;
-    let tidy = line
-        .trim_matches(|c: char| c == '|' || c == '-' || c.is_whitespace())
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
-    Some(tidy.chars().take(VERSION_MAX).collect())
-}
-
 /// `/proc/<pid>/stat`'s clock ticks a second (`USER_HZ`, 100 on Linux whatever the
 /// kernel's own tick).
 pub const USER_HZ: u64 = 100;
@@ -316,20 +257,6 @@ mod tests {
         assert!(tree >= 50, "the busy child's time is counted: {tree} ticks");
         assert!(own < tree / 4, "the shell's own: {own}, the tree's: {tree}");
         assert_eq!(tree_cpu_ticks(u32::MAX), None);
-    }
-
-    #[test]
-    fn version_line_skips_borders() {
-        let text = "-----\n| dump1090 ModeS Receiver      dump1090-fa 8.2-1 |\n| build |\n";
-        assert_eq!(
-            version_line(text).unwrap(),
-            "dump1090 ModeS Receiver dump1090-fa 8.2-1"
-        );
-        assert_eq!(
-            version_line("multimon-ng 1.3.0\n").unwrap(),
-            "multimon-ng 1.3.0"
-        );
-        assert!(version_line("\n---\n").is_none());
     }
 
     #[test]

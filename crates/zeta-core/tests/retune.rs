@@ -145,6 +145,7 @@ fn cfg(dir: &Path) -> NodeConfig {
         source_positions: Default::default(),
         sets_dir: None,
         burst_policy: Default::default(),
+        bursts_dir: None,
         state_dir: dir.join("state"),
         ring_seconds: 1.0,
         ring_budget_bytes: 64 << 20,
@@ -340,6 +341,80 @@ async fn a_retune_outside_the_capture_tunes_when_nobody_else_holds() {
         );
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
+}
+
+/// Attach a `transcribe` job to `input`.
+#[cfg(feature = "test-fixtures")]
+async fn attach(node: &Node, input: &JobId) -> JobId {
+    let op = Op::JobAttach {
+        kind: JobKind::Transcribe,
+        job: input.clone(),
+        language: None,
+        service: None,
+        picture: None,
+        sound: None,
+        stream: None,
+    };
+    match node.apply(op).await {
+        Ok(OpResult::Job(id)) => id,
+        r => panic!("job_attach: {r:?}"),
+    }
+}
+
+/// A retune whose caller is dropped once it has held the job's attached job settles on
+/// the node's own task: the job and its attached job run again on the new band, the
+/// elastic job the tune displaced is relaunched there, and the gate is let go.
+#[cfg(feature = "test-fixtures")]
+#[tokio::test]
+async fn a_retune_whose_caller_is_dropped_after_its_holds_still_settles() {
+    let dir = tempfile::tempdir().unwrap();
+    let (node, _radio) = open(dir.path()).await;
+    let el = start_as(&node, JobKind::Spectrum, t(100_000_000, 1_000_000), true).await;
+    let fm = start(&node, JobKind::FmDemod, t(100_100_000, 12_500)).await;
+    let tr = attach(&node, &fm).await;
+    let far = t(433_000_000, 12_500);
+    let (reached, resume) = zeta_core::test_fixtures::pause_at("move_held");
+    let retuning = node.apply(Op::JobRetune {
+        job: fm.clone(),
+        center_hz: far.center_hz,
+        bandwidth_hz: far.bandwidth_hz,
+        bin_hz: None,
+        replace: vec![],
+    });
+    tokio::select! {
+        r = retuning => panic!("the retune ended before it held the attached job: {r:?}"),
+        r = reached => r.unwrap(),
+    }
+    // The retune's future is dropped; what it left goes on.
+    let _ = resume.send(());
+    for (id, what) in [
+        (&fm, "the retuned job"),
+        (&tr, "its attached job"),
+        (&el, "the displaced elastic job"),
+    ] {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            let (r, run, marked) = (
+                record(&node, id),
+                node.debug_has_run(id),
+                node.debug_relaunch_marked(id),
+            );
+            if r.state == JobState::Running && r.tuning == far && run && !marked {
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "{what} does not run on the new band (run {run}, marked {marked}): {r:?}"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        node.debug_gate(&SourceId(RADIO.into())),
+    )
+    .await
+    .expect("the gate is let go");
 }
 
 #[tokio::test]

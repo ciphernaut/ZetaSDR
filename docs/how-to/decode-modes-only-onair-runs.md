@@ -21,14 +21,14 @@ file's record.
 
 1. Put `onair-rx` 0.5.0 on the operator's `PATH`, or name it with `ZETA_HANDLER_ONAIR_RX`.
 2. Do this before you deploy a node build with these mode rows.
-3. Restart the node, so it reads the wrapper's version again.
+3. Run `zeta modes reload`, so the node reads the wrapper's version again.
 4. Run `zeta handlers list`, and check that `onair` is `ready`.
 5. Run `zeta modes show ble_decode`, and check that `onair` lists `packet` among its `outputs`.
 
 0.5.0 is the least version that `handlers/onair.json` names. A mode row that is not ready says why
 in `reason`. An older wrapper, or one whose version cannot be read, leaves these mode rows
 `unavailable` with that reason: `onair-rx <version> is older than 0.5.0`. Their Decode entries are
-greyed with it. Install 0.5.0, then restart the node.
+greyed with it. Install 0.5.0, then run `zeta modes reload`.
 
 The wrapper needs no FFmpeg at run time. For DVB-S it sets `DECT2_NOGPU`, and OnAir prints one
 stderr line to say its GPU decoder is off.

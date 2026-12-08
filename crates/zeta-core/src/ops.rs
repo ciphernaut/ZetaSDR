@@ -711,6 +711,24 @@ pub enum Op {
         /// An id from `capture_list`.
         capture: String,
     },
+    /// Pin a stored capture: it is never expired nor deleted until `capture_unpin`, and
+    /// pinning it again changes nothing. The answer is `capture_show`'s.
+    ///
+    /// With `--bursts-dir`, the node keeps unpinned samples in that directory. The pin
+    /// moves them into the state directory first, so the capture outlives a reboot. It
+    /// answers once the record says so. A failed move leaves the capture unpinned, and
+    /// answers the error.
+    CapturePin {
+        /// An id from `capture_list`.
+        capture: String,
+    },
+    /// Unpin a stored capture: it expires with the rest again, under `--bursts-keep-mb`
+    /// and `--bursts-keep-days`. Its samples stay where they are (the record's `store`).
+    /// Unpinning an unpinned capture changes nothing. The answer is `capture_show`'s.
+    CaptureUnpin {
+        /// An id from `capture_list`.
+        capture: String,
+    },
     /// The packet files that `packets` jobs wrote (`job_attach` with `kind: packets`),
     /// newest first. Each record has `id`, `job` (the decoder job captured), `source`,
     /// `center_hz`, `link_type` and `mode` (its row). It also has `access`, `created_ns`,
@@ -937,6 +955,10 @@ pub enum Op {
         #[serde(default)]
         all: bool,
     },
+    /// Stop a job: its record is written `stopped`, and its lease and streams are
+    /// released. A stop waits at most 5 s for the job's stages to end. A stage still
+    /// running then is abandoned, and the job's context notes
+    /// `forced: "a stage did not end within 5 s"`; the stop still succeeds.
     JobStop {
         job: JobId,
     },
@@ -948,14 +970,29 @@ pub enum Op {
     ///
     /// `replace` works as on `job_start`. A held source is a `conflict` naming the
     /// holders, and an identical job already running is a `duplicate` naming it. A
-    /// restart that fails changes nothing: the job stays as it ended.
+    /// restart that fails changes nothing: the job stays as it ended. The new run starts
+    /// without the last run's `stopped_after`, `forced` and `input` notes, or the
+    /// `note: "watch <id> failed"` of a failed watch's bound.
+    ///
+    /// A decoder a `watch` still lists, or a job attached to it, follows the watch's
+    /// `on_restart`:
+    /// - `release`, the default: the job leaves the watch's list and runs as the
+    ///   operator's, noted `released: {from, by: "job_restart", t_ns}`. The watch never
+    ///   stops it, and it no longer counts against `max_decoders`. A decoder's attached
+    ///   jobs go with it, noted the same, and the watch ends its `choose`. A job attached
+    ///   to a decoder that stays the watch's is released alone, and still ends when the
+    ///   watch stops that decoder.
+    /// - `keep`: the job stays the watch's, noted `kept_by: <watch id>`. The watch can
+    ///   stop it.
+    /// - `refuse`: the restart is refused.
     ///
     /// These are refused:
     /// - a running job, or a job a `watch` or an `identify` started;
     /// - a `packets` capture (attach again), a `choose`, or a replay (decode the capture
     ///   again);
     /// - an attached job whose input is not running;
-    /// - a `replace` on a job that holds no radio.
+    /// - a `replace` on a job that holds no radio;
+    /// - a job a watch lists under `on_restart: refuse`.
     JobRestart {
         job: JobId,
         replace: Vec<JobId>,
@@ -1162,8 +1199,9 @@ pub enum Op {
     ///
     /// Every decoded event (each event a decoder gives in the mode's envelope) carries
     /// `replay: <capture>`, and the recording's own times (`t_ns`). Its events go only to
-    /// the `replay` feed, never to a radio's feed or `events.log`. That is the event feed
-    /// of the source `replay`, a name no radio can take. The job ends `stopped` once the
+    /// the `replay` feed, never to a radio's feed. That is the event feed of the source
+    /// `replay`, a name no radio can take. They are also in `events.log`, under the job's
+    /// id and marked `replay: true`, with the recording's time as the line's `t_ns`. The job ends `stopped` once the
     /// set has played and the decoder has drained, and never resumes.
     ///
     /// A job attached to it (`job_attach`) is a replay too. Its `replay` is its input's,
@@ -1386,6 +1424,27 @@ pub enum Op {
     ModesShow {
         id: String,
     },
+    /// Read the mode rows and handler files again, and look up their programs again, with
+    /// no restart. It reads the built-in rows, the operator's `--modes-dir` (the learned
+    /// rows with it) and `--handlers-dir`, as a start does. Each program is looked up
+    /// again, and each version a file names is asked again. A file that does not load is
+    /// listed `broken`, as at a start, and never fails the reload. A configured directory
+    /// that cannot be read loads as empty, and `report` names it first. A missing one is
+    /// named only when the rows in force held a file of it.
+    ///
+    /// Running jobs are not touched: each keeps the graph it was started with, even on a
+    /// row the reload removed. A job started after the reload reads the new rows, and so
+    /// does one restarted or relaunched after it. A job whose row was removed is the
+    /// exception: a restart or relaunch runs the graph it was started with, as a node
+    /// start does. A program row's job then fails in its stage with `unknown mode <id>`.
+    /// Named sets are not read again here.
+    ///
+    /// The answer lists the row ids `added`, `removed` and `changed`. `states` holds each
+    /// row and handler whose state changed: `mode`, `handler` (`null` for the row as
+    /// `modes_list` reports it), `was`, `now` and `reason`. A handler new to a row has
+    /// `was` `null`, and one the row lost has `now` `null`. `report` holds the lines a
+    /// start prints: each broken file, then each program found or missing.
+    ModesReload {},
     /// Rank the handlers of mode `mode`, or with `mode: null` of every mode (the node-wide
     /// ranking). The ranking feeds the policy that picks a mode's handler (`modes_list`'s
     /// `handler`). Among the mode's ready handlers, the policy orders them so:
@@ -3678,8 +3737,8 @@ pub fn fill_squelch_params(graph: &mut Graph) -> bool {
 
 /// The stage kind of a `watch`'s detector (registered by `zeta-dsp`); its params carry
 /// the watch's policy too (`decode_on`, `prefer`, `sink`, `sondehub`, `on_unknown`, `capture`,
-/// `modes`, `max_decoders`, `hold_ms`, `cooldown_ms`, `confirm_ms`, `seed_known`), see
-/// `node::watch`.
+/// `modes`, `max_decoders`, `hold_ms`, `cooldown_ms`, `confirm_ms`, `seed_known`,
+/// `on_signal`, `attach`, `probation`, `on_restart`), see `node::watch`.
 pub const DETECT_STAGE: &str = "detect";
 
 /// The stage kind of the sonde feed a watch appends to its decoders when its `detect`
@@ -4722,7 +4781,9 @@ pub enum OpResult {
     Job(JobId),
     Jobs(Vec<JobRecord>),
     Context(serde_json::Value),
-    /// `path` is the `.sigmf-meta` file; the data file sits beside it.
+    /// `path` is the `.sigmf-meta` file; the data file sits beside it, unless the node
+    /// keeps unpinned samples apart (`--bursts-dir`): the capture's record
+    /// (`capture_show`) names it in `data_path`.
     /// `center_hz` and `bandwidth_hz` are the band actually written (the
     /// ring's), not the selection's. `capture` is the burst store's record of it
     /// (the selection's band within the file): `capture_list` shows it and it
@@ -4789,6 +4850,8 @@ pub enum OpResult {
     Mode {
         mode: Box<ModeDetail>,
     },
+    /// `modes_reload`: what the reload changed.
+    ModesReloaded(crate::modes::ModesReloaded),
     /// `handler_policy_set`, `handler_policy_get`: the policy as stored.
     HandlerPolicy(HandlerPolicy),
     /// `choice_policy_set`, `choice_policy_get`: the policy as stored.
@@ -4927,6 +4990,8 @@ impl Op {
             Op::CaptureShow { .. } => "capture_show",
             Op::CaptureClassify { .. } => "capture_classify",
             Op::CaptureDelete { .. } => "capture_delete",
+            Op::CapturePin { .. } => "capture_pin",
+            Op::CaptureUnpin { .. } => "capture_unpin",
             Op::PacketsList {} => "packets_list",
             Op::PacketsDelete { .. } => "packets_delete",
             Op::SignatureList { .. } => "signature_list",
@@ -4960,6 +5025,7 @@ impl Op {
             Op::SetStart { .. } => "set_start",
             Op::SetStop { .. } => "set_stop",
             Op::ModesShow { .. } => "modes_show",
+            Op::ModesReload {} => "modes_reload",
             Op::HandlerPolicySet { .. } => "handler_policy_set",
             Op::HandlerPolicyGet {} => "handler_policy_get",
             Op::ChoicePolicySet { .. } => "choice_policy_set",
@@ -5052,6 +5118,7 @@ impl OpResult {
             OpResult::Themes { .. } => "themes",
             OpResult::Sets(_) => "sets",
             OpResult::Mode { .. } => "mode",
+            OpResult::ModesReloaded(_) => "modes_reloaded",
             OpResult::HandlerPolicy(_) => "handler_policy",
             OpResult::ChoicePolicy(_) => "choice_policy",
             OpResult::Classification { .. } => "classification",
@@ -7118,13 +7185,24 @@ pub(crate) async fn apply(node: &Node, op: Op, transport: &str) -> Result<OpResu
             }
             Ok(OpResult::Captures(v))
         }
-        Op::CaptureShow { capture } => {
-            let record = capture_record(node, &capture)?;
-            let meta = std::fs::read(&record.meta_path)
-                .map_err(|e| e.to_string())
-                .and_then(|b| serde_json::from_slice(&b).map_err(|e| e.to_string()))
+        Op::CaptureShow { capture } => capture_show(node, &capture),
+        Op::CapturePin { capture } => {
+            capture_record(node, &capture)?;
+            // A volatile capture's samples are copied into the state directory: off the
+            // runtime's workers.
+            let (store, id) = (node.bursts(), capture.clone());
+            tokio::task::spawn_blocking(move || store.pin(&id))
+                .await
+                .map_err(other)?
                 .map_err(|e| other(format!("capture {capture}: {e}")))?;
-            Ok(OpResult::Capture { record, meta })
+            capture_show(node, &capture)
+        }
+        Op::CaptureUnpin { capture } => {
+            capture_record(node, &capture)?;
+            node.bursts()
+                .unpin(&capture)
+                .map_err(|e| other(format!("capture {capture}: {e}")))?;
+            capture_show(node, &capture)
         }
         Op::CaptureClassify { capture } => capture_classify(node, &capture).await,
         Op::CaptureDelete { capture } => {
@@ -7339,6 +7417,11 @@ pub(crate) async fn apply(node: &Node, op: Op, transport: &str) -> Result<OpResu
                 }),
             }
         }
+        Op::ModesReload {} => node
+            .modes_reload()
+            .await
+            .map(OpResult::ModesReloaded)
+            .map_err(|e| node_error(node, e)),
         Op::HandlerPolicySet { mode, order } => handler_policy_set(node, mode, order),
         Op::HandlerPolicyGet {} => Ok(OpResult::HandlerPolicy(node.handler_policy())),
         Op::ChoicePolicySet { policy, lease } => {
@@ -7787,7 +7870,7 @@ impl PlanChannels {
 pub(crate) fn plan_check(
     node: &Node,
     plan: &str,
-    channels: Option<Vec<u32>>,
+    (channels, group): (Option<Vec<u32>>, Option<&str>),
     kind: JobKind,
     deviation_hz: Option<u64>,
     sideband: Option<Sideband>,
@@ -7795,7 +7878,7 @@ pub(crate) fn plan_check(
     plan_check_as(
         node,
         plan,
-        (channels, None),
+        (channels, group),
         kind,
         (deviation_hz, sideband),
         (None, None),
@@ -8766,6 +8849,7 @@ async fn set_start(
             crate::sets::Member::PlanStart {
                 plan,
                 channels,
+                group,
                 kind,
                 deviation_hz,
                 sideband,
@@ -8777,7 +8861,7 @@ async fn set_start(
                 let mut pc = match plan_check(
                     node,
                     plan,
-                    channels.clone(),
+                    (channels.clone(), group.as_deref()),
                     kind.clone(),
                     *deviation_hz,
                     *sideband,
@@ -10032,6 +10116,16 @@ fn band_edges(center: Hz, bandwidth: Hz) -> (u64, u64) {
     )
 }
 
+/// `capture_show`: the record `id` and its `.sigmf-meta` as JSON.
+fn capture_show(node: &Node, id: &str) -> Result<OpResult, OpError> {
+    let record = capture_record(node, id)?;
+    let meta = std::fs::read(&record.meta_path)
+        .map_err(|e| e.to_string())
+        .and_then(|b| serde_json::from_slice(&b).map_err(|e| e.to_string()))
+        .map_err(|e| other(format!("capture {id}: {e}")))?;
+    Ok(OpResult::Capture { record, meta })
+}
+
 /// The store's record `id`, else an `unknown` error naming `capture` and the known ids.
 fn capture_record(node: &Node, id: &str) -> Result<crate::bursts::CaptureRecord, OpError> {
     let store = node.bursts();
@@ -10078,8 +10172,8 @@ pub(crate) async fn classify_capture(
     set: &crate::classify::ClassifierSet,
     rec: &crate::bursts::CaptureRecord,
 ) -> Result<Classification, String> {
-    let path = rec.meta_path.clone();
-    let (meta, samples) = tokio::task::spawn_blocking(move || crate::capture::read_cf32(&path))
+    let read = rec.clone();
+    let (meta, samples) = tokio::task::spawn_blocking(move || read.read())
         .await
         .map_err(|e| e.to_string())?
         .map_err(|e| format!("capture {}: {e}", rec.id))?;

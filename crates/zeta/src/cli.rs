@@ -165,6 +165,11 @@ pub struct Cli {
         value_parser = clap::value_parser!(u32).range(1..)
     )]
     pub bursts_keep_days: Option<u32>,
+    /// Keep the samples of unpinned burst captures and trial slices in PATH (a tmpfs the
+    /// operator mounts, say) instead of the state directory; a pin moves them into it. PATH
+    /// must be outside the state directory
+    #[arg(long, global = true, env = "ZETA_BURSTS_DIR", value_name = "PATH")]
+    pub bursts_dir: Option<PathBuf>,
     /// Attach the ACMA register service (MCP over HTTP) as a knowledge provider; `reach_km=N`
     /// overrides its search bound, `propagation=PATH` names a JSON file of propagation
     /// assumptions (any of k_factor, beyond_horizon_db_per_km, off_beam_default_db,
@@ -275,6 +280,9 @@ impl Cli {
             if from_env("bursts_keep_days") {
                 cli.bursts_keep_days = None;
             }
+            if from_env("bursts_dir") {
+                cli.bursts_dir = None;
+            }
         }
         cli.checked()
     }
@@ -365,7 +373,7 @@ impl Cli {
     }
 
     /// Whether any flag that configures the local node (sources, plugins, state dir, modes,
-    /// themes, sets and registers dirs, `--knowledge-acma`, `--bursts-keep-*`; with `--node`
+    /// themes, sets and registers dirs, `--knowledge-acma`, `--bursts-*`; with `--node`
     /// their environment variables were already dropped by `try_parse_checked`) was given.
     pub fn configures_local_node(&self) -> bool {
         !self.sources.is_empty()
@@ -381,6 +389,7 @@ impl Cli {
             || self.bursts_keep_mb.is_some()
             || self.bursts_keep_days.is_some()
             || self.bursts_trial_mb.is_some()
+            || self.bursts_dir.is_some()
     }
 }
 
@@ -653,6 +662,19 @@ pub enum CaptureCmd {
     },
     /// Delete a capture and its files (a pinned one is refused)
     Delete {
+        /// A capture id (from `capture list`)
+        #[arg(long)]
+        capture: String,
+    },
+    /// Pin a capture: never expired nor deleted; with --bursts-dir its samples move into
+    /// the state directory
+    Pin {
+        /// A capture id (from `capture list`)
+        #[arg(long)]
+        capture: String,
+    },
+    /// Unpin a capture: it expires with the rest again
+    Unpin {
         /// A capture id (from `capture list`)
         #[arg(long)]
         capture: String,
@@ -1016,6 +1038,10 @@ pub enum ModesCmd {
         /// The mode id (from `modes list`)
         id: String,
     },
+    /// Read the mode rows and handler files again and look up their programs again, with
+    /// no restart: with --node the serving node's (a one-shot beside a running serve is
+    /// refused)
+    Reload,
     /// Run each mode's test on a node over a synthesised capture (local only)
     Check {
         /// Only this mode (from `modes list`)
@@ -1164,6 +1190,9 @@ pub enum EventsCmd {
         /// Only lines whose event's `protocol` is this (e.g. acars, aprs, pocsag)
         #[arg(long, value_name = "NAME")]
         protocol: Option<String>,
+        /// Also show what replays of stored captures decoded (`replay: true` lines); without it they show only when `--job` names a replay job or `--source` is `replay`
+        #[arg(long)]
+        replay: bool,
     },
 }
 
@@ -1242,13 +1271,17 @@ pub struct AskArgs {
     /// Let the agent stop the holders a conflict names (a non-empty `replace`)
     #[arg(long)]
     pub allow_replace: bool,
-    /// Let the agent delete captures (`capture_delete`)
+    /// Let the agent delete captures (`capture_delete`, `packets_delete`) and unpin them
+    /// (`capture_unpin`)
     #[arg(long)]
     pub allow_delete: bool,
     /// Let the agent accept, reject, retract or delete learned signatures
     /// (`signature_accept`, `signature_reject`, `signature_retract`, `signature_delete`)
     #[arg(long)]
     pub allow_signatures: bool,
+    /// Let the agent change which handler runs a mode (`handler_policy_set`)
+    #[arg(long)]
+    pub allow_handler_policy: bool,
     /// The radio a request that names none uses (the default radio); the policy then
     /// defaults to `focus`
     #[arg(long, env = "ZETA_RADIO", value_name = "ID")]
@@ -2066,8 +2099,9 @@ impl From<SelectionArgs> for Selection {
 }
 
 impl Command {
-    /// Whether the subcommand changes persisted state or a source's tuning;
-    /// these are refused while `zeta serve` owns the state directory.
+    /// Whether the subcommand changes persisted state or a source's tuning, or is meant
+    /// for the serving node (`modes reload`); these are refused while `zeta serve` owns
+    /// the state directory.
     pub fn mutates(&self) -> bool {
         matches!(
             self,
@@ -2093,8 +2127,15 @@ impl Command {
                 | Command::Bits(BitsCmd::Start { .. })
                 | Command::Station(StationCmd::Set { .. } | StationCmd::Clear)
                 | Command::Handlers(HandlersCmd::Policy(HandlerPolicyCmd::Set { .. }))
+                // It is the serving node's rows that want reading again.
+                | Command::Modes(ModesCmd::Reload)
                 | Command::Choice(ChoiceCmd::Policy(ChoicePolicyCmd::Set { .. }))
-                | Command::Capture(CaptureCmd::Delete { .. } | CaptureCmd::Decode { .. })
+                | Command::Capture(
+                    CaptureCmd::Delete { .. }
+                        | CaptureCmd::Pin { .. }
+                        | CaptureCmd::Unpin { .. }
+                        | CaptureCmd::Decode { .. }
+                )
                 | Command::Packets(PacketsCmd::Delete { .. })
                 | Command::Signature(
                     SignatureCmd::Propose { .. }
@@ -2442,6 +2483,8 @@ impl Command {
             Command::Capture(CaptureCmd::Show { capture }) => Op::CaptureShow { capture },
             Command::Capture(CaptureCmd::Classify { capture }) => Op::CaptureClassify { capture },
             Command::Capture(CaptureCmd::Delete { capture }) => Op::CaptureDelete { capture },
+            Command::Capture(CaptureCmd::Pin { capture }) => Op::CapturePin { capture },
+            Command::Capture(CaptureCmd::Unpin { capture }) => Op::CaptureUnpin { capture },
             Command::Capture(CaptureCmd::Decode {
                 capture,
                 kind,
@@ -2487,6 +2530,7 @@ impl Command {
                 role,
             },
             Command::Modes(ModesCmd::Show { id }) => Op::ModesShow { id },
+            Command::Modes(ModesCmd::Reload) => Op::ModesReload {},
             Command::Choice(ChoiceCmd::Policy(ChoicePolicyCmd::Get)) => Op::ChoicePolicyGet {},
             Command::Choice(ChoiceCmd::Policy(ChoicePolicyCmd::Set { file, lease })) => {
                 use zeta_core::choice_policy::LeaseSetting;
@@ -3219,6 +3263,15 @@ mod cli_capture_decode_tests {
     #[test]
     fn capture_decode_mutates() {
         assert!(parse(&["--capture", "C", "--kind", "aprs_decode"]).mutates());
+    }
+
+    #[test]
+    fn capture_writes_are_refused_beside_serve_and_reads_are_not() {
+        let mutates = |args: &[&str]| Cli::try_parse_from(args).unwrap().command.mutates();
+        assert!(mutates(&["zeta", "capture", "delete", "--capture", "C"]));
+        assert!(mutates(&["zeta", "capture", "pin", "--capture", "C"]));
+        assert!(mutates(&["zeta", "capture", "unpin", "--capture", "C"]));
+        assert!(!mutates(&["zeta", "capture", "list"]));
     }
 }
 
