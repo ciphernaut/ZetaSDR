@@ -217,10 +217,12 @@ checks.
   (`endpoint()` in `crates/zeta-agent/src/llm.rs`).
 - For `systemone`, the instructions go at the head of `state`, an enum becomes `choice`, a
   boolean becomes `noul` and a small integer becomes `score`.
-- **Open, to settle in the plan's first task:** which way a `noul` answer points. A probe on
-  2026-12-07 returned 0.008 for a question whose plain answer was yes. The adapter's boolean
-  mapping is written only after a test against a live endpoint with two questions of known,
-  opposite answers.
+- **A `noul` answer is the probability of yes.** Settled on 2026-12-08 against a live endpoint:
+  over the state "The door is open.", the question "Is the door open?" answered 0.99997 and
+  "Is the door closed?" answered 0.000004. A `noul` answer carries only `noul`, no
+  `probabilities` and no `confidence`. The adapter reads a boolean as `noul >= 0.5`, with the
+  probability `noul` for yes and `1 - noul` for no; an answer without a numeric `noul` is
+  missing.
 
 ### Results and the report
 
