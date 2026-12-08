@@ -43,13 +43,19 @@ Decision cases (scripts/agent-check/bench_gen.py makes them; no model is asked):
   python3 -I scripts/agent-check.py --make-decide-cases KEEP_DIR --zeta BIN --out FILE
       [--work DIR]
 reads the captures `zeta modes check --keep KEEP_DIR` left, has a scratch node classify
-each one's newest two seconds, writes one case per capture with a measurement (the
+each one's first two seconds, writes one case per capture with a measurement (the
 others are printed as `skipped <mode>: <reason>`) and prints `N cases, M where the
-classifier's answer differs from the mode`. The tracked decide-cases.json is made so.
+classifier's answer differs from the mode`. The states leave out absolute frequencies
+(the synthesised signals sit at arbitrary or well-known centres). The tracked
+decide-cases.json is made so. To keep every capture, run `zeta modes check --keep` from
+the repository root, or with ZETA_FIXTURES_DIR=<repo>/modes, so the fixture captures are
+found. A mode whose external program is not installed is not kept, so the case set
+depends on the host that made it.
   python3 -I scripts/agent-check.py --from-capture META --mode ID --cases FILE --zeta BIN
 appends the case of one of the operator's own captures (`decide-local-<stem>`, mode ID)
-to FILE, creating it. A real capture's measurement carries observed frequencies: keep
-FILE out of the repository.
+to FILE, creating it. Its state keeps the frequencies: a real signal's is fair evidence.
+That makes it an observed frequency: FILE must stay out of the repository, and the two
+tracked case files are refused.
 
 `--compare` prints `case | old passes | new passes | verdict` and exits 1 when a case
 passes fewer runs with the new binary than with the old one, unless the old one never
@@ -1292,6 +1298,43 @@ def bench_self_test():
            and "agent-check: not a bench results file" in err.getvalue()
            and "agent-check: " + join("nofile.json") in err.getvalue(), err.getvalue())
 
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            codes = [main(["--from-capture", join("x.sigmf-meta"), "--mode", "m",
+                           "--cases", path, "--zeta", "/z"])
+                     for path in (DEFAULT_CASES, DECIDE_CASES,
+                                  os.path.join(REPO, "scripts", ".", "agent-check",
+                                               "decide-cases.json"))]
+        ok("--from-capture refuses the tracked case files", codes == [2, 2, 2]
+           and err.getvalue().count("untracked file") == 3, (codes, err.getvalue()))
+        try:
+            tracked_modes(join("two.json"))
+            ok("tracked_modes: a malformed file is an error", False)
+        except bench.BenchError as e:
+            ok("tracked_modes: a malformed file is an error",
+               "two.json" in str(e) and "not a decide case" in str(e), e)
+        try:
+            ok("tracked_modes: the tracked file's choices",
+               tracked_modes() == sorted({c["expect"]["mode"] for c in tracked}))
+        except bench.BenchError as e:
+            ok("tracked_modes: the tracked file's choices", False, str(e)[:200])
+
+        saved_make = bench_gen.make_cases
+        bench_gen.make_cases = lambda *a, **k: [tracked[0], tracked[0]] if tracked else []
+        env = dict(os.environ)
+        try:
+            with contextlib.redirect_stdout(io.StringIO()):
+                make_decide_cases({"make-decide-cases": d, "zeta": "/z", "work": d,
+                                   "out": join("made.json")})
+            ok("--make-decide-cases refuses a set check_cases faults", False)
+        except bench.BenchError as e:
+            ok("--make-decide-cases refuses a set check_cases faults",
+               "a duplicate id" in str(e) and not os.path.exists(join("made.json")), e)
+        finally:
+            bench_gen.make_cases = saved_make
+            os.environ.clear()
+            os.environ.update(env)
+
         ok("bench: an unknown style filter names it",
            "unknown style: nope" in str(bench_run(**{"only-styles": "nope"})[0]))
         ok("bench: an unknown case filter names it", "unknown case: zz" in str(
@@ -1430,6 +1473,10 @@ def make_decide_cases(args):
     cases = bench_gen.make_cases(zeta, args["make-decide-cases"], work, start_gen_node)
     if not cases:
         raise bench.BenchError("no capture gave a measurement; nothing written")
+    problems = bench_gen.check_cases(cases)
+    if problems:
+        raise bench.BenchError("the cases are not well formed; nothing written: "
+                               + "; ".join(problems))
     with open(args["out"], "w") as f:
         json.dump(cases, f, indent=1)
         f.write("\n")
@@ -1437,19 +1484,26 @@ def make_decide_cases(args):
     return 0
 
 
-def tracked_modes():
-    """The mode choices of the tracked decision cases (without `unknown`)."""
-    modes = set()
-    for c in load_cases(DECIDE_CASES):
-        modes.update(m for m in c["fields"]["mode"]["choices"] if m != "unknown")
-    return sorted(modes)
+def tracked_modes(path=DECIDE_CASES):
+    """The mode choices of the tracked decision cases (without `unknown`); a file
+    `check_cases` faults is a BenchError."""
+    cases = load_cases(path)
+    problems = bench_gen.check_cases(cases)
+    if problems:
+        raise bench.BenchError(f"{path}: " + "; ".join(problems))
+    return sorted({m for c in cases for m in c["fields"]["mode"]["choices"]} - {"unknown"})
 
 
 def from_capture(args):
-    zeta, work = gen_setup(args, ("zeta", "mode", "cases"))
-    if len(args["cases"]) != 1:
+    cases_arg = args.get("cases") or []
+    if len(cases_arg) != 1:
         raise bench.BenchError("--from-capture appends to one --cases FILE")
-    path, mode = args["cases"][0], args["mode"]
+    path, mode = cases_arg[0], args.get("mode")
+    tracked = {os.path.realpath(p) for p in DEFAULT_CASE_FILES}
+    if os.path.realpath(path) in tracked:
+        raise bench.BenchError(f"{path} is a tracked case file; a real capture's case "
+                               "carries observed frequencies and goes in an untracked file")
+    zeta, work = gen_setup(args, ("zeta", "mode"))
     cases = load_cases(path) if os.path.exists(path) else []
     modes = sorted(set(tracked_modes()) | {mode})
     case = bench_gen.case_from_capture(zeta, args["from-capture"], mode, modes, work,

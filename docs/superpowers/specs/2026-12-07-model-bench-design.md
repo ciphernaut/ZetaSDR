@@ -177,6 +177,10 @@ checks.
   text. `zeta classify` prints the measurement as JSON (`features`, a `FeatureRecord`, and
   `choice`). The generator classifies a ring selection with explicit `--start-ns` and
   `--end-ns`, because classifying a stored capture returns no `choice`.
+- (2026-12-08) The tracked cases leave absolute frequencies (`center_hz`, `ssb.dial_hz`)
+  out of `state`. Their synthesised signals sit at arbitrary or well-known centres, which
+  would give a model the answer or point it at a wrong one. The operator's own cases keep
+  them, since a real signal's frequency is fair evidence.
 - The cases are made once by a generator (`--make-decide-cases`) and then frozen in a file, so
   every run sees the same text. `dsp` records what the classifier itself chose at that time.
 - **Where the signals come from.** No command writes a synthesised capture today:

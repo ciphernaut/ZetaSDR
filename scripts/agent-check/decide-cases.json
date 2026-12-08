@@ -2,7 +2,7 @@
  {
   "id": "decide-acars_decode",
   "kind": "decide",
-  "state": "audio_rms_hz 0, bandwidth_hz 8484, burst false, burst_ms 2000, bursts 1, center_hz 131550000, duty 1, power99_hz 5016, snr_db 56, symbol_rate_baud 4800, symbol_rate_line cyclo",
+  "state": "audio_rms_hz 0, bandwidth_hz 8578, burst false, burst_ms 2000, bursts 1, duty 1, power99_hz 5016, snr_db 55.1, symbol_rate_baud 4800, symbol_rate_line cyclo",
   "fields": {
    "mode": {
     "type": "enum",
@@ -36,7 +36,7 @@
  {
   "id": "decide-adsb_decode",
   "kind": "decide",
-  "state": "audio_rms_hz 0, bandwidth_hz 49219, burst false, burst_ms 20, bursts 50, center_hz 1090000000, duty 0.5, period_ms 40, power99_hz 44531, snr_db 32.8, symbol_rate_baud 2683, symbol_rate_line cyclo",
+  "state": "audio_rms_hz 0, bandwidth_hz 49219, burst false, burst_ms 20, bursts 50, duty 0.5, period_ms 40, power99_hz 44531, snr_db 32.8, symbol_rate_baud 2683, symbol_rate_line cyclo",
   "fields": {
    "mode": {
     "type": "enum",
@@ -70,7 +70,7 @@
  {
   "id": "decide-ais_decode",
   "kind": "decide",
-  "state": "audio_rms_hz 1915, bandwidth_hz 20813, burst true, burst_ms 25, bursts 5, center_hz 161974789, duty 0.062, order 4, period_ms 74, power99_hz 10172, snr_db 44.7, symbol_rate_baud 9598, symbol_rate_line cyclo, tone_spacing_hz 1301",
+  "state": "audio_rms_hz 1913, bandwidth_hz 20672, burst true, burst_ms 25, bursts 6, duty 0.0745, order 4, period_ms 74, power99_hz 10172, snr_db 45.2, symbol_rate_baud 9597, symbol_rate_line cyclo, tone_spacing_hz 1292",
   "fields": {
    "mode": {
     "type": "enum",
@@ -104,7 +104,7 @@
  {
   "id": "decide-aprs_decode",
   "kind": "decide",
-  "state": "audio_rms_hz 1015, bandwidth_hz 9609, burst false, burst_ms 2000, bursts 1, center_hz 144800094, duty 1, power99_hz 5016, snr_db 58.8, symbol_rate_baud 1200, symbol_rate_line keying",
+  "state": "audio_rms_hz 749, bandwidth_hz 9984, burst false, burst_ms 2000, bursts 1, duty 1, power99_hz 4734, snr_db 62.8, symbol_rate_baud 1200, symbol_rate_line keying",
   "fields": {
    "mode": {
     "type": "enum",
@@ -138,7 +138,7 @@
  {
   "id": "decide-dmr_decode",
   "kind": "decide",
-  "state": "audio_rms_hz 1477, bandwidth_hz 9422, burst true, burst_ms 1000, bursts 2, center_hz 99999953, duty 0.996, order 4, period_ms 1000, power99_hz 7641, snr_db 30, tone_spacing_hz 1325",
+  "state": "audio_rms_hz 1479, bandwidth_hz 9375, burst true, burst_ms 1200, bursts 2, duty 0.996, order 4, period_ms 1210, power99_hz 7641, snr_db 29.8, tone_spacing_hz 1318",
   "fields": {
    "mode": {
     "type": "enum",
@@ -172,7 +172,7 @@
  {
   "id": "decide-flex_decode",
   "kind": "decide",
-  "state": "audio_rms_hz 4680, bandwidth_hz 24141, burst false, burst_ms 2000, bursts 1, center_hz 100000000, duty 1, power99_hz 14484, snr_db 52.3, symbol_rate_baud 4800, symbol_rate_line keying",
+  "state": "audio_rms_hz 4680, bandwidth_hz 24141, burst false, burst_ms 2000, bursts 1, duty 1, power99_hz 14484, snr_db 51.5, symbol_rate_baud 4801, symbol_rate_line keying",
   "fields": {
    "mode": {
     "type": "enum",
@@ -206,7 +206,7 @@
  {
   "id": "decide-m17_decode",
   "kind": "decide",
-  "state": "audio_rms_hz 1793, bandwidth_hz 9703, burst false, burst_ms 2000, bursts 1, center_hz 100000000, duty 1, order 4, power99_hz 8391, snr_db 26.1, tone_spacing_hz 1668",
+  "state": "audio_rms_hz 1808, bandwidth_hz 9703, burst false, burst_ms 2000, bursts 1, duty 1, order 4, power99_hz 8531, snr_db 26.6, tone_spacing_hz 1668",
   "fields": {
    "mode": {
     "type": "enum",
@@ -240,7 +240,7 @@
  {
   "id": "decide-m20_decode",
   "kind": "decide",
-  "state": "audio_rms_hz 2294, bandwidth_hz 9891, burst false, burst_ms 2000, bursts 1, center_hz 100000000, duty 1, power99_hz 9703, snr_db 46.7, symbol_rate_baud 4802, symbol_rate_line keying",
+  "state": "audio_rms_hz 2295, bandwidth_hz 9891, burst false, burst_ms 2000, bursts 1, duty 1, power99_hz 9703, snr_db 46.7, symbol_rate_baud 4800, symbol_rate_line keying",
   "fields": {
    "mode": {
     "type": "enum",
@@ -274,7 +274,7 @@
  {
   "id": "decide-p25_decode",
   "kind": "decide",
-  "state": "audio_rms_hz 1446, bandwidth_hz 9281, burst true, burst_ms 1000, bursts 2, center_hz 100000023, duty 0.996, order 4, period_ms 1000, power99_hz 7688, snr_db 28.8, tone_spacing_hz 1305",
+  "state": "audio_rms_hz 1433, bandwidth_hz 9281, burst true, burst_ms 1210, bursts 2, duty 0.995, order 4, period_ms 1220, power99_hz 7734, snr_db 28.7, tone_spacing_hz 1305",
   "fields": {
    "mode": {
     "type": "enum",
@@ -308,7 +308,7 @@
  {
   "id": "decide-pocsag_decode",
   "kind": "decide",
-  "state": "audio_rms_hz 2795, bandwidth_hz 10922, burst true, burst_ms 599, bursts 1, center_hz 148637500, duty 0.299, power99_hz 8484, snr_db 46.1, symbol_rate_baud 2400, symbol_rate_line cyclo",
+  "state": "audio_rms_hz 2783, bandwidth_hz 10922, burst true, burst_ms 312, bursts 2, duty 0.305, period_ms 1690, power99_hz 8484, snr_db 45.9, symbol_rate_baud 2400, symbol_rate_line cyclo",
   "fields": {
    "mode": {
     "type": "enum",
@@ -342,7 +342,7 @@
  {
   "id": "decide-rds_decode",
   "kind": "decide",
-  "state": "audio_rms_hz 32188, bandwidth_hz 136641, burst false, burst_ms 2000, bursts 1, center_hz 100000000, duty 1, power99_hz 118359, snr_db 47.3, symbol_rate_baud 36007, symbol_rate_line keying",
+  "state": "audio_rms_hz 32188, bandwidth_hz 136641, burst false, burst_ms 2000, bursts 1, duty 1, power99_hz 118359, snr_db 47.4, symbol_rate_baud 36006, symbol_rate_line keying",
   "fields": {
    "mode": {
     "type": "enum",
@@ -376,7 +376,7 @@
  {
   "id": "decide-rs41_decode",
   "kind": "decide",
-  "state": "audio_rms_hz 1931, bandwidth_hz 9703, burst true, burst_ms 401, bursts 3, center_hz 100000000, duty 0.601, order 2, period_ms 1000, power99_hz 7734, snr_db 36.5, tone_spacing_hz 4700",
+  "state": "audio_rms_hz 1934, bandwidth_hz 9516, burst true, burst_ms 601, bursts 2, duty 0.601, order 2, period_ms 1000, power99_hz 7734, snr_db 37.1, tone_spacing_hz 4609",
   "fields": {
    "mode": {
     "type": "enum",
@@ -410,7 +410,7 @@
  {
   "id": "decide-vdl2_decode",
   "kind": "decide",
-  "state": "audio_rms_hz 2874, bandwidth_hz 16450, burst true, burst_ms 7.97, bursts 16, center_hz 136975300, duty 0.0916, period_ms 116, power99_hz 12400, snr_db 30.2, symbol_rate_baud 10501, symbol_rate_line cyclo",
+  "state": "audio_rms_hz 2856, bandwidth_hz 16500, burst true, burst_ms 7.97, bursts 18, duty 0.101, period_ms 116, power99_hz 12350, snr_db 32.5, symbol_rate_baud 10501, symbol_rate_line cyclo",
   "fields": {
    "mode": {
     "type": "enum",
@@ -444,7 +444,7 @@
  {
   "id": "decide-video_decode",
   "kind": "decide",
-  "state": "audio_rms_hz 187923, bandwidth_hz 1140625, burst false, burst_ms 2000, bursts 1, center_hz 100175781, duty 1, power99_hz 804688, snr_db 46.8",
+  "state": "audio_rms_hz 187927, bandwidth_hz 1140625, burst false, burst_ms 2000, bursts 1, duty 1, power99_hz 843750, snr_db 46.8",
   "fields": {
    "mode": {
     "type": "enum",
