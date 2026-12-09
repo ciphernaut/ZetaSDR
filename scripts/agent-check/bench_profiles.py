@@ -54,6 +54,17 @@ def scratch_part(name):
     return f"{safe}-{hashlib.sha1(name.encode('utf-8')).hexdigest()[:8]}"
 
 
+def disjoint(root, other):
+    """BenchError when the realpaths of `root` and `other` are the same or nested, as when
+    a symlink makes one scratch root a view of another: a cleanup of one would then remove
+    the other's files, though each path is inside the tree."""
+    a, b = os.path.realpath(root), os.path.realpath(other)
+    if a == b or a.startswith(b + os.sep) or b.startswith(a + os.sep):
+        raise BenchError(f"refusing to use {root}: it resolves onto {other}, another scratch "
+                         "root, so a cleanup would remove that root's files")
+    return root
+
+
 def inside(root, path):
     """`path` when it resolves to a place inside `root` (never `root` itself), else a
     BenchError: a scratch directory is removed before it is made, so it must be checked."""

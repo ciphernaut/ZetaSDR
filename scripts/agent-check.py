@@ -564,14 +564,19 @@ def run_dir_of(work, case_id, n, profile=None, style=None):
     `probes/`, so no run can share a directory with a probe; each name is a scratch_part,
     so no profile id, style name or case id can name another's directory."""
     parts = [bench.scratch_part(profile["id"]), bench.scratch_part(style["name"])] if profile else []
-    return bench.inside(work, os.path.join(work, "runs", *parts,
-                                           f"{bench.scratch_part(case_id)}-{n}"))
+    root = bench.disjoint(os.path.join(work, "runs"), os.path.join(work, "probes"))
+    path = os.path.join(root, *parts, f"{bench.scratch_part(case_id)}-{n}")
+    bench.inside(work, path)  # the tree itself, past any symlinked root
+    return bench.inside(root, path)
 
 
 def probe_dir_of(work, profile, style):
     """The scratch directory of one probe of a model and guide (see run_dir_of)."""
-    return bench.inside(work, os.path.join(work, "probes", bench.scratch_part(profile["id"]),
-                                           bench.scratch_part(style["name"])))
+    root = bench.disjoint(os.path.join(work, "probes"), os.path.join(work, "runs"))
+    path = os.path.join(root, bench.scratch_part(profile["id"]),
+                        bench.scratch_part(style["name"]))
+    bench.inside(work, path)  # the tree itself, past any symlinked root
+    return bench.inside(root, path)
 
 
 def run_once(zeta, case, work, fx, timeout, max_turns, n, profile=None, style=None):
@@ -1413,6 +1418,40 @@ def bench_self_test():
            os.path.relpath(run_dir_of(w, "../c1", 1, {"id": "m"}, {"name": "d"}), w)
            .split(os.sep)[:1] == ["runs"] and len(os.path.relpath(
                run_dir_of(w, "../c1", 1, {"id": "m"}, {"name": "d"}), w).split(os.sep)) == 4)
+        # finding 2: probes symlinked onto runs: the probe cleanup must delete nothing
+        sym = join("symwork")
+        os.makedirs(os.path.join(sym, "runs", "A", "terse"))
+        with open(os.path.join(sym, "runs", "A", "terse", "transcript.json"), "w") as f:
+            f.write("scored")
+        os.symlink(os.path.join(sym, "runs"), os.path.join(sym, "probes"))
+        refused = _refused(lambda: probe_dir_of(sym, {"id": "A"}, {"name": "terse"}))
+        ok("bench: probes symlinked onto runs: a probe dir is refused",
+           refused is not None and "another scratch root" in str(refused), refused)
+        ok("bench: probes symlinked onto runs: a run dir is refused too",
+           _refused(lambda: run_dir_of(sym, "c1", 1, {"id": "A"}, {"name": "terse"}))
+           is not None)
+        cases_sym = [{"id": "c1", "request": "r", "sources": []}]
+        with contextlib.redirect_stdout(io.StringIO()):
+            probe_err = _refused(lambda: probe_pair(join("zeta-missing"), sym, join("fx"),
+                                                    cases_sym[0], {"id": "A", "url": "u",
+                                                                   "key_env": "K",
+                                                                   "llm": {}, "decide": None,
+                                                                   "skip": {}},
+                                                    {"name": "terse"}, 5))
+        ok("bench: probe cleanup with probes symlinked onto runs deletes nothing",
+           probe_err is not None and os.path.exists(
+               os.path.join(sym, "runs", "A", "terse", "transcript.json")),
+           probe_err)
+        outside = join("elsewhere")
+        os.makedirs(outside)
+        ext = join("extwork")
+        os.makedirs(os.path.join(ext, "runs"))
+        os.symlink(outside, os.path.join(ext, "probes"))
+        out_err = _refused(lambda: probe_dir_of(ext, {"id": "A"}, {"name": "t"}))
+        ok("bench: a probes root symlinked outside the tree is refused by inside()",
+           out_err is not None and "outside the scratch tree" in str(out_err), out_err)
+        ok("bench: an ordinary probe dir is accepted",
+           _refused(lambda: probe_dir_of(join("plainwork"), {"id": "A"}, {"name": "t"})) is None)
         ok("bench: a run dir inside the scratch tree is used",
            bench.inside(join("work"), join("work", "m", "default")) == join("work", "m", "default"))
         ok("bench: a missing results directory is found before anything runs",
