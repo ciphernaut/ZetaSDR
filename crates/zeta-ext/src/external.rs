@@ -1321,7 +1321,7 @@ fn free_port(besides: &[u16]) -> io::Result<u16> {
     let mut recent = lock(&RECENT_PORTS);
     recent.retain(|(_, at)| now.duration_since(*at) < PORT_HOLD);
     let taken = |p: u16| besides.contains(&p) || recent.iter().any(|(q, _)| *q == p);
-    let above = above_ephemeral().and_then(|(lo, hi)| scan_ports(lo, hi, &taken));
+    let above = above_ephemeral().and_then(|(lo, hi)| scan_ports(lo, hi, &taken, &loopback_free));
     let port = match above {
         Some(p) => p,
         None => {
@@ -1341,9 +1341,24 @@ fn free_port(besides: &[u16]) -> io::Result<u16> {
     Ok(port)
 }
 
+/// Whether `p` binds on the loopback address.
+fn loopback_free(p: u16) -> bool {
+    std::net::TcpListener::bind(("127.0.0.1", p)).is_ok()
+}
+
+/// Whether `p` binds on every interface, as a program that binds all of them needs.
+fn wildcard_free(p: u16) -> bool {
+    std::net::TcpListener::bind(("0.0.0.0", p)).is_ok()
+}
+
 /// The first port in `lo..=hi`, from a random place in the range, that `taken` does not
-/// name and that binds on loopback. `lo <= hi`.
-fn scan_ports(lo: u16, hi: u16, taken: &dyn Fn(u16) -> bool) -> Option<u16> {
+/// name and that `free` accepts. `lo <= hi`.
+fn scan_ports(
+    lo: u16,
+    hi: u16,
+    taken: &dyn Fn(u16) -> bool,
+    free: &dyn Fn(u16) -> bool,
+) -> Option<u16> {
     let n = u32::from(hi - lo) + 1;
     let start = {
         use std::hash::{BuildHasher, Hasher};
@@ -1354,7 +1369,7 @@ fn scan_ports(lo: u16, hi: u16, taken: &dyn Fn(u16) -> bool) -> Option<u16> {
     };
     (0..n)
         .map(|i| lo + (((start % u64::from(n)) as u32 + i) % n) as u16)
-        .find(|&p| !taken(p) && std::net::TcpListener::bind(("127.0.0.1", p)).is_ok())
+        .find(|&p| !taken(p) && free(p))
 }
 
 /// A loopback port in `lo..=hi`, free at the time of asking and not handed out lately, as
@@ -1364,8 +1379,11 @@ fn free_port_within(besides: &[u16], lo: u16, hi: u16) -> io::Result<u16> {
     let mut recent = lock(&RECENT_PORTS);
     recent.retain(|(_, at)| now.duration_since(*at) < PORT_HOLD);
     let taken = |p: u16| besides.contains(&p) || recent.iter().any(|(q, _)| *q == p);
+    // A `port_max` block's program may bind every interface, so a port must bind on all of
+    // them as well as on loopback.
+    let free = |p: u16| loopback_free(p) && wildcard_free(p);
     let port = (lo <= hi)
-        .then(|| scan_ports(lo, hi, &taken))
+        .then(|| scan_ports(lo, hi, &taken, &free))
         .flatten()
         .ok_or_else(|| {
             io::Error::new(
@@ -1956,6 +1974,28 @@ mod tests {
         let distinct: std::collections::BTreeSet<_> = ports.iter().collect();
         assert_eq!(distinct.len(), ports.len(), "a port handed out twice");
         assert!(ports.iter().all(|p| (lo..=hi).contains(p)), "{ports:?}");
+    }
+
+    /// direwolf binds every interface, so a port held on another loopback address (here
+    /// `127.0.0.2`) is not free for a `port_max` block, though `127.0.0.1` is.
+    #[test]
+    fn a_port_max_port_held_on_another_loopback_address_is_not_handed_out() {
+        let (lo, hi) = (30_000u16, 30_049u16);
+        let is_free = |p: u16| {
+            std::net::TcpListener::bind(("127.0.0.2", p)).is_ok()
+                && std::net::TcpListener::bind(("0.0.0.0", p)).is_ok()
+        };
+        let keep = (lo..=hi)
+            .find(|&p| is_free(p))
+            .expect("a free port in the test range");
+        // Held on 127.0.0.2 until the test ends: every other port in the range.
+        let held: Vec<_> = (lo..=hi)
+            .filter(|&p| p != keep)
+            .filter_map(|p| std::net::TcpListener::bind(("127.0.0.2", p)).ok())
+            .collect();
+        assert!(held.len() >= 40, "the test range is busy: {}", held.len());
+        assert_eq!(free_port_within(&[], lo, hi).unwrap(), keep);
+        drop(held);
     }
 
     #[test]
