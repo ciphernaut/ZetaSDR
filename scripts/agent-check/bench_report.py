@@ -17,7 +17,10 @@ them out of the mean seconds and probabilities and out of "helped" and "hurt", a
 under `errors:` by reason, with the model, arm and count.
 
 A file of a run that did not finish (`complete` is not true) opens with `interrupted run:
-<done> of <planned> cells`. A file from before `planned` was written gets no such line.
+<done> of <planned> cells`. A file from before `planned` was written gets no such line. A
+run whose ensure command failed (`failed_ensures`) opens with `run did not complete: <done>
+of <planned> cells; ensure failed: <model> (<reason>)` instead: its cells of that model are
+n/a, not interrupted.
 """
 import contextlib
 import io
@@ -345,7 +348,12 @@ def _header(results):
     filters when it had any."""
     lines = []
     cells = results.get("cells", [])
-    if "planned" in results and results.get("complete") is not True:
+    failed = results.get("failed_ensures") or []
+    if failed and "planned" in results:
+        lines.append("run did not complete: %d of %d cells; ensure failed: %s" % (
+            len(cells), results["planned"],
+            ", ".join("%s (%s)" % (f["model"], f["reason"]) for f in failed)))
+    elif "planned" in results and results.get("complete") is not True:
         lines.append("interrupted run: %d of %d cells" % (len(cells), results["planned"]))
     for m in results.get("models", []):
         llm = m.get("llm") or {}
@@ -559,6 +567,9 @@ def self_test():
     R3["complete"] = True
     ok("interrupted" not in report(R3), "a complete run is not interrupted")
     ok("interrupted" not in report(_canned()), "an older file without planned reads as is")
+    R4 = dict(R3, failed_ensures=[{"model": "example-12b", "reason": "ensure failed: boom"}])
+    eq(report(R4).splitlines()[0], "run did not complete: 18 of 20 cells; ensure failed: "
+       "example-12b (ensure failed: boom)", "failed ensure header")
 
     # failed requests are errors, apart from answers
     E = _canned_errors()

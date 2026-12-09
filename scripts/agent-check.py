@@ -61,6 +61,17 @@ refuses it):
   runs only the agent cases, as before. A bench run refuses a case whose `kind` is not
   `agent` or `decide`.
 - `--runs N` is the runs of an agent cell; a decision case runs once per arm.
+- Before a model and guide's agent cells run, one request goes out with that guide and the
+  tools (`zeta ask --max-turns 1` on a scratch node with the first agent case's sources).
+  If the endpoint refuses it (a context too small, a schema refused, a model missing, a
+  timeout), those cells are n/a with `probe failed: <reason>`, and the run goes on. An agent
+  error in the answer counts as taken.
+- After `ENDPOINT_RUNS` (3) runs in a row of one guide fail with the same endpoint error
+  (an `llm` HTTP status, `unreachable`, `not_ready`, `bad_response`), the rest of that
+  model's cells for the guide are n/a with `skipped after ...`. A pass, another error or a
+  turn limit ends the streak.
+- An `--ensure-cmd` that fails marks that model's cells n/a as before, but the run exits 1
+  and writes `failed_ensures` instead of `complete`.
 
 Model profile file: a JSON list, one object per model (see
 scripts/agent-check/models.example.json). A key is never in the file.
@@ -120,12 +131,15 @@ Bench results file (written to --out after every cell), its keys in order:
    "styles": [{"name", "notes"}], "planned": <cells in the plan>,
    "case_fields": {<decision case id>: <its fields>},
    "cells": [...], "seconds", "complete": true}
+(`failed_ensures` joins the keys when an ensure command failed; `complete` is then absent.)
 An agent cell is {model, style, kind: "agent", case, passes, runs: [{pass, seconds, turns,
 reason, reason_kind}]}. A decision cell is {model (null in the dsp arm), arm, kind:
 "decide", case, correct, fields: {<name>: {value, probability, correct}}, seconds, reason}.
 A cell that did not run is {model, style or arm, kind, case, na: <why>}. `complete` is
-written only when the run ends normally: an interrupted run leaves a valid file of the
-cells finished, which `--report` prints under `interrupted run: <done> of <planned> cells`.
+written only when the run ends normally and no ensure command failed: an interrupted run
+leaves a valid file of the cells finished, which `--report` prints under `interrupted run:
+<done> of <planned> cells`; a run with a failed ensure has `failed_ensures` (a list of
+{model, reason}) and no `complete`.
 The file holds no endpoint URL or key in its own keys, but it holds the operator's model
 ids, and a `reason` may quote an endpoint URL: keep it untracked (scratch/ is ignored).
 
@@ -753,16 +767,77 @@ def warn_keys(profiles, env=None):
                   "without a key", file=sys.stderr)
 
 
+ENDPOINT_RUNS = 3  # runs in a row with the same endpoint error before a style's rest is skipped
+ENDPOINT_ERRORS = ("llm", "unreachable", "not_ready", "bad_response")
+PROBE_REQUEST = "Reply with the word ok."
+PROBE_TURNS = 1
+PROBE_PASS = AGENT_ERRORS  # an agent error means the endpoint took the guide and the tools
+
+
+def endpoint_error(reason):
+    """The endpoint error a failed run's reason names, as `error` or `error status`, or
+    None. Those come from the model server's answer or from none: the same request will
+    not pass the next time either."""
+    if not reason or not reason.startswith("agent failed:"):
+        return None
+    m = re.search(r'"error":\s*"(\w+)"', reason)
+    if not m or m.group(1) not in ENDPOINT_ERRORS:
+        return None
+    status = re.search(r'"status":\s*(\d+)', reason)
+    return m.group(1) + (f" {status.group(1)}" if status else "")
+
+
+def note_endpoint_run(streak, style, reason):
+    """Count one run of `style` in `streak`: a run with the same endpoint error as the
+    last extends the run of that error; any other run, a pass included, ends it."""
+    error = endpoint_error(reason)
+    if error is None:
+        streak.pop(style, None)
+    elif style in streak and streak[style][0] == error:
+        streak[style][1] += 1
+    else:
+        streak[style] = [error, 1, str(reason)[:160]]
+
+
+def probe_verdict(failure):
+    """None when a probe's request got the endpoint's answer (its agent's own error counts,
+    the turn limit and the like, as an answer), else why the pair cannot run."""
+    if failure is None or any(f'"error": "{e}"' in failure for e in PROBE_PASS):
+        return None
+    return failure
+
+
+def probe_pair(zeta, work, fx, case, profile, style, timeout):
+    """One request with the style's guide and the tools, on a scratch node with the
+    case's sources: None when the endpoint takes it, else why not (context too small, a
+    schema refused, a model missing, a timeout)."""
+    run_dir = os.path.join(work, "probe", safe_name(profile["id"]), style["name"])
+    shutil.rmtree(run_dir, ignore_errors=True)
+    os.makedirs(run_dir)
+    try:
+        node = Node(zeta, run_dir, case["sources"], fx, profile)
+    except (RuntimeError, OSError) as e:
+        return f"the scratch node did not start: {e}"
+    try:
+        _, failure, _ = ask(node, {"request": PROBE_REQUEST, "allow": []}, timeout,
+                            PROBE_TURNS, profile, style)
+    finally:
+        node.stop()
+    return probe_verdict(failure)
+
+
 def fmt_duration(seconds):
     h, rest = divmod(int(seconds), 3600)
     return f"{h} h {rest // 60} min" if h else f"{rest // 60} min"
 
 
-def run_bench(args, run_cell=None, run_ensure=None, get=bench.http_get, run_arm=None):
+def run_bench(args, run_cell=None, run_ensure=None, get=bench.http_get, run_arm=None,
+              probe=None):
     """Run the plan over the profiles, styles and cases, writing the bench results file
     after every cell. `run_cell(profile, style, case, n)` returns one run's record,
-    `run_ensure(argv)` returns (ok, message) and `run_arm(arm, profile, case)` one
-    decision cell's answer; all three are injected by the self-test."""
+    `run_ensure(argv)` returns (ok, message), `run_arm(arm, profile, case)` one decision
+    cell's answer and `probe(profile, style)` why a model and guide cannot run (None when
+    they can). An injected `run_cell` runs no probe unless `probe` is given too."""
     for need in ("zeta", "out"):
         if need not in args:
             sys.exit("agent-check: --zeta BIN and --out RESULTS.json are required")
@@ -803,6 +878,10 @@ def run_bench(args, run_cell=None, run_ensure=None, get=bench.http_get, run_arm=
             ensure_aprs(fx)  # a cargo build: only the agent cases play the APRS capture
         run_cell = lambda p, st, c, n: run_once(  # noqa: E731
             zeta, c, work, fx, timeout, max_turns, n, p, st)
+        agent_cases = [c for c in cases if c.get("kind", "agent") == "agent"]
+        if probe is None and agent_cases:  # the probe plays the first agent case's sources
+            probe = lambda p, st: probe_pair(  # noqa: E731
+                zeta, work, fx, agent_cases[0], p, st, timeout)
     run_ensure = run_ensure or run_ensure_cmd
     by_id = {c["id"]: c for c in cases}
     listed = lambda flag: args[flag].split(",") if args.get(flag) else None  # noqa: E731
@@ -844,11 +923,30 @@ def run_bench(args, run_cell=None, run_ensure=None, get=bench.http_get, run_arm=
             if block["kind"] == "decide":
                 run_decide_block(block, by_id, out, save, run_arm)
                 continue
+            if probe is not None:
+                for style in styles:
+                    own = [c for c in block["cells"] if c["style"] == style["name"]
+                           and "na" not in c]
+                    if not own:
+                        continue
+                    why = probe(block["model"], style)
+                    print(f"probe {block['model']['id']} {style['name']}: "
+                          f"{'ok' if why is None else 'FAILED: ' + why}", flush=True)
+                    if why is not None:
+                        for c in own:
+                            c["na"] = f"probe failed: {why}"
+            streak = {}  # style -> [endpoint error, runs in a row, first reason]
             for cell in block["cells"]:
                 base = {"model": block["model"]["id"], "style": cell["style"],
                         "kind": "agent", "case": cell["case"]}
                 if "na" in cell:
                     out["cells"].append(dict(base, na=cell["na"]))
+                    save()
+                    continue
+                if cell["style"] in streak and streak[cell["style"]][1] >= ENDPOINT_RUNS:
+                    error = streak[cell["style"]]
+                    out["cells"].append(dict(base, na=f"skipped after {error[1]} runs in a row "
+                                             f"with the same endpoint error: {error[2]}"))
                     save()
                     continue
                 style = next(s for s in styles if s["name"] == cell["style"])
@@ -858,13 +956,22 @@ def run_bench(args, run_cell=None, run_ensure=None, get=bench.http_get, run_arm=
                     records.append({"pass": bool(r["pass"]), "seconds": r.get("seconds"),
                                     "turns": r.get("turns"), "reason": r.get("reason"),
                                     "reason_kind": reason_kind(r)})
+                    note_endpoint_run(streak, cell["style"], r.get("reason"))
                     print(f"{block['model']['id']} {cell['style']} {cell['case']} run {n}: "
                           f"{'pass' if r['pass'] else 'FAIL'} ({r.get('seconds')} s)"
                           f"{'' if r['pass'] else ': ' + str(r.get('reason'))}", flush=True)
                 out["cells"].append(dict(base, passes=sum(r["pass"] for r in records),
                                          runs=records))
                 save()
-        out["complete"] = True
+        if failed:
+            # The cells of a model that could not be loaded are n/a, but the run is not
+            # whole: it exits 1 and never says `complete`.
+            out["failed_ensures"] = [{"model": m, "reason": w} for m, w in failed.items()]
+            code = 1
+            print("agent-check: the run did not complete: ensure failed for "
+                  + ", ".join(failed), file=sys.stderr)
+        else:
+            out["complete"] = True
     except KeyboardInterrupt:
         print("agent-check: interrupted; the results so far are saved", file=sys.stderr)
         code = 130
@@ -1223,7 +1330,7 @@ def bench_self_test():
                     "fields": {"mode": {"value": "x", "probability": None,
                                         "correct": arm != "chat"}}}
 
-        def bench_run(only_models="A,B", run_cell=None, run_ensure=None, **extra):
+        def bench_run(only_models="A,B", run_cell=None, run_ensure=None, probe=None, **extra):
             args = {"zeta": "/z", "out": join("out.json"), "cases": join("cases.json"),
                     "work": d, "fixtures": d, "runs": "1", "models": join("models.json"),
                     "styles": join("styles"), "ensure-cmd": "swap {model}",
@@ -1245,7 +1352,7 @@ def bench_self_test():
             with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
                 try:
                     code = run_bench(args, run_cell=cell, run_ensure=ens, get=listed,
-                                     run_arm=fake_arm)
+                                     run_arm=fake_arm, probe=probe)
                 except bench.BenchError as e:
                     code = str(e)
             data = None
@@ -1287,11 +1394,17 @@ def bench_self_test():
             (False, "manager: no such model") if a[-1] == "A" else (True, "")))
         a_cells = [c for c in data["cells"] if c["model"] == "A"]
         b_cells = [c for c in data["cells"] if c["model"] == "B"]
-        ok("bench: a failed ensure marks that model na and goes on", code == 0
+        ok("bench: a failed ensure marks that model na and goes on", code == 1
            and len(a_cells) == 6 and all(c["na"] == "ensure failed: manager: no such model"
                                          for c in a_cells)
            and all("passes" in c for c in b_cells) and len(b_cells) == 6
            and all(m == "B" for m, _, _ in asked), (a_cells[0], len(asked)))
+        ok("bench: a failed ensure exits 1, is not complete, and says why",
+           code == 1 and "complete" not in data and data["failed_ensures"] == [
+               {"model": "A", "reason": "ensure failed: manager: no such model"}],
+           (code, data.get("complete")))
+        ok("bench: a run with no failed ensure is complete",
+           bench_run()[1].get("complete") is True and "failed_ensures" not in bench_run()[1])
 
         code, data, asked, ensured, text = bench_run("S,A")
         s_cells = [c for c in data["cells"] if c["model"] == "S"]
@@ -1334,6 +1447,80 @@ def bench_self_test():
             "pass": False, "seconds": 2, "turns": 7, "reason": "timeout after 180 s"})
         ok("bench: a failed run carries its reason kind", data["cells"][0]["passes"] == 0
            and data["cells"][0]["runs"][0]["reason_kind"] == "timeout")
+
+        # the probe: a pair whose request the endpoint refuses runs no cell; its reason says why
+        refused = "agent failed: {\"error\": \"llm\", \"status\": 400, \"body\": \"ctx\"}"
+        probed = []
+
+        def probe_terse(p, st):
+            probed.append((p["id"], st["name"]))
+            return refused if st["name"] == "terse" else None
+
+        code, data, asked, ensured, text = bench_run("A", probe=probe_terse)
+        terse = [c for c in data["cells"] if c["style"] == "terse"]
+        ok("probe: a refused pair runs no cell and names the reason",
+           code == 0 and probed == [("A", "default"), ("A", "terse")]
+           and len(terse) == 3 and all(c["na"] == "probe failed: " + refused for c in terse)
+           and not any(m == "A" and st == "terse" for m, st, _ in asked)
+           and all("passes" in c for c in data["cells"] if c["style"] == "default")
+           and "probe A terse: FAILED" in text and "probe A default: ok" in text, text)
+        ok("probe: an agent error is an answer, so the pair runs",
+           bench_run("A", probe=lambda p, st: None)[0] == 0
+           and probe_verdict(None) is None
+           and probe_verdict('agent failed: {"error": "turn_limit", "turns": 1}') is None
+           and probe_verdict("timeout after 180 s") == "timeout after 180 s"
+           and probe_verdict(refused) == refused)
+        ok("probe: the endpoint error names its status",
+           endpoint_error(refused) == "llm 400"
+           and endpoint_error('agent failed: {"error": "unreachable", "url": "x"}')
+           == "unreachable"
+           and endpoint_error('agent failed: {"error": "turn_limit"}') is None
+           and endpoint_error("timeout after 180 s") is None
+           and endpoint_error(None) is None)
+
+        # the endpoint streak: three runs in a row with one endpoint error skip the rest
+        with open(join("cases4.json"), "w") as f:
+            json.dump([{"id": f"e{i}", "request": "r"} for i in range(1, 6)], f)
+        streak_runs = []
+
+        def failing(p, st, c, n):
+            streak_runs.append(c["id"])
+            return {"pass": False, "seconds": 1, "turns": None, "reason": refused}
+
+        code, data, asked, ensured, text = bench_run("A", run_cell=failing,
+                                                     cases=join("cases4.json"),
+                                                     **{"only-styles": "default"})
+        cells = data["cells"]
+        ok("streak: three runs in a row skip the rest of the guide's cells",
+           streak_runs == ["e1", "e2", "e3"] and len(cells) == 5
+           and [("na" in c) for c in cells] == [False, False, False, True, True]
+           and cells[3]["na"] == "skipped after 3 runs in a row with the same endpoint error: "
+           + refused[:160], (streak_runs, [c.get("na") for c in cells]))
+        streak_runs.clear()
+        seq = iter(["fail", "fail", "pass", "fail", "fail"])
+
+        def mixed(p, st, c, n):
+            streak_runs.append(c["id"])
+            kind = next(seq)
+            return {"pass": kind == "pass", "seconds": 1, "turns": 1,
+                    "reason": None if kind == "pass" else refused}
+
+        code, data, *_ = bench_run("A", run_cell=mixed, cases=join("cases4.json"),
+                                   **{"only-styles": "default"})
+        ok("streak: a pass ends the run, so two failures after it do not skip",
+           streak_runs == ["e1", "e2", "e3", "e4", "e5"]
+           and all("na" not in c for c in data["cells"]), streak_runs)
+        streak_runs.clear()
+
+        def other(p, st, c, n):
+            streak_runs.append(c["id"])
+            return {"pass": False, "seconds": 1, "turns": 32,
+                    "reason": 'agent failed: {"error": "turn_limit", "turns": 32}'}
+
+        code, data, *_ = bench_run("A", run_cell=other, cases=join("cases4.json"),
+                                   **{"only-styles": "default"})
+        ok("streak: an agent error that is no endpoint error never skips",
+           len(streak_runs) == 5 and all("na" not in c for c in data["cells"]), streak_runs)
 
         dcases = {"cases": join("cases_d.json")}
         del armed[:]
