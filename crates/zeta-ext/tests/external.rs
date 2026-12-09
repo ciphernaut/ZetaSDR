@@ -2223,6 +2223,15 @@ fn kiss_row(id: &str, extra: &[&str]) -> Value {
     )
 }
 
+/// The shipped APRS row, with its decoder replaced by `fake_kiss` over a KISS socket: its
+/// protocol, event summary and subject stay as shipped.
+fn aprs_row_on_fake_kiss() -> Value {
+    let mut r: Value = serde_json::from_str(include_str!("../../../modes/aprs_decode.json"))
+        .expect("the shipped aprs_decode row");
+    r["decoder"] = kiss_row("aprs_decode", &[])["decoder"].clone();
+    r
+}
+
 #[tokio::test]
 async fn kiss_frames_rows_publish_one_event_per_frame() {
     use zeta_dsp::fixtures::ax25_ui_frame;
@@ -2235,14 +2244,19 @@ async fn kiss_frames_rows_publish_one_event_per_frame() {
     );
     // As a TNC sends them: without their FCS.
     let wire = [kiss_wire(&a[..a.len() - 2]), kiss_wire(&b[..b.len() - 2])];
-    let stage = ExternalDecodeStage::new(Arc::new(registry(&[kiss_row("fake_kiss", &[])])))
+    let aprs = aprs_row_on_fake_kiss();
+    assert_eq!(
+        aprs["subject"]["key"], "src",
+        "the subject the APRS page keys on"
+    );
+    let stage = ExternalDecodeStage::new(Arc::new(registry(&[aprs])))
         .with_env([("FAKE_KISS_FRAMES", kiss_env(&wire))]);
-    let mut r = start(stage, "fake_kiss");
+    let mut r = start(stage, "aprs_decode");
     send(&r.tx, 4, 4_800, 2_400_000);
     let first = next_event(&mut r.rx_out, 10)
         .await
         .expect("the first frame's event");
-    assert_eq!(first["protocol"], "fake_kiss");
+    assert_eq!(first["protocol"], "aprs");
     assert_eq!(first["src"], "VK3ABC");
     assert_eq!(first["summary"], "VK3ABC > APZETA: !3745.00S/14458.00E>one");
     let second = next_event(&mut r.rx_out, 10)
