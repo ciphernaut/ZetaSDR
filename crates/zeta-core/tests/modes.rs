@@ -4296,6 +4296,18 @@ fn the_embedded_multimon_handler_serves_pocsag() {
     assert_eq!(block.input.format, zeta_core::modes::SampleFormat::S16);
     assert_eq!(block.output.via, zeta_core::modes::OutputVia::Stdout);
     assert_eq!(block.output.parser, zeta_core::modes::Parser::Multimon);
+    // Its version probe runs with its own arguments, and reads the banner multimon-ng
+    // prints on stderr at 1.5.0, the least the file takes.
+    assert_eq!(
+        file.handler.as_ref().unwrap().version,
+        Some(zeta_core::modes::VersionProbe {
+            args: ["-t", "raw", "-a", "POCSAG1200", "-"]
+                .map(String::from)
+                .into(),
+            pattern: "^multimon-ng (\\d+(?:\\.\\d+)*)".into(),
+            min: "1.5.0".into(),
+        })
+    );
     assert_eq!(
         block.args,
         [
@@ -4307,8 +4319,6 @@ fn the_embedded_multimon_handler_serves_pocsag() {
             "POCSAG1200",
             "-a",
             "POCSAG2400",
-            "-f",
-            "alpha",
             "-q",
             "-"
         ]
