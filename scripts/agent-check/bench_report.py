@@ -76,7 +76,7 @@ def _na_lines(cells):
     return ["n/a: %s: %s" % (why, ", ".join(ms)) for why, ms in reasons.items()]
 
 
-def _agent_sections(cells, styles):
+def _agent_sections(cells, styles, runs=None):
     agent = [c for c in cells if c.get("kind") == "agent"]
     out = ["== Agent cases =="]
     if not agent:
@@ -106,6 +106,12 @@ def _agent_sections(cells, styles):
         rows.append(row + ["  ".join(notes)] if notes else row)
     out += _table(_headed(rows, 1 + len(names)))
     out += _na_lines(agent)
+    # a cell the endpoint streak stopped ran fewer runs than --runs: say so, with why
+    for c in agent:
+        if c.get("cut_short"):
+            done = len(c.get("runs") or [])
+            out.append("cut short: %s / %s / %s: %s of %s runs; %s" % (
+                c["model"], c["style"], c["case"], done, runs or "?", c["cut_short"]))
     for s in styles:
         if s.get("notes") is None:
             out.append("notes: %s: the node's own guide" % s["name"])
@@ -382,7 +388,7 @@ def report(results):
     cells = results.get("cells", [])
     styles = results.get("styles", [])
     lines = _header(results)
-    agent, failures = _agent_sections(cells, styles)
+    agent, failures = _agent_sections(cells, styles, results.get("runs"))
     decision, helped = _decide_sections(cells, results.get("case_fields", {}))
     for block in (agent, failures, decision, helped):
         if block:
@@ -532,6 +538,18 @@ def self_test():
     a = _section(t, "Agent cases")
     al = _norm(a)
     ok("3/6  18.0s" in a, "cell has two spaces before the mean")
+    cut = _canned()
+    cut["runs"] = 4
+    cut["cells"].append({"model": "example-4b", "style": "default", "kind": "agent",
+                         "case": "decode-aprs", "passes": 0, "cut_short": "skipped after 3 "
+                         "runs in a row with the same endpoint error: llm 401",
+                         "runs": [{"pass": False, "seconds": 1, "turns": None,
+                                   "reason": "x", "reason_kind": "other"}] * 3})
+    tc = report(cut)
+    ok("cut short: the report says how many of the runs ran, and why",
+       "cut short: example-4b / default / decode-aprs: 3 of 4 runs; skipped after 3 runs in a "
+       "row with the same endpoint error: llm 401" in tc)
+    ok("cut short: a complete cell has no such line", "cut short" not in report(_canned()))
     eq(al[0], "model default terse not run", "agent header with a not run column")
     eq(_headed([["model", "a"], ["m", "1/1"]], 2), [["model", "a"], ["m", "1/1"]],
        "no not run heading without a note")
