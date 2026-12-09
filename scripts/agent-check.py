@@ -1599,7 +1599,117 @@ def bench_self_test():
     code, lines = compare_data(bench_file, bench_file)
     ok("compare refuses bench results files",
        code == 1 and "bench results" in "\n".join(lines), lines)
-    return fails + endpoint_self_test()
+    return fails + endpoint_self_test() + real_path_self_test()
+
+
+def real_path_self_test():
+    """The real-run path (`bench_runners`, `probe_pair`, the APRS build) with only
+    `run_once`, `ensure_aprs` and the request `ask` mocked. The scratch node is a stub
+    `zeta` script: it answers `job list` and stays up on `serve`, so `Node` runs for real
+    without a model. Returns the failures."""
+    import contextlib
+    import io
+    import stat
+
+    fails = 0
+
+    def ok(name, cond, shown=""):
+        nonlocal fails
+        fails += not cond
+        print(f"{'ok  ' if cond else 'FAIL'} {name}{'' if cond or not shown else ': ' + str(shown)}")
+
+    saved = {k: globals()[k] for k in ("run_once", "ensure_aprs", "ask")}
+    with tempfile.TemporaryDirectory() as d:
+        join = lambda *p: os.path.join(d, *p)  # noqa: E731
+        stub = join("zeta")
+        with open(stub, "w") as f:
+            f.write("#!/usr/bin/env python3\n"
+                    "import sys, time\n"
+                    "if 'serve' in sys.argv:\n"
+                    "    time.sleep(600)\n"
+                    "print('{\"result\": \"jobs\", \"value\": []}')\n")
+        os.chmod(stub, os.stat(stub).st_mode | stat.S_IEXEC)
+        with open(join("cases.json"), "w") as f:
+            json.dump([{"id": "c1", "request": "r", "sources": ["remote"]}], f)
+        with open(join("models.json"), "w") as f:
+            json.dump([{"id": "A", "url": "http://llm-host:8080"}], f)
+        with open(join("cases_d.json"), "w") as f:
+            json.dump([{"id": "c1", "request": "r", "sources": ["remote"]},
+                        {"id": "d1", "kind": "decide",
+                        "state": "s", "fields": {"mode": {"type": "enum", "choices": ["x"],
+                                                          "description": "q"}},
+                        "expect": {"mode": "x"}}], f)
+        os.makedirs(join("styles"))
+        with open(join("styles", "terse.md"), "w") as f:
+            f.write("## Rules\n## Operations\n### a\n")
+        calls = {"aprs": [], "run": [], "ask": []}
+        globals()["ensure_aprs"] = lambda fx: calls["aprs"].append(fx)
+        globals()["run_once"] = lambda zeta, case, work, fx, timeout, max_turns, n, p, st: (
+            calls["run"].append((p["id"], st["name"])) or
+            {"pass": True, "seconds": 1, "turns": 2, "reason": None, "run": n})
+        answer = {"value": (None, None, 0)}
+        globals()["ask"] = lambda *a, **k: (calls["ask"].append(a[1]["request"]) or answer["value"])
+
+        def run(kinds=None, cases="cases.json"):
+            args = {"zeta": stub, "out": join("out.json"), "cases": join(cases), "work": d,
+                    "fixtures": join("fx"), "runs": "1", "models": join("models.json"),
+                    "styles": join("styles"), "ensure-cmd": "true {model}",
+                    "only-models": "A"}
+            if kinds:
+                args["kinds"] = kinds
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                return main(["--zeta", stub, "--out", join("out.json")] + sum(
+                    ([f"--{k}", v] for k, v in args.items() if k not in ("zeta", "out")), []))
+
+        try:
+            calls.update(aprs=[], run=[], ask=[])
+            code = run(kinds="agent")
+            ok("real path: an agent cell builds the APRS fixture, once", code == 0
+               and calls["aprs"] == [join("fx")]
+               and len(calls["aprs"]) == 1, (code, calls["aprs"]))
+            ok("real path: the probe asks once per style, then each cell runs",
+               calls["ask"] == [PROBE_REQUEST] * 2
+               and calls["run"] == [("A", "default"), ("A", "terse")], calls)
+            with open(join("out.json")) as f:
+                data = json.load(f)
+            ok("real path: a complete file of the agent cells", data.get("complete") is True
+               and [c["style"] for c in data["cells"]] == ["default", "terse"], sorted(data))
+
+            calls.update(aprs=[], run=[], ask=[])
+            code = run(kinds="decide", cases="cases_d.json")
+            ok("real path: a decide-only run builds no APRS fixture and runs no agent cell",
+               calls["aprs"] == [] and calls["run"] == [], calls)
+
+            # bench_runners: a refused probe names the endpoint, a missing stub is a harness fault
+            args = {"zeta": stub, "work": d, "fixtures": join("fx"), "timeout": "5"}
+            cases = load_cases(join("cases.json"))
+            run_cell, probe, prepare = bench_runners(args, cases)
+            prof = {"id": "A", "url": "http://llm-host:8080", "key_env": "K",
+                    "llm": {"thinking": False, "max_tokens": None}, "decide": None,
+                    "skip": {}}
+            style = {"name": "terse", "path": join("styles", "terse.md")}
+            answer["value"] = (None, 'agent failed: {"error": "llm", "status": 400}', 1)
+            calls["ask"] = []
+            ok("real path: a refused probe is the endpoint's, named",
+               probe(prof, style) == 'agent failed: {"error": "llm", "status": 400}'
+               and calls["ask"] == [PROBE_REQUEST], probe(prof, style))
+            answer["value"] = (None, None, 0)
+            ok("real path: an accepted probe passes", probe(prof, style) is None)
+            ok("real path: the probe's scratch node sits under the work dir",
+               os.path.isdir(join("probe", "A", "terse")))
+            ok("real path: the runner and the prepare hook are the harness's",
+               callable(run_cell) and callable(prepare))
+            prepare()
+            ok("real path: prepare builds the fixture", calls["aprs"][-1] == join("fx"))
+            bad = bench_runners({"zeta": join("no-such-zeta"), "work": d, "fixtures": join("fx")},
+                                cases)[1]
+            why = bad(prof, style)
+            ok("real path: a node that does not start is a harness fault",
+               why is not None and why.startswith("harness: the scratch node did not start"),
+               why)
+        finally:
+            globals().update(saved)
+    return fails
 
 
 def endpoint_self_test():
