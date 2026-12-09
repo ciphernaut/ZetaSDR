@@ -955,6 +955,70 @@ async fn the_multimon_handler_entry_maps_a_pocsag_line() {
     assert!(matches!(result_within(r.handle, 10).await, Ok(())));
 }
 
+/// The shipped `handlers/ais_catcher.json`'s `ais_decode` entry: an NMEA sentence as
+/// AIS-catcher prints it with `-c X ?` (the channel field blank) gives the row's event
+/// through the `nmea` parser and the entry's `fields`, with no `channel`, and the
+/// sentence's payload and fill bits from `extra`. Only the program and its arguments are the fake's;
+/// the entry's input, output and field map are the file's. The sentence is the one
+/// AIS-catcher 0.71 gives for the row's own synthesised position report.
+#[tokio::test]
+async fn the_ais_catcher_handler_entry_maps_an_nmea_sentence() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../handlers/ais_catcher.json");
+    let text =
+        std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("handlers/ais_catcher.json: {e}"));
+    let mut file: Value = serde_json::from_str(&text).expect("the file parses");
+    assert_eq!(file["id"], "ais_catcher");
+    let dir = tempfile::tempdir().unwrap();
+    let lines = dir.path().join("nmea-lines");
+    std::fs::write(&lines, "!AIVDM,1,1,,,17Odch@P1s:tra9hE:B1hgwp0000,0*1B\n").unwrap();
+    file["programs"] = json!([fake("fake_lines").display().to_string()]);
+    file["modes"]["ais_decode"]["args"] = json!(["--lines-file", lines.display().to_string()]);
+    file.as_object_mut().unwrap().remove("version");
+    let modes = dir.path().join("modes");
+    std::fs::create_dir_all(&modes).unwrap();
+    std::fs::write(
+        modes.join("ais_decode.json"),
+        include_str!("../../../modes/ais_decode.json"),
+    )
+    .unwrap();
+    let handlers = dir.path().join("handlers");
+    std::fs::create_dir_all(&handlers).unwrap();
+    std::fs::write(handlers.join("ais_catcher.json"), file.to_string()).unwrap();
+    let mut stages = StageRegistry::new();
+    zeta_dsp::register_all(&mut stages);
+    stages.register(Arc::new(ExternalDecodeStage::deferred(
+        ModesHandle::default(),
+    )));
+    let reg = ModeRegistry::load_with(&stages, Some(&modes), Some(&handlers));
+    let h = reg
+        .handler("ais_decode", "ais_catcher")
+        .expect("ais_catcher serves ais_decode");
+    assert_eq!(h.state, ModeState::Ready, "{:?}", h.reason);
+
+    let stage = ExternalDecodeStage::new(Arc::new(reg));
+    let mut r = start_params(
+        stage,
+        json!({"mode": "ais_decode", "handler": "ais_catcher"}),
+        false,
+    );
+    // fake_lines writes its lines after 1024 bytes of input.
+    for _ in 0..4 {
+        r.tx.send(iq_frame(&tone(480), 48_000)).unwrap();
+    }
+    let v = next_event(&mut r.rx_out, 10).await.expect("the AIS event");
+    assert_eq!(v["protocol"], "ais", "{v}");
+    assert_eq!(v["handler"], "ais_catcher", "{v}");
+    assert_eq!(v["mmsi"], 503000001, "{v}");
+    assert_eq!(v["msg_type"], 1, "{v}");
+    assert!((v["lat"].as_f64().unwrap() + 27.3842).abs() < 1e-4, "{v}");
+    assert!((v["lon"].as_f64().unwrap() - 153.1175).abs() < 1e-4, "{v}");
+    assert!(v.get("channel").is_none(), "{v}");
+    assert_eq!(v["payload"], "17Odch@P1s:tra9hE:B1hgwp0000", "{v}");
+    assert_eq!(v["fill_bits"], 0, "{v}");
+    drop(r.tx);
+    assert!(matches!(result_within(r.handle, 10).await, Ok(())));
+}
+
 /// The packet output follows the handler the params name: `alt`'s entry gives packets,
 /// the row's own does not.
 #[test]

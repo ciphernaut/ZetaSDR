@@ -1,0 +1,40 @@
+{
+  "id": "ais_catcher",
+  "name": "AIS-catcher",
+  "programs": ["AIS-catcher"],
+  "install": { "url": "https://github.com/jvde-github/AIS-catcher" },
+  "version": {
+    "args": ["-h"],
+    "match": "AIS-catcher \\(build [^)]*\\) v(\\d+(?:\\.\\d+)*)",
+    "min": "0.71"
+  },
+  "modes": {
+    "ais_decode": {
+      "args": ["-c", "X", "?", "-r", "CF32", ".", "-s", "$rate_hz", "-n"],
+      "input": { "stream": "iq", "format": "cf32", "rate_hz": 48000, "via": "stdin" },
+      "output": {
+        "via": "stdout",
+        "parser": "nmea",
+        "fields": {
+          "mmsi": "/mmsi",
+          "msg_type": "/msg_type",
+          "repeat": "/repeat",
+          "lat": "/lat",
+          "lon": "/lon",
+          "sog_kt": "/sog_kt",
+          "cog_deg": "/cog_deg",
+          "heading_deg": "/heading_deg",
+          "nav_status": "/nav_status",
+          "name": "/name",
+          "callsign": "/callsign",
+          "destination": "/destination",
+          "imo": "/imo",
+          "ship_type": "/ship_type",
+          "aton_type": "/aton_type",
+          "virtual_aton": "/virtual_aton"
+        }
+      },
+      "extra": { "payload": "/payload", "fill_bits": "/fill_bits" }
+    }
+  }
+}

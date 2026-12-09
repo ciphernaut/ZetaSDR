@@ -37,6 +37,7 @@ AIS vessel traffic. Bandwidth: 25 kHz.
 | Handler | Runs as | Program it needs | How to get it |
 |---|---|---|---|
 | `builtin` | stages inside the node | none | |
+| `ais_catcher` (AIS-catcher) | an external program | `AIS-catcher` 0.71 or later | <https://github.com/jvde-github/AIS-catcher> |
 | `onair` (OnAir) | an external program | `onair-rx` 0.5.0 or later | <https://github.com/ciphernaut/onair-rx> |
 
 AIS on 161975000 Hz (channel A, 87B) and 162025000 Hz (channel B, 88B), with a 25000 Hz band and one job per channel. A moving class A ship reports every 2-10 s, one at anchor every 3 min, and class B every 30 s. Names arrive in separate static messages, so a vessel's row fills over a few minutes.

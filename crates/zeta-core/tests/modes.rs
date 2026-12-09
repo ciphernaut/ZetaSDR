@@ -1948,7 +1948,10 @@ fn a_malformed_entry_breaks_only_itself() {
         reg.handler("adsb_decode", "alt").unwrap().state,
         ModeState::Ready
     );
-    assert_eq!(handler_ids(&reg, "ais_decode"), ["builtin", "onair"]);
+    assert_eq!(
+        handler_ids(&reg, "ais_decode"),
+        ["builtin", "ais_catcher", "onair"]
+    );
     let lines = reg.startup_lines();
     assert_eq!(lines.len(), 1, "{lines:?}");
     assert!(
@@ -2376,6 +2379,15 @@ async fn a_node_with_no_handlers_beyond_the_rows_lists_modes_as_before() {
         "install": {"url": "https://example.invalid/direwolf"}, "modes": {},
     });
     std::fs::write(handlers.join("direwolf.json"), no_direwolf.to_string()).unwrap();
+    let no_ais_catcher = serde_json::json!({
+        "id": "ais_catcher", "name": "AIS-catcher", "programs": ["AIS-catcher"],
+        "install": {"url": "https://example.invalid/ais-catcher"}, "modes": {},
+    });
+    std::fs::write(
+        handlers.join("ais_catcher.json"),
+        no_ais_catcher.to_string(),
+    )
+    .unwrap();
     let no_multimon = serde_json::json!({
         "id": "multimon", "name": "multimon-ng", "programs": ["multimon-ng"],
         "install": {"url": "https://example.invalid/multimon"}, "modes": {},
@@ -4389,5 +4401,61 @@ fn a_handler_entry_takes_files_and_checks_them() {
     assert_eq!(
         reg.handler("adsb_decode", "alt").unwrap().state,
         ModeState::Broken
+    );
+}
+
+/// `handlers/ais_catcher.json` ships in the node: AIS-catcher is `ais_decode`'s second
+/// handler. It is fed the job's one channel as `cf32` at 48 kHz on stdin and run with
+/// `-c X`, its mode for one channel at the input's centre, so the row's 25 kHz band needs
+/// no second channel. Its NMEA lines go through the `nmea` parser. The channel letter is
+/// asked blank (`?`): the program cannot know which channel the job is on, so the entry
+/// maps no `channel`.
+#[test]
+fn the_embedded_ais_catcher_handler_serves_ais() {
+    let reg = ModeRegistry::load(&stages(), None);
+    let file = reg
+        .handler_files()
+        .iter()
+        .find(|f| f.id == "ais_catcher")
+        .expect("the embedded ais_catcher file");
+    assert_eq!(file.file, "handlers/ais_catcher.json");
+    assert_eq!(
+        file.broken_entries(),
+        Vec::<String>::new(),
+        "{:?}",
+        file.reason
+    );
+    assert_eq!(
+        handler_ids(&reg, "ais_decode"),
+        ["builtin", "ais_catcher", "onair"]
+    );
+    let block = reg.program_block("ais_decode", "ais_catcher").unwrap();
+    assert_eq!(block.programs, ["AIS-catcher"]);
+    assert_eq!(block.input.rate_hz, 48_000);
+    assert_eq!(block.input.format, zeta_core::modes::SampleFormat::Cf32);
+    assert_eq!(block.output.via, zeta_core::modes::OutputVia::Stdout);
+    assert_eq!(block.output.parser, zeta_core::modes::Parser::Nmea);
+    assert!(block.demod.is_none());
+    assert!(
+        !block
+            .output
+            .fields
+            .as_ref()
+            .unwrap()
+            .contains_key("channel"),
+        "the program cannot know the job's channel"
+    );
+    // Its banner, on stderr for `-h`, reads `AIS-catcher (build <date>) v0.71-0-g<commit>`.
+    assert_eq!(
+        file.handler.as_ref().unwrap().version,
+        Some(zeta_core::modes::VersionProbe {
+            args: vec!["-h".into()],
+            pattern: "AIS-catcher \\(build [^)]*\\) v(\\d+(?:\\.\\d+)*)".into(),
+            min: "0.71".into(),
+        })
+    );
+    assert_eq!(
+        block.args,
+        ["-c", "X", "?", "-r", "CF32", ".", "-s", "$rate_hz", "-n"]
     );
 }
