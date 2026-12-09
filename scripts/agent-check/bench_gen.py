@@ -134,16 +134,20 @@ def _error(value, stderr):
     return (stderr or "no answer").strip()[-300:]
 
 
-def row_width(node, mode):
-    """The band width of the node's mode row `mode`, or None when it has no such row."""
+def mode_widths(node):
+    """{mode id: band width or None} for the node's mode rows, or None when `modes list`
+    cannot be read."""
     rc, value, _ = node.call(["modes", "list"])
     if rc != 0 or not isinstance(value, dict):
         return None
     rows = (value.get("value") or {}).get("modes") or []
-    for row in rows:
-        if row.get("id") == mode:
-            return (row.get("band") or {}).get("bandwidth_hz")
-    return None
+    return {row["id"]: (row.get("band") or {}).get("bandwidth_hz")
+            for row in rows if isinstance(row.get("id"), str)}
+
+
+def row_width(node, mode):
+    """The band width of the node's mode row `mode`, or None when it has no such row."""
+    return (mode_widths(node) or {}).get(mode)
 
 
 def classify_span(node, center_hz, width_hz, start_ns, clock, sleep):
@@ -174,12 +178,14 @@ def classify_span(node, center_hz, width_hz, start_ns, clock, sleep):
     return value["value"]
 
 
-def measure(zeta, meta_path, mode, work, start_node, clock=None, sleep=None):
+def measure(zeta, meta_path, mode, work, start_node, clock=None, sleep=None,
+            known_modes=False):
     """(features, classification) of one capture, played by a scratch node with the
     capture as its file source; the span is the capture's first SECONDS (see
     `classify_span`). The band is the capture's centre and the narrower of
     its sample rate and the mode row's band width (the whole capture when the node has
-    no row `mode`)."""
+    no row `mode`). With `known_modes`, a `mode` that is no row of the node is a
+    GenError naming the node's modes, before anything is classified."""
     clock, sleep = clock or time.monotonic, sleep or time.sleep
     center_hz, rate, start_ns = read_meta(meta_path)
     run_dir = os.path.join(work, "".join(c if c.isalnum() or c in "._-" else "_"
@@ -191,7 +197,11 @@ def measure(zeta, meta_path, mode, work, start_node, clock=None, sleep=None):
     except (RuntimeError, OSError) as e:
         raise GenError(f"the node did not start: {e}")
     try:
-        width = row_width(node, mode)
+        widths = mode_widths(node)
+        if known_modes and (widths is None or mode not in widths):
+            raise GenError(f"the node has no mode {mode}" + (
+                "" if widths is None else "; its modes are " + ", ".join(sorted(widths))))
+        width = (widths or {}).get(mode)
         width = min(rate, width) if isinstance(width, int) and width > 0 else rate
         classification = classify_span(node, center_hz, width, start_ns, clock, sleep)
     except (RuntimeError, OSError) as e:  # a CLI call that could not run, or timed out
@@ -250,7 +260,8 @@ def case_from_capture(zeta, meta_path, mode, modes, work, start_node, **clock):
     frequency is fair evidence. A capture that gives no measurement is a GenError."""
     stem = os.path.basename(meta_path)
     stem = stem[:-len(".sigmf-meta")] if stem.endswith(".sigmf-meta") else stem
-    features, classification = measure(zeta, meta_path, mode, work, start_node, **clock)
+    features, classification = measure(zeta, meta_path, mode, work, start_node,
+                                       known_modes=True, **clock)
     return make_case(f"decide-local-{stem}", features, classification, mode, modes)
 
 
@@ -502,7 +513,7 @@ def _generator_self_test():
             if mode == "dead_decode":
                 raise RuntimeError("serve exited 1; see serve.log")
             calls[mode] = []
-            canned = {"dmr_decode": {"classify": no_features},
+            canned = {"dmr_decode": {"classify": no_features, "rows": (("dmr_decode", 48000),)},
                       "pocsag_decode": {"classify": "the band is outside the ring"},
                       "rds_decode": {"classify": rider, "rows": ()},
                       "slow_decode": {"ring": (0.5,)},
@@ -577,6 +588,16 @@ def _generator_self_test():
             bad.append("case_from_capture: no measurement is not an error")
         except GenError as e:
             ok("no measurement" in str(e), f"case_from_capture: {e}")
+        try:
+            case_from_capture("/z", os.path.join(keep, "aprs_decode.sigmf-meta"),
+                              "aprs_decod", ["aprs_decod"], work, start, **clock)
+            bad.append("case_from_capture: a mode the node lacks is not an error")
+        except GenError as e:
+            ok(str(e) == "the node has no mode aprs_decod; its modes are aprs_decode",
+               f"case_from_capture: an unknown mode {e}")
+        ok(case_from_capture("/z", os.path.join(keep, "aprs_decode.sigmf-meta"),
+                             "aprs_decode", ["aprs_decode"], work, start, **clock)["expect"]
+           == {"mode": "aprs_decode"}, "case_from_capture: a known mode is measured")
         try:
             read_meta(os.path.join(keep, "kept.json"))
             bad.append("read_meta: a file that is not SigMF")

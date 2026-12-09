@@ -741,6 +741,18 @@ def warn_unlisted(profiles, get):
         seen.add(key)
 
 
+def warn_keys(profiles, env=None):
+    """Warn about each `key_env` a profile names that is not set: the endpoint would only
+    say so as a 401 on every request. ZETA_LLM_KEY, the default, may be unset (an
+    endpoint that needs no key); never stops the run."""
+    env = os.environ if env is None else env
+    for name in dict.fromkeys(p["key_env"] for p in profiles):
+        if name != "ZETA_LLM_KEY" and not env.get(name):
+            users = ", ".join(p["id"] for p in profiles if p["key_env"] == name)
+            print(f"agent-check: warning: {name} is not set, so {users} will be asked "
+                  "without a key", file=sys.stderr)
+
+
 def fmt_duration(seconds):
     h, rest = divmod(int(seconds), 3600)
     return f"{h} h {rest // 60} min" if h else f"{rest // 60} min"
@@ -781,11 +793,14 @@ def run_bench(args, run_cell=None, run_ensure=None, get=bench.http_get, run_arm=
                                "(--only-models, --kinds agent)")
     count, worst = bench.duration(blocks, timeout)
     print(f"agent-check: {count} cells to run, worst case {fmt_duration(worst)}", flush=True)
+    warn_keys(profiles)
     warn_unlisted(profiles, get)
     if cmd and any(b["ensure"] for b in blocks):
         print("agent-check: the endpoint's model is about to change", flush=True)
     if run_cell is None:
-        ensure_aprs(fx)
+        if any(b["kind"] == "agent" and any("na" not in c for c in b["cells"])
+               for b in blocks):
+            ensure_aprs(fx)  # a cargo build: only the agent cases play the APRS capture
         run_cell = lambda p, st, c, n: run_once(  # noqa: E731
             zeta, c, work, fx, timeout, max_turns, n, p, st)
     run_ensure = run_ensure or run_ensure_cmd
@@ -1091,6 +1106,16 @@ def self_test():
 
 
 # ---------------------------------------------------------------- bench self-test
+
+
+def _printed(fn):
+    """What `fn()` prints on stdout and stderr."""
+    import contextlib
+    import io
+    text = io.StringIO()
+    with contextlib.redirect_stdout(text), contextlib.redirect_stderr(text):
+        fn()
+    return text.getvalue()
 
 
 def bench_self_test():
@@ -1513,6 +1538,41 @@ def bench_self_test():
         text = bench_run("S")[4]
         ok("bench: no cell to run is no swap note",
            "the endpoint's model is about to change" not in text, text)
+        with open(join("models_k.json"), "w") as f:
+            json.dump([{"id": "A", "url": url, "key_env": "K"}], f)
+        os.environ.pop("K", None)
+        text = bench_run("A", models=join("models_k.json"))[4]
+        ok("bench: an unset key_env is warned about at the start",
+           "agent-check: warning: K is not set, so A will be asked without a key" in text
+           and text.index("warning: K is not set") < text.index("A default c1"), text)
+        os.environ["K"] = "a-key"
+        try:
+            text = bench_run("A", models=join("models_k.json"))[4]
+        finally:
+            os.environ.pop("K")
+        ok("bench: a set key_env is no warning", "K is not set" not in text, text)
+        ok("warn_keys: the default ZETA_LLM_KEY may be unset", not _printed(
+            lambda: warn_keys([dict(prof(), key_env="ZETA_LLM_KEY")], env={})))
+
+        made = []
+        saved_aprs = globals()["ensure_aprs"]
+        globals()["ensure_aprs"] = made.append
+        try:
+            for kinds in ("decide", "agent"):
+                with contextlib.redirect_stdout(io.StringIO()), \
+                        contextlib.redirect_stderr(io.StringIO()):
+                    try:
+                        run_bench({"zeta": "/z", "out": join("out.json"), "work": d,
+                                   "fixtures": d, "runs": "1", "kinds": kinds,
+                                   "models": join("models.json"), "only-models": "D",
+                                   "ensure-cmd": "swap {model}", "cases": join("cases_d.json"),
+                                   "only": "d1"},
+                                  run_ensure=lambda a: (True, ""), get=listed, run_arm=fake_arm)
+                    except bench.BenchError as e:
+                        made.append(str(e))
+        finally:
+            globals()["ensure_aprs"] = saved_aprs
+        ok("bench: a run with no agent cell to run makes no APRS fixture", made == [], made)
 
     # a run without --models keeps today's file shape
     saved = {k: globals()[k] for k in ("run_once", "ensure_aprs")}
