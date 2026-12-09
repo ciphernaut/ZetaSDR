@@ -2,27 +2,31 @@
 
 ## Modes: intercept's coverage as more handlers and more modes (plan 56)
 
-From the operator, 2026-12-07, after a comparison of the node with iNTERCEPT: cover as many of its signal types as possible, breadth first. Spec `docs/superpowers/specs/2026-12-07-intercept-coverage-design.md` (the operator's eight rulings are at its top), plan `docs/superpowers/plans/2026-12-09-intercept-coverage.md` (revision 2, after an outside review). **Nothing is built; the plan waits for the operator's review.** Its last section lists nineteen questions that need a ruling, each with what it blocks. Phase 56.1 is blocked by none of them, but for its AIS fallback. Live checks are drafted in `UAT.md`, plan 56.
+From the operator, 2026-12-07, after a comparison of the node with iNTERCEPT: cover as many of its signal types as possible, breadth first. Spec `docs/superpowers/specs/2026-12-07-intercept-coverage-design.md` (the operator's eight rulings are at its top), plan `docs/superpowers/plans/2026-12-09-intercept-coverage.md` (revision 3: after an outside review, with an agent profile on each task). **Nothing is built; the plan waits for the operator's review.** Its last section holds the five questions left for the operator, each with what it holds, and the fifteen the plan's author decided, each with its reason; the operator may overturn any. Phase 56.1 is held by none of them. Live checks are drafted in `UAT.md`, plan 56.
 
 Each row and handler file is proved at three levels (the plan's "Three levels of proof"): the node's mechanism with a fake; the real program on a known fixture through the shipped row (`zeta modes check ... --strict` reading `ok`); live reception. A file lands only with the second. The status column below is filled in as phases land: `landed`, `deferred` (the program could not be run, so the file is not on main) or `unverified` (on main, its fixture proof missing, and why).
 
 | Phase | Row or handler file | Status |
 |---|---|---|
 | 56.1 | `multimon.json` (POCSAG), `direwolf.json` (APRS) | not built |
-| 56.1 | `ais_catcher.json` (AIS) | not built; deferred if AIS-catcher is not installable or cannot take one channel (question 4) |
-| 56.2 | `acarsdec.json` (ACARS) | not built; waits on question 2 |
-| 56.2 | `dsc_decode`, `morse_decode` (`intercept-rx` 0.1.0) | not built; the copy of intercept's code waits on question 5 |
-| 56.3 | `sstv_decode`, `wefax_decode` (`intercept-rx` 0.2.0) | not built; wait on questions 3, 6 and 15 |
-| 56.4 | `ism_decode` (rtl_433) | not built; its subject key waits on question 18 |
-| 56.4 | `meters_decode` (rtlamr) | not built; lands only if rtlamr decodes a generated fixture through the bridge |
-| 56.5 | `lrpt_decode`, `apt_decode` (SatDump) | not built; deferred if SatDump 1.2.2 cannot be run; `apt_decode` waits on question 10 |
-| 56.6 | `remote_id_decode` | not built; its live check needs `onair-rx` (question 9) |
-| 56.7 | `meshtastic_decode` | not built; only after the LoRa trial run and questions 7 and 8 |
+| 56.1 | `ais_catcher.json` (AIS) | not built; deferred if AIS-catcher is not installable or cannot take one channel (no `band` field is built for it) |
+| 56.2 | `acarsdec.json` (ACARS) | not built; for the f00b4r0 fork; question 2 asks what the field host runs |
+| 56.2 | `dsc_decode`, `morse_decode` (`intercept-rx` 0.1.0) | not built; the copy of intercept's code waits on question 5; Morse's access on question 6 |
+| 56.3 | `sstv_decode` (SSB), `sstv_fm_decode` (FM), `wefax_decode` (`intercept-rx` 0.2.0) | not built; question 5, and their access on question 6 |
+| 56.4 | `ism_decode` (rtl_433) | not built |
+| 56.4 | `meters_decode` (rtlamr) | not built; lands only if rtlamr decodes a generated fixture through the bridge; its run on the field host waits on question 11b |
+| 56.5 | `lrpt_decode`, `apt_decode` (SatDump) | not built; deferred if SatDump 1.2.2 cannot be run |
+| 56.6 | `remote_id_decode` | not built; needs `onair-rx`; its access on question 6 |
+| 56.7 | `meshtastic_decode` | not built; only after the LoRa trial run and question 8 |
 
-- **Mechanisms, in the order they land:** program files and the run directory's layout, a binary KISS parser (56.1); row options and their place in a job's identity, the `am`, `usb` and `lsb` demodulators (56.2); the artefact store with `artefacts_list`, `artefacts_delete`, `GET /artefacts/<id>.<ext>` and the page, and a completion condition for a row's test (56.3); `input.gain`, a joined field path, IQ served as rtl_tcp, a program that ends its own run (56.4); the status poll (56.5); rows that ride a job's packets and a `pcap` test (56.6).
+- **Mechanisms, in the order they land:** program files and the run directory's layout, a binary KISS parser (56.1); row options and their place in a job's identity, the `am` and `ssb` demodulators with the sideband from `job_start.sideband` (56.2); the artefact store with `artefacts_list`, `artefacts_delete`, `GET /artefacts/<id>.<ext>` and the page, and a completion condition for a row's test (56.3); `input.gain`, a joined field path, IQ served as rtl_tcp, a program that ends its own run (56.4); the status poll (56.5); rows that ride a job's packets and a `pcap` test (56.6).
 - **The spec replaces the ISM draft** (`docs/superpowers/specs/2026-11-04-ism-remotes-design.md`). "Feature: SatDump as an external decoder" below keeps what 56.5 leaves: passes, Doppler and the L-band rows.
 - **Where the spec and the code differ** is listed in the plan, twenty items. The ones that moved work: acarsdec needs `am`, so it left the spec's first step; the demodulator stages do not take the spec's parameters; a program that exits by itself fails its job today; a handler file's version floor covers all its modes; `modes check` takes a row's first event and waits 30 s at most; a subject key is one field; `rides` takes demodulator kinds only, and the packet riders' parents run only by `onair-rx`; a set cannot attach a rider.
-- **Not planned, noted while planning:** `handlers list` prints no program version (UAT reads it from the program); a version in `handlers list` or `modes_show` would save that step.
+- **Not planned, noted while planning:**
+  - `handlers list` prints no program version (UAT reads it from the program); a version in `handlers list` or `modes_show` would save that step.
+  - A `job_attach` member of a set, so one set starts a parent and its packet rider; sets take `job_start` and `plan_start` only.
+  - A handler entry's `band`, for a program that needs more than the row's band (AIS-catcher's two channels).
+  - A version floor per handler entry; a file has one.
 
 ## Models: a bench across models, guide wordings and decision modes (plan 55)
 
