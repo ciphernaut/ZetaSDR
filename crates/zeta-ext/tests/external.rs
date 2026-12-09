@@ -2348,7 +2348,7 @@ async fn an_oversize_kiss_frame_is_noted_while_the_socket_idles() {
     flood.push(0xC0);
     let stage = ExternalDecodeStage::new(Arc::new(registry(&[kiss_row("fake_kiss", &[])])))
         .with_env([("FAKE_KISS_FRAMES", kiss_env(&[flood]))]);
-    let mut r = start(stage, "fake_kiss");
+    let r = start(stage, "fake_kiss");
     let context = r.context.clone();
     until("the oversize frame is noted", || {
         context.lock().unwrap()["external"]["kiss"]["oversize"] == 1
@@ -2369,7 +2369,7 @@ async fn an_oversize_kiss_frame_cut_by_the_end_of_the_output_is_noted() {
         &["--exit-at-once"],
     )])))
     .with_env([("FAKE_KISS_FRAMES", kiss_env(&[flood]))]);
-    let mut r = start(stage, "fake_kiss");
+    let r = start(stage, "fake_kiss");
     let context = r.context.clone();
     until("the cut oversize frame is noted", || {
         context.lock().unwrap()["external"]["kiss"]["oversize"] == 1
