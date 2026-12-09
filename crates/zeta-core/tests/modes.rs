@@ -4407,9 +4407,12 @@ fn a_handler_entry_takes_files_and_checks_them() {
 /// `handlers/ais_catcher.json` ships in the node: AIS-catcher is `ais_decode`'s second
 /// handler. It is fed the job's one channel as `cf32` at 48 kHz on stdin and run with
 /// `-c X`, its mode for one channel at the input's centre, so the row's 25 kHz band needs
-/// no second channel. Its NMEA lines go through the `nmea` parser. The channel letter is
-/// asked blank (`?`): the program cannot know which channel the job is on, so the entry
-/// maps no `channel`.
+/// no second channel. It prints one JSON object a message (`-o 5`, its full decoded form),
+/// read by `json_lines`: AIS-catcher joins the sentences of a long message itself, so a
+/// two-sentence static report is one event with its destination, where the one-sentence
+/// `nmea` parser would give half a report and a blank event. The channel letter is asked
+/// blank (`?`): the program cannot know which channel the job is on, and its JSON repeats
+/// the `?`, so the entry maps no `channel`.
 #[test]
 fn the_embedded_ais_catcher_handler_serves_ais() {
     let reg = ModeRegistry::load(&stages(), None);
@@ -4434,7 +4437,7 @@ fn the_embedded_ais_catcher_handler_serves_ais() {
     assert_eq!(block.input.rate_hz, 48_000);
     assert_eq!(block.input.format, zeta_core::modes::SampleFormat::Cf32);
     assert_eq!(block.output.via, zeta_core::modes::OutputVia::Stdout);
-    assert_eq!(block.output.parser, zeta_core::modes::Parser::Nmea);
+    assert_eq!(block.output.parser, zeta_core::modes::Parser::JsonLines);
     assert!(block.demod.is_none());
     assert!(
         !block
@@ -4445,6 +4448,17 @@ fn the_embedded_ais_catcher_handler_serves_ais() {
             .contains_key("channel"),
         "the program cannot know the job's channel"
     );
+    let fields = block.output.fields.as_ref().unwrap();
+    for f in [
+        "mmsi",
+        "msg_type",
+        "nmea",
+        "name",
+        "callsign",
+        "destination",
+    ] {
+        assert!(fields.contains_key(f), "{f}");
+    }
     // Its banner, on stderr for `-h`, reads `AIS-catcher (build <date>) v0.71-0-g<commit>`.
     assert_eq!(
         file.handler.as_ref().unwrap().version,
@@ -4456,6 +4470,8 @@ fn the_embedded_ais_catcher_handler_serves_ais() {
     );
     assert_eq!(
         block.args,
-        ["-c", "X", "?", "-r", "CF32", ".", "-s", "$rate_hz", "-n"]
+        [
+            "-c", "X", "?", "-r", "CF32", ".", "-s", "$rate_hz", "-o", "5"
+        ]
     );
 }

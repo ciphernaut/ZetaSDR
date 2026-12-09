@@ -955,22 +955,34 @@ async fn the_multimon_handler_entry_maps_a_pocsag_line() {
     assert!(matches!(result_within(r.handle, 10).await, Ok(())));
 }
 
-/// The shipped `handlers/ais_catcher.json`'s `ais_decode` entry: an NMEA sentence as
-/// AIS-catcher prints it with `-c X ?` (the channel field blank) gives the row's event
-/// through the `nmea` parser and the entry's `fields`, with no `channel`, and the
-/// sentence's payload and fill bits from `extra`. Only the program and its arguments are the fake's;
-/// the entry's input, output and field map are the file's. The sentence is the one
-/// AIS-catcher 0.71 gives for the row's own synthesised position report.
+/// AIS-catcher 0.71's `-o 5` line for a type 1 position report (the row's own synthesised
+/// one), recorded from the real program run as the shipped entry runs it.
+const AIS_CATCHER_TYPE_1: &str = r#"{"class":"AIS","device":"AIS-catcher","version":71,"driver":7,"hardware":"File (RAW)","rxtime":"20261209232026","rxuxtime":1796858426.85198,"scaled":true,"channel":"?","nmea":["!AIVDM,1,1,,,17Odch@P1s:tra9hE:B1hgwp0000,0*1B"],"signalpower":-6.750234,"ppm":0.014284,"type":1,"repeat":0,"mmsi":503000001,"status":0,"status_text":"Under way using engine","turn_unscaled":-128,"speed":12.3,"accuracy":false,"lon":153.117493,"lat":-27.384199,"course":45,"maneuver":0,"power":false,"raim":false,"radio":0}"#;
+/// Its line for a type 5 static report, which is two NMEA sentences on the air: one
+/// object, the sentences joined by the program, the destination decoded. Recorded from the
+/// real program on a synthesised report of a made-up vessel.
+const AIS_CATCHER_TYPE_5: &str = r#"{"class":"AIS","device":"AIS-catcher","version":71,"driver":7,"hardware":"File (RAW)","rxtime":"20261209232026","rxuxtime":1796858426.85235,"scaled":true,"channel":"?","nmea":["!AIVDM,2,1,0,,57Odch@29E45He`E@41`E@61@E=@0000000000161@:5540Ht<U1Dm84,0*27","!AIVDM,2,2,0,,3lU000000000000,2*5F"],"signalpower":-6.613043,"ppm":0.000751,"type":5,"repeat":0,"mmsi":503000001,"ais_version":0,"imo":9000001,"callsign":"VKZETA","shipname":"ZETA TEST","shiptype":70,"shiptype_text":"Cargo ships - all ships of this type","to_bow":10,"to_stern":10,"to_port":5,"to_starboard":5,"epfd":1,"epfd_text":"GPS","eta":"00-00T24:60Z","draught":5,"destination":"TEST PORT","dte":false}"#;
+
+/// The shipped `handlers/ais_catcher.json`'s `ais_decode` entry on AIS-catcher's JSON
+/// lines: a position report and a two-sentence static report are one event each through
+/// `json_lines` and the entry's `fields`, the static report with its destination, and
+/// nothing else is published (no blank event for a second sentence). No event has a
+/// `channel`. Only the program and its arguments are the fake's; the entry's input,
+/// output and field map are the file's.
 #[tokio::test]
-async fn the_ais_catcher_handler_entry_maps_an_nmea_sentence() {
+async fn the_ais_catcher_handler_entry_maps_a_position_and_a_two_sentence_static_report() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../handlers/ais_catcher.json");
     let text =
         std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("handlers/ais_catcher.json: {e}"));
     let mut file: Value = serde_json::from_str(&text).expect("the file parses");
     assert_eq!(file["id"], "ais_catcher");
     let dir = tempfile::tempdir().unwrap();
-    let lines = dir.path().join("nmea-lines");
-    std::fs::write(&lines, "!AIVDM,1,1,,,17Odch@P1s:tra9hE:B1hgwp0000,0*1B\n").unwrap();
+    let lines = dir.path().join("ais-lines");
+    std::fs::write(
+        &lines,
+        format!("{AIS_CATCHER_TYPE_1}\n{AIS_CATCHER_TYPE_5}\n"),
+    )
+    .unwrap();
     file["programs"] = json!([fake("fake_lines").display().to_string()]);
     file["modes"]["ais_decode"]["args"] = json!(["--lines-file", lines.display().to_string()]);
     file.as_object_mut().unwrap().remove("version");
@@ -1005,18 +1017,44 @@ async fn the_ais_catcher_handler_entry_maps_an_nmea_sentence() {
     for _ in 0..4 {
         r.tx.send(iq_frame(&tone(480), 48_000)).unwrap();
     }
-    let v = next_event(&mut r.rx_out, 10).await.expect("the AIS event");
+    let v = next_event(&mut r.rx_out, 10)
+        .await
+        .expect("the position report");
     assert_eq!(v["protocol"], "ais", "{v}");
     assert_eq!(v["handler"], "ais_catcher", "{v}");
     assert_eq!(v["mmsi"], 503000001, "{v}");
     assert_eq!(v["msg_type"], 1, "{v}");
     assert!((v["lat"].as_f64().unwrap() + 27.3842).abs() < 1e-4, "{v}");
     assert!((v["lon"].as_f64().unwrap() - 153.1175).abs() < 1e-4, "{v}");
+    assert_eq!(v["sog_kt"], 12.3, "{v}");
+    assert_eq!(v["cog_deg"].as_f64(), Some(45.0), "{v}");
+    assert_eq!(v["nav_status"], 0, "{v}");
     assert!(v.get("channel").is_none(), "{v}");
-    assert_eq!(v["payload"], "17Odch@P1s:tra9hE:B1hgwp0000", "{v}");
-    assert_eq!(v["fill_bits"], 0, "{v}");
+    assert_eq!(
+        v["nmea"],
+        json!(["!AIVDM,1,1,,,17Odch@P1s:tra9hE:B1hgwp0000,0*1B"]),
+        "{v}"
+    );
+    assert_eq!(v["signal_power_db"], -6.750234, "{v}");
+
+    let v = next_event(&mut r.rx_out, 10)
+        .await
+        .expect("the static report");
+    assert_eq!(v["mmsi"], 503000001, "{v}");
+    assert_eq!(v["msg_type"], 5, "{v}");
+    assert_eq!(v["name"], "ZETA TEST", "{v}");
+    assert_eq!(v["callsign"], "VKZETA", "{v}");
+    assert_eq!(v["destination"], "TEST PORT", "{v}");
+    assert_eq!(v["imo"], 9000001, "{v}");
+    assert_eq!(v["ship_type"], 70, "{v}");
+    assert_eq!(v["nmea"].as_array().map(Vec::len), Some(2), "{v}");
+    assert!(v.get("channel").is_none(), "{v}");
+
+    // Two messages, two events: the static report's second sentence makes none of its own.
     drop(r.tx);
     assert!(matches!(result_within(r.handle, 10).await, Ok(())));
+    let third = next_event(&mut r.rx_out, 1).await;
+    assert!(third.is_none(), "{third:?}");
 }
 
 /// The packet output follows the handler the params name: `alt`'s entry gives packets,

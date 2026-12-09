@@ -10,31 +10,32 @@
   },
   "modes": {
     "ais_decode": {
-      "args": ["-c", "X", "?", "-r", "CF32", ".", "-s", "$rate_hz", "-n"],
+      "args": ["-c", "X", "?", "-r", "CF32", ".", "-s", "$rate_hz", "-o", "5"],
       "input": { "stream": "iq", "format": "cf32", "rate_hz": 48000, "via": "stdin" },
       "output": {
         "via": "stdout",
-        "parser": "nmea",
+        "parser": "json_lines",
         "fields": {
           "mmsi": "/mmsi",
-          "msg_type": "/msg_type",
+          "msg_type": "/type",
           "repeat": "/repeat",
+          "nmea": "/nmea",
           "lat": "/lat",
           "lon": "/lon",
-          "sog_kt": "/sog_kt",
-          "cog_deg": "/cog_deg",
-          "heading_deg": "/heading_deg",
-          "nav_status": "/nav_status",
-          "name": "/name",
+          "sog_kt": "/speed",
+          "cog_deg": "/course",
+          "heading_deg": "/heading",
+          "nav_status": "/status",
+          "name": "/shipname",
           "callsign": "/callsign",
           "destination": "/destination",
           "imo": "/imo",
-          "ship_type": "/ship_type",
-          "aton_type": "/aton_type",
-          "virtual_aton": "/virtual_aton"
+          "ship_type": "/shiptype",
+          "aton_type": "/aid_type",
+          "virtual_aton": "/virtual_aid"
         }
       },
-      "extra": { "payload": "/payload", "fill_bits": "/fill_bits" }
+      "extra": { "signal_power_db": "/signalpower", "ppm": "/ppm" }
     }
   }
 }
