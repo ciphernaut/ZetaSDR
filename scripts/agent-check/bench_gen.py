@@ -20,6 +20,7 @@ import sys
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import bench_profiles as bench  # noqa: E402
 from bench_profiles import BenchError  # noqa: E402
 
 QUESTION = "Which decoder mode fits this signal best?"
@@ -183,8 +184,11 @@ def measure(zeta, meta_path, mode, work, start_node, clock=None, sleep=None,
     anything is classified."""
     clock, sleep = clock or time.monotonic, sleep or time.sleep
     center_hz, rate, start_ns = read_meta(meta_path)
-    run_dir = os.path.join(work, "".join(c if c.isalnum() or c in "._-" else "_"
-                                         for c in mode))
+    # the mode is checked before any path is built from it; the run dir is then checked to
+    # sit inside `work` before it is removed
+    if not isinstance(mode, str) or mode in ("", ".", "..") or "/" in mode or "\\" in mode:
+        raise GenError(f"mode {mode!r} names no scratch directory")
+    run_dir = bench.inside(work, os.path.join(work, bench.scratch_part(mode)))
     shutil.rmtree(run_dir, ignore_errors=True)
     os.makedirs(run_dir)
     try:
@@ -506,7 +510,7 @@ def _generator_self_test():
         rider = dict(CLASSIFICATION_WITH_A_RIDER, features={"bandwidth_hz": 136641})
 
         def start(zeta, run_dir, meta):
-            mode = os.path.basename(run_dir)
+            mode = os.path.basename(run_dir).rsplit("-", 1)[0]  # minus scratch_part's hash
             if mode == "dead_decode":
                 raise RuntimeError("serve exited 1; see serve.log")
             calls[mode] = []
@@ -639,6 +643,34 @@ def _generator_self_test():
             bad.append("read_meta: an offset datetime is not an error")
         except GenError as e:
             ok("core:datetime" in str(e), f"read_meta: offset datetime {e}")
+    with tempfile.TemporaryDirectory() as d:
+        # a mode of `..` would remove the parent of the work dir: refused, nothing removed
+        work, meta = os.path.join(d, "gen"), os.path.join(d, "cap.sigmf-meta")
+        os.makedirs(work)
+        for keep_file in (os.path.join(d, "outside.txt"), os.path.join(work, "inside.txt")):
+            open(keep_file, "w").close()
+        with open(meta, "w") as f:
+            json.dump({"global": {"core:sample_rate": 48000}, "captures": [
+                {"core:frequency": 1000}]}, f)
+        for bad_mode in ("..", ".", "", "a/..", "a\\b"):
+            try:
+                measure("/z", meta, bad_mode, work, lambda *a: None)
+                bad.append(f"measure: mode {bad_mode!r} is not refused")
+            except GenError as e:
+                ok("names no scratch directory" in str(e),
+                   f"measure: mode {bad_mode!r} refused as such: {e}")
+        ok(os.path.exists(os.path.join(d, "outside.txt"))
+           and os.path.exists(os.path.join(work, "inside.txt")),
+           "measure: a refused mode removes nothing above the work dir")
+        try:
+            measure("/z", meta, "..", work, lambda *a: None)
+        except GenError:
+            pass
+        ok(os.path.exists(os.path.join(d, "outside.txt")),
+           "measure: `..` never reaches the parent of the work dir")
+        ok(bench.scratch_part("org/model") != bench.scratch_part("org_model")
+           and bench.scratch_part("a") != bench.scratch_part("a")[:-1],
+           "scratch_part: names that sanitise alike stay apart")
     return bad
 
 

@@ -6,8 +6,10 @@ here: a profile names the environment variable (`key_env`) and the key is read f
 only to send in a request header.
 """
 
+import hashlib
 import json
 import os
+import re
 import shlex
 import sys
 import threading
@@ -40,6 +42,15 @@ def scratch_name(what, name):
     if not name or name in (".", ".."):
         raise BenchError(f"{what} {name!r} cannot name a directory")
     return name
+
+
+def scratch_part(name):
+    """One directory component of the scratch tree for `name`: its characters outside
+    [A-Za-z0-9._-] become `_`, and a hash of the raw name follows, so names that sanitise
+    alike (`org/model`, `org_model`) keep apart. `.` and `..` are refused (scratch_name)."""
+    scratch_name("scratch name", name)
+    safe = re.sub(r"[^A-Za-z0-9._-]", "_", name)
+    return f"{safe}-{hashlib.sha1(name.encode('utf-8')).hexdigest()[:8]}"
 
 
 def inside(root, path):

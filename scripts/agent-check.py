@@ -1919,6 +1919,8 @@ def from_capture(args):
     if len(cases_arg) != 1:
         raise bench.BenchError("--from-capture appends to one --cases FILE")
     path, mode = cases_arg[0], args.get("mode")
+    if mode is not None:  # checked before the work dir, or any path, is built from it
+        bench.scratch_name("--mode", mode)
     tracked = {os.path.realpath(p) for p in DEFAULT_CASE_FILES}
     if os.path.realpath(path) in tracked:
         raise bench.BenchError(f"{path} is a tracked case file; a real capture's case "
