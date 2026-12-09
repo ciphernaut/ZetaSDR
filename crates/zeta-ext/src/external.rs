@@ -1284,6 +1284,7 @@ async fn drain(output: &mut Output, line: &mut Vec<u8>, publisher: &Publisher<'_
             let more = matches!(output.next(line).await, Ok(true));
             publisher.publish(line);
             line.clear();
+            publisher.note_oversize(output.oversize());
             if !more {
                 break;
             }

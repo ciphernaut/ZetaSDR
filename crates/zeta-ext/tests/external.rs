@@ -2358,6 +2358,28 @@ async fn an_oversize_kiss_frame_is_noted_while_the_socket_idles() {
     let _ = result_within(r.handle, 10).await;
 }
 
+/// The program exits while a child it forked still holds the socket; the child sends an
+/// oversize frame and closes within the drain window. The drop is noted as it is read.
+#[tokio::test]
+async fn an_oversize_kiss_frame_sent_while_the_child_exit_drains_is_noted() {
+    let mut flood = vec![0xC0, 0x00];
+    flood.extend(std::iter::repeat_n(0x55u8, 5000));
+    flood.push(0xC0);
+    let stage = ExternalDecodeStage::new(Arc::new(registry(&[kiss_row(
+        "fake_kiss",
+        &["--hand-off"],
+    )])))
+    .with_env([("FAKE_KISS_FRAMES", kiss_env(&[flood]))]);
+    let r = start(stage, "fake_kiss");
+    let context = r.context.clone();
+    until("the oversize frame read during the drain is noted", || {
+        context.lock().unwrap()["external"]["kiss"]["oversize"] == 1
+    })
+    .await;
+    drop(r.tx);
+    let _ = result_within(r.handle, 10).await;
+}
+
 /// An oversize frame cut short by the program closing its socket: the drop at the end of
 /// the input is counted and noted.
 #[tokio::test]
