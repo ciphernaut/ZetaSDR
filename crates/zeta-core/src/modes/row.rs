@@ -803,6 +803,13 @@ pub struct ProgramBlock {
     /// `null` for no floor (the program is only looked up).
     #[serde(default)]
     pub version: Option<VersionProbe>,
+    /// The highest port this block's ports may be, at least 1024. `null` for the default:
+    /// zeta picks a port above the kernel's ephemeral range. With a value, every port the
+    /// block takes (`$port`, `$packet_port`, `$ts_port`) is picked from `1024..=port_max`
+    /// below that range, for a program that binds only a low port (direwolf's KISS port
+    /// is at most 49151). A block with no free port in that range fails its run.
+    #[serde(default)]
+    pub port_max: Option<u16>,
 }
 
 /// A raw transport stream served by a handler on loopback.
@@ -2149,6 +2156,14 @@ pub(crate) fn validate_program(p: &ProgramBlock) -> Result<(), RowError> {
         return Err(RowError::new(
             "decoder.output.port",
             "required with via: tcp (\"$port\" for the port zeta picks)",
+        ));
+    }
+    if let Some(max) = p.port_max
+        && max < 1024
+    {
+        return Err(RowError::new(
+            "decoder.port_max",
+            format!("{max} is below 1024: the ports are taken from 1024 up to it"),
         ));
     }
     if p.output.parser == Parser::KissFrames && p.output.via != OutputVia::Tcp {

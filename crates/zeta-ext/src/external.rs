@@ -433,17 +433,20 @@ pub async fn run_row(
     };
     let uses_port = block.output.via == OutputVia::Tcp || block.uses("$port");
     let port = match uses_port {
-        true => free_port(&[]).map_err(|e| fail(format!("no free loopback port: {e}")))?,
+        true => alloc_port(block.port_max, &[])
+            .map_err(|e| fail(format!("no free loopback port: {e}")))?,
         false => 0,
     };
     let packets_via = block.packets.as_ref().map(|p| p.via);
     let uses_packet_port = packets_via == Some(OutputVia::Tcp) || block.uses("$packet_port");
     let packet_port = match uses_packet_port {
-        true => free_port(&[port]).map_err(|e| fail(format!("no free loopback port: {e}")))?,
+        true => alloc_port(block.port_max, &[port])
+            .map_err(|e| fail(format!("no free loopback port: {e}")))?,
         false => 0,
     };
     let ts_port = if block.transport.is_some() {
-        free_port(&[port, packet_port]).map_err(|e| fail(format!("no free transport port: {e}")))?
+        alloc_port(block.port_max, &[port, packet_port])
+            .map_err(|e| fail(format!("no free transport port: {e}")))?
     } else {
         0
     };
@@ -1318,19 +1321,7 @@ fn free_port(besides: &[u16]) -> io::Result<u16> {
     let mut recent = lock(&RECENT_PORTS);
     recent.retain(|(_, at)| now.duration_since(*at) < PORT_HOLD);
     let taken = |p: u16| besides.contains(&p) || recent.iter().any(|(q, _)| *q == p);
-    let above = above_ephemeral().and_then(|(lo, hi)| {
-        let n = u32::from(hi - lo) + 1;
-        let start = {
-            use std::hash::{BuildHasher, Hasher};
-            // Random keys each call: a random place to start in the range.
-            std::collections::hash_map::RandomState::new()
-                .build_hasher()
-                .finish()
-        };
-        (0..n)
-            .map(|i| lo + (((start % u64::from(n)) as u32 + i) % n) as u16)
-            .find(|&p| !taken(p) && std::net::TcpListener::bind(("127.0.0.1", p)).is_ok())
-    });
+    let above = above_ephemeral().and_then(|(lo, hi)| scan_ports(lo, hi, &taken));
     let port = match above {
         Some(p) => p,
         None => {
@@ -1350,12 +1341,77 @@ fn free_port(besides: &[u16]) -> io::Result<u16> {
     Ok(port)
 }
 
+/// The first port in `lo..=hi`, from a random place in the range, that `taken` does not
+/// name and that binds on loopback. `lo <= hi`.
+fn scan_ports(lo: u16, hi: u16, taken: &dyn Fn(u16) -> bool) -> Option<u16> {
+    let n = u32::from(hi - lo) + 1;
+    let start = {
+        use std::hash::{BuildHasher, Hasher};
+        // Random keys each call: a random place to start in the range.
+        std::collections::hash_map::RandomState::new()
+            .build_hasher()
+            .finish()
+    };
+    (0..n)
+        .map(|i| lo + (((start % u64::from(n)) as u32 + i) % n) as u16)
+        .find(|&p| !taken(p) && std::net::TcpListener::bind(("127.0.0.1", p)).is_ok())
+}
+
+/// A loopback port in `lo..=hi`, free at the time of asking and not handed out lately, as
+/// [`free_port`] picks one; an error when none is free in that range.
+fn free_port_within(besides: &[u16], lo: u16, hi: u16) -> io::Result<u16> {
+    let now = std::time::Instant::now();
+    let mut recent = lock(&RECENT_PORTS);
+    recent.retain(|(_, at)| now.duration_since(*at) < PORT_HOLD);
+    let taken = |p: u16| besides.contains(&p) || recent.iter().any(|(q, _)| *q == p);
+    let port = (lo <= hi)
+        .then(|| scan_ports(lo, hi, &taken))
+        .flatten()
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::AddrNotAvailable,
+                format!("no free loopback port in {lo}..={hi} (the block's port_max)"),
+            )
+        })?;
+    recent.push((port, now));
+    Ok(port)
+}
+
+/// The port for one of a block's ports: from `1024..=max` below the ephemeral range when the
+/// block sets `port_max`, else [`free_port`].
+fn alloc_port(max: Option<u16>, besides: &[u16]) -> io::Result<u16> {
+    match max {
+        None => free_port(besides),
+        Some(max) => {
+            let (lo, hi) = below_ephemeral(max).ok_or_else(|| {
+                io::Error::other("the kernel's ephemeral port range is not known")
+            })?;
+            free_port_within(besides, lo, hi)
+        }
+    }
+}
+
+/// The kernel's ephemeral port range (`low..=high`), when it says it.
+fn ephemeral_range() -> Option<(u16, u16)> {
+    let range = std::fs::read_to_string("/proc/sys/net/ipv4/ip_local_port_range").ok()?;
+    let mut f = range.split_whitespace();
+    let low = f.next()?.parse().ok()?;
+    let high = f.next()?.parse().ok()?;
+    Some((low, high))
+}
+
 /// The loopback ports above the kernel's ephemeral range (`lo..=hi`), when it says its
 /// range and leaves some.
 fn above_ephemeral() -> Option<(u16, u16)> {
-    let range = std::fs::read_to_string("/proc/sys/net/ipv4/ip_local_port_range").ok()?;
-    let high: u16 = range.split_whitespace().nth(1)?.parse().ok()?;
+    let (_, high) = ephemeral_range()?;
     (high < u16::MAX).then(|| (high + 1, u16::MAX))
+}
+
+/// The loopback ports from 1024 up to `max`, or to one below the ephemeral range where that
+/// is lower (`1024..=min(max, low - 1)`, possibly empty); `None` when the range is not known.
+fn below_ephemeral(max: u16) -> Option<(u16, u16)> {
+    let (low, _) = ephemeral_range()?;
+    Some((1024, max.min(low.saturating_sub(1))))
 }
 
 /// Connect to the child's output port, retrying every [`CONNECT_RETRY`] for
@@ -1889,6 +1945,27 @@ mod tests {
     /// Ports are not handed out twice while a child may still be binding one, and lie above
     /// the kernel's ephemeral range where it leaves room, so no `bind` to port 0 or outgoing
     /// connection elsewhere takes one first.
+    #[test]
+    fn a_port_max_range_is_below_the_ephemeral_range_and_never_handed_out_twice() {
+        let (lo, hi) = below_ephemeral(49151).expect("the ephemeral range is known");
+        assert_eq!(lo, 1024);
+        assert!(hi <= 49151);
+        let ports: Vec<u16> = (0..200)
+            .map(|_| free_port_within(&[], lo, hi).unwrap())
+            .collect();
+        let distinct: std::collections::BTreeSet<_> = ports.iter().collect();
+        assert_eq!(distinct.len(), ports.len(), "a port handed out twice");
+        assert!(ports.iter().all(|p| (lo..=hi).contains(p)), "{ports:?}");
+    }
+
+    #[test]
+    fn a_block_without_port_max_still_takes_the_default_allocator() {
+        let ports: Vec<u16> = (0..50).map(|_| alloc_port(None, &[]).unwrap()).collect();
+        if let Some((lo, hi)) = above_ephemeral() {
+            assert!(ports.iter().all(|p| (lo..=hi).contains(p)), "{ports:?}");
+        }
+    }
+
     #[test]
     fn free_ports_are_not_handed_out_twice_and_lie_above_the_ephemeral_range() {
         let ports: Vec<u16> = (0..200).map(|_| free_port(&[]).unwrap()).collect();

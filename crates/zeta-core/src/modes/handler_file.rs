@@ -91,6 +91,10 @@ struct EntryFields {
     /// (`{"crc_ok": true}`); empty for none.
     #[serde(default, rename = "const")]
     consts: BTreeMap<String, serde_json::Value>,
+    /// The highest port the program's ports may be, as a program row's `port_max`; `null`
+    /// for the default.
+    #[serde(default)]
+    port_max: Option<u16>,
 }
 
 impl From<EntryFields> for HandlerEntry {
@@ -104,6 +108,7 @@ impl From<EntryFields> for HandlerEntry {
                 transport: e.transport,
                 demod: e.demod,
                 files: e.files,
+                port_max: e.port_max,
             },
             extra: e.extra,
             consts: e.consts,
@@ -129,6 +134,10 @@ pub struct HandlerBlockSpec {
     /// The files the program is given, as a program row's `files` are; `[]` for none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<ProgramFile>,
+    /// The highest port the program's ports may be, as a program row's `port_max`; `null`
+    /// for the default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub port_max: Option<u16>,
 }
 
 impl HandlerEntry {
@@ -147,6 +156,7 @@ impl HandlerEntry {
             transport: b.transport.clone(),
             files: b.files.clone(),
             version: file.version.clone(),
+            port_max: b.port_max,
         }
     }
 }
@@ -490,6 +500,7 @@ mod tests {
                 "input",
                 "output",
                 "packets",
+                "port_max",
                 "transport"
             ]
         );

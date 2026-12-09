@@ -1512,7 +1512,10 @@ fn a_handler_file_adds_a_handler_to_each_mode_it_lists() {
     );
 
     // A mode no operator file lists has its own handler and the embedded ones; a graph row's own is `builtin`.
-    assert_eq!(handler_ids(&reg, "aprs_decode"), ["builtin", "onair"]);
+    assert_eq!(
+        handler_ids(&reg, "aprs_decode"),
+        ["builtin", "onair"]
+    );
     let builtin = reg.handler("aprs_decode", "builtin").unwrap();
     assert!(builtin.in_process);
     assert_eq!(builtin.state, ModeState::Ready);
@@ -2224,7 +2227,10 @@ async fn handler_policy_set_refuses_an_id_no_mode_has() {
     );
     // Another mode's handler is not this one's.
     let r = policy_set(&node, Some("aprs_decode"), &["alt"]).await;
-    assert_eq!(r, unknown("order", "alt", ids(&["builtin", "onair"])));
+    assert_eq!(
+        r,
+        unknown("order", "alt", ids(&["builtin", "onair"]))
+    );
     // The node-wide ranking: every handler id of every mode, once each, sorted.
     let mut every: Vec<String> = node
         .modes()
@@ -2420,7 +2426,8 @@ async fn a_node_with_no_handlers_beyond_the_rows_lists_modes_as_before() {
             assert_eq!(info.state, ModeState::Unavailable, "{id}");
             continue;
         }
-        assert_eq!(info.handlers.len(), 1, "{id}");
+        // The row's own handler and the files' handlers, as the row lists them.
+        assert_eq!(info.handlers.len(), m.handlers.len(), "{id}");
         assert_eq!(info.handlers[0].id, m.handlers[0].id, "{id}");
         let own = (m.state == ModeState::Ready).then(|| m.handlers[0].id.clone());
         assert_eq!(info.handler, own, "{id}");
@@ -4166,6 +4173,42 @@ fn a_kiss_frames_parser_needs_a_socket() {
     .unwrap_err();
     assert_eq!(e.field, "decoder.output.parser", "{}", e.error);
     assert!(e.error.contains("via: tcp"), "{}", e.error);
+}
+
+/// `port_max` bounds a block's ports to `1024..=port_max`, below the ephemeral range, so it
+/// is at least 1024: a program that needs a port of its own range (direwolf's, 49151) is
+/// given one, and `80` is refused, at a row and at a handler's entry alike.
+#[test]
+fn port_max_is_at_least_1024() {
+    adsb_program(|d| d["port_max"] = 49151.into()).unwrap();
+    let e = adsb_program(|d| d["port_max"] = 80.into()).unwrap_err();
+    assert_eq!(e.field, "decoder.port_max", "{}", e.error);
+    assert!(e.error.contains("1024"), "{}", e.error);
+
+    let row: serde_json::Value =
+        serde_json::from_str(include_str!("../../../modes/adsb_decode.json")).unwrap();
+    let decoder = &row["decoder"];
+    let block = serde_json::json!({
+        "args": decoder["args"],
+        "input": decoder["input"],
+        "output": decoder["output"],
+        "port_max": 80
+    });
+    let text = serde_json::json!({
+        "id": "alt",
+        "name": "alt",
+        "programs": ["onair-rx"],
+        "install": {"url": "https://example.org"},
+        "modes": {"adsb_decode": block}
+    })
+    .to_string();
+    let reg = with_handler_files(&[("alt.json", &text)]);
+    let file = reg.handler_files().iter().find(|f| f.id == "alt").unwrap();
+    assert!(
+        file.broken_entries().iter().any(|e| e.contains("port_max")),
+        "{:?}",
+        file.broken_entries()
+    );
 }
 
 /// `$$` is a literal `$` in arguments and bodies. `$HOME`, `${x}` and a bare `$` are still

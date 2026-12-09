@@ -2299,3 +2299,28 @@ async fn an_oversize_kiss_frame_is_dropped_and_noted_and_the_next_frame_reads() 
     drop(r.tx);
     let _ = result_within(r.handle, 10).await;
 }
+
+/// A block with `port_max` gets its port from the range up to `port_max`, below the
+/// ephemeral range, and the program can bind it. A block without the field, the same
+/// program, is given a port above the ephemeral range as before.
+#[tokio::test]
+async fn a_port_max_block_is_given_a_port_within_its_range() {
+    let mut bounded = files_row(
+        "fake_files",
+        "stdin",
+        &["--file", "$file.conf"],
+        json!([{"name": "conf", "body": "port=$port\n"}]),
+    );
+    bounded["decoder"]["port_max"] = json!(49151);
+    let reg = Arc::new(registry(&[bounded]));
+    let dir = tempfile::tempdir().unwrap();
+    let stage = ExternalDecodeStage::new(reg).with_run_dir(dir.path().join("run"));
+    let mut r = start(stage, "fake_files");
+    send(&r.tx, 1, 480, 48_000);
+    let v = next_event(&mut r.rx_out, 10).await.expect("an event");
+    let port = v["port"].as_u64().unwrap_or(0);
+    assert!((1024..=49151).contains(&port), "outside 1024..=49151: {v}");
+    assert_eq!(v["port_free"], true, "{v}");
+    drop(r.tx);
+    assert!(matches!(result_within(r.handle, 10).await, Ok(())));
+}
