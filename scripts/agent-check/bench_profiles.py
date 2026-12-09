@@ -32,6 +32,26 @@ class BenchError(Exception):
 # ---------------------------------------------------------------- profiles
 
 
+def scratch_name(what, name):
+    """A name used as one directory of the scratch tree: never empty, `.` or `..`, so it
+    cannot climb out of the tree it names a part of. A path separator is refused for a
+    style name, which is a file name; a profile id may hold one (`org/model`), since the
+    run's directory names are made with `safe_name`, which maps it to `_`."""
+    if not name or name in (".", ".."):
+        raise BenchError(f"{what} {name!r} cannot name a directory")
+    return name
+
+
+def inside(root, path):
+    """`path` when it resolves to a place inside `root` (never `root` itself), else a
+    BenchError: a scratch directory is removed before it is made, so it must be checked."""
+    real_root = os.path.realpath(root)
+    real = os.path.realpath(path)
+    if not real.startswith(real_root + os.sep):
+        raise BenchError(f"refusing to use {path}: it is outside the scratch tree {root}")
+    return path
+
+
 def _check_keys(where, obj, allowed):
     if not isinstance(obj, dict):
         raise BenchError(f"{where} must be an object")
@@ -72,6 +92,7 @@ def parse_profiles(data, env=None):
         pid = entry.get("id")
         if not isinstance(pid, str) or not pid:
             raise BenchError(f"profile {i + 1} has no id")
+        scratch_name(f"profile {i + 1} id", pid)
         if pid in seen:
             raise BenchError(f"duplicate id {pid}")
         seen.add(pid)
@@ -190,6 +211,10 @@ def load_styles(directory):
         if name == "default.md":
             raise BenchError("a style file may not be named default.md: "
                              "`default` is the node's own guide")
+        stem = name[:-3]
+        if "/" in stem or "\\" in stem or os.sep in stem:
+            raise BenchError(f"style file {name}: its name may not hold a path separator")
+        scratch_name(f"style file {name}: style name", stem)
         path = os.path.join(directory, name)
         try:
             with open(path, encoding="utf-8") as f:
@@ -457,6 +482,12 @@ def self_test():
     bad("skip reason empty", {"skip": {"decide": ""}}, "a: skip.decide")
     bad("skip not an object", {"skip": ["agent"]}, "a: skip")
     raises("profiles: id not a string", load, [{"id": 4}], "profile 1 has no id")
+    raises("profiles: a profile id of .. names no directory", load, [{"id": ".."}],
+           "cannot name a directory")
+    raises("profiles: a profile id of . names no directory", load, [{"id": "."}],
+           "cannot name a directory")
+    ok("profiles: a model id with a slash is allowed (safe_name maps it)",
+       load([{"id": "org/model"}])[0]["id"] == "org/model")
     ok("profiles: null optional fields", load([{"id": "a", "llm": {"max_tokens": None},
        "decide": {"protocol": "decision", "path": None}, "skip": None}])[0]["llm"]
        ["max_tokens"] is None)
@@ -482,6 +513,16 @@ def self_test():
         with open(os.path.join(d, "default.md"), "w") as f:
             f.write("x")
         raises("styles: default.md refused", load_styles, d, "default.md")
+        with open(os.path.join(d, "...md"), "w") as f:
+            f.write("## Rules\n## Operations\n### a\n")
+        raises("styles: a file named ...md (style name ..) is refused", load_styles, d,
+               "cannot name a directory")
+        os.remove(os.path.join(d, "...md"))
+        with open(os.path.join(d, ".md"), "w") as f:
+            f.write("## Rules\n## Operations\n### a\n")
+        raises("styles: a file named .md (no style name) is refused", load_styles, d,
+               "cannot name a directory")
+        os.remove(os.path.join(d, ".md"))
         os.remove(os.path.join(d, "default.md"))
         with open(os.path.join(d, "binary.md"), "wb") as f:
             f.write(b"## Rules\n\xff\xfe\n")
@@ -499,6 +540,17 @@ def self_test():
         raises("make_profiles: never over a file", lambda p: make_profiles(p, []), path,
                "exists")
     ok("styles: no directory", load_styles(None)[0]["name"] == "default")
+    with tempfile.TemporaryDirectory() as d:
+        os.makedirs(os.path.join(d, "work", "m"))
+        ok("inside: a path under the root", inside(os.path.join(d, "work"),
+           os.path.join(d, "work", "m", "x")) == os.path.join(d, "work", "m", "x"))
+        for bad in (os.path.join(d, "work", ".."), os.path.join(d, "work"),
+                    os.path.join(d, "work", "m", "..", "..", "etc")):
+            try:
+                inside(os.path.join(d, "work"), bad)
+                ok(f"inside: {bad} refused", False)
+            except BenchError as e:
+                ok(f"inside: {bad} refused", "outside the scratch tree" in str(e), e)
     # ensure
     ok("ensure: the id is one argument",
        ensure_argv("swap --to {model}", "a b;rm") == ["swap", "--to", "a b;rm"])

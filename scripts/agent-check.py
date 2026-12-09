@@ -559,7 +559,7 @@ def safe_name(text):
 
 def run_once(zeta, case, work, fx, timeout, max_turns, n, profile=None, style=None):
     sub = [safe_name(profile["id"]), style["name"]] if profile else []
-    run_dir = os.path.join(work, *sub, f"{case['id']}-{n}")
+    run_dir = bench.inside(work, os.path.join(work, *sub, f"{case['id']}-{n}"))
     shutil.rmtree(run_dir, ignore_errors=True)
     os.makedirs(run_dir)
     started = time.time()
@@ -662,7 +662,8 @@ def probe_pair(zeta, work, fx, case, profile, style, timeout):
     """One request with the style's guide and the tools, on a scratch node with the
     case's sources: None when the endpoint takes it, else why not (context too small, a
     schema refused, a model missing, a timeout)."""
-    run_dir = os.path.join(work, "probe", safe_name(profile["id"]), style["name"])
+    run_dir = bench.inside(work, os.path.join(work, "probe", safe_name(profile["id"]),
+                                        style["name"]))
     shutil.rmtree(run_dir, ignore_errors=True)
     os.makedirs(run_dir)
     try:
@@ -916,6 +917,15 @@ def _printed(fn):
     with contextlib.redirect_stdout(text), contextlib.redirect_stderr(text):
         fn()
     return text.getvalue()
+
+
+def _refused(fn):
+    """The BenchError `fn` raises, or None."""
+    try:
+        fn()
+    except bench.BenchError as e:
+        return e
+    return None
 
 
 def bench_self_test():
@@ -1285,6 +1295,22 @@ def bench_self_test():
         ok("bench: an unknown case kind names the case",
            bench_run("A", **cases_file("kind.json", [{"id": "v1", "kind": "voice"}]))[0]
            == "case v1: unknown kind 'voice'")
+        for name, body in (("...md", "## Rules\n## Operations\n### a\n"),):
+            with open(join("styles", name), "w") as f:
+                f.write(body)
+        ok("bench: a style named .. is refused before any run",
+           "cannot name a directory" in str(bench_run(**{"styles": join("styles")})[0]),
+           bench_run(**{"styles": join("styles")})[0])
+        os.remove(join("styles", "...md"))
+        with open(join("dotdot.json"), "w") as f:
+            json.dump([{"id": "..", "url": url}], f)
+        ok("bench: a profile id of .. is refused before any run",
+           "cannot name a directory" in str(bench_run(models=join("dotdot.json"))[0]))
+        ok("bench: a run dir outside the scratch tree is refused, never removed",
+           os.path.isdir(d) and "outside the scratch tree" in str(
+               _refused(lambda: bench.inside(join("work"), join("work", "..", "x")))))
+        ok("bench: a run dir inside the scratch tree is used",
+           bench.inside(join("work"), join("work", "m", "default")) == join("work", "m", "default"))
         ok("bench: a missing results directory is found before anything runs",
            "does not exist" in str(bench_run(out=join("nodir", "o.json"))[0]))
         out, saves = {"cells": []}, []
