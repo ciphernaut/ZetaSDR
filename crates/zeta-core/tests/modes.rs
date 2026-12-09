@@ -4244,7 +4244,11 @@ fn the_embedded_direwolf_handler_serves_aprs() {
     assert_eq!(block.port_max, Some(49151));
     assert_eq!(block.files.len(), 1);
     assert_eq!(block.files[0].name, "direwolf.conf");
-    assert!(block.files[0].body.contains("KISSPORT $port"));
+    // The default KISS port (8001) is turned off before the chosen one is opened, and the
+    // AGW port is off: only `$port` listens.
+    let body = &block.files[0].body;
+    assert!(body.contains("KISSPORT 0\nKISSPORT $port\n"), "{body}");
+    assert!(body.contains("AGWPORT 0\n"), "{body}");
     assert!(block.files[0].body.contains("ARATE $rate_hz"));
     assert!(
         block.args.windows(2).any(|w| w == ["-r", "$rate_hz"]),

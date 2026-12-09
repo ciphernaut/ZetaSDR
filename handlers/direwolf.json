@@ -16,7 +16,7 @@
       "files": [
         {
           "name": "direwolf.conf",
-          "body": "ADEVICE stdin null\nARATE $rate_hz\nACHANNELS 1\nKISSPORT $port\nAGWPORT 0\nMODEM 1200\n"
+          "body": "ADEVICE stdin null\nARATE $rate_hz\nACHANNELS 1\nKISSPORT 0\nKISSPORT $port\nAGWPORT 0\nMODEM 1200\n"
         }
       ]
     }
