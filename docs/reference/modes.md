@@ -58,6 +58,7 @@ APRS packet radio. Bandwidth: 12.5 kHz.
 | Handler | Runs as | Program it needs | How to get it |
 |---|---|---|---|
 | `builtin` | stages inside the node | none | |
+| `direwolf` | an external program | `direwolf` 1.7 or later | `apt install direwolf`, <https://github.com/wb2osz/direwolf> |
 | `onair` (OnAir) | an external program | `onair-rx` 0.5.0 or later | <https://github.com/ciphernaut/onair-rx> |
 
 APRS at 145 175 000 Hz in AU, 144 800 000 Hz in EU and 144 390 000 Hz in the US. Its band is 12 500 Hz, and one job hears every station on the channel. Identify tries it on 2 m only from half a channel below the lowest centre to half a channel above the highest. On 70 cm it tries the catalogue's 430.3375-434.6625 MHz; these ranges are its `band.range_hz`. Positions in the three common formats (uncompressed, compressed, Mic-E) land on the map. Objects and items are named, not placed.

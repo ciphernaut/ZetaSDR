@@ -1,0 +1,24 @@
+{
+  "id": "direwolf",
+  "name": "direwolf",
+  "programs": ["direwolf"],
+  "install": { "debian": "direwolf", "url": "https://github.com/wb2osz/direwolf" },
+  "version": { "args": ["-u"], "match": "^Dire Wolf version (\\d+(?:\\.\\d+)*)", "min": "1.7" },
+  "modes": {
+    "aprs_decode": {
+      "args": [
+        "-c", "$file.direwolf.conf", "-t", "0", "-r", "$rate_hz", "-b", "16", "-n", "1", "-"
+      ],
+      "input": { "stream": "audio", "format": "s16", "rate_hz": 22050, "via": "stdin", "container": "raw" },
+      "demod": { "kind": "nbfm", "deviation_hz": 3000, "audio_rate_hz": 22050 },
+      "output": { "via": "tcp", "port": "$port", "parser": "kiss_frames" },
+      "port_max": 49151,
+      "files": [
+        {
+          "name": "direwolf.conf",
+          "body": "ADEVICE stdin null\nARATE $rate_hz\nACHANNELS 1\nKISSPORT $port\nAGWPORT 0\nMODEM 1200\n"
+        }
+      ]
+    }
+  }
+}

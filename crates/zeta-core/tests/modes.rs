@@ -1514,7 +1514,7 @@ fn a_handler_file_adds_a_handler_to_each_mode_it_lists() {
     // A mode no operator file lists has its own handler and the embedded ones; a graph row's own is `builtin`.
     assert_eq!(
         handler_ids(&reg, "aprs_decode"),
-        ["builtin", "onair"]
+        ["builtin", "direwolf", "onair"]
     );
     let builtin = reg.handler("aprs_decode", "builtin").unwrap();
     assert!(builtin.in_process);
@@ -2229,7 +2229,7 @@ async fn handler_policy_set_refuses_an_id_no_mode_has() {
     let r = policy_set(&node, Some("aprs_decode"), &["alt"]).await;
     assert_eq!(
         r,
-        unknown("order", "alt", ids(&["builtin", "onair"]))
+        unknown("order", "alt", ids(&["builtin", "direwolf", "onair"]))
     );
     // The node-wide ranking: every handler id of every mode, once each, sorted.
     let mut every: Vec<String> = node
@@ -4208,6 +4208,44 @@ fn port_max_is_at_least_1024() {
         file.broken_entries().iter().any(|e| e.contains("port_max")),
         "{:?}",
         file.broken_entries()
+    );
+}
+
+/// `handlers/direwolf.json` ships in the node: direwolf is `aprs_decode`'s second handler,
+/// fed 22050 Hz audio from `nbfm`, reading its KISS frames from the port its configuration
+/// names. Its configuration is one of its files; its rate is given twice, as the file and as
+/// the arguments; and its ports are taken below 49151, which direwolf's KISS port needs.
+#[test]
+fn the_embedded_direwolf_handler_serves_aprs() {
+    let reg = ModeRegistry::load(&stages(), None);
+    let file = reg
+        .handler_files()
+        .iter()
+        .find(|f| f.id == "direwolf")
+        .expect("the embedded direwolf file");
+    assert_eq!(file.file, "handlers/direwolf.json");
+    assert_eq!(
+        file.broken_entries(),
+        Vec::<String>::new(),
+        "{:?}",
+        file.reason
+    );
+    let block = reg.program_block("aprs_decode", "direwolf").unwrap();
+    assert_eq!(block.programs, ["direwolf"]);
+    assert_eq!(block.input.rate_hz, 22050);
+    assert_eq!(block.input.format, zeta_core::modes::SampleFormat::S16);
+    assert_eq!(block.output.via, zeta_core::modes::OutputVia::Tcp);
+    assert_eq!(block.output.port.as_deref(), Some("$port"));
+    assert_eq!(block.output.parser, zeta_core::modes::Parser::KissFrames);
+    assert_eq!(block.port_max, Some(49151));
+    assert_eq!(block.files.len(), 1);
+    assert_eq!(block.files[0].name, "direwolf.conf");
+    assert!(block.files[0].body.contains("KISSPORT $port"));
+    assert!(block.files[0].body.contains("ARATE $rate_hz"));
+    assert!(
+        block.args.windows(2).any(|w| w == ["-r", "$rate_hz"]),
+        "{:?}",
+        block.args
     );
 }
 

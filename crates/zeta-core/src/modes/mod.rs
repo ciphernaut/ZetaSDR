@@ -447,7 +447,11 @@ const EMBEDDED: [(&str, &str); 32] = [
 
 /// The embedded handler files, one each under `handlers/` in the repo.
 /// `handlers/ffmpeg.json` is the decoder's `av` file ([`av_file`]).
-const EMBEDDED_HANDLERS: [(&str, &str); 2] = [
+const EMBEDDED_HANDLERS: [(&str, &str); 3] = [
+    (
+        "handlers/direwolf.json",
+        include_str!("../../../../handlers/direwolf.json"),
+    ),
     (
         "handlers/onair.json",
         include_str!("../../../../handlers/onair.json"),
