@@ -4,92 +4,126 @@
 
 **Goal:** An operator who knows iNTERCEPT finds its signal types here as mode rows and handler files: four more handlers for modes the node already decodes, ten new rows, and the seven mechanisms those need.
 
-**Architecture:** Almost all of it is data (`handlers/*.json`, `modes/*.json`) run by the existing `external_decode` stage. The program block (`ProgramBlock`, `crates/zeta-core/src/modes/row.rs`) gains `options`, `files`, `status` and `artefacts`, its input gains `gain` and `via: rtl_tcp`, and its `demod` gains `am`, `usb` and `lsb`. A new artefact store mirrors the packet store (`packets.rs`) with two operations and one route. `rides` gains a `packet` stream, read by in-process packet-rider parsers in `zeta-ext`. Intercept's four Python decoders run in `intercept-rx`, a program in a repository of its own.
+**Architecture:** Almost all of it is data (`handlers/*.json`, `modes/*.json`) run by the existing `external_decode` stage. The program block (`ProgramBlock`, `crates/zeta-core/src/modes/row.rs`) gains `options`, `files`, `status`, `artefacts` and `ends`, its input gains `gain` and `via: rtl_tcp`, and its `demod` gains `am`, `usb` and `lsb`. A new artefact store mirrors the packet store (`packets.rs`) with two operations and one route. `rides` gains a `packet` stream, read by in-process packet-rider parsers in `zeta-ext`. Intercept's four Python decoders run in `intercept-rx`, a program in a repository of its own.
 
 **Tech Stack:** Rust 1.97 (zeta-core, zeta-ext, zeta-dsp, zeta, zeta-ws, zeta-mcp, zeta-agent), the plain-JS page (`crates/zeta-ui/web`) and its Playwright scenarios, Python fakes for program tests (`crates/zeta-ext/tests/fake_*.py`), Python with `uv` for the out-of-repo `intercept-rx`.
 
-**Spec:** `docs/superpowers/specs/2026-12-07-intercept-coverage-design.md`. Every task reads the spec section it names. The operator's eight rulings at its top are fixed; "Open questions" at the end of this plan lists what still needs a ruling.
+**Spec:** `docs/superpowers/specs/2026-12-07-intercept-coverage-design.md`. Every task reads the spec section it names. The operator's eight rulings at its top are fixed; "Open questions" at the end of this plan lists what still needs a ruling, and what each blocks.
 
-**Phases:** six, numbered 56.1 to 56.6. Each lands on its own, in order: a phase's mechanisms come before the rows that use them, and no phase needs a later one. A phase ends with `scripts/gates.sh`, its `UAT.md` checks drafted as open, and its `TODO.md` line updated.
+**Revision 2, 2026-12-09:** after an outside review of revision 1. Every point of it was checked against the code and stands, but for two applied in another form (see "Three levels of proof" and Task 6). The mesh work is now a phase of its own.
+
+**Phases:** seven, numbered 56.1 to 56.7. Each lands on its own, in order: a phase's mechanisms come before the rows that use them, no phase needs a later one, and each phase's `UAT.md` checks run with only that phase and the ones before it present. A phase ends with `scripts/gates.sh`, its `UAT.md` checks opened, and its `TODO.md` line updated.
 
 | Phase | Mechanisms | Rows and handlers |
 |---|---|---|
 | 56.1 | 3 program files, the `kiss_frames` parser | `multimon.json`, `direwolf.json`, `ais_catcher.json` |
 | 56.2 | 1 row options, 2 demodulators | `acarsdec.json`; `intercept-rx` 0.1.0 with `dsc_decode`, `morse_decode` |
-| 56.3 | 6 the artefact store, its operations, route and page | `sstv_decode`, `wefax_decode` (`intercept-rx` 0.2.0) |
-| 56.4 | 4 input gain, IQ served as rtl_tcp | `ism_decode`, `meters_decode` |
-| 56.5 | 5 the status poll, a run's time limit | `lrpt_decode`, `apt_decode` |
-| 56.6 | 7 rows that ride packets | `remote_id_decode`; the LoRa spike; `meshtastic_decode` if it passes |
+| 56.3 | 6 the artefact store, its operations, route and page; a completion condition for a row's test | `sstv_decode`, `wefax_decode` (`intercept-rx` 0.2.0) |
+| 56.4 | 4 input gain, IQ served as rtl_tcp; a joined field path; a program that ends its own run | `ism_decode`, `meters_decode` |
+| 56.5 | 5 the status poll | `lrpt_decode`, `apt_decode` |
+| 56.6 | 7 rows that ride packets, a `pcap` test | `remote_id_decode`; the plan's full gates |
+| 56.7 | none | the LoRa trial run; `meshtastic_decode` if it passes |
 
-**Models per task:** the mechanism tasks (1, 2, 6, 7, 10 to 12, 15, 16, 18, 20, 21) change validation, launch and persistence and need a strong model. The row, handler-file and docs tasks have complete briefs and suit a mid-tier model, except where a program's behaviour must first be found by running it (Tasks 4, 8, 9, 17, 19, 23).
+**Models per task:** the mechanism tasks change validation, launch and persistence and need a strong model: 1, 2, 6, 7, 8, 15 to 18, 20, 22 to 25, 28, 30, 31. So do the tasks that must first find a program's behaviour by running it: 4, 9, 10, 26, 27, 32, 34. The other row, handler-file, page and docs tasks have complete briefs and suit a mid-tier model.
 
 ## Global Constraints
 
 - One operation set: every new verb or field is in `crates/zeta-core/src/ops.rs` and applied by `Node::apply`; transports only translate.
-- A node with no new handler file installed and no new row started behaves exactly as before. Every existing test passes unchanged except the pinned operation counts in Task 11.
+- A node with no new handler file installed and no new row started behaves exactly as before. Every existing test passes unchanged except the pinned operation counts in Task 17.
 - **A mechanism is general.** Each block field is specified for a class of program. If a field would serve one program only, it goes in that program's arguments or a wrapper (spec, Anti-goals).
 - **The lease decides the band.** No program owns a radio; the rtl_tcp bridge ignores a client's tuning (spec, mechanism 4).
 - **No intercept code, and no GPL code, enters this repository.** `intercept-rx`, rtl_433, rtlamr, SatDump, multimon-ng, acarsdec, AIS-catcher and direwolf are operator-installed programs. A missing one makes its row or handler `unavailable` with its reason; probing never runs a program beyond its `version` block.
+- **`zeta-ext` depends on `zeta-core`, never the reverse.** A store or an interface a stage needs is defined in `zeta-core` and reaches the stage through `StageContext` (`crates/zeta-core/src/stage.rs`), as `packets: Option<Arc<PacketStore>>` does.
 - **Rulings 7 and 8:** `ism_decode`, `meters_decode`, `dsc_decode` and `meshtastic_decode` carry `access: restricted`. A restricted row's artefacts are not stored, as its packets are not. Mesh is decoded off the air. The node never guesses a key.
 - **A label only from a decoder.** No row reports a device, a drone make or a network from energy alone.
-- Spelling: `artefact`, never `artifact`, in identifiers, operations, routes and prose. The glossary (`docs/reference/glossary.md`) gains the term in Task 13; the page and the docs say "packet file" for a packet capture, as `docs/style.md` does.
+- Spelling: `artefact`, never `artifact`, in identifiers, operations, routes and prose. The glossary (`docs/reference/glossary.md`) gains the term in Task 19; the page and the docs say "packet file" for a packet capture, as `docs/style.md` does.
 - Generated files are never edited by hand: `OPERATING.md`, `skills/zetasdr/SKILL.md`, `docs/reference/modes.md`, `docs/reference/errors.md`. Prose goes in `crates/zeta/src/operating_guide.rs` or `docs/agents/field-craft.md`; regenerate in every phase that adds a row, an operation or a field.
 - Embedded handler files are listed in `EMBEDDED_HANDLERS` (`crates/zeta-core/src/modes/mod.rs:449`); its array length moves with each new file.
-- Fixtures: synthesised or made by a script. A capture of somebody's traffic off the air never goes into git. A fixture over about 1 MB lives under `$ZETA_FIXTURES_DIR` with the script that makes or fetches it, and its test prints a skip line when it is absent.
-- Program tests are hermetic: a Python fake beside `crates/zeta-ext/tests/fake_lines.py` stands in for each real program. The real program is exercised by `zeta modes check [--handler <id>]`, which is a UAT step, since CI has none of them installed.
+- Fixtures: synthesised or made by a script. A capture of somebody's traffic off the air never goes into git. A fixture over about 1 MB lives under `$ZETA_FIXTURES_DIR` with the script that makes or fetches it.
 - Public repository: roles, not host names ("the field host", `field-host`); no observed traffic, MMSI, pager text, meter id or mesh node id from the air in a tracked file. The demo station is Brisbane Airport. `scripts/public-check.sh` and `scripts/check-doc-links.sh` clean before each phase lands.
-- Tests: per task, only its own tests and their neighbours. `scripts/gates.sh` at the end of a phase, with `--ui` naming the scenarios the phase touches. `ZETA_FULL_GATES=1 scripts/gates.sh --full` once, after 56.6. Use a private `CARGO_TARGET_DIR`. A test reading asynchronous state polls with the suite's `until` helper.
+- Tests: per task, only its own tests and their neighbours. `scripts/gates.sh` at the end of a phase, with `--ui` naming the scenarios the phase touches. `ZETA_FULL_GATES=1 scripts/gates.sh --full` once, at the end of 56.6. Use a private `CARGO_TARGET_DIR`. A test reading asynchronous state polls with the suite's `until` helper.
 - Commit messages follow the repository's form, `<Area>: <what changed>`: `Handlers:`, `Modes:`, `Artefacts:`, `External:`, `Docs:`.
+
+## Three levels of proof
+
+A fake that prints the expected JSON proves the node, not a command line, a sample rate or a decoder. Each mechanism, row and handler file is proved at up to three levels, and each task says which it reaches.
+
+- **(a) Mechanism, with a fake.** Hermetic, in CI: a Python fake beside `crates/zeta-ext/tests/fake_lines.py` stands in for the program. This is enough for a mechanism task to land.
+- **(b) The real program on a known fixture, through the shipped row or handler entry.** As plans 45 and 47 required. The command is `zeta modes check <row> [--handler <id>] --strict`, and the line for the row must read `ok`. Without `--strict` a missing program or fixture is `skipped` and the exit is still 0 (`crates/zeta/src/modes_check.rs`, `Outcome::Skipped`), which proves nothing. The task's commit message records the program's version, the exact arguments and the `ok` line.
+- **(c) Live reception on the field host.** `UAT.md` only. Never a condition of landing.
+
+Rules:
+
+- A row or handler file lands only with (b) `ok`.
+- **Deferred:** the builder cannot run the program (not installable on the build host, or blocked on an operator question). The file does not land; `TODO.md` and `UAT.md` name it `deferred` with the reason, and the phase lands without it.
+- **Unverified:** the program runs but (b) cannot (a fixture that cannot be made, a proof that needs a pass). The file may land only if `TODO.md` and `UAT.md` name it `unverified` with what is missing, and the row's `notes` say so.
+- (c) is for field observation: how many stations each decoder heard, a real DSC call, a sensor's range, CPU over a pass. A comparison of two decoders is never made on live counts alone: both run on **one recorded input** (`capture_decode` of one stored capture, or the row's fixture through each handler). Gain is compared on scaled copies of one fixture. Picture and lifecycle checks use a replay of a fixture.
 
 ## Where the spec and the code differ
 
 Checked against `origin/main` at `5f336ed3`. The plan follows the code; each item says how.
 
-1. **IQ is not always `cu8`.** A program's IQ is written in the block's own format: `cu8`, `cs8`, `cs16` or `cf32` (`Converter`, `crates/zeta-ext/src/external.rs:1508`). No IQ row uses `cu8` today. The true part is that the scaling is fixed. So `input.gain` (Task 15) applies to every format, and a row picks the widest format its program takes: `cu8` only where the program takes nothing else (the rtl_tcp bridge always).
+1. **IQ is not always `cu8`.** A program's IQ is written in the block's own format: `cu8`, `cs8`, `cs16` or `cf32` (`Converter`, `crates/zeta-ext/src/external.rs:1508`). No IQ row uses `cu8` today. The true part is that the scaling is fixed. So `input.gain` (Task 22) applies to every format, and a row picks the widest format its program takes: `cu8` only where the program takes nothing else (the rtl_tcp bridge always).
 2. **A program block gives more than text lines.** It may also give packets (`packets`, parsers `pcap` and `beast`) and a transport stream (`transport`). The spec's later sentence about handler outputs is right.
-3. **The per-run directory exists only for `input.via: fifo`** (`run_subdir`, `external.rs:1183`), not for each program stage. Task 1 makes it for any block that declares `files` or `artefacts`, or uses `$out_dir`.
-4. **A handler file has no `outputs` key.** Outputs are derived by `ProgramBlock::outputs()` (`row.rs:814`) from the block's `packets` and `transport`. "A handler's `outputs` gain `artefact`" becomes: `StreamKind` gains `Artefact`, and `outputs()` adds it when the block declares `artefacts` (Task 11).
+3. **The per-run directory exists only for `input.via: fifo`** (`run_subdir`, `external.rs:1183`; the pipe is `<run>/input`, `external.rs:465`), not for each program stage. Task 1 makes it for any block that needs one.
+4. **A handler file has no `outputs` key.** Outputs are derived by `ProgramBlock::outputs()` (`row.rs:814`) from the block's `packets` and `transport`. "A handler's `outputs` gain `artefact`" becomes: `StreamKind` gains `Artefact`, and `outputs()` adds it when the block declares `artefacts` (Task 17).
 5. **acarsdec needs an AM demodulator.** ACARS is MSK on an AM carrier, and the oracle test (`crates/zeta-dsp/src/acars.rs:657`) feeds acarsdec demodulated audio (`s16`, 48 kHz, `--sndfile`). The only `demod.kind` is `nbfm`. So `acarsdec.json` cannot land in the spec's step 1; it moves to 56.2, after `am`.
-6. **`rides` cannot hold what mechanism 7 needs yet.** `Rides.with` takes built-in demodulator kinds only (`DEMOD_KINDS`, `row.rs:474`), `RideStream` is `Iq` or a reserved `Audio`, and `validate_rides` (`row.rs:1794`) refuses every row but a graph row with one `iq` root. Task 21 widens all three.
+6. **`rides` cannot hold what mechanism 7 needs yet.** `Rides.with` takes built-in demodulator kinds only (`DEMOD_KINDS`, `row.rs:474`), `RideStream` is `Iq` or a reserved `Audio`, and `validate_rides` (`row.rs:1794`) refuses every row but a graph row with one `iq` root. Task 30 widens all three.
 7. **The parents of the packet riders have no decoder of their own.** `wifi_decode`, `ble_decode` and `lorawan_decode` are `decoder: null` rows that only OnAir runs (plan 47). So `remote_id_decode` and `meshtastic_decode` work only on a node with `onair-rx` installed, and their fixtures are pcap files, not IQ.
-8. **A job start already has a `sideband` field** (`Op::JobStart`, `ops.rs:246`), which `ssb_demod` reads. The spec's `$opt.demod` with `usb` and `lsb` overlaps it. The plan builds the spec's form; the overlap is open question 3.
-9. **"TODO.md asks three times"** for the stored-file path: the quoted words appear once (the SatDump section). Two other lines point at the same path (the image-row line of that section and the Wireshark section). No change to the plan.
+8. **A job start already has a `sideband` field** (`Op::JobStart`, `ops.rs:246`), which only `ssb_demod` takes: `check_start_params` (`ops.rs:5813`) refuses it for every other kind. The spec's `$opt.demod` with `usb` and `lsb` overlaps it. The plan builds the spec's form; the overlap is open question 3.
+9. **"TODO.md asks three times"** for the stored-file path: the quoted words appear once (the SatDump section). Two other lines point at the same path. No change to the plan.
 10. **The multimon parser already reads POCSAG lines** (`crates/zeta-ext/src/parsers/multimon.rs`), and `flex_decode` already feeds multimon-ng `s16` at 22050 Hz through `nbfm`. `multimon.json` is data only.
-11. **OnAir already serves the four Part A modes** (`pocsag_decode`, `acars_decode`, `ais_decode`, `aprs_decode` in `handlers/onair.json`). Each new file is a third handler of its mode, so the ranking's order among handlers that give less (`modes/policy.rs`, `pick`; a known gap in `TODO.md`, plan 46) can now arise on a stock node.
-12. **Plan numbering.** The spec makes each step "a plan of its own". This file holds them as phases 56.1 to 56.6 of one plan (open question 1).
+11. **OnAir already serves the four Part A modes.** Each new file is a third handler of its mode, so the ranking's order among handlers that give less (`modes/policy.rs`, `pick`; a known gap in `TODO.md`, plan 46) can now arise on a stock node.
+12. **Plan numbering.** The spec makes each step "a plan of its own". This file holds them as phases of one plan (open question 1).
+13. **The demodulator stages do not take the spec's parameters.** `AmParams` (`crates/zeta-dsp/src/am.rs:141`) has `audio_rate_hz`, `squelch_db`, `squelch` and `denoise`, refuses unknown fields and has no audio bandwidth. `SsbParams` (`am.rs:341`) needs `sideband`, `audio_rate_hz` and `audio_bandwidth_hz` (500 to 6000 Hz) and has no squelch. Task 8 expands each kind to its stage's real parameters.
+14. **A subject key is one event field** (`Subject.key`, `row.rs:183`). The spec's ISM subject "keyed by model and id" needs a field built from two; the field-path forms (`One`, `First`, `Trimmed`) cannot join. Task 23 adds a joined form.
+15. **A program that exits by itself fails its job.** The runner treats exit 0 while its input is still open as a failure (`external.rs:703`: only `input_closed && s.success()` is `Ok`), and a failed job is relaunched by recovery. The spec's "ends on a `timeout_s` option" needs a block to say its program ends its own run (Task 25). `JobState` has no finished state; such a job ends `stopped` with a note.
+16. **A handler file's `version` floor is the whole file's** (`HandlerEntry::program_block`, `handler_file.rs:129`). Raising `intercept.json` to 0.2.0 for SSTV and WeFax would make DSC and Morse unavailable on a host still running 0.1.0 (open question 15).
+17. **`zeta modes check` takes the first event of the row's protocol** (`modes_check.rs`, `first_event`), compares it as a subset, waits at most 30 s (`TAIL_MAX_MS`) and removes its scratch node. A row whose first events are a start and progress lines, and whose picture takes longer, cannot pass as it stands. Task 20 gives a test a completion condition.
+18. **A set's members are `job_start` and `plan_start` only** (`crates/zeta-core/src/sets.rs:130`). The spec's "a set can start both" (a parent and its packet rider) needs a member form (Task 30, open question 17).
+19. **`handlers list` prints no version** (`handler_line`, `crates/zeta/src/main.rs:574`): mode, handler, state, outputs and the check time. The plan adds no display; `UAT.md` reads a program's version from the program and from the unavailable reason.
+20. **The spec's `meters_decode` line uses `$port`** where its own mechanism 4 defines `$iq_port` for the bridge.
 
 ## Review Focus
 
-1. **A program that never connects, or connects twice, to the rtl_tcp bridge.** The job fails with a reason after a bound, not a hang; a second client is refused; the port is closed when the job ends. (Task 16.)
-2. **A client retunes the bridge.** A frequency or rate command that differs from the job's is logged once, ignored, and the stream is unchanged. (Task 16.)
-3. **A file a program is still writing.** It is not moved until it is unchanged for the settle time; a symbolic link, a name outside the patterns and a file over the cap are never moved; the last sweep runs before the per-run directory is dropped, also when the program is killed. (Task 10.)
-4. **The artefact route.** `GET /artefacts/<id>.<ext>` resolves from the record only: a path, `..`, a wrong extension and an unknown id are 404, and no restricted row's file exists to serve. (Task 12.)
-5. **An option the row does not allow.** Refused before any lease is taken or program started, naming the option and what is allowed; a resumed, restarted or recovered job runs with the options it was started with. (Task 6.)
-6. **A program file's body.** Placeholders are substituted; an option value cannot break out of the file's syntax or name a path (values are from the row's own list or a number range, never free text). (Tasks 1 and 6.)
-7. **A packet rider whose parent ends, or is retuned.** The rider ends with its parent and says why; it starts no parent; a restricted rider's events carry `access`. (Task 21.)
-8. **A mesh frame with no key held.** One event with the header only; no key is tried that the operator did not list, beyond the published default. Keys never reach `ops.log`, an event or `job_context`. (Task 24.)
-9. **One-shot commands.** With `serve.lock` held, the artefact store opens read-only, as the packet store does. (Task 10.)
+1. **A program that never connects, or connects twice, to the rtl_tcp bridge.** The job fails with a reason after a bound, not a hang; a second client is refused; a cancel before the connect, and while the client has stopped reading, ends within the stop bound; the port is closed when the job ends. (Task 24.)
+2. **A client retunes the bridge.** A frequency or rate command that differs from the job's is logged once, ignored, and the stream is unchanged. (Task 24.)
+3. **A file a program is still writing.** It is not moved until it is unchanged for the settle time; a symbolic link, a name outside the patterns and a file over the cap are never moved; the last sweep runs before the per-run directory is dropped, also on a kill and on a cancel during the settle interval. (Task 16.)
+4. **The artefact route.** `GET /artefacts/<id>.<ext>` resolves from the record only: a path, `..`, a wrong extension and an unknown id are 404, and no restricted row's file exists to serve, whether the block is the row's own or a handler file's. (Tasks 15, 18.)
+5. **An option the row does not allow.** Refused before any lease is taken or program started; two starts that differ only in an option are two jobs; a resumed, restarted, retuned or recovered job runs with the options it was started with, or fails saying why. (Tasks 6, 7.)
+6. **A program file's name and body.** A name cannot collide with the pipe, the output directory or another file; a port named only in a body is allocated; an option value cannot break out of the file's syntax. (Tasks 1, 6.)
+7. **A program that ends its own run.** Exit 0 with `ends` declared stops the job, releases its lease, keeps its last files and is never relaunched; a non-zero exit, or an exit 0 without `ends`, still fails. (Task 25.)
+8. **A packet rider and its parent.** The check is of the running parent's own handler, not the mode's union of outputs; two attaches at once make one rider; the rider follows a retune and stops with a stop. (Task 30.)
+9. **A mesh frame with no key held.** One event with the header only; keys never reach `ops.log`, an event or `job_context`. (Task 35.)
+10. **One-shot commands.** With `serve.lock` held, the artefact store opens read-only, as the packet store does. (Task 15.)
 
 ---
 
 ## Phase 56.1: program files, and three handlers
 
-Spec: "Seven mechanisms" 3, "Part A".
+Spec: "Seven mechanisms" 3, "Part A". No open question blocks this phase but question 4, which touches only Task 4's fallback.
 
 ### Task 1: Program files, `$out_dir` and the per-run directory
+
+Proof: (a).
 
 **Files:**
 - Modify: `crates/zeta-core/src/modes/row.rs` (`ProgramBlock`, `PROGRAM_PLACEHOLDERS` near line 1235, `validate_program` near line 2044)
 - Modify: `crates/zeta-core/src/modes/handler_file.rs` (`EntryFields` line 72, `program_block()` line 129)
-- Modify: `crates/zeta-ext/src/external.rs` (`run_row` line 377, `substitute` line 738, `run_subdir` line 1183)
+- Modify: `crates/zeta-ext/src/external.rs` (`run_row` line 377, the port allocation near line 433, the fifo path line 465, `substitute` line 738, `run_subdir` line 1183)
 - Test: `crates/zeta-core/tests/modes.rs`, `crates/zeta-ext/tests/external.rs`, a new fake `crates/zeta-ext/tests/fake_files.py`
 
 **Interfaces:**
-- Produces: `ProgramBlock.files: Vec<ProgramFile { name, body }>`; placeholders `$file.<name>` and `$out_dir` in `args`; in a file's `body`, every placeholder `args` takes. `name` matches `^[a-z0-9][a-z0-9_.-]*$`. The files are written mode 0600 into the per-run directory (0700) before the program starts; `$out_dir` is `<run>/out`.
-- The per-run directory is made when the block has `files`, `artefacts` (Task 10), `$out_dir` or `via: fifo`, and is dropped when `run_row` returns.
+- Produces: `ProgramBlock.files: Vec<ProgramFile { name, body }>`; placeholders `$file.<name>` and `$out_dir` in `args`; in a file's `body`, every placeholder `args` takes.
+- **The run directory's layout is fixed and collision-free:** `<run>/input` stays the pipe (unchanged); files go in `<run>/files/<name>`; the output directory is `<run>/out`. So no file name can meet the pipe, the output directory or a name the runner adds later. `name` matches `^[a-z0-9][a-z0-9_.-]*$`, may not be `.` or `..`, and two files of one name are refused at row validation, before any launch.
+- **A placeholder is "used" when it is in `args` or in any file body.** One helper answers that for validation (`validate_program`: an unknown placeholder in a body is refused; `$fifo` in a body needs `via: fifo`) and for the runner (`uses_port`, `uses_packet_port`, the transport port and, later, `$iq_port` and `$status_port`), so a port named only in a body is allocated.
+- Files are written mode 0600 into `<run>/files` (0700) before the program starts. The directory is made when the block has `files`, `artefacts` (Task 16), `$out_dir` or `via: fifo`, and is dropped when `run_row` returns.
 
-- [ ] **Step 1:** Failing validation tests in `crates/zeta-core/tests/modes.rs`: a block with `files` parses; `$file.x` with no file `x` is refused; two files of one name are refused; a name with `/` is refused; a body with an unknown placeholder is refused; a handler entry takes `files` too.
-- [ ] **Step 2:** Failing stage test in `crates/zeta-ext/tests/external.rs`: `fake_files.py` prints, as JSON lines, the text of the file named by its first argument and whether `$out_dir` exists and is writable; assert the substituted body (`$center_hz`, `$port`), the modes 0600 and 0700, and that the directory is gone after the stage ends.
+- [ ] **Step 1:** Failing validation tests in `crates/zeta-core/tests/modes.rs`: a block with `files` parses; `$file.x` with no file `x` is refused; two files of one name are refused; names `..`, `a/b` and an empty name are refused; a body with an unknown placeholder is refused; a handler entry takes `files` too.
+- [ ] **Step 2:** Failing stage tests in `crates/zeta-ext/tests/external.rs` with `fake_files.py` (it prints, as JSON lines, the text of the file named by its first argument and whether `$out_dir` exists and is writable):
+  - the substituted body (`$center_hz`), the modes 0600 and 0700, and the directory gone after the stage ends;
+  - **a port named only in a body:** the block's `args` hold no `$port`, the body does, `output.via` is `stdout`; the body's port is a real free port, not 0;
+  - **a fifo and files in one run:** `via: fifo` with a file named `input` and a file named `out`: the pipe still works, both files are readable, `$out_dir` is a directory.
 - [ ] **Step 3:** Run both; expect FAIL (`unknown field files`).
 - [ ] **Step 4:** Implement. Keep the fifo path's behaviour byte for byte.
 - [ ] **Step 5:** Run `cargo test -p zeta-core --test modes` and `cargo test -p zeta-ext --test external`; expect PASS.
@@ -97,54 +131,62 @@ Spec: "Seven mechanisms" 3, "Part A".
 
 ### Task 2: The `kiss_frames` parser, and `direwolf.json`
 
+Proof: (a) for the parser; (b) for the handler file.
+
 **Files:**
 - Modify: `crates/zeta-core/src/modes/row.rs` (`Parser`, near line 1086)
-- Create: `crates/zeta-ext/src/parsers/kiss_frames.rs`; modify `crates/zeta-ext/src/parsers/mod.rs` and the output reader in `external.rs` (today line-based)
+- Modify: `crates/zeta-ext/src/parsers/kiss.rs` (make its unescaping and its AX.25-to-event conversion callable on a byte frame, without changing what the text parser gives)
+- Create: `crates/zeta-ext/src/parsers/kiss_frames.rs`; modify `crates/zeta-ext/src/parsers/mod.rs` and the output reader in `external.rs` (line-based today, and `drain` at exit reads lines)
 - Create: `handlers/direwolf.json`; modify `crates/zeta-core/src/modes/mod.rs` (`EMBEDDED_HANDLERS`)
 - Test: `crates/zeta-ext/tests/external.rs` with a new fake `fake_kiss.py`; `crates/zeta-core/tests/modes.rs`
 
 **Interfaces:**
-- Produces: `Parser::KissFrames`, valid only with `output.via: tcp`. It reads binary KISS (FEND `0xC0`, FESC escapes, the port and command byte) from the socket and gives each data frame to the code the text `kiss` parser uses for an AX.25 frame, so both give the same event. The text `kiss` parser is unchanged.
+- Produces: `Parser::KissFrames`, valid only with `output.via: tcp` (refused on `stdout` by `validate_program`). It reads binary KISS (FEND `0xC0`, FESC escapes, the port and command byte) from the socket. It **reuses** `kiss.rs`'s unescaping and AX.25 conversion, so the two parsers give the same event for the same frame; a test feeds one frame through both and compares.
+- **A frame is bounded:** bytes since the last FEND beyond 4096 are dropped up to the next FEND, counted, and noted once in the job's context (`external.kiss.oversize`). An unterminated stream cannot grow the buffer.
+- **The reader has a binary path.** For a binary parser the runner reads bytes, not lines, and at the child's exit it drains what the socket still holds as bytes, so a complete last frame is delivered. A partial last frame is dropped.
 - `handlers/direwolf.json`: mode `aprs_decode`; audio `s16` 22050 on stdin through `nbfm`; `files` holds `direwolf.conf` (`ADEVICE stdin null`, `KISSPORT $port`, `AGWPORT 0`, one channel `MODEM 1200`); `output` `tcp` on `$port`, parser `kiss_frames`; a `version` block.
 
-- [ ] **Step 1:** Failing unit tests in `kiss_frames.rs`: one frame; two frames in one read; a frame split across reads; escaped `0xC0` and `0xDB` in the payload; a non-data command byte is skipped; garbage before the first FEND is dropped.
-- [ ] **Step 2:** Failing stage test: `fake_kiss.py` binds `$port` and writes two KISS frames holding synthesised AX.25 (the callsigns the APRS row's own tests use); assert two `aprs` events with the row's subject key.
-- [ ] **Step 3:** Implement the parser and the binary read path. `kiss_frames` on `stdout` is refused by `validate_program`.
-- [ ] **Step 4:** Write `handlers/direwolf.json`; add it to `EMBEDDED_HANDLERS`; a test in `crates/zeta-core/tests/modes.rs` that every embedded handler file validates against its rows (extend the one that loads `onair.json`).
-- [ ] **Step 5:** With direwolf installed on the build host: `cargo run -q -p zeta -- modes check aprs_decode --handler direwolf`; record the version and the arguments that worked in the commit message. Without it, say so in the commit and leave it to UAT 56.1.2.
+- [ ] **Step 1:** Failing unit tests in `kiss_frames.rs`: one frame; two frames in one read; a frame split across reads; escaped `0xC0` and `0xDB` in the payload; a non-data command byte is skipped; garbage before the first FEND is dropped; 10 000 bytes with no FEND keep the buffer under the bound, and the next good frame still parses; the same frame through `kiss` (as hex) and `kiss_frames` gives equal events.
+- [ ] **Step 2:** Failing stage tests: `fake_kiss.py` binds `$port` and writes two KISS frames holding synthesised AX.25 (the callsigns the APRS row's own tests use); assert two `aprs` events with the row's subject key. A second run writes one frame and **exits at once**: the event still arrives.
+- [ ] **Step 3:** Implement the parser and the binary read path.
+- [ ] **Step 4:** Write `handlers/direwolf.json`; add it to `EMBEDDED_HANDLERS`; extend the test in `crates/zeta-core/tests/modes.rs` that validates every embedded handler file against its rows.
+- [ ] **Step 5:** (b): `cargo run -q -p zeta -- modes check aprs_decode --handler direwolf --strict` reads `aprs_decode@direwolf: ok`. Record direwolf's version and arguments in the commit. If direwolf cannot be installed on the build host, the parser lands and the file is **deferred**.
 - [ ] **Step 6:** Commit (`Handlers: direwolf for APRS, over a binary KISS parser`).
 
 ### Task 3: `multimon.json` for POCSAG
+
+Proof: (b).
 
 **Files:**
 - Create: `handlers/multimon.json`; modify `EMBEDDED_HANDLERS`
 - Test: `crates/zeta-core/tests/modes.rs`; `crates/zeta-ext/tests/external.rs` (`fake_lines.py` with recorded-form lines)
 
-- [ ] **Step 1:** Failing test: `fake_lines.py` prints one `POCSAG1200: Address: ... Function: ... Alpha: ...` line with made-up content; through the handler entry the event has the row's `address`, `function`, `baud`, `kind` and `text`.
-- [ ] **Step 2:** Write the file: programs `multimon-ng`; args `-t raw -a POCSAG512 -a POCSAG1200 -a POCSAG2400 -f alpha -q -`; audio `s16` 22050 through `nbfm` with the deviation `flex_decode` uses unless the POCSAG row's own differs; parser `multimon`; `fields` mapping the row's subject key.
-- [ ] **Step 3:** `modes check pocsag_decode --handler multimon` on the build host (multimon-ng is the `flex_decode` row's program, so it is likely installed).
+- [ ] **Step 1:** Failing test (a): `fake_lines.py` prints one `POCSAG1200: Address: ... Function: ... Alpha: ...` line with made-up content; through the handler entry the event has the row's `address`, `function`, `baud`, `kind` and `text`.
+- [ ] **Step 2:** Write the file: programs `multimon-ng`; args `-t raw -a POCSAG512 -a POCSAG1200 -a POCSAG2400 -f alpha -q -`; audio `s16` 22050 through `nbfm`, the deviation taken from the POCSAG row's own demodulation; parser `multimon`; `fields` mapping the row's subject key.
+- [ ] **Step 3:** (b): `modes check pocsag_decode --handler multimon --strict` reads `ok`. Record the version.
 - [ ] **Step 4:** Commit (`Handlers: multimon-ng for POCSAG`).
 
 ### Task 4: `ais_catcher.json`
 
-Spec: Part A, the AIS-catcher bullet; "Left to the builder".
+Proof: (b), or deferred. Spec: Part A, the AIS-catcher bullet; "Left to the builder".
 
 **Files:**
 - Create: `handlers/ais_catcher.json`; modify `EMBEDDED_HANDLERS`
 - Test: as Task 3, with NMEA lines of a synthesised vessel
 
-- [ ] **Step 1:** Find by running AIS-catcher: its arguments for raw IQ on stdin, the formats it takes (prefer `cs16` over `cu8`), the lowest rate it accepts, and whether it decodes one channel from a 25 kHz band centred on that channel. Write what was found in the task's commit message.
-- [ ] **Step 2:** If one channel per job works: write the entry (parser `nmea`), test it, run `modes check ais_decode --handler ais_catcher`.
-- [ ] **Step 3:** If it does not: **stop and report.** The spec's fallback (a handler entry's optional `band`, an eighth mechanism) is taken only with the operator's word (open question 4). Land 56.1 without this file.
-- [ ] **Step 4:** Commit (`Handlers: AIS-catcher for AIS`).
+- [ ] **Step 1:** If AIS-catcher cannot be installed on the build host: the file is **deferred**; write the line in `TODO.md` and mark UAT 56.1's AIS items deferred; go to Task 5.
+- [ ] **Step 2:** Find by running AIS-catcher: its arguments for raw IQ on stdin, the formats it takes (prefer `cs16` over `cu8`), the lowest rate it accepts, and whether it decodes one channel from a 25 kHz band centred on that channel. Write what was found in the commit message.
+- [ ] **Step 3:** If one channel per job works: write the entry (parser `nmea`), test it (a), and (b) `modes check ais_decode --handler ais_catcher --strict` reads `ok`.
+- [ ] **Step 4:** If it does not: **stop and report.** The file is deferred. The spec's fallback (a handler entry's optional `band`, an eighth mechanism) is taken only with the operator's word (open question 4).
+- [ ] **Step 5:** Commit (`Handlers: AIS-catcher for AIS`).
 
 ### Task 5: Docs and gates for 56.1
 
 **Files:**
-- Modify: `docs/how-to/run-a-second-decoder.md` (what each new handler gives beside the row's own), `docs/reference/licensing.md` (the external programs table: direwolf, AIS-catcher), `NOTICE` ("External programs"), `handlers/README.md` (`files`, `kiss_frames`), `CHANGELOG.md`, `UAT.md`, `TODO.md`
+- Modify: `docs/how-to/run-a-second-decoder.md` (what each new handler gives beside the row's own), `docs/reference/licensing.md` (the external programs table: direwolf, AIS-catcher), `NOTICE` ("External programs"), `handlers/README.md` (`files`, the run directory's layout, `kiss_frames`), `CHANGELOG.md`, `UAT.md`, `TODO.md`
 - Regenerate: `OPERATING.md`, `skills/zetasdr/SKILL.md`, `docs/reference/modes.md`
 
-- [ ] **Step 1:** Write the pages per `docs/style.md`.
+- [ ] **Step 1:** Write the pages per `docs/style.md`. `TODO.md` names each handler file `landed`, `deferred` or `unverified`.
 - [ ] **Step 2:** Regenerate; `scripts/gates.sh`; expect clean.
 - [ ] **Step 3:** Commit.
 
@@ -154,71 +196,144 @@ Spec: Part A, the AIS-catcher bullet; "Left to the builder".
 
 Spec: mechanisms 1 and 2; Part A (acarsdec); Part B (`dsc_decode`, `morse_decode`); "`intercept-rx`".
 
-### Task 6: Row options
+### Task 6: Options: declaration, resolution and identity
+
+Proof: (a). **Blocked on open question 14** (the identity and relaunch rules below are this plan's proposal; they change what a duplicate is).
 
 **Files:**
 - Modify: `crates/zeta-core/src/modes/row.rs` (`ProgramBlock.options`, validation, `$opt.<name>`), `crates/zeta-core/src/modes/handler_file.rs`
-- Modify: `crates/zeta-core/src/ops.rs` (`Op::JobStart` line 231 gains `options`; the mode expansion; `HANDLER_FIELDS`' neighbours that copy start fields to sets, plans, `capture_decode` and `job_restart`)
-- Modify: `crates/zeta-core/src/job.rs` (`JobRecord` line 35 gains `options`, serde default empty), `node/launch.rs`, `node/persist.rs`, `node/recover.rs`
+- Modify: `crates/zeta-core/src/ops.rs` (`Op::JobStart` line 231 gains `options`; the `Duplicate` doc near line 5337), `crates/zeta-core/src/node/mod.rs` (`duplicate_of`, line 4117, and `duplicate_of_as`)
+- Modify: `crates/zeta-core/src/job.rs` (`JobRecord` gains `options`, serde default empty)
 - Modify: `crates/zeta-ext/src/external.rs` (`substitute`), `crates/zeta/src/cli.rs` (`job start --option name=value`), `crates/zeta/src/operating_guide.rs`
-- Test: `crates/zeta-core/tests/modes.rs`, `crates/zeta-core/tests/jobs.rs`, `crates/zeta-core/tests/resume.rs`, `crates/zeta-core/tests/restart.rs`
+- Test: `crates/zeta-core/tests/modes.rs`, `crates/zeta-core/tests/jobs.rs`
 
 **Interfaces:**
-- Produces: `options: { "<name>": { "default": <v>, "values": [..] } | { "default": <n>, "min": <n>, "max": <n> } }` on a program block or handler entry. `job_start.options: { "<name>": <v> }`, nullable and optional as `needs` is. `$opt.<name>` in `args`, in a `files` body, and as a whole string value of the block fields that name it (`demod.kind` in Task 7).
-- Refusals, before any lease: an unknown option, a value outside `values` or the range, and `options` on a kind whose chosen handler declares none: `invalid` naming the option and what is allowed.
-- `modes_show` lists each handler's options. `JobRecord.options` holds the resolved values (defaults filled in), so every relaunch reads the record, not the row's current defaults.
+- Produces: `options: { "<name>": { "default": <v>, "values": [..] } | { "default": <n>, "min": <n>, "max": <n> } }` on a program block or handler entry. `job_start.options: { "<name>": <v> }`, nullable and optional as `needs` is. `$opt.<name>` in `args`, in a `files` body, and as the whole value of the block fields that allow it (`demod.kind`, Task 8).
+- An option name matches `^[a-z][a-z0-9_]*$`. A string value is one of the row's `values`, each limited to `[A-Za-z0-9_.+-]`; a number is within the range. No free text reaches an argument or a file.
+- Refusals, before any lease: an unknown option, a value outside `values` or the range, and `options` on a kind whose chosen handler declares none: `invalid`, naming the option and what is allowed.
+- **Resolution.** Options are resolved against the one handler chosen for the start. `JobRecord.options` holds the resolved map, defaults filled in. `modes_show` lists each handler's options.
+- **Identity (proposed).** The resolved options are part of a start's identity, as `deviation_hz` and `sideband` are. Two rigid starts that match in source, kind, band, demodulator parameters and handler, and in resolved options, are a `duplicate`. Two that differ only in a resolved option are two jobs; the lease decides whether both fit, as for two handlers on one band. A `beside` start and a replay match on their existing rules plus the resolved options.
 
-- [ ] **Step 1:** Failing validation tests: both option forms parse; a default outside its own values is refused; `$opt.x` with no option `x` is refused; an option name must match `^[a-z][a-z0-9_]*$`; a string value's characters are limited to `[A-Za-z0-9_.+-]`.
-- [ ] **Step 2:** Failing node tests in `jobs.rs`: a start with a good option runs the fake with the substituted argument; a bad value is refused and no lease is held (poll `source_list`); a start with no `options` uses the defaults; the record shows the resolved values.
-- [ ] **Step 3:** Failing `resume.rs` and `restart.rs` tests: a job started with an option resumes, and restarts, with it after the row's default is changed on disk.
-- [ ] **Step 4:** Implement. `Op::JobStart`'s schema test and the transports' field lists follow the pattern `needs` set in plan 42.
-- [ ] **Step 5:** Run the four test files; expect PASS. Regenerate the guides.
-- [ ] **Step 6:** Commit (`Modes: a program block declares options a job start may set`).
+- [ ] **Step 1:** Failing validation tests: both option forms parse; a default outside its own values is refused; `$opt.x` with no option `x` is refused; bad names and bad characters are refused.
+- [ ] **Step 2:** Failing node tests in `jobs.rs` on a test row (a row in the test's `--modes-dir`, running `fake_lines.py` so that it prints its own arguments): a start with a good option runs with the substituted argument; a bad value is refused and no lease is held (poll `source_list`); a start with no `options` uses the defaults and the record shows them; **the same start twice is a duplicate; a start that differs only in an option is a second job; a start that names the default explicitly duplicates one that named nothing.**
+- [ ] **Step 3:** Implement. `Op::JobStart`'s schema test and the transports' field lists follow the pattern `needs` set in plan 42.
+- [ ] **Step 4:** Run; expect PASS. Regenerate the guides. Commit (`Modes: a program block declares options a job start may set`).
 
-### Task 7: `am`, `usb` and `lsb` for a program's audio
+### Task 7: Options through a job's life
+
+Proof: (a). Blocked on question 14 with Task 6.
 
 **Files:**
-- Modify: `crates/zeta-core/src/modes/row.rs` (`Demod`, near line 905), `crates/zeta-core/src/modes/template.rs` (`demod_node`, line 369)
-- Test: `crates/zeta-core/tests/modes.rs`, `crates/zeta-ext/tests/external.rs`
+- Modify: `crates/zeta-core/src/ops.rs` (the `beside` start, `capture_decode`, `job_retune`, sets and plans where they copy start fields; `HANDLER_FIELDS`' neighbours), `crates/zeta-core/src/sets.rs` (`Member::JobStart` gains `options`), `node/launch.rs`, `node/persist.rs`, `node/recover.rs`, `node/restart.rs`
+- Test: `crates/zeta-core/tests/resume.rs`, `restart.rs`, `recover.rs`, `retune.rs`, `capture_decode.rs`, `sets.rs`
 
 **Interfaces:**
-- Produces: `demod.kind` `am { audio_rate_hz, audio_bandwidth_hz }`, `usb` and `lsb { audio_rate_hz, audio_bandwidth_hz }` beside `nbfm`, expanded to the `am_demod` and `ssb_demod` stages the built-in rows use, squelch off. `usb` and `lsb` take the job's centre as the suppressed carrier. `"kind": "$opt.demod"` is allowed when the block declares an option `demod` whose `values` are all demodulator kinds; the other demod fields are then the union the kinds need.
+- **A relaunch reads the record, never the row's current defaults.** Resume, `job_restart`, recovery and a retune relaunch with the record's resolved options.
+- **A relaunch that would pick another handler (proposed).** A record whose options were given by the caller keeps its handler, as a record with `handler_named` does. If that handler is no longer ready, the relaunch fails with `handler <id> is not ready, and the job's options are its own`; it does not run another handler under different options. A record with defaults only re-chooses as today and resolves the new handler's defaults. The record keeps which case it is (`options_given`).
+- **An old record** (written before this plan, no `options` key) reads as empty, relaunches as today, and is rewritten with its resolved defaults.
+- `beside` and `capture_decode` take `options` for their own handler; a sibling's retune relaunches each member with its own record's options.
+
+- [ ] **Step 1:** Failing tests, one per path:
+  - resume and `job_restart` after the row's default changed on disk: the job runs with the recorded value;
+  - recovery (a source fault and return): the same;
+  - a retune of a job with an option, and of a group of two siblings with different options: each relaunches with its own;
+  - a replay (`capture_decode`) with an option; the same replay twice is a duplicate, with another option it is not;
+  - a set member with `options`;
+  - a record file with no `options` key loads and relaunches;
+  - the given-options record whose handler went missing (`modes_reload` after moving the fake) fails with the sentence above, and the defaults-only record moves to the other handler.
+- [ ] **Step 2:** Implement; run the six test files; expect PASS.
+- [ ] **Step 3:** Commit (`Modes: a job's options follow it through restart, retune, recovery and replay`).
+
+### Task 8: `am`, `usb` and `lsb` for a program's audio
+
+Proof: (a). Open question 3 decides whether `usb` and `lsb` stay a `demod.kind` chosen by a row option, or move to `job_start.sideband`; build nothing public (no shipped row using `$opt.demod`) until it is answered. `am` is not affected.
+
+**Files:**
+- Modify: `crates/zeta-core/src/modes/row.rs` (`Demod`, line 919), `crates/zeta-core/src/modes/template.rs` (`demod_node`, line 369)
+- Test: `crates/zeta-core/tests/modes.rs`, `crates/zeta-ext/tests/external.rs`
+
+**Interfaces, each kind expanded to its stage's real parameters:**
+- `{"kind": "am", "audio_rate_hz": N}` → stage `am_demod` with `{audio_rate_hz, squelch: false}`. `AmParams` has no audio bandwidth and refuses unknown fields, so the block takes none. Step 2 checks that the stage's audio passband holds what a program needs (ACARS's 2400 Hz tone at 48 kHz); if it does not, stop and report rather than adding a parameter to the stage here.
+- `{"kind": "usb" | "lsb", "audio_rate_hz": N, "audio_bandwidth_hz": B}` → stage `ssb_demod` with `{sideband: usb|lsb, audio_rate_hz, audio_bandwidth_hz}`. `B` is 500 to 6000 Hz, checked at row validation. `SsbParams` has no squelch, so none is passed. The job's centre is the suppressed carrier.
+- `Demod` is a serde enum tagged by `kind`, so `"kind": "$opt.demod"` cannot be one of its variants. It is a separate row form, `{"kind": "$opt.demod", "audio_rate_hz", "deviation_hz", "audio_bandwidth_hz"}`: the block declares an option `demod` whose `values` are demodulator kinds, and holds every field those kinds need. Each kind takes the fields its stage has and ignores the rest. A missing field for a listed kind is refused at row validation.
+- The job's own `sideband` and `deviation_hz` stay refused for a mode row, as `check_start_params` has it.
 - This closes TODO.md's "Core gap" line under the HF data modems.
 
-- [ ] **Step 1:** Failing template tests: each kind expands to its stage with the block's parameters; `$opt.demod` with a value outside the kinds is refused at row validation.
-- [ ] **Step 2:** Failing stage test: a synthesised AM tone and a synthesised USB tone (`zeta_dsp::synth`) each reach `fake_lines.py` in its audio-measuring mode as a tone at the expected audio frequency; LSB mirrors it.
+- [ ] **Step 1:** Failing template tests: each kind expands to exactly the parameters above (compare the stage node's params object, so an extra key fails); `$opt.demod` listing `nbfm` without `deviation_hz` is refused; `audio_bandwidth_hz` of 8000 is refused.
+- [ ] **Step 2:** Failing stage tests: a synthesised AM carrier with a 2400 Hz tone, and a synthesised USB tone (`zeta_dsp::synth`), each reach `fake_lines.py` in its audio-measuring mode as a tone at the expected audio frequency within 3 dB of a 1000 Hz tone's level; LSB mirrors USB.
 - [ ] **Step 3:** Implement; run; expect PASS.
 - [ ] **Step 4:** Commit (`Modes: am, usb and lsb demodulators for a program's audio`).
 
-### Task 8: `acarsdec.json`
+### Task 9: `acarsdec.json`
+
+Proof: (b). **Blocked on open question 2** (the lineage).
 
 **Files:**
 - Create: `handlers/acarsdec.json`; modify `EMBEDDED_HANDLERS`
-- Test: as Task 3, with one recorded-form JSON line of made-up content
+- Test: `crates/zeta-ext/tests/external.rs`
 
-- [ ] **Step 1:** Wait for the ruling on the lineage (open question 2), or take the lineage installed on the field host and say which in the commit. The oracle test's command (`-m 4 --sndfile file=/dev/stdin,subtype=2,endian=little`) is the f00b4r0 fork's form.
-- [ ] **Step 2:** Write the entry: audio `s16` 48000 through `am`; JSON output on stdout (`json_lines`); `fields` for the row's subject key and schema; libacars' decoded fields under `extra`; a `version` block that admits that lineage only.
-- [ ] **Step 3:** `modes check acars_decode --handler acarsdec`; commit (`Handlers: acarsdec for ACARS`).
+The oracle test (`acars.rs:657`) proves one thing: the f00b4r0 lineage reads `s16` audio on stdin with `--sndfile`. It writes to a file with `--output oneline`, and proves neither JSON on stdout nor the fields the ACARS row maps.
 
-### Task 9: `intercept-rx` 0.1.0, `dsc_decode` and `morse_decode`
+- [ ] **Step 1:** With the chosen lineage installed, run it by hand on the audio the `acars_decode` row's own test synthesises (demodulate the row's fixture with Task 8's `am`, or reuse the oracle's audio): find the arguments that give JSON on stdout, one object a line, unbuffered. Keep one output line of the fixture for Step 2.
+- [ ] **Step 2:** Failing test (a) with that line: the entry's `fields` give the row's subject key and every field of the row's schema the program reports. **Flight, position and altitude:** check whether the lineage reports them for the fixture's message (libacars decodes them from the message text for some labels only). A row field the program never gives is left unmapped and listed in the file's README line and in `docs/how-to/run-a-second-decoder.md`; libacars' decoded fields go under `extra`.
+- [ ] **Step 3:** Write the entry: audio `s16` 48000 through `am`; `json_lines`; a `version` block whose `match` admits that lineage only.
+- [ ] **Step 4:** (b): `modes check acars_decode --handler acarsdec --strict` reads `ok` on the row's existing fixture. If the row's `expect` names a field acarsdec does not give, the check fails: report it; do not weaken the row's test.
+- [ ] **Step 5:** Commit (`Handlers: acarsdec for ACARS`).
 
-Spec: "`intercept-rx` (0.1.0)", Risks (the licence sentence, the wrapper's weight).
+### Task 10: `intercept-rx`: licence and provenance
 
-**Files (the `intercept-rx` repository, outside this one):**
-- `intercept_rx/__main__.py`, `intercept_rx/dsc.py`, `intercept_rx/morse.py`, the stub `utils/` package, the copied decoder modules, `pyproject.toml` (numpy, scipy, Pillow for `uv`), `UPSTREAM.md`, `NOTICE`, `LICENSE`, `test/`
+Not code. **Blocked on open question 5** for the copy and for publishing; the review itself is not blocked.
+
+- [ ] **Step 1:** Compare intercept's `LICENSE` at the pinned commit (`d1a655e4`) with the canonical Apache-2.0 text. Write the result, with the odd sentence quoted, as the first section of a draft `UPSTREAM.md`.
+- [ ] **Step 2:** List every file the four decoders import, directly and through `utils/__init__.py`, and each third-party package. Mark which are copied unchanged and which the stub replaces.
+- [ ] **Step 3:** If the sentence restricts copying or use, or a needed file carries another licence: **stop and report.** Nothing is copied until the operator answers question 5.
+
+### Task 11: `intercept-rx`: the package and its interface
+
+The `intercept-rx` repository, outside this one. Until question 5 names its home it is a local repository, as `onair-rx` 0.5.1 was.
+
+**Files:** `pyproject.toml` (numpy, scipy, Pillow for `uv`), `intercept_rx/__main__.py`, the stub `utils/` package, `UPSTREAM.md`, `NOTICE`, `LICENSE`, `test/`
+
+**Interface (the seam the next tasks build against):**
+- `intercept-rx --version` prints `intercept-rx <version>`.
+- `intercept-rx --mode <m> --rate <hz> [--out-dir <dir>] [mode options]` reads 16-bit little-endian mono audio on stdin and prints one JSON object a line on stdout, flushed per line. Diagnostics go to stderr. It exits 0 at the end of its input and non-zero for a bad argument, before reading.
+- An unknown mode, or a rate the mode does not take, is a non-zero exit with one line on stderr.
+
+- [ ] **Step 1:** The package with a `null` mode that prints one line per second of audio read (`{"samples": N}`), and its tests: the version line, the flush, the exit codes, and that importing the package loads none of `flask`, `sqlite3` or intercept's process helpers (check `sys.modules`).
+- [ ] **Step 2:** Commit in that repository.
+
+### Task 12: `intercept-rx`: DSC and Morse, with their fixtures
+
+**Files (that repository):** `intercept_rx/dsc.py`, `intercept_rx/morse.py`, the two copied decoder modules, `test/make_dsc.py`, `test/make_morse.py`
+
+- [ ] **Step 1:** The two audio generators: a DSC call (a made-up MMSI in a test range, a position at the demo station, a telecommand) and a Morse text at a known speed and tone. They write WAV for the wrapper's tests.
+- [ ] **Step 2:** `--mode dsc --rate 48000`: one line a call with the MMSIs, format, category, nature of distress, position and telecommands (mapped in the wrapper). `--mode morse --rate 22050`: one line per run of text between long gaps, with speed, tone and SNR.
+- [ ] **Step 3:** The wrapper's own tests decode the generated audio and compare every field. This is the wrapper's proof without the node. Tag 0.1.0.
+
+### Task 13: `dsc_decode` and `morse_decode`
+
+Proof: (b). Question 6 decides `morse_decode`'s `access`; the row is written open as the spec has it and does not land until answered.
+
 **Files (this repository):**
-- Create: `handlers/intercept.json`, `modes/dsc_decode.json`, `modes/morse_decode.json`, `modes/fixtures/make-dsc-test.py`, `modes/fixtures/make-morse-test.py` and the fixtures they write
+- Create: `handlers/intercept.json`, `modes/dsc_decode.json`, `modes/morse_decode.json`, `modes/fixtures/make-dsc-test.py`, `modes/fixtures/make-morse-test.py` and the SigMF fixtures they write (each under 1 MB)
 - Modify: `EMBEDDED_HANDLERS`; the embedded rows' list beside it
-- Test: `crates/zeta-core/tests/modes.rs`; `crates/zeta-ext/tests/external.rs` with `fake_lines.py`
+- Test: `crates/zeta-core/tests/modes.rs`; `crates/zeta-ext/tests/external.rs`
 
-- [ ] **Step 1: The licence, before any copy.** Compare intercept's `LICENSE` at the pinned commit with the canonical Apache-2.0 text and write the result, with the odd sentence quoted, into `UPSTREAM.md`. If the sentence restricts copying or use, **stop and report** (open question 5).
-- [ ] **Step 2:** Wait for the operator's word on where `intercept-rx` is published (open question 5). Until then build it in a local repository, as `onair-rx` 0.5.1 was.
-- [ ] **Step 3:** `intercept-rx --version` prints `intercept-rx 0.1.0`; `--mode dsc --rate 48000` and `--mode morse --rate 22050` read `s16` mono on stdin and print one JSON object per line. The stub `utils` loads none of intercept's web, database or process code: a test imports each decoder with `sys.modules` checked for `flask` and `sqlite3`. DSC telecommands are mapped in the wrapper. Morse gives one line per run of text between long gaps, with speed, tone and SNR.
-- [ ] **Step 4:** The fixture scripts synthesise a DSC call (a made-up MMSI in the 000 test range, a position at the demo station) and a Morse text, as IQ in SigMF under 1 MB each. `intercept-rx`'s own tests decode the same audio without the node.
-- [ ] **Step 5:** The rows, each `"decoder": null` with a `fixture` test: `dsc_decode` (156.525 MHz, `nbfm`, `access: restricted`, subject the caller's MMSI, a position for the map) and `morse_decode` (`usb`, open, no fixed centre). Each lists its `catalogue` ids from `crates/zeta-dsp/data/signals.json`.
-- [ ] **Step 6:** `handlers/intercept.json` with a `version` block (`min` `0.1.0`) and the two modes. Hermetic test with recorded-form lines; `modes check dsc_decode` and `modes check morse_decode` with `intercept-rx` installed.
-- [ ] **Step 7:** Measure the cost as OnAir's was (CPU seconds per second of input, start-up time) and write it in `docs/how-to/run-a-second-decoder.md`.
-- [ ] **Step 8:** Commit in each repository. Docs, regeneration and gates as Task 5: `docs/reference/licensing.md` and `NOTICE` gain the pointer to `intercept-rx`; a how-to `docs/how-to/decode-with-intercepts-decoders.md` is started here and grows in 56.3.
+- [ ] **Step 1:** The fixture scripts modulate Task 12's audio onto IQ (NBFM for DSC, a USB carrier for Morse) with the standard library only, under `python3 -I`.
+- [ ] **Step 2:** The rows, each `"decoder": null` with a `fixture` test: `dsc_decode` (156.525 MHz, `nbfm`, `access: restricted`, subject the caller's MMSI, a position for the map) and `morse_decode` (`usb`, no fixed centre). Each lists its `catalogue` ids from `crates/zeta-dsp/data/signals.json`.
+- [ ] **Step 3:** `handlers/intercept.json` with a `version` block (`min` `0.1.0`) and the two modes; every row field mapped, as a `decoder: null` row requires (`validate_entry`, `handler_file.rs:266`).
+- [ ] **Step 4:** (a) with lines recorded from Task 12's tests. (b): `modes check dsc_decode --strict` and `modes check morse_decode --strict` each read `ok`.
+- [ ] **Step 5:** Commit (`Modes: DSC and Morse through intercept-rx`).
+
+### Task 14: The wrapper's cost, the option check row, docs and gates for 56.2
+
+**Files:**
+- Create: `docs/examples/option-check/option_check.json` and `docs/examples/option-check/option-check.py`: an operator row for `--modes-dir`, not embedded, whose program is the small script beside it. It declares one option `mark` (`a`, `b`, `c`, default `a`) and prints `{"mark": "<value>"}` once a second. It exists so 56.2's options can be checked on a live node with nothing of 56.3 present.
+- Modify: `docs/how-to/run-a-second-decoder.md`, `docs/reference/licensing.md` and `NOTICE` (the pointer to `intercept-rx`), a new how-to `docs/how-to/decode-with-intercepts-decoders.md`, `handlers/README.md` (`options`, the demodulators), `CHANGELOG.md`, `UAT.md`, `TODO.md`
+
+- [ ] **Step 1:** A test in `crates/zeta-core/tests/modes.rs` loads `docs/examples/option-check/` as a modes directory and validates it, so the example cannot rot.
+- [ ] **Step 2:** Measure `intercept-rx` on the fixtures, as OnAir's cost was measured: CPU seconds per second of input and start-up time, on the build host. Write both, and the host's core count, in the how-to. The live figure is UAT's.
+- [ ] **Step 3:** Docs, regeneration, `scripts/gates.sh`. Commit.
 
 ---
 
@@ -226,49 +341,82 @@ Spec: "`intercept-rx` (0.1.0)", Risks (the licence sentence, the wrapper's weigh
 
 Spec: mechanism 6; Part B (`sstv_decode`, `wefax_decode`).
 
-### Task 10: The artefact store and the sweep
+### Task 15: The artefact store
+
+Proof: (a). No stage is touched here.
 
 **Files:**
-- Create: `crates/zeta-core/src/artefacts.rs` (modelled on `packets.rs`: `ARTEFACTS_DIR = "artefacts"`, `index.json`, `ArtefactStore::open` and `open_read_only`, the policy with its own byte budget and the burst store's `keep_days`)
-- Modify: `crates/zeta-core/src/lib.rs`, `crates/zeta-core/src/node/mod.rs` (the open, beside the packet store's near line 2188), `crates/zeta/src/cli.rs` (`--artefacts-keep-bytes`, beside the packet flag), `crates/zeta/src/node_setup.rs`
-- Modify: `crates/zeta-core/src/modes/row.rs` (`ProgramBlock.artefacts { patterns, settle_ms, max_bytes }`), `handler_file.rs`, `crates/zeta-ext/src/external.rs` (the sweep task)
-- Test: unit tests in `artefacts.rs`; `crates/zeta-ext/tests/external.rs` with a new fake `fake_artefacts.py`; `crates/zeta-core/tests/jobs.rs`
+- Create: `crates/zeta-core/src/artefacts.rs` (modelled on `packets.rs`: `ARTEFACTS_DIR = "artefacts"`, `index.json`, `ArtefactStore::open` and `open_read_only`, a policy with its own byte budget and the burst store's `keep_days`)
+- Modify: `crates/zeta-core/src/lib.rs`, `crates/zeta-core/src/stage.rs` (`StageContext.artefacts: Option<Arc<ArtefactStore>>`, beside `packets` at line 108), `crates/zeta-core/src/node/mod.rs` (the open, beside the packet store's near line 2188), `crates/zeta/src/cli.rs` (`--artefacts-keep-bytes`), `crates/zeta/src/node_setup.rs`
+- Modify: `crates/zeta-core/src/modes/row.rs` (`ProgramBlock.artefacts { patterns, settle_ms, max_bytes }` and its validation), `handler_file.rs` (`EntryFields`, `validate_entry` line 266)
+- Test: unit tests in `artefacts.rs`; `crates/zeta-core/tests/modes.rs`
 
 **Interfaces:**
-- Produces: `ArtefactRecord { id, job, mode, handler, time, center_hz, file, media_type, bytes, access }`. Media types by extension: `png`, `jpg`/`jpeg`, `json`, `cbor`; any other extension is not stored.
-- The stage hands a settled file to the store through a sink trait `zeta-ext` defines and `zeta-core` implements, as the packet path does; `zeta-ext` does not depend on the store.
-- Each stored file makes one event on the job with `artefact` (the id) and `file`; when a program's own line names a file under `$out_dir` (a `file` field), that event waits for the store and carries the id instead. Both are envelope keys.
-- A restricted row's block may not declare `artefacts` (row validation), so no such file is stored.
+- `ArtefactRecord { id, job, mode, handler, time, center_hz, file, media_type, bytes, access }`. Media types by extension: `png`, `jpg`/`jpeg`, `json`, `cbor`; any other extension is refused by the store.
+- `ArtefactStore::add(meta, path) -> Result<ArtefactRecord, ArtefactError>` moves the file in (a rename; a copy and remove across file systems). The store lives in `zeta-core`; the stage in `zeta-ext` reaches it through `StageContext`. There is no trait in `zeta-ext` for core to implement.
+- **Restricted rows, both ways a block is declared.** A row with `access: restricted` may not declare `artefacts` in its own program block (`validate_program`), and a handler entry for such a row may not either (`validate_entry`: the entry is checked against its row, which is where a `decoder: null` row's program is declared). The store also refuses an `add` whose `access` is restricted, so a later path cannot store one by mistake.
+- Defaults the spec leaves to the builder: a 1 GiB budget, `settle_ms` 2000, `max_bytes` 64 MiB. Write them in `docs/reference/state-directory.md`.
 
-- [ ] **Step 1:** Failing store tests: add, list, delete; the budget evicts the oldest; `keep_days` evicts; the read-only open refuses writes; an index entry whose file is gone is dropped at open.
-- [ ] **Step 2:** Failing sweep tests with `fake_artefacts.py` (it writes a PNG slowly, a link, a `.txt`, an oversized file, then names the PNG on a line and exits): the PNG is stored only after it settles, the event carries the id, the others are not stored and are noted once in the job's context, and a file written just before exit is taken by the last sweep. A second test kills the program and still finds the settled file.
-- [ ] **Step 3:** Implement. Decide and write down the defaults the spec leaves: the budget, `settle_ms` and `max_bytes` (suggested: 1 GiB, 2000 ms, 64 MiB).
-- [ ] **Step 4:** Run; expect PASS. Commit (`Artefacts: a store for the files a program writes`).
+- [ ] **Step 1:** Failing store tests: add, list, delete; the budget evicts the oldest; `keep_days` evicts; the read-only open refuses writes; an index entry whose file is gone is dropped at open; a restricted `add` is refused; an unknown extension is refused.
+- [ ] **Step 2:** Failing validation tests: a restricted row with `artefacts` is refused; **a handler entry with `artefacts` for a restricted `decoder: null` row is refused**; an open row's and its handler's are accepted; a pattern with `/` or `..` is refused.
+- [ ] **Step 3:** Implement; run; expect PASS. Commit (`Artefacts: a store for the files a program writes`).
 
-### Task 11: `artefacts_list`, `artefacts_delete` and the output kind
+### Task 16: The sweep in the runner
+
+Proof: (a).
+
+**Files:**
+- Create: `crates/zeta-ext/src/external/artefacts.rs`
+- Modify: `crates/zeta-ext/src/external.rs` (`run_row`; the event path at `summary::envelope`)
+- Test: `crates/zeta-ext/tests/external.rs` with a new fake `fake_artefacts.py`; `crates/zeta-core/tests/jobs.rs`
+
+**Interfaces:**
+- A sweep every `settle_ms / 2` looks at `<run>/out` for regular files matching `patterns`. A file unchanged (size and mtime) for `settle_ms` is handed to the store. Symbolic links, directories, names outside the patterns and files over `max_bytes` are never moved; each kind is noted once in the job's context (`external.artefacts.skipped`).
+- **The event.** Each stored file makes one event with `artefact` (the id) and `file`, both envelope keys. When a program's own line has a `file` field naming a file under `$out_dir`, that line is the event: it is held until the file is stored and then published with the id.
+  - *Line first, file settles after:* the line waits, at most `settle_ms` plus one sweep past the file's last change.
+  - *File stored first, line after:* the stored file's own event is held for one settle time to see whether a line claims it; if one does, the line is published with the id and no second event is made.
+  - *A named file that never appears, is refused by the store, or is over the cap:* the line is published after the bound with `artefact: null` and `artefact_error` saying which, and the job goes on.
+- **The end of a run.** On the program's exit, on a kill, and on the run's cancel, one last sweep takes every matching file whatever its age, publishes what is held, and only then is the run directory dropped. A cancel during the settle interval therefore still stores the file. The last sweep is bounded (2 s) so it fits inside the node's stop bound (`node/launch.rs`, `STOP_BOUND`); a file it cannot store in time is noted, not waited for.
+
+- [ ] **Step 1:** Failing tests with `fake_artefacts.py` (its mode argument picks the order):
+  - a PNG written slowly is stored only after it settles, and its event carries the id;
+  - a link, a `.txt` and an oversized file are not stored and are noted once each;
+  - **line first, then the file** → one event, with the id;
+  - **file first, then the line a second later** → one event, the line's, with the id;
+  - a line naming a file that never appears → the line with `artefact: null` and the error;
+  - the program is killed → the settled file is stored;
+  - **the job is stopped 500 ms after the file is written, inside the settle time** → the file is stored and listed (poll `artefacts_list`).
+- [ ] **Step 2:** Implement; run; expect PASS. Commit (`External: files a program writes are swept into the artefact store`).
+
+### Task 17: `artefacts_list`, `artefacts_delete` and the output kind
+
+Proof: (a). Question 12 decides the delete's allowance; the plan's form (below) lands unless answered otherwise.
 
 **Files:**
 - Modify: `crates/zeta-core/src/ops.rs` (`Op::ArtefactsList {}`, `Op::ArtefactsDelete { artefact }` beside `PacketsList` line 757; the names near 4995; `Op::read_only()` near 5041; the dispatch near 7215)
 - Modify: `crates/zeta-core/src/types.rs` (`StreamKind::Artefact`, wire name `artefact`), `crates/zeta-core/src/modes/row.rs` (`outputs()`, line 814), `crates/zeta-core/src/modes/policy.rs` (`kind_name`, line 252)
-- Modify: `crates/zeta-agent/src/agent.rs` (line 70: `artefacts_delete` joins the `delete_captures` allowance), `crates/zeta/src/cli.rs` (`zeta artefacts list|delete`), `crates/zeta/src/operating_guide.rs`
+- Modify: `crates/zeta-agent/src/agent.rs` (line 70: `artefacts_delete` joins the `delete_captures` allowance), `crates/zeta/src/cli.rs` (`zeta artefacts list|delete`), `crates/zeta/src/main.rs`, `crates/zeta/src/operating_guide.rs`
 - Modify the pinned counts, 64 to 66: `crates/zeta/tests/operating_guide.rs:24`, `crates/zeta-core/tests/ops.rs:574`; the guide needle test at `operating_guide.rs:278`
-- Test: `crates/zeta-core/tests/ops.rs`, `crates/zeta-core/tests/capture_ops.rs`' neighbour for the new ops, `crates/zeta-agent/tests/agent.rs` (near line 1032), `crates/zeta-core/tests/choice_policy.rs`
+- Test: `crates/zeta-core/tests/ops.rs`, `crates/zeta-core/tests/capture_ops.rs`' neighbour, `crates/zeta-agent/tests/agent.rs` (near line 1032), `crates/zeta-core/tests/choice_policy.rs`
 
 - [ ] **Step 1:** Failing tests: the two ops list and delete; a delete of an unknown id is `not_found`; a one-shot command against a served state directory lists and cannot delete; the agent's delete needs the allowance; a start with `needs: ["artefact"]` passes over a handler without it and names it (`outputs no artefact`); a named handler without it is refused.
 - [ ] **Step 2:** Implement; bump the counts; regenerate the guides.
 - [ ] **Step 3:** Run the listed tests; expect PASS. Commit (`Artefacts: list and delete operations, and artefact as an output kind`).
 
-### Task 12: `GET /artefacts/<id>.<ext>`
+### Task 18: `GET /artefacts/<id>.<ext>`
+
+Proof: (a).
 
 **Files:**
 - Create: `crates/zeta-ws/src/artefacts.rs`; modify `crates/zeta-ws/src/http.rs` (the route, beside `/captures/{file}` at line 374)
-- Modify: `crates/zeta-mcp` and `crates/zeta-client` only where they list routes or tools by hand
 - Test: the `zeta-ws` test file that covers `/captures`
 
 - [ ] **Step 1:** Failing tests: a stored PNG is served with `image/png` and its length; the bearer is required as for `/captures`; an unknown id, a wrong extension, `..`, an encoded slash and a record marked restricted (written by hand into the index) are each 404.
 - [ ] **Step 2:** Implement, resolving from the record only. Run; expect PASS. Commit.
 
-### Task 13: The page
+### Task 19: The page
+
+Proof: (a).
 
 **Files:**
 - Modify: `crates/zeta-ui/web/explore.js` (rows `tr.artefact[data-id]` beside `tr.packet-capture`, the `artefacts_list` poll, the Blob download and the delete, as packet files have), `crates/zeta-ui/web/app.js` (the delete tools near line 1210), the job pane's module (its newest picture), the stylesheet
@@ -279,15 +427,35 @@ Spec: mechanism 6; Part B (`sstv_decode`, `wefax_decode`).
 - [ ] **Step 2:** Implement. A thumbnail is the picture fetched with the bearer into a Blob URL, revoked when the row leaves.
 - [ ] **Step 3:** Run both plus `scenario_packet_capture`; expect PASS. Commit.
 
-### Task 14: `intercept-rx` 0.2.0, `sstv_decode` and `wefax_decode`
+### Task 20: A completion condition for a row's test
 
-**Files:** as Task 9, plus `modes/sstv_decode.json`, `modes/wefax_decode.json`, `modes/fixtures/make-sstv-test.py`, `modes/fixtures/make-wefax-test.py`
+Proof: (a). `modes check` takes the first event of the row's protocol and waits at most 30 s; a picture row's first events are a start and progress, and its picture takes longer.
 
-- [ ] **Step 1:** In `intercept-rx`: `--mode sstv` and `--mode wefax` with `--out-dir`. Each prints a start line, progress lines at most once a second, and a final line naming the PNG (`file`). WeFax is driven through the decoder's line code and takes `--ioc 576|288` and `--lpm 120|60`. `--version` prints 0.2.0.
-- [ ] **Step 2:** The fixture scripts encode a small test card (Robot 36 for SSTV; a short WeFax page with its start and phasing tones). A fixture over about 1 MB goes under `$ZETA_FIXTURES_DIR`.
-- [ ] **Step 3:** The rows, `"decoder": null`, open: `sstv_decode` with option `demod` (`nbfm`, `usb`, `lsb`; audio 48000) and `wefax_decode` (`usb`, audio 22050, options `ioc` and `lpm`). Both declare `artefacts` for `*.png` and pass `--out-dir $out_dir`.
-- [ ] **Step 4:** `handlers/intercept.json` gains the two modes and its `min` moves to `0.2.0`. `modes check` on both: the check's `expect` reads the final event's `artefact` as present.
-- [ ] **Step 5:** Docs (the how-to started in Task 9, `CHANGELOG.md`, `UAT.md`, `TODO.md`), regeneration, `scripts/gates.sh --ui artefacts_are_listed_and_downloaded,a_jobs_pane_shows_its_newest_picture,packet_capture`. Commit.
+**Files:**
+- Modify: `crates/zeta-core/src/modes/row.rs` (`RowTest`, line 1157), `crates/zeta/src/modes_check.rs` (`TAIL_MAX_MS` line 41, `run_test`, `first_event`, `compare` line 721)
+- Test: the `tests` module of `modes_check.rs`
+
+**Interfaces:**
+- `RowTest.until: Option<{ "present": ["<field>", ...] }>`. With it, the checker skips events of the row's protocol until one has every listed field non-null, and compares that one with `expect`. Without it, today's behaviour, to the byte.
+- `expect` gains a matcher beside `near`: `{"present": true}` for a field whose value the test cannot know (an artefact id).
+- With `until`, `within_ms` may be up to 300 000; without it the 30 s cap stays. On a timeout the failure names the last event seen and the fields it lacked.
+- With `until.present` naming `artefact`, the checker also reads the stored file from its scratch node before removing it: the record exists in `artefacts_list`, its bytes are non-empty, and its media type matches its extension. A failure of any is the row's failure.
+
+- [ ] **Step 1:** Failing tests on a test row running `fake_artefacts.py`: a start line, three progress lines, then the final line → `ok`, compared against the final line; the same with the PNG never written → `fail`, naming `artefact`; a row without `until` behaves as before (an existing test, unchanged).
+- [ ] **Step 2:** Implement; run; expect PASS. Commit (`Modes: a row's test may wait for a completing event`).
+
+### Task 21: `intercept-rx` 0.2.0, `sstv_decode` and `wefax_decode`
+
+Proof: (b). **Blocked on open question 15** (the version floor) for the handler file; on question 3 for SSTV's `demod` option; on question 6 for both rows' `access`.
+
+**Files:** the `intercept-rx` repository (`sstv.py`, `wefax.py`, two generators); here `modes/sstv_decode.json`, `modes/wefax_decode.json`, `modes/fixtures/make-sstv-test.py`, `modes/fixtures/make-wefax-test.py`, the handler file question 15 names
+
+- [ ] **Step 1:** In `intercept-rx`: `--mode sstv` and `--mode wefax` with `--out-dir`. Each prints a start line, progress lines at most once a second, and a final line naming the PNG (`file`). WeFax is driven through the decoder's line code and takes `--ioc 576|288` and `--lpm 120|60`. The wrapper's own tests decode generated audio (Robot 36; a short WeFax page with its start and phasing tones) and compare the picture's size and a few pixels. `--version` prints 0.2.0.
+- [ ] **Step 2:** The fixture scripts modulate that audio onto IQ. A fixture over about 1 MB goes under `$ZETA_FIXTURES_DIR`; a Robot 36 frame is 36 s of audio, so keep its IQ rate low.
+- [ ] **Step 3:** The rows, `"decoder": null`: `sstv_decode` (audio 48000; option `demod` of `nbfm`, `usb`, `lsb`) and `wefax_decode` (`usb`, audio 22050, options `ioc` and `lpm`). Both declare `artefacts` for `*.png`, pass `--out-dir $out_dir`, and give their test `until: {"present": ["artefact"]}` with a `within_ms` that covers the fixture.
+- [ ] **Step 4:** The handler entries, in the file and with the floor question 15 settles. Whatever the answer, **DSC and Morse must still read `ok` on `intercept-rx` 0.1.0** after this task, or the changelog and the how-to say plainly that 0.2.0 is now required for all four; that choice is the operator's.
+- [ ] **Step 5:** (b): `modes check sstv_decode --strict` and `modes check wefax_decode --strict` read `ok`; with Task 20 that includes the stored picture's bytes.
+- [ ] **Step 6:** Docs (the how-to from Task 14, `CHANGELOG.md`, `UAT.md`, `TODO.md`), regeneration, `scripts/gates.sh --ui artefacts_are_listed_and_downloaded,a_jobs_pane_shows_its_newest_picture,packet_capture`. Commit.
 
 ---
 
@@ -295,19 +463,42 @@ Spec: mechanism 6; Part B (`sstv_decode`, `wefax_decode`).
 
 Spec: mechanism 4; Part B (`ism_decode`, `meters_decode`). The ISM draft is `docs/superpowers/specs/2026-11-04-ism-remotes-design.md`; this spec replaces it.
 
-### Task 15: `input.gain`
+### Task 22: `input.gain`
+
+Proof: (a).
 
 **Files:**
-- Modify: `crates/zeta-core/src/modes/row.rs` (`ProgramInput`, line 917), `crates/zeta-ext/src/external.rs` (`Converter`, lines 1508 to 1572)
+- Modify: `crates/zeta-core/src/modes/row.rs` (`ProgramInput`, line 931), `crates/zeta-ext/src/external.rs` (`Converter`, lines 1508 to 1572)
 - Test: unit tests beside `Converter`; `crates/zeta-ext/tests/external.rs`
 
 **Interfaces:**
-- Produces: `input.gain`: `{"agc": {"target_dbfs", "attack_ms", "release_ms"}}` or `{"db": N}`, applied before the conversion to any sample format, IQ or audio. The job's context gains `external.gain` with the gain in force in dB and a count of clipped samples, updated at most once a second.
+- `input.gain`: `{"db": N}`, or `{"agc": {"target_dbfs", "attack_ms", "release_ms"}}`. It multiplies the samples before the conversion to any format, IQ or audio.
+- **The AGC, precisely.** The level is the mean power of each input block, in dBFS (0 dBFS is a full-scale sine). The gain in dB moves toward `target_dbfs - level` as a one-pole filter. `attack_ms` is its time constant (63 % of a step) when the gain must fall, that is, when the level rose; `release_ms` when the gain must rise. The gain is held within -20 to +80 dB. On silence (a level under -120 dBFS) the gain is frozen where it is, so noise is not raised to the target and the first signal after a gap is not met at the ceiling.
+- **Clipping, for every format.** A sample clips when, after the gain, a component's magnitude is over 1.0. For `cu8`, `cs8`, `cs16` and `s16` that is the point where the conversion clamps. `cf32` and `f32` are written unclamped, as today, and are counted by the same rule: over 1.0 is over the full scale the program was told to expect.
+- The job's context gains `external.gain`: `db` (the gain in force), `clipped` (samples since the start) and `level_dbfs`, updated at most once a second.
+- With no `gain`, the output bytes are today's.
 
-- [ ] **Step 1:** Failing unit tests: a fixed gain scales and clips; the AGC brings a tone at -60 dBFS to within 1 dB of its target inside five attack times and releases after the tone ends; with no `gain` the output bytes are those of today (a golden test on each format).
-- [ ] **Step 2:** Implement; run; expect PASS. Commit (`External: a gain block before a program's sample conversion`).
+- [ ] **Step 1:** Failing unit tests: a fixed gain scales, and clips are counted for `cs16` and for `cf32` (which is not clamped); with no `gain` a golden test per format is unchanged.
+- [ ] **Step 2:** Failing AGC tests on synthesised blocks: **a level step up** of 30 dB is within 1 dB of the target after five attack times and not before one; **a step down** of 30 dB after five release times; **silence** for ten release times leaves the gain where it was, within 0.1 dB; the bounds hold on a tone at -150 dBFS and at +10 dBFS.
+- [ ] **Step 3:** Implement; run; expect PASS. Commit (`External: a gain block before a program's sample conversion`).
 
-### Task 16: IQ served as rtl_tcp
+### Task 23: A joined field path
+
+Proof: (a). `Subject.key` names one event field, and the ISM subject is a model and an id.
+
+**Files:**
+- Modify: `crates/zeta-core/src/modes/row.rs` (`FieldPath`, near line 992), the field mapping in `crates/zeta-ext/src/external.rs`
+- Test: `crates/zeta-core/tests/modes.rs`, unit tests beside the mapping
+
+**Interfaces:**
+- `FieldPath::Joined { join: [<pointer>, ...], sep: "<text>" }`: each pointer's value as text (a number without a trailing `.0`), joined with `sep`. A missing or null part is left out; with every part missing the field is null, and so the event has no subject. General: any program whose identity is split over fields.
+
+- [ ] **Step 1:** Failing tests: two parts join; **two models that share an id give two keys** (`Acme-TH:17` and `Other-Rain:17`); a missing id gives the model alone; both missing gives null; a numeric id of `17.0` reads `17`.
+- [ ] **Step 2:** Implement; run; expect PASS. Commit (`Modes: a field built by joining several of a program's fields`).
+
+### Task 24: IQ served as rtl_tcp
+
+Proof: (a) here; the bridge's (b) is Task 26's. Question 11 decides whether loopback is enough before the bridge is deployed on a host with other users; the mechanism lands either way.
 
 **Files:**
 - Create: `crates/zeta-ext/src/external/rtl_tcp.rs`
@@ -315,24 +506,49 @@ Spec: mechanism 4; Part B (`ism_decode`, `meters_decode`). The ISM draft is `doc
 - Test: unit tests in `rtl_tcp.rs`; `crates/zeta-ext/tests/external.rs` with a new fake `fake_rtl_client.py`
 
 **Interfaces:**
-- Produces: `input.via: "rtl_tcp"`, valid only with `stream: iq` and `format: cu8`. The node listens on a free loopback port (`$iq_port`) before the program starts, sends the 12-byte greeting (`RTL0`, a tuner type, a gain count), then `cu8` IQ at `input.rate_hz`. One client. The listener closes with the job.
-- A set-frequency or set-rate command that differs from the job's is logged once per kind and noted in the job's context (`external.rtl_tcp.ignored`); every other command is read and dropped.
-- A program that has not connected within the bound (10 s) fails the job with `the program never connected to its IQ port`.
+- `input.via: "rtl_tcp"`, valid only with `stream: iq` and `format: cu8`. The node listens on a free loopback port (`$iq_port`) before the program starts, sends the 12-byte greeting (`RTL0`, a tuner type, a gain count), then `cu8` IQ. One client. The listener closes with the job.
+- **Three rates, each recorded.** The job's context holds `external.rtl_tcp`: `leased_hz` (the band the lease gave the job), `delivered_hz` (the rate the bridge writes, which is `input.rate_hz`, resampled from the band as any program input is) and `requested_hz` with `requested_center_hz` (the client's last set-rate and set-frequency commands, null until sent). A request that differs from what is delivered is logged once per kind and listed under `ignored`; every other command is read and dropped.
+- A program that has not connected within 10 s fails the job with `the program never connected to its IQ port`.
+- **Back-pressure.** A client that stops reading must not stall the job's input: the bridge writes with a bounded queue (1 s of samples), drops the oldest beyond it and counts the drops in the context, as a slow program on a pipe is handled today (follow the existing writer's rule; if it blocks instead, block here too and say so in the doc comment).
 
-- [ ] **Step 1:** Failing tests: the greeting's bytes; the fake client receives a known ramp; its retune is ignored and noted once; a second client is refused; no client fails the job with the reason; a client that disconnects ends the job as a program exit does.
-- [ ] **Step 2:** Implement; run; expect PASS. Commit (`External: a job's band served to a program as rtl_tcp`).
+- [ ] **Step 1:** Failing tests: the greeting's bytes; the fake client receives a known ramp at `delivered_hz`; its retune and its rate command are ignored, each noted once, and the context shows all three rates; a second client is refused; no client fails the job with the reason; a client that disconnects ends the job as a program exit does.
+- [ ] **Step 2:** Failing cancel tests: **a stop before the client connects** ends the job within the stop bound and closes the port; **a stop while the client is connected and has stopped reading** does the same (the fake sleeps after the greeting).
+- [ ] **Step 3:** Implement; run; expect PASS. Commit (`External: a job's band served to a program as rtl_tcp`).
 
-### Task 17: `ism_decode` and `meters_decode`
+### Task 25: A program that ends its own run
+
+Proof: (a). Placed here because rtl_433 (`-T`) and rtlamr (`-duration`) are its first users; SatDump's `--timeout` is the third. Today exit 0 while the input is open fails the job (`external.rs:703`), and recovery relaunches a failed job.
+
+**Files:**
+- Modify: `docs/examples/option-check/` (Task 14's row gains `ends: true` and an option `stop_after_s`, 0 to 3600, default 0 for no limit, so the mechanism can be checked on a live node)
+- Modify: `crates/zeta-core/src/modes/row.rs` (`ProgramBlock.ends: bool`, default false), `crates/zeta-ext/src/external.rs` (the exit arm near line 703), `crates/zeta-core/src/node/launch.rs` (how a run's end becomes the record's state, near line 1608)
+- Test: `crates/zeta-ext/tests/external.rs`, `crates/zeta-core/tests/jobs.rs`, `resume.rs`, `recover.rs`
+
+**Interfaces:**
+- With `"ends": true`, the program's exit 0 while its input is open is the run's normal end: output is drained, the last artefact sweep runs, the job's record becomes `stopped` with context `ended: "the program finished"`, and its lease is released. A `stopped` record is not resumed and not recovered.
+- Without `ends`, or on a non-zero exit, nothing changes: the job fails with the exit text.
+- No new job state and no new operation. A row offers the limit as an option it passes to its program (`$opt.timeout_s`).
+
+- [ ] **Step 1:** Failing tests with a fake that exits 0 after 1 s:
+  - with `ends`: the record is `stopped` with the note; `source_list` shows the lease gone (poll); a file it wrote is in `artefacts_list`; after a node restart the job is not running and not relaunched; after a source fault and return it is not recovered;
+  - **without `ends`: the job is `failed`**, as today;
+  - **with `ends` and exit 3: `failed`**, with the exit text.
+- [ ] **Step 2:** Implement; run; expect PASS. Commit (`External: a program may end its own run`).
+
+### Task 26: `ism_decode` and `meters_decode`
+
+Proof: (b) for both, and the meter row is **blocked on its real bridge check** (Step 3).
 
 **Files:**
 - Create: `modes/ism_decode.json`, `modes/meters_decode.json`, `modes/fixtures/make-ism-test.py`, `modes/fixtures/make-meters-test.py`
 - Test: `crates/zeta-core/tests/modes.rs`; hermetic line tests with `fake_lines.py` and `fake_rtl_client.py`
 
-- [ ] **Step 1:** Find by running each program: rtl_433's arguments for IQ on stdin and the formats it takes (`-r` with a format prefix; prefer `cs16`), and rtlamr's against the bridge. Write them in the commit message.
-- [ ] **Step 2:** `ism_decode`: rtl_433 as the row's own decoder, `-F json -M level`, `input.gain` the draft's AGC, centres 315, 433.92, 868 and 915 MHz, subject keyed by model and id, `access: restricted`. Its `test` is `synth` if `zeta_dsp::synth` can key a simple OOK sensor frame that rtl_433 decodes; else a fixture from the script.
-- [ ] **Step 3:** `meters_decode`: `rtlamr -server=127.0.0.1:$iq_port -format=json -centerfreq=$center_hz` with option `msgtype`, `via: rtl_tcp`, `access: restricted`. (The spec's `$port` here is the bridge's `$iq_port`.) Its fixture is synthesised by the script with a made-up meter id.
-- [ ] **Step 4:** `modes check` on both with the programs installed. Mark the ISM draft superseded in its first line, pointing at the spec.
-- [ ] **Step 5:** Docs (a how-to `docs/how-to/decode-ism-sensors.md`, licensing table, `CHANGELOG.md`, `UAT.md`, `TODO.md`: the rtl_433 line of "Bug: the bits chain..." and the "spec draft" line point here), regeneration, gates. Commit.
+- [ ] **Step 1:** Find by running rtl_433: its arguments for IQ on stdin and the formats it takes (`-r` with a format prefix; prefer `cs16`). Write them in the commit message.
+- [ ] **Step 2:** `ism_decode`: rtl_433 as the row's own decoder, `-F json -M level`, `input.gain` the draft's AGC, centres 315, 433.92, 868 and 915 MHz, `access: restricted`. The subject key is a field `device`, mapped with Task 23's joined path from `/model` and `/id`. Its `test` is `synth` if `zeta_dsp::synth` can key a simple OOK sensor frame that rtl_433 decodes, else a fixture from the script (a made-up id). (a): two recorded-form lines of different models with one id give two subjects. (b): `modes check ism_decode --strict` reads `ok`.
+- [ ] **Step 3: The bridge with the real rtlamr, before the row is written.** Generate a meter message as IQ with the script (a made-up meter id; rtlamr's own test vectors if it ships any). Run rtlamr against the bridge on a scratch node and **record three numbers: the rate rtlamr requests, the band the job leased, and the rate the bridge delivered.** rtlamr derives its symbol timing from the rate it believes it has; if it asks for a rate the row does not deliver, it will not decode. Set the row's `input.rate_hz` and band to what rtlamr asks for (or pass the delivered rate in its arguments if it takes one), and decode the generated fixture through exactly that combination. If no combination decodes, the row is **unverified** and does not land; report.
+- [ ] **Step 4:** `meters_decode`: `rtlamr -server=127.0.0.1:$iq_port -format=json -centerfreq=$center_hz` with option `msgtype`, `via: rtl_tcp`, `access: restricted`. (b): `modes check meters_decode --strict` reads `ok`, and the commit records Step 3's three numbers.
+- [ ] **Step 5:** A gain comparison for the docs, on one input: the ISM fixture scaled by -20, -40 and -60 dB, decoded with the row's AGC and with `gain` removed (a copy of the row in a scratch `--modes-dir`). Write the table in the how-to.
+- [ ] **Step 6:** Mark the ISM draft superseded in its first line, pointing at the spec. Docs (a how-to `docs/how-to/decode-ism-sensors.md`, the licensing table, `handlers/README.md` for `gain`, `rtl_tcp`, `ends` and the joined path, `CHANGELOG.md`, `UAT.md`, `TODO.md`), regeneration, gates. Commit.
 
 ---
 
@@ -340,7 +556,19 @@ Spec: mechanism 4; Part B (`ism_decode`, `meters_decode`). The ISM draft is `doc
 
 Spec: mechanism 5; Part B (`lrpt_decode`, `apt_decode`); TODO.md "Feature: SatDump as an external decoder".
 
-### Task 18: The status poll, and a run's time limit
+### Task 27: The SatDump trial run
+
+Not code for main. It comes first: the status poll's fields, the file patterns and the rows' arguments are all guesses until SatDump 1.2.2 has been run. If SatDump cannot be installed on the build host, the status poll (Task 28) still lands on its fake, and both rows are **deferred**.
+
+- [ ] **Step 1: Input.** Does `satdump live <pipeline> <dir> --source file --file_path /dev/stdin --samplerate N --frequency F --baseband_format <fmt>` read a pipe in real time? If not, `--source rtltcp` against Task 24's bridge. Record the formats it takes.
+- [ ] **Step 2: The timeout and the exit.** With `--timeout N`: does it stop reading and exit by itself, with what exit status, how long after N, and are its products complete before it exits? This decides whether `ends: true` (Task 25) fits as it is.
+- [ ] **Step 3: The status response.** With `--http_server`: the address it binds (loopback or all), the path, and one real response body, saved for Task 28's fake. Name the fields for lock, BER or SNR, and frame counts. Does it answer in 1.2.2 at all?
+- [ ] **Step 4: The product directory.** The layout under the output directory for `meteor_m2-x_lrpt` and `noaa_apt`: are the pictures at the top or in subdirectories, what are `dataset.json` and `product.cbor` called, and are files rewritten in place while it runs? This decides whether `artefacts.patterns` needs a subdirectory form (today's rule refuses `/`).
+- [ ] **Step 5:** Write the findings in `TODO.md`'s SatDump section and in the commit. If a finding breaks a mechanism as built (patterns, `ends`, the poll's shape), **stop and report** before Task 28.
+
+### Task 28: The status poll
+
+Proof: (a), against the response saved in Task 27.
 
 **Files:**
 - Create: `crates/zeta-ext/src/external/status.rs`
@@ -348,107 +576,151 @@ Spec: mechanism 5; Part B (`lrpt_decode`, `apt_decode`); TODO.md "Feature: SatDu
 - Test: `crates/zeta-ext/tests/external.rs` with a new fake `fake_status.py`
 
 **Interfaces:**
-- Produces: the node polls `http://127.0.0.1:$status_port<path>` every `interval_ms` (least 500), maps the JSON through `fields` (the `FieldPath` forms `output.fields` takes) into the job's context under `external.status`, and makes one event when a field named in `status.events` changes value. A failed poll is noted once and retried; it never fails the job. No redirect is followed and the body is capped (64 KiB).
-- A run's time limit is not a new mechanism: a row passes `$opt.timeout_s` to its program, and the program's exit ends the job as any exit does. Check what state such a job is left in and whether it resumes at a restart; a job that ended by its own limit must not be relaunched. If it is, add a `done` reason to the record here and test it in `crates/zeta-core/tests/resume.rs`.
+- The node polls `http://127.0.0.1:$status_port<path>` every `interval_ms` (least 500), maps the JSON through `fields` (the `FieldPath` forms `output.fields` takes) into the job's context under `external.status`, and makes one event when a field named in `status.events` changes value.
+- **Every request is bounded:** 2 s to connect and 2 s for the whole response, whichever the server does. No redirect is followed. The body is capped at 64 KiB. One request at a time: a poll still running when the next is due is not doubled.
+- A failed poll (refused, timed out, not JSON, a non-200 status) is noted once per kind of failure and retried at the next interval; it never fails the job. The poll ends with the job.
 
-- [ ] **Step 1:** Failing tests: `fake_status.py` serves a JSON object whose `lock` flips after 1 s; the context shows the fields, one event marks the flip, a 500 answer is noted once, and a server that never binds leaves the job running.
+- [ ] **Step 1:** Failing tests with `fake_status.py`: it serves Task 27's saved body with `lock` flipping after 1 s → the context shows the fields and one event marks the flip; a 500 answer is noted once; a server that never binds leaves the job running; **a server that accepts the connection and never answers** → the poll times out in 2 s, is noted once, the job runs on, and a stop ends within the stop bound; a 1 MB body is cut off and noted.
 - [ ] **Step 2:** Implement; run; expect PASS. Commit (`External: a program's status port polled into the job's context`).
 
-### Task 19: `lrpt_decode` and `apt_decode`
+### Task 29: `lrpt_decode` and `apt_decode`
+
+Proof: (b) on a recording, or unverified. Question 10 decides whether `apt_decode` is built at all.
 
 **Files:**
 - Create: `modes/lrpt_decode.json`, `modes/apt_decode.json`, a script `modes/fixtures/fetch-satdump-fixtures.sh` for `$ZETA_FIXTURES_DIR`
 - Test: `crates/zeta-core/tests/modes.rs`; a hermetic test with `fake_status.py` and `fake_artefacts.py` standing in for SatDump
 
-- [ ] **Step 1:** Find by running SatDump 1.2.2: whether `satdump live <pipeline> $out_dir --source file --file_path /dev/stdin --samplerate $rate_hz --frequency $center_hz --baseband_format <fmt>` reads a pipe in real time; if not, `--source rtltcp` against the bridge; what it prints; whether `--http_server` answers on `GET /api`. Write the findings in the commit message.
-- [ ] **Step 2:** `lrpt_decode`: pipeline `meteor_m2-x_lrpt` with option `pipeline` (the 80k one), 137.9 MHz, option `timeout_s`, `status` for lock, BER and frames, `artefacts` for `*.png`, `dataset.json` and `product.cbor`, a `version` block pinning 1.2.x. `apt_decode`: pipeline `noaa_apt`, the same shape.
-- [ ] **Step 3:** Fixtures: recordings of public weather-satellite downlinks, too large for git. The script fetches or makes them; the rows' tests print a skip line without them. `apt_decode` is also proved by `capture_decode` on a recording (UAT 56.5.3), since nothing transmits APT now.
+- [ ] **Step 1:** `lrpt_decode` from Task 27's findings: pipeline `meteor_m2-x_lrpt` with option `pipeline` (the 80k one), 137.9 MHz, option `timeout_s`, `ends: true`, `status` for lock, BER and frames, `artefacts` for the pictures, `dataset.json` and `product.cbor`, a `version` block pinning 1.2.x. `apt_decode`: pipeline `noaa_apt`, the same shape.
+- [ ] **Step 2:** (a), the timed run, with the fakes: **the fake exits 0 at its time limit** → the job is `stopped` with the note, the lease is released, the last files are stored, and after a node restart it is not relaunched. **A separate test: the fake exits 0 two seconds in, long before its limit** → with `ends` this is also a normal end, so the row's event stream must show it: the final context holds the run's length, and the test asserts it is under the limit and that the how-to tells the operator to read it. **An exit with a non-zero status is `failed`.**
+- [ ] **Step 3:** Fixtures: recordings of public weather-satellite downlinks, too large for git; the script fetches or makes them. Each row's test uses `until` (Task 20) on a product file. (b): `modes check lrpt_decode --strict` reads `ok` with the fixture present. Without a fixture the row is **unverified**.
 - [ ] **Step 4:** Docs (a how-to `docs/how-to/receive-weather-satellite-pictures.md`; TODO.md's SatDump section rewritten to what is left: passes, Doppler, the L-band rows, rows generated from SatDump's list), regeneration, gates. Commit.
 
 ---
 
-## Phase 56.6: rows that ride packets, Remote ID, and the mesh spike
+## Phase 56.6: rows that ride packets, and Remote ID
 
-Spec: mechanism 7; Part B (`remote_id_decode`, `meshtastic_decode`); "Left to the builder" (the LoRa spike).
+Spec: mechanism 7; Part B (`remote_id_decode`). This phase ends the plan's built work with the full gates. The mesh work is 56.7 and blocks nothing here.
 
-### Task 20: A `pcap` fixture for a row's test
+### Task 30: `rides.stream: packet`, the `packets` decoder and the attach
 
-**Files:**
-- Modify: `crates/zeta-core/src/modes/row.rs` (`TestSpec`, line 1197: `Pcap { path }`), `crates/zeta/src/modes_check.rs` (`check_row` line 356, `capture()`, `run_test` line 528)
-- Test: the `tests` module of `modes_check.rs`
-
-- [ ] **Step 1:** Failing test: a row with a `packets` decoder and a `pcap` test is checked by feeding the file's packets to the parser, with no source and no parent job; `expect` is compared as for any row.
-- [ ] **Step 2:** Implement. A `pcap` test on any other decoder kind is refused at row validation. Commit.
-
-### Task 21: `rides.stream: packet` and the `packets` decoder
+Proof: (a), with an echo parser. This lands before any pcap fixture work, so the fixtures (Task 31) are fed through the same path a live job uses.
 
 **Files:**
-- Modify: `crates/zeta-core/src/modes/row.rs` (`Rides` line 124, `RideStream`, `validate_rides` line 1794; a decoder kind `packets { parser }`), `crates/zeta-core/src/ops.rs` (`expand_attached` line 2849, `job_attach` near 7620, `packets_attach` 9563 as the model), `crates/zeta-core/src/choice.rs` and `node/choose.rs` only where they read `rides`
-- Create: `crates/zeta-ext/src/packet_riders/mod.rs` (trait `PacketRider { fn push(&mut self, link_type: u32, bytes: &[u8], t: Time) -> Vec<Value> }`) and the stage that reads a job's packet stream and emits the row's events through `summary::envelope`
-- Test: `crates/zeta-core/tests/modes.rs`, `crates/zeta-core/tests/attach.rs`
+- Modify: `crates/zeta-core/src/modes/row.rs` (`Rides` line 124, `RideStream`, `validate_rides` line 1794; a decoder kind `packets { parser }`), `crates/zeta-core/src/ops.rs` (`expand_attached` line 2849, `job_attach` near 7620, the rider attach near 9739, `packets_attach` near 9563 as the model for the checks and the gate)
+- Modify: `crates/zeta-core/src/sets.rs` (`Member`, line 130) per question 17
+- Create: `crates/zeta-ext/src/packet_riders/mod.rs` (trait `PacketRider { fn push(&mut self, link_type: u32, bytes: &[u8], t: Time) -> Vec<Value> }`, a registry by name, and an `echo` parser built only under `test-fake`) and the stage that reads a job's packet stream and emits the row's events through `summary::envelope`
+- Test: `crates/zeta-core/tests/modes.rs`, `crates/zeta-core/tests/attach.rs`, `crates/zeta-core/tests/retune.rs`, `crates/zeta-core/tests/sets.rs`
 
 **Interfaces:**
-- Produces: with `rides.stream: packet`, `rides.with` lists mode ids (each must give packets); the row's decoder is `{"kind": "packets", "parser": "<name>"}`. `job_attach { kind: <row>, job }` on a running job of a listed mode starts it; it holds no lease, starts no parent, and ends with its parent, saying so in its record. A set may start both.
+- With `rides.stream: packet`, `rides.with` lists mode ids; the row's decoder is `{"kind": "packets", "parser": "<name>"}`. Row validation checks only that each listed mode exists. `rides.stream: iq` rows are unchanged, to the byte, in `modes_show`.
+- **The attach checks the running parent, not its mode.** `job_attach { kind: <row>, job }` is refused unless `job` is running, its kind is one of `rides.with`, and **the handler that job runs gives packets**: the job has a packet stream, as `packets_attach` requires. A mode's listed `outputs` are the union over its ready handlers (`modes/policy.rs:166`), so a parent mode that can give packets may be running a handler that gives events only; that is refused with `job <id> runs handler <h>, which gives no packets`.
+- **One rider of a row per parent.** The checks and the launch are under the node's packets gate, as `packets_attach`'s are, so two attaches at once make one rider and the other is refused as a duplicate. A rider and a `packets` capture of one parent may run together.
+- **It follows its parent, as an IQ rider does** (`ops.rs:9739`): it holds no lease, starts no parent, is `stopped` with its parent's stop, and is relaunched under its own id on the parent's new packet stream after a retune or a capture change. If the relaunched parent runs a handler with no packets, the rider fails with the sentence above.
 - A packet rider on a restricted parent is refused as a `packets` job is (`capture_row`, `ops.rs:9842`). The rider's own `access` goes on its events.
-- `rides.stream: iq` rows are unchanged, to the byte, in `modes_show`.
+- A `job_start` of such a row is refused with a sentence naming `job_attach`.
+- **In a set (proposed, question 17):** a third member form, `{"op": "job_attach", "id", "kind", "to": "<member id>"}`, started after the member it names is running. Until question 17 is answered, build no set member; the row is attached by hand.
 
-- [ ] **Step 1:** Failing validation tests: the new forms parse; `with` naming an unknown mode, or one with no packets, is refused; a `packets` decoder without `rides.stream: packet` is refused.
-- [ ] **Step 2:** Failing `attach.rs` tests with a test parser that echoes each packet's length: attach to a running job whose fake program writes pcap; events arrive; the rider ends when the parent stops (poll); attach to a job of another mode is refused; a `job_start` of the row without a parent is refused with a sentence that names `job_attach`.
-- [ ] **Step 3:** Implement; run; expect PASS. Commit (`Modes: a row may ride a job's packets`).
+- [ ] **Step 1:** Failing validation tests: the new forms parse; `with` naming an unknown mode is refused; a `packets` decoder without `rides.stream: packet` is refused, and the reverse.
+- [ ] **Step 2:** Failing `attach.rs` tests with the echo parser (it gives each packet's length and link type), on a test mode with two handler entries, one with `packets` and one without:
+  - attach to a parent running the packets handler → events arrive;
+  - **attach to a parent of a listed mode running the event-only handler → refused**, naming the handler;
+  - attach to a job of another mode → refused;
+  - **two attaches sent at once → one rider, one refusal** (run it in a loop of 50 under `taskset -c 0,1`);
+  - **the parent is stopped → the rider is `stopped`** (poll);
+  - `job_start` of the row → refused, naming `job_attach`.
+- [ ] **Step 3:** Failing `retune.rs` test: **the parent is retuned → the rider is running again under the same id** and its events carry the new centre; packets from before the retune are not replayed.
+- [ ] **Step 4:** Implement; run; expect PASS. If question 17 is answered, the set member and its test in `sets.rs`. Commit (`Modes: a row may ride a job's packets`).
 
-### Task 22: `remote_id_decode`
+### Task 31: A `pcap` test for a packet rider
+
+Proof: (a).
 
 **Files:**
-- Create: `crates/zeta-ext/src/packet_riders/remote_id.rs`, `modes/remote_id_decode.json`, `modes/fixtures/make-remote-id-test.py` and its two pcap files (radiotap + 802.11, link type 127; BLE, link type 251)
-- Test: unit tests in `remote_id.rs`; `modes check remote_id_decode`
+- Modify: `crates/zeta-core/src/modes/row.rs` (`RowTest` line 1157, `TestSpec` line 1197), `crates/zeta/src/modes_check.rs` (`check_row` line 356, `capture()`, `run_test` line 528)
+- Test: the `tests` module of `modes_check.rs`
+
+**Interfaces:**
+- A row has one `test` today, with one `expect`. A packet rider may read several link types with different events, so its `test` is a **list of cases**: `"test": {"kind": "pcap", "cases": [{"path": "<file>", "link_type": 127, "expect": {...}, "within_ms": N}, ...]}`. Each case is a classic pcap or pcapng file; `link_type` must equal the file's own and is refused otherwise, so a case says what it proves. Every case must pass; the row's line is `ok` only then, and a failure names the case's file.
+- **The same path as a live job.** The checker starts a scratch node, runs a small parent job whose program replays the file as the parent's packet stream (the pcap packet parser on a file source of packets), and attaches the row with `job_attach`. The rider stage, the envelope and the attach checks are the ones Task 30 built. Nothing is fed to the parser directly.
+- A `pcap` test on any decoder kind but `packets` is refused at row validation; `synth` and `fixture` on a `packets` row are refused too.
+
+- [ ] **Step 1:** Failing tests on a test row with the echo parser: two cases of two link types both pass → `ok`; the second case's `expect` wrong → `fail` naming its file; a case whose `link_type` is not the file's → refused at validation.
+- [ ] **Step 2:** Implement; run; expect PASS. Commit (`Modes: a packet rider's test is a list of pcap cases`).
+
+### Task 32: `remote_id_decode`
+
+Proof: (b) on its fixtures; the parents' real packets are checked in Step 2. Question 9 touches only its live acceptance; question 6 its `access`.
+
+**Files:**
+- Create: `crates/zeta-ext/src/packet_riders/remote_id.rs`, `modes/remote_id_decode.json`, `modes/fixtures/make-remote-id-test.py` and its pcap files (radiotap + 802.11, link type 127; BLE, link type 251)
+- Test: unit tests in `remote_id.rs`; `modes check remote_id_decode --strict`
 
 - [ ] **Step 1:** Failing parser tests on frames the script builds from ASTM F3411's published layout, with a made-up serial and a position at the demo station: a WiFi beacon's vendor element, a NAN action frame, a BLE legacy advertisement; Basic ID, Location, System and Operator ID; a message pack; a truncated element gives nothing and does not panic.
-- [ ] **Step 2:** Check with `onair-rx` that its Wi-Fi packets include NAN action frames and its BLE packets the advertising data (the row's notes say link type 251 with the PDU). If NAN frames are absent, the row reads beacons and BLE only and says so in its notes.
-- [ ] **Step 3:** The row: `rides` `packet` with `wifi_decode` and `ble_decode`, subject the UAS id, a position for the map, open. Implement the parser; run; expect PASS. Commit.
+- [ ] **Step 2:** The fixtures prove the parser, not that the parents' packets carry what it reads. With `onair-rx`, run `wifi_decode` and `ble_decode` on their own rows' fixtures with a packet capture, and open the packet files: do the Wi-Fi packets include NAN action frames and whole beacons with vendor elements, and the BLE packets the advertising data? Write what was found in the row's `notes`. If NAN frames are absent, the row reads beacons and BLE only and says so. If `onair-rx` is not on the build host, this step is **unverified** and UAT 56.6 carries it.
+- [ ] **Step 3:** The row: `rides` `packet` with `wifi_decode` and `ble_decode`, subject the UAS id, a position for the map; its `test` has one case per link type. Implement the parser. (b): `modes check remote_id_decode --strict` reads `ok`.
+- [ ] **Step 4:** Commit (`Modes: drone Remote ID from Wi-Fi and Bluetooth packets`).
 
-### Task 23: The LoRa spike
-
-- [ ] **Step 1:** Not code for main. Find whether `onair-rx` can hand over raw LoRa frames for a chosen spreading factor, bandwidth and sync word (Meshtastic's presets and sync word differ from LoRaWAN's), as LoRaTap packets. If not, write what a new `onair-rx` mode needs.
-- [ ] **Step 2:** Write the result in `TODO.md` under this plan's entry and **stop for the operator** (open question 8) before Task 24.
-
-### Task 24: `meshtastic_decode` (only if the spike passes)
+### Task 33: Words, the full gates and the live checks
 
 **Files:**
-- Create: `crates/zeta-ext/src/packet_riders/meshtastic.rs`, `modes/meshtastic_decode.json`, `modes/fixtures/make-meshtastic-test.py` and its pcap
-- Modify: whatever the ruling on key storage names (open question 7)
-- Test: unit tests in `meshtastic.rs`; `modes check meshtastic_decode`
-
-- [ ] **Step 1:** Failing parser tests on frames the script builds with the published default key and with a made-up channel key: the header (to, from, id, flags, channel hash); a text payload decoded with the default key; a frame on a channel whose key is not held gives the header only; a wrong key is never reported as text.
-- [ ] **Step 2:** Implement: the row is restricted, rides the LoRa row the spike named, subject the sender's node id. Keys per the ruling; none in `ops.log`, events or context (a test greps the state directory for the key's bytes).
-- [ ] **Step 3:** Commit.
-
-### Task 25: Words, the full gates and the live checks
-
-**Files:**
-- Modify: `docs/how-to/` (a page for Remote ID and mesh), `docs/reference/licensing.md`, `README.md`'s Legal paragraph if the new restricted rows need a word there, `CHANGELOG.md`, `UAT.md`, `TODO.md`
+- Modify: `docs/how-to/` (a page for Remote ID), `docs/reference/licensing.md`, `README.md`'s Legal paragraph if the new restricted rows need a word there, `handlers/README.md` (packet riders, the `pcap` test), `CHANGELOG.md`, `UAT.md`, `TODO.md`
 - Modify: `.github/workflows/ci.yml` (`SMOKE`) only if a smoke scenario was renamed
 
 - [ ] **Step 1:** Regenerate the four generated files; `--check` each.
 - [ ] **Step 2:** `ZETA_FULL_GATES=1 scripts/gates.sh --full` with a private `CARGO_TARGET_DIR`; check for the `ui e2e skipped` line.
 - [ ] **Step 3:** `scripts/public-check.sh`, `scripts/check-doc-links.sh`.
-- [ ] **Step 4:** Run the `UAT.md` checks that need no traffic; leave the others open with what they wait on. Commit.
+- [ ] **Step 4:** `TODO.md` lists every row and handler file of 56.1 to 56.6 as landed, deferred or unverified. Run the `UAT.md` checks that need no traffic; leave the others open with what they wait on. Commit.
+
+---
+
+## Phase 56.7: mesh
+
+Spec: Part B (`meshtastic_decode`); "Left to the builder" (the LoRa spike); ruling 8. Nothing in 56.1 to 56.6 waits on this phase, and it may never land.
+
+### Task 34: The LoRa trial run
+
+- [ ] **Step 1:** Not code for main. Find whether `onair-rx` can hand over raw LoRa frames for a chosen spreading factor, bandwidth and sync word (Meshtastic's presets and sync word differ from LoRaWAN's), as LoRaTap packets (link type 270). If not, write what a new `onair-rx` mode needs.
+- [ ] **Step 2:** Write the result in `TODO.md` under this plan's entry and **stop for the operator** (questions 7 and 8).
+
+### Task 35: `meshtastic_decode` (only if the trial run passes, and questions 7 and 8 are answered)
+
+Proof: (b) on a pcap case.
+
+**Files:**
+- Create: `crates/zeta-ext/src/packet_riders/meshtastic.rs`, `modes/meshtastic_decode.json`, `modes/fixtures/make-meshtastic-test.py` and its pcap
+- Modify: whatever the ruling on key storage names
+- Test: unit tests in `meshtastic.rs`; `modes check meshtastic_decode --strict`
+
+- [ ] **Step 1:** Failing parser tests on frames the script builds with the published default key and with a made-up channel key: the header (to, from, id, flags, channel hash); a text payload decoded with the default key; a frame on a channel whose key is not held gives the header only; a wrong key is never reported as text.
+- [ ] **Step 2:** Implement: the row is restricted, rides the LoRa row the trial run named, subject the sender's node id. Keys per the ruling; none in `ops.log`, events or context (a test greps the scratch state directory for the key's bytes).
+- [ ] **Step 3:** (b), docs, `scripts/gates.sh`, commit.
 
 ---
 
 ## Open questions for the operator
 
-None of these is decided by this plan. Each names the task it blocks.
+None of these is decided by this plan. Each says exactly what it blocks; everything else may proceed.
 
-1. **One plan or six?** The spec says each step "is a plan of its own". This file numbers them 56.1 to 56.6. Should they be plans 56 to 61 instead? (All phases.)
-2. **Which acarsdec lineage** does the field host run, and is a second file for another lineage wanted now? (Task 8.)
-3. **`usb` and `lsb`: a row option or the existing `sideband` field?** `job_start` already has `sideband`, read by `ssb_demod`. The spec uses `$opt.demod` with `usb` and `lsb`. Two ways to say one thing; which should a program row take? (Tasks 7 and 14.)
-4. **AIS-catcher, if it cannot decode one 25 kHz channel:** take the spec's fallback (a handler entry's `band`, an eighth mechanism) or leave AIS-catcher out? (Task 4.)
-5. **`intercept-rx`'s home and licence.** Where is the repository published and under whose account, and when? If intercept's `LICENSE` sentence turns out to restrict copying, does the wrapper go ahead? The DSC telecommand fix "is offered upstream": by whom? (Task 9.)
-6. **Access for rows the spec made open.** Ruling 7 restricts "rows that decode other people's traffic". The spec marks `morse_decode`, `sstv_decode`, `wefax_decode` and `remote_id_decode` open. Amateur Morse and SSTV are other people's transmissions, though meant to be received by anyone. Do those four stay open? An open row is also the only kind whose pictures are stored. (Tasks 9, 14, 22.)
-7. **Mesh keys.** Where does the operator list channel keys (a file in the state directory, a flag naming a file, an operation), and may a key be set over a transport at all? (Task 24.)
-8. **Mesh after the spike.** If `onair-rx` cannot give Meshtastic's frames, is a new `onair-rx` mode in scope, or is `meshtastic_decode` parked? `meshtastic_decode` is restricted, but its parent's packets are not, so a packet file of the parent holds the same frames: is that acceptable until the ACLs exist? (Tasks 23, 24.)
-9. **Remote ID needs OnAir.** `wifi_decode` and `ble_decode` have no decoder but `onair-rx`, so Remote ID works only where it is installed. Acceptable? (Task 22.)
-10. **`apt_decode` with nothing on air.** TODO.md records that NOAA-15, 18 and 19 were decommissioned in 2025. Ruling 3 names NOAA APT; is a row that only ever replays recordings still wanted? (Task 19.)
-11. **The rtl_tcp bridge on loopback.** Any process on the host can connect before the program does and read the job's IQ, including a restricted row's. Is loopback enough, or should the bridge wait only for its own child (a check of the peer's process)? (Task 16.)
-12. **`artefacts_delete` and the agent.** The plan puts it under the `delete_captures` allowance, as `packets_delete` is. Confirm, or name another allowance. (Task 11.)
-13. **The ISM draft's question 5** (a page notice for a known device) is left out by the spec. Does it go to `TODO.md` or is it dropped? (Task 17.)
+1. **One plan or several?** The spec says each step "is a plan of its own". This file numbers them 56.1 to 56.7. Should they be plans 56 to 62 instead? **Gates:** approval of the plan as a whole. It blocks no task's content.
+2. **Which acarsdec lineage** does the field host run, and is a second file for another lineage wanted now? **Blocks:** `handlers/acarsdec.json` (Task 9) only.
+3. **`usb` and `lsb`: a row option or the existing `sideband` field?** `job_start.sideband` exists and is refused for every kind but `ssb_demod`. The spec uses `$opt.demod`. **Blocks:** the public demodulator interface: the `$opt.demod` row form in Task 8 and `sstv_decode`'s `demod` option (Task 21). `am`, and fixed `usb` rows (`morse_decode`, `wefax_decode`), are not blocked.
+4. **AIS-catcher, if it cannot decode one 25 kHz channel:** take the spec's fallback (a handler entry's `band`, an eighth mechanism) or leave AIS-catcher out? **Blocks:** only that fallback (Task 4, Step 4).
+5. **`intercept-rx`'s home and licence.** Where is the repository published, under whose account, and when? If intercept's `LICENSE` sentence restricts copying, does the wrapper go ahead? Who offers the DSC telecommand fix upstream? **Blocks:** the copy of intercept's modules into the wrapper (Task 10, Step 3; Task 12) and publishing it. A local build for the node's tests is not blocked once the copy is allowed.
+6. **Access for rows the spec made open.** Ruling 7 restricts "rows that decode other people's traffic". The spec marks `morse_decode`, `sstv_decode`, `wefax_decode` and `remote_id_decode` open. An open row is also the only kind whose pictures are stored. **Blocks:** those four rows landing (Tasks 13, 21, 32) and, for SSTV and WeFax, whether their pictures are stored at all.
+7. **Mesh keys.** Where does the operator list channel keys, and may a key be set over a transport at all? **Blocks:** Task 35, after the trial run.
+8. **Mesh after the trial run.** If `onair-rx` cannot give Meshtastic's frames, is a new `onair-rx` mode in scope, or is the row parked? The row is restricted but its parent's packets are not, so a packet file of the parent holds the same frames: acceptable until the ACLs exist? **Blocks:** Task 35, after the trial run.
+9. **Remote ID needs OnAir.** `wifi_decode` and `ble_decode` have no decoder but `onair-rx`. **Blocks:** live Remote ID acceptance only (UAT 56.6); the row and its fixtures are not blocked.
+10. **`apt_decode` with nothing on air.** TODO.md records NOAA-15, 18 and 19 as decommissioned in 2025; the row would only ever replay recordings. **Blocks:** `apt_decode` only (Task 29).
+11. **The rtl_tcp bridge on loopback.** Any process on the host can connect before the program does and read the job's IQ, a restricted row's included. Is loopback enough, or must the bridge accept only its own child? **Blocks:** deploying a bridge row on the field host (UAT 56.4), not the mechanism.
+12. **`artefacts_delete` and the agent.** The plan puts it under `delete_captures`, as `packets_delete` is. **Blocks:** the allowance line of Task 17 only.
+13. **The ISM draft's question 5** (a page notice for a known device). **Blocks:** nothing built; only whether `TODO.md` keeps a line for it (Task 26, Step 6).
+
+New in revision 2:
+
+14. **Are options part of a job's identity?** Proposed: two starts that differ only in a resolved option are two jobs, not a duplicate; and a job whose options the caller gave keeps its handler on a relaunch, failing if that handler is gone, never running another handler under different options. **Blocks:** Tasks 6 and 7, and so every row with options.
+15. **The handler file's version floor.** SSTV and WeFax need `intercept-rx` 0.2.0, and a file's floor covers all its modes. Three ways: a second file (`intercept_pictures.json`) with its own floor; a floor per entry (a new field); or one floor, with 0.2.0 required for DSC and Morse too. **Blocks:** the handler entries of Task 21.
+16. **A program that ends its own run** (`ends: true`) is a block field the spec did not name, and its job ends `stopped` with a note, since there is no finished state. Is that the wanted record, or should a finished job read differently from one the operator stopped? **Blocks:** Task 25, and so `timeout_s` on any row and the SatDump rows.
+17. **A packet rider in a set.** Sets take `job_start` and `plan_start` members only. Proposed: a `job_attach` member naming another member. Wanted now, or is attaching by hand enough? **Blocks:** the set member in Task 30 only.
+18. **A joined field path** (`FieldPath::Joined`) is the smallest way to key an ISM subject by model and id, and it is a field-map form the spec did not name. The other way is one subject per id, with models merged. **Blocks:** Task 23 and `ism_decode`'s subject.
+19. **A deferred or unverified file.** The plan lets a phase land without a handler file whose program the builder could not run (deferred), and lets a row land marked unverified when its program runs but its fixture proof cannot. Is an unverified row acceptable on main at all, or should it wait like a deferred one? **Blocks:** nothing now; it decides what Tasks 26 and 29 do when a proof is missing.
