@@ -2,9 +2,9 @@
 
 ## Modes: intercept's coverage as more handlers and more modes (plan 56)
 
-From the operator, 2026-12-07, after a comparison of the node with iNTERCEPT: cover as many of its signal types as possible, breadth first. Spec `docs/superpowers/specs/2026-12-07-intercept-coverage-design.md` (the operator's eight rulings are at its top), plan `docs/superpowers/plans/2026-12-09-intercept-coverage.md` (revision 4: after an outside review, with an agent profile on each task and the operator's answers of 2026-12-09). **Nothing is built.** Its last section holds every decision with its reason. No question is open. The licence is settled (the operator, 2026-12-09): intercept's `LICENSE` is Apache-2.0 in effect, its one odd sentence sits in the appendix after the terms, and the wrapper goes ahead; the plan's Task 10 confirms the comparison and records it in the wrapper's `UPSTREAM.md` before any code is copied. Live checks are drafted in `UAT.md`, plan 56.
+From the operator, 2026-12-07, after a comparison of the node with iNTERCEPT: cover as many of its signal types as possible, breadth first. Spec `docs/superpowers/specs/2026-12-07-intercept-coverage-design.md` (the operator's eight rulings are at its top), plan `docs/superpowers/plans/2026-12-09-intercept-coverage.md` (revision 6: after two outside reviews, with an agent profile on each task and the operator's answers of 2026-12-09). **Nothing is built.** A task "lands" as a reviewed local commit; the operator pushes once at the end. Its last section holds every decision with its reason. No question is open. The licence is settled (the operator, 2026-12-09): intercept's `LICENSE` is Apache-2.0 in effect, its one odd sentence sits in the appendix after the terms, and the wrapper goes ahead; the plan's Task 10 confirms the comparison and records it in the wrapper's `UPSTREAM.md` before any code is copied. Live checks are drafted in `UAT.md`, plan 56.
 
-Each row and handler file is proved at three levels (the plan's "Three levels of proof"): the node's mechanism with a fake; the real program on a known fixture through the shipped row (`zeta modes check ... --strict` reading `ok`); live reception. A file lands only with the second. The status column below is filled in as phases land: `landed`, `deferred` (the program could not be run, so the file is not on main) or `unverified` (on main, its fixture proof missing, and why).
+Each row and handler file is proved at three levels (the plan's "Three levels of proof"): the node's mechanism with a fake; the real program on a known fixture through the shipped row (`zeta modes check ... --strict` reading `ok`); live reception. A file lands with the second, with one exception. The status column below is filled in as phases land: `landed`; `deferred` (the program was never run, or ran and did not decode, so the file is not in the build); or `unverified` (in the build: the program decoded by hand on a recording, and the only thing missing is a fixture too large to keep, as with plan 45's HFDL and DFM entries).
 
 | Phase | Row or handler file | Status |
 |---|---|---|
@@ -14,8 +14,8 @@ Each row and handler file is proved at three levels (the plan's "Three levels of
 | 56.2 | `dsc_decode`, `morse_decode` (`intercept-rx` 0.1.0) | not built; `morse_decode` is open |
 | 56.3 | `sstv_decode` (SSB), `sstv_fm_decode` (FM), `wefax_decode` (`intercept-rx` 0.2.0) | not built; all three open, so their pictures are stored |
 | 56.4 | `ism_decode` (rtl_433) | not built |
-| 56.4 | `meters_decode` (rtlamr) | not built; lands only if rtlamr decodes a generated fixture through the bridge; a loopback port is accepted on a host with one account |
-| 56.5 | `lrpt_decode`, `apt_decode` (SatDump) | not built; deferred if SatDump 1.2.2 cannot be run |
+| 56.4 | `meters_decode` (rtlamr) | not built; deferred unless rtlamr decodes a generated fixture through the bridge; a loopback port is accepted on a host with one account |
+| 56.5 | `lrpt_decode`, `apt_decode` (SatDump) | not built; both deferred if SatDump 1.2.2 cannot be run; each needs its own decode, by the check or by hand |
 | 56.6 | `remote_id_decode` | not built; needs `onair-rx`; open |
 | 56.7 | `meshtastic_decode` | not built; parked if `onair-rx` cannot give Meshtastic's frames (no new `onair-rx` mode); its parent's packets stay open |
 
@@ -28,6 +28,7 @@ Each row and handler file is proved at three levels (the plan's "Three levels of
   - A `job_attach` member of a set, so one set starts a parent and its packet rider; sets take `job_start` and `plan_start` only.
   - A handler entry's `band`, for a program that needs more than the row's band (AIS-catcher's two channels).
   - A version floor per handler entry; a file has one.
+  - A sibling (`beside`) with a sideband of its own; `beside` takes no `sideband`.
 
 ## Models: a bench across models, guide wordings and decision modes (plan 55)
 
