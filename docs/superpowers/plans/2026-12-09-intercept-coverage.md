@@ -180,7 +180,7 @@ Proof: (b).
 - Test: `crates/zeta-core/tests/modes.rs`; `crates/zeta-ext/tests/external.rs` (`fake_lines.py` with recorded-form lines)
 
 - [ ] **Step 1:** Failing test (a): `fake_lines.py` prints one `POCSAG1200: Address: ... Function: ... Alpha: ...` line with made-up content; through the handler entry the event has the row's `address`, `function`, `baud`, `kind` and `text`.
-- [ ] **Step 2:** Write the file: programs `multimon-ng`; args `-t raw -a POCSAG512 -a POCSAG1200 -a POCSAG2400 -f alpha -q -`; audio `s16` 22050 through `nbfm`, the deviation taken from the POCSAG row's own demodulation; parser `multimon`; `fields` mapping the row's subject key.
+- [ ] **Step 2:** Write the file: programs `multimon-ng`; args `-t raw -a POCSAG512 -a POCSAG1200 -a POCSAG2400 -q -`, with **no `-f`**: multimon-ng then chooses alpha or numeric from each page's function bits. `-f alpha` forced numeric pages to alpha, and `-f auto` guessed from the content and failed the fixture, so neither is used. The fixture proves the alpha page only; numeric decoding is unproven. Audio `s16` 22050 through `nbfm` at 4500 Hz (the in-crate POCSAG decoder's nominal deviation; the row has no demodulation of its own); parser `multimon`; `fields` mapping the row's subject key. A `version` block probes `-t raw -a POCSAG1200 -` with stdin closed, which prints the banner on stderr and exits 0 (`-h` and `--version` both exit 2, so they cannot serve).
 - [ ] **Step 3:** (b): `modes check pocsag_decode --handler multimon --strict` reads `ok`. Record the version.
 - [ ] **Step 4:** Commit (`Handlers: multimon-ng for POCSAG`).
 
