@@ -191,11 +191,17 @@ def load_styles(directory):
             raise BenchError("a style file may not be named default.md: "
                              "`default` is the node's own guide")
         path = os.path.join(directory, name)
-        with open(path) as f:
-            try:
-                notes = check_style(f.read())
-            except BenchError as e:
-                raise BenchError(f"{path}: {e}")
+        try:
+            with open(path, encoding="utf-8") as f:
+                text = f.read()
+        except OSError as e:
+            raise BenchError(f"cannot read style {path}: {e.strerror or e}")
+        except UnicodeDecodeError as e:
+            raise BenchError(f"style {path} is not UTF-8 text: {e.reason} at byte {e.start}")
+        try:
+            notes = check_style(text)
+        except BenchError as e:
+            raise BenchError(f"{path}: {e}")
         styles.append({"name": name[:-3], "path": path, "notes": notes})
     return styles
 
@@ -476,6 +482,16 @@ def self_test():
         with open(os.path.join(d, "default.md"), "w") as f:
             f.write("x")
         raises("styles: default.md refused", load_styles, d, "default.md")
+        os.remove(os.path.join(d, "default.md"))
+        with open(os.path.join(d, "binary.md"), "wb") as f:
+            f.write(b"## Rules\n\xff\xfe\n")
+        raises("styles: a file that is not UTF-8 names it", load_styles, d,
+               "binary.md is not UTF-8 text")
+        os.remove(os.path.join(d, "binary.md"))
+        os.mkdir(os.path.join(d, "dir.md"))
+        raises("styles: a style that cannot be read names it", load_styles, d,
+               "cannot read style " + os.path.join(d, "dir.md"))
+        os.rmdir(os.path.join(d, "dir.md"))
         path = os.path.join(d, "profiles.json")
         make_profiles(path, ["example-12b"])
         ok("make_profiles: writes starter profiles",
