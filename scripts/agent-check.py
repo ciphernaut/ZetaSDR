@@ -1634,13 +1634,61 @@ def bench_self_test():
 
 def guard_self_test():
     """The loopback guard refuses a GET and a decision POST to another host, loudly
-    (OffLoopback, not a cell's reason), and records each. Returns the failures."""
+    (OffLoopback, not a cell's reason), and records each; and a loopback request never
+    goes to a proxy named in the environment. Returns the failures."""
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
     fails = 0
 
     def ok(name, cond, shown=""):
         nonlocal fails
         fails += not cond
         print(f"{'ok  ' if cond else 'FAIL'} {name}{'' if cond or not shown else ': ' + str(shown)}")
+
+    hits = {"proxy": [], "endpoint": []}
+
+    def recording(kind):
+        class H(BaseHTTPRequestHandler):
+            def do_GET(self):
+                hits[kind].append(self.path)
+                body = json.dumps({"data": [{"id": "A"}]}).encode()
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *a):
+                pass
+        srv = HTTPServer(("127.0.0.1", 0), H)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        return srv, f"http://127.0.0.1:{srv.server_address[1]}"
+
+    proxy, proxy_url = recording("proxy")
+    endpoint, endpoint_url = recording("endpoint")
+    # no no_proxy: a loopback host named there is bypassed without any help from the bench
+    env = {k: os.environ.get(k) for k in ("http_proxy", "HTTP_PROXY", "no_proxy", "NO_PROXY")}
+    try:
+        os.environ.pop("no_proxy", None)
+        os.environ.pop("NO_PROXY", None)
+        os.environ["http_proxy"] = os.environ["HTTP_PROXY"] = proxy_url
+        with bench.loopback_only() as tries:
+            status, _ = bench.http_get(endpoint_url + "/v1/models", "k")
+            ok("guard: a loopback request under a proxy variable reaches the endpoint",
+               status == 200 and hits["endpoint"] == ["/v1/models"], hits)
+            ok("guard: a loopback request under a proxy variable never reaches the proxy",
+               hits["proxy"] == [], hits["proxy"])
+        status, _ = bench.http_get(endpoint_url + "/v1/models", "k")
+        ok("a loopback request outside self-test mode is direct too",
+           hits["proxy"] == [] and status == 200, hits["proxy"])
+    finally:
+        for k, v in env.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+        proxy.shutdown()
+        proxy.server_close()
+        endpoint.shutdown()
+        endpoint.server_close()
 
     with bench.loopback_only() as tries:
         try:

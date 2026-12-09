@@ -324,13 +324,23 @@ class KeepKeyOnOrigin(urllib.request.HTTPRedirectHandler):
         return new
 
 
-_OPENER = urllib.request.build_opener(KeepKeyOnOrigin)
+def _opener(direct):
+    """An opener built now, so it reads the proxy environment as it is now. `direct` means
+    no proxy at all (an empty ProxyHandler): a loopback endpoint, and every request in
+    self-test mode, must never be handed to a proxy that carries the key."""
+    handlers = [KeepKeyOnOrigin]
+    if direct:
+        handlers.insert(0, urllib.request.ProxyHandler({}))
+    return urllib.request.build_opener(*handlers)
 
 
 def urlopen(req, timeout):
-    """`urllib.request.urlopen`, with the key kept off a redirect to another origin."""
+    """`urllib.request.urlopen`, with the key kept off a redirect to another origin, and
+    no proxy for a loopback host or in self-test mode."""
     guard_network(req.full_url)
-    return _OPENER.open(req, timeout=timeout)
+    host = urllib.parse.urlsplit(req.full_url).hostname
+    direct = _GUARD["on"] or host in LOOPBACK_HOSTS
+    return _opener(direct).open(req, timeout=timeout)
 
 
 def http_get(url, key=None, timeout=30):
