@@ -216,7 +216,10 @@ fn pocsag(line: &str) -> Option<Value> {
     let (kind, text) = if let Some(t) = rest.strip_prefix("Alpha:") {
         (Some("alpha"), Some(strip_end_markers(t.trim_start())))
     } else if let Some(t) = rest.strip_prefix("Numeric:") {
-        (Some("numeric"), Some(strip_end_markers(t.trim_start())))
+        (
+            Some("numeric"),
+            Some(strip_end_markers(t.trim_start()).trim_end_matches(' ')),
+        )
     } else {
         (None, None)
     };
@@ -275,6 +278,16 @@ mod tests {
         let v = parse("POCSAG2400: Address: 99  Function: 1 ").unwrap();
         assert_eq!(v["kind"], Value::Null);
         assert_eq!(v["text"], Value::Null);
+    }
+
+    #[test]
+    fn pocsag_numeric_text_loses_its_fill_spaces() {
+        // The last codeword's fill is spaces; the built-in decoder trims them too. Alpha
+        // text keeps its spaces, as the built-in decoder keeps them.
+        let v = parse("POCSAG512: Address: 20017  Function: 0  Numeric:  0123-456  ").unwrap();
+        assert_eq!(v["text"], "0123-456");
+        let v = parse("POCSAG1200: Address: 5  Function: 0  Alpha:   HI  ").unwrap();
+        assert_eq!(v["text"], "HI  ");
     }
 
     #[test]
