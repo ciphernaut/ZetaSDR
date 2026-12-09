@@ -218,12 +218,13 @@ def ensure_argv(cmd, model):
 
 
 def route(url, leaf):
-    """`url` resolved to `<base>/v1/<leaf>`, as `LlmConfig::endpoint` in
-    crates/zeta-agent/src/llm.rs resolves the chat route."""
-    base = url
-    if base.endswith("/chat/completions"):
-        base = base[:-len("/chat/completions")]
-    base = base.rstrip("/")
+    """`url` resolved to the route `leaf`, by the rule `LlmConfig::endpoint` in
+    crates/zeta-agent/src/llm.rs applies to the chat route: a URL that ends
+    `/chat/completions` is that route itself, so `leaf` takes its place (no `/v1` is
+    added); any other URL is a base, and the route is `<base>/v1/<leaf>`."""
+    if url.endswith("/chat/completions"):
+        return f"{url[:-len('/chat/completions')]}/{leaf}"
+    base = url.rstrip("/")
     if not base.endswith("/v1"):
         base += "/v1"
     return f"{base}/{leaf}"
@@ -469,6 +470,14 @@ def self_test():
     ok("route: v1", route("http://h:1/v1", "models") == "http://h:1/v1/models")
     ok("route: chat route", route("http://h:1/v1/chat/completions", "decision")
        == "http://h:1/v1/decision")
+    ok("route: a chat route without /v1 gets none",
+       route("http://h:1/chat/completions", "models") == "http://h:1/models")
+    ok("route: the chat leaf is the agent's endpoint",
+       [route(u, "chat/completions") for u in ("http://h:1", "http://h:1/v1/",
+                                               "http://h:1/chat/completions",
+                                               "http://h:1/api/v1/chat/completions")]
+       == ["http://h:1/v1/chat/completions", "http://h:1/v1/chat/completions",
+           "http://h:1/chat/completions", "http://h:1/api/v1/chat/completions"])
 
     # listing against a local server
     seen = []

@@ -75,7 +75,9 @@ scripts/agent-check/models.example.json). A key is never in the file.
   `decide.path`: for `systemone`, the route leaf under `/v1` the request goes to (default
   `systemone`; `systemone-backend` posts to `<url>/v1/systemone-backend`). A leading `/`
   or `/v1/` is dropped, and a URL or whitespace is refused. `decision` always posts to
-  `<url>/v1/decision`.
+  `<url>/v1/decision`. A `url` that ends `/chat/completions` is read as the agent reads
+  it, as the chat route itself: the other routes take its place (`<base>/decision`,
+  `<base>/models`), with no `/v1` added.
 - `skip`: a map from a case kind (`agent` or `decide`) to the reason the model does not run
   it; the report shows `n/a` with the reason.
 
