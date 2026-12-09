@@ -194,11 +194,20 @@ Proof: (b), or deferred. Spec: Part A, the AIS-catcher bullet; "Left to the buil
 - Create: `handlers/ais_catcher.json`; modify `EMBEDDED_HANDLERS`
 - Test: as Task 3, with NMEA lines of a synthesised vessel
 
-- [ ] **Step 1:** If AIS-catcher cannot be installed on the build host: the file is **deferred**; write the line in `TODO.md` and mark UAT 56.1's AIS items deferred; go to Task 5.
-- [ ] **Step 2:** Find by running AIS-catcher: its arguments for raw IQ on stdin, the formats it takes (prefer `cs16` over `cu8`), the lowest rate it accepts, and whether it decodes one channel from a 25 kHz band centred on that channel. Write what was found in the commit message.
-- [ ] **Step 3:** If one channel per job works: write the entry (parser `nmea`), test it (a), and (b) `modes check ais_decode --handler ais_catcher --strict` reads `ok`.
-- [ ] **Step 4:** If it does not: the file is **deferred** and the phase lands without it. The spec's fallback, a handler entry's `band`, is not built (decision 4). Write the `TODO.md` line with what AIS-catcher needs.
-- [ ] **Step 5:** Commit (`Handlers: AIS-catcher for AIS`).
+**Done, 2026-12-10: the file landed.** What the trial run found, so nobody repeats it:
+
+- AIS-catcher is not packaged on the build host. It builds in user space from its repository at the tag `v0.71` (`cmake .. -DCMAKE_BUILD_TYPE=Release && make`, no sudo), and the binary went to `~/.local/bin`.
+- **It takes one channel.** `-c X` is its mode for a single channel at the input's own centre, for input rates from 12 to 192 kHz (48, 96 and 192 kHz without resampling). So the row's 25 kHz band is enough and no `band` field is needed.
+- Arguments: `-c X ? -r CF32 . -s $rate_hz -n`. `-r <format> .` reads raw IQ on stdin (`CF32`, `CS16`, `CU8`, `CS8`; the entry uses `cf32`, the widest); `-n` prints NMEA only; each sentence is flushed as it is decoded, and the program exits at the end of its input.
+- **The channel letter.** With `-c X` the letter in each sentence is whatever the arguments give, and nothing in a handler entry's arguments follows the job's centre. `?` asks for a blank letter, so the entry maps no `channel` and the handler's events carry none. The row's own decoder gives `A` or `B` from the job's band.
+- Version: `-h` prints `AIS-catcher (build <date>) v0.71-0-g<commit>` on stderr and exits 0; the file's floor is 0.71, the version proved.
+- (b): `zeta modes check ais_decode --handler ais_catcher --strict` reads `ais_decode@ais_catcher: ok` on the row's synthesised position report (all three repeats decoded when run by hand).
+
+- [x] **Step 1:** If AIS-catcher cannot be installed on the build host: the file is **deferred**; write the line in `TODO.md` and mark UAT 56.1's AIS items deferred; go to Task 5.
+- [x] **Step 2:** Find by running AIS-catcher: its arguments for raw IQ on stdin, the formats it takes (prefer `cs16` over `cu8`), the lowest rate it accepts, and whether it decodes one channel from a 25 kHz band centred on that channel. Write what was found in the commit message.
+- [x] **Step 3:** If one channel per job works: write the entry (parser `nmea`), test it (a), and (b) `modes check ais_decode --handler ais_catcher --strict` reads `ok`.
+- [x] **Step 4:** Not needed: one channel works.
+- [x] **Step 5:** Commit (`Handlers: AIS-catcher for AIS`).
 
 ### Task 5: Docs and gates for 56.1
 

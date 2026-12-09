@@ -9,7 +9,7 @@ Each row and handler file is proved at three levels (the plan's "Three levels of
 | Phase | Row or handler file | Status |
 |---|---|---|
 | 56.1 | `multimon.json` (POCSAG), `direwolf.json` (APRS) | not built |
-| 56.1 | `ais_catcher.json` (AIS) | not built; deferred if AIS-catcher is not installable or cannot take one channel (no `band` field is built for it) |
+| 56.1 | `ais_catcher.json` (AIS) | landed: AIS-catcher 0.71, one channel a job through its `-c X` mode, strict check `ok`. Its events carry no `channel`: the program cannot know which channel the job is on |
 | 56.2 | `acarsdec.json` (ACARS) | not built; for the f00b4r0 fork; the trial run finds what the field host has |
 | 56.2 | `dsc_decode`, `morse_decode` (`intercept-rx` 0.1.0) | not built; `morse_decode` is open |
 | 56.3 | `sstv_decode` (SSB), `sstv_fm_decode` (FM), `wefax_decode` (`intercept-rx` 0.2.0) | not built; all three open, so their pictures are stored |
@@ -26,7 +26,9 @@ Each row and handler file is proved at three levels (the plan's "Three levels of
 - **Not planned, noted while planning:**
   - `handlers list` prints no program version (UAT reads it from the program); a version in `handlers list` or `modes_show` would save that step.
   - A `job_attach` member of a set, so one set starts a parent and its packet rider; sets take `job_start` and `plan_start` only.
-  - A handler entry's `band`, for a program that needs more than the row's band (AIS-catcher's two channels).
+  - A handler entry's `band`, for a program that needs more than the row's band. AIS-catcher did not need it (`-c X` takes one channel), so nothing asks for it now.
+  - A placeholder for the AIS channel letter of a job's centre, or a `const` the node fills from the band, so a handler's events can say `A` or `B` as the row's own decoder does; AIS-catcher's are blank.
+  - AIS-catcher is not packaged for the field host's distribution: it is built from source (its tag `v0.71`, cmake and make, no extra libraries needed for stdin input).
   - A version floor per handler entry; a file has one.
   - A sibling (`beside`) with a sideband of its own; `beside` takes no `sideband`.
 
