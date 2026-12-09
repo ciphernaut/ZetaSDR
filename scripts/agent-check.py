@@ -1112,6 +1112,18 @@ def bench_self_test():
            code == 1 and "complete" not in data and data["failed_ensures"] == [
                {"model": "A", "reason": "ensure failed: manager: no such model"}],
            (code, data.get("complete")))
+        def interrupt_b(p, st, c, n):
+            if p["id"] == "B":
+                raise KeyboardInterrupt
+            return {"pass": True, "seconds": 1, "turns": 1, "reason": None}
+
+        code, data, *_ = bench_run(run_cell=interrupt_b, run_ensure=lambda a: (
+            (False, "manager: no such model") if a[-1] == "A" else (True, "")))
+        ok("bench: an ensure failure survives a Ctrl-C after it",
+           code == 130 and data is not None and "complete" not in data
+           and data["failed_ensures"] == [{"model": "A",
+                                           "reason": "ensure failed: manager: no such model"}],
+           (code, data and sorted(data)))
         ok("bench: a run with no failed ensure is complete",
            bench_run()[1].get("complete") is True and "failed_ensures" not in bench_run()[1])
 

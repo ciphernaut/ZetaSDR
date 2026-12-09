@@ -281,6 +281,9 @@ def run_bench(args, run_cell=None, run_ensure=None, get=bench.http_get, run_arm=
                 ok_, why = run_ensure(bench.ensure_argv(cmd, want))
                 if not ok_:
                     failed[want] = f"ensure failed: {why}"
+                    # recorded now, not after the loop: an interrupt keeps it in the file
+                    out["failed_ensures"] = [{"model": m, "reason": w}
+                                             for m, w in failed.items()]
                     last = None
                     print(f"agent-check: {failed[want]} ({want})", file=sys.stderr)
             if want in failed:
@@ -342,7 +345,6 @@ def run_bench(args, run_cell=None, run_ensure=None, get=bench.http_get, run_arm=
         if failed:
             # The cells of a model that could not be loaded are n/a, but the run is not
             # whole: it exits 1 and never says `complete`.
-            out["failed_ensures"] = [{"model": m, "reason": w} for m, w in failed.items()]
             code = 1
             print("agent-check: the run did not complete: ensure failed for "
                   + ", ".join(failed), file=sys.stderr)
