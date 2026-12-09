@@ -1192,13 +1192,19 @@ async fn job_start_refuses_an_unavailable_graph_row() {
     let mut reg = ModeRegistry::load(&stages(), None);
     let reason = "c2dec: missing (apt install codec2; u) — modes: pocsag_decode";
     reg.set_program("pocsag_decode", None, Some(reason.into()));
-    // OnAir's handler is missing too, whatever this host has, so that no other handler
-    // takes the start the row's own cannot (the node's probe leaves it so).
+    // OnAir's and multimon-ng's handlers are missing too, whatever this host has, so that no
+    // other handler takes the start the row's own cannot (the node's probe leaves it so).
     reg.set_handler_program(
         "pocsag_decode",
         "onair",
         None,
         Some("onair-rx: missing".into()),
+    );
+    reg.set_handler_program(
+        "pocsag_decode",
+        "multimon",
+        None,
+        Some("multimon-ng: missing".into()),
     );
     let node = Node::open_with_modes(
         cfg(dir.path(), &modes),
@@ -2348,8 +2354,8 @@ async fn modes_list_gives_each_modes_handlers_and_the_policys_pick() {
     assert_eq!(v["handler"], serde_json::Value::Null);
 }
 
-/// With no handler beyond each row's own (the embedded OnAir and direwolf files replaced by
-/// operator files of their ids serving no mode), every mode's own fields read as the row's
+/// With no handler beyond each row's own (the embedded OnAir, direwolf and multimon files
+/// replaced by operator files of their ids serving no mode), every mode's own fields read as the row's
 /// (the pre-handler listing), and its one handler is the row's own (a row with no decoder
 /// of its own lists none, and is unavailable).
 #[tokio::test]
@@ -2370,6 +2376,11 @@ async fn a_node_with_no_handlers_beyond_the_rows_lists_modes_as_before() {
         "install": {"url": "https://example.invalid/direwolf"}, "modes": {},
     });
     std::fs::write(handlers.join("direwolf.json"), no_direwolf.to_string()).unwrap();
+    let no_multimon = serde_json::json!({
+        "id": "multimon", "name": "multimon-ng", "programs": ["multimon-ng"],
+        "install": {"url": "https://example.invalid/multimon"}, "modes": {},
+    });
+    std::fs::write(handlers.join("multimon.json"), no_multimon.to_string()).unwrap();
     let cfg = NodeConfig {
         handlers_dir: Some(handlers),
         ..cfg(dir.path(), &modes)
@@ -4254,6 +4265,53 @@ fn the_embedded_direwolf_handler_serves_aprs() {
         block.args.windows(2).any(|w| w == ["-r", "$rate_hz"]),
         "{:?}",
         block.args
+    );
+}
+
+/// `handlers/multimon.json` ships in the node: multimon-ng is `pocsag_decode`'s second handler,
+/// fed 22050 Hz audio from `nbfm`, reading its text lines from stdout through the `multimon`
+/// parser. Its arguments name the three POCSAG rates and the alphanumeric form.
+#[test]
+fn the_embedded_multimon_handler_serves_pocsag() {
+    let reg = ModeRegistry::load(&stages(), None);
+    let file = reg
+        .handler_files()
+        .iter()
+        .find(|f| f.id == "multimon")
+        .expect("the embedded multimon file");
+    assert_eq!(file.file, "handlers/multimon.json");
+    assert_eq!(
+        file.broken_entries(),
+        Vec::<String>::new(),
+        "{:?}",
+        file.reason
+    );
+    assert_eq!(
+        handler_ids(&reg, "pocsag_decode"),
+        ["builtin", "multimon", "onair"]
+    );
+    let block = reg.program_block("pocsag_decode", "multimon").unwrap();
+    assert_eq!(block.programs, ["multimon-ng"]);
+    assert_eq!(block.input.rate_hz, 22050);
+    assert_eq!(block.input.format, zeta_core::modes::SampleFormat::S16);
+    assert_eq!(block.output.via, zeta_core::modes::OutputVia::Stdout);
+    assert_eq!(block.output.parser, zeta_core::modes::Parser::Multimon);
+    assert_eq!(
+        block.args,
+        [
+            "-t",
+            "raw",
+            "-a",
+            "POCSAG512",
+            "-a",
+            "POCSAG1200",
+            "-a",
+            "POCSAG2400",
+            "-f",
+            "alpha",
+            "-q",
+            "-"
+        ]
     );
 }
 

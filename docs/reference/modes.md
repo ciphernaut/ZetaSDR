@@ -272,6 +272,7 @@ POCSAG pagers. Bandwidth: 12.5 kHz.
 | Handler | Runs as | Program it needs | How to get it |
 |---|---|---|---|
 | `builtin` | stages inside the node | none | |
+| `multimon` (multimon-ng) | an external program | `multimon-ng` | `apt install multimon-ng`, <https://github.com/EliasOenal/multimon-ng> |
 | `onair` (OnAir) | an external program | `onair-rx` 0.5.0 or later | <https://github.com/ciphernaut/onair-rx> |
 
 ### rds_decode

@@ -1,0 +1,26 @@
+{
+  "id": "multimon",
+  "name": "multimon-ng",
+  "programs": ["multimon-ng"],
+  "install": { "debian": "multimon-ng", "url": "https://github.com/EliasOenal/multimon-ng" },
+  "modes": {
+    "pocsag_decode": {
+      "args": [
+        "-t", "raw", "-a", "POCSAG512", "-a", "POCSAG1200", "-a", "POCSAG2400", "-f", "alpha", "-q", "-"
+      ],
+      "input": { "stream": "audio", "format": "s16", "rate_hz": 22050, "via": "stdin", "container": "raw" },
+      "demod": { "kind": "nbfm", "deviation_hz": 4500, "audio_rate_hz": 22050 },
+      "output": {
+        "via": "stdout",
+        "parser": "multimon",
+        "fields": {
+          "address": "/address",
+          "function": "/function",
+          "baud": "/baud",
+          "kind": "/kind",
+          "text": "/text"
+        }
+      }
+    }
+  }
+}

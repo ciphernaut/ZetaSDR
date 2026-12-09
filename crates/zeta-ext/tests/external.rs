@@ -890,6 +890,71 @@ async fn a_handler_files_extra_fields_reach_its_events() {
     assert!(matches!(result_within(r.handle, 10).await, Ok(())));
 }
 
+/// The shipped `handlers/multimon.json`'s `pocsag_decode` entry: multimon-ng's POCSAG
+/// line through its `fields` gives the row's event, `text` with `<EOT>` stripped. Only
+/// the program and its arguments are the fake's; the entry's input, output and field map
+/// are the file's.
+#[tokio::test]
+async fn the_multimon_handler_entry_maps_a_pocsag_line() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../handlers/multimon.json");
+    let text =
+        std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("handlers/multimon.json: {e}"));
+    let mut file: Value = serde_json::from_str(&text).expect("the file parses");
+    assert_eq!(file["id"], "multimon");
+    let dir = tempfile::tempdir().unwrap();
+    let lines = dir.path().join("multimon-lines");
+    std::fs::write(
+        &lines,
+        "POCSAG1200: Address: 1234567  Function: 3  Alpha:   HELLO ZETA<EOT>\n",
+    )
+    .unwrap();
+    file["programs"] = json!([fake("fake_lines").display().to_string()]);
+    file["modes"]["pocsag_decode"]["args"] = json!(["--lines-file", lines.display().to_string()]);
+    let modes = dir.path().join("modes");
+    std::fs::create_dir_all(&modes).unwrap();
+    std::fs::write(
+        modes.join("pocsag_decode.json"),
+        include_str!("../../../modes/pocsag_decode.json"),
+    )
+    .unwrap();
+    let handlers = dir.path().join("handlers");
+    std::fs::create_dir_all(&handlers).unwrap();
+    std::fs::write(handlers.join("multimon.json"), file.to_string()).unwrap();
+    let mut stages = StageRegistry::new();
+    zeta_dsp::register_all(&mut stages);
+    stages.register(Arc::new(ExternalDecodeStage::deferred(
+        ModesHandle::default(),
+    )));
+    let reg = ModeRegistry::load_with(&stages, Some(&modes), Some(&handlers));
+    let h = reg
+        .handler("pocsag_decode", "multimon")
+        .expect("multimon serves pocsag_decode");
+    assert_eq!(h.state, ModeState::Ready, "{:?}", h.reason);
+
+    let stage = ExternalDecodeStage::new(Arc::new(reg));
+    let mut r = start_params(
+        stage,
+        json!({"mode": "pocsag_decode", "handler": "multimon"}),
+        false,
+    );
+    // fake_lines writes its lines after 1024 bytes of input.
+    for _ in 0..4 {
+        r.tx.send(audio_frame(480, 22_050)).unwrap();
+    }
+    let v = next_event(&mut r.rx_out, 10)
+        .await
+        .expect("the POCSAG event");
+    assert_eq!(v["protocol"], "pocsag", "{v}");
+    assert_eq!(v["handler"], "multimon", "{v}");
+    assert_eq!(v["address"], 1234567, "{v}");
+    assert_eq!(v["function"], 3, "{v}");
+    assert_eq!(v["baud"], 1200, "{v}");
+    assert_eq!(v["kind"], "alpha", "{v}");
+    assert_eq!(v["text"], "HELLO ZETA", "{v}");
+    drop(r.tx);
+    assert!(matches!(result_within(r.handle, 10).await, Ok(())));
+}
+
 /// The packet output follows the handler the params name: `alt`'s entry gives packets,
 /// the row's own does not.
 #[test]
