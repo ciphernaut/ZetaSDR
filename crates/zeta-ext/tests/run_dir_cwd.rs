@@ -82,20 +82,25 @@ async fn a_relative_run_dir_is_checked_under_its_absolute_path() {
         },
     );
     let (_tx, rx_in) = broadcast::channel(64);
-    let result = stage
-        .run(
+    // Bounded: a regression that reads the input would wait for an end of stream that never
+    // comes, since `_tx` holds the sender open.
+    let result = tokio::time::timeout(
+        std::time::Duration::from_secs(30),
+        stage.run(
             json!({"mode": "fake_files"}),
             vec![rx_in],
             vec![out],
             bus.clone(),
             CancellationToken::new(),
             StageContext::new(SourceId("s".into())),
-        )
-        .await;
+        ),
+    )
+    .await;
     std::env::set_current_dir(&before).unwrap();
 
     match result {
-        Err(StageError::Failed(m)) => {
+        Err(_elapsed) => panic!("the stage waited for its input instead of refusing"),
+        Ok(Err(StageError::Failed(m))) => {
             assert!(m.contains("cannot take"), "{m}");
             assert!(
                 m.contains(r#"\""#),
