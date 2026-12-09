@@ -67,8 +67,10 @@ bench results file, `"format": "bench"`, after every cell, and `--compare` refus
   timeout), those cells are n/a with `probe failed: <reason>`, and the run goes on. An agent
   error in the answer counts as taken.
 - After `ENDPOINT_RUNS` (3) runs in a row of one guide fail with the same endpoint error
-  (an `llm` HTTP status, `unreachable`, `not_ready`, `bad_response`), the rest of that
-  model's cells for the guide are n/a with `skipped after ...`. A pass, another error or a
+  (an `llm` HTTP status, `unreachable`, `not_ready`, `bad_response`, or a harness timeout,
+  which `zeta ask` causes by waiting out a busy server), no further run of that guide is
+  made: the rest of the cells are n/a with `skipped after ...`, and a cell the streak
+  reaches stops with its remaining runs unmade (`cut_short`). A pass, another error or a
   turn limit ends the streak.
 - An `--ensure-cmd` that fails marks that model's cells n/a as before, but the run exits 1
   and writes `failed_ensures` instead of `complete`.
@@ -136,7 +138,8 @@ Bench results file (written to --out after every cell), its keys in order:
    "cells": [...], "seconds", "complete": true}
 (`failed_ensures` joins the keys when an ensure command failed; `complete` is then absent.)
 An agent cell is {model, style, kind: "agent", case, passes, runs: [{pass, seconds, turns,
-reason, reason_kind}]}. A decision cell is {model (null in the dsp arm), arm, kind:
+reason, reason_kind}]}. A cell the streak
+stopped part-way has `cut_short` (its runs are fewer than `runs`). A decision cell is {model (null in the dsp arm), arm, kind:
 "decide", case, correct, fields: {<name>: {value, probability, correct}}, seconds, reason}.
 A cell that did not run is {model, style or arm, kind, case, na: <why>}. `complete` is
 written only when the run ends normally and no ensure command failed: an interrupted run
@@ -1178,7 +1181,7 @@ def bench_self_test():
            and endpoint_error('agent failed: {"error": "unreachable", "url": "x"}')
            == "unreachable"
            and endpoint_error('agent failed: {"error": "turn_limit"}') is None
-           and endpoint_error("timeout after 180 s") is None
+           and endpoint_error("timeout after 180 s") == "timeout"
            and endpoint_error(None) is None)
 
         # the endpoint streak: three runs in a row with one endpoint error skip the rest
@@ -1224,6 +1227,50 @@ def bench_self_test():
                                    **{"only-styles": "default"})
         ok("streak: an agent error that is no endpoint error never skips",
            len(streak_runs) == 5 and all("na" not in c for c in data["cells"]), streak_runs)
+
+        # finding 2: a timeout is an endpoint error; three in a row skip the rest
+        timeouts = []
+
+        def slow(p, st, c, n):
+            timeouts.append(c["id"])
+            return {"pass": False, "seconds": 180, "turns": None,
+                    "reason": "timeout after 180 s"}
+
+        code, data, *_ = bench_run("A", run_cell=slow, cases=join("cases4.json"),
+                                   **{"only-styles": "default"})
+        ok("streak: consecutive timeouts are one repeated error and skip the rest",
+           timeouts == ["e1", "e2", "e3"] and [c.get("na") is not None
+                                              for c in data["cells"]]
+           == [False, False, False, True, True], timeouts)
+        # finding 2, mixed: a timeout then a refusal is two errors, not one streak
+        mixed_seq = iter(["timeout after 180 s", refused, "timeout after 180 s",
+                          "timeout after 9 s", "timeout after 7 s"])
+        timeouts.clear()
+
+        def mixed_errors(p, st, c, n):
+            timeouts.append(c["id"])
+            return {"pass": False, "seconds": 1, "turns": None, "reason": next(mixed_seq)}
+
+        code, data, *_ = bench_run("A", run_cell=mixed_errors, cases=join("cases4.json"),
+                                   **{"only-styles": "default"})
+        ok("streak: a different error in between resets it; a changed timeout counts the same",
+           timeouts == ["e1", "e2", "e3", "e4", "e5"] and all("na" not in c
+                                                             for c in data["cells"]),
+           timeouts)
+        # finding 3: --runs 4, three identical 401s: no fourth request
+        four_runs = []
+
+        def unauthorised(p, st, c, n):
+            four_runs.append(n)
+            return {"pass": False, "seconds": 1, "turns": None,
+                    "reason": 'agent failed: {"error": "llm", "status": 401, "body": "x"}'}
+
+        code, data, *_ = bench_run("A", run_cell=unauthorised, cases=join("cases4.json"),
+                                   runs="4", **{"only-styles": "default"})
+        cell = data["cells"][0]
+        ok("streak: --runs 4 with three identical errors makes no fourth request",
+           four_runs == [1, 2, 3] and cell["cut_short"].startswith("skipped after 3 runs")
+           and len(cell["runs"]) == 3 and cell["passes"] == 0, (four_runs, cell))
 
         dcases = {"cases": join("cases_d.json")}
         del armed[:]

@@ -148,7 +148,11 @@ PROBE_PASS = AGENT_ERRORS  # an agent error means the endpoint took the guide an
 def endpoint_error(reason):
     """The endpoint error a failed run's reason names, as `error` or `error status`, or
     None. Those come from the model server's answer or from none: the same request will
-    not pass the next time either."""
+    not pass the next time either. A harness timeout is one too: `zeta ask` waits out a
+    503 for longer than the run's timeout, so every run of a server that stays busy ends
+    in `timeout after N s`, and those count as one repeated error whatever N is."""
+    if reason and reason.startswith("timeout after"):
+        return "timeout"
     if not reason or not reason.startswith("agent failed:"):
         return None
     m = re.search(r'"error":\s*"(\w+)"', reason)
@@ -156,6 +160,12 @@ def endpoint_error(reason):
         return None
     status = re.search(r'"status":\s*(\d+)', reason)
     return m.group(1) + (f" {status.group(1)}" if status else "")
+
+
+def streak_cut(streak, style):
+    """The streak entry of `style` once it has ENDPOINT_RUNS runs in a row, else None."""
+    entry = streak.get(style)
+    return entry if entry and entry[1] >= ENDPOINT_RUNS else None
 
 
 def note_endpoint_run(streak, style, reason):
@@ -294,15 +304,14 @@ def run_bench(args, run_cell=None, run_ensure=None, get=bench.http_get, run_arm=
                     out["cells"].append(dict(base, na=cell["na"]))
                     save()
                     continue
-                if cell["style"] in streak and streak[cell["style"]][1] >= ENDPOINT_RUNS:
-                    error = streak[cell["style"]]
-                    out["cells"].append(dict(base, na=f"skipped after {error[1]} runs in a row "
-                                             f"with the same endpoint error: {error[2]}"))
-                    save()
-                    continue
                 style = next(s for s in styles if s["name"] == cell["style"])
                 records = []
                 for n in range(1, runs + 1):
+                    # checked before every run, not only before a cell: the third failure
+                    # of a cell stops its own remaining runs
+                    cut = streak_cut(streak, cell["style"])
+                    if cut:
+                        break
                     r = run_cell(block["model"], style, by_id[cell["case"]], n)
                     records.append({"pass": bool(r["pass"]), "seconds": r.get("seconds"),
                                     "turns": r.get("turns"), "reason": r.get("reason"),
@@ -311,6 +320,15 @@ def run_bench(args, run_cell=None, run_ensure=None, get=bench.http_get, run_arm=
                     print(f"{block['model']['id']} {cell['style']} {cell['case']} run {n}: "
                           f"{'pass' if r['pass'] else 'FAIL'} ({r.get('seconds')} s)"
                           f"{'' if r['pass'] else ': ' + str(r.get('reason'))}", flush=True)
+                if streak_cut(streak, cell["style"]) and len(records) < runs:
+                    error = streak[cell["style"]]
+                    why = (f"skipped after {error[1]} runs in a row with the same endpoint "
+                           f"error: {error[2]}")
+                    if not records:
+                        out["cells"].append(dict(base, na=why))
+                        save()
+                        continue
+                    base["cut_short"] = why  # the cell ran fewer runs than --runs
                 out["cells"].append(dict(base, passes=sum(r["pass"] for r in records),
                                          runs=records))
                 save()
