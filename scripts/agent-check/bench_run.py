@@ -184,7 +184,10 @@ def note_endpoint_run(streak, style, reason):
 def probe_verdict(failure):
     """None when a probe's request got the endpoint's answer (its agent's own error counts,
     the turn limit and the like, as an answer), else why the pair cannot run."""
-    if failure is None or any(f'"error": "{e}"' in failure for e in PROBE_PASS):
+    if failure is None:
+        return None
+    m = re.search(r'"error":\s*"(\w+)"', failure)
+    if m and m.group(1) in PROBE_PASS:
         return None
     return failure
 
@@ -296,7 +299,9 @@ def run_bench(args, run_cell=None, run_ensure=None, get=bench.http_get, run_arm=
                           f"{'ok' if why is None else 'FAILED: ' + why}", flush=True)
                     if why is not None:
                         for c in own:
-                            c["na"] = f"probe failed: {why}"
+                            # a harness fault is not the endpoint's: say so
+                            c["na"] = why if why.startswith("harness:") else (
+                                f"probe failed: {why}")
             streak = {}  # style -> [endpoint error, runs in a row, first reason]
             for cell in block["cells"]:
                 base = {"model": block["model"]["id"], "style": cell["style"],

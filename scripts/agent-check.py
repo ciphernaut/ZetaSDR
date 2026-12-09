@@ -64,7 +64,10 @@ bench results file, `"format": "bench"`, after every cell, and `--compare` refus
 - Before a model and guide's agent cells run, one request goes out with that guide and the
   tools (`zeta ask --max-turns 1` on a scratch node with the first agent case's sources).
   If the endpoint refuses it (a context too small, a schema refused, a model missing, a
-  timeout), those cells are n/a with `probe failed: <reason>`, and the run goes on. An agent
+  timeout), those cells are n/a with `probe failed: <reason>`, and the run goes on. A probe
+  whose scratch node does not start is a harness fault, not the endpoint's: those cells are
+  n/a with `harness: ...`, and the pair is skipped all the same, since each cell would start
+  the same node. An agent
   error in the answer counts as taken.
 - After `ENDPOINT_RUNS` (3) runs in a row of one guide fail with the same endpoint error
   (an `llm` HTTP status, `unreachable`, `not_ready`, `bad_response`, or a harness timeout,
@@ -672,7 +675,7 @@ def probe_pair(zeta, work, fx, case, profile, style, timeout):
     try:
         node = Node(zeta, run_dir, case["sources"], fx, profile)
     except (RuntimeError, OSError) as e:
-        return f"the scratch node did not start: {e}"
+        return f"harness: the scratch node did not start: {e}"
     try:
         _, failure, _ = ask(node, {"request": PROBE_REQUEST, "allow": []}, timeout,
                             PROBE_TURNS, profile, style)
@@ -1170,6 +1173,18 @@ def bench_self_test():
            and not any(m == "A" and st == "terse" for m, st, _ in asked)
            and all("passes" in c for c in data["cells"] if c["style"] == "default")
            and "probe A terse: FAILED" in text and "probe A default: ok" in text, text)
+        harness = "harness: the scratch node did not start: serve exited 1"
+        code, data, *_ = bench_run("A", probe=lambda p, st: harness if st["name"] == "terse"
+                                   else None)
+        ok("probe: a node that does not start is a harness fault, named as one",
+           [c["na"] for c in data["cells"] if c["style"] == "terse"] == [harness] * 3
+           and not any("probe failed" in (c.get("na") or "") for c in data["cells"]),
+           [c.get("na") for c in data["cells"]])
+        ok("probe: an agent error with spaces or none around the colon is still an answer",
+           probe_verdict('agent failed: {"error":"turn_limit","turns":1}') is None
+           and probe_verdict('agent failed: {"error":   "no_tool_call"}') is None
+           and probe_verdict('agent failed: {"error": "unreachable", "url": "x"}')
+           is not None)
         ok("probe: an agent error is an answer, so the pair runs",
            bench_run("A", probe=lambda p, st: None)[0] == 0
            and probe_verdict(None) is None
