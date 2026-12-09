@@ -1504,8 +1504,18 @@ def bench_self_test():
         finally:
             os.environ.pop("K")
         ok("bench: a set key_env is no warning", "K is not set" not in text, text)
-        ok("warn_keys: the default ZETA_LLM_KEY may be unset", not _printed(
-            lambda: warn_keys([dict(prof(), key_env="ZETA_LLM_KEY")], env={})))
+        ok("warn_keys: the default ZETA_LLM_KEY unset is warned about", (
+            "warning: ZETA_LLM_KEY is not set, so m will be asked without a key"
+            in _printed(lambda: warn_keys([dict(prof(), key_env="ZETA_LLM_KEY")], env={}))))
+        ok("warn_keys: an explicit ZETA_LLM_KEY unset is warned about", (
+            "warning: ZETA_LLM_KEY is not set" in _printed(lambda: warn_keys(
+                [dict(prof(), key_env="ZETA_LLM_KEY")], env={}))))
+        ok("warn_keys: a set key variable is not", _printed(lambda: warn_keys(
+            [dict(prof(), key_env="K")], env={"K": "k"})) == "")
+        ok("warn_keys: an unset named variable is warned about once, with each model",
+           _printed(lambda: warn_keys([dict(prof(), id="a", key_env="K"),
+                                       dict(prof(), id="b", key_env="K")], env={}))
+           == "agent-check: warning: K is not set, so a, b will be asked without a key\n")
 
         made = []
         saved_aprs = globals()["ensure_aprs"]

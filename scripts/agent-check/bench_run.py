@@ -127,12 +127,13 @@ def warn_unlisted(profiles, get):
 
 
 def warn_keys(profiles, env=None):
-    """Warn about each `key_env` a profile names that is not set: the endpoint would only
-    say so as a 401 on every request. ZETA_LLM_KEY, the default, may be unset (an
-    endpoint that needs no key); never stops the run."""
+    """Warn about each `key_env` a profile names, explicitly or by default
+    (ZETA_LLM_KEY), that is not set: the endpoint would only say so as a 401 on every
+    request. The warning says `will be asked without a key`, so an endpoint that needs no
+    key is not made an error by it. Never stops the run."""
     env = os.environ if env is None else env
     for name in dict.fromkeys(p["key_env"] for p in profiles):
-        if name != "ZETA_LLM_KEY" and not env.get(name):
+        if not env.get(name):
             users = ", ".join(p["id"] for p in profiles if p["key_env"] == name)
             print(f"agent-check: warning: {name} is not set, so {users} will be asked "
                   "without a key", file=sys.stderr)
