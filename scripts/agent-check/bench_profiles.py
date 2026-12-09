@@ -6,6 +6,7 @@ here: a profile names the environment variable (`key_env`) and the key is read f
 only to send in a request header.
 """
 
+import contextlib
 import hashlib
 import json
 import os
@@ -281,12 +282,42 @@ def _origin(url):
     return (parts.scheme.lower(), (parts.hostname or "").lower(), parts.port)
 
 
+LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "::1")
+_GUARD = {"on": False, "tries": []}
+
+
+class OffLoopback(Exception):
+    """A self-test tried to reach a host that is not loopback. Not a BenchError, so no
+    handler of the bench turns it into a cell's reason: the self-test fails loudly."""
+
+
+def guard_network(url):
+    """Under `loopback_only`, refuse (and record) a request to any host but loopback."""
+    if _GUARD["on"] and urllib.parse.urlsplit(url).hostname not in LOOPBACK_HOSTS:
+        _GUARD["tries"].append(url)
+        raise OffLoopback(f"self-test: a request to {url} is not loopback")
+
+
+@contextlib.contextmanager
+def loopback_only():
+    """Self-test mode: every request this module makes must go to loopback. Yields the list
+    of refused URLs, which the caller checks is empty."""
+    prev = _GUARD["on"]
+    _GUARD["on"] = True
+    _GUARD["tries"] = []
+    try:
+        yield _GUARD["tries"]
+    finally:
+        _GUARD["on"] = prev
+
+
 class KeepKeyOnOrigin(urllib.request.HTTPRedirectHandler):
     """Follows a redirect as urllib does, but drops `Authorization` when it leads to
     another origin (scheme, host or port): the key is for the endpoint named, not for
     wherever it sends the request on."""
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
+        guard_network(newurl)
         new = super().redirect_request(req, fp, code, msg, headers, newurl)
         if new is not None and _origin(new.full_url) != _origin(req.full_url):
             new.remove_header("Authorization")
@@ -298,6 +329,7 @@ _OPENER = urllib.request.build_opener(KeepKeyOnOrigin)
 
 def urlopen(req, timeout):
     """`urllib.request.urlopen`, with the key kept off a redirect to another origin."""
+    guard_network(req.full_url)
     return _OPENER.open(req, timeout=timeout)
 
 
@@ -690,4 +722,8 @@ def self_test():
 
 
 if __name__ == "__main__":
-    sys.exit(1 if self_test() else 0)
+    with loopback_only() as tries:
+        failed = self_test()
+    if tries:
+        print(f"self-test FAIL: {len(tries)} non-loopback request(s): {tries}")
+    sys.exit(1 if failed or tries else 0)

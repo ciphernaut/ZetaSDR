@@ -1629,7 +1629,33 @@ def bench_self_test():
     code, lines = compare_data(bench_file, bench_file)
     ok("compare refuses bench results files",
        code == 1 and "bench results" in "\n".join(lines), lines)
-    return fails + endpoint_self_test() + real_path_self_test()
+    return fails + endpoint_self_test() + real_path_self_test() + guard_self_test()
+
+
+def guard_self_test():
+    """The loopback guard refuses a GET and a decision POST to another host, loudly
+    (OffLoopback, not a cell's reason), and records each. Returns the failures."""
+    fails = 0
+
+    def ok(name, cond, shown=""):
+        nonlocal fails
+        fails += not cond
+        print(f"{'ok  ' if cond else 'FAIL'} {name}{'' if cond or not shown else ': ' + str(shown)}")
+
+    with bench.loopback_only() as tries:
+        try:
+            bench.http_get("http://llm-host:8080/v1/models", "k")
+            ok("guard: a GET to another host is refused", False)
+        except bench.OffLoopback:
+            ok("guard: a GET to another host is refused", True)
+        try:
+            bench_decide.post_json("http://llm-host:8080/v1/decision", {}, "k")
+            ok("guard: a decision POST to another host is refused", False)
+        except bench.OffLoopback:
+            ok("guard: a decision POST to another host is refused", True)
+        ok("guard: both attempts are recorded", tries == [
+            "http://llm-host:8080/v1/models", "http://llm-host:8080/v1/decision"], tries)
+    return fails
 
 
 def real_path_self_test():
@@ -1648,6 +1674,27 @@ def real_path_self_test():
         fails += not cond
         print(f"{'ok  ' if cond else 'FAIL'} {name}{'' if cond or not shown else ': ' + str(shown)}")
 
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    class Endpoint(BaseHTTPRequestHandler):  # a loopback stand-in: only the model list
+        def do_GET(self):
+            body = json.dumps({"data": [{"id": "A"}]}).encode()
+            self.send_response(200 if self.path == "/v1/models" else 404)
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_POST(self):
+            self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            self.send_response(404)
+            self.end_headers()
+
+        def log_message(self, *a):
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), Endpoint)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    endpoint = f"http://127.0.0.1:{server.server_address[1]}"
     saved = {k: globals()[k] for k in ("run_once", "ensure_aprs", "ask")}
     with tempfile.TemporaryDirectory() as d:
         join = lambda *p: os.path.join(d, *p)  # noqa: E731
@@ -1662,7 +1709,7 @@ def real_path_self_test():
         with open(join("cases.json"), "w") as f:
             json.dump([{"id": "c1", "request": "r", "sources": ["remote"]}], f)
         with open(join("models.json"), "w") as f:
-            json.dump([{"id": "A", "url": "http://llm-host:8080"}], f)
+            json.dump([{"id": "A", "url": endpoint}], f)
         with open(join("cases_d.json"), "w") as f:
             json.dump([{"id": "c1", "request": "r", "sources": ["remote"]},
                         {"id": "d1", "kind": "decide",
@@ -1714,7 +1761,7 @@ def real_path_self_test():
             args = {"zeta": stub, "work": d, "fixtures": join("fx"), "timeout": "5"}
             cases = load_cases(join("cases.json"))
             run_cell, probe, prepare = bench_runners(args, cases)
-            prof = {"id": "A", "url": "http://llm-host:8080", "key_env": "K",
+            prof = {"id": "A", "url": endpoint, "key_env": "K",
                     "llm": {"thinking": False, "max_tokens": None}, "decide": None,
                     "skip": {}}
             style = {"name": "terse", "path": join("styles", "terse.md")}
@@ -1739,6 +1786,8 @@ def real_path_self_test():
                why)
         finally:
             globals().update(saved)
+            server.shutdown()
+            server.server_close()
     return fails
 
 
@@ -2015,7 +2064,12 @@ def run(args):
 def main(argv):
     args = parse_args(argv)
     if args.get("self_test"):
-        return self_test()
+        with bench.loopback_only() as tries:  # no self-test request leaves loopback
+            code = self_test()
+        if tries:
+            print(f"self-test FAIL: {len(tries)} non-loopback request(s): {tries}")
+            return 1
+        return code
     if "compare" in args:
         if len(args["compare"]) != 2:
             sys.exit("agent-check: --compare OLD.json NEW.json")
