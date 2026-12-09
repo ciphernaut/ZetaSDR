@@ -460,6 +460,11 @@ pub async fn run_row(
             }));
         }
         (true, Some(run_dir)) => {
+            // The run directory is made absolute first: the paths a file body takes are under
+            // it, so the check below sees the path substitution uses, not a relative one that
+            // the working directory completes later.
+            let run_dir = std::path::absolute(run_dir)
+                .map_err(|e| fail(format!("cannot make {} absolute: {e}", run_dir.display())))?;
             // A file body takes the run's paths as text, written into a config or a JSON
             // line where the program reads it, and no escaping is done per format. So a run
             // path with anything else than these characters is refused before anything is
@@ -474,7 +479,7 @@ pub async fn run_row(
                     )));
                 }
             }
-            let dir = run_subdir(run_dir)
+            let dir = run_subdir(&run_dir)
                 .map_err(|e| fail(format!("no run directory under {}: {e}", run_dir.display())))?;
             Some(RunDir(dir.keep()))
         }
@@ -890,64 +895,36 @@ fn body_path_char(c: char) -> bool {
     c.is_ascii_alphanumeric() || matches!(c, '/' | '.' | '_' | '+' | '-')
 }
 
-/// Removes `path` and what is under it. Directories are made writable and searchable
-/// first; a symbolic link is removed, not followed.
+/// Removes `path` and what is under it, making real directories owner-writable first so one
+/// a program left unreadable (mode 0000 or 0500) is still removed. The run tree is written
+/// only by the program the node started, which runs as the node's own user and could change
+/// any mode in it, so this walk is not a privilege boundary and does not defend against a
+/// race with that program. It therefore works by path, and never follows a symbolic link: a
+/// link is removed, and its target is never chmodded.
 fn remove_tree(path: &Path) -> io::Result<()> {
     make_dirs_writable(path);
     std::fs::remove_dir_all(path)
 }
 
-/// Makes every directory under `path` owner-writable and searchable, so its entries can be
-/// listed and removed. Nothing is changed by path: each directory is opened with
-/// `O_DIRECTORY | O_NOFOLLOW` (a symbolic link, or anything not a directory, fails to open
-/// and is left alone) and its mode set through that handle, and its entries are listed
-/// and opened through the handle too, so a name swapped for a link mid-walk is never
-/// followed out of the tree.
+/// Makes each real directory under `path` owner-writable and searchable, so its entries can
+/// be listed and removed. A symbolic link, or anything that is not a directory, is left
+/// alone; a failure here is left for [`std::fs::remove_dir_all`] to report.
 fn make_dirs_writable(path: &Path) {
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return;
+    };
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        return;
+    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let Ok(dir) = open_dir_nofollow(path) else {
-            return;
-        };
-        let _ = dir.set_permissions(std::fs::Permissions::from_mode(0o700));
-        let base = dir_base(&dir, path);
-        let Ok(entries) = std::fs::read_dir(&base) else {
-            return;
-        };
+        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700));
+    }
+    if let Ok(entries) = std::fs::read_dir(path) {
         for entry in entries.flatten() {
-            make_dirs_writable(&base.join(entry.file_name()));
+            make_dirs_writable(&entry.path());
         }
-    }
-    #[cfg(not(unix))]
-    let _ = path;
-}
-
-/// Opens `path` as a directory that is not a symbolic link (`O_DIRECTORY | O_NOFOLLOW`).
-#[cfg(unix)]
-fn open_dir_nofollow(path: &Path) -> io::Result<std::fs::File> {
-    use std::os::unix::fs::OpenOptionsExt;
-    std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
-        .open(path)
-}
-
-/// The path a directory's entries are listed and opened by. On Linux it is the open
-/// handle's own `/proc/self/fd` entry, so no component is looked up by name again; elsewhere
-/// it is `path` itself.
-#[cfg(unix)]
-fn dir_base(dir: &std::fs::File, path: &Path) -> PathBuf {
-    #[cfg(target_os = "linux")]
-    {
-        use std::os::unix::io::AsRawFd;
-        let _ = path;
-        PathBuf::from(format!("/proc/self/fd/{}", dir.as_raw_fd()))
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        let _ = dir;
-        path.to_path_buf()
     }
 }
 

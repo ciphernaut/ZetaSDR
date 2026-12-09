@@ -34,7 +34,7 @@ def port_free(port):
 
 
 def main(argv):
-    files, out, src, cache, links = [], None, None, None, []
+    files, out, src, cache, links, locked = [], None, None, None, [], None
     i = 0
     while i < len(argv):
         a = argv[i]
@@ -48,6 +48,8 @@ def main(argv):
             cache = argv[i + 1]
         elif a == "--link":
             links.append(argv[i + 1])
+        elif a == "--locked":
+            locked = argv[i + 1]
         else:
             print(f"fake_files: unknown argument {a}", file=sys.stderr)
             return 2
@@ -56,6 +58,12 @@ def main(argv):
         # `LINK=TARGET`: a symbolic link, made as the program would make one.
         link, target = spec.split("=", 1)
         os.symlink(target, link)
+    if locked is not None:
+        # A directory with a file in it, left unreadable (mode 0000) as a program may.
+        os.makedirs(locked)
+        with open(os.path.join(locked, "blob"), "w", encoding="utf-8") as h:
+            h.write("locked\n")
+        os.chmod(locked, 0o000)
     if cache is not None:
         # A cache directory of its own, with a file in it, left read-only as a program may.
         os.makedirs(cache)

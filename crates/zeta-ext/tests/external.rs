@@ -1873,6 +1873,49 @@ async fn cleanup_does_not_chmod_through_a_link() {
     assert!(!run.exists(), "{} left behind", run.display());
 }
 
+/// A populated directory that a program left at mode 0000 under `out/` is removed with the
+/// run: cleanup makes each real directory owner-writable before it descends.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_populated_directory_at_mode_0000_is_removed() {
+    use std::os::unix::fs::PermissionsExt;
+    let reg = Arc::new(registry(&[files_row(
+        "fake_files",
+        "stdin",
+        &[
+            "--file",
+            "$file.conf",
+            "--out",
+            "$out_dir",
+            "--locked",
+            "$out_dir/locked",
+        ],
+        json!([{"name": "conf", "body": "x=1\n"}]),
+    )]));
+    let dir = tempfile::tempdir().unwrap();
+    let run_dir = dir.path().join("run");
+    let stage = ExternalDecodeStage::new(reg).with_run_dir(&run_dir);
+    let mut r = start(stage, "fake_files");
+    send(&r.tx, 1, 480, 48_000);
+    let v = next_event(&mut r.rx_out, 10).await.expect("an event");
+    let run = PathBuf::from(v["run"].as_str().unwrap());
+    let locked = run.join("out").join("locked");
+    assert_eq!(
+        std::fs::metadata(&locked).unwrap().permissions().mode() & 0o777,
+        0,
+        "the program did not leave {} at mode 0000",
+        locked.display()
+    );
+    drop(r.tx);
+    assert!(matches!(result_within(r.handle, 10).await, Ok(())));
+    assert!(!run.exists(), "{} left behind", run.display());
+    assert_eq!(
+        std::fs::read_dir(&run_dir).unwrap().count(),
+        0,
+        "run directory left behind"
+    );
+}
+
 /// A run directory holding a control character (a newline) refuses a program with files
 /// before anything is made, naming the path: a file body could not carry it.
 #[tokio::test]
