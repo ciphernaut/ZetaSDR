@@ -12,6 +12,7 @@ import shlex
 import sys
 import threading
 import urllib.error
+import urllib.parse
 import urllib.request
 
 SECRET_KEYS = ("key", "api_key", "token")
@@ -230,14 +231,39 @@ def route(url, leaf):
     return f"{base}/{leaf}"
 
 
+def _origin(url):
+    parts = urllib.parse.urlsplit(url)
+    return (parts.scheme.lower(), (parts.hostname or "").lower(), parts.port)
+
+
+class KeepKeyOnOrigin(urllib.request.HTTPRedirectHandler):
+    """Follows a redirect as urllib does, but drops `Authorization` when it leads to
+    another origin (scheme, host or port): the key is for the endpoint named, not for
+    wherever it sends the request on."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        new = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if new is not None and _origin(new.full_url) != _origin(req.full_url):
+            new.remove_header("Authorization")
+        return new
+
+
+_OPENER = urllib.request.build_opener(KeepKeyOnOrigin)
+
+
+def urlopen(req, timeout):
+    """`urllib.request.urlopen`, with the key kept off a redirect to another origin."""
+    return _OPENER.open(req, timeout=timeout)
+
+
 def http_get(url, key=None, timeout=30):
     """(status, parsed JSON body or None). A refused or unreachable endpoint is a
-    BenchError; the key is only ever sent as a header."""
+    BenchError; the key is only ever sent as a header, and only to `url`'s origin."""
     req = urllib.request.Request(url)
     if key:
         req.add_header("Authorization", f"Bearer {key}")
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as r:
+        with urlopen(req, timeout) as r:
             status, raw = r.status, r.read()
     except urllib.error.HTTPError as e:
         status, raw = e.code, e.read()
@@ -508,6 +534,33 @@ def self_test():
        listing(prof) == [f"{base} * example-12b", f"{base}   other-7b"])
     ok("listing: no route", listing(parse_profiles([{"id": "x", "url": base + "/nowhere"}],
                                                    env)) == [f"no /v1/models route at {base}/nowhere"])
+
+    # a redirect to another origin loses the key; one on the same origin keeps it
+    class Redirect(BaseHTTPRequestHandler):
+        def do_GET(self):
+            seen.append(("redirect " + self.path, self.headers.get("Authorization")))
+            to = base + "/v1/models" if self.path == "/away" else "/v1/models"
+            self.send_response(302)
+            self.send_header("Location", to)
+            self.end_headers()
+
+        def log_message(self, *a):
+            pass
+
+    hop = HTTPServer(("127.0.0.1", 0), Redirect)
+    threading.Thread(target=hop.serve_forever, daemon=True).start()
+    hop_url = f"http://127.0.0.1:{hop.server_address[1]}"
+    del seen[:]
+    status, _ = http_get(hop_url + "/away", "k2")
+    ok("redirect: another origin gets no key", status == 200 and seen
+       == [("redirect /away", "Bearer k2"), ("/v1/models", None)], seen)
+    del seen[:]
+    status, _ = http_get(hop_url + "/here", "k3")
+    ok("redirect: the same origin keeps the key",
+       seen[:2] == [("redirect /here", "Bearer k3"), ("redirect /v1/models", "Bearer k3")],
+       seen)
+    hop.shutdown()
+    hop.server_close()
     server.shutdown()
     server.server_close()
     try:
