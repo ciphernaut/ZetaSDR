@@ -38,7 +38,9 @@ impl Framer {
 
     /// The next frame's bytes (without its FENDs) into `out`, `true`; `false` at the end of
     /// the input, with `out` empty and a partial frame dropped. Empty frames (two FENDs
-    /// together) and oversize ones are passed over.
+    /// together) are passed over. An oversize frame returns `true` with `out` empty when its
+    /// end is read, so the caller sees its count then; one cut short by the end of the input
+    /// is counted and returns `false`.
     pub async fn next_frame<R: AsyncBufRead + Unpin + ?Sized>(
         &mut self,
         r: &mut R,
@@ -54,6 +56,10 @@ impl Framer {
                 }
             };
             if buf.is_empty() {
+                // The input ends inside an oversize frame: it is dropped and counted.
+                if std::mem::take(&mut self.dropping) {
+                    self.oversize += 1;
+                }
                 out.clear();
                 return Ok(false);
             }
@@ -81,9 +87,10 @@ impl Framer {
                 continue;
             }
             if dropped {
+                // Returned now, empty, so the count is seen before the next frame.
                 self.oversize += 1;
                 out.clear();
-                continue;
+                return Ok(true);
             }
             if out.is_empty() {
                 // Two FENDs together.
@@ -113,7 +120,10 @@ mod tests {
         let mut out = Vec::new();
         let mut got = Vec::new();
         while f.next_frame(&mut r, &mut out).await.unwrap() {
-            got.push(std::mem::take(&mut out));
+            // An oversize frame's read returns an empty unit, so the count is known at once.
+            if !out.is_empty() {
+                got.push(std::mem::take(&mut out));
+            }
         }
         (got, f.oversize())
     }
@@ -166,6 +176,33 @@ mod tests {
         let (got, oversize) = frames(&bytes, 512).await;
         assert_eq!(got, [vec![0x00, 0x42]]);
         assert_eq!(oversize, 1);
+    }
+
+    #[tokio::test]
+    async fn an_oversize_frame_cut_by_the_end_of_input_is_counted() {
+        let mut bytes = vec![0xC0];
+        bytes.extend(std::iter::repeat_n(0x55u8, 5000));
+        let (got, oversize) = frames(&bytes, 512).await;
+        assert!(got.is_empty());
+        assert_eq!(
+            oversize, 1,
+            "the frame cut short by the end is dropped and counted"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_oversize_frame_ends_its_read_so_its_count_is_known_at_once() {
+        let mut bytes = vec![0xC0];
+        bytes.extend(std::iter::repeat_n(0x55u8, 5000));
+        bytes.extend([0xC0, 0x00, 0x42, 0xC0]);
+        let mut r = BufReader::new(&bytes[..]);
+        let mut f = Framer::default();
+        let mut out = Vec::new();
+        // The read that drops the frame returns now, empty, and does not wait for the next
+        // frame: a socket that goes idle after the frame's FEND must still show the count.
+        assert!(f.next_frame(&mut r, &mut out).await.unwrap());
+        assert!(out.is_empty(), "{out:?}");
+        assert_eq!(f.oversize(), 1);
     }
 
     #[tokio::test]

@@ -683,7 +683,7 @@ pub async fn run_row(
         last_prov,
         notes,
         unparsed: Mutex::new(Unparsed::default()),
-        oversize: Mutex::new(Unparsed::default()),
+        oversize: Mutex::new(0),
     };
     let ends = Ends {
         cancel: &cancel,
@@ -694,7 +694,6 @@ pub async fn run_row(
     };
     let result = pump(&mut output, &mut writer, &mut child, &publisher, ends).await;
     publisher.note_unparsed(true);
-    publisher.note_oversize(output.oversize(), true);
     writer.0.abort();
     skips.note_final();
     // A run whose input is done reads the packets the program still writes as it ends,
@@ -753,7 +752,7 @@ async fn pump(
                 }
                 publisher.publish(&line);
                 line.clear();
-                publisher.note_oversize(output.oversize(), false);
+                publisher.note_oversize(output.oversize());
             }
             end = &mut writer.0, if feeding => {
                 feeding = false;
@@ -1029,7 +1028,8 @@ struct Publisher<'a> {
     notes: Arc<Notes>,
     unparsed: Mutex<Unparsed>,
     /// Frames dropped for being over the bound, and when they were noted.
-    oversize: Mutex<Unparsed>,
+    /// The oversize count last noted.
+    oversize: Mutex<u64>,
 }
 
 /// The job's `external` context, kept whole: each note carries every key so far
@@ -1232,16 +1232,15 @@ impl Publisher<'_> {
         self.notes.set("unparsed", n);
     }
 
-    /// Note `external.kiss.oversize`, the frames dropped for being over the bound: once, when
-    /// the first is dropped, and again at the run's end (`force`) if the count moved.
-    fn note_oversize(&self, count: u64, force: bool) {
-        let mut u = lock(&self.oversize);
-        if count == 0 || count == u.noted || (!force && u.at.is_some()) {
+    /// Note `external.kiss.oversize`, the frames dropped for being over the bound, each time
+    /// the count moves, so an idle socket still shows it.
+    fn note_oversize(&self, count: u64) {
+        let mut noted = lock(&self.oversize);
+        if count == 0 || count == *noted {
             return;
         }
-        u.noted = count;
-        u.at = Some(Instant::now());
-        drop(u);
+        *noted = count;
+        drop(noted);
         self.notes
             .set("kiss", serde_json::json!({ "oversize": count }));
     }
@@ -2051,7 +2050,7 @@ mod tests {
                 external: Mutex::new(serde_json::Map::new()),
             }),
             unparsed: Mutex::new(Unparsed::default()),
-            oversize: Mutex::new(Unparsed::default()),
+            oversize: Mutex::new(0),
         };
         let seen =
             |rx: &mut tokio::sync::broadcast::Receiver<Frame>| match rx.try_recv().unwrap().payload
@@ -2106,7 +2105,7 @@ mod tests {
                 external: Mutex::new(serde_json::Map::new()),
             }),
             unparsed: Mutex::new(Unparsed::default()),
-            oversize: Mutex::new(Unparsed::default()),
+            oversize: Mutex::new(0),
         };
         publisher.publish(br#"{"a": 7, "squawk": "x", "other": 1}"#);
         let Payload::Event(ev) = rx.try_recv().unwrap().payload else {

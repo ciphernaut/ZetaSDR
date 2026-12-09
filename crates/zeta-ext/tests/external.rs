@@ -2324,3 +2324,43 @@ async fn a_port_max_block_is_given_a_port_within_its_range() {
     drop(r.tx);
     assert!(matches!(result_within(r.handle, 10).await, Ok(())));
 }
+
+/// An oversize frame closed by its FEND, then an idle socket (no further frame, the input
+/// still open): its drop is noted while the run waits, not at the next frame.
+#[tokio::test]
+async fn an_oversize_kiss_frame_is_noted_while_the_socket_idles() {
+    let mut flood = vec![0xC0, 0x00];
+    flood.extend(std::iter::repeat_n(0x55u8, 5000));
+    flood.push(0xC0);
+    let stage = ExternalDecodeStage::new(Arc::new(registry(&[kiss_row("fake_kiss", &[])])))
+        .with_env([("FAKE_KISS_FRAMES", kiss_env(&[flood]))]);
+    let mut r = start(stage, "fake_kiss");
+    let context = r.context.clone();
+    until("the oversize frame is noted", || {
+        context.lock().unwrap()["external"]["kiss"]["oversize"] == 1
+    })
+    .await;
+    drop(r.tx);
+    let _ = result_within(r.handle, 10).await;
+}
+
+/// An oversize frame cut short by the program closing its socket: the drop at the end of
+/// the input is counted and noted.
+#[tokio::test]
+async fn an_oversize_kiss_frame_cut_by_the_end_of_the_output_is_noted() {
+    let mut flood = vec![0xC0, 0x00];
+    flood.extend(std::iter::repeat_n(0x55u8, 5000));
+    let stage = ExternalDecodeStage::new(Arc::new(registry(&[kiss_row(
+        "fake_kiss",
+        &["--exit-at-once"],
+    )])))
+    .with_env([("FAKE_KISS_FRAMES", kiss_env(&[flood]))]);
+    let mut r = start(stage, "fake_kiss");
+    let context = r.context.clone();
+    until("the cut oversize frame is noted", || {
+        context.lock().unwrap()["external"]["kiss"]["oversize"] == 1
+    })
+    .await;
+    drop(r.tx);
+    let _ = result_within(r.handle, 10).await;
+}
