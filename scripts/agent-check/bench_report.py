@@ -5,7 +5,8 @@ Usage: python3 -I bench_report.py RESULTS.json | --self-test
 
 The report opens with a line per model (its settings, when the file records them) and the
 run's filters, then four sections: the agent table, the agent failures, the decision cases
-and where a decision helped.
+and where a decision helped. A row's `(k n/a)`, under `not run`, counts its cells that did
+not run (the `n/a:` lines below the table give why).
 
 A decision cell with a non-null `reason` is an error, not an answer: a request that failed
 (an HTTP error, a timeout, empty or unparseable content, a field the protocol cannot ask), an
@@ -35,6 +36,17 @@ def _table(rows):
     widths = [max(len(r[i]) for r in rows if i < len(r))
               for i in range(max(len(r) for r in rows))]
     return ["  ".join(c.ljust(widths[i]) for i, c in enumerate(r)).rstrip() for r in rows]
+
+
+NOT_RUN = "not run"
+
+
+def _headed(rows, width):
+    """`rows` with the heading `not run` over the column of `(k n/a)` notes a row past
+    `width` cells carries, when one does."""
+    if any(len(r) > width for r in rows[1:]):
+        return [rows[0] + [NOT_RUN]] + rows[1:]
+    return rows
 
 
 def _mean(xs):
@@ -89,7 +101,7 @@ def _agent_sections(cells, styles):
             if na:
                 notes.append("(%d n/a)" % na)
         rows.append(row + ["  ".join(notes)] if notes else row)
-    out += _table(rows)
+    out += _table(_headed(rows, 1 + len(names)))
     out += _na_lines(agent)
     for s in styles:
         if s.get("notes") is None:
@@ -231,7 +243,7 @@ def _decide_sections(cells, case_fields):
             row.append(text)
             na += k
         rows.append(row + ["(%d n/a)" % na] if na else row)
-    out += _table(rows)
+    out += _table(_headed(rows, 3))
     if base_cells:
         text, k = _arm_cell(dsp, False)
         out.append("classifier: %s%s" % (text, "  (%d n/a)" % k if k else ""))
@@ -512,7 +524,9 @@ def self_test():
     a = _section(t, "Agent cases")
     al = _norm(a)
     ok("3/6  18.0s" in a, "cell has two spaces before the mean")
-    eq(al[0], "model default terse", "agent header")
+    eq(al[0], "model default terse not run", "agent header with a not run column")
+    eq(_headed([["model", "a"], ["m", "1/1"]], 2), [["model", "a"], ["m", "1/1"]],
+       "no not run heading without a note")
     eq(al[1], "example-12b 3/6 18.0s 3/3 8.0s (1 n/a)", "partial-na agent row")
     eq(al[2], "example-4b 0/3 5.0s n/a", "all-na agent cell")
     eq(al[3], "n/a: no tool calls on this endpoint: example-12b, example-4b", "agent na reason")
@@ -526,7 +540,7 @@ def self_test():
     eq(_norm(_section(t, "Decision cases")),
        ["the classifier's first step does not name the mode on 1 of 3 cases "
         "(0 abstained, 1 chose wrong)",
-        "model decide chat",
+        "model decide chat not run",
         "example-12b 2/3 0.3s p(right) 0.93 p(wrong) 0.61 2/3 0.3s",
         "example-4b 1/2 0.3s p(right) - p(wrong) 0.40 - (1 n/a)",
         "classifier: 2/3 0.0s",
@@ -558,7 +572,7 @@ def self_test():
        ["the classifier's first step does not name the mode on 2 of 3 cases "
         "(1 abstained, 1 chose wrong)",
         "chance: 1 in 3",
-        "model decide chat",
+        "model decide chat not run",
         "example-7b 1/1 (2 errors) 0.3s p(right) 0.80 p(wrong) - 1/2 (1 error) 0.3s",
         "example-12b 2/3 0.3s p(right) 0.80 p(wrong) 0.60 2/2 0.3s (1 n/a)",
         "classifier: 1/3 0.0s",
