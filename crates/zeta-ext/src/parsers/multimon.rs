@@ -214,9 +214,9 @@ fn pocsag(line: &str) -> Option<Value> {
     let function: u8 = function.parse().ok()?;
     let rest = rest.trim_start();
     let (kind, text) = if let Some(t) = rest.strip_prefix("Alpha:") {
-        (Some("alpha"), Some(strip_end_marker(t.trim_start())))
+        (Some("alpha"), Some(strip_end_markers(t.trim_start())))
     } else if let Some(t) = rest.strip_prefix("Numeric:") {
-        (Some("numeric"), Some(strip_end_marker(t.trim_start())))
+        (Some("numeric"), Some(strip_end_markers(t.trim_start())))
     } else {
         (None, None)
     };
@@ -229,21 +229,30 @@ fn pocsag(line: &str) -> Option<Value> {
     }))
 }
 
-/// `text` without one `<NAME>` marker at its end, where NAME is capitals (multimon-ng ends an
-/// alphanumeric page with `<EOT>`). A marker anywhere else is text, as is a `<...>` that is not
-/// all capitals.
-fn strip_end_marker(text: &str) -> &str {
-    let Some(inner) = text.strip_suffix('>') else {
-        return text;
-    };
-    let Some(open) = inner.rfind('<') else {
-        return text;
-    };
-    let name = &inner[open + 1..];
-    if name.is_empty() || !name.bytes().all(|b| b.is_ascii_uppercase()) {
-        return text;
+/// The ASCII control characters' names, as multimon-ng prints a control character in a
+/// page: `<EOT>`, `<NUL>` and the rest. Only these are stripped from a page's end.
+const CONTROL_NAMES: [&str; 33] = [
+    "NUL", "SOH", "STX", "ETX", "EOT", "ENQ", "ACK", "BEL", "BS", "HT", "LF", "VT", "FF", "CR",
+    "SO", "SI", "DLE", "DC1", "DC2", "DC3", "DC4", "NAK", "SYN", "ETB", "CAN", "EM", "SUB", "ESC",
+    "FS", "GS", "RS", "US", "DEL",
+];
+
+/// `text` without the run of control-character markers at its end (`<EOT>`, `<EOT><NUL>`).
+/// A marker before other text is kept, and so is any other `<TAG>`, such as `<OK>`.
+fn strip_end_markers(text: &str) -> &str {
+    let mut rest = text.trim_end();
+    let mut stripped = false;
+    while let Some(inner) = rest.strip_suffix('>') {
+        let Some(open) = inner.rfind('<') else {
+            break;
+        };
+        if !CONTROL_NAMES.contains(&&inner[open + 1..]) {
+            break;
+        }
+        rest = inner[..open].trim_end();
+        stripped = true;
     }
-    inner[..open].trim_end()
+    if stripped { rest } else { text }
 }
 
 #[cfg(test)]
@@ -269,16 +278,27 @@ mod tests {
     }
 
     #[test]
-    fn pocsag_end_marker_is_stripped_only_at_the_end() {
-        // A marker at the end goes; one in the middle, or a `<...>` that is not capitals, is text.
-        let v = parse("POCSAG1200: Address: 5  Function: 0  Alpha:   A<EOT>B<EOT>").unwrap();
-        assert_eq!(v["text"], "A<EOT>B");
-        let v = parse("POCSAG1200: Address: 5  Function: 0  Alpha:   <b>BOLD</b>").unwrap();
-        assert_eq!(v["text"], "<b>BOLD</b>");
-        let v = parse("POCSAG1200: Address: 5  Function: 0  Alpha:   X <Ok>").unwrap();
-        assert_eq!(v["text"], "X <Ok>");
-        let v = parse("POCSAG1200: Address: 5  Function: 0  Alpha:   X<>").unwrap();
-        assert_eq!(v["text"], "X<>");
+    fn pocsag_end_markers_are_stripped_only_at_the_end() {
+        // A run of control-character names at the end goes (multimon-ng's `<EOT><NUL>`);
+        // a control name in the middle, or any other `<TAG>`, is text.
+        let alpha = |t: &str| {
+            parse(&format!(
+                "POCSAG1200: Address: 5  Function: 0  Alpha:   {t}"
+            ))
+            .unwrap()["text"]
+                .clone()
+        };
+        assert_eq!(alpha("HELLO ZETA<EOT>"), "HELLO ZETA");
+        assert_eq!(alpha("X <OK><EOT><NUL>"), "X <OK>");
+        assert_eq!(alpha("X <OK><EOT>"), "X <OK>");
+        assert_eq!(alpha("X <OK>"), "X <OK>");
+        assert_eq!(alpha("CALL <ABC>"), "CALL <ABC>");
+        assert_eq!(alpha("A<EOT>B<EOT>"), "A<EOT>B");
+        assert_eq!(alpha("A<EOT>B"), "A<EOT>B");
+        assert_eq!(alpha("<b>BOLD</b>"), "<b>BOLD</b>");
+        assert_eq!(alpha("X <Ok>"), "X <Ok>");
+        assert_eq!(alpha("X<>"), "X<>");
+        assert_eq!(alpha("HELLO "), "HELLO ");
     }
 
     // Captured from multimon-ng 1.5.0 decoding the `flex` synthesiser's frames (and
