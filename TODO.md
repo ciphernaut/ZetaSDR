@@ -1,5 +1,17 @@
 # TODO
 
+## Modes: intercept's coverage as more handlers and more modes (plan 56)
+
+From the operator, 2026-12-07, after a comparison of the node with iNTERCEPT: cover as many of its signal types as possible, breadth first. Spec `docs/superpowers/specs/2026-12-07-intercept-coverage-design.md` (the operator's eight rulings are at its top), plan `docs/superpowers/plans/2026-12-09-intercept-coverage.md`. **Nothing is built; the plan waits for the operator's review**, and its last section lists thirteen questions that need a ruling. Live checks are drafted in `UAT.md`, plan 56.
+
+- **56.1** Program files (a block's `files`, `$out_dir`), a binary KISS parser, and handlers for multimon-ng (POCSAG), direwolf (APRS) and AIS-catcher (AIS).
+- **56.2** Row options and the `am`, `usb` and `lsb` demodulators for a program's audio; acarsdec for ACARS (it needs `am`, so it moved here from the spec's first step); `intercept-rx` with `dsc_decode` and `morse_decode`.
+- **56.3** The artefact store (`artefacts_list`, `artefacts_delete`, `GET /artefacts/<id>.<ext>`, the page), then `sstv_decode` and `wefax_decode`.
+- **56.4** `input.gain` and IQ served as rtl_tcp; `ism_decode` (rtl_433) and `meters_decode` (rtlamr). The spec replaces the ISM draft (`docs/superpowers/specs/2026-11-04-ism-remotes-design.md`).
+- **56.5** A program's status port polled into the job's context; `lrpt_decode` and `apt_decode` by SatDump. "Feature: SatDump as an external decoder" below keeps what this leaves: passes, Doppler and the L-band rows.
+- **56.6** Rows that ride a job's packets; `remote_id_decode`; a spike on LoRa frames, and `meshtastic_decode` if it passes.
+- Where the spec and the code differ is listed in the plan ("Where the spec and the code differ"): a program's IQ is in the block's own format and not always `cu8`; the per-run directory exists only for fifo rows; a handler file has no `outputs` key; `rides` takes demodulator kinds only; the packet riders' parents (`wifi_decode`, `ble_decode`, `lorawan_decode`) run only by `onair-rx`.
+
 ## Models: a bench across models, guide wordings and decision modes (plan 55)
 
 From the operator, 2026-12-07: which local model suits the node, which wording of the system prompt holds across model sizes, and whether a typed one-pass decision ("system-one") helps the classifier. Spec `docs/superpowers/specs/2026-12-07-model-bench-design.md`, plan `docs/superpowers/plans/2026-12-08-model-bench.md`. Built: `scripts/agent-check.py` and `scripts/agent-check/` run the agent cases and typed decision cases across models and guide styles on any OpenAI-style endpoint, with `zeta ask --guide-file` and `zeta modes check --keep` beside it; `--report` prints the tables. The docstring of `scripts/agent-check.py` is its manual. Later, sized from its results:
