@@ -4,13 +4,13 @@
 
 **Goal:** An operator who knows iNTERCEPT finds its signal types here as mode rows and handler files: four more handlers for modes the node already decodes, eleven new rows (the spec's ten, with SSTV as two), and the seven mechanisms those need.
 
-**Architecture:** Almost all of it is data (`handlers/*.json`, `modes/*.json`) run by the existing `external_decode` stage. The program block (`ProgramBlock`, `crates/zeta-core/src/modes/row.rs`) gains `options`, `files`, `status`, `artefacts` and `ends`, its input gains `gain` and `via: rtl_tcp`, and its `demod` gains `am` and `ssb`. A new artefact store mirrors the packet store (`packets.rs`) with two operations and one route. `rides` gains a `packet` stream, read by in-process packet-rider parsers in `zeta-ext`. Intercept's four Python decoders run in `intercept-rx`, a program in a repository of its own.
+**Architecture:** Almost all of it is data (`handlers/*.json`, `modes/*.json`) run by the existing `external_decode` stage. The program block (`ProgramBlock`, `crates/zeta-core/src/modes/row.rs`) gains `options`, `files`, `status`, `artefacts` and `ends`, its input gains `gain` and `via: rtl_tcp`, and its `demod` gains `am` and `ssb`. A new artefact store mirrors the packet store (`packets.rs`) with two operations and one route. `rides` gains a `packet` stream, read by in-process packet-rider parsers in `zeta-ext`. Intercept's four Python decoders run in `intercept-rx`, a program in a repository of its own at `/Projects/intercept-rx`.
 
 **Tech Stack:** Rust 1.97 (zeta-core, zeta-ext, zeta-dsp, zeta, zeta-ws, zeta-mcp, zeta-agent), the plain-JS page (`crates/zeta-ui/web`) and its Playwright scenarios, Python fakes for program tests (`crates/zeta-ext/tests/fake_*.py`), Python with `uv` for the out-of-repo `intercept-rx`.
 
-**Spec:** `docs/superpowers/specs/2026-12-07-intercept-coverage-design.md`. Every task reads the spec section it names. The operator's eight rulings at its top are fixed; The last section lists the five questions still with the operator and what each holds, then the decisions made for the others.
+**Spec:** `docs/superpowers/specs/2026-12-07-intercept-coverage-design.md`. Every task reads the spec section it names. The operator's eight rulings at its top are fixed. The last section holds the one question still with the operator (the licence), then every decision made, by the operator or by the plan's author.
 
-**Revision 3, 2026-12-09.** Revision 2 followed an outside review. Revision 3 names an agent profile for each task (the operator's answer to question 1) and decides fifteen of the open questions from the code, the rulings and the repository's conventions; five are left for the operator (two of them the operator's half of a question otherwise decided). Each decision is recorded in the last section with its reason, and may be overturned there.
+**Revision 4, 2026-12-09.** Revision 2 followed an outside review. Revision 3 named an agent profile for each task and decided fifteen questions from the code, the rulings and the repository's conventions. Revision 4 writes in the operator's answers to the five that were left. One question stays open: whether the wrapper goes ahead if intercept's licence sentence restricts copying.
 
 **Phases:** seven, numbered 56.1 to 56.7. Each lands on its own, in order: a phase's mechanisms come before the rows that use them, no phase needs a later one, and each phase's `UAT.md` checks run with only that phase and the ones before it present. A phase ends with `scripts/gates.sh`, its `UAT.md` checks opened, and its `TODO.md` line updated.
 
@@ -292,9 +292,9 @@ Proof: (a). Decision 3: a program row's sideband is the job's existing `sideband
 
 ### Task 9: `acarsdec.json`
 
-Agent: Plan (Fable 5.2) for Steps 1 and 2, the trial run and the field list; Build (MiMo) for Steps 3 to 5.
+Agent: Plan (Fable 5.2) for Steps 1 to 3, the trial run, the field host's lineage and the field list; Build (MiMo) for Steps 4 to 6.
 
-Proof: (b). The lineage is the oracle test's (decision 2); question 2 asks only what the field host runs.
+Proof: (b). The lineage is the oracle test's, the f00b4r0 fork, in one file (decision 2). The operator does not know which the field host runs; Step 2 finds out.
 
 **Files:**
 - Create: `handlers/acarsdec.json`; modify `EMBEDDED_HANDLERS`
@@ -302,27 +302,34 @@ Proof: (b). The lineage is the oracle test's (decision 2); question 2 asks only 
 
 The oracle test (`acars.rs:657`) proves one thing: the f00b4r0 lineage reads `s16` audio on stdin with `--sndfile`. It writes to a file with `--output oneline`, and proves neither JSON on stdout nor the fields the ACARS row maps.
 
-- [ ] **Step 1:** With the lineage the oracle test runs (the f00b4r0 fork: `--sndfile`, `--output`) installed, run it by hand on the audio the `acars_decode` row's own test synthesises (demodulate the row's fixture with Task 8's `am`, or reuse the oracle's audio): find the arguments that give JSON on stdout, one object a line, unbuffered. Keep one output line of the fixture for Step 2.
-- [ ] **Step 2:** Failing test (a) with that line: the entry's `fields` give the row's subject key and every field of the row's schema the program reports. **Flight, position and altitude:** check whether the lineage reports them for the fixture's message (libacars decodes them from the message text for some labels only). A row field the program never gives is left unmapped and listed in the file's README line and in `docs/how-to/run-a-second-decoder.md`; libacars' decoded fields go under `extra`.
-- [ ] **Step 3:** Write the entry: audio `s16` 48000 through `am`; `json_lines`; a `version` block whose `match` admits that lineage only.
-- [ ] **Step 4:** (b): `modes check acars_decode --handler acarsdec --strict` reads `ok` on the row's existing fixture. If the row's `expect` names a field acarsdec does not give, the check fails: report it; do not weaken the row's test.
-- [ ] **Step 5:** Commit (`Handlers: acarsdec for ACARS`).
+- [ ] **Step 1:** With the lineage the oracle test runs (the f00b4r0 fork: `--sndfile`, `--output`) installed, run it by hand on the audio the `acars_decode` row's own test synthesises (demodulate the row's fixture with Task 8's `am`, or reuse the oracle's audio): find the arguments that give JSON on stdout, one object a line, unbuffered. Keep one output line of the fixture for Step 3.
+- [ ] **Step 2: The field host's lineage.** Find which acarsdec the field host has (`acarsdec` with no arguments, or its package's version; the fork takes `--sndfile` and `--output`, v3 and v4 take `-A`-style single-letter flags), or record that it could not be found out and why. Then one of:
+  - it is the fork: nothing more;
+  - it is another lineage, or none: install the fork for the node's account if the task has that access; if not, write the install as a field step in `UAT.md` 56.2.3, and the handler reads `unavailable` there until it is done.
 
-### Task 10: `intercept-rx`: licence and provenance
+  A second handler file for another lineage stays out of scope unless this step finds a reason the fork cannot be used on the field host; then report it, do not write the file.
+- [ ] **Step 3:** Failing test (a) with that line: the entry's `fields` give the row's subject key and every field of the row's schema the program reports. **Flight, position and altitude:** check whether the lineage reports them for the fixture's message (libacars decodes them from the message text for some labels only). A row field the program never gives is left unmapped and listed in the file's README line and in `docs/how-to/run-a-second-decoder.md`; libacars' decoded fields go under `extra`.
+- [ ] **Step 4:** Write the entry: audio `s16` 48000 through `am`; `json_lines`; a `version` block whose `match` admits that lineage only.
+- [ ] **Step 5:** (b): `modes check acars_decode --handler acarsdec --strict` reads `ok` on the row's existing fixture. If the row's `expect` names a field acarsdec does not give, the check fails: report it; do not weaken the row's test.
+- [ ] **Step 6:** Commit (`Handlers: acarsdec for ACARS`).
 
-Agent: Plan (Fable 5.2) for the comparison and the file list; Operator for the licence call (question 5).
+### Task 10: `intercept-rx`: licence and provenance, the gate before any copy
 
-Not code. The copy and the publishing are **held by open question 5**; the review itself is not.
+Agent: Plan (Fable 5.2) for the comparison, the file list and the report; Operator for the licence call.
 
-- [ ] **Step 1:** Compare intercept's `LICENSE` at the pinned commit (`d1a655e4`) with the canonical Apache-2.0 text. Write the result, with the odd sentence quoted, as the first section of a draft `UPSTREAM.md`.
-- [ ] **Step 2:** List every file the four decoders import, directly and through `utils/__init__.py`, and each third-party package. Mark which are copied unchanged and which the stub replaces.
-- [ ] **Step 3:** If the sentence restricts copying or use, or a needed file carries another licence: **stop and report.** Nothing is copied until the operator answers question 5.
+Not code. **This task is a gate.** No file of intercept's is copied anywhere, by any task, until it is done and its report has gone to the operator. It finds and reports; it does not decide. The one question still open in this plan is the operator's answer to that report (see the last section). Task 11, which holds no intercept code, does not wait on it.
+
+- [ ] **Step 1:** Compare intercept's `LICENSE` at the pinned commit (`d1a655e4`) with the canonical Apache-2.0 text, line by line. Quote the sentence that is not in the canonical text, and say in plain words what it adds or takes away.
+- [ ] **Step 2:** List every file the four decoders import, directly and through `utils/__init__.py`, and each third-party package with its licence. Mark which files would be copied unchanged and which the stub replaces. Note any file with a licence header or a notice of its own.
+- [ ] **Step 3:** Write both as the first sections of `/Projects/intercept-rx/UPSTREAM.md` and **report to the operator**, whatever was found:
+  - if the licence is canonical in effect and every file is under it: say so, and Task 12 may copy;
+  - if the sentence restricts copying, modification or use, or a needed file carries another licence: say exactly what, and **stop.** Tasks 12, 13 and 21 wait for the operator's answer. The plan does not say what happens then: going ahead, asking upstream, or writing the four decoders in-crate (the spec's second approach) is the operator's call.
 
 ### Task 11: `intercept-rx`: the package and its interface
 
 Agent: Build fallback (Haiku 5.5): the wrapper is unpublished.
 
-The `intercept-rx` repository, outside this one. Until question 5 names its home it is a local repository, as `onair-rx` 0.5.1 was.
+The wrapper lives at `/Projects/intercept-rx` (the operator, 2026-12-09): a local directory set up as a project of its own, empty now and with no git repository. Step 1 runs `git init` there. Nothing is published: where it is published, under whose account, and the offer of the DSC fix upstream are a later step of the operator's, outside this plan. Until then the node's tests and the field host use a local build, as they did for `onair-rx` 0.5.1.
 
 **Files:** `pyproject.toml` (numpy, scipy, Pillow for `uv`), `intercept_rx/__main__.py`, the stub `utils/` package, `UPSTREAM.md`, `NOTICE`, `LICENSE`, `test/`
 
@@ -331,24 +338,26 @@ The `intercept-rx` repository, outside this one. Until question 5 names its home
 - `intercept-rx --mode <m> --rate <hz> [--out-dir <dir>] [mode options]` reads 16-bit little-endian mono audio on stdin and prints one JSON object a line on stdout, flushed per line. Diagnostics go to stderr. It exits 0 at the end of its input and non-zero for a bad argument, before reading.
 - An unknown mode, or a rate the mode does not take, is a non-zero exit with one line on stderr.
 
-- [ ] **Step 1:** The package with a `null` mode that prints one line per second of audio read (`{"samples": N}`), and its tests: the version line, the flush, the exit codes, and that importing the package loads none of `flask`, `sqlite3` or intercept's process helpers (check `sys.modules`).
-- [ ] **Step 2:** Commit in that repository.
+- [ ] **Step 1:** `git init` in `/Projects/intercept-rx`. The package with a `null` mode that prints one line per second of audio read (`{"samples": N}`), and its tests: the version line, the flush, the exit codes, and that importing the package loads none of `flask`, `sqlite3` or intercept's process helpers (check `sys.modules`).
+- [ ] **Step 2:** Commit in that repository. No remote is added and nothing is pushed.
 
 ### Task 12: `intercept-rx`: DSC and Morse, with their fixtures
 
 Agent: Build fallback (Haiku 5.5): the wrapper is unpublished, and holds intercept's code.
 
-**Files (that repository):** `intercept_rx/dsc.py`, `intercept_rx/morse.py`, the two copied decoder modules, `test/make_dsc.py`, `test/make_morse.py`
+**Waits on Task 10's report and the operator's answer to it.**
+
+**Files (`/Projects/intercept-rx`):** `intercept_rx/dsc.py`, `intercept_rx/morse.py`, the two copied decoder modules, `test/make_dsc.py`, `test/make_morse.py`
 
 - [ ] **Step 1:** The two audio generators: a DSC call (a made-up MMSI in a test range, a position at the demo station, a telecommand) and a Morse text at a known speed and tone. They write WAV for the wrapper's tests.
 - [ ] **Step 2:** `--mode dsc --rate 48000`: one line a call with the MMSIs, format, category, nature of distress, position and telecommands (mapped in the wrapper). `--mode morse --rate 22050`: one line per run of text between long gaps, with speed, tone and SNR.
-- [ ] **Step 3:** The wrapper's own tests decode the generated audio and compare every field. This is the wrapper's proof without the node. Tag 0.1.0.
+- [ ] **Step 3:** The wrapper's own tests decode the generated audio and compare every field. This is the wrapper's proof without the node. Tag 0.1.0 locally. The DSC telecommand mapping is the wrapper's own; `UPSTREAM.md` describes it as an offer for upstream, and nothing is sent.
 
 ### Task 13: `dsc_decode` and `morse_decode`
 
 Agent: Build fallback (Haiku 5.5): it needs the wrapper's code beside the rows.
 
-Proof: (b). `morse_decode` is open, as the spec has it; question 6 may turn it.
+Proof: (b). `morse_decode` is open (the operator, question 6).
 
 **Files (this repository):**
 - Create: `handlers/intercept.json`, `modes/dsc_decode.json`, `modes/morse_decode.json`, `modes/fixtures/make-dsc-test.py`, `modes/fixtures/make-morse-test.py` and the SigMF fixtures they write (each under 1 MB)
@@ -498,9 +507,9 @@ Proof: (a). `modes check` takes the first event of the row's protocol and waits 
 
 Agent: Build fallback (Haiku 5.5): the wrapper is unpublished.
 
-Proof: (b). One version floor (decision 15); SSTV as two rows (decision 3); all three rows open, as the spec has them, which question 6 may turn.
+Proof: (b). One version floor (decision 15); SSTV as two rows (decision 3); all three rows open, so their pictures are stored (the operator, question 6).
 
-**Files:** the `intercept-rx` repository (`sstv.py`, `wefax.py`, two generators); here `modes/sstv_decode.json`, `modes/sstv_fm_decode.json`, `modes/wefax_decode.json`, `modes/fixtures/make-sstv-test.py` (it writes both an SSB and an FM fixture), `modes/fixtures/make-wefax-test.py`, `handlers/intercept.json`
+**Files:** `/Projects/intercept-rx` (`sstv.py`, `wefax.py`, two generators); here `modes/sstv_decode.json`, `modes/sstv_fm_decode.json`, `modes/wefax_decode.json`, `modes/fixtures/make-sstv-test.py` (it writes both an SSB and an FM fixture), `modes/fixtures/make-wefax-test.py`, `handlers/intercept.json`
 
 - [ ] **Step 1:** In `intercept-rx`: `--mode sstv` and `--mode wefax` with `--out-dir`. Each prints a start line, progress lines at most once a second, and a final line naming the PNG (`file`). WeFax is driven through the decoder's line code and takes `--ioc 576|288` and `--lpm 120|60`. The wrapper's own tests decode generated audio (Robot 36; a short WeFax page with its start and phasing tones) and compare the picture's size and a few pixels. `--version` prints 0.2.0.
 - [ ] **Step 2:** The fixture scripts modulate that audio onto IQ. A fixture over about 1 MB goes under `$ZETA_FIXTURES_DIR`; a Robot 36 frame is 36 s of audio, so keep its IQ rate low.
@@ -556,7 +565,7 @@ Proof: (a). `Subject.key` names one event field, and the ISM subject is a model 
 
 Agent: Build fallback (Haiku 5.5): `external.rs` and the stop path.
 
-Proof: (a) here; the bridge's (b) is Task 26's. Loopback, one client, as the node's other program ports are (decision 11).
+Proof: (a) here; the bridge's (b) is Task 26's. Loopback, one client (decision 11); the operator accepts that on a host with one account (question 11b).
 
 **Files:**
 - Create: `crates/zeta-ext/src/external/rtl_tcp.rs`
@@ -610,7 +619,7 @@ Proof: (b) for both, and the meter row is **blocked on its real bridge check** (
 - [ ] **Step 3: The bridge with the real rtlamr, before the row is written.** Generate a meter message as IQ with the script (a made-up meter id; rtlamr's own test vectors if it ships any). Run rtlamr against the bridge on a scratch node and **record three numbers: the rate rtlamr requests, the band the job leased, and the rate the bridge delivered.** rtlamr derives its symbol timing from the rate it believes it has; if it asks for a rate the row does not deliver, it will not decode. Set the row's `input.rate_hz` and band to what rtlamr asks for (or pass the delivered rate in its arguments if it takes one), and decode the generated fixture through exactly that combination. If no combination decodes, the row is **unverified** and does not land; report.
 - [ ] **Step 4:** `meters_decode`: `rtlamr -server=127.0.0.1:$iq_port -format=json -centerfreq=$center_hz` with option `msgtype`, `via: rtl_tcp`, `access: restricted`. (b): `modes check meters_decode --strict` reads `ok`, and the commit records Step 3's three numbers.
 - [ ] **Step 5:** A gain comparison for the docs, on one input: the ISM fixture scaled by -20, -40 and -60 dB, decoded with the row's AGC and with `gain` removed (a copy of the row in a scratch `--modes-dir`). Write the table in the how-to.
-- [ ] **Step 6:** Mark the ISM draft superseded in its first line, pointing at the spec. Its fifth question, a page notice for a known device, becomes a `TODO.md` line (decision 13). Docs (a how-to `docs/how-to/decode-ism-sensors.md`, the licensing table, `handlers/README.md` for `gain`, `rtl_tcp`, `ends` and the joined path, `CHANGELOG.md`, `UAT.md`, `TODO.md`), regeneration, gates. Commit.
+- [ ] **Step 6:** Mark the ISM draft superseded in its first line, pointing at the spec. Its fifth question, a page notice for a known device, becomes a `TODO.md` line (decision 13). Docs (a how-to `docs/how-to/decode-ism-sensors.md`; a note in `docs/how-to/secure-a-node.md` that a row fed by the rtl_tcp bridge serves its band's IQ on a loopback port to the first local client, which is enough on a host with one account and not on a shared one; the licensing table, `handlers/README.md` for `gain`, `rtl_tcp`, `ends` and the joined path, `CHANGELOG.md`, `UAT.md`, `TODO.md`), regeneration, gates. Commit.
 
 ---
 
@@ -723,7 +732,7 @@ Proof: (a).
 
 Agent: Build (MiMo) for the parser, the fixtures and the row; Plan (Fable 5.2) for Step 2, the look at the parents' real packets.
 
-Proof: (b) on its fixtures; the parents' real packets are checked in Step 2. It needs `onair-rx`, as plan 47's rows do (decision 9); open as the spec has it, which question 6 may turn.
+Proof: (b) on its fixtures; the parents' real packets are checked in Step 2. It needs `onair-rx`, as plan 47's rows do (decision 9), and is open (the operator, question 6).
 
 **Files:**
 - Create: `crates/zeta-ext/src/packet_riders/remote_id.rs`, `modes/remote_id_decode.json`, `modes/fixtures/make-remote-id-test.py` and its pcap files (radiotap + 802.11, link type 127; BLE, link type 251)
@@ -757,12 +766,12 @@ Spec: Part B (`meshtastic_decode`); "Left to the builder" (the LoRa spike); ruli
 
 Agent: Plan (Fable 5.2).
 
-- [ ] **Step 1:** Not code for main. Find whether `onair-rx` can hand over raw LoRa frames for a chosen spreading factor, bandwidth and sync word (Meshtastic's presets and sync word differ from LoRaWAN's), as LoRaTap packets (link type 270). If not, write what a new `onair-rx` mode needs.
-- [ ] **Step 2:** Write the result in `TODO.md` under this plan's entry and **stop for the operator** (question 8).
+- [ ] **Step 1:** Not code for main. Find whether `onair-rx` can hand over raw LoRa frames for a chosen spreading factor, bandwidth and sync word (Meshtastic's presets and sync word differ from LoRaWAN's), as LoRaTap packets (link type 270). If it cannot, `meshtastic_decode` is **parked** (the operator, question 8): no new `onair-rx` mode is written or asked for, and what one would need is a `TODO.md` line.
+- [ ] **Step 2:** Write the result in `TODO.md` under this plan's entry. If the frames are there, go on to Task 35; if not, the phase ends here.
 
-### Task 35: `meshtastic_decode` (only if the trial run passes, and question 8 is answered)
+### Task 35: `meshtastic_decode` (only if the trial run passes)
 
-Agent: Build fallback (Haiku 5.5), after the Operator's answer to question 8.
+Agent: Build fallback (Haiku 5.5).
 
 Proof: (b) on a pcap case.
 
@@ -772,7 +781,7 @@ Proof: (b) on a pcap case.
 - Test: unit tests in `meshtastic.rs`; `modes check meshtastic_decode --strict`
 
 - [ ] **Step 1:** Failing parser tests on frames the script builds with the published default key and with a made-up channel key: the header (to, from, id, flags, channel hash); a text payload decoded with the default key; a frame on a channel whose key is not held gives the header only; a wrong key is never reported as text.
-- [ ] **Step 2:** Implement: the row is restricted, rides the LoRa row the trial run named, subject the sender's node id. Keys per decision 7: a file the operator names with `--mesh-keys`, one `<channel name> <base64 key>` a line, mode 0600 (a wider mode is refused at start), read at start and at `modes_reload`. No operation sets or reads a key, since every applied operation is appended to `ops.log`. None in `ops.log`, events or context (a test greps the scratch state directory for the key's bytes).
+- [ ] **Step 2:** Implement: the row is restricted, rides the LoRa row the trial run named (that parent row and its packet files stay open: the operator, question 8), subject the sender's node id. Keys per decision 7: a file the operator names with `--mesh-keys`, one `<channel name> <base64 key>` a line, mode 0600 (a wider mode is refused at start), read at start and at `modes_reload`. No operation sets or reads a key, since every applied operation is appended to `ops.log`. None in `ops.log`, events or context (a test greps the scratch state directory for the key's bytes).
 - [ ] **Step 3:** (b), docs, `scripts/gates.sh`, commit.
 
 ---
@@ -783,24 +792,24 @@ Numbers are those of revision 2, so earlier reports still read. A decision here 
 
 ### Left for the operator
 
-These five need a fact, a licence call or a policy call that only the operator has. Each says what it holds; nothing else waits.
+One question, and it is the only thing in this plan that waits on the operator.
 
-- **2. Which acarsdec lineage does the field host run?** The plan builds `acarsdec.json` for the f00b4r0 fork (decision 2 below). Only the operator knows what is installed on the field host. **Holds:** nothing in the build; only UAT 56.2.3 and 56.2.5 on the field host. If the host runs v3 or v4, either install the fork there or ask for a second file.
-- **5. `intercept-rx`'s licence and home.** (a) If intercept's `LICENSE` sentence (Task 10 quotes it) restricts copying or use, does the wrapper go ahead? (b) Where is the repository published, under whose account, and when? (c) Who offers the DSC telecommand fix upstream? Licence, publishing and account calls. **Holds:** (a) the copy of intercept's modules (Task 10 Step 3, Task 12) and so every `intercept-rx` row: `dsc_decode`, `morse_decode`, the SSTV rows, `wefax_decode`. (b) and (c) hold only publishing; a local build serves the node's tests, as `onair-rx` 0.5.1's did. Recommendation for (b): beside `onair-rx`, under the same account, published when 56.2 lands.
-- **6. Do `morse_decode`, the SSTV rows, `wefax_decode` and `remote_id_decode` stay open?** Ruling 7 restricts "rows that decode other people's traffic"; the spec marks these open. An access-policy call under ruling 7. **Holds:** nothing in the build: the rows are written open, as the spec has them. It should be answered before 56.2 lands (Morse), 56.3 (SSTV, WeFax) and 56.6 (Remote ID). Turning a row to restricted is one line in the row, and for SSTV and WeFax it also means their pictures are not stored (the row's `artefacts` block is then refused), which leaves them with events only. Recommendation: open. The node's precedent is that broadcasts and amateur traffic are open (`aprs_decode`, `ais_decode`, `adsb_decode`, `rds_decode`) and addressed private traffic is restricted (pagers, DMR, P25). WeFax charts and Remote ID are broadcasts meant for anyone; amateur Morse and SSTV are open by their licence conditions.
-- **8. Mesh after the trial run.** (a) If `onair-rx` cannot give Meshtastic's frames, is a new `onair-rx` mode in scope, or is `meshtastic_decode` parked? A scope call on another repository. (b) The rider is restricted but its parent's packets are open, so a packet file of the parent holds the same frames: acceptable until the ACLs exist, or must the parent row be restricted too? An access-policy call under ruling 7. **Holds:** Task 35 only. Recommendation: (a) park it, with the trial run's findings in `TODO.md`; (b) a parent row made for Meshtastic's frames is restricted too, which then refuses its packet files as pager rows' are.
-- **11b. A restricted row's IQ on a loopback port.** The plan builds the bridge on loopback with one client (decision 11). Whether that is enough on the field host, where a second local account could connect first, is a deployment and access call. **Holds:** only running `meters_decode` on the field host (UAT 56.4.2 there). Recommendation: accept it on a single-account host, as the node's other program ports are accepted, and note it in `docs/how-to/secure-a-node.md`.
+- **5a. If intercept's `LICENSE` sentence restricts copying, does the wrapper still go ahead?** Intercept's licence file is Apache-2.0 with one sentence that is not in the canonical text. Task 10 reads it, lists every file that would be copied, and reports to the operator. A licence call, so the plan does not make it. **Holds:** the copy of intercept's four decoder modules (Task 12), and so `dsc_decode`, `morse_decode`, `sstv_decode`, `sstv_fm_decode` and `wefax_decode` (Tasks 13 and 21). **Does not hold:** Task 10 itself, Task 11 (the wrapper's package and interface, which has no intercept code), or anything outside `intercept-rx`: 56.1, the rest of 56.2, the artefact store and the page in 56.3, and 56.4 to 56.7. If Task 10 finds the licence canonical in effect, nothing waits.
 
 ### Decided
 
-- **1. One plan or several?** Answered by the operator, 2026-12-09: one plan, phases 56.1 to 56.7, with an agent profile named for each task.
-- **2. The acarsdec lineage to build for.** Decided (plan author, 2026-12-09): the f00b4r0 fork, in one file, and no second file now, because the repository's own oracle test (`crates/zeta-dsp/src/acars.rs:657`) already runs that lineage's command line, so it is the one the build host has and the one whose input form is proved; the spec leaves a second file for "another" lineage to later. What the field host runs stays with the operator (above). Unblocks Task 9.
+- **1. One plan or several?** Decided (operator, 2026-12-09): one plan, phases 56.1 to 56.7, with an agent profile named for each task.
+- **2. The acarsdec lineage.** Decided (plan author, 2026-12-09): the f00b4r0 fork, in one file, and no second file now, because the repository's own oracle test (`crates/zeta-dsp/src/acars.rs:657`) already runs that lineage's command line, so its input form is proved. Decided (operator, 2026-12-09): the operator does not know which lineage the field host runs and leaves it to the implementer; the decision stands. Task 9 Step 2 finds out what the field host has, or records that it could not, and installs the fork there or writes the install into `UAT.md` as a field step. A second file stays out of scope unless that step finds a reason.
 - **3. The sideband of a program row.** Decided (plan author, 2026-12-09): `job_start.sideband`, not a `$opt.demod` row form, because the field exists, is already part of a start's identity (`OpError::Duplicate`'s rule names it) and is already kept and relaunched for `ssb_demod`; a second name for it would give the page, the CLI and the agent two ways to say one thing. The suggestion's premise needed one correction: a planned row does choose a demodulator, since the spec's SSTV row serves FM on 2 m and SSB on HF. That choice becomes two rows, `sstv_decode` (SSB) and `sstv_fm_decode` (FM), which is how the node already treats a demodulation (`fm_demod` and `ssb_demod` are two kinds, and a row names its `modulation`). So there are eleven new rows, no block field takes an option, and Task 8 is smaller. Unblocks Tasks 8 and 21.
 - **4. AIS-catcher's fallback.** Decided (plan author, 2026-12-09): if AIS-catcher cannot decode one 25 kHz channel, the file is deferred and no `band` field is built, because a handler entry's `band` would serve one program, which the spec's anti-goals rule out, and the spec itself calls it an eighth mechanism to avoid. AIS already has two handlers (the row's own and OnAir), so no coverage is lost. Unblocks Task 4.
-- **7. Mesh keys.** Decided (plan author, 2026-12-09): a file the operator names with `--mesh-keys` (mode 0600), read at start and at `modes_reload`; no operation sets or reads a key. Because every applied operation is appended to `ops.log`, a key sent over a transport would be written there, and the node's convention for a secret is already "not on a transport, not in `ps`" (`ZETA_NODE_SECRET_<ID>`, `ZETA_KIWI_PASSWORD_<ID>`). Task 35 still waits on question 8.
+- **5. `intercept-rx`'s home.** Decided (operator, 2026-12-09): the wrapper lives at `/Projects/intercept-rx`, a local directory set up as a project of its own. Publishing, the account and offering the DSC fix upstream are not decided and are a later step of the operator's; no task publishes or sends anything. The licence sub-question is 5a, above.
+- **6. Access for Morse, SSTV, WeFax and Remote ID.** Decided (operator, 2026-12-09): `morse_decode`, `sstv_decode`, `sstv_fm_decode`, `wefax_decode` and `remote_id_decode` are open to all. So SSTV's and WeFax's pictures are stored.
+- **7. Mesh keys.** Decided (plan author, 2026-12-09): a file the operator names with `--mesh-keys` (mode 0600), read at start and at `modes_reload`; no operation sets or reads a key. Because every applied operation is appended to `ops.log`, a key sent over a transport would be written there, and the node's convention for a secret is already "not on a transport, not in `ps`" (`ZETA_NODE_SECRET_<ID>`, `ZETA_KIWI_PASSWORD_<ID>`).
+- **8. Mesh after the trial run.** Decided (operator, 2026-12-09): if `onair-rx` cannot give Meshtastic's frames, `meshtastic_decode` is parked; no new `onair-rx` mode. The rider's parent packet row is not restricted: it stays open, and so do its packet files.
 - **9. Remote ID needs OnAir.** Decided (plan author, 2026-12-09): acceptable, because plan 47 already ships eleven rows only `onair-rx` runs, among them this row's two parents, and the attach refuses plainly when no parent gives packets. The row's notes and how-to say it needs `onair-rx`.
 - **10. `apt_decode` with nothing on air.** Decided (plan author, 2026-12-09): build it, because ruling 3 names NOAA APT and the spec already knew it was off the air ("proved by a fixture and by `capture_decode` on a recording"). Dropping it would reverse a ruling. It is the cheapest row of the plan: `lrpt_decode` with another pipeline name.
-- **11. The rtl_tcp bridge's listener.** Decided (plan author, 2026-12-09): loopback, one client, first to connect, because that is what every program port of the node already is (`$port`, `$packet_port`, `$ts_port`: the node or the program binds loopback and the other connects, with no check of the peer), and a TCP socket gives no portable way to prove the peer is the child. Whether that suffices for a restricted row on the field host is 11b, above. Unblocks Task 24.
+- **11. The rtl_tcp bridge's listener.** Decided (plan author, 2026-12-09): loopback, one client, first to connect, because that is what every program port of the node already is (`$port`, `$packet_port`, `$ts_port`: the node or the program binds loopback and the other connects, with no check of the peer), and a TCP socket gives no portable way to prove the peer is the child. Unblocks Task 24.
+- **11b. A restricted row's IQ on a loopback port.** Decided (operator, 2026-12-09): accepted; a loopback port is enough on a host with one account. The note goes into `docs/how-to/secure-a-node.md` in Task 26, with the bridge's first row.
 - **12. `artefacts_delete` and the agent.** Decided (plan author, 2026-12-09): under the `delete_captures` allowance, because `capture_delete`, `packets_delete` and `capture_unpin` are all gated there (`crates/zeta-agent/src/agent.rs:70`) and an artefact is the same kind of stored file. Unblocks Task 17.
 - **13. The ISM draft's page notice for a known device.** Decided (plan author, 2026-12-09): a `TODO.md` line, because the spec puts it outside this work without dropping it, and `TODO.md` is where the repository keeps an idea that is not planned.
 - **14. Options and a job's identity.** Decided (plan author, 2026-12-09): the resolved options are part of a start's identity; a job whose options the caller gave keeps its handler on a relaunch and fails clearly if that handler is gone; a job on defaults picks a handler again and takes that handler's defaults. Because `deviation_hz` and `sideband` are already part of identity, so two starts that differ in how the decoder runs are already two jobs; and because `handler_named` already means "the caller chose, do not re-choose". Running another handler under options it never declared would change what the caller asked for without saying so. Unblocks Tasks 6 and 7.
