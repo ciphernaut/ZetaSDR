@@ -137,6 +137,9 @@ def parse_profiles(data, env=None):
         out.append({"id": pid,
                     "url": entry.get("url") or env.get("ZETA_LLM_URL"),
                     "key_env": entry.get("key_env") or "ZETA_LLM_KEY",
+                    # whether the profile names its key variable (a local endpoint that
+                    # needs no key leaves it to the default)
+                    "key_explicit": bool(entry.get("key_env")),
                     "llm": {"thinking": thinking, "max_tokens": max_tokens},
                     "decide": decide,
                     "skip": dict(skip)})
