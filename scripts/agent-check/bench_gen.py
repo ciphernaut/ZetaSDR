@@ -135,10 +135,11 @@ def _error(value, stderr):
 
 
 def mode_ids(node):
-    """The ids of the node's mode rows, or None when `modes list` cannot be read."""
-    rc, value, _ = node.call(["modes", "list"])
+    """The ids of the node's mode rows; a GenError carrying the `modes list` failure when
+    the node cannot answer it."""
+    rc, value, stderr = node.call(["modes", "list"])
     if rc != 0 or not isinstance(value, dict):
-        return None
+        raise GenError(f"modes list: {_error(value, stderr)}")
     rows = (value.get("value") or {}).get("modes") or []
     return sorted(row["id"] for row in rows if isinstance(row.get("id"), str))
 
@@ -192,10 +193,10 @@ def measure(zeta, meta_path, mode, work, start_node, clock=None, sleep=None,
         raise GenError(f"the node did not start: {e}")
     try:
         if known_modes:
-            ids = mode_ids(node)
-            if ids is None or mode not in ids:
-                raise GenError(f"the node has no mode {mode}" + (
-                    "" if ids is None else "; its modes are " + ", ".join(ids)))
+            ids = mode_ids(node)  # its failure is reported as such
+            if mode not in ids:
+                raise GenError(f"the node has no mode {mode}; its modes are "
+                               + ", ".join(ids))
         classification = classify_span(node, center_hz, rate, start_ns, clock, sleep)
     except (RuntimeError, OSError) as e:  # a CLI call that could not run, or timed out
         raise GenError(str(e))
@@ -438,6 +439,7 @@ class _FakeNode:
                  rows=(("aprs_decode", 12500),), earliest=0):
         self.log, self.ring, self.classify, self.rows = log, list(ring), classify, rows
         self.earliest, self.stopped, self.timeouts = earliest, False, []
+        self.modes_error = None  # set: `modes list` fails with this detail
 
     def call(self, args, timeout=None):
         self.log.append(args)
@@ -447,6 +449,8 @@ class _FakeNode:
             return 0, {"result": "sources", "value": [
                 {"id": SOURCE, "fault": None, "ring": {"seconds": 10.0, "held_s": run_s,
                                                        "run_s": run_s, "gaps": 0}}]}, ""
+        if args[:2] == ["modes", "list"] and self.modes_error:
+            return 2, {"error": "unreachable", "detail": self.modes_error}, ""
         if args[:2] == ["modes", "list"]:
             return 0, {"result": "modes", "value": {"modes": [
                 {"id": i, "band": {"bandwidth_hz": w}} for i, w in self.rows]}}, ""
@@ -600,6 +604,19 @@ def _generator_self_test():
         except GenError as e:
             ok(str(e) == "the node has no mode aprs_decod; its modes are aprs_decode",
                f"case_from_capture: an unknown mode {e}")
+        def broken_modes(zeta, run_dir, meta):
+            n = start(zeta, run_dir, meta)
+            n.modes_error = "node busy"
+            return n
+
+        try:
+            case_from_capture("/z", os.path.join(keep, "aprs_decode.sigmf-meta"),
+                              "aprs_decode", ["aprs_decode"], work, broken_modes, **clock)
+            bad.append("case_from_capture: a failed modes list is not an error")
+        except GenError as e:
+            ok(str(e).startswith("modes list: ") and "node busy" in str(e)
+               and "no mode" not in str(e),
+               f"case_from_capture: a failed modes list is reported as such {e}")
         ok(case_from_capture("/z", os.path.join(keep, "aprs_decode.sigmf-meta"),
                              "aprs_decode", ["aprs_decode"], work, start, **clock)["expect"]
            == {"mode": "aprs_decode"}, "case_from_capture: a known mode is measured")
