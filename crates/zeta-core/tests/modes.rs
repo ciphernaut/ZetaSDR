@@ -2348,10 +2348,10 @@ async fn modes_list_gives_each_modes_handlers_and_the_policys_pick() {
     assert_eq!(v["handler"], serde_json::Value::Null);
 }
 
-/// With no handler beyond each row's own (the embedded OnAir file replaced by an
-/// operator file of its id serving no mode), every mode's own fields read as the row's
-/// (the pre-handler listing), and its one handler is the row's own (a row with no
-/// decoder of its own lists none, and is unavailable).
+/// With no handler beyond each row's own (the embedded OnAir and direwolf files replaced by
+/// operator files of their ids serving no mode), every mode's own fields read as the row's
+/// (the pre-handler listing), and its one handler is the row's own (a row with no decoder
+/// of its own lists none, and is unavailable).
 #[tokio::test]
 async fn a_node_with_no_handlers_beyond_the_rows_lists_modes_as_before() {
     let dir = tempfile::tempdir().unwrap();
@@ -2365,6 +2365,11 @@ async fn a_node_with_no_handlers_beyond_the_rows_lists_modes_as_before() {
         "install": {"url": "https://example.invalid/onair"}, "modes": {},
     });
     std::fs::write(handlers.join("onair.json"), no_onair.to_string()).unwrap();
+    let no_direwolf = serde_json::json!({
+        "id": "direwolf", "name": "direwolf", "programs": ["direwolf"],
+        "install": {"url": "https://example.invalid/direwolf"}, "modes": {},
+    });
+    std::fs::write(handlers.join("direwolf.json"), no_direwolf.to_string()).unwrap();
     let cfg = NodeConfig {
         handlers_dir: Some(handlers),
         ..cfg(dir.path(), &modes)
@@ -2426,8 +2431,7 @@ async fn a_node_with_no_handlers_beyond_the_rows_lists_modes_as_before() {
             assert_eq!(info.state, ModeState::Unavailable, "{id}");
             continue;
         }
-        // The row's own handler and the files' handlers, as the row lists them.
-        assert_eq!(info.handlers.len(), m.handlers.len(), "{id}");
+        assert_eq!(info.handlers.len(), 1, "{id}");
         assert_eq!(info.handlers[0].id, m.handlers[0].id, "{id}");
         let own = (m.state == ModeState::Ready).then(|| m.handlers[0].id.clone());
         assert_eq!(info.handler, own, "{id}");
