@@ -8,24 +8,14 @@ From the operator, 2026-12-07: which local model suits the node, which wording o
 - Decision cases that a model can answer: the first live pass (one model, both arms, 2026-12-08) scored 0 of 14, almost every answer `unknown`. The state is a bare line of measured features, and nothing tells the model what each mode looks like. Options: put each mode's expected features (from the mode rows) beside the measurement, ask narrower questions (voice or data, burst or continuous), or take `unknown` out of the choices. Until then the decision tables measure the case design more than the model.
 - The first full bench run (four models, three guides, 2026-12-08): the two models that ran passed 26 to 30 of 33 on the node's own guide and the examples guide; the terse guide helped the larger and hurt the smaller (`job_start` cut off at 4096 tokens). `classify-span` hit the turn limit on the larger model under every guide, and `conflict-is-reported` failed most often on the smaller.
 - A rerun of the two models the tool schemas had blocked (2026-12-09, after the fix) proved the endpoints now take the tools, then spent its time on known failures: on one model the node's own guide (about 102k tokens with the tools) exceeds the 64k context the model is served with, so all 33 runs were refused, and under the shorter examples guide most cases looped to the 32-turn limit, two minutes each. Stopped at 44 of 198 runs. Ways to make a run cheaper:
-  - Probe each model and guide before its cells: one request with the real guide and tools, and skip the pair with the reason when it fails (context too small, schema refused, model missing).
-  - Stop repeating a known failure: after the same endpoint error a few times in a row, mark the rest of that model and guide skipped with that error.
-  - Bench: an ensure command that fails must end the run non-zero and must not mark the results `complete`; today the run exits 0 and records every cell as done.
   - One run per case first, three only where a model and guide look competitive (the operator's call: it changes what a result means).
   - A lower turn limit for bench runs (passing cases take a handful of turns; a loop spends all 32): the operator's call, for the same reason.
   - A model swap empties the backend's prompt cache, so the first request on each model reads the whole prompt cold (35 to 38 s at about 100k tokens): keep each model's cells together, as the bench does now.
 - A third decision protocol in the bench, `decisions`: `POST /v1/decisions` takes `input` and a list of typed questions (a choice names its `choices`). Seen on a proxy that also serves `systemone`; the answer shape is not yet read.
-- A mode-blind classify band for the case generator: today the band is sized from the expected mode's row width, which hands the classifier a hint.
+- The tracked `decide-cases.json` was made with the classify band sized from the expected mode's row; the generator now uses the capture's whole rate (mode-blind). Regenerate the tracked set on purpose from `zeta modes check --keep` captures (needs the mode programs installed), then re-check the dsp baseline.
 - The classifier's later steps as a stronger baseline: the bench scores only its first-step answer, which names a mode where a quick in-process decode proves it.
-- Split `scripts/agent-check.py` (about 1860 lines) and move the bench run into a `bench_run.py`.
-- Bench: small debts from the final review.
-  - `route()` differs from the agent's endpoint rule for a URL that ends `/chat/completions` without `/v1`.
-  - An unset `key_env` variable is only seen as a 401; a warning at the start of the run would help.
-  - urllib keeps `Authorization` across a redirect to another host.
-  - `--from-capture --mode` is not checked against the node's mode ids.
-  - `load_styles` has no error handling for a style file it cannot read.
-  - The report's `(k n/a)` sits in a column without a heading.
-  - A `--kinds decide` run still makes the APRS fixture, a cargo build that only the agent cases need.
+- Bench, the tests: `scripts/agent-check.py` is now about 1,780 lines, most of them its self-tests (`bench_self_test`, `endpoint_self_test`). They drive its CLI (`main`, `--from-capture`, `--make-decide-cases`), so they stay there; the run's own checks could move beside `bench_run.py` once the harness hooks are narrower.
+- Bench: the probe covers the agent cells, one request per model and guide. The decision arms (`chat`, `decide`) get no probe, so an endpoint that refuses a decision request is still asked case by case; a probe per decision protocol would cut that.
 - A models view on the page: the model's name and status, and a picker. The page shows nothing about the model today, and the endpoint and model are fixed at node start.
 - A decision operation in the node, if decisions help the classifier.
 - Voice cases, and later signals cases, as new case kinds.
