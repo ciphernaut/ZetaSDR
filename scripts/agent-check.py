@@ -559,13 +559,23 @@ def parse_transcript(text):
         return None
 
 
-def safe_name(text):
-    return re.sub(r"[^A-Za-z0-9._-]", "_", text)
+def run_dir_of(work, case_id, n, profile=None, style=None):
+    """The scratch directory of one run. Runs live under `runs/` and probes under
+    `probes/`, so no run can share a directory with a probe; each name is a scratch_part,
+    so no profile id, style name or case id can name another's directory."""
+    parts = [bench.scratch_part(profile["id"]), bench.scratch_part(style["name"])] if profile else []
+    return bench.inside(work, os.path.join(work, "runs", *parts,
+                                           f"{bench.scratch_part(case_id)}-{n}"))
+
+
+def probe_dir_of(work, profile, style):
+    """The scratch directory of one probe of a model and guide (see run_dir_of)."""
+    return bench.inside(work, os.path.join(work, "probes", bench.scratch_part(profile["id"]),
+                                           bench.scratch_part(style["name"])))
 
 
 def run_once(zeta, case, work, fx, timeout, max_turns, n, profile=None, style=None):
-    sub = [safe_name(profile["id"]), style["name"]] if profile else []
-    run_dir = bench.inside(work, os.path.join(work, *sub, f"{case['id']}-{n}"))
+    run_dir = run_dir_of(work, case["id"], n, profile, style)
     shutil.rmtree(run_dir, ignore_errors=True)
     os.makedirs(run_dir)
     started = time.time()
@@ -668,8 +678,7 @@ def probe_pair(zeta, work, fx, case, profile, style, timeout):
     """One request with the style's guide and the tools, on a scratch node with the
     case's sources: None when the endpoint takes it, else why not (context too small, a
     schema refused, a model missing, a timeout)."""
-    run_dir = bench.inside(work, os.path.join(work, "probe", safe_name(profile["id"]),
-                                        style["name"]))
+    run_dir = probe_dir_of(work, profile, style)
     shutil.rmtree(run_dir, ignore_errors=True)
     os.makedirs(run_dir)
     try:
@@ -1383,6 +1392,27 @@ def bench_self_test():
         ok("bench: a run dir outside the scratch tree is refused, never removed",
            os.path.isdir(d) and "outside the scratch tree" in str(
                _refused(lambda: bench.inside(join("work"), join("work", "..", "x")))))
+        # finding 2: a probe and a scored run can never share a directory
+        w = join("work")
+        probe_of_default = probe_dir_of(w, {"id": "probe"}, {"name": "default"})
+        run_of_probe = run_dir_of(w, "c1", 1, {"id": "probe"}, {"name": "default"})
+        probe_clash = probe_dir_of(w, {"id": "default"}, {"name": "c1-1"})
+        run_clash = run_dir_of(w, "c1", 1, {"id": "default"}, {"name": "c1-1"})
+        ok("bench: a probe of model default guide c1-1 is not the run dir of model probe",
+           probe_clash != run_of_probe and run_clash != probe_of_default
+           and probe_clash != run_clash, (probe_clash, run_of_probe))
+        ok("bench: a probe is never inside a run dir, nor a run inside a probe",
+           not probe_clash.startswith(os.path.join(w, "runs") + os.sep)
+           and not run_clash.startswith(os.path.join(w, "probes") + os.sep))
+        ok("bench: ids that sanitise alike (org/model, org_model) keep apart",
+           run_dir_of(w, "c1", 1, {"id": "org/model"}, {"name": "d"})
+           != run_dir_of(w, "c1", 1, {"id": "org_model"}, {"name": "d"})
+           and probe_dir_of(w, {"id": "org/model"}, {"name": "d"})
+           != probe_dir_of(w, {"id": "org_model"}, {"name": "d"}))
+        ok("bench: a case id with a separator stays one directory under its run",
+           os.path.relpath(run_dir_of(w, "../c1", 1, {"id": "m"}, {"name": "d"}), w)
+           .split(os.sep)[:1] == ["runs"] and len(os.path.relpath(
+               run_dir_of(w, "../c1", 1, {"id": "m"}, {"name": "d"}), w).split(os.sep)) == 4)
         ok("bench: a run dir inside the scratch tree is used",
            bench.inside(join("work"), join("work", "m", "default")) == join("work", "m", "default"))
         ok("bench: a missing results directory is found before anything runs",
@@ -1696,7 +1726,7 @@ def real_path_self_test():
             answer["value"] = (None, None, 0)
             ok("real path: an accepted probe passes", probe(prof, style) is None)
             ok("real path: the probe's scratch node sits under the work dir",
-               os.path.isdir(join("probe", "A", "terse")))
+               os.path.isdir(probe_dir_of(join(), {"id": "A"}, {"name": "terse"})))
             ok("real path: the runner and the prepare hook are the harness's",
                callable(run_cell) and callable(prepare))
             prepare()
