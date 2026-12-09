@@ -780,7 +780,7 @@ pub struct ProgramBlock {
     pub programs: Vec<String>,
     /// Arguments, with `$port`, `$packet_port` (a second port zeta picks, for `packets`),
     /// `$rate_hz`, `$center_hz`, `$center_khz` (the centre in kHz, an integer when it
-    /// divides), `$bandwidth_hz` (the job's band width in Hz, a whole number), `$fifo` (the named pipe of `input.via: fifo`), `$out_dir` (the run's output directory) and `$file.<name>` (a declared file's path) substituted.
+    /// divides), `$bandwidth_hz` (the job's band width in Hz, a whole number), `$fifo` (the named pipe of `input.via: fifo`), `$out_dir` (the run's output directory) and `$file.<name>` (a declared file's path) substituted. A literal `$` is written `$$`, in arguments and in file bodies.
     pub args: Vec<String>,
     pub input: ProgramInput,
     pub output: ProgramOutput,
@@ -849,12 +849,16 @@ impl ProgramBlock {
     }
 }
 
-/// `^[a-z0-9][a-z0-9_.-]*$`: a program file's name, which is a plain name in the run's
-/// `files` directory (so never `.`, `..` or a path).
+/// `^[a-z0-9]([a-z0-9_.-]*[a-z0-9_-])?$`: a program file's name, a plain name in the run's
+/// `files` directory (so never `.`, `..` or a path). It does not end in a dot, which
+/// [`program_pieces`] would not read as part of a `$file.<name>`.
 pub fn is_program_file_name(name: &str) -> bool {
     let mut b = name.bytes();
     let ok = |c: u8| c.is_ascii_lowercase() || c.is_ascii_digit();
-    b.next().is_some_and(ok) && b.all(|c| ok(c) || c == b'_' || c == b'.' || c == b'-')
+    let Some(last) = name.bytes().last() else {
+        return false;
+    };
+    b.next().is_some_and(ok) && b.all(is_file_name_byte) && last != b'.'
 }
 
 /// How to ask a program its version, and the least one it must report: the probe runs it
@@ -2276,29 +2280,75 @@ fn validate_packets(
 /// Every `$name` in `arg` (`name` of lowercase letters, digits and `_`), `$` included. A
 /// `$file.<name>` is one token, its name taking the characters of a file name.
 fn placeholders(arg: &str) -> Vec<&str> {
+    program_pieces(arg)
+        .into_iter()
+        .filter_map(|p| match p {
+            Piece::Token(t) => Some(t),
+            Piece::Text(_) | Piece::Dollar => None,
+        })
+        .collect()
+}
+
+/// One piece of a program's `args` or file body, as [`program_pieces`] splits it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Piece<'a> {
+    /// Text with no placeholder or escape in it.
+    Text(&'a str),
+    /// `$$`: a literal `$`.
+    Dollar,
+    /// A placeholder with its `$`: `$port`, or `$file.<name>`.
+    Token(&'a str),
+}
+
+/// Splits `text` into pieces, once, left to right. `$$` is an escape for a literal `$`. A
+/// `$` followed by a placeholder's name is a [`Piece::Token`]; a `$file.<name>` name takes
+/// the characters of a file name but never ends in a dot, so `$file.conf.` is `$file.conf`
+/// and a full stop. Any other `$` is a token of its own (`$` alone), which validation
+/// refuses.
+pub fn program_pieces(text: &str) -> Vec<Piece<'_>> {
+    let b = text.as_bytes();
     let mut out = Vec::new();
-    for (i, _) in arg.match_indices('$') {
-        let rest = &arg[i + 1..];
+    let mut start = 0;
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] != b'$' {
+            i += 1;
+            continue;
+        }
+        if start < i {
+            out.push(Piece::Text(&text[start..i]));
+        }
+        if b.get(i + 1) == Some(&b'$') {
+            out.push(Piece::Dollar);
+            i += 2;
+            start = i;
+            continue;
+        }
+        let rest = &text[i + 1..];
         let len = match rest.strip_prefix("file.") {
             Some(name) => {
-                "file.".len()
-                    + name
-                        .bytes()
-                        .take_while(|c| {
-                            c.is_ascii_lowercase()
-                                || c.is_ascii_digit()
-                                || matches!(c, b'_' | b'.' | b'-')
-                        })
-                        .count()
+                let chars = name.bytes().take_while(|c| is_file_name_byte(*c)).count();
+                let name = name[..chars].trim_end_matches('.');
+                "file.".len() + name.len()
             }
             None => rest
                 .bytes()
                 .take_while(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'_')
                 .count(),
         };
-        out.push(&arg[i..i + 1 + len]);
+        out.push(Piece::Token(&text[i..i + 1 + len]));
+        i += 1 + len;
+        start = i;
+    }
+    if start < b.len() {
+        out.push(Piece::Text(&text[start..]));
     }
     out
+}
+
+/// A byte a file name may hold after its first: lowercase letters, digits, `_`, `.` and `-`.
+fn is_file_name_byte(c: u8) -> bool {
+    c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'_' | b'.' | b'-')
 }
 
 /// `center_hz` in kHz as `$center_khz` is written: an integer when it divides (`8942`),

@@ -6,6 +6,7 @@ JSON line: `texts` (the file texts in order) and `text` (the first), the mode of
 file and of its directory (`file_mode`, `files_dir_mode`), the run directory that holds
 them (`run`), whether `--out` is a writable directory and its mode, and, when the first
 file's text says `port=N`, `port` and `port_free` (whether this program can bind it).
+`--cache DIR` first makes DIR with a file in it and leaves DIR read-only, as a program may.
 Then it reads its input to its end, prints `{"text": "input ended", "n": <bytes>}` and
 exits 0.
 """
@@ -33,7 +34,7 @@ def port_free(port):
 
 
 def main(argv):
-    files, out, src = [], None, None
+    files, out, src, cache = [], None, None, None
     i = 0
     while i < len(argv):
         a = argv[i]
@@ -43,10 +44,18 @@ def main(argv):
             out = argv[i + 1]
         elif a == "--in":
             src = argv[i + 1]
+        elif a == "--cache":
+            cache = argv[i + 1]
         else:
             print(f"fake_files: unknown argument {a}", file=sys.stderr)
             return 2
         i += 2
+    if cache is not None:
+        # A cache directory of its own, with a file in it, left read-only as a program may.
+        os.makedirs(cache)
+        with open(os.path.join(cache, "blob"), "w", encoding="utf-8") as h:
+            h.write("cached\n")
+        os.chmod(cache, 0o500)
     texts = []
     for f in files:
         with open(f, encoding="utf-8") as h:

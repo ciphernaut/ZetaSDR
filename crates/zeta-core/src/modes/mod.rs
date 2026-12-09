@@ -44,10 +44,11 @@ pub use row::{
     DecoderKind, Demod, Derive, ENVELOPE_FIELDS, Event, Extractor, FRAME_PARSERS, Family,
     FieldPath, FrameBlock, FrameDemod, Handler, HandlerBlock, IDENTITY_REGISTERS, IDENTITY_STRIPS,
     Identify, Identity, InputStream, InputVia, Install, ModeId, ModeRow, OutputVia,
-    PacketParserKind, Parser, PositionMap, ProgramBlock, ProgramInput, ProgramOutput,
+    PacketParserKind, Parser, Piece, PositionMap, ProgramBlock, ProgramInput, ProgramOutput,
     ProgramPackets, Proof, QUICK_ATTEMPTS, Ranges, RideStream, Rides, Role, RowError, RowTest,
     SampleFormat, Station, Subject, SubjectColumn, SubjectUnit, SubjectWaterfall, TestSpec,
-    VersionProbe, WidthRule, center_khz_text, is_mode_id, parse, validate,
+    VersionProbe, WidthRule, center_khz_text, is_mode_id, is_program_file_name, parse,
+    program_pieces, validate,
 };
 pub(crate) use row::{FRAME_DECODE_STAGE, require_all};
 

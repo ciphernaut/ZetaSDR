@@ -70,7 +70,7 @@ use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 use zeta_core::modes::{
     Container, Decoder, FieldPath, InputStream, InputVia, ModeRegistry, ModeRow, ModeState,
-    OutputVia, Parser, ProgramBlock, SampleFormat,
+    OutputVia, Parser, Piece, ProgramBlock, SampleFormat, is_program_file_name, program_pieces,
 };
 use zeta_core::stage::{Backend, Stage, StageContext, StageError, StageSpec};
 use zeta_core::stream::{Frame, Payload, StreamBus};
@@ -386,6 +386,11 @@ pub async fn run_row(
     let (row, block, program) = (p.row, p.block, p.path);
     let id = row.id.0.as_str();
     let fail = |m: String| StageError::Failed(format!("{id}: {m}"));
+    // A row is validated before it runs; a direct caller's files are checked here too, so a
+    // name such as `../x` never reaches a path.
+    if let Err(e) = check_files(block) {
+        return Err(fail(e));
+    }
     let Some(out) = outputs.first().cloned() else {
         return Err(fail("expected 1 output".into()));
     };
@@ -454,10 +459,22 @@ pub async fn run_row(
                 InputVia::Stdin => "program files and $out_dir need a run directory".into(),
             }));
         }
-        (true, Some(run_dir)) => Some(
-            run_subdir(run_dir)
-                .map_err(|e| fail(format!("no run directory under {}: {e}", run_dir.display())))?,
-        ),
+        (true, Some(run_dir)) => {
+            // A file body takes the paths as text: a control character in one (a newline
+            // breaks a line-based config) is refused before anything is made.
+            if !block.files.is_empty() {
+                let text = run_dir.display().to_string();
+                if let Some(c) = text.chars().find(|c| c.is_control()) {
+                    return Err(fail(format!(
+                        "the run directory {text:?} holds a control character ({c:?}), which a \
+                         program file cannot take; move the node's state directory"
+                    )));
+                }
+            }
+            let dir = run_subdir(run_dir)
+                .map_err(|e| fail(format!("no run directory under {}: {e}", run_dir.display())))?;
+            Some(RunDir(dir.keep()))
+        }
     };
     let fifo = match block.input.via {
         InputVia::Fifo => run_guard.as_ref().map(|d| d.path().join("input")),
@@ -789,9 +806,11 @@ fn substitute(
         .collect()
 }
 
-/// `text` with `$port` and `$packet_port` and `$ts_port` (`ports`), `$rate_hz`,
+/// `text` with its placeholders filled, in one pass over its pieces (see
+/// [`program_pieces`]): `$port`, `$packet_port`, `$ts_port` (`ports`), `$rate_hz`,
 /// `$center_hz`, `$center_khz`, `$bandwidth_hz`, `$fifo`, `$out_dir` and each `$file.<name>`
-/// substituted: the placeholders of an argument and of a file's body alike.
+/// give their values, and `$$` a literal `$`. A value is written out and never scanned
+/// again, so a path that holds `$out_dir` text reaches the program as it is.
 fn fill(
     block: &ProgramBlock,
     text: &str,
@@ -800,50 +819,105 @@ fn fill(
     fifo: Option<&Path>,
     paths: &Paths,
 ) -> String {
-    let fifo = fifo.map(|f| f.display().to_string()).unwrap_or_default();
-    let out_dir = paths
-        .out_dir
-        .as_ref()
-        .map(|d| d.display().to_string())
-        .unwrap_or_default();
-    let filled = text
-        .replace("$packet_port", &packet_port.to_string())
-        .replace("$ts_port", &ts_port.to_string())
-        .replace("$width_hz", &bandwidth_hz.to_string())
-        .replace("$port", &port.to_string())
-        .replace("$rate_hz", &block.input.rate_hz.to_string())
-        .replace("$bandwidth_hz", &bandwidth_hz.to_string())
-        .replace("$center_hz", &center_hz.to_string())
-        .replace("$center_khz", &zeta_core::modes::center_khz_text(center_hz))
-        .replace("$fifo", &fifo)
-        .replace("$out_dir", &out_dir);
-    replace_files(&filled, &paths.files)
+    let mut out = String::with_capacity(text.len());
+    for piece in program_pieces(text) {
+        match piece {
+            Piece::Text(t) => out.push_str(t),
+            Piece::Dollar => out.push('$'),
+            Piece::Token(token) => {
+                let value = match token {
+                    "$packet_port" => packet_port.to_string(),
+                    "$ts_port" => ts_port.to_string(),
+                    "$width_hz" | "$bandwidth_hz" => bandwidth_hz.to_string(),
+                    "$port" => port.to_string(),
+                    "$rate_hz" => block.input.rate_hz.to_string(),
+                    "$center_hz" => center_hz.to_string(),
+                    "$center_khz" => zeta_core::modes::center_khz_text(center_hz),
+                    "$fifo" => fifo.map(|f| f.display().to_string()).unwrap_or_default(),
+                    "$out_dir" => paths
+                        .out_dir
+                        .as_ref()
+                        .map(|d| d.display().to_string())
+                        .unwrap_or_default(),
+                    _ => match token.strip_prefix("$file.") {
+                        Some(name) => match paths.files.iter().find(|(n, _)| n == name) {
+                            Some((_, path)) => path.display().to_string(),
+                            // Validation refuses a name no file has; left as written.
+                            None => token.to_string(),
+                        },
+                        None => token.to_string(),
+                    },
+                };
+                out.push_str(&value);
+            }
+        }
+    }
+    out
 }
 
-/// `text` with each `$file.<name>` replaced by that file's path. A name no file has is left
-/// as it is: validation refuses it before any run.
-fn replace_files(text: &str, files: &[(String, PathBuf)]) -> String {
-    const PREFIX: &str = "$file.";
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(i) = rest.find(PREFIX) {
-        out.push_str(&rest[..i]);
-        let after = &rest[i + PREFIX.len()..];
-        let len = after
-            .bytes()
-            .take_while(|c| {
-                c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'_' | b'.' | b'-')
-            })
-            .count();
-        let name = &after[..len];
-        match files.iter().find(|(n, _)| n == name) {
-            Some((_, path)) => out.push_str(&path.display().to_string()),
-            None => out.push_str(&rest[i..i + PREFIX.len() + len]),
-        }
-        rest = &after[len..];
+/// A run's directory, removed when the run ends, however it ends. A program may leave a
+/// directory read-only under `out/`, so [`remove_tree`] makes the directories writable
+/// first. A removal that still fails is reported on stderr naming the path; the run's
+/// outcome is not changed by it.
+struct RunDir(PathBuf);
+
+impl RunDir {
+    fn path(&self) -> &Path {
+        &self.0
     }
-    out.push_str(rest);
-    out
+}
+
+impl Drop for RunDir {
+    fn drop(&mut self) {
+        if let Err(e) = remove_tree(&self.0) {
+            eprintln!(
+                "zeta: external: cannot remove run directory {}: {e}",
+                self.0.display()
+            );
+        }
+    }
+}
+
+/// Removes `path` and what is under it. Directories are made writable and searchable
+/// first; a symbolic link is removed, not followed.
+fn remove_tree(path: &Path) -> io::Result<()> {
+    make_dirs_writable(path);
+    std::fs::remove_dir_all(path)
+}
+
+/// Makes every directory under `path` (not `path`'s links) owner-writable and searchable,
+/// so its entries can be listed and removed.
+fn make_dirs_writable(path: &Path) {
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return;
+    };
+    if !meta.is_dir() {
+        return;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700));
+    }
+    if let Ok(entries) = std::fs::read_dir(path) {
+        for entry in entries.flatten() {
+            make_dirs_writable(&entry.path());
+        }
+    }
+}
+
+/// A program block's file names, checked as validation checks them, whatever the caller
+/// did: each a plain file name, and each given once.
+fn check_files(block: &ProgramBlock) -> Result<(), String> {
+    for (i, f) in block.files.iter().enumerate() {
+        if !is_program_file_name(&f.name) {
+            return Err(format!("program file {:?} is not a file name", f.name));
+        }
+        if block.files[..i].iter().any(|g| g.name == f.name) {
+            return Err(format!("program file {:?} is given twice", f.name));
+        }
+    }
+    Ok(())
 }
 
 /// A directory only the node's user may enter, made new (mode 0700).
@@ -1927,6 +2001,33 @@ mod tests {
         let h = wav_header(2_400_000, SampleFormat::Cs16);
         assert_eq!([u16_at(&h, 20), u16_at(&h, 22), u16_at(&h, 32)], [1, 2, 4]);
         assert_eq!(u32_at(&h, 28), 9_600_000);
+    }
+
+    /// `run_row` checks file names itself, so a caller that skipped validation cannot
+    /// name a path outside the run's `files` directory.
+    #[test]
+    fn a_file_name_that_escapes_is_refused_before_a_run() {
+        let row = zeta_core::modes::parse(include_str!("../../../modes/adsb_decode.json")).unwrap();
+        let Some(Decoder::Program(mut block)) = row.decoder else {
+            panic!("a program row")
+        };
+        for bad in ["../../x", "a/b", "", "conf.", "Conf"] {
+            block.files =
+                serde_json::from_value(serde_json::json!([{"name": bad, "body": "x"}])).unwrap();
+            let e = check_files(&block).unwrap_err();
+            assert!(e.contains("not a file name"), "{bad:?}: {e}");
+        }
+        block.files = serde_json::from_value(serde_json::json!([
+            {"name": "conf", "body": "a"},
+            {"name": "conf", "body": "b"}
+        ]))
+        .unwrap();
+        assert!(check_files(&block).unwrap_err().contains("given twice"));
+        block.files = serde_json::from_value(serde_json::json!([
+            {"name": "direwolf.conf", "body": "a"}
+        ]))
+        .unwrap();
+        check_files(&block).unwrap();
     }
 
     #[test]

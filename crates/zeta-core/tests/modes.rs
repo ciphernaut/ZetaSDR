@@ -4114,7 +4114,7 @@ fn a_program_block_declares_files_its_arguments_and_bodies_name() {
 
 #[test]
 fn a_program_file_name_is_a_plain_file_name() {
-    for bad in ["", ".", "..", "a/b", "Conf", ".hidden", "sp ace"] {
+    for bad in ["", ".", "..", "a/b", "Conf", ".hidden", "sp ace", "conf."] {
         let e = adsb_program(|d| d["files"] = serde_json::json!([{"name": bad, "body": "x"}]))
             .unwrap_err();
         assert_eq!(e.field, "decoder.files[0].name", "{bad:?}: {}", e.error);
@@ -4152,6 +4152,34 @@ fn program_files_are_checked_at_validation() {
         d["files"] = serde_json::json!([{"name": "conf", "body": "in=$fifo\n"}]);
     })
     .unwrap();
+}
+
+/// `$$` is a literal `$` in arguments and bodies. `$HOME`, `${x}` and a bare `$` are still
+/// refused. A name stops before a full stop that follows it, so `$file.conf.` is the file
+/// and a dot, and an undeclared `$file.nope.` is reported as `$file.nope`.
+#[test]
+fn a_dollar_is_written_twice_and_a_file_name_stops_before_a_dot() {
+    adsb_program(|d| {
+        d["args"] = serde_json::json!(["--lit", "$$HOME", "--pcap", "$packet_port"]);
+        d["files"] = serde_json::json!([{"name": "conf", "body": "cost $$5 $$port"}]);
+    })
+    .unwrap();
+    for body in ["$HOME", "${x}", "end $"] {
+        let e = adsb_program(|d| d["files"] = serde_json::json!([{"name": "conf", "body": body}]))
+            .unwrap_err();
+        assert_eq!(e.field, "decoder.files[0].body", "{body}: {}", e.error);
+    }
+    adsb_program(|d| {
+        d["args"] = serde_json::json!(["--conf", "$file.conf", "--pcap", "$packet_port"]);
+        d["files"] = serde_json::json!([{"name": "conf", "body": "see $file.conf."}]);
+    })
+    .unwrap();
+    let e = adsb_program(|d| {
+        d["args"] = serde_json::json!(["$file.nope.", "--pcap", "$packet_port"]);
+    })
+    .unwrap_err();
+    assert_eq!(e.field, "decoder.args[0]", "{}", e.error);
+    assert!(e.error.contains("placeholder $file.nope ("), "{}", e.error);
 }
 
 #[test]

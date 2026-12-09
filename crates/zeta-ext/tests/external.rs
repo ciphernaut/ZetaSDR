@@ -1613,7 +1613,6 @@ async fn a_row_with_fields_publishes_the_mapped_event_and_without_them_the_whole
     assert!(matches!(result_within(r.handle, 10).await, Ok(())));
 }
 
-#[cfg(unix)]
 /// A row running `fake_files` (see its docs), with `files` and the arguments `args`.
 fn files_row(id: &str, input_via: &str, args: &[&str], files: Value) -> Value {
     let mut r = row(
@@ -1743,6 +1742,123 @@ async fn a_fifo_and_files_share_one_run_directory() {
     );
 }
 
+/// Substitution is one pass: a run directory whose path holds placeholder text (`$out_dir`,
+/// `$file.x`, `$fifo`) reaches the program literally, in an argument and in a file body.
+/// A body's `$$` is a literal `$`, and `$file.x.` names file `x` and a full stop.
+#[tokio::test]
+async fn placeholder_text_in_a_run_directory_is_not_substituted_again() {
+    let reg = Arc::new(registry(&[files_row(
+        "fake_fifo_files",
+        "fifo",
+        &["--in", "$fifo", "--file", "$file.x", "--out", "$out_dir"],
+        json!([{"name": "x", "body": "dir=$out_dir\nself=$file.x.\n$$HOME\n"}]),
+    )]));
+    let dir = tempfile::tempdir().unwrap();
+    let run_dir = dir.path().join("a$out_dir$file.x");
+    let stage = ExternalDecodeStage::new(reg).with_run_dir(&run_dir);
+    let mut r = start(stage, "fake_fifo_files");
+    send(&r.tx, 2, 480, 48_000);
+    let v = next_event(&mut r.rx_out, 10).await.expect("an event");
+    let run = PathBuf::from(v["run"].as_str().unwrap());
+    assert!(
+        run.starts_with(&run_dir),
+        "{} not under {}",
+        run.display(),
+        run_dir.display()
+    );
+    let out = run.join("out");
+    let file = run.join("files").join("x");
+    assert_eq!(v["out_dir_is_dir"], true, "{v}");
+    assert_eq!(
+        v["texts"],
+        json!([format!(
+            "dir={}\nself={}.\n$HOME\n",
+            out.display(),
+            file.display()
+        )]),
+        "{v}"
+    );
+    drop(r.tx);
+    let end = next_event(&mut r.rx_out, 10)
+        .await
+        .expect("the input's end");
+    assert_eq!(end["n"], 1920, "{end}");
+    assert!(matches!(result_within(r.handle, 10).await, Ok(())));
+    assert_eq!(
+        std::fs::read_dir(&run_dir).unwrap().count(),
+        0,
+        "run directory left behind"
+    );
+}
+
+/// A run directory holding a control character (a newline) refuses a program with files
+/// before anything is made, naming the path: a file body could not carry it.
+#[tokio::test]
+async fn a_control_character_in_the_run_directory_refuses_a_program_file() {
+    let reg = Arc::new(registry(&[files_row(
+        "fake_files",
+        "stdin",
+        &["--file", "$file.conf"],
+        json!([{"name": "conf", "body": "x=1\n"}]),
+    )]));
+    let dir = tempfile::tempdir().unwrap();
+    let run_dir = dir.path().join("bad\nname");
+    let stage = ExternalDecodeStage::new(reg).with_run_dir(&run_dir);
+    let r = start(stage, "fake_files");
+    match result_within(r.handle, 5).await {
+        Err(StageError::Failed(m)) => {
+            assert!(m.contains("control character"), "{m}");
+            assert!(m.contains("bad\\nname"), "{m}");
+        }
+        other => panic!("expected Failed, got {other:?}"),
+    }
+    assert!(
+        !run_dir.exists(),
+        "nothing made under the refused directory"
+    );
+}
+
+/// A program that leaves a read-only directory under `out/` does not keep its run
+/// directory: the run succeeds and the directory is gone.
+#[tokio::test]
+async fn a_read_only_directory_left_under_out_is_still_removed() {
+    let reg = Arc::new(registry(&[files_row(
+        "fake_files",
+        "stdin",
+        &[
+            "--file",
+            "$file.conf",
+            "--out",
+            "$out_dir",
+            "--cache",
+            "$out_dir/cache",
+        ],
+        json!([{"name": "conf", "body": "x=1\n"}]),
+    )]));
+    let dir = tempfile::tempdir().unwrap();
+    let run_dir = dir.path().join("run");
+    let stage = ExternalDecodeStage::new(reg).with_run_dir(&run_dir);
+    let mut r = start(stage, "fake_files");
+    send(&r.tx, 1, 480, 48_000);
+    let v = next_event(&mut r.rx_out, 10).await.expect("an event");
+    let run = PathBuf::from(v["run"].as_str().unwrap());
+    let cache = run.join("out").join("cache");
+    assert!(
+        cache.metadata().unwrap().permissions().readonly(),
+        "the program left {} writable",
+        cache.display()
+    );
+    drop(r.tx);
+    assert!(matches!(result_within(r.handle, 10).await, Ok(())));
+    assert!(!run.exists(), "{} left behind", run.display());
+    assert_eq!(
+        std::fs::read_dir(&run_dir).unwrap().count(),
+        0,
+        "run directory left behind"
+    );
+}
+
+#[cfg(unix)]
 mod run_dir {
     use std::os::unix::fs::PermissionsExt;
 
