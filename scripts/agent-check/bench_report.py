@@ -21,6 +21,8 @@ A file of a run that did not finish (`complete` is not true) opens with `interru
 run whose ensure command failed (`failed_ensures`) opens with `run did not complete: <done>
 of <planned> cells; ensure failed: <model> (<reason>)` instead: its cells of that model are
 n/a, not interrupted.
+A cell the endpoint streak cut short (`cut_short`) is listed under the agent table as
+`cut short: <model> / <style> / <case>: <done> of <runs> runs; <why>`.
 """
 import contextlib
 import io

@@ -142,7 +142,7 @@ Bench results file (written to --out after every cell), its keys in order:
 (`failed_ensures` joins the keys when an ensure command failed; `complete` is then absent.)
 An agent cell is {model, style, kind: "agent", case, passes, runs: [{pass, seconds, turns,
 reason, reason_kind}]}. A cell the streak
-stopped part-way has `cut_short` (its runs are fewer than `runs`). A decision cell is {model (null in the dsp arm), arm, kind:
+stopped part-way has `cut_short` (its runs are fewer than `runs`; `--report` lists it). A decision cell is {model (null in the dsp arm), arm, kind:
 "decide", case, correct, fields: {<name>: {value, probability, correct}}, seconds, reason}.
 A cell that did not run is {model, style or arm, kind, case, na: <why>}. `complete` is
 written only when the run ends normally and no ensure command failed: an interrupted run
