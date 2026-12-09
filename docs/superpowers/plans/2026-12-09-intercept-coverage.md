@@ -129,7 +129,7 @@ Proof: (a).
 
 **Interfaces:**
 - Produces: `ProgramBlock.files: Vec<ProgramFile { name, body }>`; placeholders `$file.<name>` and `$out_dir` in `args`; in a file's `body`, every placeholder `args` takes.
-- **The run directory's layout is fixed and collision-free:** `<run>/input` stays the pipe (unchanged); files go in `<run>/files/<name>`; the output directory is `<run>/out`. So no file name can meet the pipe, the output directory or a name the runner adds later. `name` matches `^[a-z0-9][a-z0-9_.-]*$`, may not be `.` or `..`, and two files of one name are refused at row validation, before any launch.
+- **The run directory's layout is fixed and collision-free:** `<run>/input` stays the pipe (unchanged); files go in `<run>/files/<name>`; the output directory is `<run>/out`. So no file name can meet the pipe, the output directory or a name the runner adds later. `name` matches `^[a-z0-9]([a-z0-9_.-]*[a-z0-9_-])?$`: it does not end in a dot, since a `$file.<name>` placeholder reads a dot after the name as a full stop, so `.` and `..` are refused as names, and two files of one name are refused at row validation, before any launch.
 - **A placeholder is "used" when it is in `args` or in any file body.** One helper answers that for validation (`validate_program`: an unknown placeholder in a body is refused; `$fifo` in a body needs `via: fifo`) and for the runner (`uses_port`, `uses_packet_port`, the transport port and, later, `$iq_port` and `$status_port`), so a port named only in a body is allocated.
 - Files are written mode 0600 into `<run>/files` (0700) before the program starts. The directory is made when the block has `files`, `artefacts` (Task 16), `$out_dir` or `via: fifo`, and is dropped when `run_row` returns.
 

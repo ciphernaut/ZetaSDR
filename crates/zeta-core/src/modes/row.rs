@@ -851,14 +851,30 @@ impl ProgramBlock {
 
 /// `^[a-z0-9]([a-z0-9_.-]*[a-z0-9_-])?$`: a program file's name, a plain name in the run's
 /// `files` directory (so never `.`, `..` or a path). It does not end in a dot, which
-/// [`program_pieces`] would not read as part of a `$file.<name>`.
+/// [`program_pieces`] reads as a full stop after a `$file.<name>`.
 pub fn is_program_file_name(name: &str) -> bool {
-    let mut b = name.bytes();
-    let ok = |c: u8| c.is_ascii_lowercase() || c.is_ascii_digit();
-    let Some(last) = name.bytes().last() else {
-        return false;
+    file_name_problem(name).is_none()
+}
+
+/// Why `name` is not a program file's name (see [`is_program_file_name`]), or `None` when
+/// it is one.
+pub fn file_name_problem(name: &str) -> Option<&'static str> {
+    let Some(first) = name.bytes().next() else {
+        return Some("it is empty");
     };
-    b.next().is_some_and(ok) && b.all(is_file_name_byte) && last != b'.'
+    if !(first.is_ascii_lowercase() || first.is_ascii_digit()) {
+        return Some("it starts with something other than a lowercase letter or digit");
+    }
+    if !name.bytes().all(is_file_name_byte) {
+        return Some("it holds something other than lowercase letters, digits, _ . and -");
+    }
+    if name.ends_with('.') {
+        return Some(
+            "it ends in a dot, and a $file.<name> placeholder reads a dot after the name as \
+             a full stop, so the file could never be named",
+        );
+    }
+    None
 }
 
 /// How to ask a program its version, and the least one it must report: the probe runs it
@@ -2191,13 +2207,10 @@ fn check_placeholders(text: &str, at: &str, files: &[ProgramFile]) -> Result<(),
 /// taking only the placeholders a program takes, and `$fifo` only with `input.via: fifo`.
 fn validate_files(p: &ProgramBlock) -> Result<(), RowError> {
     for (i, f) in p.files.iter().enumerate() {
-        if !is_program_file_name(&f.name) {
+        if let Some(why) = file_name_problem(&f.name) {
             return Err(RowError::new(
                 format!("decoder.files[{i}].name"),
-                format!(
-                    "\"{}\" is not a file name (lowercase letters, digits, _ . -, starting with a letter or digit)",
-                    f.name
-                ),
+                format!("\"{}\" is not a file name: {why}", f.name),
             ));
         }
         if p.files[..i].iter().any(|g| g.name == f.name) {

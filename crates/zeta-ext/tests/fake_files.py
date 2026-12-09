@@ -34,7 +34,7 @@ def port_free(port):
 
 
 def main(argv):
-    files, out, src, cache = [], None, None, None
+    files, out, src, cache, links = [], None, None, None, []
     i = 0
     while i < len(argv):
         a = argv[i]
@@ -46,10 +46,16 @@ def main(argv):
             src = argv[i + 1]
         elif a == "--cache":
             cache = argv[i + 1]
+        elif a == "--link":
+            links.append(argv[i + 1])
         else:
             print(f"fake_files: unknown argument {a}", file=sys.stderr)
             return 2
         i += 2
+    for spec in links:
+        # `LINK=TARGET`: a symbolic link, made as the program would make one.
+        link, target = spec.split("=", 1)
+        os.symlink(target, link)
     if cache is not None:
         # A cache directory of its own, with a file in it, left read-only as a program may.
         os.makedirs(cache)

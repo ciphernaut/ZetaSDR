@@ -4182,6 +4182,17 @@ fn a_dollar_is_written_twice_and_a_file_name_stops_before_a_dot() {
     assert!(e.error.contains("placeholder $file.nope ("), "{}", e.error);
 }
 
+/// A name that ends in a dot is refused at validation, and the error says why: a
+/// `$file.<name>` placeholder reads that dot as a full stop, so the file could not be named.
+#[test]
+fn a_file_name_that_ends_in_a_dot_is_refused_and_says_why() {
+    let e = adsb_program(|d| d["files"] = serde_json::json!([{"name": "conf.", "body": "x"}]))
+        .unwrap_err();
+    assert_eq!(e.field, "decoder.files[0].name");
+    assert!(e.error.contains("ends in a dot"), "{}", e.error);
+    assert!(e.error.contains("full stop"), "{}", e.error);
+}
+
 #[test]
 fn a_handler_entry_takes_files_and_checks_them() {
     let text = adsb_handler_file("alt", |f| {

@@ -70,7 +70,7 @@ use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 use zeta_core::modes::{
     Container, Decoder, FieldPath, InputStream, InputVia, ModeRegistry, ModeRow, ModeState,
-    OutputVia, Parser, Piece, ProgramBlock, SampleFormat, is_program_file_name, program_pieces,
+    OutputVia, Parser, Piece, ProgramBlock, SampleFormat, file_name_problem, program_pieces,
 };
 use zeta_core::stage::{Backend, Stage, StageContext, StageError, StageSpec};
 use zeta_core::stream::{Frame, Payload, StreamBus};
@@ -460,14 +460,17 @@ pub async fn run_row(
             }));
         }
         (true, Some(run_dir)) => {
-            // A file body takes the paths as text: a control character in one (a newline
-            // breaks a line-based config) is refused before anything is made.
+            // A file body takes the run's paths as text, written into a config or a JSON
+            // line where the program reads it, and no escaping is done per format. So a run
+            // path with anything else than these characters is refused before anything is
+            // made: a newline breaks a line-based config, a quote breaks JSON.
             if !block.files.is_empty() {
                 let text = run_dir.display().to_string();
-                if let Some(c) = text.chars().find(|c| c.is_control()) {
+                if let Some(c) = text.chars().find(|c| !body_path_char(*c)) {
                     return Err(fail(format!(
-                        "the run directory {text:?} holds a control character ({c:?}), which a \
-                         program file cannot take; move the node's state directory"
+                        "the run directory {text:?} holds {c:?}, which a program file cannot \
+                         take in its body: only A-Z a-z 0-9 / . _ + - are allowed in the \
+                         state directory's path"
                     )));
                 }
             }
@@ -870,12 +873,21 @@ impl RunDir {
 impl Drop for RunDir {
     fn drop(&mut self) {
         if let Err(e) = remove_tree(&self.0) {
-            eprintln!(
+            // A write error here must not panic inside drop, so it is not `eprintln!`.
+            use std::io::Write;
+            let _ = writeln!(
+                std::io::stderr(),
                 "zeta: external: cannot remove run directory {}: {e}",
                 self.0.display()
             );
         }
     }
+}
+
+/// Whether `c` may appear in a run path a file body takes: letters and digits, `/`, `.`,
+/// `_`, `+` and `-`.
+fn body_path_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, '/' | '.' | '_' | '+' | '-')
 }
 
 /// Removes `path` and what is under it. Directories are made writable and searchable
@@ -885,24 +897,57 @@ fn remove_tree(path: &Path) -> io::Result<()> {
     std::fs::remove_dir_all(path)
 }
 
-/// Makes every directory under `path` (not `path`'s links) owner-writable and searchable,
-/// so its entries can be listed and removed.
+/// Makes every directory under `path` owner-writable and searchable, so its entries can be
+/// listed and removed. Nothing is changed by path: each directory is opened with
+/// `O_DIRECTORY | O_NOFOLLOW` (a symbolic link, or anything not a directory, fails to open
+/// and is left alone) and its mode set through that handle, and its entries are listed
+/// and opened through the handle too, so a name swapped for a link mid-walk is never
+/// followed out of the tree.
 fn make_dirs_writable(path: &Path) {
-    let Ok(meta) = std::fs::symlink_metadata(path) else {
-        return;
-    };
-    if !meta.is_dir() {
-        return;
-    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700));
-    }
-    if let Ok(entries) = std::fs::read_dir(path) {
+        let Ok(dir) = open_dir_nofollow(path) else {
+            return;
+        };
+        let _ = dir.set_permissions(std::fs::Permissions::from_mode(0o700));
+        let base = dir_base(&dir, path);
+        let Ok(entries) = std::fs::read_dir(&base) else {
+            return;
+        };
         for entry in entries.flatten() {
-            make_dirs_writable(&entry.path());
+            make_dirs_writable(&base.join(entry.file_name()));
         }
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+}
+
+/// Opens `path` as a directory that is not a symbolic link (`O_DIRECTORY | O_NOFOLLOW`).
+#[cfg(unix)]
+fn open_dir_nofollow(path: &Path) -> io::Result<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+        .open(path)
+}
+
+/// The path a directory's entries are listed and opened by. On Linux it is the open
+/// handle's own `/proc/self/fd` entry, so no component is looked up by name again; elsewhere
+/// it is `path` itself.
+#[cfg(unix)]
+fn dir_base(dir: &std::fs::File, path: &Path) -> PathBuf {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::io::AsRawFd;
+        let _ = path;
+        PathBuf::from(format!("/proc/self/fd/{}", dir.as_raw_fd()))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = dir;
+        path.to_path_buf()
     }
 }
 
@@ -910,8 +955,11 @@ fn make_dirs_writable(path: &Path) {
 /// did: each a plain file name, and each given once.
 fn check_files(block: &ProgramBlock) -> Result<(), String> {
     for (i, f) in block.files.iter().enumerate() {
-        if !is_program_file_name(&f.name) {
-            return Err(format!("program file {:?} is not a file name", f.name));
+        if let Some(why) = file_name_problem(&f.name) {
+            return Err(format!(
+                "program file {:?} is not a file name: {why}",
+                f.name
+            ));
         }
         if block.files[..i].iter().any(|g| g.name == f.name) {
             return Err(format!("program file {:?} is given twice", f.name));

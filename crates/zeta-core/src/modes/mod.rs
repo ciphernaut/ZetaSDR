@@ -47,8 +47,8 @@ pub use row::{
     PacketParserKind, Parser, Piece, PositionMap, ProgramBlock, ProgramInput, ProgramOutput,
     ProgramPackets, Proof, QUICK_ATTEMPTS, Ranges, RideStream, Rides, Role, RowError, RowTest,
     SampleFormat, Station, Subject, SubjectColumn, SubjectUnit, SubjectWaterfall, TestSpec,
-    VersionProbe, WidthRule, center_khz_text, is_mode_id, is_program_file_name, parse,
-    program_pieces, validate,
+    VersionProbe, WidthRule, center_khz_text, file_name_problem, is_mode_id, is_program_file_name,
+    parse, program_pieces, validate,
 };
 pub(crate) use row::{FRAME_DECODE_STAGE, require_all};
 

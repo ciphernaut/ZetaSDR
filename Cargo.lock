@@ -4000,6 +4000,7 @@ dependencies = [
  "axum",
  "futures-util",
  "jpeg-decoder",
+ "libc",
  "num-complex",
  "reqwest",
  "rusqlite",

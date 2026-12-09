@@ -1742,53 +1742,135 @@ async fn a_fifo_and_files_share_one_run_directory() {
     );
 }
 
-/// Substitution is one pass: a run directory whose path holds placeholder text (`$out_dir`,
-/// `$file.x`, `$fifo`) reaches the program literally, in an argument and in a file body.
-/// A body's `$$` is a literal `$`, and `$file.x.` names file `x` and a full stop.
+/// Substitution is one pass: a run directory that holds placeholder text (`$fifo`,
+/// `$file.x`) reaches an argument literally, because the value is inserted and never
+/// scanned again.
 #[tokio::test]
-async fn placeholder_text_in_a_run_directory_is_not_substituted_again() {
-    let reg = Arc::new(registry(&[files_row(
-        "fake_fifo_files",
+async fn placeholder_text_in_a_run_directory_reaches_the_program_literally() {
+    let reg = Arc::new(registry(&[json_row(
+        "fake_fifo",
+        "cs8",
         "fifo",
-        &["--in", "$fifo", "--file", "$file.x", "--out", "$out_dir"],
-        json!([{"name": "x", "body": "dir=$out_dir\nself=$file.x.\n$$HOME\n"}]),
+        &["--in", "$fifo"],
     )]));
     let dir = tempfile::tempdir().unwrap();
-    let run_dir = dir.path().join("a$out_dir$file.x");
+    let run_dir = dir.path().join("a$fifo$file.x");
+    let stage = ExternalDecodeStage::new(reg)
+        .with_run_dir(&run_dir)
+        .with_env([
+            ("FAKE_LINES", r#"{"text":"{in}","n":{bytes}}"#),
+            ("FAKE_AFTER_BYTES", "960"),
+        ]);
+    let mut r = start(stage, "fake_fifo");
+    send(&r.tx, 1, 480, 48_000);
+    let v = next_event(&mut r.rx_out, 10).await.expect("an event");
+    let input = v["text"].as_str().unwrap();
+    assert!(input.starts_with(run_dir.to_str().unwrap()), "{input}");
+    assert!(input.ends_with("/input"), "{input}");
+    drop(r.tx);
+    assert!(matches!(result_within(r.handle, 10).await, Ok(())));
+}
+
+/// A file body fills each placeholder once: `$file.x.` is the file and a full stop, `$$HOME`
+/// is a literal `$HOME`, and `$out_dir` is the output directory.
+#[tokio::test]
+async fn a_file_body_fills_each_placeholder_once() {
+    let reg = Arc::new(registry(&[files_row(
+        "fake_files",
+        "stdin",
+        &["--file", "$file.x", "--out", "$out_dir"],
+        json!([{"name": "x", "body": "self=$file.x.\nlit=$$HOME\nout=$out_dir\n"}]),
+    )]));
+    let dir = tempfile::tempdir().unwrap();
+    let run_dir = dir.path().join("run");
     let stage = ExternalDecodeStage::new(reg).with_run_dir(&run_dir);
-    let mut r = start(stage, "fake_fifo_files");
-    send(&r.tx, 2, 480, 48_000);
+    let mut r = start(stage, "fake_files");
+    send(&r.tx, 1, 480, 48_000);
     let v = next_event(&mut r.rx_out, 10).await.expect("an event");
     let run = PathBuf::from(v["run"].as_str().unwrap());
-    assert!(
-        run.starts_with(&run_dir),
-        "{} not under {}",
-        run.display(),
-        run_dir.display()
-    );
-    let out = run.join("out");
     let file = run.join("files").join("x");
-    assert_eq!(v["out_dir_is_dir"], true, "{v}");
+    let out = run.join("out");
     assert_eq!(
-        v["texts"],
-        json!([format!(
-            "dir={}\nself={}.\n$HOME\n",
-            out.display(),
-            file.display()
-        )]),
+        v["text"].as_str().unwrap(),
+        format!(
+            "self={}.\nlit=$HOME\nout={}\n",
+            file.display(),
+            out.display()
+        ),
         "{v}"
     );
     drop(r.tx);
-    let end = next_event(&mut r.rx_out, 10)
-        .await
-        .expect("the input's end");
-    assert_eq!(end["n"], 1920, "{end}");
+    assert!(matches!(result_within(r.handle, 10).await, Ok(())));
+}
+
+/// A quote in the run directory refuses a program with files, as a newline does: the path
+/// goes into a file's body, and a JSON body holding a quote in it would be invalid.
+#[tokio::test]
+async fn a_quote_in_the_run_directory_refuses_a_program_file() {
+    let reg = Arc::new(registry(&[files_row(
+        "fake_files",
+        "stdin",
+        &["--file", "$file.conf"],
+        json!([{"name": "conf", "body": "{\"out\":\"$out_dir\"}\n"}]),
+    )]));
+    let dir = tempfile::tempdir().unwrap();
+    let run_dir = dir.path().join("bad\"name");
+    let stage = ExternalDecodeStage::new(reg).with_run_dir(&run_dir);
+    let r = start(stage, "fake_files");
+    match result_within(r.handle, 5).await {
+        Err(StageError::Failed(m)) => {
+            assert!(m.contains("cannot take"), "{m}");
+            assert!(m.contains(r#"\""#), "{m}");
+        }
+        other => panic!("expected Failed, got {other:?}"),
+    }
+    assert!(
+        !run_dir.exists(),
+        "nothing made under the refused directory"
+    );
+}
+
+/// Cleanup never changes a directory that a link points to. A link under `out/` to a
+/// read-only directory outside the run is removed with the run; the directory keeps its
+/// mode and its place.
+#[cfg(unix)]
+#[tokio::test]
+async fn cleanup_does_not_chmod_through_a_link() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let outside = dir.path().join("outside");
+    std::fs::create_dir(&outside).unwrap();
+    std::fs::set_permissions(&outside, std::fs::Permissions::from_mode(0o500)).unwrap();
+    let link = format!("$out_dir/escape={}", outside.display());
+    let reg = Arc::new(registry(&[files_row(
+        "fake_files",
+        "stdin",
+        &["--file", "$file.conf", "--out", "$out_dir", "--link", &link],
+        json!([{"name": "conf", "body": "x=1\n"}]),
+    )]));
+    let run_dir = dir.path().join("run");
+    let stage = ExternalDecodeStage::new(reg).with_run_dir(&run_dir);
+    let mut r = start(stage, "fake_files");
+    send(&r.tx, 1, 480, 48_000);
+    let v = next_event(&mut r.rx_out, 10).await.expect("an event");
+    let run = PathBuf::from(v["run"].as_str().unwrap());
+    let escape = run.join("out").join("escape");
+    assert!(
+        std::fs::symlink_metadata(&escape)
+            .unwrap()
+            .file_type()
+            .is_symlink(),
+        "the program made no link"
+    );
+    drop(r.tx);
     assert!(matches!(result_within(r.handle, 10).await, Ok(())));
     assert_eq!(
-        std::fs::read_dir(&run_dir).unwrap().count(),
-        0,
-        "run directory left behind"
+        std::fs::metadata(&outside).unwrap().permissions().mode() & 0o777,
+        0o500,
+        "the directory a link points to was changed"
     );
+    assert!(outside.is_dir(), "the directory a link points to is gone");
+    assert!(!run.exists(), "{} left behind", run.display());
 }
 
 /// A run directory holding a control character (a newline) refuses a program with files
@@ -1807,7 +1889,7 @@ async fn a_control_character_in_the_run_directory_refuses_a_program_file() {
     let r = start(stage, "fake_files");
     match result_within(r.handle, 5).await {
         Err(StageError::Failed(m)) => {
-            assert!(m.contains("control character"), "{m}");
+            assert!(m.contains("cannot take"), "{m}");
             assert!(m.contains("bad\\nname"), "{m}");
         }
         other => panic!("expected Failed, got {other:?}"),
