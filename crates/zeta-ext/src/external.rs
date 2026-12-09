@@ -398,11 +398,7 @@ pub async fn run_row(
     let skips = Arc::new(InputSkips::new(ctx.clone()));
     // `$center_hz` is the first frame's centre: wait for it only when it is used.
     let mut first = None;
-    if block
-        .args
-        .iter()
-        .any(|a| a.contains("$center_hz") || a.contains("$center_khz"))
-    {
+    if block.uses("$center_hz") || block.uses("$center_khz") {
         tokio::select! {
             biased;
             _ = cancel.cancelled() => return Err(StageError::Cancelled),
@@ -429,15 +425,13 @@ pub async fn run_row(
         Some(Payload::Iq(b)) => b.center_hz.0,
         _ => 0,
     };
-    let uses_port =
-        block.output.via == OutputVia::Tcp || block.args.iter().any(|a| a.contains("$port"));
+    let uses_port = block.output.via == OutputVia::Tcp || block.uses("$port");
     let port = match uses_port {
         true => free_port(&[]).map_err(|e| fail(format!("no free loopback port: {e}")))?,
         false => 0,
     };
     let packets_via = block.packets.as_ref().map(|p| p.via);
-    let uses_packet_port = packets_via == Some(OutputVia::Tcp)
-        || block.args.iter().any(|a| a.contains("$packet_port"));
+    let uses_packet_port = packets_via == Some(OutputVia::Tcp) || block.uses("$packet_port");
     let packet_port = match uses_packet_port {
         true => free_port(&[port]).map_err(|e| fail(format!("no free loopback port: {e}")))?,
         false => 0,
@@ -447,30 +441,68 @@ pub async fn run_row(
     } else {
         0
     };
-    // The fifo's directory lives as long as the run.
-    let fifo_dir = match block.input.via {
-        InputVia::Fifo => {
-            let Some(run_dir) = run_dir else {
-                return Err(fail("fifo input needs a run directory".into()));
-            };
-            Some(run_subdir(run_dir).map_err(|e| {
-                fail(format!(
-                    "no fifo directory under {}: {e}",
-                    run_dir.display()
-                ))
-            })?)
+    // The run's directory lives as long as the run. It holds a fifo's pipe (`input`), the
+    // program's files (`files/`) and its output directory (`out/`), so none of them can
+    // meet another.
+    let needs_run_dir =
+        block.input.via == InputVia::Fifo || !block.files.is_empty() || block.uses("$out_dir");
+    let run_guard = match (needs_run_dir, run_dir) {
+        (false, _) => None,
+        (true, None) => {
+            return Err(fail(match block.input.via {
+                InputVia::Fifo => "fifo input needs a run directory".into(),
+                InputVia::Stdin => "program files and $out_dir need a run directory".into(),
+            }));
         }
+        (true, Some(run_dir)) => Some(
+            run_subdir(run_dir)
+                .map_err(|e| fail(format!("no run directory under {}: {e}", run_dir.display())))?,
+        ),
+    };
+    let fifo = match block.input.via {
+        InputVia::Fifo => run_guard.as_ref().map(|d| d.path().join("input")),
         InputVia::Stdin => None,
     };
-    let fifo = fifo_dir.as_ref().map(|d| d.path().join("input"));
     if let Some(f) = &fifo {
         make_fifo(f).map_err(|e| fail(format!("cannot make fifo {}: {e}", f.display())))?;
+    }
+    let mut paths = Paths::default();
+    if let Some(run) = run_guard.as_ref().map(|d| d.path()) {
+        if !block.files.is_empty() {
+            let dir = run.join("files");
+            private_dir(&dir).map_err(|e| fail(format!("cannot make {}: {e}", dir.display())))?;
+            paths.files = block
+                .files
+                .iter()
+                .map(|f| (f.name.clone(), dir.join(&f.name)))
+                .collect();
+        }
+        if block.uses("$out_dir") {
+            let out = run.join("out");
+            private_dir(&out).map_err(|e| fail(format!("cannot make {}: {e}", out.display())))?;
+            paths.out_dir = Some(out);
+        }
+    }
+    // The files are written before the program starts, with the placeholders filled as
+    // its arguments are.
+    for (f, (_, path)) in block.files.iter().zip(&paths.files) {
+        let body = fill(
+            block,
+            &f.body,
+            (port, packet_port, ts_port),
+            (center_hz, p.bandwidth_hz),
+            fifo.as_deref(),
+            &paths,
+        );
+        write_private_file(path, &body)
+            .map_err(|e| fail(format!("cannot write {}: {e}", path.display())))?;
     }
     let args = substitute(
         block,
         (port, packet_port, ts_port),
         (center_hz, p.bandwidth_hz),
         fifo.as_deref(),
+        &paths,
     );
     let mut child = proc::spawn(
         program,
@@ -648,7 +680,7 @@ pub async fn run_row(
     drop(ts_task);
     drop(packet_task);
     proc::reap(&mut child, id).await;
-    drop(fifo_dir);
+    drop(run_guard);
     result
 }
 
@@ -734,30 +766,108 @@ async fn pump(
     }
 }
 
-/// The row's args with `$port` and `$packet_port` (`ports`), `$rate_hz`, `$center_hz`,
-/// `$center_khz`, `$bandwidth_hz` and `$fifo` substituted.
+/// Where a run's program files are: each file's name and path, and the output directory,
+/// all under the run's directory. Empty for a run that has none.
+#[derive(Default)]
+struct Paths {
+    files: Vec<(String, PathBuf)>,
+    out_dir: Option<PathBuf>,
+}
+
+/// The row's args with the placeholders filled (see [`fill`]).
 fn substitute(
     block: &ProgramBlock,
-    (port, packet_port, ts_port): (u16, u16, u16),
-    (center_hz, bandwidth_hz): (u64, u64),
+    ports: (u16, u16, u16),
+    centre: (u64, u64),
     fifo: Option<&Path>,
+    paths: &Paths,
 ) -> Vec<String> {
-    let fifo = fifo.map(|f| f.display().to_string()).unwrap_or_default();
     block
         .args
         .iter()
-        .map(|a| {
-            a.replace("$packet_port", &packet_port.to_string())
-                .replace("$ts_port", &ts_port.to_string())
-                .replace("$width_hz", &bandwidth_hz.to_string())
-                .replace("$port", &port.to_string())
-                .replace("$rate_hz", &block.input.rate_hz.to_string())
-                .replace("$bandwidth_hz", &bandwidth_hz.to_string())
-                .replace("$center_hz", &center_hz.to_string())
-                .replace("$center_khz", &zeta_core::modes::center_khz_text(center_hz))
-                .replace("$fifo", &fifo)
-        })
+        .map(|a| fill(block, a, ports, centre, fifo, paths))
         .collect()
+}
+
+/// `text` with `$port` and `$packet_port` and `$ts_port` (`ports`), `$rate_hz`,
+/// `$center_hz`, `$center_khz`, `$bandwidth_hz`, `$fifo`, `$out_dir` and each `$file.<name>`
+/// substituted: the placeholders of an argument and of a file's body alike.
+fn fill(
+    block: &ProgramBlock,
+    text: &str,
+    (port, packet_port, ts_port): (u16, u16, u16),
+    (center_hz, bandwidth_hz): (u64, u64),
+    fifo: Option<&Path>,
+    paths: &Paths,
+) -> String {
+    let fifo = fifo.map(|f| f.display().to_string()).unwrap_or_default();
+    let out_dir = paths
+        .out_dir
+        .as_ref()
+        .map(|d| d.display().to_string())
+        .unwrap_or_default();
+    let filled = text
+        .replace("$packet_port", &packet_port.to_string())
+        .replace("$ts_port", &ts_port.to_string())
+        .replace("$width_hz", &bandwidth_hz.to_string())
+        .replace("$port", &port.to_string())
+        .replace("$rate_hz", &block.input.rate_hz.to_string())
+        .replace("$bandwidth_hz", &bandwidth_hz.to_string())
+        .replace("$center_hz", &center_hz.to_string())
+        .replace("$center_khz", &zeta_core::modes::center_khz_text(center_hz))
+        .replace("$fifo", &fifo)
+        .replace("$out_dir", &out_dir);
+    replace_files(&filled, &paths.files)
+}
+
+/// `text` with each `$file.<name>` replaced by that file's path. A name no file has is left
+/// as it is: validation refuses it before any run.
+fn replace_files(text: &str, files: &[(String, PathBuf)]) -> String {
+    const PREFIX: &str = "$file.";
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(i) = rest.find(PREFIX) {
+        out.push_str(&rest[..i]);
+        let after = &rest[i + PREFIX.len()..];
+        let len = after
+            .bytes()
+            .take_while(|c| {
+                c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'_' | b'.' | b'-')
+            })
+            .count();
+        let name = &after[..len];
+        match files.iter().find(|(n, _)| n == name) {
+            Some((_, path)) => out.push_str(&path.display().to_string()),
+            None => out.push_str(&rest[i..i + PREFIX.len() + len]),
+        }
+        rest = &after[len..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// A directory only the node's user may enter, made new (mode 0700).
+fn private_dir(path: &Path) -> io::Result<()> {
+    let mut b = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        b.mode(0o700);
+    }
+    b.create(path)
+}
+
+/// A program file, made new (mode 0600) with `body` as its whole text.
+fn write_private_file(path: &Path, body: &str) -> io::Result<()> {
+    use std::io::Write;
+    let mut o = std::fs::OpenOptions::new();
+    o.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        o.mode(0o600);
+    }
+    o.open(path)?.write_all(body.as_bytes())
 }
 
 /// The event's fields read out of a parsed `line`: for each key of `map` the first pointer
@@ -1840,7 +1950,8 @@ mod tests {
                 &block,
                 (30_005, 30_006, 30_007),
                 (1_090_000_000, 0),
-                Some(Path::new("/run/x/input"))
+                Some(Path::new("/run/x/input")),
+                &Paths::default(),
             ),
             [
                 "--port=30005",
@@ -1862,7 +1973,7 @@ mod tests {
         };
         block.args = ["$center_khz", "$center_hz"].map(String::from).to_vec();
         assert_eq!(
-            substitute(&block, (0, 0, 0), (8_942_500, 0), None),
+            substitute(&block, (0, 0, 0), (8_942_500, 0), None, &Paths::default()),
             ["8942.5", "8942500"]
         );
     }

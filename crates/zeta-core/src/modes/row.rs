@@ -780,7 +780,7 @@ pub struct ProgramBlock {
     pub programs: Vec<String>,
     /// Arguments, with `$port`, `$packet_port` (a second port zeta picks, for `packets`),
     /// `$rate_hz`, `$center_hz`, `$center_khz` (the centre in kHz, an integer when it
-    /// divides), `$bandwidth_hz` (the job's band width in Hz, a whole number) and `$fifo` (the named pipe of `input.via: fifo`) substituted.
+    /// divides), `$bandwidth_hz` (the job's band width in Hz, a whole number), `$fifo` (the named pipe of `input.via: fifo`), `$out_dir` (the run's output directory) and `$file.<name>` (a declared file's path) substituted.
     pub args: Vec<String>,
     pub input: ProgramInput,
     pub output: ProgramOutput,
@@ -795,6 +795,10 @@ pub struct ProgramBlock {
     pub packets: Option<ProgramPackets>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transport: Option<ProgramTransport>,
+    /// Files written into the run's `files` directory before the program starts, each
+    /// with a body that takes the placeholders `args` takes; `[]` for none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<ProgramFile>,
     /// The least version the program must report, asked by running it once at the probe;
     /// `null` for no floor (the program is only looked up).
     #[serde(default)]
@@ -810,6 +814,19 @@ pub struct ProgramTransport {
     pub container: crate::stream::TransportContainer,
 }
 
+/// A file a program block writes into its run directory before the program starts.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ProgramFile {
+    /// The file's name under the run's `files` directory: lowercase letters, digits,
+    /// `_`, `.` and `-`, starting with a letter or digit. The program is given its path
+    /// as `$file.<name>`.
+    pub name: String,
+    /// The file's text, with the placeholders `args` takes (`$file.<name>` is another
+    /// file's path, `$out_dir` the output directory).
+    pub body: String,
+}
+
 impl ProgramBlock {
     pub fn outputs(&self) -> Vec<StreamKind> {
         let mut outputs = vec![StreamKind::Event];
@@ -821,6 +838,23 @@ impl ProgramBlock {
         }
         outputs
     }
+
+    /// Whether the placeholder `name` (`$port`) is used by an argument or by a file's body:
+    /// what the runner must allocate or substitute.
+    pub fn uses(&self, name: &str) -> bool {
+        self.args
+            .iter()
+            .chain(self.files.iter().map(|f| &f.body))
+            .any(|text| placeholders(text).contains(&name))
+    }
+}
+
+/// `^[a-z0-9][a-z0-9_.-]*$`: a program file's name, which is a plain name in the run's
+/// `files` directory (so never `.`, `..` or a path).
+pub fn is_program_file_name(name: &str) -> bool {
+    let mut b = name.bytes();
+    let ok = |c: u8| c.is_ascii_lowercase() || c.is_ascii_digit();
+    b.next().is_some_and(ok) && b.all(|c| ok(c) || c == b'_' || c == b'.' || c == b'-')
 }
 
 /// How to ask a program its version, and the least one it must report: the probe runs it
@@ -1231,8 +1265,9 @@ const STRING_PLACEHOLDERS: [&str; 2] = [
     super::template::AUDIO_POLICY_PLACEHOLDER,
     super::template::SPEECH_LEVEL_PLACEHOLDER,
 ];
-/// The placeholders a program's `args` may use.
-const PROGRAM_PLACEHOLDERS: [&str; 9] = [
+/// The placeholders a program's `args` and file bodies may use, beside `$file.<name>` for a
+/// declared file.
+const PROGRAM_PLACEHOLDERS: [&str; 10] = [
     "$ts_port",
     "$width_hz",
     "$port",
@@ -1242,6 +1277,7 @@ const PROGRAM_PLACEHOLDERS: [&str; 9] = [
     "$center_khz",
     "$bandwidth_hz",
     "$fifo",
+    "$out_dir",
 ];
 /// The event fields the node adds after a program's `decoder.output.fields` map, exempt
 /// from the rule that the map names every schema property.
@@ -2084,25 +2120,16 @@ pub(crate) fn validate_program(p: &ProgramBlock) -> Result<(), RowError> {
         ));
     }
     for (i, arg) in p.args.iter().enumerate() {
-        for name in placeholders(arg) {
-            if !PROGRAM_PLACEHOLDERS.contains(&name) {
-                return Err(RowError::new(
-                    format!("decoder.args[{i}]"),
-                    format!(
-                        "unknown placeholder {name} (known: {})",
-                        PROGRAM_PLACEHOLDERS.join(", ")
-                    ),
-                ));
-            }
-        }
+        check_placeholders(arg, &format!("decoder.args[{i}]"), &p.files)?;
     }
+    validate_files(p)?;
     if p.output.via == OutputVia::Tcp && p.output.port.is_none() {
         return Err(RowError::new(
             "decoder.output.port",
             "required with via: tcp (\"$port\" for the port zeta picks)",
         ));
     }
-    let names_fifo = p.args.iter().any(|a| placeholders(a).contains(&"$fifo"));
+    let names_fifo = p.uses("$fifo");
     if p.input.via == InputVia::Fifo && !names_fifo {
         return Err(RowError::new(
             "decoder.args",
@@ -2112,7 +2139,7 @@ pub(crate) fn validate_program(p: &ProgramBlock) -> Result<(), RowError> {
     if let Some(v) = &p.version {
         validate_version(v, "decoder.version")?;
     }
-    let names_ts = p.args.iter().any(|a| placeholders(a).contains(&"$ts_port"));
+    let names_ts = p.uses("$ts_port");
     if let Some(t) = &p.transport {
         if t.via != OutputVia::Tcp {
             return Err(RowError::new("decoder.transport.via", "expected tcp"));
@@ -2130,16 +2157,68 @@ pub(crate) fn validate_program(p: &ProgramBlock) -> Result<(), RowError> {
         ));
     }
     match &p.packets {
-        Some(packets) => validate_packets(packets, p.output.via, &p.args),
+        Some(packets) => validate_packets(packets, p.output.via, p.uses("$packet_port")),
         None => Ok(()),
     }
 }
 
-/// A program's `packets` block beside events read `via`, run with `args`.
+/// Each placeholder in `text` is one a program takes: a `PROGRAM_PLACEHOLDERS` name, or
+/// `$file.<name>` for a file the block declares.
+fn check_placeholders(text: &str, at: &str, files: &[ProgramFile]) -> Result<(), RowError> {
+    for name in placeholders(text) {
+        let known = match name.strip_prefix("$file.") {
+            Some(file) => files.iter().any(|f| f.name == file),
+            None => PROGRAM_PLACEHOLDERS.contains(&name),
+        };
+        if !known {
+            return Err(RowError::new(
+                at,
+                format!(
+                    "unknown placeholder {name} (known: {}, $file.<name> of a declared file)",
+                    PROGRAM_PLACEHOLDERS.join(", ")
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// A program block's `files`: each name a plain file name and held once, each body
+/// taking only the placeholders a program takes, and `$fifo` only with `input.via: fifo`.
+fn validate_files(p: &ProgramBlock) -> Result<(), RowError> {
+    for (i, f) in p.files.iter().enumerate() {
+        if !is_program_file_name(&f.name) {
+            return Err(RowError::new(
+                format!("decoder.files[{i}].name"),
+                format!(
+                    "\"{}\" is not a file name (lowercase letters, digits, _ . -, starting with a letter or digit)",
+                    f.name
+                ),
+            ));
+        }
+        if p.files[..i].iter().any(|g| g.name == f.name) {
+            return Err(RowError::new(
+                format!("decoder.files[{i}].name"),
+                format!("a second file is named \"{}\"", f.name),
+            ));
+        }
+        check_placeholders(&f.body, &format!("decoder.files[{i}].body"), &p.files)?;
+        if p.input.via != InputVia::Fifo && placeholders(&f.body).contains(&"$fifo") {
+            return Err(RowError::new(
+                format!("decoder.files[{i}].body"),
+                "\"$fifo\" needs input.via: fifo",
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// A program's `packets` block beside events read `via`, with `$packet_port` named by an
+/// argument or a file body (`names_packet_port`).
 fn validate_packets(
     p: &ProgramPackets,
     events_via: OutputVia,
-    args: &[String],
+    names_packet_port: bool,
 ) -> Result<(), RowError> {
     match p.via {
         OutputVia::Stdout if events_via == OutputVia::Stdout => {
@@ -2160,11 +2239,7 @@ fn validate_packets(
                 "\"$packet_port\" with via: tcp (the second port zeta picks)",
             ));
         }
-        OutputVia::Tcp
-            if !args
-                .iter()
-                .any(|a| placeholders(a).contains(&"$packet_port")) =>
-        {
+        OutputVia::Tcp if !names_packet_port => {
             return Err(RowError::new(
                 "decoder.packets.port",
                 "no argument names $packet_port",
@@ -2198,14 +2273,29 @@ fn validate_packets(
     Ok(())
 }
 
-/// Every `$name` in `arg` (`name` of lowercase letters, digits and `_`), `$` included.
+/// Every `$name` in `arg` (`name` of lowercase letters, digits and `_`), `$` included. A
+/// `$file.<name>` is one token, its name taking the characters of a file name.
 fn placeholders(arg: &str) -> Vec<&str> {
     let mut out = Vec::new();
     for (i, _) in arg.match_indices('$') {
-        let len = arg[i + 1..]
-            .bytes()
-            .take_while(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'_')
-            .count();
+        let rest = &arg[i + 1..];
+        let len = match rest.strip_prefix("file.") {
+            Some(name) => {
+                "file.".len()
+                    + name
+                        .bytes()
+                        .take_while(|c| {
+                            c.is_ascii_lowercase()
+                                || c.is_ascii_digit()
+                                || matches!(c, b'_' | b'.' | b'-')
+                        })
+                        .count()
+            }
+            None => rest
+                .bytes()
+                .take_while(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'_')
+                .count(),
+        };
         out.push(&arg[i..i + 1 + len]);
     }
     out

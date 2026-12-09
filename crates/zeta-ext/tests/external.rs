@@ -1614,6 +1614,135 @@ async fn a_row_with_fields_publishes_the_mapped_event_and_without_them_the_whole
 }
 
 #[cfg(unix)]
+/// A row running `fake_files` (see its docs), with `files` and the arguments `args`.
+fn files_row(id: &str, input_via: &str, args: &[&str], files: Value) -> Value {
+    let mut r = row(
+        id,
+        &fake("fake_files"),
+        args,
+        "cs8",
+        48_000,
+        input_via,
+        "stdout",
+        "json_lines",
+        "{text} #{n}",
+        json!({"text": {"type": "string"}, "n": {"type": "integer"}}),
+    );
+    r["decoder"]["files"] = files;
+    r
+}
+
+/// A program's files are written into its run directory before it starts: the bodies with
+/// `$center_hz` and `$rate_hz` filled in, mode 0600 in a 0700 directory, and the run
+/// directory is gone when the run ends.
+#[tokio::test]
+async fn program_files_are_written_into_the_run_directory() {
+    let reg = Arc::new(registry(&[files_row(
+        "fake_files",
+        "stdin",
+        &["--file", "$file.conf", "--out", "$out_dir"],
+        json!([{"name": "conf", "body": "center=$center_hz rate=$rate_hz\n"}]),
+    )]));
+    let dir = tempfile::tempdir().unwrap();
+    let run_dir = dir.path().join("state").join("run");
+    let stage = ExternalDecodeStage::new(reg).with_run_dir(&run_dir);
+    let mut r = start(stage, "fake_files");
+    send(&r.tx, 2, 480, 48_000);
+    let v = next_event(&mut r.rx_out, 10).await.expect("an event");
+    assert_eq!(v["text"], "center=144800000 rate=48000\n", "{v}");
+    assert_eq!(v["file_mode"], "0600", "{v}");
+    assert_eq!(v["files_dir_mode"], "0700", "{v}");
+    assert_eq!(v["out_dir_is_dir"], true, "{v}");
+    assert_eq!(v["out_dir_writable"], true, "{v}");
+    assert_eq!(v["out_dir_mode"], "0700", "{v}");
+    let run = PathBuf::from(v["run"].as_str().unwrap());
+    assert!(
+        run.starts_with(&run_dir),
+        "{} not under {}",
+        run.display(),
+        run_dir.display()
+    );
+    drop(r.tx);
+    assert!(matches!(result_within(r.handle, 10).await, Ok(())));
+    assert_eq!(
+        std::fs::read_dir(&run_dir).unwrap().count(),
+        0,
+        "run directory left behind"
+    );
+}
+
+/// A port named only in a file's body is allocated, as a port in the arguments is: the
+/// program is given a free port, not 0.
+#[tokio::test]
+async fn a_port_named_only_in_a_file_body_is_allocated() {
+    let reg = Arc::new(registry(&[files_row(
+        "fake_files",
+        "stdin",
+        &["--file", "$file.conf"],
+        json!([{"name": "conf", "body": "port=$port\n"}]),
+    )]));
+    let dir = tempfile::tempdir().unwrap();
+    let stage = ExternalDecodeStage::new(reg).with_run_dir(dir.path().join("run"));
+    let mut r = start(stage, "fake_files");
+    send(&r.tx, 1, 480, 48_000);
+    let v = next_event(&mut r.rx_out, 10).await.expect("an event");
+    let port = v["port"].as_u64().unwrap_or(0);
+    assert!(port > 0 && port <= 65_535, "{v}");
+    assert_eq!(v["port_free"], true, "the port the body names is free: {v}");
+    drop(r.tx);
+    assert!(matches!(result_within(r.handle, 10).await, Ok(())));
+}
+
+/// `via: fifo` and files in one run: the pipe still carries the input, both files are
+/// readable under their names, and `$out_dir` is a writable directory. A file named
+/// `input` does not meet the pipe.
+#[tokio::test]
+async fn a_fifo_and_files_share_one_run_directory() {
+    let reg = Arc::new(registry(&[files_row(
+        "fake_fifo_files",
+        "fifo",
+        &[
+            "--in",
+            "$fifo",
+            "--file",
+            "$file.input",
+            "--file",
+            "$file.out",
+            "--out",
+            "$out_dir",
+        ],
+        json!([
+            {"name": "input", "body": "a file named input\n"},
+            {"name": "out", "body": "a file named out\n"}
+        ]),
+    )]));
+    let dir = tempfile::tempdir().unwrap();
+    let run_dir = dir.path().join("run");
+    let stage = ExternalDecodeStage::new(reg).with_run_dir(&run_dir);
+    let mut r = start(stage, "fake_fifo_files");
+    send(&r.tx, 2, 480, 48_000);
+    let v = next_event(&mut r.rx_out, 10).await.expect("an event");
+    assert_eq!(
+        v["texts"],
+        json!(["a file named input\n", "a file named out\n"]),
+        "{v}"
+    );
+    assert_eq!(v["out_dir_is_dir"], true, "{v}");
+    assert_eq!(v["out_dir_writable"], true, "{v}");
+    drop(r.tx);
+    // Two frames of 480 cs8 samples: 1920 bytes through the pipe.
+    let end = next_event(&mut r.rx_out, 10)
+        .await
+        .expect("the input's end");
+    assert_eq!(end["n"], 1920, "{end}");
+    assert!(matches!(result_within(r.handle, 10).await, Ok(())));
+    assert_eq!(
+        std::fs::read_dir(&run_dir).unwrap().count(),
+        0,
+        "run directory left behind"
+    );
+}
+
 mod run_dir {
     use std::os::unix::fs::PermissionsExt;
 

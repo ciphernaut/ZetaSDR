@@ -4068,3 +4068,116 @@ async fn modes_reload_reports_a_modes_dir_it_cannot_read() {
         again.report
     );
 }
+
+/// `adsb_decode`'s own row with its decoder edited by `edit`, validated.
+fn adsb_program(
+    edit: impl FnOnce(&mut serde_json::Value),
+) -> Result<(), zeta_core::modes::RowError> {
+    let mut v: serde_json::Value =
+        serde_json::from_str(include_str!("../../../modes/adsb_decode.json")).unwrap();
+    edit(&mut v["decoder"]);
+    validate(&parse(&v.to_string())?, &stages())
+}
+
+#[test]
+fn a_program_block_declares_files_its_arguments_and_bodies_name() {
+    adsb_program(|d| {
+        // The row's packet output names `$packet_port`, so its arguments keep it.
+        d["args"] = serde_json::json!([
+            "--conf",
+            "$file.direwolf.conf",
+            "--out",
+            "$out_dir",
+            "--pcap",
+            "$packet_port"
+        ]);
+        d["files"] = serde_json::json!([
+            {"name": "direwolf.conf", "body": "KISSPORT $port\nARATE $rate_hz\n"},
+            {"name": "other", "body": "$file.direwolf.conf"}
+        ]);
+    })
+    .unwrap();
+    let row = parse(&{
+        let mut v: serde_json::Value =
+            serde_json::from_str(include_str!("../../../modes/adsb_decode.json")).unwrap();
+        v["decoder"]["files"] = serde_json::json!([{"name": "conf", "body": "x"}]);
+        v.to_string()
+    })
+    .unwrap();
+    let Some(Decoder::Program(block)) = row.decoder else {
+        panic!("a program row")
+    };
+    assert_eq!(block.files.len(), 1);
+    assert_eq!(block.files[0].name, "conf");
+    assert_eq!(block.files[0].body, "x");
+}
+
+#[test]
+fn a_program_file_name_is_a_plain_file_name() {
+    for bad in ["", ".", "..", "a/b", "Conf", ".hidden", "sp ace"] {
+        let e = adsb_program(|d| d["files"] = serde_json::json!([{"name": bad, "body": "x"}]))
+            .unwrap_err();
+        assert_eq!(e.field, "decoder.files[0].name", "{bad:?}: {}", e.error);
+    }
+}
+
+#[test]
+fn program_files_are_checked_at_validation() {
+    // `$file.<name>` in arguments names a declared file.
+    let e = adsb_program(|d| d["args"] = serde_json::json!(["$file.conf"])).unwrap_err();
+    assert_eq!(e.field, "decoder.args[0]", "{}", e.error);
+    assert!(e.error.contains("$file.conf"), "{}", e.error);
+
+    // Two files of one name.
+    let e = adsb_program(|d| {
+        d["files"] =
+            serde_json::json!([{"name": "conf", "body": "a"}, {"name": "conf", "body": "b"}])
+    })
+    .unwrap_err();
+    assert_eq!(e.field, "decoder.files[1].name", "{}", e.error);
+
+    // A body takes the placeholders arguments take, and no other.
+    let e = adsb_program(|d| d["files"] = serde_json::json!([{"name": "conf", "body": "x $nope"}]))
+        .unwrap_err();
+    assert_eq!(e.field, "decoder.files[0].body", "{}", e.error);
+    assert!(e.error.contains("$nope"), "{}", e.error);
+
+    // `$fifo` in a body needs input.via: fifo, and `$fifo` in a body satisfies it.
+    let e = adsb_program(|d| d["files"] = serde_json::json!([{"name": "conf", "body": "$fifo"}]))
+        .unwrap_err();
+    assert_eq!(e.field, "decoder.files[0].body", "{}", e.error);
+    adsb_program(|d| {
+        d["input"]["via"] = "fifo".into();
+        d["args"] = serde_json::json!(["--conf", "$file.conf", "--pcap", "$packet_port"]);
+        d["files"] = serde_json::json!([{"name": "conf", "body": "in=$fifo\n"}]);
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_handler_entry_takes_files_and_checks_them() {
+    let text = adsb_handler_file("alt", |f| {
+        let args = f["modes"]["adsb_decode"]["args"].as_array_mut().unwrap();
+        args.extend(["--conf".into(), "$file.alt.conf".into()]);
+        f["modes"]["adsb_decode"]["files"] =
+            serde_json::json!([{"name": "alt.conf", "body": "port=$port\n"}]);
+    });
+    let reg = with_handler_files(&[("alt.json", &text)]);
+    let alt = reg.handler("adsb_decode", "alt").unwrap();
+    assert_eq!(alt.state, ModeState::Ready, "{:?}", alt.reason);
+    let block = reg.program_block("adsb_decode", "alt").unwrap();
+    assert_eq!(block.files.len(), 1);
+    assert_eq!(block.files[0].name, "alt.conf");
+
+    let text = adsb_handler_file("alt", |f| {
+        let args = f["modes"]["adsb_decode"]["args"].as_array_mut().unwrap();
+        args.extend(["--conf".into(), "$file.alt.conf".into()]);
+        f["modes"]["adsb_decode"]["files"] =
+            serde_json::json!([{"name": "alt.conf", "body": "$nope"}]);
+    });
+    let reg = with_handler_files(&[("alt.json", &text)]);
+    assert_eq!(
+        reg.handler("adsb_decode", "alt").unwrap().state,
+        ModeState::Broken
+    );
+}

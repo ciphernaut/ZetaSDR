@@ -14,8 +14,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::row::{
-    Demod, FieldPath, Install, ModeRow, ProgramBlock, ProgramInput, ProgramOutput, ProgramPackets,
-    ProgramTransport, RowError, VersionProbe, validate_program, validate_version,
+    Demod, FieldPath, Install, ModeRow, ProgramBlock, ProgramFile, ProgramInput, ProgramOutput,
+    ProgramPackets, ProgramTransport, RowError, VersionProbe, validate_program, validate_version,
 };
 
 /// The id a graph or frame row's own decoder goes by; never a handler file's.
@@ -80,6 +80,9 @@ struct EntryFields {
     transport: Option<ProgramTransport>,
     #[serde(default)]
     demod: Option<Demod>,
+    /// Files the program is given, as a program row's `files` are; empty for none.
+    #[serde(default)]
+    files: Vec<ProgramFile>,
     /// Event fields this handler adds that the row's schema does not have, each read as
     /// `output.fields` reads; empty for none.
     #[serde(default)]
@@ -100,6 +103,7 @@ impl From<EntryFields> for HandlerEntry {
                 packets: e.packets,
                 transport: e.transport,
                 demod: e.demod,
+                files: e.files,
             },
             extra: e.extra,
             consts: e.consts,
@@ -122,11 +126,14 @@ pub struct HandlerBlockSpec {
     pub transport: Option<ProgramTransport>,
     #[serde(default)]
     pub demod: Option<Demod>,
+    /// The files the program is given, as a program row's `files` are; `[]` for none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<ProgramFile>,
 }
 
 impl HandlerEntry {
     /// The program block that runs this entry: `file`'s `programs`, `install` and
-    /// `version`, the entry's `args`, `input`, `output`, `packets` and `demod`.
+    /// `version`, the entry's `args`, `input`, `output`, `packets`, `demod` and `files`.
     pub fn program_block(&self, file: &HandlerFile) -> ProgramBlock {
         let b = &self.block;
         ProgramBlock {
@@ -138,6 +145,7 @@ impl HandlerEntry {
             demod: b.demod.clone(),
             packets: b.packets.clone(),
             transport: b.transport.clone(),
+            files: b.files.clone(),
             version: file.version.clone(),
         }
     }
@@ -478,6 +486,7 @@ mod tests {
                 "const",
                 "demod",
                 "extra",
+                "files",
                 "input",
                 "output",
                 "packets",
