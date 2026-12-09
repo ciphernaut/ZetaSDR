@@ -22,6 +22,13 @@ pub fn parse(line: &str) -> Option<Value> {
     let raw = hex(line)?;
     let raw = raw.strip_prefix(&[FEND]).unwrap_or(&raw);
     let raw = raw.strip_suffix(&[FEND]).unwrap_or(raw);
+    parse_frame(raw)
+}
+
+/// The fields of the KISS data frame `raw`: its command byte, then its escaped bytes, the
+/// FENDs already taken off. `None` for a command that is not data, a bad escape or a frame
+/// that is not UI. `kiss_frames` reads its binary frames through this too.
+pub fn parse_frame(raw: &[u8]) -> Option<Value> {
     let (&cmd, escaped) = raw.split_first()?;
     if cmd & 0x0F != 0 {
         return None;

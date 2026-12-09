@@ -2181,3 +2181,121 @@ async fn transport_connects_again_when_the_handler_drops_it() {
     drop(r.tx);
     result_within(r.handle, 5).await.unwrap();
 }
+
+/// A KISS frame on the wire, as a TNC sends it: FENDs around its data command and its bytes
+/// escaped.
+fn kiss_wire(frame: &[u8]) -> Vec<u8> {
+    let mut k = vec![0xC0, 0x00];
+    for &b in frame {
+        match b {
+            0xC0 => k.extend([0xDB, 0xDC]),
+            0xDB => k.extend([0xDB, 0xDD]),
+            b => k.push(b),
+        }
+    }
+    k.push(0xC0);
+    k
+}
+
+/// `wire` as the comma-separated hex `fake_kiss` reads from `FAKE_KISS_FRAMES`.
+fn kiss_env(wire: &[Vec<u8>]) -> String {
+    wire.iter()
+        .map(|w| w.iter().map(|b| format!("{b:02x}")).collect::<String>())
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+/// A `kiss_frames` row on `fake_kiss`, its program given `extra` arguments.
+fn kiss_row(id: &str, extra: &[&str]) -> Value {
+    let mut args = vec!["--port", "$port"];
+    args.extend_from_slice(extra);
+    row(
+        id,
+        &fake("fake_kiss"),
+        &args,
+        "cs16",
+        2_400_000,
+        "stdin",
+        "tcp",
+        "kiss_frames",
+        "{src} > {dst}: {info}",
+        json!({"src": {"type": "string"}, "dst": {"type": "string"}, "info": {"type": "string"}}),
+    )
+}
+
+#[tokio::test]
+async fn kiss_frames_rows_publish_one_event_per_frame() {
+    use zeta_dsp::fixtures::ax25_ui_frame;
+    let a = ax25_ui_frame("VK3ABC", "APZETA", &[], b"!3745.00S/14458.00E>one");
+    let b = ax25_ui_frame(
+        "VK3DEF",
+        "APZETA",
+        &["WIDE1-1"],
+        b"!3745.00S/14458.00E>a\xC0b",
+    );
+    // As a TNC sends them: without their FCS.
+    let wire = [kiss_wire(&a[..a.len() - 2]), kiss_wire(&b[..b.len() - 2])];
+    let stage = ExternalDecodeStage::new(Arc::new(registry(&[kiss_row("fake_kiss", &[])])))
+        .with_env([("FAKE_KISS_FRAMES", kiss_env(&wire))]);
+    let mut r = start(stage, "fake_kiss");
+    send(&r.tx, 4, 4_800, 2_400_000);
+    let first = next_event(&mut r.rx_out, 10)
+        .await
+        .expect("the first frame's event");
+    assert_eq!(first["protocol"], "fake_kiss");
+    assert_eq!(first["src"], "VK3ABC");
+    assert_eq!(first["summary"], "VK3ABC > APZETA: !3745.00S/14458.00E>one");
+    let second = next_event(&mut r.rx_out, 10)
+        .await
+        .expect("the second frame's event");
+    assert_eq!(second["src"], "VK3DEF");
+    assert_eq!(second["dst"], "APZETA");
+    drop(r.tx);
+    assert!(matches!(result_within(r.handle, 10).await, Ok(())));
+}
+
+#[tokio::test]
+async fn a_kiss_program_that_exits_at_once_still_delivers_its_frame() {
+    use zeta_dsp::fixtures::ax25_ui_frame;
+    let a = ax25_ui_frame("VK3ABC", "APZETA", &[], b"!3745.00S/14458.00E>once");
+    let wire = [kiss_wire(&a[..a.len() - 2])];
+    let stage = ExternalDecodeStage::new(Arc::new(registry(&[kiss_row(
+        "fake_kiss",
+        &["--exit-at-once"],
+    )])))
+    .with_env([("FAKE_KISS_FRAMES", kiss_env(&wire))]);
+    let mut r = start(stage, "fake_kiss");
+    // The program exits 0 while its input is open: the run fails after the frame is out.
+    let v = next_event(&mut r.rx_out, 10)
+        .await
+        .expect("the frame written before the exit is still an event");
+    assert_eq!(v["src"], "VK3ABC");
+    drop(r.tx);
+    let _ = result_within(r.handle, 10).await;
+}
+
+#[tokio::test]
+async fn an_oversize_kiss_frame_is_dropped_and_noted_and_the_next_frame_reads() {
+    use zeta_dsp::fixtures::ax25_ui_frame;
+    let a = ax25_ui_frame("VK3ABC", "APZETA", &[], b"!3745.00S/14458.00E>after");
+    // Command 0 then 5000 bytes that are no frame: over the 4096-byte bound, so dropped.
+    let mut flood = vec![0xC0, 0x00];
+    flood.extend(std::iter::repeat_n(0x55u8, 5000));
+    flood.push(0xC0);
+    let wire = [flood, kiss_wire(&a[..a.len() - 2])];
+    let stage = ExternalDecodeStage::new(Arc::new(registry(&[kiss_row("fake_kiss", &[])])))
+        .with_env([("FAKE_KISS_FRAMES", kiss_env(&wire))]);
+    let mut r = start(stage, "fake_kiss");
+    send(&r.tx, 4, 4_800, 2_400_000);
+    let v = next_event(&mut r.rx_out, 10)
+        .await
+        .expect("the frame after the flood");
+    assert_eq!(v["src"], "VK3ABC");
+    let context = r.context.clone();
+    until("the oversize frame is noted", || {
+        context.lock().unwrap()["external"]["kiss"]["oversize"] == 1
+    })
+    .await;
+    drop(r.tx);
+    let _ = result_within(r.handle, 10).await;
+}

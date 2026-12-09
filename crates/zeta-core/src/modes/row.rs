@@ -1143,6 +1143,8 @@ pub enum Parser {
     Kiss,
     Text,
     Multimon,
+    /// Binary KISS frames from a socket: the program's `output.via` is `tcp`.
+    KissFrames,
 }
 
 /// Where to get a missing program.
@@ -2147,6 +2149,12 @@ pub(crate) fn validate_program(p: &ProgramBlock) -> Result<(), RowError> {
         return Err(RowError::new(
             "decoder.output.port",
             "required with via: tcp (\"$port\" for the port zeta picks)",
+        ));
+    }
+    if p.output.parser == Parser::KissFrames && p.output.via != OutputVia::Tcp {
+        return Err(RowError::new(
+            "decoder.output.parser",
+            "kiss_frames reads a socket: it needs output.via: tcp",
         ));
     }
     let names_fifo = p.uses("$fifo");

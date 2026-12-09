@@ -78,6 +78,7 @@ use zeta_core::types::{Provenance, SourceId, Span, StreamId, StreamKind, Timesta
 use zeta_dsp::resample::Resampler;
 
 use crate::packet_parsers::{PacketParser, Parsed};
+use crate::parsers::kiss_frames;
 use crate::proc::{self, AbortOnDrop, EXIT_GRACE, LINE_MAX, Pipes, Proc, lock};
 
 mod transport;
@@ -608,6 +609,10 @@ pub async fn run_row(
             }
         },
     };
+    let mut output = Output {
+        reader,
+        frames: (block.output.parser == Parser::KissFrames).then(kiss_frames::Framer::default),
+    };
     let notes = Arc::new(Notes {
         ctx: ctx.clone(),
         external: Mutex::new(serde_json::Map::new()),
@@ -675,6 +680,7 @@ pub async fn run_row(
         last_prov,
         notes,
         unparsed: Mutex::new(Unparsed::default()),
+        oversize: Mutex::new(Unparsed::default()),
     };
     let ends = Ends {
         cancel: &cancel,
@@ -683,8 +689,9 @@ pub async fn run_row(
         tail: &tail,
         fail: &fail,
     };
-    let result = pump(reader, &mut writer, &mut child, &publisher, ends).await;
+    let result = pump(&mut output, &mut writer, &mut child, &publisher, ends).await;
     publisher.note_unparsed(true);
+    publisher.note_oversize(output.oversize(), true);
     writer.0.abort();
     skips.note_final();
     // A run whose input is done reads the packets the program still writes as it ends,
@@ -721,7 +728,7 @@ struct Ends<'a> {
 /// The main loop: publish output lines until the child exits, the input closes and
 /// the child is given up on, or the run is cancelled.
 async fn pump(
-    mut reader: Box<dyn AsyncBufRead + Unpin + Send>,
+    output: &mut Output,
     writer: &mut AbortOnDrop<FeedEnd>,
     child: &mut Proc,
     publisher: &Publisher<'_>,
@@ -737,12 +744,13 @@ async fn pump(
         tokio::select! {
             biased;
             _ = e.cancel.cancelled() => break Err(StageError::Cancelled),
-            r = proc::read_line(&mut reader, &mut line, LINE_MAX), if output_open => {
+            r = output.next(&mut line), if output_open => {
                 if !matches!(r, Ok(true)) {
                     output_open = false;
                 }
                 publisher.publish(&line);
                 line.clear();
+                publisher.note_oversize(output.oversize(), false);
             }
             end = &mut writer.0, if feeding => {
                 feeding = false;
@@ -759,7 +767,7 @@ async fn pump(
             }
             status = child.child.wait() => {
                 if output_open {
-                    drain(&mut reader, &mut line, publisher).await;
+                    drain(output, &mut line, publisher).await;
                 }
                 let input_closed = input_closed || e.input_done.load(Ordering::SeqCst);
                 break match status {
@@ -783,7 +791,7 @@ async fn pump(
                     EXIT_GRACE.as_secs()
                 );
                 if output_open {
-                    drain(&mut reader, &mut line, publisher).await;
+                    drain(output, &mut line, publisher).await;
                 }
                 break Ok(());
             }
@@ -1017,6 +1025,8 @@ struct Publisher<'a> {
     last_prov: Arc<Mutex<Option<Provenance>>>,
     notes: Arc<Notes>,
     unparsed: Mutex<Unparsed>,
+    /// Frames dropped for being over the bound, and when they were noted.
+    oversize: Mutex<Unparsed>,
 }
 
 /// The job's `external` context, kept whole: each note carries every key so far
@@ -1168,12 +1178,15 @@ struct Unparsed {
 impl Publisher<'_> {
     /// Publish one output line's event; count it when the parser cannot read it. Blank
     /// lines are skipped.
-    fn publish(&self, line: &[u8]) {
-        let text = String::from_utf8_lossy(line);
-        if text.trim().is_empty() {
+    fn publish(&self, unit: &[u8]) {
+        // A blank line, and an empty frame (two FENDs together), are skipped.
+        if unit.is_empty()
+            || (self.parser != Parser::KissFrames
+                && String::from_utf8_lossy(unit).trim().is_empty())
+        {
             return;
         }
-        let Some(mut fields) = crate::parsers::parse(self.parser, &text) else {
+        let Some(mut fields) = crate::parsers::parse_unit(self.parser, unit) else {
             lock(&self.unparsed).count += 1;
             self.note_unparsed(false);
             return;
@@ -1215,6 +1228,44 @@ impl Publisher<'_> {
         drop(u);
         self.notes.set("unparsed", n);
     }
+
+    /// Note `external.kiss.oversize`, the frames dropped for being over the bound: once, when
+    /// the first is dropped, and again at the run's end (`force`) if the count moved.
+    fn note_oversize(&self, count: u64, force: bool) {
+        let mut u = lock(&self.oversize);
+        if count == 0 || count == u.noted || (!force && u.at.is_some()) {
+            return;
+        }
+        u.noted = count;
+        u.at = Some(Instant::now());
+        drop(u);
+        self.notes
+            .set("kiss", serde_json::json!({ "oversize": count }));
+    }
+}
+
+/// A program's output, read as the units its parser takes: its lines, or for `kiss_frames`
+/// its KISS frames.
+struct Output {
+    reader: Box<dyn AsyncBufRead + Unpin + Send>,
+    frames: Option<kiss_frames::Framer>,
+}
+
+impl Output {
+    /// The next unit into `unit`: `true`, or `false` at the end of the output.
+    async fn next(&mut self, unit: &mut Vec<u8>) -> io::Result<bool> {
+        match &mut self.frames {
+            Some(f) => f.next_frame(&mut self.reader, unit).await,
+            None => proc::read_line(&mut self.reader, unit, LINE_MAX).await,
+        }
+    }
+
+    /// The frames dropped for being over the bound so far.
+    fn oversize(&self) -> u64 {
+        self.frames
+            .as_ref()
+            .map_or(0, kiss_frames::Framer::oversize)
+    }
 }
 
 fn now() -> Timestamp {
@@ -1225,13 +1276,10 @@ fn now() -> Timestamp {
 }
 
 /// Publish output lines still unread, for at most [`DRAIN`].
-async fn drain<R>(r: &mut R, line: &mut Vec<u8>, publisher: &Publisher<'_>)
-where
-    R: AsyncBufRead + Unpin + ?Sized,
-{
+async fn drain(output: &mut Output, line: &mut Vec<u8>, publisher: &Publisher<'_>) {
     let _ = tokio::time::timeout(DRAIN, async {
         loop {
-            let more = matches!(proc::read_line(r, line, LINE_MAX).await, Ok(true));
+            let more = matches!(output.next(line).await, Ok(true));
             publisher.publish(line);
             line.clear();
             if !more {
@@ -1886,6 +1934,7 @@ mod tests {
                 external: Mutex::new(serde_json::Map::new()),
             }),
             unparsed: Mutex::new(Unparsed::default()),
+            oversize: Mutex::new(Unparsed::default()),
         };
         let seen =
             |rx: &mut tokio::sync::broadcast::Receiver<Frame>| match rx.try_recv().unwrap().payload
@@ -1940,6 +1989,7 @@ mod tests {
                 external: Mutex::new(serde_json::Map::new()),
             }),
             unparsed: Mutex::new(Unparsed::default()),
+            oversize: Mutex::new(Unparsed::default()),
         };
         publisher.publish(br#"{"a": 7, "squawk": "x", "other": 1}"#);
         let Payload::Event(ev) = rx.try_recv().unwrap().payload else {

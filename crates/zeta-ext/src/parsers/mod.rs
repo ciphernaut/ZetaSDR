@@ -5,6 +5,7 @@
 
 pub mod json_lines;
 pub mod kiss;
+pub mod kiss_frames;
 pub mod multimon;
 pub mod nmea;
 pub mod sbs;
@@ -21,7 +22,17 @@ pub fn parse(p: Parser, line: &str) -> Option<Value> {
         Parser::Sbs => sbs::parse_line(line),
         Parser::Nmea => nmea::parse(line),
         Parser::Kiss => kiss::parse(line),
+        Parser::KissFrames => kiss_frames::parse(line.as_bytes()),
         Parser::Text => text::parse(line),
         Parser::Multimon => multimon::parse(line),
+    }
+}
+
+/// The fields of one unit of output: a line for the line parsers (read as text), a binary
+/// KISS frame for `kiss_frames`.
+pub fn parse_unit(p: Parser, unit: &[u8]) -> Option<Value> {
+    match p {
+        Parser::KissFrames => kiss_frames::parse(unit),
+        _ => parse(p, &String::from_utf8_lossy(unit)),
     }
 }

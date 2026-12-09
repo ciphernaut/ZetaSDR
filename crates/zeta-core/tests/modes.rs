@@ -4154,6 +4154,20 @@ fn program_files_are_checked_at_validation() {
     .unwrap();
 }
 
+/// `kiss_frames` reads a socket's binary KISS frames, so only `output.via: tcp` takes it: on
+/// stdout the row is refused at its `output.parser`.
+#[test]
+fn a_kiss_frames_parser_needs_a_socket() {
+    let e = adsb_program(|d| {
+        d["output"]["via"] = "stdout".into();
+        d["output"]["port"] = serde_json::Value::Null;
+        d["output"]["parser"] = "kiss_frames".into();
+    })
+    .unwrap_err();
+    assert_eq!(e.field, "decoder.output.parser", "{}", e.error);
+    assert!(e.error.contains("via: tcp"), "{}", e.error);
+}
+
 /// `$$` is a literal `$` in arguments and bodies. `$HOME`, `${x}` and a bare `$` are still
 /// refused. A name stops before a full stop that follows it, so `$file.conf.` is the file
 /// and a dot, and an undeclared `$file.nope.` is reported as `$file.nope`.
