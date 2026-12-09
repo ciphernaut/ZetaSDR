@@ -109,15 +109,18 @@ reads the captures `zeta modes check --keep KEEP_DIR` left, has a scratch node c
 each one's first two seconds, writes one case per capture with a measurement (the
 others are printed as `skipped <mode>: <reason>`) and prints `N cases, M where the
 classifier's answer differs from the mode`. The states leave out absolute frequencies
-(the synthesised signals sit at arbitrary or well-known centres). The tracked
-decide-cases.json is made so. To keep every capture, run `zeta modes check --keep` from
+(the synthesised signals sit at arbitrary or well-known centres). The classify band is the
+capture's whole sample rate, whatever the mode: a band sized from the mode's row would hint
+at it. The tracked decide-cases.json was made before that, with the row's band, so it is
+regenerated on purpose to match. To keep every capture, run `zeta modes check --keep` from
 the repository root, or with ZETA_FIXTURES_DIR=<repo>/modes, so the fixture captures are
 found. A mode whose external program is not installed is not kept, so the case set
 depends on the host that made it.
   python3 -I scripts/agent-check.py --from-capture META --mode ID --cases FILE --zeta BIN
       [--work DIR]
 appends the case of one of the operator's own captures (`decide-local-<stem>`, mode ID)
-to FILE, creating it. It measures the capture's first two seconds at the capture's centre
+to FILE, creating it; ID must be a mode row of the scratch node (its modes are named when
+it is not). It measures the capture's first two seconds at the capture's centre
 frequency, so the signal must be present then and sit at the centre. Its state keeps the
 frequencies: a real signal's is fair evidence. That makes it an observed frequency: FILE
 must stay out of the repository (scripts/agent-check/*.local.json is ignored), and the two

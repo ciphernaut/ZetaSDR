@@ -134,20 +134,13 @@ def _error(value, stderr):
     return (stderr or "no answer").strip()[-300:]
 
 
-def mode_widths(node):
-    """{mode id: band width or None} for the node's mode rows, or None when `modes list`
-    cannot be read."""
+def mode_ids(node):
+    """The ids of the node's mode rows, or None when `modes list` cannot be read."""
     rc, value, _ = node.call(["modes", "list"])
     if rc != 0 or not isinstance(value, dict):
         return None
     rows = (value.get("value") or {}).get("modes") or []
-    return {row["id"]: (row.get("band") or {}).get("bandwidth_hz")
-            for row in rows if isinstance(row.get("id"), str)}
-
-
-def row_width(node, mode):
-    """The band width of the node's mode row `mode`, or None when it has no such row."""
-    return (mode_widths(node) or {}).get(mode)
+    return sorted(row["id"] for row in rows if isinstance(row.get("id"), str))
 
 
 def classify_span(node, center_hz, width_hz, start_ns, clock, sleep):
@@ -182,10 +175,11 @@ def measure(zeta, meta_path, mode, work, start_node, clock=None, sleep=None,
             known_modes=False):
     """(features, classification) of one capture, played by a scratch node with the
     capture as its file source; the span is the capture's first SECONDS (see
-    `classify_span`). The band is the capture's centre and the narrower of
-    its sample rate and the mode row's band width (the whole capture when the node has
-    no row `mode`). With `known_modes`, a `mode` that is no row of the node is a
-    GenError naming the node's modes, before anything is classified."""
+    `classify_span`). The band is the capture's centre and its whole sample rate: it is
+    not sized from the mode's row, since a band fitted to the expected mode hints the
+    classifier at the answer (the mode is not read for the band). With `known_modes`, a
+    `mode` that is no row of the node is a GenError naming the node's modes, before
+    anything is classified."""
     clock, sleep = clock or time.monotonic, sleep or time.sleep
     center_hz, rate, start_ns = read_meta(meta_path)
     run_dir = os.path.join(work, "".join(c if c.isalnum() or c in "._-" else "_"
@@ -197,13 +191,12 @@ def measure(zeta, meta_path, mode, work, start_node, clock=None, sleep=None,
     except (RuntimeError, OSError) as e:
         raise GenError(f"the node did not start: {e}")
     try:
-        widths = mode_widths(node)
-        if known_modes and (widths is None or mode not in widths):
-            raise GenError(f"the node has no mode {mode}" + (
-                "" if widths is None else "; its modes are " + ", ".join(sorted(widths))))
-        width = (widths or {}).get(mode)
-        width = min(rate, width) if isinstance(width, int) and width > 0 else rate
-        classification = classify_span(node, center_hz, width, start_ns, clock, sleep)
+        if known_modes:
+            ids = mode_ids(node)
+            if ids is None or mode not in ids:
+                raise GenError(f"the node has no mode {mode}" + (
+                    "" if ids is None else "; its modes are " + ", ".join(ids)))
+        classification = classify_span(node, center_hz, rate, start_ns, clock, sleep)
     except (RuntimeError, OSError) as e:  # a CLI call that could not run, or timed out
         raise GenError(str(e))
     finally:
@@ -549,11 +542,11 @@ def _generator_self_test():
         span = last_classify("aprs_decode")
         ok(span == ["classify", "--source", SOURCE, "--start-ns", "0",
                     "--end-ns", "2000000000", "--center-hz", "144800000",
-                    "--bandwidth-hz", "12500"],
-           f"make_cases: the ring's first two seconds, the row's width {span}")
+                    "--bandwidth-hz", "48000"],
+           f"make_cases: the ring's first two seconds, the capture's whole rate {span}")
         span = last_classify("rds_decode")
         ok(span[4:7] == ["1500000000", "--end-ns", "3500000000"] and span[-1] == "240000",
-           f"make_cases: the capture's own start; no row, the capture's width {span}")
+           f"make_cases: the capture's own start, its whole rate {span}")
         ok(sum(a[:2] == ["source", "list"] for a in calls["aprs_decode"]) == 2,
            "make_cases: polls the ring until it holds the span")
         polls = {t for a, t in nodes["aprs_decode"].timeouts if a == "source"}
@@ -565,6 +558,18 @@ def _generator_self_test():
            "summary: a wrong classifier counts")
 
         meta = os.path.join(keep, "aprs_decode.sigmf-meta")
+        narrow = {}
+
+        def narrow_row(zeta, run_dir, meta_path):
+            node = start(zeta, run_dir, meta_path)
+            node.rows = (("aprs_decode", 3000),)
+            narrow["node"] = node
+            return node
+
+        c = case_from_capture("/z", meta, "aprs_decode", ["aprs_decode", "fm_demod"], work,
+                              narrow_row, **clock)
+        span = [a for a in narrow["node"].log if a[0] == "classify"][-1]
+        ok(span[-1] == "48000", f"measure: a narrow mode row does not size the band {span}")
         c = case_from_capture("/z", meta, "aprs_decode", ["aprs_decode", "fm_demod"], work,
                               start, **clock)
         ok(c["id"] == "decide-local-aprs_decode" and c["expect"] == {"mode": "aprs_decode"}
