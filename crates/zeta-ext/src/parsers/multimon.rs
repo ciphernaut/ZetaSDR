@@ -214,9 +214,9 @@ fn pocsag(line: &str) -> Option<Value> {
     let function: u8 = function.parse().ok()?;
     let rest = rest.trim_start();
     let (kind, text) = if let Some(t) = rest.strip_prefix("Alpha:") {
-        (Some("alpha"), Some(t.trim_start()))
+        (Some("alpha"), Some(strip_end_marker(t.trim_start())))
     } else if let Some(t) = rest.strip_prefix("Numeric:") {
-        (Some("numeric"), Some(t.trim_start()))
+        (Some("numeric"), Some(strip_end_marker(t.trim_start())))
     } else {
         (None, None)
     };
@@ -229,6 +229,23 @@ fn pocsag(line: &str) -> Option<Value> {
     }))
 }
 
+/// `text` without one `<NAME>` marker at its end, where NAME is capitals (multimon-ng ends an
+/// alphanumeric page with `<EOT>`). A marker anywhere else is text, as is a `<...>` that is not
+/// all capitals.
+fn strip_end_marker(text: &str) -> &str {
+    let Some(inner) = text.strip_suffix('>') else {
+        return text;
+    };
+    let Some(open) = inner.rfind('<') else {
+        return text;
+    };
+    let name = &inner[open + 1..];
+    if name.is_empty() || !name.bytes().all(|b| b.is_ascii_uppercase()) {
+        return text;
+    }
+    inner[..open].trim_end()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -239,7 +256,7 @@ mod tests {
             parse("POCSAG1200: Address: 1234567  Function: 3  Alpha:   HELLO ZETA<EOT>").unwrap();
         assert_eq!(
             v,
-            json!({"address": 1234567, "function": 3, "baud": 1200, "kind": "alpha", "text": "HELLO ZETA<EOT>"})
+            json!({"address": 1234567, "function": 3, "baud": 1200, "kind": "alpha", "text": "HELLO ZETA"})
         );
         let v = parse("POCSAG512: Address:   20017  Function: 0  Numeric:  0412 555 1234").unwrap();
         assert_eq!(v["baud"], 512);
@@ -249,6 +266,19 @@ mod tests {
         let v = parse("POCSAG2400: Address: 99  Function: 1 ").unwrap();
         assert_eq!(v["kind"], Value::Null);
         assert_eq!(v["text"], Value::Null);
+    }
+
+    #[test]
+    fn pocsag_end_marker_is_stripped_only_at_the_end() {
+        // A marker at the end goes; one in the middle, or a `<...>` that is not capitals, is text.
+        let v = parse("POCSAG1200: Address: 5  Function: 0  Alpha:   A<EOT>B<EOT>").unwrap();
+        assert_eq!(v["text"], "A<EOT>B");
+        let v = parse("POCSAG1200: Address: 5  Function: 0  Alpha:   <b>BOLD</b>").unwrap();
+        assert_eq!(v["text"], "<b>BOLD</b>");
+        let v = parse("POCSAG1200: Address: 5  Function: 0  Alpha:   X <Ok>").unwrap();
+        assert_eq!(v["text"], "X <Ok>");
+        let v = parse("POCSAG1200: Address: 5  Function: 0  Alpha:   X<>").unwrap();
+        assert_eq!(v["text"], "X<>");
     }
 
     // Captured from multimon-ng 1.5.0 decoding the `flex` synthesiser's frames (and
