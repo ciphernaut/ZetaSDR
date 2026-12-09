@@ -8,9 +8,9 @@
 
 **Tech Stack:** Rust 1.97 (zeta-core, zeta-ext, zeta-dsp, zeta, zeta-ws, zeta-mcp, zeta-agent), the plain-JS page (`crates/zeta-ui/web`) and its Playwright scenarios, Python fakes for program tests (`crates/zeta-ext/tests/fake_*.py`), Python with `uv` for the out-of-repo `intercept-rx`.
 
-**Spec:** `docs/superpowers/specs/2026-12-07-intercept-coverage-design.md`. Every task reads the spec section it names. The operator's eight rulings at its top are fixed. The last section holds the one question still with the operator (the licence), then every decision made, by the operator or by the plan's author.
+**Spec:** `docs/superpowers/specs/2026-12-07-intercept-coverage-design.md`. Every task reads the spec section it names. The operator's eight rulings at its top are fixed. No question is open: the last section records every decision, by the operator or by the plan's author, with its reason.
 
-**Revision 4, 2026-12-09.** Revision 2 followed an outside review. Revision 3 named an agent profile for each task and decided fifteen questions from the code, the rulings and the repository's conventions. Revision 4 writes in the operator's answers to the five that were left. One question stays open: whether the wrapper goes ahead if intercept's licence sentence restricts copying.
+**Revision 5, 2026-12-09.** Revision 2 followed an outside review. Revision 3 named an agent profile for each task and decided fifteen questions from the code, the rulings and the repository's conventions. Revision 4 wrote in the operator's answers to the five that were left. Revision 5 closes the last, the licence: intercept's `LICENSE` is Apache-2.0 in effect, the wrapper goes ahead, and Task 10 is a recorded check, not a gate on the operator.
 
 **Phases:** seven, numbered 56.1 to 56.7. Each lands on its own, in order: a phase's mechanisms come before the rows that use them, no phase needs a later one, and each phase's `UAT.md` checks run with only that phase and the ones before it present. A phase ends with `scripts/gates.sh`, its `UAT.md` checks opened, and its `TODO.md` line updated.
 
@@ -39,6 +39,7 @@ A task with two profiles says which steps each takes.
 - A node with no new handler file installed and no new row started behaves exactly as before. Every existing test passes unchanged except the pinned operation counts in Task 17.
 - **A mechanism is general.** Each block field is specified for a class of program. If a field would serve one program only, it goes in that program's arguments or a wrapper (spec, Anti-goals).
 - **The lease decides the band.** No program owns a radio; the rtl_tcp bridge ignores a client's tuning (spec, mechanism 4).
+- **Licences, by the repository's standing rule** (`docs/reference/licensing.md`, `NOTICE`'s "External programs", `deny.toml`): this repository is Apache-2.0 and takes no copyleft in-tree. A wrapped decoder runs as a separate process the operator installs; its wrapper is kept outside this repository under the wrapped work's licence (`onair-rx` is GPL-3.0-or-later, under OnAir's); the repository ships only the handler file, lists the program in `NOTICE` and describes it in `licensing.md`. `intercept-rx` follows it: outside the repository, under Apache-2.0, which is intercept's licence.
 - **No intercept code, and no GPL code, enters this repository.** `intercept-rx`, rtl_433, rtlamr, SatDump, multimon-ng, acarsdec, AIS-catcher and direwolf are operator-installed programs. A missing one makes its row or handler `unavailable` with its reason; probing never runs a program beyond its `version` block.
 - **`zeta-ext` depends on `zeta-core`, never the reverse.** A store or an interface a stage needs is defined in `zeta-core` and reaches the stage through `StageContext` (`crates/zeta-core/src/stage.rs`), as `packets: Option<Arc<PacketStore>>` does.
 - **Rulings 7 and 8:** `ism_decode`, `meters_decode`, `dsc_decode` and `meshtastic_decode` carry `access: restricted`. A restricted row's artefacts are not stored, as its packets are not. Mesh is decoded off the air. The node never guesses a key.
@@ -313,17 +314,28 @@ The oracle test (`acars.rs:657`) proves one thing: the f00b4r0 lineage reads `s1
 - [ ] **Step 5:** (b): `modes check acars_decode --handler acarsdec --strict` reads `ok` on the row's existing fixture. If the row's `expect` names a field acarsdec does not give, the check fails: report it; do not weaken the row's test.
 - [ ] **Step 6:** Commit (`Handlers: acarsdec for ACARS`).
 
-### Task 10: `intercept-rx`: licence and provenance, the gate before any copy
+### Task 10: `intercept-rx`: the licence and provenance record
 
-Agent: Plan (Fable 5.2) for the comparison, the file list and the report; Operator for the licence call.
+Agent: Plan (Fable 5.2).
 
-Not code. **This task is a gate.** No file of intercept's is copied anywhere, by any task, until it is done and its report has gone to the operator. It finds and reports; it does not decide. The one question still open in this plan is the operator's answer to that report (see the last section). Task 11, which holds no intercept code, does not wait on it.
+Not code. A recorded check, done before Task 12 copies anything. The operator has ruled that the wrapper goes ahead (decision 5a); this task confirms the facts that ruling rests on and writes them down. It stops for the operator only in the two cases Step 4 names.
 
-- [ ] **Step 1:** Compare intercept's `LICENSE` at the pinned commit (`d1a655e4`) with the canonical Apache-2.0 text, line by line. Quote the sentence that is not in the canonical text, and say in plain words what it adds or takes away.
-- [ ] **Step 2:** List every file the four decoders import, directly and through `utils/__init__.py`, and each third-party package with its licence. Mark which files would be copied unchanged and which the stub replaces. Note any file with a licence header or a notice of its own.
-- [ ] **Step 3:** Write both as the first sections of `/Projects/intercept-rx/UPSTREAM.md` and **report to the operator**, whatever was found:
-  - if the licence is canonical in effect and every file is under it: say so, and Task 12 may copy;
-  - if the sentence restricts copying, modification or use, or a needed file carries another licence: say exactly what, and **stop.** Tasks 12, 13 and 21 wait for the operator's answer. The plan does not say what happens then: going ahead, asking upstream, or writing the four decoders in-crate (the spec's second approach) is the operator's call.
+**The expected result,** from a word-by-word comparison of intercept's `LICENSE` with the apache.org text of Apache-2.0, already made once and to be confirmed here:
+- "the Licensor" for "Licensor" in two places, and "excluding any notices" for "excluding those notices". All three are known wording variants of the text GitHub's licence picker ships; none changes the terms.
+- In the APPENDIX, "How to apply the Apache License to your work", which follows "END OF TERMS AND CONDITIONS", the canonical sentence "We also recommend that a file or class name and description of purpose be included..." is replaced by "Please also get an OpenPGP key and encrypt outgoing communications." The appendix is outside the terms, so the sentence has no effect on copying, modifying or using the code.
+- The boilerplate is filled in as "Copyright 2025 smittix".
+- So the licence is Apache-2.0 in effect. This repository already relies on that: `crates/zeta-dsp/data/signals.json` was copied unchanged from intercept under Apache-2.0, with `crates/zeta-dsp/data/NOTICE` and an entry in `NOTICE`.
+
+**Files (`/Projects/intercept-rx`):** `LICENSE`, `NOTICE`, `UPSTREAM.md`
+
+- [ ] **Step 1: Confirm the comparison.** Diff intercept's `LICENSE` at the pinned commit (`d1a655e4`) against the apache.org text. Every difference must be one of those above. A difference inside the terms that is not on the list is a finding: report it (Step 4).
+- [ ] **Step 2: List what would be copied and what it needs.** Every file the four decoders import, directly and through `utils/__init__.py`; which are copied unchanged and which the stub replaces; any file with a licence header or notice of its own. Every third-party package with its licence: numpy and scipy are BSD-3-Clause, Pillow is MIT-CMU (HPND); confirm these and any other the decoders pull in.
+- [ ] **Step 3: Write the record.**
+  - `LICENSE`: intercept's file, unchanged.
+  - `NOTICE`: "Copyright 2025 smittix" for the copied decoders, the wrapper's own copyright line, and a statement of what the wrapper changed, as Apache-2.0 section 4(b) requires (the stub `utils` package, the stdin entry points, the DSC telecommand mapping, the WeFax driver).
+  - `UPSTREAM.md`: the pinned commit; the licence comparison, each difference and the appendix sentence quoted; every file copied, with its path upstream; the dependency licences.
+- [ ] **Step 4: Stop for the operator only if** a file that would be copied carries a licence or header that is not compatible with Apache-2.0, or a dependency the decoders need is copyleft, or Step 1 found a difference inside the terms. Say exactly what and where. Otherwise Task 12 goes on without a wait.
+- [ ] **Step 5:** Commit in `/Projects/intercept-rx` (after Task 11's `git init`, or do the `git init` here if this task runs first).
 
 ### Task 11: `intercept-rx`: the package and its interface
 
@@ -345,10 +357,11 @@ The wrapper lives at `/Projects/intercept-rx` (the operator, 2026-12-09): a loca
 
 Agent: Build fallback (Haiku 5.5): the wrapper is unpublished, and holds intercept's code.
 
-**Waits on Task 10's report and the operator's answer to it.**
+After Task 10's record is written. It waits on the operator only if Task 10's Step 4 stopped.
 
 **Files (`/Projects/intercept-rx`):** `intercept_rx/dsc.py`, `intercept_rx/morse.py`, the two copied decoder modules, `test/make_dsc.py`, `test/make_morse.py`
 
+- [ ] **Step 0:** Copy the two decoder modules unchanged from the pinned commit, exactly the files `UPSTREAM.md` lists; a file not on that list is not copied.
 - [ ] **Step 1:** The two audio generators: a DSC call (a made-up MMSI in a test range, a position at the demo station, a telecommand) and a Morse text at a known speed and tone. They write WAV for the wrapper's tests.
 - [ ] **Step 2:** `--mode dsc --rate 48000`: one line a call with the MMSIs, format, category, nature of distress, position and telecommands (mapped in the wrapper). `--mode morse --rate 22050`: one line per run of text between long gaps, with speed, tone and SNR.
 - [ ] **Step 3:** The wrapper's own tests decode the generated audio and compare every field. This is the wrapper's proof without the node. Tag 0.1.0 locally. The DSC telecommand mapping is the wrapper's own; `UPSTREAM.md` describes it as an offer for upstream, and nothing is sent.
@@ -362,13 +375,15 @@ Proof: (b). `morse_decode` is open (the operator, question 6).
 **Files (this repository):**
 - Create: `handlers/intercept.json`, `modes/dsc_decode.json`, `modes/morse_decode.json`, `modes/fixtures/make-dsc-test.py`, `modes/fixtures/make-morse-test.py` and the SigMF fixtures they write (each under 1 MB)
 - Modify: `EMBEDDED_HANDLERS`; the embedded rows' list beside it
+- Modify: `NOTICE` ("External programs": `intercept-rx`, which runs iNTERCEPT's decoders, Apache-2.0, operator-installed, never linked or shipped) and `docs/reference/licensing.md` ("External handlers" and the credits table)
 - Test: `crates/zeta-core/tests/modes.rs`; `crates/zeta-ext/tests/external.rs`
 
 - [ ] **Step 1:** The fixture scripts modulate Task 12's audio onto IQ (NBFM for DSC, a USB carrier for Morse) with the standard library only, under `python3 -I`.
 - [ ] **Step 2:** The rows, each `"decoder": null` with a `fixture` test: `dsc_decode` (156.525 MHz, `nbfm`, `access: restricted`, subject the caller's MMSI, a position for the map) and `morse_decode` (`ssb`, default `usb`, no fixed centre). Each lists its `catalogue` ids from `crates/zeta-dsp/data/signals.json`.
 - [ ] **Step 3:** `handlers/intercept.json` with a `version` block (`min` `0.1.0`) and the two modes; every row field mapped, as a `decoder: null` row requires (`validate_entry`, `handler_file.rs:266`).
 - [ ] **Step 4:** (a) with lines recorded from Task 12's tests. (b): `modes check dsc_decode --strict` and `modes check morse_decode --strict` each read `ok`.
-- [ ] **Step 5:** Commit (`Modes: DSC and Morse through intercept-rx`).
+- [ ] **Step 5:** `NOTICE` and `docs/reference/licensing.md`, in this task because it is the one that ships `handlers/intercept.json`. The "External handlers" section opens "These decoders are GPL programs", which is not true of intercept: give it a sentence of its own, that iNTERCEPT is Apache-2.0, that `intercept-rx` is kept outside the repository under that licence for the same reason of separation (a program the operator installs, run as a separate process) and not because its licence forbids bundling, and that the repository ships only the handler file. Add the row to the credits table. Run `scripts/check-doc-links.sh`.
+- [ ] **Step 6:** Commit (`Modes: DSC and Morse through intercept-rx`).
 
 ### Task 14: The wrapper's cost, the option check row, docs and gates for 56.2
 
@@ -376,7 +391,7 @@ Agent: Build (MiMo) for the example row and the docs; Plan (Fable 5.2) for Step 
 
 **Files:**
 - Create: `docs/examples/option-check/option_check.json` and `docs/examples/option-check/option-check.py`: an operator row for `--modes-dir`, not embedded, whose program is the small script beside it. It declares one option `mark` (`a`, `b`, `c`, default `a`) and prints `{"mark": "<value>"}` once a second. It exists so 56.2's options can be checked on a live node with nothing of 56.3 present.
-- Modify: `docs/how-to/run-a-second-decoder.md`, `docs/reference/licensing.md` and `NOTICE` (the pointer to `intercept-rx`), a new how-to `docs/how-to/decode-with-intercepts-decoders.md`, `handlers/README.md` (`options`, the demodulators, the job's `sideband`), `CHANGELOG.md`, `UAT.md`, `TODO.md`
+- Modify: `docs/how-to/run-a-second-decoder.md`, a new how-to `docs/how-to/decode-with-intercepts-decoders.md`, `handlers/README.md` (`options`, the demodulators, the job's `sideband`), `CHANGELOG.md`, `UAT.md`, `TODO.md`
 
 - [ ] **Step 1:** A test in `crates/zeta-core/tests/modes.rs` loads `docs/examples/option-check/` as a modes directory and validates it, so the example cannot rot.
 - [ ] **Step 2:** Measure `intercept-rx` on the fixtures, as OnAir's cost was measured: CPU seconds per second of input and start-up time, on the build host. Write both, and the host's core count, in the how-to. The live figure is UAT's.
@@ -511,7 +526,7 @@ Proof: (b). One version floor (decision 15); SSTV as two rows (decision 3); all 
 
 **Files:** `/Projects/intercept-rx` (`sstv.py`, `wefax.py`, two generators); here `modes/sstv_decode.json`, `modes/sstv_fm_decode.json`, `modes/wefax_decode.json`, `modes/fixtures/make-sstv-test.py` (it writes both an SSB and an FM fixture), `modes/fixtures/make-wefax-test.py`, `handlers/intercept.json`
 
-- [ ] **Step 1:** In `intercept-rx`: `--mode sstv` and `--mode wefax` with `--out-dir`. Each prints a start line, progress lines at most once a second, and a final line naming the PNG (`file`). WeFax is driven through the decoder's line code and takes `--ioc 576|288` and `--lpm 120|60`. The wrapper's own tests decode generated audio (Robot 36; a short WeFax page with its start and phasing tones) and compare the picture's size and a few pixels. `--version` prints 0.2.0.
+- [ ] **Step 1:** In `intercept-rx`: copy the SSTV and WeFax modules unchanged, as `UPSTREAM.md` lists them, and add the WeFax driver to `NOTICE`'s list of changes if Task 10 did not already name it. Then `--mode sstv` and `--mode wefax` with `--out-dir`. Each prints a start line, progress lines at most once a second, and a final line naming the PNG (`file`). WeFax is driven through the decoder's line code and takes `--ioc 576|288` and `--lpm 120|60`. The wrapper's own tests decode generated audio (Robot 36; a short WeFax page with its start and phasing tones) and compare the picture's size and a few pixels. `--version` prints 0.2.0.
 - [ ] **Step 2:** The fixture scripts modulate that audio onto IQ. A fixture over about 1 MB goes under `$ZETA_FIXTURES_DIR`; a Robot 36 frame is 36 s of audio, so keep its IQ rate low.
 - [ ] **Step 3:** The rows, `"decoder": null`: `sstv_decode` (`ssb`, default `usb`, audio 48000, for HF), `sstv_fm_decode` (`nbfm`, audio 48000, for VHF and UHF; the same protocol and event schema, so their subjects and pictures read alike) and `wefax_decode` (`ssb`, default `usb`, audio 22050, options `ioc` and `lpm`). All three declare `artefacts` for `*.png`, pass `--out-dir $out_dir`, and give their test `until: {"present": ["artefact"]}` with a `within_ms` that covers the fixture.
 - [ ] **Step 4:** `handlers/intercept.json` gains the three entries and its one floor moves to `0.2.0` (decision 15), as `onair.json`'s floor has moved with `onair-rx`. `CHANGELOG.md` and the how-to say plainly that DSC and Morse now need 0.2.0 too. Rerun `modes check dsc_decode --strict` and `morse_decode --strict` on 0.2.0: both still `ok`.
@@ -792,9 +807,7 @@ Numbers are those of revision 2, so earlier reports still read. A decision here 
 
 ### Left for the operator
 
-One question, and it is the only thing in this plan that waits on the operator.
-
-- **5a. If intercept's `LICENSE` sentence restricts copying, does the wrapper still go ahead?** Intercept's licence file is Apache-2.0 with one sentence that is not in the canonical text. Task 10 reads it, lists every file that would be copied, and reports to the operator. A licence call, so the plan does not make it. **Holds:** the copy of intercept's four decoder modules (Task 12), and so `dsc_decode`, `morse_decode`, `sstv_decode`, `sstv_fm_decode` and `wefax_decode` (Tasks 13 and 21). **Does not hold:** Task 10 itself, Task 11 (the wrapper's package and interface, which has no intercept code), or anything outside `intercept-rx`: 56.1, the rest of 56.2, the artefact store and the page in 56.3, and 56.4 to 56.7. If Task 10 finds the licence canonical in effect, nothing waits.
+Nothing. Every question is decided below. Two later steps are the operator's and are outside this plan: publishing `intercept-rx` (where, and under whose account) and offering its DSC telecommand mapping upstream.
 
 ### Decided
 
@@ -802,7 +815,8 @@ One question, and it is the only thing in this plan that waits on the operator.
 - **2. The acarsdec lineage.** Decided (plan author, 2026-12-09): the f00b4r0 fork, in one file, and no second file now, because the repository's own oracle test (`crates/zeta-dsp/src/acars.rs:657`) already runs that lineage's command line, so its input form is proved. Decided (operator, 2026-12-09): the operator does not know which lineage the field host runs and leaves it to the implementer; the decision stands. Task 9 Step 2 finds out what the field host has, or records that it could not, and installs the fork there or writes the install into `UAT.md` as a field step. A second file stays out of scope unless that step finds a reason.
 - **3. The sideband of a program row.** Decided (plan author, 2026-12-09): `job_start.sideband`, not a `$opt.demod` row form, because the field exists, is already part of a start's identity (`OpError::Duplicate`'s rule names it) and is already kept and relaunched for `ssb_demod`; a second name for it would give the page, the CLI and the agent two ways to say one thing. The suggestion's premise needed one correction: a planned row does choose a demodulator, since the spec's SSTV row serves FM on 2 m and SSB on HF. That choice becomes two rows, `sstv_decode` (SSB) and `sstv_fm_decode` (FM), which is how the node already treats a demodulation (`fm_demod` and `ssb_demod` are two kinds, and a row names its `modulation`). So there are eleven new rows, no block field takes an option, and Task 8 is smaller. Unblocks Tasks 8 and 21.
 - **4. AIS-catcher's fallback.** Decided (plan author, 2026-12-09): if AIS-catcher cannot decode one 25 kHz channel, the file is deferred and no `band` field is built, because a handler entry's `band` would serve one program, which the spec's anti-goals rule out, and the spec itself calls it an eighth mechanism to avoid. AIS already has two handlers (the row's own and OnAir), so no coverage is lost. Unblocks Task 4.
-- **5. `intercept-rx`'s home.** Decided (operator, 2026-12-09): the wrapper lives at `/Projects/intercept-rx`, a local directory set up as a project of its own. Publishing, the account and offering the DSC fix upstream are not decided and are a later step of the operator's; no task publishes or sends anything. The licence sub-question is 5a, above.
+- **5. `intercept-rx`'s home.** Decided (operator, 2026-12-09): the wrapper lives at `/Projects/intercept-rx`, a local directory set up as a project of its own. Publishing, the account and offering the DSC fix upstream are not decided and are a later step of the operator's; no task publishes or sends anything. The wrapper is under Apache-2.0, intercept's licence, and carries intercept's `LICENSE`, a `NOTICE` and `UPSTREAM.md` (Task 10).
+- **5a. The licence.** Decided (operator, 2026-12-09): goes ahead; Apache-2.0 in effect, the odd sentence is in the non-binding appendix. Because a word-by-word comparison with the apache.org text finds three wording variants that the text from GitHub's licence picker also has ("the Licensor" twice, "excluding any notices"), none changing the terms, and one replaced sentence ("Please also get an OpenPGP key and encrypt outgoing communications.") that sits in the appendix after "END OF TERMS AND CONDITIONS" and so binds nothing; because this repository already copied `crates/zeta-dsp/data/signals.json` from intercept on that reading; and because the repository's standing rule for a wrapped decoder (outside the repository, under the wrapped work's licence, only the handler file shipped) fits it as it fits `onair-rx`. Task 10 confirms the comparison and records it; it stops for the operator only if a copied file carries an incompatible licence or header, or a needed dependency is copyleft. Tasks 12, 13 and 21 no longer wait.
 - **6. Access for Morse, SSTV, WeFax and Remote ID.** Decided (operator, 2026-12-09): `morse_decode`, `sstv_decode`, `sstv_fm_decode`, `wefax_decode` and `remote_id_decode` are open to all. So SSTV's and WeFax's pictures are stored.
 - **7. Mesh keys.** Decided (plan author, 2026-12-09): a file the operator names with `--mesh-keys` (mode 0600), read at start and at `modes_reload`; no operation sets or reads a key. Because every applied operation is appended to `ops.log`, a key sent over a transport would be written there, and the node's convention for a secret is already "not on a transport, not in `ps`" (`ZETA_NODE_SECRET_<ID>`, `ZETA_KIWI_PASSWORD_<ID>`).
 - **8. Mesh after the trial run.** Decided (operator, 2026-12-09): if `onair-rx` cannot give Meshtastic's frames, `meshtastic_decode` is parked; no new `onair-rx` mode. The rider's parent packet row is not restricted: it stays open, and so do its packet files.
