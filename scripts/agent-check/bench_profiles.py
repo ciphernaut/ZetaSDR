@@ -609,10 +609,16 @@ def self_test():
     # a redirect to another origin loses the key; one on the same origin keeps it
     class Redirect(BaseHTTPRequestHandler):
         def do_GET(self):
-            seen.append(("redirect " + self.path, self.headers.get("Authorization")))
-            to = base + "/v1/models" if self.path == "/away" else "/v1/models"
+            seen.append((self.path, self.headers.get("Authorization")))
+            if self.path == "/v1/models":  # the target answers; the redirects do not loop
+                body = json.dumps({"data": [{"id": "example-12b"}]}).encode()
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(body)
+                return
             self.send_response(302)
-            self.send_header("Location", to)
+            self.send_header("Location", base + "/v1/models" if self.path == "/away"
+                             else "/v1/models")
             self.end_headers()
 
         def log_message(self, *a):
@@ -624,12 +630,11 @@ def self_test():
     del seen[:]
     status, _ = http_get(hop_url + "/away", "k2")
     ok("redirect: another origin gets no key", status == 200 and seen
-       == [("redirect /away", "Bearer k2"), ("/v1/models", None)], seen)
+       == [("/away", "Bearer k2"), ("/v1/models", None)], seen)
     del seen[:]
     status, _ = http_get(hop_url + "/here", "k3")
     ok("redirect: the same origin keeps the key",
-       seen[:2] == [("redirect /here", "Bearer k3"), ("redirect /v1/models", "Bearer k3")],
-       seen)
+       status == 200 and seen == [("/here", "Bearer k3"), ("/v1/models", "Bearer k3")], seen)
     hop.shutdown()
     hop.server_close()
     server.shutdown()
