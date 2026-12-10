@@ -715,7 +715,11 @@ fn default_order() -> u8 {
 #[serde(deny_unknown_fields)]
 #[schemars(deny_unknown_fields, rename = "ModeEvent")]
 pub struct Event {
-    /// The event payload's JSON Schema; `properties` names every field.
+    /// The event payload's JSON Schema; `properties` names every field. A number outside
+    /// the bounds its property declares (JSON Schema's `minimum`, `maximum`,
+    /// `exclusiveMinimum` and `exclusiveMaximum`, all applied to any handler's event the
+    /// same as to the row's own decoder's) reads `null`, so no raw value becomes a
+    /// position or a summary of its own.
     pub schema: serde_json::Value,
     /// `{field}` substituted, `{field?}` omitted with its separator when null,
     /// `{a?b}` the first of `a`, `b` that is not null; any of them may end in a number

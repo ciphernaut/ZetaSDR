@@ -124,6 +124,26 @@ pub fn fill(template: &str, event: &Value) -> String {
     out.trim().to_string()
 }
 
+/// Whether the number `v` is outside the bounds `property` declares in the row's event
+/// schema: `minimum` and `maximum` inclusive, `exclusiveMinimum` and `exclusiveMaximum`
+/// exclusive (JSON Schema). A value that is not a number, a bound that is not one, or a
+/// property without bounds is within.
+fn out_of_bounds(property: &Value, v: &Value) -> bool {
+    let Some(x) = v.as_f64() else {
+        return false;
+    };
+    let beyond = |key: &str, inside: fn(f64, f64) -> bool| {
+        property
+            .get(key)
+            .and_then(Value::as_f64)
+            .is_some_and(|b| !inside(x, b))
+    };
+    beyond("minimum", |x, b| x >= b)
+        || beyond("maximum", |x, b| x <= b)
+        || beyond("exclusiveMinimum", |x, b| x > b)
+        || beyond("exclusiveMaximum", |x, b| x < b)
+}
+
 /// `fields` with the row's `derive` entries applied first (see [`derive::apply`]), then
 /// `protocol` (the row's), `handler` (the id of the handler that decoded it: `builtin`
 /// from an in-process row's stages), `summary` (its template filled from `fields`) and
@@ -131,10 +151,28 @@ pub fn fill(template: &str, event: &Value) -> String {
 /// when the event carries a well-formed one, else `start_ns`. With a row `position`
 /// map and its `lat` and `lon` fields both numbers, `position` is
 /// `{lat, lon, alt_m}` (`alt_m` `null` unless its field is a number, converted from feet
-/// when the map's `alt_unit` is `ft`).
+/// when the map's `alt_unit` is `ft`). A number outside the bounds its event-schema
+/// property declares (JSON Schema's `minimum`, `maximum`, `exclusiveMinimum` and
+/// `exclusiveMaximum`) reads `null`, before the summary is filled or the position
+/// derived: a handler that forwards a raw value the row's own decoder marks not
+/// available publishes the same `null`, never a position of its own.
 pub fn envelope(row: &ModeRow, handler: &str, start_ns: u64, mut fields: Value) -> Value {
     if let Value::Object(m) = &mut fields {
         derive::apply(&row.derive, m);
+    }
+    if let Value::Object(m) = &mut fields {
+        let bounds = row
+            .event
+            .schema
+            .get("properties")
+            .and_then(Value::as_object);
+        if let Some(properties) = bounds {
+            for (name, property) in properties {
+                if m.get(name).is_some_and(|v| out_of_bounds(property, v)) {
+                    m.insert(name.clone(), Value::Null);
+                }
+            }
+        }
     }
     let summary = fill(&row.event.summary, &fields);
     let t_ns = row
@@ -430,6 +468,79 @@ mod tests {
             json!({"lat": -27.4, "lon": 153.1}),
         );
         assert!(ev.get("position").is_none(), "{ev}");
+    }
+
+    /// A number outside the bounds its event-schema property declares reads `null`,
+    /// whatever decoder forwarded it: `minimum` and `maximum` inclusive,
+    /// `exclusiveMinimum` and `exclusiveMaximum` exclusive, a value that is not a number
+    /// and a property without bounds kept as it is.
+    #[test]
+    fn an_out_of_bounds_number_reads_null() {
+        let row = row(|v| {
+            let props = &mut v["event"]["schema"]["properties"];
+            props["alt"] = json!({"type": ["integer", "null"], "minimum": 0, "maximum": 30000});
+            props["n"] =
+                json!({"type": ["number", "null"], "minimum": 0, "exclusiveMaximum": 10.5});
+            props["m"] = json!({"type": ["number", "null"], "maximum": 5, "exclusiveMinimum": -5});
+        });
+        let ev = envelope(
+            &row,
+            "dump1090",
+            7,
+            json!({"icao": "S1", "alt": 30001, "n": 10.5, "m": -5.0, "lat": 91.0}),
+        );
+        assert_eq!(ev["alt"], Value::Null);
+        assert_eq!(ev["n"], Value::Null);
+        assert_eq!(ev["m"], Value::Null);
+        assert_eq!(ev["icao"], "S1", "the schema's name is a string, kept");
+        assert!(ev.get("position").is_none(), "{ev}");
+        let ev = envelope(
+            &row,
+            "dump1090",
+            7,
+            json!({"icao": "S1", "alt": 30000, "n": 10.4, "m": 5.0, "lat": -27.4, "lon": 153.1}),
+        );
+        assert_eq!(ev["alt"], 30000, "the bounds are inclusive");
+        assert_eq!(ev["n"], 10.4);
+        assert_eq!(ev["m"], 5.0);
+        assert_eq!(ev["position"]["lat"], -27.4);
+    }
+
+    /// The AIS row's bounds are the built-in decoder's own (`ais_msg`): lat 92, lon 182,
+    /// course 360.1 and heading 360, all `null` from the built-in, read `null` from any
+    /// handler too, and publish no position (the fields AIS-catcher 0.71 forwards raw).
+    #[test]
+    fn an_out_of_range_ais_position_reads_null() {
+        let row = crate::modes::parse(include_str!("../../../../modes/ais_decode.json")).unwrap();
+        let ev = envelope(
+            &row,
+            "ais_catcher",
+            7,
+            json!({
+                "mmsi": 503000001, "msg_type": 1, "repeat": 0, "nav_status": 0,
+                "lat": 92.0, "lon": 182.0, "sog_kt": 12.3, "cog_deg": 360.1,
+                "heading_deg": 360
+            }),
+        );
+        for field in ["lat", "lon", "cog_deg", "heading_deg"] {
+            assert_eq!(ev[field], Value::Null, "{field} in {ev}");
+        }
+        assert_eq!(ev["sog_kt"], 12.3, "in range, kept");
+        assert!(ev.get("position").is_none(), "{ev}");
+        assert_eq!(ev["summary"], "503000001 12.3", "{ev}");
+        // The built-in's own values stay.
+        let ev = envelope(
+            &row,
+            "builtin",
+            7,
+            json!({
+                "mmsi": 503000001, "msg_type": 1, "repeat": 0, "nav_status": 0,
+                "lat": -27.3842, "lon": 153.1175, "sog_kt": 12.3, "cog_deg": 359.9,
+                "heading_deg": 359
+            }),
+        );
+        assert_eq!(ev["position"]["lat"], -27.3842);
+        assert_eq!(ev["cog_deg"], 359.9, "the last course the built-in gives");
     }
 
     #[test]
