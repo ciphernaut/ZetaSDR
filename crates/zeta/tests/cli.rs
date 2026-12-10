@@ -2858,6 +2858,31 @@ fn run_dir_is_refused_with_node_and_ignored_from_the_environment() {
     assert!(!text.contains("configured on the serving node"), "{text}");
 }
 
+/// A state directory whose absolute path holds a character a program file's body cannot
+/// take is warned about once at startup: handlers whose programs read files refuse to run
+/// in it, and the warning names the path.
+#[test]
+fn serve_warns_of_a_state_directory_a_program_file_cannot_take() {
+    let dir = tempfile::tempdir().unwrap();
+    // A space in a parent's name: the state directory's absolute path holds it.
+    let root = dir.path().join("warn me");
+    std::fs::create_dir_all(&root).unwrap();
+    let seen = serve_banner(&root, &[], &[]);
+    assert!(seen.contains("zeta: warning: "), "{seen}");
+    assert!(
+        seen.contains(root.join("state").to_str().unwrap()),
+        "{seen}"
+    );
+    assert!(
+        seen.contains("handlers whose programs read files refuse to run"),
+        "{seen}"
+    );
+    // A plain path warns of nothing.
+    let dir = tempfile::tempdir().unwrap();
+    let seen = serve_banner(dir.path(), &[], &[]);
+    assert!(!seen.contains("zeta: warning: "), "{seen}");
+}
+
 #[test]
 fn serve_warns_when_llm_flags_are_given_without_listen() {
     let dir = tempfile::tempdir().unwrap();

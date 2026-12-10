@@ -905,6 +905,17 @@ fn body_path_char(c: char) -> bool {
     c.is_ascii_alphanumeric() || matches!(c, '/' | '.' | '_' | '+' | '-')
 }
 
+/// The first character of `path`'s text that a program file's body cannot take, if any
+/// ([`body_path_char`]): the character that makes a handler whose program reads files
+/// refuse to run in a directory whose absolute path holds it. `serve` warns of it at
+/// startup, naming the path, so the operator sees it before the first such job fails.
+pub fn body_path_problem(path: &Path) -> Option<char> {
+    path.display()
+        .to_string()
+        .chars()
+        .find(|c| !body_path_char(*c))
+}
+
 /// Removes `path` and what is under it, making real directories owner-writable first so one
 /// a program left unreadable (mode 0000 or 0500) is still removed. The run tree is written
 /// only by the program the node started, which runs as the node's own user and could change

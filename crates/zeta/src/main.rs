@@ -229,6 +229,21 @@ async fn main() -> ExitCode {
             return fail(&e);
         }
     }
+    // A state directory whose absolute path holds a character outside `A-Za-z0-9/._+-`
+    // makes every handler whose program reads files refuse to run there, naming the path
+    // (a program file's body takes the run's paths as plain text, with no escaping by
+    // format, and a newline or a quote can break the format the program reads). `serve`
+    // warns once at startup, so the operator sees it before the first such job fails.
+    if op.is_none()
+        && let Ok(state) = std::path::absolute(&state_dir)
+        && let Some(c) = zeta_ext::body_path_problem(&state)
+    {
+        eprintln!(
+            "zeta: warning: state directory {} holds {c:?}: handlers whose programs read \
+             files refuse to run in it (the path may hold only A-Z a-z 0-9 / . _ + -)",
+            state.display()
+        );
+    }
     // One backend serves `transcribe` jobs (a one-shot can start or attach one) and, with
     // `serve --listen`, `POST /stt`.
     let speech = match transport::speech_backend(&speech_args, &state_dir).await {

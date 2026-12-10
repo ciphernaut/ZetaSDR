@@ -27,7 +27,7 @@ pub use acma::AcmaKnowledge;
 pub use adsb::{ADSB_MODE, ADSB_RATE_HZ, AdsbDecodeStage, AdsbParams, find_dump1090};
 pub use external::{
     EXTERNAL_DECODE_KIND, ExternalDecodeStage, ExternalParams, ModesHandle, apply_fields,
-    prepare_run_dir,
+    body_path_problem, prepare_run_dir,
 };
 pub use parsers::sbs;
 pub use sink_sondehub::{BATCH_MS, SONDEHUB_KIND, SONDEHUB_URL, SondehubParams, SondehubStage};
