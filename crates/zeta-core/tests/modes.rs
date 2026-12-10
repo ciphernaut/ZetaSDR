@@ -1834,6 +1834,38 @@ fn an_entry_missing_a_required_event_field_is_broken() {
     );
 }
 
+/// A `$opt.<name>` token belongs in an argument or a file body only: in an entry's
+/// own fields (`extra`, `const`) nothing substitutes it, so the entry is broken
+/// naming where the token stands, and it stops being offered for the row.
+#[test]
+fn a_dollar_opt_in_an_entrys_extra_or_const_breaks_the_entry() {
+    let text = adsb_handler_file("alt", |f| {
+        f["modes"]["adsb_decode"]["extra"] = serde_json::json!({"label": "/$opt.gain"});
+        f["modes"]["adsb_decode"]["options"] =
+            serde_json::json!({"gain": {"default": "mid", "values": ["mid"]}});
+    });
+    let reg = with_handler_files(&[("alt.json", &text)]);
+    let alt = reg.handler("adsb_decode", "alt").unwrap();
+    assert_eq!(alt.state, ModeState::Broken, "{alt:?}");
+    assert_eq!(
+        alt.reason.as_deref(),
+        Some("extra.label: \"/$opt.gain\" takes $opt.<name> only in args or a file body"),
+        "{alt:?}"
+    );
+    // The token is accepted where it is substituted: the row's own run arguments.
+    let text = adsb_handler_file("alt", |f| {
+        f["modes"]["adsb_decode"]["args"] = serde_json::json!(["--gain", "$opt.gain"]);
+        f["modes"]["adsb_decode"]["extra"] = serde_json::json!({"label": "/label"});
+        f["modes"]["adsb_decode"]["options"] =
+            serde_json::json!({"gain": {"default": "mid", "values": ["mid"]}});
+    });
+    let reg = with_handler_files(&[("alt.json", &text)]);
+    assert_eq!(
+        reg.handler("adsb_decode", "alt").unwrap().state,
+        ModeState::Ready
+    );
+}
+
 #[test]
 fn an_extra_field_may_not_shadow_a_row_field() {
     let text = adsb_handler_file("alt", |f| {

@@ -15,8 +15,8 @@ use serde::{Deserialize, Serialize};
 
 use super::row::{
     Demod, FieldPath, Install, ModeRow, ProgramBlock, ProgramFile, ProgramInput, ProgramOption,
-    ProgramOutput, ProgramPackets, ProgramTransport, RowError, VersionProbe, validate_program,
-    validate_version,
+    ProgramOutput, ProgramPackets, ProgramTransport, RowError, VersionProbe,
+    check_opt_beside_block, validate_program, validate_version,
 };
 
 /// The id a graph or frame row's own decoder goes by; never a handler file's.
@@ -305,6 +305,9 @@ pub fn validate_entry(
             .map_or_else(|| e.field.clone(), String::from),
         error: e.error,
     })?;
+    // A `$opt` belongs in args or a file body only: nothing
+    // substitutes it in extra/const, so the entry's own fields are walked too.
+    check_opt_beside_block(&entry.extra, &entry.consts)?;
     let empty = serde_json::Map::new();
     let properties = row.event.schema["properties"].as_object().unwrap_or(&empty);
     if let Some(fields) = &entry.block.output.fields {
@@ -563,6 +566,37 @@ mod tests {
         assert_eq!(e.field, "extra.df", "{e}");
         let f = parse_handler_file(&file(|_| {})).unwrap().0;
         validate_entry(&f, &f.modes["adsb_decode"], &row).unwrap();
+    }
+
+    /// A `$opt.<name>` belongs in an argument or a file body only, never an entry's
+    /// own fields (`extra`, `const`): nothing substitutes them there, so the token is
+    /// refused naming where it stands.
+    #[test]
+    fn a_dollar_opt_in_an_entrys_own_fields_is_refused() {
+        let row = super::super::parse(include_str!("../../../../modes/adsb_decode.json")).unwrap();
+        let f = parse_handler_file(&file(|v| {
+            v["modes"]["adsb_decode"]["extra"] = serde_json::json!({ "label": "/$opt.gain" });
+        }))
+        .unwrap()
+        .0;
+        let e = validate_entry(&f, &f.modes["adsb_decode"], &row).unwrap_err();
+        assert_eq!(e.field, "extra.label", "{e}");
+        assert_eq!(
+            e.error, "\"/$opt.gain\" takes $opt.<name> only in args or a file body",
+            "{e}"
+        );
+        // A `const` value is never substituted either.
+        let f = parse_handler_file(&file(|v| {
+            v["modes"]["adsb_decode"]["const"] = serde_json::json!({ "label": "/$opt.gain" });
+        }))
+        .unwrap()
+        .0;
+        let e = validate_entry(&f, &f.modes["adsb_decode"], &row).unwrap_err();
+        assert_eq!(e.field, "const.label", "{e}");
+        assert_eq!(
+            e.error, "\"/$opt.gain\" takes $opt.<name> only in args or a file body",
+            "{e}"
+        );
     }
 
     /// An `extra` field may not be one the event's envelope sets over it.

@@ -2442,6 +2442,22 @@ fn check_opt_outside(p: &ProgramBlock) -> Result<(), RowError> {
     opt_outside(&block, &mut path, false).map_or(Ok(()), Err)
 }
 
+/// The [`opt_outside`] walk over a handler file entry's own fields beside its program
+/// block (`extra`, `const`): a `$opt.<name>` belongs in args or a file body only, and
+/// nothing substitutes it in extra/const, so it is refused naming where it
+/// stands.
+pub(crate) fn check_opt_beside_block(
+    extra: &BTreeMap<String, FieldPath>,
+    consts: &BTreeMap<String, serde_json::Value>,
+) -> Result<(), RowError> {
+    let root = serde_json::json!({
+        "extra": serde_json::to_value(extra).expect("a field map serializes"),
+        "const": serde_json::to_value(consts).expect("a consts map serializes"),
+    });
+    let mut path = String::new();
+    opt_outside(&root, &mut path, false).map_or(Ok(()), Err)
+}
+
 /// The walk of [`check_opt_outside`]: `path` names where `v` stands (what it grew to),
 /// the root empty. The root's `args` and `files` (the run arguments and the file
 /// bodies) take `$opt.<name>`, so their subtrees are walked with no path and no check.
