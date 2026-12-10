@@ -4521,7 +4521,10 @@ impl ModeInfo {
 /// One handler of a mode as `modes_list` and `modes_show` report it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-#[schemars(deny_unknown_fields, transform = crate::modes::require_all)]
+#[schemars(
+    deny_unknown_fields,
+    transform = crate::modes::require_all_but_options
+)]
 pub struct ModeHandlerInfo {
     /// `builtin` for a graph or frame row's own decoder, a program row's first program's
     /// file name for its own (`dump1090`), the handler file's `id` otherwise: what

@@ -206,14 +206,22 @@ pub(crate) fn nullable<T: JsonSchema>(g: &mut schemars::SchemaGenerator) -> sche
     let ty = match s.get("type").cloned() {
         Some(serde_json::Value::Array(mut a)) => {
             if !a.contains(&null) {
-                a.push(null);
+                a.push(null.clone());
             }
             a
         }
-        Some(t) => vec![t, null],
+        Some(t) => vec![t, null.clone()],
         None => panic!("nullable::<{}>: schema has no `type`", T::schema_name()),
     };
     s.insert("type".into(), serde_json::Value::Array(ty));
+    // An `enum` schema (a nullable `Access`, `Content`, `Levelling`) has to take `null`
+    // too, or the `enum` refuses what the `type` allows: the literal, not the `type`
+    // keyword's string.
+    if let Some(e) = s.get_mut("enum").and_then(|e| e.as_array_mut())
+        && !e.contains(&serde_json::Value::Null)
+    {
+        e.push(serde_json::Value::Null);
+    }
     s
 }
 

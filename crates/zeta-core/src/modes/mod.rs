@@ -50,7 +50,7 @@ pub use row::{
     SubjectWaterfall, TestSpec, VersionProbe, WidthRule, center_khz_text, file_name_problem,
     is_mode_id, is_program_file_name, parse, program_pieces, validate,
 };
-pub(crate) use row::{FRAME_DECODE_STAGE, require_all};
+pub(crate) use row::{FRAME_DECODE_STAGE, require_all, require_all_but_options};
 
 pub use handler_file::{BUILTIN, HandlerBlockSpec, HandlerEntry, HandlerFile, NO_DECODER};
 pub use reload::{ModeStateChange, ModesReloaded};
@@ -306,11 +306,8 @@ where
 /// Schema of a required `Option<T>` for a string enum `T`: its schema with `"null"`
 /// added to both `type` and `enum`.
 pub(crate) fn nullable_enum<T: JsonSchema>(g: &mut schemars::SchemaGenerator) -> schemars::Schema {
-    let mut s = crate::types::nullable::<T>(g);
-    if let Some(serde_json::Value::Array(values)) = s.get_mut("enum") {
-        values.push(serde_json::Value::Null);
-    }
-    s
+    // `crate::types::nullable` takes the `enum` (and the `type`) with `null`.
+    crate::types::nullable::<T>(g)
 }
 
 /// The embedded rows, one file each under `modes/` in the repo.

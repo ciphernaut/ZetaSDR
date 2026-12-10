@@ -1358,6 +1358,17 @@ pub(crate) fn require_all(schema: &mut schemars::Schema) {
     schema.insert("required".into(), names.into());
 }
 
+/// [`require_all`] but for a struct whose `options` the node reports only when it holds
+/// some: every other field always is, `options` is left out when empty (the wire form
+/// of `#[serde(skip_serializing_if = "BTreeMap::is_empty")]`).
+pub(crate) fn require_all_but_options(schema: &mut schemars::Schema) {
+    require_all(schema);
+    let Some(required) = schema.get_mut("required").and_then(|r| r.as_array_mut()) else {
+        return;
+    };
+    required.retain(|r| r != "options");
+}
+
 /// Schema of `ModeRow.test`: an object (`kind`, the signal's parameters, `expect`,
 /// `within_ms`) whose parameters depend on the mode, or `null`.
 fn row_test_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {

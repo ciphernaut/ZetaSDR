@@ -2390,6 +2390,63 @@ async fn modes_list_gives_each_modes_handlers_and_the_policys_pick() {
     assert_eq!(v["handler"], serde_json::Value::Null);
 }
 
+/// A `modes_list` answer has to fit the schema the node publishes for its results
+/// (`schema`'s `result`): a handler that declares no `options` leaves them out (they
+/// are its own when it does), so the schema demands every field each handler reports
+/// but `options`.
+#[tokio::test]
+async fn a_modes_list_answer_fits_the_published_result_schema() {
+    let dir = tempfile::tempdir().unwrap();
+    let handlers = dir.path().join("handlers");
+    std::fs::create_dir_all(&handlers).unwrap();
+    let opts = adsb_handler_file("opts", |f| {
+        let e = &mut f["modes"]["adsb_decode"];
+        let args = e["args"].as_array_mut().unwrap();
+        args.push("--gain".into());
+        args.push("$opt.gain".into());
+        e["options"] =
+            serde_json::json!({"gain": {"default": "mid", "values": ["low", "mid", "high"]}});
+    });
+    std::fs::write(handlers.join("opts.json"), opts).unwrap();
+    let cfg = NodeConfig {
+        handlers_dir: Some(handlers),
+        ..cfg(dir.path(), &events_only_adsb(dir.path()))
+    };
+    let node = Node::open(cfg, stages(), vec![]).await.unwrap();
+    // The handler that declares options is reported with them, the row's own without.
+    let m = listed_one(&node, "adsb_decode").await;
+    let with = m
+        .handlers
+        .iter()
+        .find(|h| h.id == "opts")
+        .expect("the opts handler");
+    assert_eq!(
+        with.options.keys().collect::<Vec<_>>(),
+        [&"gain".to_string()],
+        "{with:?}"
+    );
+    assert!(m.handlers.iter().any(|h| h.options.is_empty()), "{m:?}");
+    // The answer as a whole validates: every mode, every handler, reported state.
+    let modes = serde_json::to_value(OpResult::Modes {
+        modes: listed(&node).await,
+    })
+    .unwrap();
+    let s = zeta_core::ops::schema();
+    let validator = jsonschema::validator_for(&s["result"]).unwrap();
+    let errors: Vec<String> = validator
+        .iter_errors(&modes)
+        .map(|e| e.to_string())
+        .collect();
+    assert!(errors.is_empty(), "{errors:?}");
+    // The schema demands every field a handler reports, but `options`: a handler
+    // that declares none leaves them out.
+    let h = &s["result"]["$defs"]["ModeHandlerInfo"];
+    let required = h["required"].as_array().unwrap();
+    assert!(!required.contains(&"options".into()), "{required:?}");
+    assert!(required.contains(&"id".into()), "{required:?}");
+    assert!(required.contains(&"state".into()), "{required:?}");
+}
+
 /// With no handler beyond each row's own (the embedded OnAir, direwolf and multimon files
 /// replaced by operator files of their ids serving no mode), every mode's own fields read as the row's
 /// (the pre-handler listing), and its one handler is the row's own (a row with no decoder
