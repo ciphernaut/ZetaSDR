@@ -64,8 +64,13 @@ External programs
              Radiosondes, the rs1729 decoders. https://github.com/rs1729/RS
   dumphfdl   HFDL. https://github.com/szpajder/dumphfdl
   dumpvdl2   VDL Mode 2. https://github.com/szpajder/dumpvdl2
+  direwolf   APRS, through handlers/direwolf.json beside the built-in
+             decoder. https://github.com/wb2osz/direwolf
   multimon-ng
-             FLEX pagers. https://github.com/EliasOenal/multimon-ng
+             FLEX and POCSAG pagers. https://github.com/EliasOenal/multimon-ng
+  AIS-catcher
+             AIS, through handlers/ais_catcher.json beside the built-in
+             decoder. https://github.com/jvde-github/AIS-catcher
   c2dec      Codec 2 speech for M17. https://github.com/drowe67/codec2
   zeta-mbe   IMBE and AMBE+2 speech for P25 and DMR, linking mbelib-neo.
              https://github.com/ciphernaut/zeta-mbe

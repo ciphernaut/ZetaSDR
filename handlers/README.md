@@ -51,7 +51,8 @@ decoder.
 ### `modes`
 
 `modes` maps a mode id to a program block, as a program row's: `args`, `input`, `output`, and the
-optional `packets` and `demod`.
+optional `packets` and `demod`. It also takes a program row's `files` and `port_max`
+([program files and the run directory](#program-files-and-the-run-directory)).
 
 - The block's `output.fields` maps the mode row's subject key.
 - `extra`: fields the handler adds that the mode row's event schema lacks.
@@ -61,9 +62,85 @@ optional `packets` and `demod`.
 - A `const` field is not a key the event envelope sets (`protocol`, `handler`, `summary`, `t_ns`,
   `position`, `access`). It is not the subject key, nor a field the program also gives.
 
+A field's path in `output.fields` or `extra` is one of three forms:
+
+- one JSON pointer (`/mmsi`);
+- a list of pointers tried in order (`["/shipname", "/name"]`), the first that resolves to a
+  non-null value winning;
+- `{"pointers": [...], "trim": "."}`: the list, with the characters of `trim` stripped from
+  both ends of a string result.
+
+Two rules read a handler's event as the row's own decoder would:
+
+- A mapped field the program leaves out of its line reads `null`. The event lists every mapped
+  field, never drops one.
+- A number outside the bounds its row's event-schema property declares (JSON Schema's `minimum`,
+  `maximum`, `exclusiveMinimum`, `exclusiveMaximum`) reads `null` before the summary is filled.
+  A value the message marks unavailable publishes no position of its own.
+
 An entry's `args` take the placeholders of a program row's: `$port`, `$packet_port`, `$rate_hz`,
 `$center_hz`, `$center_khz`, `$fifo`. They also take `$bandwidth_hz`: the job's band width in Hz, a
 whole number. A retune to a new width relaunches the program with the new one.
+
+### The `kiss_frames` parser
+
+`output.parser` is `kiss_frames` for a program that serves binary KISS frames on a TCP port, as
+Dire Wolf does. Only `output.via: tcp` takes it. It reads the frames the socket holds, not text
+lines: a FEND-delimited frame, its first byte (the TNC port and command) read, escapes undone.
+
+- A frame is bounded at 4096 bytes. Bytes past the bound since the last FEND are dropped up to
+  the next FEND and counted, so an unterminated stream cannot grow the buffer.
+- The count is noted in the job's context as `external.kiss.oversize`, each time it moves.
+- The same frame as `kiss` (hex text) and as `kiss_frames` gives the same event: the two parsers
+  share one AX.25 reader.
+- A complete last frame is delivered at the child's exit; a partial one is dropped.
+
+## Program files and the run directory
+
+A program block (a row's or an entry's) can name files the node writes before the program
+starts: `files: [{"name": "prog.conf", "body": "…"}]`. Each body takes every placeholder the
+program's `args` take, plus two of their own:
+
+| Placeholder | Value |
+|---|---|
+| `$file.<name>` | The path of the file named `<name>`, under the run's `files` directory |
+| `$out_dir` | The run's output directory, for a program that writes files |
+
+A literal `$` in an argument or a file's body is written `$$`: `$100` is `$1` followed by an
+unknown placeholder, `$$100` is `$100`. A placeholder's value is written out and never scanned
+again, so a path that holds `$out_dir` text reaches the program as it is.
+
+- A file's name matches `^[a-z0-9]([a-z0-9_.-]*[a-z0-9_-])?$`: lowercase letters, digits, `_`
+  and `.` and `-`. A name never ends in a dot, which `$file.<name>` reads as a full stop
+  after the name.
+- Two files of one name are refused at validation, before any launch.
+- Files are written mode 0600 into the run's `files` directory (0700). The program is given
+  their paths, never their bodies.
+- A port named only in a file's body (a `KISSPORT $port` line) is allocated as an argument's
+  `$port` is.
+
+The run directory is the run's own, made per program job and removed when the run ends, however
+it ends. Its layout is fixed, so no file can meet the pipe, another file or the output
+directory. `<run>/input` is the fifo (a `via: fifo` input), `<run>/files/<name>` a program file,
+`<run>/out` the output directory. [The state directory](../docs/reference/state-directory.md)
+gives where it lives and its lifetime.
+
+> [!WARNING]
+> A run's paths are written into a program file's body as plain text, with no escaping by
+> format. A newline breaks a line-based config; a quote breaks JSON. A run directory whose
+> absolute path holds a character outside `A-Za-z0-9/._+-` is refused before anything is made,
+> naming the path. `zeta serve` warns of such a state directory at startup.
+
+`port_max` (at least 1024, `null` for the default) is the highest port the block's ports can
+be. With a value, every port the block takes (`$port`, `$packet_port`, `$ts_port`) is picked
+from `1024..=port_max`. That sits below the kernel's ephemeral range, for a program that binds
+only a low port. Without one, ports are picked above the ephemeral range.
+
+> [!WARNING]
+> A `port_max` port is picked to bind on every interface: a program that asks for a low port
+> (Dire Wolf) has no bind option. Its KISS port listens on all of them for as long as the run
+> lasts. An operator who cares blocks inbound connections to the node at its firewall.
+> Nothing is transmitted: the node's run configures no transmit (TX) device.
 
 ## A mode row with no decoder of its own
 

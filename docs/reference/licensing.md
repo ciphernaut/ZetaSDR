@@ -48,12 +48,18 @@ These decoders are GPL programs:
 - dump1090;
 - the rs1729 sonde decoders (`rs41mod`, `dfm09mod`, `m20mod`);
 - `dumphfdl`, `dumpvdl2` and `multimon-ng`;
+- Dire Wolf (`direwolf`) and AIS-catcher;
 - the operator-built `zeta-mbe` (linking mbelib-neo) and `dvbt-rx` (wrapping SDRangel's DVB
   receiver).
 
 [NOTICE](../../NOTICE) lists each with its source. ZetaSDR runs them as separate processes when
 the operator has installed them. It never links them and never ships them. A missing one only
 makes its mode row `unavailable`.
+
+Three of them decode a mode the node decodes itself, beside the row's own decoder: Dire Wolf
+(APRS), multimon-ng (POCSAG) and AIS-catcher (AIS). Each runs through a shipped handler file.
+Their licences: GPL-2.0, GPL-2.0 and GPL-3.0. The handler files
+([`handlers/README.md`](../../handlers/README.md)) ship; the programs never do.
 
 A new decoder under the GPL follows the same rule: a program row that the operator installs, not
 code in this repository. So does one under the LGPL, such as Codec 2 (LGPL-2.1). The M17 row runs
@@ -84,7 +90,9 @@ and never ships:
 | The rs1729 sonde decoders (`rs41mod`, `dfm09mod`, `m20mod`) | Radiosondes |
 | dumphfdl | HFDL |
 | dumpvdl2 | VDL Mode 2 |
-| multimon-ng | FLEX pagers |
+| [Dire Wolf](https://github.com/wb2osz/direwolf) | APRS, through the shipped `handlers/direwolf.json` beside the row's own decoder |
+| multimon-ng | FLEX and POCSAG pagers |
+| [AIS-catcher](https://github.com/jvde-github/AIS-catcher) | AIS, through the shipped `handlers/ais_catcher.json` beside the row's own decoder |
 | Codec 2's `c2dec` | M17 speech |
 | mbelib-neo, through `zeta-mbe` | P25 and DMR speech |
 | SDRangel's DVB receiver, through `dvbt-rx` | DVB-T |

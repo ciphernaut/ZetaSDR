@@ -2,6 +2,29 @@
 
 ## Unreleased
 
+- Three handler files ship in `handlers/`, each a second decoder of a mode the node decodes
+  itself: `direwolf.json` (Dire Wolf 1.7 or later, APRS), `multimon.json` (multimon-ng 1.5.0
+  or later, POCSAG) and `ais_catcher.json` (AIS-catcher 0.71 or later, AIS, built from its
+  source). The programs are the operator's to install; none is linked or shipped, and a
+  missing one leaves its handler `unavailable`. Dire Wolf has no bind option, so its KISS
+  port (a free one below 49152) listens on every interface while its job runs; a node job
+  configures no transmit (TX) device.
+- A program block (a mode row's or a handler entry's) can declare `files`, written into the
+  run's directory before the program starts (mode 0600, under `files/`). Each body takes
+  every placeholder the arguments take, plus `$file.<name>` (a declared file's path) and
+  `$out_dir` (the run's output directory); `$$` writes a literal `$`. A run directory whose
+  absolute path holds a character outside `A-Za-z0-9/._+-` is refused, naming the path, and
+  `zeta serve` warns of such a state directory at startup.
+- A program block can set `port_max` (at least 1024): its ports are then picked from
+  `1024..=port_max`, below the kernel's ephemeral range, and must bind on every interface.
+  A block with no free port in that range fails its run.
+- A new output parser, `kiss_frames`, reads binary KISS frames from a socket, as Dire Wolf
+  serves them: a frame is bounded at 4096 bytes, and frames dropped for being over the bound
+  are counted in the job's context (`external.kiss.oversize`).
+- A handler whose program leaves a mapped field out of its line publishes that field as
+  `null`, so its events list every mapped field. A number outside the bounds its row's event
+  schema declares reads `null`, whatever decoder forwarded it, so a raw out-of-range value
+  (an AIS heading of 511) never becomes a position or a summary of its own.
 - The page's job menu: Send to now leads between a demodulator and the modes that ride with it.
   On FM broadcast audio it lists RDS, which attaches the rider; this replaces Next, Decode: RDS.
   On an `rds_decode` job running on its own it lists FM broadcast audio, which starts a

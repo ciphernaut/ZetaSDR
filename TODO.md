@@ -8,7 +8,7 @@ Each row and handler file is proved at three levels (the plan's "Three levels of
 
 | Phase | Row or handler file | Status |
 |---|---|---|
-| 56.1 | `multimon.json` (POCSAG), `direwolf.json` (APRS) | not built |
+| 56.1 | `multimon.json` (POCSAG), `direwolf.json` (APRS) | landed: multimon-ng 1.5.0 and direwolf 1.7, each a shipped fixture through the shipped file, strict check `ok`. The node writes direwolf's config itself into the run's directory and reads its KISS TCP port in binary (`kiss_frames`); a `files` port below 49152 binds on every interface (`port_max`), which the how-to warns of |
 | 56.1 | `ais_catcher.json` (AIS) | landed: AIS-catcher 0.71, one channel a job through its `-c X` mode, its decoded JSON lines (so a two-sentence report is one event), strict check `ok`. Its events carry no `channel`: the program cannot know which channel the job is on |
 | 56.2 | `acarsdec.json` (ACARS) | not built; for the f00b4r0 fork; the trial run finds what the field host has |
 | 56.2 | `dsc_decode`, `morse_decode` (`intercept-rx` 0.1.0) | not built; `morse_decode` is open |

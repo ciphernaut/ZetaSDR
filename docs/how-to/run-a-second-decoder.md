@@ -143,6 +143,70 @@ its first event. It is first locked seconds in. See the troubleshooting below.
 `onair-rx` writes these modes' text above 0x7e as Latin-1 characters. So a UTF-8 comment shows
 garbled. RDS's, DMR's and DVB-T's text is UTF-8.
 
+## Dire Wolf, multimon-ng and AIS-catcher
+
+Three handler files add a second decoder of a mode the node decodes itself: Dire Wolf for
+`aprs_decode`, multimon-ng for `pocsag_decode` and AIS-catcher for `ais_decode`. Install the
+program, then start the job with `--handler direwolf`, `--handler multimon` or
+`--handler ais_catcher`, or put the handler in the mode's ranking. With no program installed,
+the handler reads `unavailable` and the mode's own decoder still runs.
+
+After installing a program, run `zeta modes reload` with no restart. Each handler names the
+least version it takes:
+
+| Handler file | Program | Least version | Install |
+|---|---|---|---|
+| `handlers/direwolf.json` | Dire Wolf | 1.7 | `apt install direwolf`, or [from source](https://github.com/wb2osz/direwolf) |
+| `handlers/multimon.json` | multimon-ng | 1.5.0 | `apt install multimon-ng`, or [from source](https://github.com/EliasOenal/multimon-ng) |
+| `handlers/ais_catcher.json` | AIS-catcher | 0.71 | Not packaged: build it [from source](https://github.com/jvde-github/AIS-catcher) at its tag `v0.71` |
+
+AIS-catcher builds with `cmake .. -DCMAKE_BUILD_TYPE=Release && make`, and the binary goes on
+`PATH` (the node's account, such as `~/.local/bin`).
+
+Dire Wolf, multimon-ng and AIS-catcher are the external programs of
+[the licence page](../reference/licensing.md). Each runs as a separate process the operator
+installs, and nothing is linked or shipped.
+
+### Dire Wolf (APRS)
+
+Dire Wolf decodes the same channel the mode row's own decoder does, on the job's band. It gives
+one event an AX.25 frame, with the row's fields: `src`, `dst`, `path`, `info` and `fcs_ok`.
+The position and comment are read from the information field. Two decoders on one channel give
+one subject with two handler marks.
+
+The node demodulates the channel itself and feeds Dire Wolf the audio (s16, 22050 Hz). It
+writes Dire Wolf's config into the job's run directory and passes `-c` with its path. It reads
+the decoded frames from Dire Wolf's KISS TCP port, in binary.
+
+> [!WARNING]
+> Dire Wolf has no option to bind its KISS port to one address. The port (a free one below
+> 49152) listens on every interface for as long as the job runs. Any host on the network
+> can connect and read the decoded frames from it. The node's run configures no transmit (TX)
+> device, so a node job never transmits. An operator who cares blocks inbound connections to
+> the node at its firewall.
+
+### multimon-ng (POCSAG)
+
+multimon-ng decodes the same channel the mode row's own decoder does. It gives one event a
+page, with the row's fields: `address`, `function`, `baud`, `kind` and `text`. The node feeds it
+the demodulated audio (s16, 22050 Hz) on stdin.
+
+The shipped fixture proves an alpha page, and the strict check runs one. A numeric page is
+decoded as numeric by its own function bits, with no mode forced; no fixture proves it.
+
+### AIS-catcher (AIS)
+
+AIS-catcher decodes one channel a job: the job's centre, on the job's band. It gives one event
+a message, with the row's fields. A class A vessel's static report (type 5) is one event with
+its name, callsign and destination, as AIS-catcher joins the report's sentences itself.
+
+- The node feeds it IQ (`cf32`) on stdin, at the input rate the entry names.
+- A value the message marks unavailable (a heading of 511, say) is left out of the program's
+  line. The event reads `null` for it, never a position of its own.
+- The events carry no `channel`: the program cannot know which channel the job is on. The row's
+  own decoder gives `A` or `B`.
+- `signal_power_db` and `ppm` arrive in `extra`.
+
 ## The wide input costs CPU
 
 OnAir's receivers need more rate than the mode row's channel has. The node resamples the narrow

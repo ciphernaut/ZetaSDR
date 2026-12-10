@@ -83,18 +83,20 @@ These hold nothing to keep. Leave them out of a backup.
 | Path | What it holds |
 |---|---|
 | `serve.lock` | The pid of the `zeta serve` that owns the directory. It is removed when `serve` exits. |
-| `run/` | One private folder (mode 0700) for each run of an external program, holding its fifo. `--run-dir PATH` or `ZETA_RUN_DIR` moves it. [The run directory](#the-run-directory) gives its rules. |
+| `run/` | One private folder (mode 0700) for each run of an external program, holding its fifo, its program files (`files/`) and its output directory (`out/`). `--run-dir PATH` or `ZETA_RUN_DIR` moves it. [The run directory](#the-run-directory) gives its rules. |
 | `stt/` | Audio files handed to the local speech daemon, each removed after its answer |
 | `av-trial.json` | The video trials' cached record, used while the programs, rows, devices and policy are unchanged |
 | `av-trial/` | The sources the video trials generate |
 
 ## The run directory
 
-A program row that reads IQ through a fifo (`input.via` `fifo`) makes one subdirectory of its own
-for each run, `external-<random>`.
+A program row that reads IQ through a fifo (`input.via` `fifo`), or whose block names `files` or
+`$out_dir`, makes one subdirectory per run: `external-<random>`.
 
 - The subdirectory has mode 0700 and is created exclusively: an existing name is never reused.
 - The subdirectory is removed when the run ends.
+- Its layout is fixed: `input` is the fifo, `files/<name>` a program file the block declares,
+  `out` the output directory a `$out_dir` names. No file can meet another.
 - They go under `<state-dir>/run` unless `--run-dir PATH` (or `ZETA_RUN_DIR`) names another
   directory. `zeta modes check` honours the flag and the variable too.
 - The default is never guessed from where the binary lives. A packaged install passes the flag or
@@ -108,6 +110,12 @@ for each run, `external-<random>`.
 A run directory other users can write to should carry the sticky bit: mode 1777, as the system
 temp directory does. Otherwise it should be private to the node's user. Without either, another user can rename or
 delete the node's subdirectories, though not read them.
+
+A run's paths are written into a program file's body as plain text, with no escaping by format.
+A run directory whose absolute path holds a character outside `A-Za-z0-9/._+-` is refused
+before anything is made, and the error names the path. A handler whose program reads files
+(direwolf, say) then refuses to run in it. `zeta serve` warns of such a state directory once
+at startup, naming the path.
 
 A node that crashes leaves its subdirectories behind. Nothing clears them at startup, under either
 the default or another directory. Remove stale `external-*` ones by hand.
@@ -162,7 +170,10 @@ marked failed with the reason.
 
 At the start, `zeta serve` prints one `zeta: warning:` line for each file it cannot read. A job
 record in a newer format reads `zeta: warning: unreadable job record <file>: format N newer than
-supported M`. The node skips that file and leaves it on disk.
+supported M`. The node skips that file and leaves it on disk. A state directory whose absolute
+path holds a character outside `A-Za-z0-9/._+-` prints
+`zeta: warning: state directory <path> holds <character>: handlers whose programs read files
+refuse to run in it`.
 
 ## What to back up
 
