@@ -962,6 +962,10 @@ const AIS_CATCHER_TYPE_1: &str = r#"{"class":"AIS","device":"AIS-catcher","versi
 /// object, the sentences joined by the program, the destination decoded. Recorded from the
 /// real program on a synthesised report of a made-up vessel.
 const AIS_CATCHER_TYPE_5: &str = r#"{"class":"AIS","device":"AIS-catcher","version":71,"driver":7,"hardware":"File (RAW)","rxtime":"20261209232026","rxuxtime":1796858426.85235,"scaled":true,"channel":"?","nmea":["!AIVDM,2,1,0,,57Odch@29E45He`E@41`E@61@E=@0000000000161@:5540Ht<U1Dm84,0*27","!AIVDM,2,2,0,,3lU000000000000,2*5F"],"signalpower":-6.613043,"ppm":0.000751,"type":5,"repeat":0,"mmsi":503000001,"ais_version":0,"imo":9000001,"callsign":"VKZETA","shipname":"ZETA TEST","shiptype":70,"shiptype_text":"Cargo ships - all ships of this type","to_bow":10,"to_stern":10,"to_port":5,"to_starboard":5,"epfd":1,"epfd_text":"GPS","eta":"00-00T24:60Z","draught":5,"destination":"TEST PORT","dte":false}"#;
+/// Its line for a type 1 position report whose payload carries out-of-range values: lat 92,
+/// lon 182, course 360.1 and heading 360, which the built-in decoder reads as `null`. The
+/// program forwards them raw. Recorded from the real program on a synthesised report.
+const AIS_CATCHER_OUT_OF_RANGE: &str = r#"{"class":"AIS","device":"AIS-catcher","version":71,"driver":7,"hardware":"File (RAW)","rxtime":"20261210002851","rxuxtime":1796862531.17345,"scaled":true,"channel":"?","nmea":["!AIVDM,1,1,,,17Odch@P1s=18D0la90>4KAp0000,0*27"],"signalpower":-0.832316,"ppm":-0.043426,"type":1,"repeat":0,"mmsi":503000001,"status":0,"status_text":"Under way using engine","turn_unscaled":-128,"speed":12.3,"accuracy":false,"lon":182,"lat":92,"course":360.100006,"heading":360,"maneuver":0,"power":false,"raim":false,"radio":0}"#;
 /// Its line for a type 21 aid-to-navigation report (a special mark, virtual), whose name
 /// the program reports as `/name`, not `/shipname`. Recorded from the real program on a
 /// synthesised report of a made-up mark.
@@ -1128,6 +1132,28 @@ async fn the_ais_catcher_handler_entry_maps_an_aton_name() {
         (v["position"]["lat"].as_f64().unwrap() + 27.3842).abs() < 1e-4,
         "{v}"
     );
+}
+
+/// The entry on AIS-catcher's JSON line for a type 1 position report whose payload carries
+/// lat 92, lon 182, course 360.1 and heading 360, all `null` from the built-in decoder:
+/// read `null` from the handler too, with no position, and a field the line leaves out
+/// (a position report has no name) read `null`, never absent.
+#[tokio::test]
+async fn the_ais_catcher_handler_entry_nulls_an_out_of_range_position() {
+    let v = one_ais_catcher_line(AIS_CATCHER_OUT_OF_RANGE).await;
+    assert_eq!(v["mmsi"], 503000001, "{v}");
+    assert_eq!(v["sog_kt"], 12.3, "{v}");
+    assert_eq!(v["nav_status"], 0, "{v}");
+    for field in ["lat", "lon", "cog_deg", "heading_deg"] {
+        assert_eq!(v[field], Value::Null, "{field} in {v}");
+    }
+    assert_eq!(
+        v.get("name"),
+        Some(&Value::Null),
+        "a mapped field the line omits reads null, never absent"
+    );
+    assert!(v.get("position").is_none(), "{v}");
+    assert_eq!(v["summary"], "503000001 12.3", "{v}");
 }
 
 /// The packet output follows the handler the params name: `alt`'s entry gives packets,

@@ -1198,6 +1198,13 @@ impl Publisher<'_> {
         let extra = (!self.extra.is_empty()).then(|| apply_fields(self.extra, &fields));
         if let Some(map) = self.fields {
             fields = apply_fields(map, &fields);
+            // A field the program leaves out reads `null`, as the built-in decoder writes
+            // it: a handler's event lists every mapped field, never drops one.
+            if let Value::Object(m) = &mut fields {
+                for key in map.keys() {
+                    m.entry(key.clone()).or_insert(Value::Null);
+                }
+            }
         }
         if let (Value::Object(m), Some(Value::Object(extra))) = (&mut fields, extra) {
             m.extend(extra);
