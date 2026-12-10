@@ -43,7 +43,7 @@ pub use row::{
     Access, AltUnit, Band, BuiltinBlock, CenterRule, Container, Content, DEMOD_KINDS, Decoder,
     DecoderKind, Demod, Derive, ENVELOPE_FIELDS, Event, Extractor, FRAME_PARSERS, Family,
     FieldPath, FrameBlock, FrameDemod, Handler, HandlerBlock, IDENTITY_REGISTERS, IDENTITY_STRIPS,
-    Identify, Identity, InputStream, InputVia, Install, ModeId, ModeRow, OutputVia,
+    Identify, Identity, InputStream, InputVia, Install, Missing, ModeId, ModeRow, OutputVia,
     PacketParserKind, Parser, Piece, PositionMap, ProgramBlock, ProgramInput, ProgramOption,
     ProgramOutput, ProgramPackets, Proof, QUICK_ATTEMPTS, Ranges, RideStream, Rides, Role,
     RowError, RowTest, SampleFormat, Station, Subject, SubjectColumn, SubjectUnit,

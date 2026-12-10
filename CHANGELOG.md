@@ -21,10 +21,12 @@
 - A new output parser, `kiss_frames`, reads binary KISS frames from a socket, as Dire Wolf
   serves them: a frame is bounded at 4096 bytes, and frames dropped for being over the bound
   are counted in the job's context (`external.kiss.oversize`).
-- A handler whose program leaves a mapped field out of its line publishes that field as
-  `null`, so its events list every mapped field. A number outside the bounds its row's event
-  schema declares reads `null`, whatever decoder forwarded it, so a raw out-of-range value
-  (an AIS heading of 511) never becomes a position or a summary of its own.
+- A program block can set `output.missing: "null"`: a mapped field its program leaves out of a
+  line then reads `null`, so its events list every mapped field. The default leaves the field
+  out, as the row's own decoder's event does (`handlers/ais_catcher.json` opts in). A number
+  outside the bounds its row's event schema declares reads `null`, whatever decoder forwarded
+  it, so a raw out-of-range value (an AIS heading of 511) never becomes a position or a summary
+  of its own.
 - The page's job menu: Send to now leads between a demodulator and the modes that ride with it.
   On FM broadcast audio it lists RDS, which attaches the rider; this replaces Next, Decode: RDS.
   On an `rds_decode` job running on its own it lists FM broadcast audio, which starts a

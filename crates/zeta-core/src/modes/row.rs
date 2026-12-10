@@ -1113,6 +1113,19 @@ pub enum InputVia {
     Fifo,
 }
 
+/// Whether a mapped field the program leaves out of a line is absent from the event (the
+/// default), or reads `null`, as the built-in decoder writes it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+#[schemars(rename = "ProgramMissing")]
+pub enum Missing {
+    /// The event keeps only the fields the line carried.
+    #[default]
+    Absent,
+    /// The event lists every mapped field, a missing one reading `null`.
+    Null,
+}
+
 /// What the program writes and how zeta reads it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -1127,6 +1140,10 @@ pub struct ProgramOutput {
     /// non-null value winning; `null` takes the whole object.
     #[serde(default)]
     pub fields: Option<BTreeMap<String, FieldPath>>,
+    /// Whether a mapped field the program leaves out of a line reads `null`
+    /// (`output.missing`): `null` fills it, the default leaves it out.
+    #[serde(default)]
+    pub missing: Missing,
 }
 
 /// Where in a program's parsed line an event field is read, in one of three forms:
@@ -2223,6 +2240,12 @@ pub(crate) fn validate_program(p: &ProgramBlock) -> Result<(), RowError> {
         return Err(RowError::new(
             "decoder.output.port",
             "required with via: tcp (\"$port\" for the port zeta picks)",
+        ));
+    }
+    if p.output.missing == Missing::Null && p.output.fields.is_none() {
+        return Err(RowError::new(
+            "decoder.output.missing",
+            "fills no field: it needs output.fields to name one the program may leave out",
         ));
     }
     if let Some(max) = p.port_max

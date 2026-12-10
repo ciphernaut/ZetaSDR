@@ -69,8 +69,9 @@ use tokio::sync::broadcast;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 use zeta_core::modes::{
-    Container, Decoder, FieldPath, InputStream, InputVia, ModeRegistry, ModeRow, ModeState,
-    OutputVia, Parser, Piece, ProgramBlock, SampleFormat, file_name_problem, program_pieces,
+    Container, Decoder, FieldPath, InputStream, InputVia, Missing, ModeRegistry, ModeRow,
+    ModeState, OutputVia, Parser, Piece, ProgramBlock, SampleFormat, file_name_problem,
+    program_pieces,
 };
 use zeta_core::stage::{Backend, Stage, StageContext, StageError, StageSpec};
 use zeta_core::stream::{Frame, Payload, StreamBus};
@@ -685,6 +686,7 @@ pub async fn run_row(
         handler: p.handler,
         parser: block.output.parser,
         fields: block.output.fields.as_ref(),
+        missing: block.output.missing,
         extra: p.extra,
         consts: p.consts,
         out,
@@ -1047,6 +1049,9 @@ struct Publisher<'a> {
     handler: &'a str,
     parser: Parser,
     fields: Option<&'a BTreeMap<String, FieldPath>>,
+    /// Whether a mapped field the program leaves out of a line reads `null`
+    /// (`output.missing`), the default leaving it out.
+    missing: Missing,
     /// The handler's `extra` fields, added beside the mapped ones.
     extra: &'a BTreeMap<String, FieldPath>,
     /// The handler's constants, set on every event after the mapped fields.
@@ -1230,9 +1235,12 @@ impl Publisher<'_> {
         let extra = (!self.extra.is_empty()).then(|| apply_fields(self.extra, &fields));
         if let Some(map) = self.fields {
             fields = apply_fields(map, &fields);
-            // A field the program leaves out reads `null`, as the built-in decoder writes
-            // it: a handler's event lists every mapped field, never drops one.
-            if let Value::Object(m) = &mut fields {
+            // With `missing: "null"` a field the program leaves out of its line reads
+            // `null`, as the built-in decoder writes it: a handler's event lists every
+            // mapped field. The default keeps the event to what the line carried.
+            if self.missing == Missing::Null
+                && let Value::Object(m) = &mut fields
+            {
                 for key in map.keys() {
                     m.entry(key.clone()).or_insert(Value::Null);
                 }
@@ -2078,6 +2086,7 @@ mod tests {
             handler: "h",
             parser: Parser::JsonLines,
             fields: None,
+            missing: Missing::default(),
             extra: &extra,
             consts: &consts,
             out: out.clone(),
@@ -2133,6 +2142,7 @@ mod tests {
             handler: "h",
             parser: Parser::JsonLines,
             fields: Some(&fields),
+            missing: Missing::Null,
             extra: &extra,
             consts: &consts,
             out,

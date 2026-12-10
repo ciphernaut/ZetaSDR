@@ -15,6 +15,7 @@
       "output": {
         "via": "stdout",
         "parser": "json_lines",
+        "missing": "null",
         "fields": {
           "mmsi": "/mmsi",
           "msg_type": "/type",

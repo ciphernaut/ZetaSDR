@@ -72,11 +72,13 @@ A field's path in `output.fields` or `extra` is one of three forms:
 
 Two rules read a handler's event as the row's own decoder would:
 
-- A mapped field the program leaves out of its line reads `null`. The event lists every mapped
-  field, never drops one.
+- A mapped field the program leaves out of its line reads `null` when the block's `output`
+  sets `missing: "null"` (as `ais_catcher.json` does). The event then lists every mapped
+  field, never drops one. The default leaves the field out.
 - A number outside the bounds its row's event-schema property declares (JSON Schema's `minimum`,
   `maximum`, `exclusiveMinimum`, `exclusiveMaximum`) reads `null` before the summary is filled.
-  A value the message marks unavailable publishes no position of its own.
+  A value the message marks unavailable publishes no position of its own. A `position` the
+  line carries is dropped when the row's own map writes none.
 
 An entry's `args` take the placeholders of a program row's: `$port`, `$packet_port`, `$rate_hz`,
 `$center_hz`, `$center_khz`, `$fifo`. They also take `$bandwidth_hz`: the job's band width in Hz, a

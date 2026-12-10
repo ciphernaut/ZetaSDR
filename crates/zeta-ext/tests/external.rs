@@ -259,6 +259,62 @@ async fn json_lines_rows_publish_enveloped_events() {
     assert!(next_event(&mut r.rx_out, 0).await.is_none());
 }
 
+/// `json_row` with the program's output mapped through `fields` (`missing` the row's
+/// output names, or none for the default): only the mapped fields reach the event, a
+/// field the line leaves out read per that setting.
+fn omitted_row(id: &str, missing: Value) -> Value {
+    let mut r = row(
+        id,
+        &fake("fake_lines"),
+        &[],
+        "cs16",
+        48_000,
+        "stdin",
+        "stdout",
+        "json_lines",
+        "{text}",
+        json!({"text": {"type": "string"}, "left": {"type": ["string", "null"]}}),
+    );
+    r["decoder"]["output"]["fields"] = json!({"text": "/text", "left": "/left"});
+    if !missing.is_null() {
+        r["decoder"]["output"]["missing"] = missing;
+    }
+    r
+}
+
+/// A mapped field the program leaves out of its line is out of the event, the default:
+/// nothing but the line's own fields are published, so an event of a block that sets no
+/// `missing` keeps only what the program gave.
+#[tokio::test]
+async fn a_mapped_field_a_line_leaves_out_is_absent_by_default() {
+    let reg = registry(&[omitted_row("fake_absent", Value::Null)]);
+    let stage =
+        ExternalDecodeStage::new(Arc::new(reg)).with_env([("FAKE_LINES", r#"{"text":"hello"}"#)]);
+    let mut r = start(stage, "fake_absent");
+    send(&r.tx, 4, 480, 48_000);
+    let v = next_event(&mut r.rx_out, 10).await.expect("an event");
+    assert_eq!(v["text"], "hello", "{v}");
+    assert_eq!(v.get("left"), None, "an unmapped field is absent, not null");
+    drop(r.tx);
+    assert!(matches!(result_within(r.handle, 10).await, Ok(())));
+}
+
+/// The same row with `missing: "null"`: every mapped field the line leaves out reads
+/// `null`, so the event lists them all, as the built-in decoder's do.
+#[tokio::test]
+async fn a_mapped_field_a_line_leaves_out_reads_null_when_the_output_asks() {
+    let reg = registry(&[omitted_row("fake_null", json!("null"))]);
+    let stage =
+        ExternalDecodeStage::new(Arc::new(reg)).with_env([("FAKE_LINES", r#"{"text":"hello"}"#)]);
+    let mut r = start(stage, "fake_null");
+    send(&r.tx, 4, 480, 48_000);
+    let v = next_event(&mut r.rx_out, 10).await.expect("an event");
+    assert_eq!(v["text"], "hello", "{v}");
+    assert_eq!(v.get("left"), Some(&Value::Null), "{v}");
+    drop(r.tx);
+    assert!(matches!(result_within(r.handle, 10).await, Ok(())));
+}
+
 /// Set in the re-run of this test binary that carries the secrets in its environment.
 const LEAK_CHILD: &str = "ZETA_EXTERNAL_ENV_LEAK_CHILD";
 /// The variables of ours a program must never see.
@@ -1118,20 +1174,34 @@ async fn one_ais_catcher_line(line: &str) -> Value {
 
 /// The entry on AIS-catcher's JSON line for a type 21 aid-to-navigation report (a special
 /// mark, virtual): the entry maps the aid's name (the program reports it as `/name`), and
-/// the position of the fix the program decoded.
+/// the position of the fix the program decoded. Every field is named with `.get()`, so a
+/// field the mapping dropped fails the test, not reads past it.
 #[tokio::test]
 async fn the_ais_catcher_handler_entry_maps_an_aton_name() {
     let v = one_ais_catcher_line(AIS_CATCHER_ATON).await;
-    assert_eq!(v["mmsi"], 995031001, "{v}");
-    assert_eq!(v["name"], "NE SPIT", "{v}");
-    assert_eq!(v["aton_type"], 30, "{v}");
-    assert_eq!(v["virtual_aton"], true, "{v}");
+    assert_eq!(v.get("mmsi"), Some(&json!(995031001)), "{v}");
+    assert_eq!(v.get("name"), Some(&json!("NE SPIT")), "{v}");
+    assert_eq!(v.get("aton_type"), Some(&json!(30)), "{v}");
+    assert_eq!(v.get("virtual_aton"), Some(&json!(true)), "{v}");
     assert!((v["lat"].as_f64().unwrap() + 27.3842).abs() < 1e-4, "{v}");
     assert!((v["lon"].as_f64().unwrap() - 153.1175).abs() < 1e-4, "{v}");
     assert!(
         (v["position"]["lat"].as_f64().unwrap() + 27.3842).abs() < 1e-4,
         "{v}"
     );
+}
+
+/// The type 5 line with a `name` key added by hand beside its `shipname`: the entry tries
+/// `/shipname` first, so the vessel's own name wins over the program's spare `name` field.
+const AIS_CATCHER_TYPE_5_BOTH_NAMES: &str = r#"{"class":"AIS","device":"AIS-catcher","version":71,"driver":7,"hardware":"File (RAW)","rxtime":"20261209232026","rxuxtime":1796858426.85235,"scaled":true,"channel":"?","nmea":["!AIVDM,2,1,0,,57Odch@29E45He`E@41`E@61@E=@0000000000161@:5540Ht<U1Dm84,0*27","!AIVDM,2,2,0,,3lU000000000000,2*5F"],"signalpower":-6.613043,"ppm":0.000751,"type":5,"repeat":0,"name":"NOT THE NAME","mmsi":503000001,"ais_version":0,"imo":9000001,"callsign":"VKZETA","shipname":"ZETA TEST","shiptype":70,"shiptype_text":"Cargo ships - all ships of this type","to_bow":10,"to_stern":10,"to_port":5,"to_starboard":5,"epfd":1,"epfd_text":"GPS","eta":"00-00T24:60Z","draught":5,"destination":"TEST PORT","dte":false}"#;
+
+/// The entry on that line: `/shipname` wins over `/name`, per the pointer order
+/// `["/shipname", "/name"]`.
+#[tokio::test]
+async fn the_ais_catcher_handler_entry_prefers_shipname_over_name() {
+    let v = one_ais_catcher_line(AIS_CATCHER_TYPE_5_BOTH_NAMES).await;
+    assert_eq!(v.get("name"), Some(&json!("ZETA TEST")), "{v}");
+    assert_eq!(v.get("mmsi"), Some(&json!(503000001)), "{v}");
 }
 
 /// The entry on AIS-catcher's JSON line for a type 1 position report whose payload carries
@@ -1141,11 +1211,11 @@ async fn the_ais_catcher_handler_entry_maps_an_aton_name() {
 #[tokio::test]
 async fn the_ais_catcher_handler_entry_nulls_an_out_of_range_position() {
     let v = one_ais_catcher_line(AIS_CATCHER_OUT_OF_RANGE).await;
-    assert_eq!(v["mmsi"], 503000001, "{v}");
-    assert_eq!(v["sog_kt"], 12.3, "{v}");
-    assert_eq!(v["nav_status"], 0, "{v}");
+    assert_eq!(v.get("mmsi"), Some(&json!(503000001)), "{v}");
+    assert_eq!(v.get("sog_kt"), Some(&json!(12.3)), "{v}");
+    assert_eq!(v.get("nav_status"), Some(&json!(0)), "{v}");
     for field in ["lat", "lon", "cog_deg", "heading_deg"] {
-        assert_eq!(v[field], Value::Null, "{field} in {v}");
+        assert_eq!(v.get(field), Some(&Value::Null), "{field} in {v}");
     }
     assert_eq!(
         v.get("name"),
