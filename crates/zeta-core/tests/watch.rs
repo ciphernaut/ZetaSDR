@@ -5993,6 +5993,14 @@ async fn a_quiet_channel_is_held_then_lost_and_cooled() {
     .await;
     let lost = &thirds("lost")[0];
     assert_eq!(lost["why"], "gone and silent", "{lost}");
+    // The lost event lands before the job's context holds the cooled channel, so the end
+    // state is polled for, not read once (AGENTS.md, "Flaky in CI only").
+    until("its channel is cooled", Duration::from_secs(5), || {
+        cooled(&node, &watch)
+            .iter()
+            .any(|c| c["center_hz"].as_u64().is_some_and(on_third))
+    })
+    .await;
     let cool = cooled(&node, &watch);
     let channel = cool
         .iter()
