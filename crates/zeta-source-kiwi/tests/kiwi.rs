@@ -107,6 +107,7 @@ async fn node_with(src: Arc<KiwiSource>) -> (Node, tempfile::TempDir) {
 
 fn measure(center: u64, bw: u64) -> Op {
     Op::JobStart {
+        options: Default::default(),
         kind: JobKind::Measure,
         source: SourceId("kiwi0".into()),
         center_hz: Hz(center),
@@ -1271,6 +1272,7 @@ async fn a_scan_on_a_fake_kiwi_sweeps_for_itself_beside_a_demodulator() {
         panic!("expected a job");
     };
     let scan = Op::JobStart {
+        options: Default::default(),
         kind: JobKind::Scan,
         source: SourceId("kiwi0".into()),
         center_hz: Hz(15_000_000),
@@ -1587,6 +1589,7 @@ async fn job_retune_re_aims_a_kiwi_scan_on_its_open_socket() {
     let src = source(&fake, &[10]);
     let (node, _dir) = node_with(src.clone()).await;
     let scan = Op::JobStart {
+        options: Default::default(),
         kind: JobKind::Scan,
         source: SourceId("kiwi0".into()),
         center_hz: Hz(15_000_000),

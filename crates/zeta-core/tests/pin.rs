@@ -209,6 +209,7 @@ fn unpin() -> Op {
 
 fn start(kind: JobKind, t: Tuning, elastic: bool, replace: Vec<JobId>) -> Op {
     Op::JobStart {
+        options: Default::default(),
         kind,
         source: radio0(),
         center_hz: t.center_hz,
@@ -569,6 +570,7 @@ fn running(kind: &str, tuning: Tuning, created_ns: u64) -> JobRecord {
         stream: None,
         sinks: Vec::new(),
         handler: None,
+        options: Default::default(),
         handler_named: false,
         needs: Vec::new(),
         group: None,

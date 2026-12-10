@@ -109,6 +109,7 @@ async fn a_capture_job_ends_stopped_with_its_records_in_the_store() {
     let node = Node::open(cfg, registry, vec![port]).await.unwrap();
     source.start();
     let op = Op::JobStart {
+        options: Default::default(),
         kind: JobKind::Capture,
         source: SourceId("rx".into()),
         center_hz: Hz(CENTER_HZ),

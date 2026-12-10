@@ -93,6 +93,7 @@ fn port(meta: &Path) -> (Arc<FileSource>, Arc<dyn Port>) {
 
 async fn start(node: &Node, center_hz: u64) -> JobId {
     let op = Op::JobStart {
+        options: Default::default(),
         kind: JobKind::FmDemod,
         source: SourceId("cb".into()),
         center_hz: Hz(center_hz),

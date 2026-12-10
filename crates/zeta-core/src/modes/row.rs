@@ -803,6 +803,10 @@ pub struct ProgramBlock {
     /// with a body that takes the placeholders `args` takes; `[]` for none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<ProgramFile>,
+    /// The options a `job_start` may set ([`Op::JobStart`]'s `options`), each an
+    /// argument or file body names as `$opt.<name>`; `[]` for none.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub options: std::collections::BTreeMap<String, ProgramOption>,
     /// The least version the program must report, asked by running it once at the probe;
     /// `null` for no floor (the program is only looked up).
     #[serde(default)]
@@ -837,6 +841,64 @@ pub struct ProgramFile {
     /// file's path, `$out_dir` the output directory).
     pub body: String,
 }
+
+/// One option a program block declares: what a `job start`'s `--option` may set, an
+/// argument or a file body then takes as `$opt.<name>`. One of two forms, checked by
+/// [`validate_program`]: a closed list of strings (`values`, every value limited to
+/// `[A-Za-z0-9_.+-]`, the `default` one of them), or a number range (`min`..=`max`, the
+/// `default` an integer within it).
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ProgramOption {
+    /// What a start that names the option none of uses: one of `values`, or within
+    /// `min`..=`max`.
+    pub default: serde_json::Value,
+    /// The strings the option may take; `null` for a range.
+    #[serde(default)]
+    pub values: Option<Vec<String>>,
+    /// The least number the option may take; `null` for a list.
+    #[serde(default)]
+    pub min: Option<f64>,
+    /// The greatest number the option may take; `null` for a list.
+    #[serde(default)]
+    pub max: Option<f64>,
+}
+
+impl ProgramOption {
+    /// What the option may take, for a refusal: `low, mid, high`, or `1..=10`.
+    pub fn allowed(&self) -> String {
+        match &self.values {
+            Some(values) => values.join(", "),
+            None => format!("{}..={}", num(self.min), num(self.max)),
+        }
+    }
+
+    /// Whether the option may take `v`: a string of the list, or a number within the
+    /// range.
+    pub fn takes(&self, v: &serde_json::Value) -> bool {
+        match &self.values {
+            Some(values) => v.as_str().is_some_and(|s| values.contains(&s.to_string())),
+            None => v.as_f64().is_some_and(|n| {
+                n >= self.min.unwrap_or(f64::MIN) && n <= self.max.unwrap_or(f64::MAX)
+            }),
+        }
+    }
+}
+
+/// `n` without a fraction when it has none (ranges are whole numbers).
+fn num(n: Option<f64>) -> f64 {
+    n.unwrap_or(0.0)
+}
+
+impl PartialEq for ProgramOption {
+    fn eq(&self, o: &Self) -> bool {
+        self.default == o.default
+            && self.values == o.values
+            && self.min == o.min
+            && self.max == o.max
+    }
+}
+impl Eq for ProgramOption {}
 
 impl ProgramBlock {
     pub fn outputs(&self) -> Vec<StreamKind> {
@@ -2153,9 +2215,10 @@ pub(crate) fn validate_program(p: &ProgramBlock) -> Result<(), RowError> {
         ));
     }
     for (i, arg) in p.args.iter().enumerate() {
-        check_placeholders(arg, &format!("decoder.args[{i}]"), &p.files)?;
+        check_placeholders(arg, &format!("decoder.args[{i}]"), p)?;
     }
     validate_files(p)?;
+    validate_options(p)?;
     if p.output.via == OutputVia::Tcp && p.output.port.is_none() {
         return Err(RowError::new(
             "decoder.output.port",
@@ -2209,22 +2272,102 @@ pub(crate) fn validate_program(p: &ProgramBlock) -> Result<(), RowError> {
     }
 }
 
-/// Each placeholder in `text` is one a program takes: a `PROGRAM_PLACEHOLDERS` name, or
-/// `$file.<name>` for a file the block declares.
-fn check_placeholders(text: &str, at: &str, files: &[ProgramFile]) -> Result<(), RowError> {
+/// Each placeholder in `text` is one a program takes: a `PROGRAM_PLACEHOLDERS` name,
+/// `$file.<name>` for a file the block declares, or `$opt.<name>` for an option it
+/// declares.
+fn check_placeholders(text: &str, at: &str, p: &ProgramBlock) -> Result<(), RowError> {
     for name in placeholders(text) {
-        let known = match name.strip_prefix("$file.") {
-            Some(file) => files.iter().any(|f| f.name == file),
+        let known = match name
+            .strip_prefix("$file.")
+            .map(|file| p.files.iter().any(|f| f.name == file))
+            .or_else(|| {
+                name.strip_prefix("$opt.")
+                    .map(|opt| p.options.contains_key(opt))
+            }) {
+            Some(known) => known,
             None => PROGRAM_PLACEHOLDERS.contains(&name),
         };
         if !known {
             return Err(RowError::new(
                 at,
                 format!(
-                    "unknown placeholder {name} (known: {}, $file.<name> of a declared file)",
+                    "unknown placeholder {name} (known: {}, $file.<name> of a declared file, \
+                     $opt.<name> of a declared option)",
                     PROGRAM_PLACEHOLDERS.join(", ")
                 ),
             ));
+        }
+    }
+    Ok(())
+}
+
+/// A program block's `options`: each name `^[a-z][a-z0-9_]*$`, each option one form
+/// (a list of plain-word strings with its default among them, or a number range with
+/// its default within), so no free text can reach an argument or a file.
+fn validate_options(p: &ProgramBlock) -> Result<(), RowError> {
+    for (name, o) in &p.options {
+        let at = format!("decoder.options.{name}");
+        let name_ok = name.bytes().next().is_some_and(|c| c.is_ascii_lowercase())
+            && name
+                .bytes()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_');
+        if !name_ok {
+            return Err(RowError::new(
+                "decoder.options",
+                format!("\"{name}\" is not an option name: ^[a-z][a-z0-9_]*$"),
+            ));
+        }
+        match (&o.values, (o.min, o.max)) {
+            (Some(values), (None, None)) => {
+                for (i, v) in values.iter().enumerate() {
+                    let word =
+                        !v.is_empty() && v.bytes().all(|c| matches!(c, b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_' | b'.' | b'+' | b'-'));
+                    if !word {
+                        return Err(RowError::new(
+                            format!("{at}.values[{i}]"),
+                            format!(
+                                "\"{v}\" is not a plain word: letters, digits, `_`, `.` and `+`/`-`"
+                            ),
+                        ));
+                    }
+                }
+                if values.is_empty() || !o.takes(&o.default) {
+                    return Err(RowError::new(
+                        at,
+                        format!(
+                            "the default {} is not one of its own values: {}",
+                            o.default,
+                            o.allowed()
+                        ),
+                    ));
+                }
+            }
+            (None, (Some(min), Some(max))) => {
+                // The range is whole numbers (an argument takes no fraction).
+                let n = o
+                    .default
+                    .as_u64()
+                    .or_else(|| o.default.as_i64().and_then(|n| u64::try_from(n).ok()));
+                let whole = |v: f64| v.fract() == 0.0;
+                if !n.is_some_and(|n| {
+                    whole(min) && whole(max) && (n as f64) >= min && (n as f64) <= max
+                }) {
+                    return Err(RowError::new(
+                        at,
+                        format!(
+                            "the default {} is outside its own range: {}",
+                            o.default,
+                            o.allowed()
+                        ),
+                    ));
+                }
+            }
+            _ => {
+                return Err(RowError::new(
+                    at,
+                    "an option is a list of values or a range of min and max, not both and not neither",
+                ));
+            }
         }
     }
     Ok(())
@@ -2246,7 +2389,7 @@ fn validate_files(p: &ProgramBlock) -> Result<(), RowError> {
                 format!("a second file is named \"{}\"", f.name),
             ));
         }
-        check_placeholders(&f.body, &format!("decoder.files[{i}].body"), &p.files)?;
+        check_placeholders(&f.body, &format!("decoder.files[{i}].body"), p)?;
         if p.input.via != InputVia::Fifo && placeholders(&f.body).contains(&"$fifo") {
             return Err(RowError::new(
                 format!("decoder.files[{i}].body"),
@@ -2372,9 +2515,19 @@ pub fn program_pieces(text: &str) -> Vec<Piece<'_>> {
                 "file.".len() + name.len()
             }
             None => rest
-                .bytes()
-                .take_while(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'_')
-                .count(),
+                .strip_prefix("opt.")
+                .map(|name| {
+                    let chars = name
+                        .bytes()
+                        .take_while(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'_')
+                        .count();
+                    "opt.".len() + chars
+                })
+                .unwrap_or_else(|| {
+                    rest.bytes()
+                        .take_while(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'_')
+                        .count()
+                }),
         };
         out.push(Piece::Token(&text[i..i + 1 + len]));
         i += 1 + len;

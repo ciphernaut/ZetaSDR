@@ -180,6 +180,7 @@ async fn python_plugin_runs_in_a_job_via_graph_put() {
 
     let OpResult::Job(job) = node
         .apply(Op::JobStart {
+            options: Default::default(),
             kind: JobKind::Passthrough,
             source: SourceId("file0".into()),
             center_hz: Hz(100_000_000),

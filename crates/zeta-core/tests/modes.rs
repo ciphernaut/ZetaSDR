@@ -6,8 +6,8 @@ use std::path::Path;
 use zeta_core::graph::NodeId;
 use zeta_core::modes::{
     Access, Container, Decoder, DecoderKind, Family, Identity, InputStream, ModeId, ModeRegistry,
-    ModeState, ModeStateChange, ModesReloaded, Role, SERVED_BY_HANDLERS, SubjectWaterfall, parse,
-    policy::HandlerPolicy, template, validate,
+    ModeState, ModeStateChange, ModesReloaded, ProgramOption, Role, SERVED_BY_HANDLERS,
+    SubjectWaterfall, parse, policy::HandlerPolicy, template, validate,
 };
 use zeta_core::node::{Node, NodeConfig};
 use zeta_core::ops::{ModeDetail, ModeInfo, Op, OpError, OpResult};
@@ -1216,6 +1216,7 @@ async fn job_start_refuses_an_unavailable_graph_row() {
     .unwrap();
     let e = node
         .apply(Op::JobStart {
+            options: Default::default(),
             kind: zeta_core::ops::JobKind::PocsagDecode,
             source: zeta_core::types::SourceId("src".into()),
             center_hz: Hz(153_350_000),
@@ -4473,5 +4474,223 @@ fn the_embedded_ais_catcher_handler_serves_ais() {
         [
             "-c", "X", "?", "-r", "CF32", ".", "-s", "$rate_hz", "-o", "5"
         ]
+    );
+}
+
+/// A program block declares the options a `job start` may set (plan 56, task 6): a
+/// closed list of strings (`values`, its `default` one of them, each value a plain
+/// word), or a number range (`min`..=`max`, its `default` within). An argument or a
+/// file body names one as `$opt.<name>`.
+#[test]
+fn a_program_block_declares_options_of_both_forms() {
+    adsb_program(|d| {
+        d["options"] = serde_json::json!({
+            "gain": {"default": "mid", "values": ["low", "mid", "high"]},
+            "capture_s": {"default": 30, "min": 1, "max": 600}
+        });
+        d["args"] = serde_json::json!([
+            "--gain",
+            "$opt.gain",
+            "--for",
+            "$opt.capture_s",
+            "--pcap",
+            "$packet_port"
+        ]);
+    })
+    .unwrap();
+    let mut v: serde_json::Value =
+        serde_json::from_str(include_str!("../../../modes/adsb_decode.json")).unwrap();
+    v["decoder"]["options"] = serde_json::json!({
+        "gain": {"default": "mid", "values": ["low", "mid", "high"]},
+        "capture_s": {"default": 30, "min": 1, "max": 600}
+    });
+    let row = parse(&v.to_string()).unwrap();
+    let Some(Decoder::Program(block)) = row.decoder else {
+        panic!("a program row")
+    };
+    assert_eq!(block.options.len(), 2);
+    assert_eq!(
+        block.options["gain"],
+        zeta_core::modes::ProgramOption {
+            default: serde_json::json!("mid"),
+            values: Some(vec!["low".into(), "mid".into(), "high".into()]),
+            min: None,
+            max: None,
+        }
+    );
+    assert_eq!(block.options["capture_s"].default, serde_json::json!(30));
+    assert_eq!(
+        (
+            block.options["capture_s"].min,
+            block.options["capture_s"].max
+        ),
+        (Some(1.0), Some(600.0))
+    );
+}
+
+/// A default outside its own values, or outside its range, is refused at validation.
+#[test]
+fn an_option_default_outside_what_it_may_take_is_refused() {
+    for (option, how) in [
+        (
+            serde_json::json!({"default": "huge", "values": ["low", "mid", "high"]}),
+            "its own values",
+        ),
+        (
+            serde_json::json!({"default": 0, "min": 1, "max": 600}),
+            "1..=600",
+        ),
+        (
+            serde_json::json!({"default": 601, "min": 1, "max": 600}),
+            "1..=600",
+        ),
+    ] {
+        let e = adsb_program(|d| d["options"] = serde_json::json!({"gain": option})).unwrap_err();
+        assert_eq!(e.field, "decoder.options.gain", "{}", e.error);
+        assert!(e.error.contains(how), "{}", e.error);
+    }
+}
+
+/// An option is one form or the other: a list that also gives a range, or neither, is
+/// refused, as is an empty list.
+#[test]
+fn an_option_is_a_list_or_a_range_not_both_or_neither() {
+    for option in [
+        serde_json::json!({"default": "mid", "values": ["mid"], "min": 1, "max": 2}),
+        serde_json::json!({"default": "mid", "min": 1, "max": 2}),
+        serde_json::json!({"default": "mid", "values": []}),
+        serde_json::json!({"default": "mid", "values": ["mid"], "max": 2}),
+        serde_json::json!({"default": 1, "values": ["mid"]}),
+    ] {
+        let e = adsb_program(|d| d["options"] = serde_json::json!({"gain": option})).unwrap_err();
+        assert_eq!(e.field, "decoder.options.gain", "{option}: {}", e.error);
+    }
+    // A list's default is a string, a range's a number.
+    let e = adsb_program(|d| {
+        d["options"] = serde_json::json!({"gain": {"default": 3, "values": ["low", "mid"]}})
+    })
+    .unwrap_err();
+    assert_eq!(e.field, "decoder.options.gain", "{}", e.error);
+}
+
+/// An option name is `^[a-z][a-z0-9_]*$`, and a string value is limited to plain
+/// word characters: no free text reaches an argument or a file.
+#[test]
+fn an_option_name_and_its_string_values_are_checked() {
+    for name in ["Gain", "gain-db", "2gain", "sp ace", ""] {
+        let e = adsb_program(|d| {
+            d["options"] = serde_json::json!({name: {"default": "mid", "values": ["mid"]}})
+        })
+        .unwrap_err();
+        assert_eq!(e.field, "decoder.options", "{name:?}: {}", e.error);
+        assert!(e.error.contains(name) || name.is_empty(), "{}", e.error);
+    }
+    for value in [
+        "plain words",
+        "semi;colon",
+        "back\\slash",
+        "quo'te",
+        "new\nline",
+    ] {
+        let e = adsb_program(|d| {
+            d["options"] = serde_json::json!({"gain": {"default": "mid", "values": ["low", value]}})
+        })
+        .unwrap_err();
+        assert_eq!(
+            e.field, "decoder.options.gain.values[1]",
+            "{value:?}: {}",
+            e.error
+        );
+    }
+}
+
+/// A `$opt.<name>` in an argument or a file body names a declared option; one that is
+/// not declared is refused as an unknown placeholder.
+#[test]
+fn a_dollar_opt_names_a_declared_option() {
+    let e = adsb_program(|d| {
+        d["options"] = serde_json::json!({"gain": {"default": "mid", "values": ["mid"]}});
+        d["args"] = serde_json::json!(["--gain", "$opt.gain", "--nope", "$opt.nope"]);
+    })
+    .unwrap_err();
+    assert_eq!(e.field, "decoder.args[3]", "{}", e.error);
+    assert!(e.error.contains("$opt.nope"), "{}", e.error);
+    let e = adsb_program(|d| {
+        d["files"] = serde_json::json!([{"name": "conf", "body": "gain $opt.gain\n"}]);
+    })
+    .unwrap_err();
+    assert_eq!(e.field, "decoder.files[0].body", "{}", e.error);
+    assert!(e.error.contains("$opt.gain"), "{}", e.error);
+    // With the option declared the body takes it.
+    adsb_program(|d| {
+        d["options"] = serde_json::json!({"gain": {"default": "mid", "values": ["mid"]}});
+        d["files"] = serde_json::json!([{"name": "conf", "body": "gain $opt.gain\n"}]);
+    })
+    .unwrap();
+}
+
+/// `modes_show` lists each handler's options: the row's own program block's (`builtin`),
+/// and each handler file entry's, as `ModeHandlerInfo.options`.
+#[tokio::test]
+async fn modes_show_lists_each_handlers_options() {
+    let dir = tempfile::tempdir().unwrap();
+    // The row's own decoder declares a list option; alt's entry a range one.
+    let modes = events_only_adsb(dir.path());
+    let row_path = modes.join("adsb_decode.json");
+    let mut row: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&row_path).unwrap()).unwrap();
+    row["decoder"]["options"] = serde_json::json!({
+        "gain": {"default": "mid", "values": ["low", "mid", "high"]}
+    });
+    row["decoder"]["args"] = serde_json::json!(["--gain", "$opt.gain"]);
+    std::fs::write(&row_path, row.to_string()).unwrap();
+    let handlers = dir.path().join("handlers");
+    std::fs::create_dir_all(&handlers).unwrap();
+    let alt = adsb_handler_file("alt", |f| {
+        let e = &mut f["modes"]["adsb_decode"];
+        e["options"] = serde_json::json!({"capture_s": {"default": 30, "min": 1, "max": 600}});
+        e["args"] = serde_json::json!(["--for", "$opt.capture_s"]);
+        with_pcap_port(e);
+    });
+    std::fs::write(handlers.join("alt.json"), alt).unwrap();
+    let node = Node::open(
+        NodeConfig {
+            handlers_dir: Some(handlers),
+            modes_dir: Some(modes.clone()),
+            ..cfg(dir.path(), &modes)
+        },
+        stages(),
+        vec![],
+    )
+    .await
+    .unwrap();
+    let s = shown(&node, "adsb_decode").await;
+    let own = s.handlers.iter().find(|h| h.id == "dump1090").expect("own");
+    assert_eq!(
+        own.options,
+        [(
+            "gain".to_string(),
+            ProgramOption {
+                default: serde_json::json!("mid"),
+                values: Some(vec!["low".into(), "mid".into(), "high".into()]),
+                min: None,
+                max: None,
+            }
+        )]
+        .into()
+    );
+    let alt = s.handlers.iter().find(|h| h.id == "alt").expect("alt");
+    assert_eq!(
+        alt.options,
+        [(
+            "capture_s".to_string(),
+            ProgramOption {
+                default: serde_json::json!(30),
+                values: None,
+                min: Some(1.0),
+                max: Some(600.0),
+            }
+        )]
+        .into()
     );
 }

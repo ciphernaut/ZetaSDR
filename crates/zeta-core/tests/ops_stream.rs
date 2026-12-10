@@ -546,6 +546,7 @@ fn op_name_matches_the_serialised_tag() {
             widen: false,
         },
         Op::JobStart {
+            options: Default::default(),
             kind: JobKind::Spectrum,
             source: SourceId("s".into()),
             center_hz: Hz(1),
@@ -647,6 +648,7 @@ async fn read_only_ops_are_logged_without_their_result() {
     node.apply(Op::ThemesList {}).await.unwrap();
     let id = match node
         .apply(Op::JobStart {
+            options: Default::default(),
             kind: zeta_core::ops::JobKind::Passthrough,
             source: SourceId("file0".into()),
             center_hz: zeta_core::types::Hz(100_000_000),
@@ -711,6 +713,7 @@ async fn read_only_ops_are_logged_without_their_result() {
 
 fn job_start(kind: JobKind, bandwidth_hz: u64) -> Op {
     Op::JobStart {
+        options: Default::default(),
         kind,
         source: SourceId("file0".into()),
         center_hz: Hz(100_000_000),

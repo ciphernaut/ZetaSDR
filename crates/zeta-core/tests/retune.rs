@@ -178,6 +178,7 @@ async fn open(dir: &Path) -> (Node, Arc<Radio>) {
 
 async fn start_as(node: &Node, kind: JobKind, band: Tuning, elastic: bool) -> JobId {
     let op = Op::JobStart {
+        options: Default::default(),
         kind,
         source: SourceId(RADIO.into()),
         center_hz: band.center_hz,
@@ -888,6 +889,7 @@ async fn replace_and_graph_put_of_a_job_a_controller_owns_are_refused() {
     let (node, _radio) = open(dir.path()).await;
     let by = format!("job {} is run by spectrum {}", child.0, owner.0);
     let op = Op::JobStart {
+        options: Default::default(),
         kind: JobKind::FmDemod,
         source: SourceId(RADIO.into()),
         center_hz: Hz(100_300_000),

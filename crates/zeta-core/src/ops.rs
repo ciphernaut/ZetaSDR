@@ -21,7 +21,8 @@ use crate::lease::{Decision, LeaseError};
 use crate::modes::policy::{HandlerPolicy, Passed};
 use crate::modes::{
     Access, Band as ModeBand, Content, DEMOD_KINDS, Decoder, DecoderKind, Family, LoadedMode,
-    ModeId, ModeRegistry, ModeRow, ModeState, Rides, Role, Subject, is_mode_id, template,
+    ModeId, ModeRegistry, ModeRow, ModeState, ProgramOption, Rides, Role, Subject, is_mode_id,
+    template,
 };
 use crate::node::{AfterGate, Node, NodeError, StartHandler};
 use crate::port::{GainInfo, Input, InputInfo, Port, PortError, PortStats, Tuning, WorkerInfo};
@@ -384,6 +385,12 @@ pub enum Op {
         /// handlers`).
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         needs: Vec<StreamKind>,
+        /// Options a program row's `decoder.options` declares, resolved against the
+        /// handler the start runs: what the row's program is run with (an argument or a
+        /// file body takes `$opt.<name>`), defaults for the ones left out. `{}` (or
+        /// left out) for none; a kind whose chosen handler declares none is refused one.
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        options: BTreeMap<String, serde_json::Value>,
         /// Send to: start another handler of a running decoder's mode on its band, beside
         /// it, disturbing nothing. `null`, or left out, for an ordinary start. The start
         /// must match the named job, else it is refused:
@@ -2261,17 +2268,17 @@ fn require_packets(schema: &mut schemars::Schema) {
     }
 }
 
-/// `job_start`'s `handler`, `needs` and `beside`, required last in its schema.
-const HANDLER_FIELDS: [&str; 3] = ["handler", "needs", "beside"];
+/// `job_start`'s `handler`, `needs`, `options` and `beside`, required last in its schema.
+const HANDLER_FIELDS: [&str; 4] = ["handler", "needs", "options", "beside"];
 /// `job_start`'s `choose`, required after the handler fields.
 const CHOOSE_FIELD: &str = "choose";
 
 /// `job_start` requires its look, `dwell_ms`, `average`, `bits`, `method` and
 /// `bin_hz`, then `audio_policy`, `speech_level` and `dwell_scale`, after `sideband` (the field order
 /// agents read), and like `deviation_hz` shows no default for them; they still default
-/// to `null` when a request from before them leaves them out. So too `handler`, `needs`
-/// and `beside`, after `replace` (`null`, `[]` and `null` when left out), then `choose`
-/// (`null` when left out).
+/// to `null` when a request from before them leaves them out. So too `handler`, `needs`,
+/// `options` and `beside`, after `replace` (`null`, `[]`, `{}` and `null` when left
+/// out), then `choose` (`null` when left out).
 fn require_the_look(schema: &mut schemars::Schema) {
     const LOOK: [&str; 8] = [
         "dwell_ms",
@@ -3035,6 +3042,14 @@ impl JobKind {
                 {
                     p.insert(key.into(), v.clone());
                 }
+            }
+            // The job's resolved `options` are the job's, not the row's: they are
+            // given to the `external_decode` node's params at the start and ride
+            // every re-expansion of the graph.
+            if n.kind == "external_decode"
+                && let (Some(v), Some(p)) = (old.params.get("options"), n.params.as_object_mut())
+            {
+                p.insert("options".into(), v.clone());
             }
         }
         Ok(g)
@@ -4524,6 +4539,10 @@ pub struct ModeHandlerInfo {
     /// name; `[]` for the row's own handler and an entry with none.
     #[serde(default)]
     pub extra: Vec<String>,
+    /// The options a `job_start` on the handler may set, with what each allows; `{}` for
+    /// none (an in-process handler, a program block without them).
+    #[serde(default)]
+    pub options: BTreeMap<String, crate::modes::ProgramOption>,
 }
 
 impl ModeHandlerInfo {
@@ -4557,6 +4576,10 @@ impl ModeHandlerInfo {
                         .map(|e| e.extra.keys().cloned().collect())
                         .unwrap_or_default(),
                 },
+                options: modes
+                    .program_block(mode, &h.id)
+                    .map(|b| b.options)
+                    .unwrap_or_default(),
             })
             .collect()
     }
@@ -5335,8 +5358,11 @@ pub enum OpError {
         message: String,
     },
     /// A start matches the running job `job`. A rigid start matches when the source, the
-    /// job kind, the band, `deviation_hz`, `sideband` and the handler are the same.
-    /// Another handler on the same band is another job, and can start. A `beside` start
+    /// job kind, the band, `deviation_hz`, `sideband`, the handler and the resolved
+    /// options are the same. Another handler on the same band is another job, and can
+    /// start; so is a start that differs only in a resolved option. The lease decides
+    /// whether both fit, as for two handlers on one band; a start that names the
+    /// default explicitly duplicates one that named nothing. A `beside` start
     /// matches when a member of the group already runs its handler. A replay matches when
     /// the same capture set already replays with the same mode and handler.
     ///
@@ -5759,6 +5785,7 @@ async fn reconcile_rate(
     tuning: Tuning,
     start_params: (Option<Hz>, Option<Sideband>),
     opts: StartOpts<Option<&str>>,
+    options: &BTreeMap<String, serde_json::Value>,
     mut expected: Hz,
 ) -> Result<(), OpError> {
     if !kind.channelised() {
@@ -5796,7 +5823,10 @@ async fn reconcile_rate(
             opts,
             &node.modes(),
         ) {
-            Ok(g) => g,
+            Ok(mut g) => {
+                inject_options(&mut g, options);
+                g
+            }
             Err(e) => {
                 let _ = node.job_stop(id).await;
                 return Err(e);
@@ -5808,6 +5838,97 @@ async fn reconcile_rate(
         expected = leased.bandwidth_hz;
     }
     Ok(())
+}
+
+/// `job_start`'s check of `options`: resolved against the one handler the start runs
+/// (the row's own or the chosen one) before anything is stopped, tuned or leased.
+/// Every option the start names must be one the row's program block declares, and its
+/// value one the block allows (naming the option and what is allowed); a start of a
+/// kind whose chosen handler declares none (a built-in kind, an in-process row, a
+/// handler file's program block without `options`) names no option. The answer fills
+/// in every declared option's default, so two starts of the same row see the same map.
+pub(crate) fn check_options(
+    kind: &JobKind,
+    handler: Option<&str>,
+    modes: &ModeRegistry,
+    asked: &BTreeMap<String, serde_json::Value>,
+) -> Result<BTreeMap<String, serde_json::Value>, OpError> {
+    // A start of a kind with no mode row (a built-in kind, an elastic kind) names no
+    // option; an in-process row's own handler (a row with no program of its own) is the
+    // stand-in (`mode_handler` refuses it as not ready).
+    let row = kind.mode_row(modes)?;
+    let block = row.and_then(|row| mode_handler(modes, row, handler).ok().and_then(|(_, b)| b));
+    let Some(block) = block else {
+        if asked.is_empty() {
+            return Ok(BTreeMap::new());
+        }
+        return Err(other(format!(
+            "{} runs no program that declares options ({} has none)",
+            kind.name(),
+            kind.name()
+        )));
+    };
+    resolve_options(kind, row, &block.options, asked)
+}
+
+/// The options `block` declares resolved against `asked`: every declared option's
+/// default, with each asked option's value checked (one of its `values`, or within its
+/// range) in its place. The resolved map is what a `job_start` carries into its job
+/// (and what a duplicate start compares against).
+pub(crate) fn resolve_options(
+    kind: &JobKind,
+    row: Option<&ModeRow>,
+    block: &BTreeMap<String, ProgramOption>,
+    asked: &BTreeMap<String, serde_json::Value>,
+) -> Result<BTreeMap<String, serde_json::Value>, OpError> {
+    let mode = row
+        .map(|r| r.id.0.clone())
+        .unwrap_or_else(|| kind.name().to_string());
+    for name in asked.keys() {
+        if !block.contains_key(name) {
+            return Err(OpError::Unknown {
+                field: format!("options.{name}"),
+                value: name.clone(),
+                known: block.keys().cloned().collect(),
+            });
+        }
+    }
+    let mut resolved = BTreeMap::new();
+    for (name, o) in block {
+        let v = match asked.get(name) {
+            Some(v) if !o.takes(v) => {
+                return Err(other(format!(
+                    "{mode} option {name} takes {} ({v} given)",
+                    o.allowed()
+                )));
+            }
+            Some(v) => v,
+            None => &o.default,
+        };
+        resolved.insert(name.clone(), v.clone());
+    }
+    Ok(resolved)
+}
+
+/// The options a start of `kind` runs with, resolved against its handler's program
+/// block's declarations (`None`: the row's own): the block's defaults. For the
+/// duplicate checks of starts whose options the start has not resolved (a plan's or a
+/// set's channel); a start that names options resolves them with [`check_options`].
+pub(crate) fn default_options(
+    kind: &JobKind,
+    handler: Option<&str>,
+    modes: &ModeRegistry,
+) -> BTreeMap<String, serde_json::Value> {
+    let row = kind.mode_row(modes).ok().flatten();
+    let block = row
+        .as_ref()
+        .and_then(|row| mode_handler(modes, row, handler).ok().and_then(|(_, b)| b));
+    match (row.as_ref(), block) {
+        (Some(row), Some(block)) => {
+            resolve_options(kind, Some(row), &block.options, &BTreeMap::new()).unwrap_or_default()
+        }
+        _ => BTreeMap::new(),
+    }
 }
 
 /// `job_start`'s checks of `sideband` (only `ssb_demod` takes one) and `deviation_hz`
@@ -6742,6 +6863,7 @@ pub(crate) async fn apply(node: &Node, op: Op, transport: &str) -> Result<OpResu
             replace,
             handler,
             needs,
+            options,
             beside,
             choose,
         } => {
@@ -6922,6 +7044,15 @@ pub(crate) async fn apply(node: &Node, op: Op, transport: &str) -> Result<OpResu
                     return Err(e);
                 }
             };
+            // The options the start resolved against its handler, refused before any
+            // holder is stopped and anything is tuned or leased.
+            let options = match check_options(&kind, resolved.as_deref(), &modes, &options) {
+                Ok(o) => o,
+                Err(e) => {
+                    drop(guard);
+                    return Err(e);
+                }
+            };
             // Then the job and the band beside it, and a handler its group runs; the
             // ordinary duplicate check below still names a job outside the group.
             let sibling = match beside.as_ref().map(|b| {
@@ -6947,6 +7078,7 @@ pub(crate) async fn apply(node: &Node, op: Op, transport: &str) -> Result<OpResu
                         tuning,
                         (deviation.map(|d| d.0), sideband),
                         resolved.as_deref(),
+                        &options,
                     )
                     .filter(|j| !replace.contains(j))
             {
@@ -7033,6 +7165,7 @@ pub(crate) async fn apply(node: &Node, op: Op, transport: &str) -> Result<OpResu
                                     handler: resolved.clone(),
                                     named: handler.is_some(),
                                     needs: needs.clone(),
+                                    options: options.clone(),
                                     group: sibling.as_ref().map(|s| s.group.clone()),
                                 },
                             },
@@ -7091,6 +7224,7 @@ pub(crate) async fn apply(node: &Node, op: Op, transport: &str) -> Result<OpResu
                     speech_level,
                     handler: resolved.as_deref(),
                 },
+                &options,
                 granted.bandwidth_hz,
             )
             .await?;
@@ -7988,6 +8122,7 @@ pub(crate) fn plan_existing(
                 band,
                 (pc.deviation.map(|d| d.0), pc.sideband),
                 pc.handler.as_deref(),
+                &default_options(&pc.kind, pc.handler.as_deref(), &node.modes()),
                 !pc.deviation_from_plan,
             )
             .filter(|j| !replace.contains(j));
@@ -9070,6 +9205,7 @@ async fn set_start(
                         *tuning,
                         (deviation.map(|d| d.0), *sideband),
                         handler.as_deref(),
+                        &default_options(kind, handler.as_deref(), &node.modes()),
                     )
                     .filter(|j| !replace.contains(j));
                 if *kind == JobKind::Watch
@@ -9815,6 +9951,22 @@ pub(crate) fn mode_handler(
         false => modes.program_block(mode, &h.id),
     };
     Ok((h, block))
+}
+
+/// The graph's `external_decode` node given the start's resolved `options`, so the
+/// stage runs the row's program with them. Called at every expansion the start makes
+/// ([`reconcile_rate`] re-expands under the same lease), never for a graph with none.
+pub(crate) fn inject_options(graph: &mut Graph, options: &BTreeMap<String, serde_json::Value>) {
+    if options.is_empty() {
+        return;
+    }
+    for n in graph
+        .nodes
+        .iter_mut()
+        .filter(|n| n.kind == "external_decode")
+    {
+        n.params["options"] = serde_json::to_value(options).unwrap_or_default();
+    }
 }
 
 /// The handler a capture of a job records: its record's, else (a record from before

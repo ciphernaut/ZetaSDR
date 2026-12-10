@@ -348,12 +348,13 @@ For the wide view, send `policy: widest`; on the CLI, `--policy widest`.
 - replace: array; ids from `job list` (strings), `[]` for none
 - handler: string or null; a mode row's kind only: a handler id of the mode (`modes list`'s `handlers[].id`); `null` for the handler policy's choice
 - needs: array; a mode row's kind only: the stream kinds the job must output, among `event`, `packet` and `audio`. `[]` unless the request asks for packets or audio; `["packet"]` for a job to capture
+- options: object; a program row's kind only: the row's or the chosen handler's `options`, each with its default; `{}` leaves each at its default
 - beside: string or null; a running job of a mode row (`job_list`), to start a sibling on its band by another `handler` (required). `kind`, `source`, `center_hz` and `bandwidth_hz` must equal that job's; `null` for an ordinary start
 - choose: object or null; `choose` only: `{up_to, surface, start, transient}`; `null` for any other kind, and for a `choose` asking its surface's default
 
-JSON: `{"op":"job_start","kind":"passthrough","source":"<id>","center_hz":144800000,"bandwidth_hz":12500,"deviation_hz":null,"sideband":null,"dwell_ms":null,"average":null,"bits":null,"method":null,"bin_hz":null,"audio_policy":null,"speech_level":null,"dwell_scale":null,"elastic":false,"replace":[],"handler":null,"needs":[],"beside":null,"choose":null}`
+JSON: `{"op":"job_start","kind":"passthrough","source":"<id>","center_hz":144800000,"bandwidth_hz":12500,"deviation_hz":null,"sideband":null,"dwell_ms":null,"average":null,"bits":null,"method":null,"bin_hz":null,"audio_policy":null,"speech_level":null,"dwell_scale":null,"elastic":false,"replace":[],"handler":null,"needs":[],"options":{},"beside":null,"choose":null}`
 
-CLI: `zeta job start --kind passthrough --source <id> --center-hz 144800000 --bandwidth-hz 12500`
+CLI: `zeta job start --kind passthrough --source <id> --center-hz 144800000 --bandwidth-hz 12500 --options {}`
 
 #### Voice demodulators
 
@@ -623,7 +624,7 @@ The job can end with a features-only signature proposed from its captures (confi
 
 `replace` names job ids that hold the source and can be stopped to make room. They are stopped under the source's gate right before the request, so nothing can take the radio in between. A `conflict` lists the holders. Name them in `replace` only when the request names those jobs or the run allows it. Otherwise report the conflict and its holders: the operator decides. The page's elastic job is never a holder.
 
-An identical rigid start on a running job is refused as `duplicate`, naming that job. Identical means the same source, kind, band, `deviation_hz`, `sideband` and handler. Use it. Stop it, or name it in `replace`, only when the request names it or the run allows it. The same mode on the band with another handler is another job.
+An identical rigid start on a running job is refused as `duplicate`, naming that job. Identical means the same source, kind, band, `deviation_hz`, `sideband`, handler and resolved `options`. Use it. Stop it, or name it in `replace`, only when the request names it or the run allows it. The same mode on the band with another handler is another job.
 
 #### Voices and speech level
 
@@ -653,6 +654,14 @@ Name a handler only when the operator asks for it, or when two jobs must differ.
 `needs` is what the request requires, never a copy of a handler's or the mode's `outputs`. Leave it `[]` unless the request asks for packets or audio. `["packet"]` asks for a job to capture; `["audio"]` for one to hear or transcribe. The policy passes over a handler without them before it reads any ranking. A named handler lacking a needed output is refused as `<mode>: handler <id> outputs no <kind>`.
 
 Once the job runs, read which handler it runs from its record's `handler`; `handler_named` says whether it was asked for. Read what it outputs from that handler's `outputs`, never the mode's. Its events carry `handler`. A packet file of it records `handler` in its `packets_list` entry, and in each packet's comment (`handler=<id>`). On the CLI, `--handler ID` and `--needs packet[,audio]`.
+
+#### Options
+
+A program row, or a handler file's entry, declares what a start of it can set. Each option is a lower-case name with its `default` and either a closed list of `values` or a `min` and `max` range. `modes_list` and `modes_show` list each handler's `options`.
+
+`job_start`'s `options` gives them by name. The value is one of the option's `values`, or a number within its range. An option left out takes its default. The resolved values reach the program as `$opt.<name>` in its `args` or a file body, nowhere else.
+
+A start of a kind whose chosen handler declares none is refused an option, naming it. So is an unknown name, or a value the option does not take, before any lease is held. The job's record keeps the resolved `options`, and they are part of its identity. The same start with another value is a second job, and the lease decides whether both fit. On the CLI, `--option name=value`, repeatable. A value that is a number reads as one.
 
 #### Beside
 
@@ -1643,7 +1652,8 @@ A row listing `audio` in `outputs` gets play and Transcribe on the page, and `jo
 - `id`: what `job_start`'s `handler` and `handler_policy_set` take;
 - `name`, `in_process`, `outputs`, `state` with `reason`, `missing`, `program` and `file`;
 - `checked`: for a handler file's handler, from `zeta modes check --handler <id>`;
-- `extra`: the event fields that handler adds beside the row's.
+- `extra`: the event fields that handler adds beside the row's;
+- `options`: the options a `job_start` on the handler can set, each with its default (below). `{}` when it declares none.
 
 With more than one handler, the mode's own fields summarise them:
 - `state` is `ready` when any handler is.
@@ -1802,7 +1812,8 @@ The answer's `row` is the full row:
 |---|---|
 | `band` | As in `modes_list`. |
 | `decoder` | The decoder graph or program block. An audio program row adds its `demod` and `input.container`. `null` for a row with no decoder of its own, whose handler files' entries decode it. |
-| `decoder.args` | Placeholders: `$port`; `$rate_hz`; `$center_hz`; `$center_khz`, the centre in kHz, an integer when it divides, else up to three decimals; `$fifo`; `$packet_port`, the port of a `packets` block's `tcp` output; `$bandwidth_hz`, the job's band width in Hz, a whole number. |
+| `decoder.args` | Placeholders: `$port`; `$rate_hz`; `$center_hz`; `$center_khz`, the centre in kHz, an integer when it divides, else up to three decimals; `$fifo`; `$packet_port`, the port of a `packets` block's `tcp` output; `$bandwidth_hz`, the job's band width in Hz, a whole number; `$opt.<name>`, the option of that name (`options`, below). |
+| `decoder.options` | The options a `job_start` of the row can set, read as `$opt.<name>`. `{}` for none. |
 | `decoder.output.fields` | Each event field <- the JSON pointer(s) into the program's JSON line it is read from. Unmapped rows emit the line as is. |
 | event schema, `summary` | The `summary` template: `{field:.N}` and `{field:+.N}` format numbers. |
 | `identify` | The identify rule. |
@@ -2227,6 +2238,7 @@ A graph node's `kind` names one of these. Its `params` must match the listed fie
 - inputs: iq, audio
 - outputs: event, packet, ts
 - params.mode: string
+- params.options: object (optional, default {})
 
 ### fft
 

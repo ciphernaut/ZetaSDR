@@ -105,6 +105,7 @@ fn nbfm(graph: &Graph) -> serde_json::Value {
 /// Start a `kind` job on `speech` at [`tuning`].
 async fn start(node: &Node, kind: JobKind) -> JobId {
     let op = Op::JobStart {
+        options: Default::default(),
         kind,
         source: SourceId("speech".into()),
         center_hz: Hz(CENTER_HZ),
@@ -170,6 +171,7 @@ async fn resume_reexpands_a_builtin_graph_for_the_actual_rate() {
         stream: None,
         sinks: Vec::new(),
         handler: None,
+        options: Default::default(),
         handler_named: false,
         needs: Vec::new(),
         group: None,
@@ -400,6 +402,7 @@ async fn resume_fills_in_the_squelch_params_of_a_pre_squelch_record() {
             stream: None,
             sinks: Vec::new(),
             handler: None,
+            options: Default::default(),
             handler_named: false,
             needs: Vec::new(),
             group: None,
@@ -592,6 +595,7 @@ fn write_plan12_ch59(dir: &Path, rate_hz: u64) -> JobId {
         stream: None,
         sinks: Vec::new(),
         handler: None,
+        options: Default::default(),
         handler_named: false,
         needs: Vec::new(),
         group: None,
@@ -709,6 +713,7 @@ fn write_old_adsb(dir: &Path, operator_graph: bool) -> JobId {
         stream: None,
         sinks: Vec::new(),
         handler: None,
+        options: Default::default(),
         handler_named: false,
         needs: Vec::new(),
         group: None,

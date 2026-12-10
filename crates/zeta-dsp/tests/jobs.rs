@@ -74,6 +74,7 @@ async fn fm_demod_job_produces_audio_with_tone() {
 
     let OpResult::Job(id) = node
         .apply(Op::JobStart {
+            options: Default::default(),
             kind: JobKind::FmDemod,
             source: SourceId("file0".into()),
             center_hz: Hz(100_005_000),
@@ -197,6 +198,7 @@ async fn aprs_decode_job_decodes_fixture_packet() {
     let started = tokio::time::Instant::now();
     let OpResult::Job(id) = node
         .apply(Op::JobStart {
+            options: Default::default(),
             kind: JobKind::AprsDecode,
             source: SourceId("file0".into()),
             center_hz: Hz(CENTER),
@@ -306,6 +308,7 @@ async fn node_over(
 async fn start(node: &Node, kind: JobKind, center_hz: u64, bandwidth_hz: u64) -> JobId {
     let OpResult::Job(id) = node
         .apply(Op::JobStart {
+            options: Default::default(),
             kind,
             source: SourceId("file0".into()),
             center_hz: Hz(center_hz),

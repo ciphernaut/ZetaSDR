@@ -220,6 +220,7 @@ const RADIO: &str = "radio0";
 
 fn start_on(source: &str, kind: JobKind, t: Tuning, elastic: bool, replace: &[&JobId]) -> Op {
     Op::JobStart {
+        options: Default::default(),
         kind,
         source: SourceId(source.into()),
         center_hz: t.center_hz,
@@ -791,6 +792,7 @@ async fn a_different_deviation_is_not_a_duplicate() {
     let node = Node::open(cfg(dir.path()), reg, ports).await.unwrap();
     let b = band(100_000_000, 200_000);
     let fm = |dev: Option<u64>| Op::JobStart {
+        options: Default::default(),
         kind: JobKind::FmDemod,
         source: SourceId(RADIO.into()),
         center_hz: b.center_hz,

@@ -179,6 +179,7 @@ fn state(node: &Node, id: &JobId) -> JobState {
 
 async fn start(node: &Node, kind: JobKind) -> JobId {
     let op = Op::JobStart {
+        options: Default::default(),
         kind,
         source: rx(),
         center_hz: Hz(CENTER_HZ),

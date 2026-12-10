@@ -133,6 +133,7 @@ fn band(center_hz: u64, bandwidth_hz: u64) -> Tuning {
 
 fn start(t: Tuning, replace: &[&JobId]) -> Op {
     Op::JobStart {
+        options: Default::default(),
         kind: JobKind::Passthrough,
         source: SourceId(RADIO.into()),
         center_hz: t.center_hz,

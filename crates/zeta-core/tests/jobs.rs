@@ -1831,3 +1831,272 @@ async fn nothing_starts_a_row_with_no_decoder_and_no_handler() {
         node.job_list()
     );
 }
+
+// Plan 56, task 6: a program row's options — resolution and identity.
+
+/// The mode id of the options row below.
+const OPT_MODE: &str = "opts_decode";
+
+/// The row of the options tests: `fake_lines` (zeta-ext's) run with `--gain $opt.gain
+/// --limit $opt.limit`, an option of each form, its own events on stdout.
+fn options_row(gain: &str, limit: u64) -> serde_json::Value {
+    serde_json::json!({
+        "id": OPT_MODE,
+        "name": "opts_decode options row",
+        "family": "general",
+        "band": {"bandwidth_hz": 12_500, "centers_hz": [], "min_hz": null},
+        "modulation": [],
+        "label": "OPTS",
+        "protocol": "opts",
+        "decoder": {
+            "kind": "program",
+            "programs": [
+                Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("../zeta-ext/tests/fake_lines")
+                    .display()
+                    .to_string()
+            ],
+            "args": ["--gain", "$opt.gain", "--limit", "$opt.limit"],
+            "input": {"stream": "iq", "format": "cs16", "rate_hz": 48_000, "via": "stdin"},
+            "output": {"via": "stdout", "port": null, "parser": "json_lines"},
+            "install": {"debian": "fake-dec", "url": "https://example.org/fake-dec"},
+            "options": {
+                "gain": {"default": gain, "values": ["low", "mid", "high"]},
+                "limit": {"default": limit, "min": 1, "max": 10}
+            }
+        },
+        "event": {"schema": {"type": "object", "properties": {}}, "summary": "line"},
+        "identify": {"proof": "event", "min_events": 1, "dwell_ms": 1000, "min_span_ms": 1000,
+            "quick": null},
+        "catalogue": []
+    })
+}
+
+/// A node on the tone source over a modes directory holding `row`, its program rows run
+/// by the real `external_decode` (zeta-ext's), not the stand-in.
+async fn options_node(dir: &Path, row: serde_json::Value) -> Node {
+    let modes = dir.join("modes");
+    std::fs::create_dir_all(&modes).unwrap();
+    std::fs::write(modes.join(format!("{OPT_MODE}.json")), row.to_string()).unwrap();
+    let (src, port) = source(dir);
+    let handle = zeta_ext::ModesHandle::default();
+    let mut stages = StageRegistry::new();
+    zeta_dsp::register_all(&mut stages);
+    stages.register(Arc::new(
+        zeta_ext::ExternalDecodeStage::deferred(handle.clone()).with_env([
+            ("FAKE_LINES", r#"{"text":"{argv}"}"#),
+            ("FAKE_AFTER_BYTES", "0"),
+            ("FAKE_REPEAT_BYTES", "4800"),
+        ]),
+    ));
+    let cfg = NodeConfig {
+        modes_dir: Some(modes),
+        ..cfg(dir)
+    };
+    let node = Node::open_with_handle(cfg, stages, vec![port], handle)
+        .await
+        .unwrap();
+    src.start();
+    node
+}
+
+/// A `job_start` of [`OPT_MODE`] at 100 MHz, 12.5 kHz wide, with `options`.
+fn options_op(options: serde_json::Value) -> Op {
+    serde_json::from_value(serde_json::json!({
+        "op": "job_start", "kind": OPT_MODE, "source": "file0",
+        "center_hz": 100_000_000, "bandwidth_hz": 12_500,
+        "deviation_hz": null, "sideband": null, "elastic": false, "replace": [],
+        "options": options,
+    }))
+    .expect("a job_start op")
+}
+
+/// The first event of `job`'s event stream within `within`: the `fake_lines` row's own
+/// event, its `text` the program's substituted arguments.
+async fn options_event(node: &Node, job: &JobId, within: Duration) -> String {
+    let mut rx = None;
+    let deadline = tokio::time::Instant::now() + within;
+    loop {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "no event from job {job:?}"
+        );
+        if rx.is_none()
+            && let Some(s) = node
+                .bus()
+                .list()
+                .into_iter()
+                .find(|s| s.kind == StreamKind::Event && s.provenance.job.as_ref() == Some(job))
+        {
+            rx = node.bus().subscribe(&s.id);
+        }
+        if let Some(rx) = &mut rx {
+            while let Ok(f) = rx.try_recv() {
+                if let zeta_core::stream::Payload::Event(v) = f.payload
+                    && let Some(t) = v["text"].as_str()
+                {
+                    return t.to_string();
+                }
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+#[tokio::test]
+async fn a_good_option_runs_with_the_substituted_argument() {
+    let dir = tempfile::tempdir().unwrap();
+    let node = options_node(dir.path(), options_row("mid", 5)).await;
+    let r = node
+        .apply(options_op(serde_json::json!({"gain": "high", "limit": 9})))
+        .await;
+    let Ok(OpResult::Job(id)) = r else {
+        panic!("{r:?}")
+    };
+    let event = options_event(&node, &id, Duration::from_secs(10)).await;
+    assert_eq!(event, "--gain high --limit 9");
+    let rec = listed(&node, &id);
+    assert_eq!(
+        serde_json::to_value(&rec).unwrap()["options"],
+        serde_json::json!({"gain": "high", "limit": 9})
+    );
+    let _ = node.job_stop(&id).await;
+}
+
+#[tokio::test]
+async fn a_start_with_no_options_uses_the_defaults_and_the_record_shows_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let node = options_node(dir.path(), options_row("mid", 5)).await;
+    let r = node.apply(options_op(serde_json::json!({}))).await;
+    let Ok(OpResult::Job(id)) = r else {
+        panic!("{r:?}")
+    };
+    let event = options_event(&node, &id, Duration::from_secs(10)).await;
+    assert_eq!(event, "--gain mid --limit 5");
+    // The record holds the resolved map, defaults filled in, so a restart keeps it.
+    let rec = serde_json::to_value(listed(&node, &id)).unwrap();
+    assert_eq!(
+        rec["options"],
+        serde_json::json!({"gain": "mid", "limit": 5})
+    );
+    assert_eq!(
+        on_disk(dir.path(), &id).options,
+        std::collections::BTreeMap::from([
+            ("gain".to_string(), serde_json::json!("mid")),
+            ("limit".to_string(), serde_json::json!(5))
+        ])
+    );
+    let _ = node.job_stop(&id).await;
+}
+
+#[tokio::test]
+async fn a_bad_option_value_is_refused_and_holds_no_lease() {
+    let dir = tempfile::tempdir().unwrap();
+    let node = options_node(dir.path(), options_row("mid", 5)).await;
+    // A value outside the option's own values, or its range.
+    for (options, wanted) in [
+        (
+            serde_json::json!({"gain": "huge"}),
+            "gain takes low, mid, high (\"huge\" given)",
+        ),
+        (
+            serde_json::json!({"limit": 11}),
+            "limit takes 1..=10 (11 given)",
+        ),
+    ] {
+        assert_eq!(
+            node.apply(options_op(options)).await,
+            Err(OpError::Other {
+                message: format!("{OPT_MODE} option {wanted}"),
+            })
+        );
+    }
+    // An option the row does not declare.
+    assert_eq!(
+        node.apply(options_op(serde_json::json!({"nope": "low"})))
+            .await,
+        Err(OpError::Unknown {
+            field: "options.nope".into(),
+            value: "nope".into(),
+            known: vec!["gain".into(), "limit".into()],
+        })
+    );
+    // A start of a kind whose row runs no program declares no options: asked for, named.
+    assert_eq!(
+        node.apply(
+            serde_json::from_value(serde_json::json!({
+                "op": "job_start", "kind": "fm_demod", "source": "file0",
+                "center_hz": 100_000_000, "bandwidth_hz": 12_500,
+                "deviation_hz": null, "sideband": null, "elastic": false, "replace": [],
+                "options": {"gain": "low"},
+            }))
+            .expect("a job_start op")
+        )
+        .await,
+        Err(OpError::Other {
+            message: "fm_demod runs no program that declares options (fm_demod has none)".into(),
+        })
+    );
+    // Nothing started, so no lease is held.
+    common::until("no lease held", Duration::from_secs(2), || {
+        node.lease_holders(&SourceId("file0".into())).is_empty()
+    })
+    .await;
+    assert!(node.job_list().is_empty(), "{:?}", node.job_list());
+}
+
+#[tokio::test]
+async fn the_same_start_twice_is_a_duplicate_and_another_option_value_is_another_job() {
+    let dir = tempfile::tempdir().unwrap();
+    let node = options_node(dir.path(), options_row("mid", 5)).await;
+    let r = node
+        .apply(options_op(serde_json::json!({"gain": "high", "limit": 9})))
+        .await;
+    let Ok(OpResult::Job(id)) = r else {
+        panic!("{r:?}")
+    };
+    until_running(&node, &[&id]).await;
+    // The same start again is a duplicate, naming the running job.
+    assert_eq!(
+        node.apply(options_op(serde_json::json!({"gain": "high", "limit": 9})))
+            .await,
+        Err(OpError::Duplicate {
+            message: format!(
+                "an identical {OPT_MODE} already runs on file0 at 100000000/12500 Hz as job {}",
+                id.0
+            ),
+            job: id.clone(),
+        })
+    );
+    // A start that differs only in a resolved option is another job; the lease decides
+    // whether both fit, and here both do.
+    let r = node
+        .apply(options_op(serde_json::json!({"gain": "low", "limit": 9})))
+        .await;
+    let Ok(OpResult::Job(other)) = r else {
+        panic!("{r:?}")
+    };
+    until_running(&node, &[&id, &other]).await;
+    let event = options_event(&node, &other, Duration::from_secs(10)).await;
+    assert_eq!(event, "--gain low --limit 9");
+    // A start that names the default explicitly duplicates one that named nothing.
+    let r = node.apply(options_op(serde_json::json!({}))).await;
+    let Ok(OpResult::Job(defaults)) = r else {
+        panic!("{r:?}")
+    };
+    until_running(&node, &[&defaults]).await;
+    assert_eq!(
+        node.apply(options_op(serde_json::json!({"gain": "mid", "limit": 5})))
+            .await,
+        Err(OpError::Duplicate {
+            message: format!(
+                "an identical {OPT_MODE} already runs on file0 at 100000000/12500 Hz as job {}",
+                defaults.0
+            ),
+            job: defaults.clone(),
+        })
+    );
+    let _ = node.job_stop(&id).await;
+    let _ = node.job_stop(&other).await;
+    let _ = node.job_stop(&defaults).await;
+}

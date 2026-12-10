@@ -109,6 +109,7 @@ async fn detect_publishes_new_and_gone_for_a_synthesised_burst() {
 
     let OpResult::Job(job) = node
         .apply(Op::JobStart {
+            options: Default::default(),
             kind: JobKind::Spectrum,
             source: SourceId("file0".into()),
             center_hz: Hz(CENTER_HZ),

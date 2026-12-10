@@ -79,6 +79,7 @@ fn cfg(dir: &Path) -> NodeConfig {
 
 async fn start(node: &Node, kind: JobKind, bandwidth_hz: u64) -> JobId {
     let op = Op::JobStart {
+        options: Default::default(),
         kind: kind.clone(),
         source: SourceId("speech".into()),
         center_hz: Hz(CENTER_HZ),
@@ -289,6 +290,7 @@ async fn job_start_with_transcribe_is_refused() {
     .unwrap();
     let r = node
         .apply(Op::JobStart {
+            options: Default::default(),
             kind: JobKind::Transcribe,
             source: SourceId("speech".into()),
             center_hz: Hz(CENTER_HZ),
@@ -540,6 +542,7 @@ async fn aprs_node(dir: &Path) -> Node {
 
 fn job_start_op(kind: &str, source: SourceId, center_hz: u64, bandwidth_hz: u64) -> Op {
     Op::JobStart {
+        options: Default::default(),
         kind: JobKind::from_name(kind).unwrap(),
         source,
         center_hz: Hz(center_hz),

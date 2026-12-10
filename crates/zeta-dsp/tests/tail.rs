@@ -44,6 +44,7 @@ async fn stream_tail_returns_events_from_running_job() {
     src.start();
     let job = match node
         .apply(Op::JobStart {
+            options: Default::default(),
             kind: JobKind::Spectrum,
             source: SourceId("file0".into()),
             center_hz: Hz(100_000_000),

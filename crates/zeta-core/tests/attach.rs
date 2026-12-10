@@ -503,6 +503,7 @@ fn registry_with_dsp() -> StageRegistry {
 /// An `fm_demod` on the tone, whose squelch opens, feeding the attached chain.
 async fn start_fm(node: &Node) -> JobId {
     let op = Op::JobStart {
+        options: Default::default(),
         kind: JobKind::FmDemod,
         source: file0(),
         center_hz: Hz(100_000_000),
@@ -765,6 +766,7 @@ async fn job_start_with_transcribe_is_refused() {
         .unwrap();
     let r = node
         .apply(Op::JobStart {
+            options: Default::default(),
             kind: JobKind::Transcribe,
             source: file0(),
             center_hz: Hz(100_000_000),
@@ -1309,6 +1311,7 @@ async fn attach_packets_ok(node: &Node, job: &JobId) -> JobId {
 /// A `job_start` of `kind` on the tone at `center_hz`, 12.5 kHz wide.
 fn start_op(kind: &str, center_hz: u64) -> Op {
     Op::JobStart {
+        options: Default::default(),
         kind: JobKind::from_name(kind).unwrap(),
         source: file0(),
         center_hz: Hz(center_hz),

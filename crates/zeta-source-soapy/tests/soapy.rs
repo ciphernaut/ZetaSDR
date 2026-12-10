@@ -671,6 +671,7 @@ async fn node_with(src: Arc<SoapySource>) -> (Node, tempfile::TempDir) {
 
 fn passthrough() -> Op {
     Op::JobStart {
+        options: Default::default(),
         kind: JobKind::Passthrough,
         source: SourceId("sdr0".into()),
         center_hz: Hz(100_000_000),

@@ -295,6 +295,7 @@ fn rx() -> SourceId {
 /// the first is published) until its stream closes.
 async fn identify(node: &Node, center_hz: u64) -> (JobId, tokio::task::JoinHandle<Vec<Value>>) {
     let op = Op::JobStart {
+        options: Default::default(),
         kind: JobKind::Identify,
         source: rx(),
         center_hz: Hz(center_hz),
@@ -646,6 +647,7 @@ async fn identify_is_neither_elastic_nor_attachable() {
     let dir = tempfile::tempdir().unwrap();
     let node = node_over(dir.path(), &fixtures().tone).await;
     let op = Op::JobStart {
+        options: Default::default(),
         kind: JobKind::Identify,
         source: rx(),
         center_hz: Hz(APRS_HZ),
@@ -718,6 +720,7 @@ async fn a_replace_of_identify_completes_while_a_child_is_stopped() {
     tokio::time::sleep_until(at(4_300)).await;
     let gate = node.debug_gate(&rx()).await;
     let op = Op::JobStart {
+        options: Default::default(),
         kind: JobKind::Measure,
         source: rx(),
         center_hz: Hz(APRS_HZ + 100_000),
@@ -1304,6 +1307,7 @@ async fn trials_stay_on_the_band_when_the_capture_is_no_wider() {
     let dir = tempfile::tempdir().unwrap();
     let node = node_over(dir.path(), &fixtures().narrow).await;
     let op = Op::JobStart {
+        options: Default::default(),
         kind: JobKind::Identify,
         source: rx(),
         center_hz: Hz(APRS_HZ),

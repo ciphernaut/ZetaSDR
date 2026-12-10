@@ -14,8 +14,9 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::row::{
-    Demod, FieldPath, Install, ModeRow, ProgramBlock, ProgramFile, ProgramInput, ProgramOutput,
-    ProgramPackets, ProgramTransport, RowError, VersionProbe, validate_program, validate_version,
+    Demod, FieldPath, Install, ModeRow, ProgramBlock, ProgramFile, ProgramInput, ProgramOption,
+    ProgramOutput, ProgramPackets, ProgramTransport, RowError, VersionProbe, validate_program,
+    validate_version,
 };
 
 /// The id a graph or frame row's own decoder goes by; never a handler file's.
@@ -95,6 +96,11 @@ struct EntryFields {
     /// for the default.
     #[serde(default)]
     port_max: Option<u16>,
+
+    /// The options a `job_start` may set, as a program row's `options` are; `[]` for
+    /// none.
+    #[serde(default)]
+    options: BTreeMap<String, ProgramOption>,
 }
 
 impl From<EntryFields> for HandlerEntry {
@@ -108,6 +114,7 @@ impl From<EntryFields> for HandlerEntry {
                 transport: e.transport,
                 demod: e.demod,
                 files: e.files,
+                options: e.options,
                 port_max: e.port_max,
             },
             extra: e.extra,
@@ -134,6 +141,10 @@ pub struct HandlerBlockSpec {
     /// The files the program is given, as a program row's `files` are; `[]` for none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<ProgramFile>,
+    /// The options a `job_start` may set, as a program row's `options` are; `[]` for
+    /// none.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub options: BTreeMap<String, ProgramOption>,
     /// The highest port the program's ports may be, as a program row's `port_max`; `null`
     /// for the default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -142,7 +153,7 @@ pub struct HandlerBlockSpec {
 
 impl HandlerEntry {
     /// The program block that runs this entry: `file`'s `programs`, `install` and
-    /// `version`, the entry's `args`, `input`, `output`, `packets`, `demod` and `files`.
+    /// `version`, the entry's `args`, `input`, `output`, `packets`, `demod`, `files` and `options`.
     pub fn program_block(&self, file: &HandlerFile) -> ProgramBlock {
         let b = &self.block;
         ProgramBlock {
@@ -155,6 +166,7 @@ impl HandlerEntry {
             packets: b.packets.clone(),
             transport: b.transport.clone(),
             files: b.files.clone(),
+            options: b.options.clone(),
             version: file.version.clone(),
             port_max: b.port_max,
         }
@@ -498,6 +510,7 @@ mod tests {
                 "extra",
                 "files",
                 "input",
+                "options",
                 "output",
                 "packets",
                 "port_max",

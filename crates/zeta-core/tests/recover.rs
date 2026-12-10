@@ -319,6 +319,7 @@ async fn start_passthrough(node: &Node, source: &str) -> JobId {
 /// A `measure` job through the op, so its graph is the node's expansion.
 async fn start_measure(node: &Node) -> JobId {
     let op = Op::JobStart {
+        options: Default::default(),
         kind: JobKind::Measure,
         source: s(),
         center_hz: Hz(TONE_HZ),
@@ -612,6 +613,7 @@ async fn a_record_failed_in_an_earlier_episode_is_not_recovered() {
         stream: None,
         sinks: Vec::new(),
         handler: None,
+        options: Default::default(),
         handler_named: false,
         needs: Vec::new(),
         group: None,
@@ -859,6 +861,7 @@ fn an_awaited_shutdown_writes_the_station_counts_not_yet_written() {
     let (id, counted) = rt.block_on(async {
         let (node, _port, _srcs) = node_on_cfg(dir.path(), config(), &[]).await;
         let op = Op::JobStart {
+            options: Default::default(),
             kind: JobKind::Mode(zeta_core::modes::ModeId(BEACON_ROW.into())),
             source: s(),
             center_hz: Hz(TONE_HZ),
@@ -1461,6 +1464,7 @@ async fn a_heal_does_not_wait_for_a_self_sweep() {
     src.start();
     let fed = start_passthrough(&node, "s").await;
     let op = Op::JobStart {
+        options: Default::default(),
         kind: JobKind::Scan,
         source: s(),
         center_hz: Hz(TONE_HZ),
@@ -1751,6 +1755,7 @@ async fn a_record_from_before_speech_level_resumes_on_the_rows_default() {
     let first = tempfile::tempdir().unwrap();
     let (node, _port, _srcs) = node_on(first.path(), false, &[]).await;
     let op = Op::JobStart {
+        options: Default::default(),
         kind: JobKind::from_name("dmr_decode").unwrap(),
         source: s(),
         center_hz: Hz(TONE_HZ),

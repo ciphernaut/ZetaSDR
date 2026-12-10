@@ -103,7 +103,7 @@ Any other refusal or failure. `message` says what went wrong.
 
 ### duplicate
 
-A start matches the running job `job`. A rigid start matches when the source, the job kind, the band, `deviation_hz`, `sideband` and the handler are the same. Another handler on the same band is another job, and can start. A `beside` start matches when a member of the group already runs its handler. A replay matches when the same capture set already replays with the same mode and handler.
+A start matches the running job `job`. A rigid start matches when the source, the job kind, the band, `deviation_hz`, `sideband`, the handler and the resolved options are the same. Another handler on the same band is another job, and can start; so is a start that differs only in a resolved option. The lease decides whether both fit, as for two handlers on one band; a start that names the default explicitly duplicates one that named nothing. A `beside` start matches when a member of the group already runs its handler. A replay matches when the same capture set already replays with the same mode and handler.
 
 | Field | Type | Meaning |
 |---|---|---|

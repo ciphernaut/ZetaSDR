@@ -233,6 +233,7 @@ async fn node(dir: &Path, with_register: bool) -> Node {
 
 async fn start(node: &Node, kind: JobKind, source: &str, center: u64) -> JobId {
     let op = Op::JobStart {
+        options: Default::default(),
         kind,
         source: SourceId(source.into()),
         center_hz: Hz(center),

@@ -209,6 +209,7 @@ async fn job_start_passthrough_then_list_then_stop() {
         .unwrap();
     src.start();
     let op = Op::JobStart {
+        options: Default::default(),
         kind: JobKind::Passthrough,
         source: SourceId("file0".into()),
         center_hz: Hz(100_000_000),
@@ -384,6 +385,7 @@ async fn source_ensure_during_job_start_does_not_retune() {
         bandwidth_hz: Hz(200_000),
     };
     let start = Op::JobStart {
+        options: Default::default(),
         kind: JobKind::Passthrough,
         source: source.clone(),
         center_hz: job_tuning.center_hz,
@@ -499,6 +501,7 @@ async fn job_start_holds_the_gate_through_its_tune_and_lease() {
     let source = SourceId("hackrf0".into());
     // A: narrow; WidePort grants the requested band, so its pre-tune rate is 12.5 kHz.
     let a = Op::JobStart {
+        options: Default::default(),
         kind: JobKind::FmDemod,
         source: source.clone(),
         center_hz: Hz(100_000_000),
@@ -600,12 +603,18 @@ fn every_op_variant_denies_unknown_fields_and_requires_all() {
 /// written only on a transient job's record, and `held` only on a held job's, for the
 /// same reason. The host record's pipelines and notes leave out what they have not (a
 /// CPU row's `device`, an `ok` row's `reason`), so the record reads as spec 5.7's.
-const OPTIONAL_MEMBERS: [(&str, &str); 12] = [
+const OPTIONAL_MEMBERS: [(&str, &str); 16] = [
     (".$defs.JobRecord", "replay"),
     (".$defs.JobRecord", "transient"),
     (".$defs.JobRecord", "held"),
     // Written only when the job's start asked one, so a build before it reads the rest.
     (".$defs.JobRecord", "speech_level"),
+    // The job's resolved options, written only when its row or handler declares any.
+    (".$defs.JobRecord", "options"),
+    // A handler's declared option: one form or the other (`values`, or `min` and `max`).
+    (".$defs.ProgramOption", "values"),
+    (".$defs.ProgramOption", "min"),
+    (".$defs.ProgramOption", "max"),
     (".$defs.PipelineRecord", "device"),
     (".$defs.PipelineRecord", "reason"),
     (".$defs.PipelineRecord", "output"),
@@ -1270,6 +1279,7 @@ async fn conflict_reports_current_tuning_and_real_options() {
         bandwidth_hz: Hz(200_000),
     };
     let start = Op::JobStart {
+        options: Default::default(),
         kind: JobKind::Passthrough,
         source: source.clone(),
         center_hz: held.center_hz,
@@ -1385,6 +1395,7 @@ async fn graph_put_rejects_unknown_stage_and_leaves_job_running() {
         .unwrap();
     src.start();
     let start = Op::JobStart {
+        options: Default::default(),
         kind: JobKind::Passthrough,
         source: SourceId("file0".into()),
         center_hz: Hz(100_000_000),
@@ -2415,6 +2426,7 @@ async fn a_variant_row_on_a_plan_channel_gets_the_plans_deviation() {
 
 fn start_with(kind: JobKind, deviation_hz: Option<u64>) -> Op {
     Op::JobStart {
+        options: Default::default(),
         kind,
         source: SourceId("hackrf0".into()),
         center_hz: Hz(100_005_000),
@@ -3606,6 +3618,37 @@ async fn job_start_rejects_sideband_on_other_kinds() {
     }
 }
 
+/// `job_start`'s `options` is required and an object of name to value, and required
+/// after `needs` as the guide lists it; a request from before it reads it as `{}`.
+#[test]
+fn job_start_schema_requires_options_after_needs() {
+    let s = schema();
+    let v = variants(&s["op"])
+        .iter()
+        .find(|v| v["properties"]["op"]["const"] == "job_start")
+        .expect("job_start variant");
+    let req = v["required"].as_array().unwrap();
+    assert!(req.contains(&"options".into()), "{v}");
+    let want = req
+        .iter()
+        .position(|r| r == "needs")
+        .and_then(|i| req.get(i + 1));
+    assert_eq!(want, Some(&serde_json::json!("options")), "{v}");
+    let p = &v["properties"]["options"];
+    assert_eq!(p["type"], "object", "{v}");
+    // A request from before the field still reads, as `{}`.
+    let op: Op = serde_json::from_value(serde_json::json!({
+        "op": "job_start", "kind": "dmr_decode", "source": "hackrf0",
+        "center_hz": 420_000_000, "bandwidth_hz": 12_500, "deviation_hz": null,
+        "sideband": null, "elastic": false, "replace": []
+    }))
+    .unwrap();
+    assert!(
+        matches!(op, Op::JobStart { ref options, .. } if options.is_empty()),
+        "{op:?}"
+    );
+}
+
 #[test]
 fn job_start_schema_has_nullable_sideband() {
     let s = schema();
@@ -4263,6 +4306,7 @@ async fn job_start_refuses_a_dwell_scale_out_of_range_or_on_another_kind() {
 #[test]
 fn a_job_start_without_a_dwell_scale_is_written_without_it() {
     let start = |dwell_scale| Op::JobStart {
+        options: Default::default(),
         kind: JobKind::Identify,
         source: SourceId("rtl0".into()),
         center_hz: Hz(100_000_000),
@@ -4358,6 +4402,7 @@ async fn source_free(
 /// Start a job of `kind` on `source` at 403 MHz, 20 kHz wide.
 async fn start_on(node: &Node, source: &str, kind: JobKind, elastic: bool) -> JobId {
     let op = Op::JobStart {
+        options: Default::default(),
         kind,
         source: SourceId(source.into()),
         center_hz: Hz(403_000_000),
@@ -4573,6 +4618,7 @@ async fn job_start_on_a_faulted_source_is_refused_naming_the_source() {
         .unwrap();
     port.set_fault(Some("device not found: x".into()));
     let start = |center_hz: u64| Op::JobStart {
+        options: Default::default(),
         kind: JobKind::Passthrough,
         source: SourceId("s".into()),
         center_hz: Hz(center_hz),
@@ -4934,6 +4980,7 @@ async fn an_asserted_cap_refuses_without_a_why() {
 /// A `job_start` with a scan's look; the rest as [`start_with`] (no deviation).
 fn start_look(kind: JobKind, dwell_ms: Option<u64>, average: Option<u32>) -> Op {
     Op::JobStart {
+        options: Default::default(),
         kind,
         source: SourceId("hackrf0".into()),
         center_hz: Hz(100_005_000),

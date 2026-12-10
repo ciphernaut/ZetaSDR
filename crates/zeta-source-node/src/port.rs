@@ -227,6 +227,7 @@ impl Remote {
     /// Start the remote job and its pump; on success the port is live on it.
     async fn start(&self, t: Tuning) -> Result<Tuning, PortError> {
         let op = Op::JobStart {
+            options: Default::default(),
             kind: JobKind::Passthrough,
             source: self.remote_source.clone(),
             center_hz: t.center_hz,

@@ -75,6 +75,7 @@ fn two_tones(dir: &Path) -> PathBuf {
 
 async fn demod(node: &Node, center_hz: u64) -> JobId {
     let op = Op::JobStart {
+        options: Default::default(),
         kind: JobKind::FmDemod,
         source: SourceId("file".into()),
         center_hz: Hz(center_hz),

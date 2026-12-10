@@ -8,6 +8,7 @@
 //! ([`crate::parsers::sbs`]); its Beast output, from a second port, is the stage's packet
 //! stream ([`crate::packet_parsers::beast`]), so a job on the alias takes a capture too.
 
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -193,6 +194,7 @@ impl Stage for AdsbDecodeStage {
         let _: AdsbParams = serde_json::from_value(params)
             .map_err(|e| StageError::Failed(format!("adsb_decode params: {e}")))?;
         let run_dir = self.run_dir.as_deref();
+        let no_options = BTreeMap::new();
         let program = crate::external::Program {
             row: &r.row,
             block: &r.block,
@@ -201,6 +203,7 @@ impl Stage for AdsbDecodeStage {
             extra: &r.extra,
             consts: &r.consts,
             bandwidth_hz: 0,
+            options: &no_options,
         };
         crate::external::run_row(
             program, &self.env, run_dir, inputs, outputs, bus, cancel, ctx,

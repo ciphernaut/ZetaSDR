@@ -435,6 +435,7 @@ impl Inner {
             handler,
             handler_named: false,
             needs: Vec::new(),
+            options: std::collections::BTreeMap::new(),
             group: None,
             replay: None,
             transient: false,

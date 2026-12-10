@@ -299,6 +299,7 @@ fn running(id: &JobId, kind: &str, tuning: Tuning, created_ns: u64) -> JobRecord
         stream: None,
         sinks: Vec::new(),
         handler: None,
+        options: Default::default(),
         handler_named: false,
         needs: Vec::new(),
         group: None,
@@ -447,6 +448,7 @@ async fn job_start_records_the_capture_rate() {
         .unwrap();
     src.start();
     let op = Op::JobStart {
+        options: Default::default(),
         kind: JobKind::Passthrough,
         source: SourceId("file0".into()),
         center_hz: Hz(100_000_000),

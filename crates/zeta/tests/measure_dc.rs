@@ -127,6 +127,7 @@ impl Port for LocalCaps {
 /// centre).
 async fn start_measure(node: &Node, center_hz: u64, bandwidth_hz: u64) -> JobId {
     let op = Op::JobStart {
+        options: Default::default(),
         kind: JobKind::Measure,
         source: SourceId("dc".into()),
         center_hz: Hz(center_hz),

@@ -272,6 +272,7 @@ async fn job_start_refuses_the_graph_and_bits_kinds() {
     for name in ["graph", "bits"] {
         let e = node
             .apply(Op::JobStart {
+                options: Default::default(),
                 kind: JobKind::from_name(name).unwrap(),
                 source: SourceId("rx".into()),
                 center_hz: Hz(CENTER_HZ),

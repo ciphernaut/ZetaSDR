@@ -252,6 +252,7 @@ async fn mix(node: &Node, sources: Option<&[&str]>) -> JobId {
 
 fn start_op(kind: JobKind, source: &str, center_hz: u64) -> Op {
     Op::JobStart {
+        options: Default::default(),
         kind,
         source: src(source),
         center_hz: Hz(center_hz),

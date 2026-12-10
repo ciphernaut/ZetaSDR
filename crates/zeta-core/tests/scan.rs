@@ -820,6 +820,7 @@ fn cfg_dwell(dir: &Path, scan_dwell_ms: u64) -> NodeConfig {
 
 fn start(kind: JobKind, center_hz: u64, bandwidth_hz: u64) -> Op {
     Op::JobStart {
+        options: Default::default(),
         kind,
         source: SourceId("radio0".into()),
         center_hz: Hz(center_hz),
@@ -2144,6 +2145,7 @@ async fn a_scan_stored_before_the_look_resumes_at_the_defaults() {
         stream: None,
         sinks: Vec::new(),
         handler: None,
+        options: Default::default(),
         handler_named: false,
         needs: Vec::new(),
         group: None,

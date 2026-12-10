@@ -125,6 +125,11 @@ pub struct ExternalParams {
     /// with the new tuning's. Absent (a stage placed by hand) it reads as 0.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bandwidth_hz: Option<u64>,
+    /// The options the job's start set, resolved against the row's `decoder.options`
+    /// (defaults filled in), each an argument or a file body takes as `$opt.<name>`;
+    /// `{}` when the row declares none.
+    #[serde(default)]
+    pub options: std::collections::BTreeMap<String, serde_json::Value>,
 }
 
 /// IQ or audio in (as the row's `input.stream` says), one event per parsed output line
@@ -342,6 +347,7 @@ impl Stage for ExternalDecodeStage {
             extra: &r.extra,
             consts: &r.consts,
             bandwidth_hz: p.bandwidth_hz.unwrap_or(0),
+            options: &p.options,
         };
         run_row(
             program, &self.env, run_dir, inputs, outputs, bus, cancel, ctx,
@@ -369,6 +375,9 @@ pub struct Program<'a> {
     /// The job's band width in Hz, what `$bandwidth_hz` is (0 when the stage was given
     /// none).
     pub bandwidth_hz: u64,
+    /// The options the job's start resolved against the row's `decoder.options`
+    /// (defaults filled in), what `$opt.<name>` is (empty when the row declares none).
+    pub options: &'a BTreeMap<String, Value>,
 }
 
 /// Run `p`'s program as its mode's decoder (see the module docs), a fifo input in a
@@ -522,6 +531,7 @@ pub async fn run_row(
             (center_hz, p.bandwidth_hz),
             fifo.as_deref(),
             &paths,
+            p.options,
         );
         write_private_file(path, &body)
             .map_err(|e| fail(format!("cannot write {}: {e}", path.display())))?;
@@ -532,6 +542,7 @@ pub async fn run_row(
         (center_hz, p.bandwidth_hz),
         fifo.as_deref(),
         &paths,
+        p.options,
     );
     let mut child = proc::spawn(
         program,
@@ -816,11 +827,12 @@ fn substitute(
     centre: (u64, u64),
     fifo: Option<&Path>,
     paths: &Paths,
+    options: &std::collections::BTreeMap<String, serde_json::Value>,
 ) -> Vec<String> {
     block
         .args
         .iter()
-        .map(|a| fill(block, a, ports, centre, fifo, paths))
+        .map(|a| fill(block, a, ports, centre, fifo, paths, options))
         .collect()
 }
 
@@ -836,6 +848,7 @@ fn fill(
     (center_hz, bandwidth_hz): (u64, u64),
     fifo: Option<&Path>,
     paths: &Paths,
+    options: &std::collections::BTreeMap<String, serde_json::Value>,
 ) -> String {
     let mut out = String::with_capacity(text.len());
     for piece in program_pieces(text) {
@@ -863,7 +876,15 @@ fn fill(
                             // Validation refuses a name no file has; left as written.
                             None => token.to_string(),
                         },
-                        None => token.to_string(),
+                        None => token
+                            .strip_prefix("$opt.")
+                            .and_then(|name| options.get(name))
+                            .map(|v| match v {
+                                serde_json::Value::String(s) => s.clone(),
+                                v => v.to_string(),
+                            })
+                            // Validation refuses an option no row declares; left as written.
+                            .unwrap_or_else(|| token.to_string()),
                     },
                 };
                 out.push_str(&value);
@@ -2263,6 +2284,7 @@ mod tests {
                 (1_090_000_000, 0),
                 Some(Path::new("/run/x/input")),
                 &Paths::default(),
+                &std::collections::BTreeMap::new(),
             ),
             [
                 "--port=30005",
@@ -2284,7 +2306,14 @@ mod tests {
         };
         block.args = ["$center_khz", "$center_hz"].map(String::from).to_vec();
         assert_eq!(
-            substitute(&block, (0, 0, 0), (8_942_500, 0), None, &Paths::default()),
+            substitute(
+                &block,
+                (0, 0, 0),
+                (8_942_500, 0),
+                None,
+                &Paths::default(),
+                &std::collections::BTreeMap::new(),
+            ),
             ["8942.5", "8942500"]
         );
     }

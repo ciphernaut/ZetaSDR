@@ -30,6 +30,7 @@ ulid = "3.0.0"
 tempfile = "3.27.0"
 tokio = { version = "1.53.3", features = ["test-util"] }
 zeta-dsp = { path = "../zeta-dsp" }
+zeta-ext = { path = "../zeta-ext" }
 zeta-source-file = { path = "../zeta-source-file", features = ["test-fixtures"] }
 
 [features]

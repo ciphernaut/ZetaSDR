@@ -1,5 +1,7 @@
 //! Job records: what a node persists so jobs, ids and context survive restart.
 
+use std::collections::BTreeMap;
+
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -110,6 +112,12 @@ pub struct JobRecord {
     #[serde(default)]
     #[schemars(schema_with = "crate::types::nullable::<String>")]
     pub handler: Option<String>,
+    /// The options the start resolved against its handler (the row's `options`, the
+    /// start's given values, defaults filled in), run into its graph at every
+    /// expansion. Empty for a job of no options (a record written before options reads
+    /// as empty).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub options: BTreeMap<String, serde_json::Value>,
     /// `handler` was named by the start, not chosen by the policy: a relaunch that finds
     /// it no longer ready fails the job instead of choosing again.
     #[serde(default)]

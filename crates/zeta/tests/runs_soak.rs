@@ -95,6 +95,7 @@ fn band(center_hz: u64, bandwidth_hz: u64) -> Tuning {
 
 fn start(kind: JobKind, t: Tuning, elastic: bool) -> Op {
     Op::JobStart {
+        options: Default::default(),
         kind,
         source: SourceId("cb".into()),
         center_hz: t.center_hz,

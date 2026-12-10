@@ -214,6 +214,7 @@ async fn started(node: &Node, op: Op) -> JobId {
 
 fn start(kind: JobKind, t: Tuning) -> Op {
     Op::JobStart {
+        options: Default::default(),
         kind,
         source: SourceId(RADIO.into()),
         center_hz: t.center_hz,
@@ -1029,6 +1030,7 @@ async fn jobs_stop_stops_what_matches_and_keeps_the_elastic_spectrum() {
     let elastic = started(
         &node,
         Op::JobStart {
+            options: Default::default(),
             kind: JobKind::Spectrum,
             source: zeta_core::types::SourceId(RADIO.into()),
             center_hz: Hz(476_918_750),

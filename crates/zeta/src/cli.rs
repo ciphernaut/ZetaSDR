@@ -1125,6 +1125,33 @@ pub enum NeedArg {
     Audio,
 }
 
+/// `job start --option`: `name=value`, the value a number when it reads as one (a range
+/// option), else a word (the row's `values`).
+#[derive(Clone, Debug)]
+pub struct OptionArg {
+    pub name: String,
+    pub value: serde_json::Value,
+}
+
+impl std::str::FromStr for OptionArg {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, String> {
+        let (name, value) = s
+            .split_once('=')
+            .ok_or_else(|| format!("--option {s}: expected name=value"))?;
+        Ok(OptionArg {
+            name: name.to_string(),
+            // A number for a range option, a string otherwise: validation refuses what
+            // the row's own option does not take.
+            value: match serde_json::from_str::<serde_json::Value>(value) {
+                Ok(v @ serde_json::Value::Number(_)) => v,
+                _ => serde_json::Value::String(value.to_string()),
+            },
+        })
+    }
+}
+
 impl From<NeedArg> for StreamKind {
     fn from(n: NeedArg) -> Self {
         match n {
@@ -1591,6 +1618,11 @@ pub enum JobCmd {
         /// the handler policy's choice (`handlers policy get`)
         #[arg(long, value_name = "ID")]
         handler: Option<String>,
+        /// A mode only: an option its row's `decoder.options` declares, as
+        /// `--option name=value` (a number for a range option, one of its words
+        /// otherwise); repeatable; absent = each option's default
+        #[arg(long, value_name = "NAME=VALUE")]
+        option: Vec<OptionArg>,
         /// A mode only: the stream kinds the job must output (`packet` for a job to
         /// capture); the policy passes over a handler without them
         #[arg(long, value_enum, value_name = "KIND", num_args = 1.., value_delimiter = ',')]
@@ -2284,6 +2316,7 @@ impl Command {
                 elastic,
                 replace,
                 choose,
+                option,
                 ..
             }) => Op::JobStart {
                 // With `--beside` a left-out value is filled from the job ([`BesideFill`]).
@@ -2305,6 +2338,7 @@ impl Command {
                 replace: replace.into_ids(),
                 handler,
                 needs: needs.into_iter().map(Into::into).collect(),
+                options: option.into_iter().map(|o| (o.name, o.value)).collect(),
                 beside: beside.map(JobId),
                 choose: choose.into_params(),
             },

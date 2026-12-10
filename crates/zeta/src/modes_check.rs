@@ -562,6 +562,7 @@ async fn run_test(
         Err(e) => return Outcome::Fail(e),
     };
     let start = Op::JobStart {
+        options: Default::default(),
         kind: JobKind::from_name(&m.row.id.0).expect("a row id is a job kind name"),
         source: SourceId(SOURCE.into()),
         center_hz: Hz(center_hz),

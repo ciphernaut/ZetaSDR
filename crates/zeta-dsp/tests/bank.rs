@@ -739,6 +739,7 @@ async fn measure_emits_partials_when_the_input_gaps_every_400_ms() {
     });
     let id = match node
         .apply(Op::JobStart {
+            options: Default::default(),
             kind: JobKind::Measure,
             source: port.id.clone(),
             center_hz: Hz(tone_hz),

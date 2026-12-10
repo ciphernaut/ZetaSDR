@@ -994,6 +994,7 @@ async fn a_signal_inside_another_jobs_band_is_ignored() {
     let events = Events::of(&node, &watch);
     // An operator's job on the burst's band, inside the watch's capture.
     let op = Op::JobStart {
+        options: Default::default(),
         kind: JobKind::Measure,
         source: rx(),
         center_hz: Hz(POCSAG_HZ),
@@ -1248,6 +1249,7 @@ async fn dwell_scale_by_hand_lengthens_each_rows_dwell() {
         (Some(3), "proved", "decode late_test: "),
     ] {
         let op = Op::JobStart {
+            options: Default::default(),
             kind: JobKind::Identify,
             source: rx(),
             center_hz: Hz(POCSAG_HZ),
@@ -1873,6 +1875,7 @@ async fn watch_is_neither_elastic_nor_attachable() {
     let dir = tempfile::tempdir().unwrap();
     let (node, _port) = node_on(dir.path(), &fixtures().pocsag, false).await;
     let op = Op::JobStart {
+        options: Default::default(),
         kind: JobKind::Watch,
         source: rx(),
         center_hz: Hz(CENTER_HZ),
@@ -2272,6 +2275,7 @@ async fn a_sinked_decoder_resumed_at_another_capture_rate_keeps_its_sink() {
             stream: None,
             sinks: vec![sink.clone()],
             handler: None,
+            options: Default::default(),
             handler_named: false,
             needs: Vec::new(),
             group: None,
@@ -2740,6 +2744,7 @@ async fn a_decoder_that_cannot_be_relaunched_is_lost_not_decoding() {
     let lost = record(&node, &job).unwrap();
     stop_all(&node).await;
     let op = Op::JobStart {
+        options: Default::default(),
         kind: serde_json::from_value(serde_json::json!(lost.kind)).unwrap(),
         source: lost.source.clone(),
         center_hz: lost.tuning.center_hz,
@@ -2852,6 +2857,7 @@ async fn a_replace_of_the_watch_completes_while_a_sink_restart_is_pending() {
     // Held from before the restart: the decoder's relaunch with the sink queues on it.
     let gate = node.debug_gate(&rx()).await;
     let op = Op::JobStart {
+        options: Default::default(),
         kind: JobKind::Measure,
         source: rx(),
         center_hz: Hz(POCSAG_HZ),
@@ -2952,6 +2958,7 @@ async fn a_replace_of_the_decoder_during_its_sink_restart_leaves_it_stopped() {
     let decoder = tearing_down().unwrap().id;
     let restart = node.debug_gated_stop(&decoder).unwrap();
     let op = Op::JobStart {
+        options: Default::default(),
         kind: JobKind::Measure,
         source: rx(),
         center_hz: Hz(POCSAG_HZ),
@@ -3165,6 +3172,7 @@ async fn watch_decoding_on_rx2(node: &Arc<Node>) -> (JobId, JobId) {
 /// An operator's `fm_demod` on `rx2` at `tuning`.
 async fn hand_demod_on_rx2(node: &Node, tuning: Tuning) -> JobId {
     let op = Op::JobStart {
+        options: Default::default(),
         kind: JobKind::FmDemod,
         source: rx2(),
         center_hz: tuning.center_hz,
@@ -3885,6 +3893,7 @@ async fn a_replace_of_a_watch_whose_port_faults_ends_its_decoders() {
 
     let (reached, resume) = zeta_core::test_fixtures::pause_at("watch_end");
     let op = Op::JobStart {
+        options: Default::default(),
         kind: JobKind::Measure,
         source: rx(),
         center_hz: Hz(POCSAG_HZ),
@@ -4292,6 +4301,7 @@ async fn a_decoder_restarted_while_the_bound_ends_another_is_released() {
 /// An operator's `measure` on `source` at the page's band; its id.
 async fn measure_on(node: &Node, source: SourceId) -> JobId {
     let op = Op::JobStart {
+        options: Default::default(),
         kind: JobKind::Measure,
         source,
         center_hz: Hz(POCSAG_HZ),
@@ -5555,6 +5565,7 @@ async fn a_hand_started_decoder_inside_the_band_is_left_alone() {
     };
     node.apply(pin).await.unwrap();
     let op = Op::JobStart {
+        options: Default::default(),
         kind: JobKind::from_name("pocsag_decode").unwrap(),
         source: rx(),
         center_hz: Hz(CENTER_HZ + OFFSET_HZ),
@@ -5643,6 +5654,7 @@ async fn a_replace_of_a_span_watch_stops_its_decoders() {
     let watch = start_watch(&node, span_params(&["pocsag_decode"])).await;
     let jobs = n_decoders_without_identify(&node, &watch, 3).await;
     let op = Op::JobStart {
+        options: Default::default(),
         kind: JobKind::Measure,
         source: rx(),
         center_hz: Hz(POCSAG_HZ),

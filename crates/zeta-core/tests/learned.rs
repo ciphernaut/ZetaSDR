@@ -542,6 +542,7 @@ async fn stop_all(node: &Node) {
 /// Start `kind` on `rx` at `center_hz`, [`BAND_HZ`] wide.
 async fn start(node: &Node, kind: JobKind, center_hz: u64) -> JobId {
     let op = Op::JobStart {
+        options: Default::default(),
         kind,
         source: SourceId("rx".into()),
         center_hz: Hz(center_hz),

@@ -3967,6 +3967,7 @@ dependencies = [
  "tokio-util",
  "ulid",
  "zeta-dsp",
+ "zeta-ext",
  "zeta-source-file",
 ]
 

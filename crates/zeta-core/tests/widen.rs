@@ -177,6 +177,7 @@ async fn open(dir: &Path) -> (Node, Arc<Radio>) {
 
 async fn start_as(node: &Node, kind: JobKind, band: Tuning, elastic: bool) -> JobId {
     let op = Op::JobStart {
+        options: Default::default(),
         kind,
         source: SourceId(RADIO.into()),
         center_hz: band.center_hz,

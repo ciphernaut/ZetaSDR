@@ -872,6 +872,7 @@ fn band(center_hz: u64, bandwidth_hz: u64) -> Tuning {
 
 fn job_start(source: &str, kind: JobKind, t: Tuning) -> Op {
     Op::JobStart {
+        options: Default::default(),
         kind,
         source: SourceId(source.into()),
         center_hz: t.center_hz,
@@ -1400,6 +1401,7 @@ async fn a_set_start_dropped_after_its_starts_leaves_every_job_to_set_stop() {
     let (a, b) = (Radio::new("a"), Radio::new("b"));
     let node = open_two(dir.path(), &a, &b).await;
     let spectrum = Op::JobStart {
+        options: Default::default(),
         kind: JobKind::Spectrum,
         source: SourceId("a".into()),
         center_hz: Hz(100_000_000),

@@ -380,6 +380,10 @@ pub(crate) struct StartHandler {
     pub handler: Option<String>,
     pub named: bool,
     pub needs: Vec<StreamKind>,
+    /// The options the start resolved against its handler (the row's `decoder.options`,
+    /// the start's given values, defaults filled in), run into the job's graph at every
+    /// expansion and kept on its record. Empty for a job of no options.
+    pub options: BTreeMap<String, serde_json::Value>,
     pub group: Option<JobId>,
 }
 
@@ -445,6 +449,7 @@ fn running_record(
         handler: None,
         handler_named: false,
         needs: Vec::new(),
+        options: BTreeMap::new(),
         group: None,
         replay: None,
         transient: false,
@@ -3496,6 +3501,7 @@ impl Node {
             handler,
             handler_named: false,
             needs: Vec::new(),
+            options: BTreeMap::new(),
             group: None,
             replay,
             transient: false,
@@ -3558,6 +3564,7 @@ impl Node {
             handler: None,
             handler_named: false,
             needs: Vec::new(),
+            options: BTreeMap::new(),
             group: None,
             replay: None,
             transient: false,
@@ -3676,6 +3683,7 @@ impl Node {
             handler: None,
             handler_named: false,
             needs: Vec::new(),
+            options: BTreeMap::new(),
             group: None,
             replay: None,
             transient: false,
@@ -3774,6 +3782,7 @@ impl Node {
             handler: None,
             handler_named: false,
             needs: Vec::new(),
+            options: BTreeMap::new(),
             group: None,
             replay: None,
             transient: false,
@@ -4121,6 +4130,7 @@ impl Node {
         tuning: Tuning,
         (deviation_hz, sideband): (Option<u64>, Option<Sideband>),
         handler: Option<&str>,
+        options: &BTreeMap<String, serde_json::Value>,
     ) -> Option<JobId> {
         self.duplicate_of_as(
             source,
@@ -4128,6 +4138,7 @@ impl Node {
             tuning,
             (deviation_hz, sideband),
             handler,
+            options,
             true,
         )
     }
@@ -4137,6 +4148,7 @@ impl Node {
     /// A mode's job repeats only on the same `handler` (the start's resolved one; a
     /// record from before handlers runs the row's own): another handler on the same
     /// band is another job.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn duplicate_of_as(
         &self,
         source: &SourceId,
@@ -4144,6 +4156,7 @@ impl Node {
         tuning: Tuning,
         (deviation_hz, sideband): (Option<u64>, Option<Sideband>),
         handler: Option<&str>,
+        options: &BTreeMap<String, serde_json::Value>,
         match_deviation: bool,
     ) -> Option<JobId> {
         let k = self.expandable_kind(kind)?;
@@ -4178,6 +4191,7 @@ impl Node {
                     && r.tuning == tuning
                     && norm(k.start_params(&r.graph)) == want
                     && runs(r).as_deref() == handler.or(own.as_deref())
+                    && &r.options == options
             })
             .map(|r| r.id)
     }
@@ -4303,6 +4317,10 @@ impl Node {
             speech_level,
             handler,
         } = opts;
+        // The start's resolved options run the row's program: every expansion of the
+        // job's graph gives them to its `external_decode` node.
+        let mut graph = graph;
+        crate::ops::inject_options(&mut graph, &handler.options);
         let rec = JobRecord {
             audio_policy,
             speech_level,
@@ -4310,6 +4328,7 @@ impl Node {
             handler: handler.handler,
             handler_named: handler.named,
             needs: handler.needs,
+            options: handler.options,
             group: handler.group,
             ..running_record(kind, source, tuning, graph, capture_rate_hz, elastic)
         };
@@ -5200,6 +5219,7 @@ mod tests {
             handler: None,
             handler_named: false,
             needs: Vec::new(),
+            options: BTreeMap::new(),
             group: None,
             replay: None,
             transient: false,

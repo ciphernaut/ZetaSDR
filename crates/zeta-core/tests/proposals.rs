@@ -262,6 +262,7 @@ impl Events {
 /// the e2e's `two_windows` does; its id once the put run's outputs are registered.
 async fn capture_job(node: &Node, bursts: u32) -> JobId {
     let op = Op::JobStart {
+        options: Default::default(),
         kind: JobKind::Capture,
         source: rx(),
         center_hz: Hz(CENTER_HZ),
@@ -643,6 +644,7 @@ async fn a_frame_row_job_proposes_nothing() {
 
 async fn frame_row_job(node: &Node) -> JobId {
     let op = Op::JobStart {
+        options: Default::default(),
         kind: JobKind::from_name(ROW_ID).unwrap(),
         source: rx(),
         center_hz: Hz(CENTER_HZ),

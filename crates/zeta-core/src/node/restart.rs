@@ -141,6 +141,7 @@ impl Node {
                         rec.tuning,
                         kind.start_params(&rec.graph),
                         rec.handler.as_deref(),
+                        &rec.options,
                     )
                     .filter(|j| !replace.contains(j))
             {

@@ -267,6 +267,7 @@ async fn open(dir: &Path) -> Node {
 
 fn start_op(kind: JobKind, center_hz: u64, audio_policy: Option<AudioPolicy>) -> Op {
     Op::JobStart {
+        options: Default::default(),
         kind,
         source: tone(),
         center_hz: Hz(center_hz),

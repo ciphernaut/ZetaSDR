@@ -780,6 +780,7 @@ async fn a_scan_with_bits_on_a_node_source_is_refused_at_job_start() {
     assert!(port.capabilities().depths.is_empty());
     let local = local_node(dir.path(), port).await;
     let op = Op::JobStart {
+        options: Default::default(),
         kind: zeta_core::ops::JobKind::Scan,
         source: SourceId("far".into()),
         center_hz: Hz(TONE_CENTER_HZ),
