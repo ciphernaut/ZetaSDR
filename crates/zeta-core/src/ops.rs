@@ -3018,6 +3018,10 @@ impl JobKind {
     /// passes [`RETUNE_CARRIED_PARAMS`]); the rest take the values `expand` derives.
     /// `deviation_hz` and `sideband` are read back from `stored` whatever `carried` says;
     /// the audio policy, the speech level and the handler are the record's, `opts`.
+    /// The record's resolved `options` are resolved against the handler `opts` names
+    /// (the row's own when it names none) again before they are put on the
+    /// `external_decode` node: an option that handler does not declare is refused
+    /// naming it, never put on a node of a handler the map was not resolved for.
     #[allow(clippy::too_many_arguments)]
     pub fn reexpand_carrying(
         &self,
@@ -3033,6 +3037,7 @@ impl JobKind {
     ) -> Result<Graph, OpError> {
         let (deviation_hz, sideband) = self.start_params(stored);
         let deviation_hz = deviation_hz.map(Hz);
+        let run = opts.handler;
         let mut g = self.expand_voiced(
             source,
             tuning,
@@ -3071,8 +3076,16 @@ impl JobKind {
         }
         // The options the job runs, the record's resolved map (a handler changed at a
         // relaunch has its own defaults there), given to the `external_decode` node's
-        // params at every re-expansion of the graph.
-        inject_options(&mut g, options);
+        // params at every re-expansion of the graph. The map is resolved against the
+        // handler the re-expansion runs — the one `opts` names, the row's own when it
+        // names none — again before it is put on its node: a map naming an option that
+        // handler does not declare is refused naming it (the map was resolved for one
+        // handler's program; another's would run values its program never checked),
+        // never carried to a node of a handler it was not resolved for.
+        if !options.is_empty() {
+            let resolved = check_options(self, run, modes, options)?;
+            inject_options(&mut g, &resolved);
+        }
         Ok(g)
     }
 

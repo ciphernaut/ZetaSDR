@@ -2342,9 +2342,119 @@ async fn a_graph_started_whole_names_an_option_the_row_does_not_take() {
     let _ = node.job_stop(&id).await;
 }
 
-/// The job's event text once it reads `want` (the run before a restart may still
-/// deliver one of its own events first, so the job's first event is not necessarily
-/// the restarted run's). Panics naming the last text seen when `within` passes.
+/// Plan 56: the resolved options a job runs belong to one handler's program. A
+/// re-expansion of its graph under another handler (here the row's own, the start
+/// having named `alt`) is refused naming the option that handler does not declare,
+/// never put on its node to run. The options the handler does declare are resolved
+/// again and put on the node: the map the start resolved, whole.
+#[test]
+fn a_reexpansion_refuses_the_options_of_another_handler() {
+    let dir = tempfile::tempdir().unwrap();
+    let modes_dir = dir.path().join("modes");
+    let handlers_dir = dir.path().join("handlers");
+    std::fs::create_dir_all(&modes_dir).unwrap();
+    std::fs::create_dir_all(&handlers_dir).unwrap();
+    std::fs::write(
+        modes_dir.join(format!("{OPT_MODE}.json")),
+        options_row("mid", 5).to_string(),
+    )
+    .unwrap();
+    // `alt` serves the row with a program of its own: it declares `alt_gain` where the
+    // row's own declares `gain` and `limit`.
+    let program = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../zeta-ext/tests/fake_lines")
+        .display()
+        .to_string();
+    let alt = serde_json::json!({
+        "id": "alt",
+        "name": "alt",
+        "programs": [program],
+        "install": {"debian": "fake-dec", "url": "https://example.org/fake-dec"},
+        "modes": {OPT_MODE: {
+            "args": ["--alt", "$opt.alt_gain"],
+            "input": {"stream": "iq", "format": "cs16", "rate_hz": 48_000, "via": "stdin"},
+            "output": {"via": "stdout", "parser": "json_lines"},
+            "options": {"alt_gain": {"default": "mid", "values": ["low", "mid", "high"]}}
+        }},
+    });
+    std::fs::write(handlers_dir.join("alt.json"), alt.to_string()).unwrap();
+
+    let mut stages = StageRegistry::new();
+    zeta_dsp::register_all(&mut stages);
+    let modes =
+        zeta_core::modes::ModeRegistry::load_with(&stages, Some(&modes_dir), Some(&handlers_dir));
+    let kind = JobKind::Mode(zeta_core::modes::ModeId(OPT_MODE.into()));
+    let source = SourceId("file0".into());
+    let tuning = Tuning {
+        center_hz: Hz(100_000_000),
+        bandwidth_hz: Hz(12_500),
+    };
+    let stored: Graph = serde_json::from_value(serde_json::json!({
+        "id": "stored", "nodes": [], "edges": [],
+    }))
+    .unwrap();
+    let alt_opts = zeta_core::ops::StartOpts {
+        audio_policy: None,
+        speech_level: None,
+        handler: Some("alt"),
+    };
+    // The `gain` the start resolved for the row's own: under `alt` it is refused
+    // naming the option, before anything of the re-expansion runs.
+    assert_eq!(
+        kind.reexpand_carrying(
+            &source,
+            tuning,
+            Hz(48_000),
+            None,
+            &stored,
+            alt_opts,
+            &std::collections::BTreeMap::from([
+                ("gain".to_string(), serde_json::json!("high")),
+                ("limit".to_string(), serde_json::json!(9)),
+            ]),
+            &modes,
+            &zeta_core::ops::RETUNE_CARRIED_PARAMS,
+        ),
+        Err(OpError::Unknown {
+            field: "options.gain".into(),
+            value: "gain".into(),
+            known: vec!["alt_gain".into()],
+        })
+    );
+    // The `alt_gain` `alt` declares is resolved against it and reaches its node.
+    let g = kind
+        .reexpand_carrying(
+            &source,
+            tuning,
+            Hz(48_000),
+            None,
+            &stored,
+            alt_opts,
+            &std::collections::BTreeMap::from([(
+                "alt_gain".to_string(),
+                serde_json::json!("high"),
+            )]),
+            &modes,
+            &zeta_core::ops::RETUNE_CARRIED_PARAMS,
+        )
+        .unwrap();
+    let node = g
+        .nodes
+        .iter()
+        .find(|n| n.kind == "external_decode")
+        .expect("a decode node");
+    assert_eq!(
+        node.params["handler"],
+        "alt",
+        "{}",
+        serde_json::to_string_pretty(&node.params).unwrap()
+    );
+    assert_eq!(
+        node.params["options"],
+        serde_json::json!({"alt_gain": "high"})
+    );
+}
+
 /// The node's next event text `want` appears within `within` (events flow on streams
 /// whose provenance carries no job after a restart, so every event stream is read, and
 /// the run before a restart may still deliver one of its own events first). Panics

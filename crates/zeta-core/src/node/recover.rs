@@ -202,7 +202,11 @@ impl Inner {
     /// start needed (`rec.needs`) and why the old one was passed over, or `Err` with the
     /// `no_handler` words when none is left (for a row with no decoder of its own, none
     /// of whose handlers is ready, the start's refusal `mode <id> is unavailable:
-    /// <reason>`). A handler another member of `rec`'s Send to
+    /// <reason>`). One whose start gave its options (`options_given`) is like one that
+    /// named it: its options were resolved for the one handler's program, so another's
+    /// would run values its program never checked — the relaunch fails with that
+    /// handler's refusal, "and the job's options are its own" after it. A handler
+    /// another member of `rec`'s Send to
     /// group holds ([`Inner::held_in_group`]) is never chosen again: it is passed over as
     /// `runs beside it as job <id>`, so a group never runs one handler twice.
     pub(super) fn resolve_for_relaunch(&self, rec: &JobRecord) -> Result<Option<Rechosen>, String> {
@@ -231,8 +235,14 @@ impl Inner {
                 format!("{mode} has no handler {was} now"),
             ),
         };
-        if rec.handler_named {
-            return Err(named_refusal);
+        if rec.handler_named || rec.options_given {
+            // Plan 56: the start's options were resolved for this handler's program:
+            // another handler would run its own defaults. Named or given, the job keeps
+            // its handler and fails with the refusal, the options named as its own.
+            return Err(match rec.options_given {
+                true => format!("{named_refusal}, and the job's options are its own"),
+                false => named_refusal,
+            });
         }
         let policy = self.handler_policy.lock().unwrap().clone();
         let held = self.held_in_group(rec, &m.own_handler());

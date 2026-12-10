@@ -973,6 +973,63 @@ async fn a_rehandle_resolves_the_rechosen_handlers_own_options() {
     let _ = node.job_stop(&id).await;
 }
 
+/// Plan 56: a job whose options were its own (given at the start, resolved for the
+/// handler the policy chose) keeps its handler across a restart, like one that named
+/// it: the handler going missing fails the relaunch — its refusal, with the job's
+/// options named as its own — and nothing runs, rather than re-choose a handler whose
+/// program never saw them.
+#[tokio::test]
+async fn an_options_giving_job_whose_handler_is_gone_fails_its_resume() {
+    let dir = tempfile::tempdir().unwrap();
+    let node = options_handler_node(dir.path(), false, "low", "high").await;
+    let ranked = node
+        .apply(Op::HandlerPolicySet {
+            mode: Some(zeta_core::modes::ModeId(MODE.into())),
+            order: vec![ALT.into()],
+        })
+        .await;
+    assert!(ranked.is_ok(), "{ranked:?}");
+    let start = serde_json::json!({
+        "op": "job_start", "kind": MODE, "source": h::RADIO,
+        "center_hz": 1_090_000_000, "bandwidth_hz": 2_400_000,
+        "deviation_hz": null, "sideband": null, "elastic": false, "replace": [],
+        "options": {"gain": "mid"},
+    });
+    let Ok(OpResult::Job(id)) = node
+        .apply(serde_json::from_value::<Op>(start).expect("a job_start op"))
+        .await
+    else {
+        panic!("a start")
+    };
+    let rec = record(&node, &id);
+    assert_eq!(
+        (rec.handler.as_deref(), rec.handler_named, rec.options_given),
+        (Some(ALT), false, true),
+        "{rec:?}"
+    );
+    drop(node);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    let node = options_handler_node(dir.path(), true, "low", "high").await;
+    common::until(
+        "the job failed with its handler's refusal",
+        Duration::from_secs(10),
+        || matches!(record(&node, &id).state, JobState::Failed { .. }),
+    )
+    .await;
+    let rec = record(&node, &id);
+    assert_eq!(
+        rec.state,
+        JobState::Failed {
+            reason: format!(
+                "handler {ALT} is unavailable: {}, and the job's options are its own",
+                h::ALT_MISSING
+            ),
+        }
+    );
+    assert_eq!(rec.handler.as_deref(), Some(ALT), "{rec:?}");
+}
+
 /// [`handler_node`], with the row's own decoder and `alt`'s entry both declaring `gain`
 /// (`own_default` and `alt_default` their defaults), so a job of the mode runs with an
 /// option whichever handler runs.
