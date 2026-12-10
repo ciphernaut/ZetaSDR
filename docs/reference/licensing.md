@@ -58,7 +58,8 @@ makes its mode row `unavailable`.
 
 Three of them decode a mode the node decodes itself, beside the row's own decoder: Dire Wolf
 (APRS), multimon-ng (POCSAG) and AIS-catcher (AIS). Each runs through a shipped handler file.
-Their licences: GPL-2.0, GPL-2.0 and GPL-3.0. The handler files
+Their licences, read from each project's licence file and the headers of its sources:
+GPL-2.0-or-later, GPL-2.0-or-later and GPL-3.0-or-later. The handler files
 ([`handlers/README.md`](../../handlers/README.md)) ship; the programs never do.
 
 A new decoder under the GPL follows the same rule: a program row that the operator installs, not

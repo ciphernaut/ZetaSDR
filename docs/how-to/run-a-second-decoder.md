@@ -151,14 +151,14 @@ program, then start the job with `--handler direwolf`, `--handler multimon` or
 `--handler ais_catcher`, or put the handler in the mode's ranking. With no program installed,
 the handler reads `unavailable` and the mode's own decoder still runs.
 
-After installing a program, run `zeta modes reload` with no restart. Each handler names the
-least version it takes:
+After installing a program, run `zeta modes reload` with no restart (`--node` against a
+serving node). Each handler names the least version it takes:
 
 | Handler file | Program | Least version | Install |
 |---|---|---|---|
 | `handlers/direwolf.json` | Dire Wolf | 1.7 | `apt install direwolf`, or [from source](https://github.com/wb2osz/direwolf) |
 | `handlers/multimon.json` | multimon-ng | 1.5.0 | `apt install multimon-ng`, or [from source](https://github.com/EliasOenal/multimon-ng) |
-| `handlers/ais_catcher.json` | AIS-catcher | 0.71 | Not packaged: build it [from source](https://github.com/jvde-github/AIS-catcher) at its tag `v0.71` |
+| `handlers/ais_catcher.json` | AIS-catcher | 0.71 | [Upstream packages](https://jvde-github.github.io/AIS-catcher-docs/installation/overview/) (an install script for Debian, Ubuntu and Fedora, Windows binaries, Docker, Homebrew), or [build it from source](https://github.com/jvde-github/AIS-catcher) at its tag `v0.71` |
 
 AIS-catcher builds with `cmake .. -DCMAKE_BUILD_TYPE=Release && make`, and the binary goes on
 `PATH` (the node's account, such as `~/.local/bin`).
@@ -202,7 +202,8 @@ its name, callsign and destination, as AIS-catcher joins the report's sentences 
 
 - The node feeds it IQ (`cf32`) on stdin, at the input rate the entry names.
 - A value the message marks unavailable (a heading of 511, say) is left out of the program's
-  line. The event reads `null` for it, never a position of its own.
+  line. AIS-catcher forwards an out-of-range one raw: lat 92, lon 182, course 360.1 or heading
+  360. The row's bounds read `null` for either, so the event publishes no position of its own.
 - The events carry no `channel`: the program cannot know which channel the job is on. The row's
   own decoder gives `A` or `B`.
 - `signal_power_db` and `ppm` arrive in `extra`.

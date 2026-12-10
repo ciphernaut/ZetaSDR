@@ -66,11 +66,16 @@ External programs
   dumpvdl2   VDL Mode 2. https://github.com/szpajder/dumpvdl2
   direwolf   APRS, through handlers/direwolf.json beside the built-in
              decoder. https://github.com/wb2osz/direwolf
+             Licence: GPL-2.0-or-later (its licence file and source
+             headers).
   multimon-ng
              FLEX and POCSAG pagers. https://github.com/EliasOenal/multimon-ng
+             Licence: GPL-2.0-or-later (the headers of its sources).
   AIS-catcher
              AIS, through handlers/ais_catcher.json beside the built-in
              decoder. https://github.com/jvde-github/AIS-catcher
+             Licence: GPL-3.0-or-later (its licence file and source
+             headers).
   c2dec      Codec 2 speech for M17. https://github.com/drowe67/codec2
   zeta-mbe   IMBE and AMBE+2 speech for P25 and DMR, linking mbelib-neo.
              https://github.com/ciphernaut/zeta-mbe
