@@ -26,7 +26,7 @@
           "cog_deg": "/course",
           "heading_deg": "/heading",
           "nav_status": "/status",
-          "name": "/shipname",
+          "name": ["/shipname", "/name"],
           "callsign": "/callsign",
           "destination": "/destination",
           "imo": "/imo",

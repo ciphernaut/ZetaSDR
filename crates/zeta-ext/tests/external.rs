@@ -962,6 +962,10 @@ const AIS_CATCHER_TYPE_1: &str = r#"{"class":"AIS","device":"AIS-catcher","versi
 /// object, the sentences joined by the program, the destination decoded. Recorded from the
 /// real program on a synthesised report of a made-up vessel.
 const AIS_CATCHER_TYPE_5: &str = r#"{"class":"AIS","device":"AIS-catcher","version":71,"driver":7,"hardware":"File (RAW)","rxtime":"20261209232026","rxuxtime":1796858426.85235,"scaled":true,"channel":"?","nmea":["!AIVDM,2,1,0,,57Odch@29E45He`E@41`E@61@E=@0000000000161@:5540Ht<U1Dm84,0*27","!AIVDM,2,2,0,,3lU000000000000,2*5F"],"signalpower":-6.613043,"ppm":0.000751,"type":5,"repeat":0,"mmsi":503000001,"ais_version":0,"imo":9000001,"callsign":"VKZETA","shipname":"ZETA TEST","shiptype":70,"shiptype_text":"Cargo ships - all ships of this type","to_bow":10,"to_stern":10,"to_port":5,"to_starboard":5,"epfd":1,"epfd_text":"GPS","eta":"00-00T24:60Z","draught":5,"destination":"TEST PORT","dte":false}"#;
+/// Its line for a type 21 aid-to-navigation report (a special mark, virtual), whose name
+/// the program reports as `/name`, not `/shipname`. Recorded from the real program on a
+/// synthesised report of a made-up mark.
+const AIS_CATCHER_ATON: &str = r#"{"class":"AIS","device":"AIS-catcher","version":71,"driver":7,"hardware":"File (RAW)","rxtime":"20261210002857","rxuxtime":1796862537.69505,"scaled":true,"channel":"?","nmea":["!AIVDM,1,1,,,E>lsonO72h9`4b00000000000005NMDTp:U90000000010,4*1A"],"signalpower":-0.719507,"ppm":0.001139,"type":21,"repeat":0,"mmsi":995031001,"aid_type":30,"aid_type_text":"Special Mark","name":"NE SPIT","accuracy":false,"lon":153.117493,"lat":-27.384199,"to_bow":0,"to_stern":0,"to_port":0,"to_starboard":0,"epfd":0,"epfd_text":"Undefined","second":0,"off_position":false,"aton_status":0,"raim":false,"virtual_aid":true,"assigned":false}"#;
 
 /// The shipped `handlers/ais_catcher.json`'s `ais_decode` entry on AIS-catcher's JSON
 /// lines: a position report and a two-sentence static report are one event each through
@@ -1055,6 +1059,75 @@ async fn the_ais_catcher_handler_entry_maps_a_position_and_a_two_sentence_static
     assert!(matches!(result_within(r.handle, 10).await, Ok(())));
     let third = next_event(&mut r.rx_out, 1).await;
     assert!(third.is_none(), "{third:?}");
+}
+
+/// One recorded line through the shipped `handlers/ais_catcher.json`'s `ais_decode`
+/// entry, with the row's own `modes/ais_decode.json`: the entry's input, output and field
+/// map are the files'; only the program is the fake's.
+async fn one_ais_catcher_line(line: &str) -> Value {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../handlers/ais_catcher.json");
+    let text =
+        std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("handlers/ais_catcher.json: {e}"));
+    let mut file: Value = serde_json::from_str(&text).expect("the file parses");
+    let dir = tempfile::tempdir().unwrap();
+    let lines = dir.path().join("ais-lines");
+    std::fs::write(&lines, format!("{line}\n")).unwrap();
+    file["programs"] = json!([fake("fake_lines").display().to_string()]);
+    file["modes"]["ais_decode"]["args"] = json!(["--lines-file", lines.display().to_string()]);
+    file.as_object_mut().unwrap().remove("version");
+    let modes = dir.path().join("modes");
+    std::fs::create_dir_all(&modes).unwrap();
+    std::fs::write(
+        modes.join("ais_decode.json"),
+        include_str!("../../../modes/ais_decode.json"),
+    )
+    .unwrap();
+    let handlers = dir.path().join("handlers");
+    std::fs::create_dir_all(&handlers).unwrap();
+    std::fs::write(handlers.join("ais_catcher.json"), file.to_string()).unwrap();
+    let mut stages = StageRegistry::new();
+    zeta_dsp::register_all(&mut stages);
+    stages.register(Arc::new(ExternalDecodeStage::deferred(
+        ModesHandle::default(),
+    )));
+    let reg = ModeRegistry::load_with(&stages, Some(&modes), Some(&handlers));
+    let h = reg
+        .handler("ais_decode", "ais_catcher")
+        .expect("ais_catcher serves ais_decode");
+    assert_eq!(h.state, ModeState::Ready, "{:?}", h.reason);
+    let stage = ExternalDecodeStage::new(Arc::new(reg));
+    let mut r = start_params(
+        stage,
+        json!({"mode": "ais_decode", "handler": "ais_catcher"}),
+        false,
+    );
+    for _ in 0..4 {
+        r.tx.send(iq_frame(&tone(480), 48_000)).unwrap();
+    }
+    let v = next_event(&mut r.rx_out, 10)
+        .await
+        .expect("the line's event");
+    drop(r.tx);
+    assert!(matches!(result_within(r.handle, 10).await, Ok(())));
+    v
+}
+
+/// The entry on AIS-catcher's JSON line for a type 21 aid-to-navigation report (a special
+/// mark, virtual): the entry maps the aid's name (the program reports it as `/name`), and
+/// the position of the fix the program decoded.
+#[tokio::test]
+async fn the_ais_catcher_handler_entry_maps_an_aton_name() {
+    let v = one_ais_catcher_line(AIS_CATCHER_ATON).await;
+    assert_eq!(v["mmsi"], 995031001, "{v}");
+    assert_eq!(v["name"], "NE SPIT", "{v}");
+    assert_eq!(v["aton_type"], 30, "{v}");
+    assert_eq!(v["virtual_aton"], true, "{v}");
+    assert!((v["lat"].as_f64().unwrap() + 27.3842).abs() < 1e-4, "{v}");
+    assert!((v["lon"].as_f64().unwrap() - 153.1175).abs() < 1e-4, "{v}");
+    assert!(
+        (v["position"]["lat"].as_f64().unwrap() + 27.3842).abs() < 1e-4,
+        "{v}"
+    );
 }
 
 /// The packet output follows the handler the params name: `alt`'s entry gives packets,
