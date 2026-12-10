@@ -343,13 +343,13 @@ For the wide view, send `policy: widest`; on the CLI, `--policy widest`.
 - replace: array; ids from `job list` (strings), `[]` for none
 - handler: string or null; a mode row's kind only: a handler id of the mode (`modes list`'s `handlers[].id`); `null` for the handler policy's choice
 - needs: array; a mode row's kind only: the stream kinds the job must output, among `event`, `packet` and `audio`. `[]` unless the request asks for packets or audio; `["packet"]` for a job to capture
-- options: object; a program row's kind only: the row's or the chosen handler's `options`, each with its default; `{}` leaves each at its default
+- options: object or null; a program row's kind only: the row's or chosen handler's `options`, each with its default; `{}` leaves each at its default
 - beside: string or null; a running job of a mode row (`job_list`), to start a sibling on its band by another `handler` (required). `kind`, `source`, `center_hz` and `bandwidth_hz` must equal that job's; `null` for an ordinary start
 - choose: object or null; `choose` only: `{up_to, surface, start, transient}`; `null` for any other kind, and for a `choose` asking its surface's default
 
-JSON: `{"op":"job_start","kind":"passthrough","source":"<id>","center_hz":144800000,"bandwidth_hz":12500,"deviation_hz":null,"sideband":null,"dwell_ms":null,"average":null,"bits":null,"method":null,"bin_hz":null,"audio_policy":null,"speech_level":null,"dwell_scale":null,"elastic":false,"replace":[],"handler":null,"needs":[],"options":{},"beside":null,"choose":null}`
+JSON: `{"op":"job_start","kind":"passthrough","source":"<id>","center_hz":144800000,"bandwidth_hz":12500,"deviation_hz":null,"sideband":null,"dwell_ms":null,"average":null,"bits":null,"method":null,"bin_hz":null,"audio_policy":null,"speech_level":null,"dwell_scale":null,"elastic":false,"replace":[],"handler":null,"needs":[],"options":null,"beside":null,"choose":null}`
 
-CLI: `zeta job start --kind passthrough --source <id> --center-hz 144800000 --bandwidth-hz 12500 --options {}`
+CLI: `zeta job start --kind passthrough --source <id> --center-hz 144800000 --bandwidth-hz 12500`
 
 #### Voice demodulators
 
