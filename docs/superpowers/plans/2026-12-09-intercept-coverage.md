@@ -8,9 +8,15 @@
 
 **Tech Stack:** Rust 1.97 (zeta-core, zeta-ext, zeta-dsp, zeta, zeta-ws, zeta-mcp, zeta-agent), the plain-JS page (`crates/zeta-ui/web`) and its Playwright scenarios, Python fakes for program tests (`crates/zeta-ext/tests/fake_*.py`), Python with `uv` for the out-of-repo `intercept-rx`.
 
-**Spec:** `docs/superpowers/specs/2026-12-07-intercept-coverage-design.md`. Every task reads the spec section it names. The operator's eight rulings at its top are fixed. No question is open: the last section records every decision, by the operator or by the plan's author, with its reason.
+**Spec:** `docs/superpowers/specs/2026-12-07-intercept-coverage-design.md`. Every task reads the spec section it names. The operator's eight rulings at its top are fixed. The last section records every decision, by the operator or by the plan's author, with its reason. Two questions are left for the operator there, both from the SatDump trial run; neither holds a task before Task 29.
 
 **Revision 6, 2026-12-09.** Revisions 2 to 5 followed an outside review, named an agent profile for each task, and wrote in every decision; no question is open. Revision 6 follows a second review of the briefs: the sideband is resolved from the chosen handler, four large tasks are split (7, 8, 21, and 30's commits), the deferred and unverified rule is applied the same way in every phase, and what "lands" means is stated.
+
+**Revision 7, 2026-12-10, after two trial runs.**
+
+- **The LoRa trial run (Task 34): `meshtastic_decode` is parked.** `onair-rx` cannot give Meshtastic's frames. Task 35 does not run, phase 56.7 is closed, and Task 33's tree is the final one, so the full gates run there.
+- **The SatDump trial run (Task 27) met its stop condition.** SatDump 1.2.2 runs on a pipe, ends on its timeout with exit 0 and answers on its status port, but four findings broke the mechanisms as planned. Its products are in subdirectories. It writes them in place and reads some back. It ignores the end of its input and finishes only on its timeout or a signal. It opens every radio on the host at each start. The plan gains three general block fields and one value: a path form for `artefacts.patterns` and `artefacts.when` (Tasks 15 and 16), `finish` (the new Task 25b) and `launch` (the new Task 28b). Tasks 28 and 29 are rewritten to what SatDump does. Decisions 20 to 27 give each choice and its reason.
+- Tasks 15 to 28b were not built when this was written, so the changes cost no rework.
 
 **Phases:** seven, numbered 56.1 to 56.7, built in order: a phase's mechanisms come before the rows that use them, no phase needs a later one, and each phase's `UAT.md` checks run with only that phase and the ones before it present. **"Lands" means a reviewed local commit on the plan's branch.** Nothing is pushed by a task; the operator pushes once, at the end. A phase ends with the scoped `scripts/gates.sh`, its `UAT.md` checks opened, and its `TODO.md` lines updated.
 
@@ -18,11 +24,11 @@
 |---|---|---|
 | 56.1 | 3 program files, the `kiss_frames` parser | `multimon.json`, `direwolf.json`, `ais_catcher.json` |
 | 56.2 | 1 row options, 2 demodulators (`am`, `ssb`) | `acarsdec.json`; `intercept-rx` 0.1.0 with `dsc_decode`, `morse_decode` |
-| 56.3 | 6 the artefact store, its operations, route and page; a completion condition for a row's test | `sstv_decode`, `sstv_fm_decode`, `wefax_decode` (`intercept-rx` 0.2.0) |
-| 56.4 | 4 input gain, IQ served as rtl_tcp; a joined field path; a program that ends its own run | `ism_decode`, `meters_decode` |
-| 56.5 | 5 the status poll | `lrpt_decode`, `apt_decode` |
-| 56.6 | 7 rows that ride packets, a `pcap` test | `remote_id_decode`; the plan's full gates |
-| 56.7 | none | the LoRa trial run; `meshtastic_decode` if it passes |
+| 56.3 | 6 the artefact store (files in subdirectories, and files taken only at the program's exit), its operations, route and page; a completion condition for a row's test | `sstv_decode`, `sstv_fm_decode`, `wefax_decode` (`intercept-rx` 0.2.0) |
+| 56.4 | 4 input gain, IQ served as rtl_tcp; a joined field path; a program that ends its own run; a program asked to finish | `ism_decode`, `meters_decode` |
+| 56.5 | 5 the status poll; a launcher a block carries | `lrpt_decode`, `apt_decode` |
+| 56.6 | 7 rows that ride packets, a `pcap` test | `remote_id_decode`; the plan's full gates, on the final tree |
+| 56.7 | none | the LoRa trial run, done: `meshtastic_decode` is parked and nothing is built |
 
 **Agent profiles.** Each task has an `Agent:` line.
 
@@ -53,7 +59,7 @@ A task with two profiles says which steps each takes.
 - Public repository: roles, not host names ("the field host", `field-host`); no observed traffic, MMSI, pager text, meter id or mesh node id from the air in a tracked file. The demo station is Brisbane Airport. `scripts/public-check.sh` and `scripts/check-doc-links.sh` clean before each phase lands.
 - **Both reviews run on every task's diff** (Opus and GPT-6.2-Sol), before the task's commit is taken as done. A task is not finished on its tests alone.
 - A Build agent that meets a choice the task does not settle stops and reports; it does not decide. The choice goes to Plan.
-- Tests: per task, only its own tests and their neighbours. `scripts/gates.sh` at the end of a phase, with `--ui` naming the scenarios the phase touches. Scoped gates at each phase boundary. The full gates, `ZETA_FULL_GATES=1 scripts/gates.sh --full`, run once on the final tree: after 56.6 if the mesh row is parked (Task 34 says so), otherwise after 56.7. Use a private `CARGO_TARGET_DIR`. A test reading asynchronous state polls with the suite's `until` helper.
+- Tests: per task, only its own tests and their neighbours. `scripts/gates.sh` at the end of a phase, with `--ui` naming the scenarios the phase touches. Scoped gates at each phase boundary. The full gates, `ZETA_FULL_GATES=1 scripts/gates.sh --full`, run once on the final tree: after 56.6 if the mesh row is parked (Task 34 says so), otherwise after 56.7. Task 34 found it parked (2026-12-10), so they run in Task 33. Use a private `CARGO_TARGET_DIR`. A test reading asynchronous state polls with the suite's `until` helper.
 - Commit messages follow the repository's form, `<Area>: <what changed>`: `Handlers:`, `Modes:`, `Artefacts:`, `External:`, `Docs:`.
 
 ## Three levels of proof
@@ -95,19 +101,26 @@ Checked against `origin/main` at `5f336ed3`. The plan follows the code; each ite
 18. **A set's members are `job_start` and `plan_start` only** (`crates/zeta-core/src/sets.rs:130`). The spec's "a set can start both" (a parent and its packet rider) needs a member form. It is not built (decision 17).
 19. **`handlers list` prints no version** (`handler_line`, `crates/zeta/src/main.rs:574`): mode, handler, state, outputs and the check time. The plan adds no display; `UAT.md` reads a program's version from the program and from the unavailable reason.
 20. **The spec's `meters_decode` line uses `$port`** where its own mechanism 4 defines `$iq_port` for the bridge.
+21. **SatDump gives no frame count** (Task 27). The spec's mechanism 5 names "lock, BER and frame counts". The status document has lock, BER and SNR; the frame count is only the size of a file. The rows' status has no `frames`.
+22. **The spec's sweep moves a settled file while the program runs.** SatDump writes its products in place, in a subdirectory for each instrument, and reads some of them back to make its composites (Task 27). A moved file would break its run. Tasks 15 and 16 give patterns a path form and a block a way to say its files are taken only when it exits.
+23. **"The job ends on a `timeout_s` option" is true and is not enough.** SatDump does not exit at the end of its input, and a stop kills it before it writes a picture. Task 25b lets a block name the signal that asks its program to finish.
+24. **Ruling 4 says no wrapper repository for an awkward program.** SatDump needs a directory prepared before it starts, or it opens the host's radios. The preparation is a script in the row (Task 28b), not a program the operator installs.
 
 ## Review Focus
 
 1. **A program that never connects, or connects twice, to the rtl_tcp bridge.** The job fails with a reason after a bound, not a hang; a second client is refused; a cancel before the connect, and while the client has stopped reading, ends within the stop bound; the port is closed when the job ends. (Task 24.)
 2. **A client retunes the bridge.** A frequency or rate command that differs from the job's is logged once, ignored, and the stream is unchanged. (Task 24.)
-3. **A file a program is still writing.** It is not moved until it is unchanged for the settle time; a symbolic link, a name outside the patterns and a file over the cap are never moved; the last sweep runs before the per-run directory is dropped, also on a kill and on a cancel during the settle interval. (Task 16.)
+3. **A file a program is still writing.** It is not moved until it is unchanged for the settle time; a symbolic link, a linked directory, a name outside the patterns and a file over the cap are never moved; the last sweep runs before the per-run directory is dropped, also on a kill and on a cancel during the settle interval. A block with `when: exit` has nothing moved while its program runs, and nothing at all after a kill or a failed exit. (Task 16.)
 4. **The artefact route.** `GET /artefacts/<id>.<ext>` resolves from the record only: a path, `..`, a wrong extension and an unknown id are 404, and no restricted row's file exists to serve, whether the block is the row's own or a handler file's. (Tasks 15, 18.)
 5. **An option the row does not allow.** Refused before any lease is taken or program started; two starts that differ only in an option are two jobs; a resumed, restarted, retuned or recovered job runs with the options it was started with, or fails saying why. (Tasks 6, 7a, 7b.)
 6. **A program file's name and body.** A name cannot collide with the pipe, the output directory or another file; a port named only in a body is allocated; an option value cannot break out of the file's syntax. (Tasks 1, 6.)
 7. **A program that ends its own run.** Exit 0 with `ends` declared stops the job, releases its lease, keeps its last files and is never relaunched; a non-zero exit, or an exit 0 without `ends`, still fails. (Task 25.)
 8. **A packet rider and its parent.** The check is of the running parent's own handler, not the mode's union of outputs; two attaches at once make one rider; the rider follows a retune and stops with a stop. (Task 30.)
-9. **A mesh frame with no key held.** One event with the header only; keys never reach `ops.log`, an event or `job_context`. (Task 35.)
+9. **A mesh frame with no key held.** One event with the header only; keys never reach `ops.log`, an event or `job_context`. (Task 35, which is not built: the mesh row is parked.)
 10. **One-shot commands.** With `serve.lock` held, the artefact store opens read-only, as the packet store does. (Task 15.)
+11. **A program asked to finish.** A stop still ends within the node's stop bound, whatever `grace_ms` says; the signal goes to the program's whole group; a program that ignores it is killed; a block without `finish` is stopped exactly as before. (Task 25b.)
+12. **A launcher.** Its body takes no placeholder, so no option value reaches a shell; the block's program is still the one looked up, probed and named in a failure; the working directory is the run's own and is dropped with it. (Task 28b.)
+13. **A program that opens the host's radios.** SatDump does at every start unless its radio plugins are left out. Neither row lands unless a run through the shipped row opens none. (Task 29.)
 
 ---
 
@@ -473,17 +486,20 @@ Proof: (a). No stage is touched here.
 **Files:**
 - Create: `crates/zeta-core/src/artefacts.rs` (modelled on `packets.rs`: `ARTEFACTS_DIR = "artefacts"`, `index.json`, `ArtefactStore::open` and `open_read_only`, a policy with its own byte budget and the burst store's `keep_days`)
 - Modify: `crates/zeta-core/src/lib.rs`, `crates/zeta-core/src/stage.rs` (`StageContext.artefacts: Option<Arc<ArtefactStore>>`, beside `packets` at line 108), `crates/zeta-core/src/node/mod.rs` (the open, beside the packet store's near line 2188), `crates/zeta/src/cli.rs` (`--artefacts-keep-bytes`), `crates/zeta/src/node_setup.rs`
-- Modify: `crates/zeta-core/src/modes/row.rs` (`ProgramBlock.artefacts { patterns, settle_ms, max_bytes }` and its validation), `handler_file.rs` (`EntryFields`, `validate_entry` line 266)
+- Modify: `crates/zeta-core/src/modes/row.rs` (`ProgramBlock.artefacts { patterns, when, settle_ms, max_bytes }` and its validation), `handler_file.rs` (`EntryFields`, `validate_entry` line 266)
 - Test: unit tests in `artefacts.rs`; `crates/zeta-core/tests/modes.rs`
 
 **Interfaces:**
 - `ArtefactRecord { id, job, mode, handler, time, center_hz, file, media_type, bytes, access }`. Media types by extension: `png`, `jpg`/`jpeg`, `json`, `cbor`; any other extension is refused by the store.
+- **`file` is the program's name for the file: its path under the output directory, with `/` between parts** (`picture.png`, `MSU-MR/MSU-MR-1.png`). It is a label only. The store names what it keeps by the id, so `file` is never opened, two files of one base name in two directories are two records, and a part of `.` or `..`, an empty part, a control character or more than 255 bytes is refused by `add`.
+- **A pattern is a path of one to four parts** (revision 7, decision 20). Each part is a glob over one name: `*.png`, `*/*.png`, `*/product.cbor`. A `*` never crosses a `/`; there is no `**`. A leading `/`, an empty part and a part of `.` or `..` are refused. General: a program that sorts its products into a directory for each instrument, channel or day.
+- **`when`** is `settled` (the default: a file is taken once it has stopped changing, Task 16) or `exit` (files are taken only when the program has exited with status 0; decision 21). General: a program that writes its products in place, or reads them back while it runs, so that none is safe to move before it has finished.
 - `ArtefactStore::add(meta, path) -> Result<ArtefactRecord, ArtefactError>` moves the file in (a rename; a copy and remove across file systems). The store lives in `zeta-core`; the stage in `zeta-ext` reaches it through `StageContext`. There is no trait in `zeta-ext` for core to implement.
 - **Restricted rows, both ways a block is declared.** A row with `access: restricted` may not declare `artefacts` in its own program block (`validate_program`), and a handler entry for such a row may not either (`validate_entry`: the entry is checked against its row, which is where a `decoder: null` row's program is declared). The store also refuses an `add` whose `access` is restricted, so a later path cannot store one by mistake.
 - Defaults the spec leaves to the builder: a 1 GiB budget, `settle_ms` 2000, `max_bytes` 64 MiB. Write them in `docs/reference/state-directory.md`.
 
 - [ ] **Step 1:** Failing store tests: add, list, delete; the budget evicts the oldest; `keep_days` evicts; the read-only open refuses writes; an index entry whose file is gone is dropped at open; a restricted `add` is refused; an unknown extension is refused.
-- [ ] **Step 2:** Failing validation tests: a restricted row with `artefacts` is refused; **a handler entry with `artefacts` for a restricted `decoder: null` row is refused**; an open row's and its handler's are accepted; a pattern with `/` or `..` is refused.
+- [ ] **Step 2:** Failing validation tests: a restricted row with `artefacts` is refused; **a handler entry with `artefacts` for a restricted `decoder: null` row is refused**; an open row's and its handler's are accepted; `*/*.png` and `a/b/c/*.png` parse; a pattern with a `..` part, a leading `/`, an empty part, `**` or five parts is refused; `when` takes `settled` and `exit` and nothing else. Store tests: a `file` of `a/b.png` is kept as given and the stored name is the id's; a `file` of `../b.png` is refused.
 - [ ] **Step 3:** Implement; run; expect PASS. Commit (`Artefacts: a store for the files a program writes`).
 
 ### Task 16: The sweep in the runner
@@ -498,14 +514,18 @@ Proof: (a).
 - Test: `crates/zeta-ext/tests/external.rs` with a new fake `fake_artefacts.py`. Every assertion reads the `ArtefactStore` the test put in the `StageContext` (`store.list()`), since `artefacts_list` does not exist until Task 17.
 
 **Interfaces:**
-- A sweep every `settle_ms / 2` looks at `<run>/out` for regular files matching `patterns`. A file unchanged (size and mtime) for `settle_ms` is handed to the store. Symbolic links, directories, names outside the patterns and files over `max_bytes` are never moved; each kind is noted once in the job's context (`external.artefacts.skipped`).
+- A sweep every `settle_ms / 2` looks under `<run>/out` for regular files whose path matches a pattern. A file unchanged (size and mtime) for `settle_ms` is handed to the store, with its path under `<run>/out` as the record's `file`. Symbolic links, names outside the patterns and files over `max_bytes` are never moved; each kind is noted once in the job's context (`external.artefacts.skipped`).
+- **Directories.** The sweep enters a directory only when some pattern has a part for that depth which matches its name, so it goes no deeper than the longest pattern. A directory that is a symbolic link is never entered. No directory is moved. A sweep reads at most 10 000 entries; past that it stops and notes it once.
+- **`when: exit`.** No file is taken while the program runs: the block has said its files are not safe to move (Task 15). They are taken in one sweep when the program has exited with status 0, whoever asked it to end: its own limit (`ends`, Task 25), the end of its input, or the node's signal (`finish`, Task 25b). After a kill or any other exit, nothing is taken, since a file written in place may be half a file, and the context notes how many matching files were left (`external.artefacts.left`). A line of the program's that names a file is held until that sweep.
+- **The order.** One sweep hands its files to the store in the order of their paths, byte by byte, so a row's events come in the same order on every run and a row's test can name the first.
 - **The event.** Each stored file makes one event with `artefact` (the id) and `file`, both envelope keys. When a program's own line has a `file` field naming a file under `$out_dir`, that line is the event: it is held until the file is stored and then published with the id.
   - *Line first, file settles after:* the line waits, at most `settle_ms` plus one sweep past the file's last change.
   - *File stored first, line after:* the stored file's own event is held for one settle time to see whether a line claims it; if one does, the line is published with the id and no second event is made.
   - *A line names a file whose own event has already gone out* (the hold expired, then the program named it): the line is published with the same `artefact` id; the file is not stored twice, and the two events share the id. The hold is one settle time and no longer.
   - *A named file that never appears, is refused by the store, or is over the cap:* the line is published after the bound with `artefact: null` and `artefact_error` saying which, and the job goes on.
-- **Only finished files match.** The sweep cannot tell a half-written picture from a whole one, and the last sweep takes whatever matches. So the contract with a program is: a file under `$out_dir` whose name matches a pattern is complete. A program writes to a name no pattern matches (`<name>.part`) and renames it when the file is whole. `handlers/README.md` states this; `intercept-rx` does it (Tasks 21a, 21b); for a program that cannot (SatDump), Task 27 Step 4 checks whether it rewrites files in place and Task 29 chooses patterns that match only its finished products.
-- **The end of a run.** On the program's exit, on a kill, and on the run's cancel, one last sweep takes every matching file whatever its age, publishes what is held, and only then is the run directory dropped. A cancel during the settle interval therefore still stores the file. The last sweep is bounded (2 s) so it fits inside the node's stop bound (`node/launch.rs`, `STOP_BOUND`); a file it cannot store in time is noted, not waited for.
+- **Only finished files match.** The sweep cannot tell a half-written picture from a whole one, and the last sweep takes whatever matches. So the contract with a program is: a file under `$out_dir` whose name matches a pattern is complete. A program writes to a name no pattern matches (`<name>.part`) and renames it when the file is whole. `handlers/README.md` states this; `intercept-rx` does it (Tasks 21a, 21b). A program that cannot is run with `when: exit`, where the program's clean exit is what says its files are whole. SatDump is one (Task 27): it writes each product once, under its final name, and loads its own channel pictures and `product.cbor` again to make the composites.
+- **The end of a run.** With `when: settled`: on the program's exit, on a kill, and on the run's cancel, one last sweep takes every matching file whatever its age, publishes what is held, and only then is the run directory dropped. A cancel during the settle interval therefore still stores the file. With `when: exit` the same sweep runs after an exit with status 0 only.
+- **The last sweep's bound.** Under a cancel it has 2 s, so it fits inside the node's stop bound (`node/mod.rs`, `STOP_BOUND`, 5 s) after Task 25b's 2 s for a signalled program. When the program ended by itself, or at the end of its input, no stop is waiting, and the sweep has 30 s: a satellite pass leaves tens of megabytes. A file it cannot store in time is noted, not waited for.
 
 - [ ] **Step 1:** Failing tests with `fake_artefacts.py` (its mode argument picks the order):
   - a PNG written slowly is stored only after it settles, and its event carries the id;
@@ -515,7 +535,11 @@ Proof: (a).
   - a line naming a file that never appears → the line with `artefact: null` and the error;
   - the program is killed → the settled file is stored, and a `picture.png.part` beside it is not;
   - **the hold expires, then the line comes** (the fake names the file three settle times after writing it) → two events with one id, one file in the store;
-  - **the job is stopped 500 ms after the file is written, inside the settle time** → the file is in the store (poll `store.list()`).
+  - **the job is stopped 500 ms after the file is written, inside the settle time** → the file is in the store (poll `store.list()`);
+  - **subdirectories:** with patterns `*.json` and `*/*.png`, the fake writes `top.json`, `a/one.png`, `a (b)/two.png`, `a/deep/three.png`, `a/notes.txt` and a directory `link` that is a symbolic link to a directory holding `four.png` → three records, with `file` `a (b)/two.png`, `a/one.png` and `top.json`, their events in that order; the linked directory and the deeper file are not stored;
+  - **`when: exit`, a clean exit:** the fake writes `a/one.png`, reads it back two settle times later (it exits 3 if the file is gone), then exits 0 → the file was not moved while it ran, and is in the store after;
+  - **`when: exit`, a kill:** the fake writes half of `a/one.png` and sleeps; the job is stopped → the store is empty and the context notes one file left;
+  - **`when: exit`, exit 3** → the store is empty.
 - [ ] **Step 2:** Implement; run; expect PASS. Commit (`External: files a program writes are swept into the artefact store`).
 
 ### Task 17: `artefacts_list`, `artefacts_delete` and the output kind
@@ -560,7 +584,7 @@ Proof: (a).
 - Test: `crates/zeta-ui/tests/e2e/ui.py`: `scenario_artefacts_are_listed_and_downloaded`, `scenario_a_jobs_pane_shows_its_newest_picture`
 
 - [ ] **Step 1:** Write the two scenarios against a node whose row runs `fake_artefacts.py`: the Explore row with a thumbnail, the download's bytes, the delete, and the job pane's picture changing when a second file is stored. Run with `ZETA_UI_ONLY`; expect FAIL.
-- [ ] **Step 2:** Implement. A thumbnail is the picture fetched with the bearer into a Blob URL, revoked when the row leaves.
+- [ ] **Step 2:** Implement. A thumbnail is the picture fetched with the bearer into a Blob URL, revoked when the row leaves. A row shows the record's `file` whole (`MSU-MR/MSU-MR-1.png`); the download's name is its last part.
 - [ ] **Step 3:** Run both plus `scenario_packet_capture`; expect PASS. Commit.
 
 ### Task 20: A completion condition for a row's test
@@ -702,6 +726,8 @@ Agent: Build fallback (Haiku 5.5): `external.rs`, `node/launch.rs` and three lif
 
 Proof: (a). Placed here because rtl_433 (`-T`) and rtlamr (`-duration`) are its first users; SatDump's `--timeout` is the third. Today exit 0 while the input is open fails the job (`external.rs:703`), and recovery relaunches a failed job.
 
+**Task 27 confirmed that `ends` fits SatDump as it is written here:** with `--timeout N` SatDump 1.2.2 stops reading at N seconds and exits 0 by itself. One thing the tests below must cover because of it: a Meteor run goes on for seconds to minutes after N, writing its pictures, and in that time it holds its input open and reads nothing. The input's writer already drops and counts what a slow program does not read, and that must stay the whole effect: the job does not fail, and the exit that follows is the normal end.
+
 **Files:**
 - Modify: `docs/examples/option-check/` (Task 14's row gains `ends: true` and an option `stop_after_s`, 0 to 3600, default 0 for no limit, so the mechanism can be checked on a live node)
 - Modify: `crates/zeta-core/src/modes/row.rs` (`ProgramBlock.ends: bool`, default false), `crates/zeta-ext/src/external.rs` (the exit arm near line 703), `crates/zeta-core/src/node/launch.rs` (how a run's end becomes the record's state, near line 1608)
@@ -715,8 +741,40 @@ Proof: (a). Placed here because rtl_433 (`-T`) and rtlamr (`-duration`) are its 
 - [ ] **Step 1:** Failing tests with a fake that exits 0 after 1 s:
   - with `ends`: the record is `stopped` with the note; `source_list` shows the lease gone (poll); a file it wrote is in `artefacts_list` (56.3 has landed); after a node restart the job is not running and not relaunched; after a source fault and return it is not recovered;
   - **without `ends`: the job is `failed`**, as today;
-  - **with `ends` and exit 3: `failed`**, with the exit text.
+  - **with `ends` and exit 3: `failed`**, with the exit text;
+  - **with `ends`, a fake that stops reading its input after 1 s, sleeps 8 s and exits 0:** the job is `stopped` with the note, not failed, and the context counts the input it dropped.
 - [ ] **Step 2:** Implement; run; expect PASS. Commit (`External: a program may end its own run`).
+
+### Task 25b: A program asked to finish
+
+Agent: Build fallback (Haiku 5.5): `external.rs`, `proc.rs` and the stop path.
+
+Proof: (a). Added in revision 7 (decision 22). Today the node has two ways to end a program: it closes the program's input and waits 5 s (`EXIT_GRACE`, `crates/zeta-ext/src/proc.rs:32`), or, on a stop, it kills the program at once. SatDump ignores the end of its input (it replays its last buffer) and writes its pictures only after its timeout or a SIGTERM, taking from 0.1 s (APT) to minutes (a Meteor pass). So a replay of a recording, and any stop, left no picture.
+
+**Files:**
+- Modify: `crates/zeta-core/src/modes/row.rs` (`ProgramBlock.finish { signal, grace_ms }` and its validation), `crates/zeta-core/src/modes/handler_file.rs` (`EntryFields`)
+- Modify: `crates/zeta-ext/src/proc.rs` (a signal to a child's group, beside `Group::kill`), `crates/zeta-ext/src/external.rs` (the input-closed arm near line 760, the deadline arm near line 790, the cancel arm)
+- Modify: `docs/examples/option-check/` (a second row, or a second handler entry, whose fake finishes on a signal, so the mechanism can be checked on a live node)
+- Test: `crates/zeta-ext/tests/external.rs` with a new fake `fake_finish.py`; `crates/zeta-core/tests/modes.rs`; `crates/zeta-core/tests/jobs.rs`
+
+**Interfaces:**
+- `"finish": {"signal": "term" | "int", "grace_ms": N}`, with `grace_ms` from 1000 to 600 000. General: a program that completes its output when signalled and does not treat the end of its input as the end of its work (SatDump, and any recorder or muxer that finalises a file on SIGTERM or SIGINT).
+- **At the end of its input** (the source ended, or a replay finished): the input is closed as today, the signal is sent to the program's process group, and the program has `grace_ms` to exit, in place of the fixed 5 s. An exit with status 0 in that time is the run's normal end, as today. At the deadline the program is killed, as today, and the context says so (`external.finish: "killed after <n> s"`). No stop is waiting here, so a long `grace_ms` holds nothing but the job's own record.
+- **On a cancel** (a stop, a replace, a retune's relaunch): the signal is sent, and the program has the shorter of `grace_ms` and 2 s (`STOP_GRACE`) to exit; then it is killed. The run's result is `Cancelled` either way. An exit with status 0 in that time counts as the program's own clean exit for Task 16's `when: exit`, so its files are taken. 2 s for the signal and 2 s for the last sweep fit inside the node's stop bound of 5 s. **A stop is never made longer than that bound by this field** (the question of a longer one is the operator's, question A).
+- **At a node shutdown** the node waits 3 s in all for a run to end (`SHUTDOWN_RUN_END_MS`), which is less than the two bounds together: a program still finishing then is killed with its stage, and its files are lost. The how-to says so.
+- Without `finish`, every path is today's, to the byte: no signal is sent, a cancel kills at once, and the end of input gives 5 s.
+- The signal goes to the group, so a program started through a launcher (Task 28b), or one with children, is reached whichever process is the leader.
+
+- [ ] **Step 1:** Failing validation tests: the block parses in a row and in a handler entry; an unknown signal, `grace_ms` of 999 and of 600 001 are refused.
+- [ ] **Step 2:** Failing stage tests with `fake_finish.py` (it ignores the end of its input; on SIGTERM it sleeps for the time its argument gives, writes `out/a/done.png` and exits 0), each on a block with `artefacts.when: exit`:
+  - **the input ends, the fake needs 7 s, `grace_ms` is 20 000** → the run ends `Ok` after about 7 s, and the picture is in the store. The same fake without `finish` is killed at 5 s and the store is empty, as today;
+  - **the input ends, the fake needs 7 s, `grace_ms` is 2000** → killed at 2 s, the context says so, the store is empty;
+  - **a stop, the fake needs 300 ms** → the run is `Cancelled`, and the picture is in the store (poll);
+  - **a stop, the fake needs 10 s** → the run ends within the stop bound, the fake's process is gone (poll its pid), and the store is empty;
+  - **a stop while the fake ignores the signal altogether** → the same;
+  - **the fake starts a child that holds the output directory open** → the signal reaches both, and no process of the group is left after the stop.
+- [ ] **Step 3:** A `jobs.rs` test: a job on a block with `finish` is stopped, its lease is gone within the stop bound (poll `source_list`), and a second job on the same band starts at once.
+- [ ] **Step 4:** Implement; run these and Task 25's tests; expect PASS. Commit (`External: a program may be asked to finish by a signal`).
 
 ### Task 26: `ism_decode` and `meters_decode`
 
@@ -733,7 +791,7 @@ Proof: (b) for both. The meter row is **held on its real bridge check** (Step 3)
 - [ ] **Step 3: The bridge with the real rtlamr, before the row is written.** Generate a meter message as IQ with the script (a made-up meter id; rtlamr's own test vectors if it ships any). Run rtlamr against the bridge on a scratch node and **record three numbers: the rate rtlamr requests, the band the job leased, and the rate the bridge delivered.** rtlamr derives its symbol timing from the rate it believes it has; if it asks for a rate the row does not deliver, it will not decode. Set the row's `input.rate_hz` and band to what rtlamr asks for (or pass the delivered rate in its arguments if it takes one), and decode the generated fixture through exactly that combination. If no combination decodes, rtlamr never decoded through the bridge: the row is **deferred** (it does not land), not unverified. Report what was tried.
 - [ ] **Step 4:** `meters_decode`: `rtlamr -server=127.0.0.1:$iq_port -format=json -centerfreq=$center_hz` with option `msgtype`, `via: rtl_tcp`, `access: restricted`. (b): `modes check meters_decode --strict` reads `ok`, and the commit records Step 3's three numbers.
 - [ ] **Step 5:** A gain comparison for the docs, on one input: the ISM fixture scaled by -20, -40 and -60 dB, decoded with the row's AGC and with `gain` removed (a copy of the row in a scratch `--modes-dir`). Write the table in the how-to.
-- [ ] **Step 6:** Mark the ISM draft superseded in its first line, pointing at the spec. Its fifth question, a page notice for a known device, becomes a `TODO.md` line (decision 13). Docs (a how-to `docs/how-to/decode-ism-sensors.md`; a note in `docs/how-to/secure-a-node.md` that a row fed by the rtl_tcp bridge serves its band's IQ on a loopback port to the first local client, which is enough on a host with one account and not on a shared one; the licensing table, `handlers/README.md` for `gain`, `rtl_tcp`, `ends` and the joined path, `CHANGELOG.md`, `UAT.md`, `TODO.md`), regeneration, gates. Commit.
+- [ ] **Step 6:** Mark the ISM draft superseded in its first line, pointing at the spec. Its fifth question, a page notice for a known device, becomes a `TODO.md` line (decision 13). Docs (a how-to `docs/how-to/decode-ism-sensors.md`; a note in `docs/how-to/secure-a-node.md` that a row fed by the rtl_tcp bridge serves its band's IQ on a loopback port to the first local client, which is enough on a host with one account and not on a shared one; the licensing table, `handlers/README.md` for `gain`, `rtl_tcp`, `ends`, `finish` and the joined path, `CHANGELOG.md`, `UAT.md`, `TODO.md`), regeneration, gates. Commit.
 
 ---
 
@@ -741,57 +799,151 @@ Proof: (b) for both. The meter row is **held on its real bridge check** (Step 3)
 
 Spec: mechanism 5; Part B (`lrpt_decode`, `apt_decode`); TODO.md "Feature: SatDump as an external decoder".
 
+Rewritten in revision 7 from Task 27's findings. The phase needs Tasks 15, 16, 25 and 25b as revised.
+
 ### Task 27: The SatDump trial run
 
 Agent: Plan (Fable 5.2).
 
-Not code for main. It comes first: the status poll's fields, the file patterns and the rows' arguments are all guesses until SatDump 1.2.2 has been run. If SatDump cannot be installed on the build host: say so in `TODO.md`, both rows are **deferred**, and Task 28 lands against a synthetic status document (it says which it used).
+**Done, 2026-12-10: Step 5's stop condition was met, and revision 7 is the answer.** SatDump 1.2.2 was already on the build host, from the release package. Every input was synthesised; nothing was taken off the air. The evidence is kept outside the repository, in the trial's keep directory on the build host (`~/.cache/plan56-findings/t27-satdump-keep/`; start with its `README.txt`): the status bodies as served, the product listings, two logs and the scripts, among them a generator of a Meteor-M2-x 72k signal. `TODO.md`'s SatDump section has the findings in full. In short:
 
-- [ ] **Step 1: Input.** Does `satdump live <pipeline> <dir> --source file --file_path /dev/stdin --samplerate N --frequency F --baseband_format <fmt>` read a pipe in real time? If not, `--source rtltcp` against Task 24's bridge. Record the formats it takes.
-- [ ] **Step 2: The timeout and the exit.** With `--timeout N`: does it stop reading and exit by itself, with what exit status, how long after N, and are its products complete before it exits? This decides whether `ends: true` (Task 25) fits as it is.
-- [ ] **Step 3: The status response.** With `--http_server`: the address it binds (loopback or all), the path, and one real response body, saved for Task 28's fake. Name the fields for lock, BER or SNR, and frame counts. Does it answer in 1.2.2 at all?
-- [ ] **Step 4: The product directory.** The layout under the output directory for `meteor_m2-x_lrpt` and `noaa_apt`: are the pictures at the top or in subdirectories, what are `dataset.json` and `product.cbor` called, and are files rewritten in place while it runs? This decides whether `artefacts.patterns` needs a subdirectory form (today's rule refuses `/`).
-- [ ] **Step 5:** Write the findings in `TODO.md`'s SatDump section and in the commit. If a finding breaks a mechanism as built (patterns, `ends`, the poll's shape), **stop and report** before Task 28.
+- **Input.** `satdump live <pipeline> <dir> --source file --file_path /dev/stdin --samplerate N --frequency F --baseband_type <t>` reads a pipe and paces itself at the sample rate. `--baseband_format` is ignored in live mode. A wrong type gives no error, only an SNR of 0 and a null `freq`. **At the end of its input it does not exit: it replays its last buffer.** Stdout is empty; the log is on stderr, with colour codes.
+- **The timeout and the exit.** `--timeout N` stops the reading at N seconds, and SatDump exits 0 by itself. APT's products are whole at the exit, 0.4 s after N. Meteor's pictures are written only with `--finish_processing`, about 6 s after N on 30 s of signal and longer on a pass; in that time the input is held open and not read. **SIGTERM does what the timeout does** and exits 0, after 0.13 s (APT) or 4.6 s (LRPT, 20 s of signal). A kill leaves no picture.
+- **Status.** `--http_server host:port` binds the address it is given, and a bare port aborts the program. A port already taken is not reported. `GET /api` gives JSON keyed by module, with `timeout_left`. LRPT at 72k: `psk_demod.{snr, peak_snr, freq}` and `ccsds_conv_concat_decoder.{deframer_lock, viterbi_lock, viterbi_ber, rs_avg}`. LRPT at 80k: the same fields under `meteor_lrpt_decoder`. APT: `noaa_apt_decoder.unsynced_lines` only. `deframer_lock` is a boolean and is true only on frames; `viterbi_lock` is 0 or 1 and reads 1 on garbage. There is no frame count. The values stop moving while the pictures are written.
+- **Products.** `noaa_apt` writes everything at the top of its directory, at the end. `meteor_m2-x_lrpt` writes its pictures and `product.cbor` into `MSU-MR/` (`MSU-MR (Filled)/` with `--fill_missing`), and `dataset.json`, `telemetry.json` and the `.cadu` at the top. Only the `.cadu` grows during the run. The others are written once, under their final names with no temporary name, and SatDump loads its channel pictures and `product.cbor` again to make the composites.
+- **Radios.** SatDump opens every radio attached to the host at each start, even with `--source file`. On the build host it reached the running node's two radios, and two starts at once hung. A `plugins/` directory in SatDump's working directory replaces the system's set, so one without the `*_sdr_support` plugins stops it.
+- **Its own traffic and files.** Each run writes a log under `~/.config/satdump`, and once a day SatDump fetches orbital elements from celestrak. With no network it still runs.
+
+- [x] **Step 1: Input.** A pipe in real time works, with `--baseband_type`. The rtl_tcp bridge is not needed.
+- [x] **Step 2: The timeout and the exit.** Exit 0 by itself; `ends: true` fits (Task 25). The end of input and a stop do not fit (Task 25b).
+- [x] **Step 3: The status response.** Answers in 1.2.2, on the address given. Six bodies and one whole response are saved.
+- [x] **Step 4: The product directory.** A subdirectory for each instrument, files written in place and read back (Tasks 15 and 16).
+- [x] **Step 5:** Stopped and reported. The findings are in `TODO.md`, and the plan is revised.
 
 ### Task 28: The status poll
 
 Agent: Build (MiMo).
 
-Proof: (a), against the response saved in Task 27. If Task 27 could not run SatDump, the fake serves a synthetic document written for the test (an object with a boolean, a number and a nested counter), the commit says the document is synthetic, and no field name in the mechanism or its docs is presented as SatDump's.
+Proof: (a), against the responses Task 27 saved. They are SatDump 1.2.2's own answers to synthesised input, a few hundred bytes of JSON each.
 
 **Files:**
 - Create: `crates/zeta-ext/src/external/status.rs`
+- Create: `crates/zeta-ext/tests/data/status/`, holding copies of the trial's six `status-*.json` bodies and `status-response-with-headers.txt`, each renamed with a `satdump-1.2.2-` prefix, and a `README` line saying what they are
 - Modify: `crates/zeta-core/src/modes/row.rs` (`ProgramBlock.status { via: http, port, path, interval_ms, fields, events }`, the placeholder `$status_port`), `crates/zeta-ext/src/external.rs`
 - Test: `crates/zeta-ext/tests/external.rs` with a new fake `fake_status.py`
 
 **Interfaces:**
-- The node polls `http://127.0.0.1:$status_port<path>` every `interval_ms` (least 500), maps the JSON through `fields` (the `FieldPath` forms `output.fields` takes) into the job's context under `external.status`, and makes one event when a field named in `status.events` changes value.
-- **Every request is bounded:** 2 s to connect and 2 s for the whole response, whichever the server does. No redirect is followed. The body is capped at 64 KiB. One request at a time: a poll still running when the next is due is not doubled.
+- The node polls `http://127.0.0.1:$status_port<path>` every `interval_ms` (least 500), maps the JSON through `fields` into the job's context under `external.status`, and makes an event when a field named in `status.events` changes value.
+- **`fields` takes the forms `output.fields` takes, and needs no new one.** The list form (`FieldPath::First`, the first pointer that resolves to a non-null value) already reads one field from whichever module a program reports it under, which is what SatDump's two Meteor pipelines need (decision 23). A `false` is a value, not a null. A pointer that resolves to nothing, or to null, maps to null, and that is not a failure: SatDump's `freq` is null on input of the wrong type.
+- **A `$status_port` inside an argument is substituted there** (`127.0.0.1:$status_port`), as `$port` is, and it is picked under the block's `port_max` as the other ports are. SatDump aborts on a bare port.
+- **The first value counts as a change.** A named field's first non-null value makes an event, and each later change makes one. So a job's events begin with its status (`lock: false`), and the operator can see that the poll works before anything locks.
+- **An event** holds every mapped field as it was read in that poll, under the row's protocol, through `summary::envelope`.
+- **Every request is bounded:** 2 s to connect and 2 s for the whole response, whichever the server does. No redirect is followed. The body is capped at 64 KiB. One request at a time: a poll still running when the next is due is not doubled. The response's `Content-Type` is not checked (SatDump sends `application/json; charset=utf-8`); the body must parse as a JSON object.
 - A failed poll (refused, timed out, not JSON, a non-200 status) is noted once per kind of failure and retried at the next interval; it never fails the job. The poll ends with the job.
+- **A response in which no declared field resolves is noted once** (`external.status.unmatched`), and polling goes on. A program may fail to bind its port and say nothing, as SatDump does when the port is taken, and the node would then be reading some other server; or a later version may have renamed its modules. The note is the only sign of either.
+- **The poll cannot tell a stale value from a steady one.** SatDump's values stop moving while it writes its pictures. The context carries the time of the last poll that answered (`external.status.at`), and nothing is inferred from a value that stays the same.
 
-- [ ] **Step 1:** Failing tests with `fake_status.py`: it serves Task 27's saved body with `lock` flipping after 1 s → the context shows the fields and one event marks the flip; a 500 answer is noted once; a server that never binds leaves the job running; **a server that accepts the connection and never answers** → the poll times out in 2 s, is noted once, the job runs on, and a stop ends within the stop bound; a 1 MB body is cut off and noted.
+- [ ] **Step 1:** Failing tests with `fake_status.py`, which serves the saved bodies in an order its arguments give:
+  - **the 72k bodies, no lock then locked** (`no-lock`, then `locked` after 1 s), with `lock` mapped from `["/ccsds_conv_concat_decoder/deframer_lock", "/meteor_lrpt_decoder/deframer_lock"]` and `events: ["lock"]` → the context shows the fields, and there are two events: `lock` false, then `lock` true;
+  - **the 80k body** through the same block → `lock` is false and `ber` is read, from the second pointer;
+  - **the wrong-type body** → `freq` maps to null, nothing is noted as a failure, and `lock` reads false although the body's `viterbi_lock` is 1;
+  - **the APT body** through a block that maps only `/noaa_apt_decoder/unsynced_lines` and names no event → the context shows the number, and no event is made;
+  - **the APT body through the Meteor block** → `external.status.unmatched` is noted once;
+  - a block whose arguments hold `127.0.0.1:$status_port` → the fake binds the port it was given;
+  - a 500 answer is noted once; a server that never binds leaves the job running; **a server that accepts the connection and never answers** → the poll times out in 2 s, is noted once, the job runs on, and a stop ends within the stop bound; a 1 MB body is cut off and noted.
 - [ ] **Step 2:** Implement; run; expect PASS. Commit (`External: a program's status port polled into the job's context`).
+
+### Task 28b: A launcher a block carries
+
+Agent: Build fallback (Haiku 5.5): `row.rs`, `handler_file.rs` and the spawn in `external.rs`.
+
+Proof: (a). Added in revision 7 (decision 25). SatDump must start in a directory that holds a `plugins/` directory of links, or it opens the host's radios. The links depend on the host (which plugins are installed, and where), so no fixed list of files in a row can name them. Ruling 4 rules out a wrapper repository for an awkward program, and the spec's anti-goals rule out a block field that only one program would use. What is general is the step itself: something small done in the run's own directory before the program starts.
+
+**Files:**
+- Modify: `crates/zeta-core/src/modes/row.rs` (`ProgramBlock.launch: Option<String>` and its validation), `crates/zeta-core/src/modes/handler_file.rs` (`EntryFields`)
+- Modify: `crates/zeta-ext/src/proc.rs` (`spawn` takes a working directory), `crates/zeta-ext/src/external.rs` (`run_row`: the run directory's `work`, and the command line)
+- Test: `crates/zeta-core/tests/modes.rs`; `crates/zeta-ext/tests/external.rs` with `fake_files.py`
+
+**Interfaces:**
+- `"launch": "<name>"` names one of the block's `files`, a POSIX shell script. The node then starts `sh <the file's path> <the program's path> <the block's arguments...>` in place of the program, with `<run>/work` as the working directory: a directory of the run's own, mode 0700, dropped with the run. The script does its preparation and ends with `exec "$$@"` (`$$` is how a file body writes a `$`).
+- **The launcher's body takes no placeholder.** A `$name` or `$opt.<name>` in the body of the file `launch` names is refused at validation; only `$$` passes. Everything that varies (a path, a port, an option's value) reaches the script as an argument, so no value becomes shell text.
+- **The block's program stays the program.** `programs` is still what is looked up on `PATH`, probed by `version`, named by `install`, listed by `handlers list` and named in a failure. A probe never runs the launcher. `sh` is looked up as a program is; without one the block is `unavailable` and says so.
+- A launcher that exits without starting the program fails the job with its exit text and its last stderr lines, as a program's failure does.
+- The signals of Task 25b and the kill go to the process group, so a launcher that does not `exec` is still stopped with its child.
+- Without `launch`, the command line and the working directory are today's, to the byte.
+- General: a program that needs its working directory or its environment prepared before it starts (a directory of links, a variable set, a limit lowered).
+
+- [ ] **Step 1:** Failing validation tests: `launch` naming a declared file parses, in a row and in a handler entry; naming a file that is not declared is refused; a launcher body with `$center_hz`, and one with `$opt.x`, is refused; a body with `$$@` is accepted; another file of the same block may still take placeholders.
+- [ ] **Step 2:** Failing stage tests, with a launcher that writes `marker` in its working directory, exports `LAUNCHED=1` and ends with `exec "$$@"`, and `fake_files.py` extended to print its working directory, that variable and its arguments:
+  - the fake's working directory is `<run>/work`, `marker` is in it, the variable is set, and its arguments are the block's, substituted; the directory is gone when the stage ends;
+  - **the program is the fake itself, not `sh`:** the stage's failure text for a fake that exits 3 names the fake;
+  - a launcher of `exit 7` fails the job, and the text holds the status;
+  - **a launcher that does not `exec`** (it starts the program and waits) → a stop leaves no process of the group (poll the pids);
+  - a block without `launch` runs in the node's own working directory, as before.
+- [ ] **Step 3:** Implement; run; expect PASS. Commit (`External: a block may carry a launcher, run in the run's own directory`).
 
 ### Task 29: `lrpt_decode` and `apt_decode`
 
-Agent: Build fallback (Haiku 5.5) for the rows and tests; Plan (Fable 5.2) if Task 27 changed a mechanism.
+Agent: Plan (Fable 5.2) for Steps 1 and 5, which run SatDump; Build fallback (Haiku 5.5) for the rows, the tests and the docs.
 
-Proof: (b) with `--strict` for **each** of the two rows. Skipped entirely, both rows deferred, if Task 27 could not run SatDump. `apt_decode` is built: ruling 3 names it (decision 10).
+Proof: (b) with `--strict` for **each** of the two rows. `apt_decode` is built: ruling 3 names it (decision 10). **Question B is the operator's** (SatDump's own daily fetch and its files in the home directory). The task builds on the recommendation there, and an answer the other way defers both rows until SatDump can be run without them.
 
 **Files:**
-- Create: `modes/lrpt_decode.json`, `modes/apt_decode.json`, a script `modes/fixtures/fetch-satdump-fixtures.sh` for `$ZETA_FIXTURES_DIR`
-- Test: `crates/zeta-core/tests/modes.rs`; a hermetic test with `fake_status.py` and `fake_artefacts.py` standing in for SatDump
+- Create: `modes/lrpt_decode.json`, `modes/apt_decode.json`
+- Create: `modes/fixtures/make-lrpt-test.py` and `modes/fixtures/make-apt-test.py`, from the trial's generators (`lrpt_cadu.py`, `lrpt_rf.py`, `conv.py`, and the APT part of `gen.py`), which are the trial's own work and hold no SatDump code. Each writes its fixture under `$ZETA_FIXTURES_DIR`
+- Test: `crates/zeta-core/tests/modes.rs`; a hermetic test with `fake_status.py`, `fake_artefacts.py` and `fake_finish.py` standing in for SatDump
 
-- [ ] **Step 1:** `lrpt_decode` from Task 27's findings: pipeline `meteor_m2-x_lrpt` with option `pipeline` (the 80k one), 137.9 MHz, option `timeout_s`, `ends: true`, `status` for lock, BER and frames, `artefacts` for the pictures, `dataset.json` and `product.cbor`, a `version` block pinning 1.2.x. `apt_decode`: pipeline `noaa_apt`, the same shape.
-- [ ] **Step 2:** (a), the timed run, with the fakes: **the fake exits 0 at its time limit** → the job is `stopped` with the note, the lease is released, the last files are stored, and after a node restart it is not relaunched. **A separate test: the fake exits 0 two seconds in, long before its limit** → with `ends` this is also a normal end, so the row's event stream must show it: the final context holds the run's length, and the test asserts it is under the limit and that the how-to tells the operator to read it. **An exit with a non-zero status is `failed`.**
-- [ ] **Step 3:** Fixtures: recordings of public weather-satellite downlinks, too large for git; the script fetches or makes them. Each row's test uses `until` (Task 20) on a product file. (b): `modes check lrpt_decode --strict` and `modes check apt_decode --strict` each read `ok` with its fixture present. A row is **unverified** only if SatDump was run by hand on a recording of that row's own pipeline and produced its picture (the commit names the recording and the product files), and the recording is simply too large to keep. A manual decode of LRPT says nothing for APT, and the reverse: each row needs its own. A row whose pipeline was never seen to decode is deferred.
-- [ ] **Step 4:** Docs (a how-to `docs/how-to/receive-weather-satellite-pictures.md`; TODO.md's SatDump section rewritten to what is left: passes, Doppler, the L-band rows, rows generated from SatDump's list), regeneration, gates. Commit.
+**The two rows, from Task 27.** Each is the row's own decoder, `access` open.
+
+| | `lrpt_decode` | `apt_decode` |
+|---|---|---|
+| Arguments | `live <pipeline> $out_dir --source file --file_path /dev/stdin --samplerate $rate_hz --frequency $center_hz --baseband_type <type> --timeout $opt.timeout_s --finish_processing --http_server 127.0.0.1:$status_port` | the same, with `noaa_apt`, and `--finish_processing` only if Step 1 finds it harmless there |
+| Centres | 137.9 MHz, and 137.1 MHz | 137.1, 137.62 and 137.9125 MHz |
+| `artefacts.patterns` | `*/*.png`, `*/product.cbor`, `dataset.json` | `*.png`, `product.cbor`, `dataset.json` |
+| `artefacts.when` | `exit` | `exit` |
+| `ends` | `true` | `true` |
+| `finish` | `term`, `grace_ms` from Step 1 | `term`, `grace_ms` 5000 |
+| `launch` | the script below | the same |
+| `status.fields` | `lock` from `deframer_lock` under either module; `ber` from `viterbi_ber` under either; `snr_db` from `/psk_demod/snr`; `peak_snr_db`; `remaining_s` from `/timeout_left` | `unsynced_lines`; `remaining_s` |
+| `status.events` | `lock` | none |
+| Options | `timeout_s`, 10 to 3600, default 900 (decision 27); `pipeline` only by decision 23 | `timeout_s`, the same |
+
+- **Lock is `deframer_lock` and nothing else.** `viterbi_lock` reads 1 on garbage and is not mapped. There is no `frames` field (decision 24).
+- **`telemetry.json` and the `.cadu` are not stored:** the spec names the pictures, `dataset.json` and `product.cbor`, and the store takes no `.cadu`.
+- **The launcher** makes `plugins/` in its working directory, links into it every `*.so` of SatDump's plugin directory but the `*_sdr_support.so` ones, and ends with `exec "$$@"`. It finds the plugin directory from the program's own path (`<prefix>/lib/satdump/plugins`), then the usual places; with none found it exits with a sentence saying so. About ten lines, after the trial's `plugins.sh`.
+- **`--baseband_type`, not `--baseband_format`.** The row's `input.format` is the widest type Step 1 finds SatDump takes.
+- **Version.** The floor is 1.2.2. A block has no ceiling, and SatDump 2.0 moved this command line to `satdump legacy live`, so the row's `notes` say 1.2.x, and a ceiling is a `TODO.md` line.
+
+- [ ] **Step 1 (Plan): what the trial left to measure.** With the trial's generators and SatDump 1.2.2, write down in the commit:
+  - how long SatDump takes from its signal to its exit on a pass-length Meteor signal (12 minutes, generated), with `--finish_processing`; the row's `grace_ms` is twice that, at most 600 000;
+  - the sample types `--baseband_type` takes, and the lowest sample rate at which each pipeline still decodes its fixture, so the fixtures and the rows' bands are no larger than needed;
+  - whether `--finish_processing` changes anything for `noaa_apt`;
+  - an invocation that prints SatDump's version and opens no radio; if there is none, the rows have no `version` block and their `notes` say which version was proved;
+  - how the trial saw the radios being opened (SatDump's own log lines), to be the check of Step 5;
+  - whether a SatDump setting turns off its fetch of orbital elements and its log file, for question B;
+  - **the 80k pipeline** (decision 23): extend the generator to Meteor's 80k mode, or decode a public recording of one by hand. If `meteor_m2-x_lrpt_80k` is seen to decode, the row has the option `pipeline` with both values. If not, the row has no such option, runs the 72k pipeline, and `TODO.md` names the 80k one as deferred. The status fields keep both pointers either way.
+- [ ] **Step 2:** Write the two rows and the fixture scripts. Each row's `test` is a `fixture` with `until: {"present": ["artefact"]}` (Task 20), an `expect` naming the first file of the sweep's order (`MSU-MR/MSU-MR-1.png` for LRPT, `APT-A.png` for APT) with `{"present": true}` for its `artefact`, and a `within_ms` that covers the fixture and the finishing. **The test passes no option:** the fixture ends before the default timeout, the node sends the `finish` signal at the end of the input, and SatDump writes its products and exits 0.
+- [ ] **Step 3:** (a), with the fakes, on copies of the two rows whose program is the fake:
+  - **the fake exits 0 at its time limit** → the job is `stopped` with the note, the lease is released, the files are stored with their paths (`MSU-MR/...`), and after a node restart it is not relaunched;
+  - **the fake exits 0 two seconds in, long before its limit** → with `ends` this is also a normal end, so the row's event stream must show it: the final context holds the run's length, and the test asserts it is under the limit and that the how-to tells the operator to read it;
+  - **an exit with a non-zero status is `failed`**, nothing is stored, and the failure's text holds no escape code although the fake's stderr had colour codes (strip control characters where the stderr tail is made, if it does not already);
+  - **the input ends** → the signal, the files, a clean end;
+  - **a stop while the fake needs 10 s to finish** → the job stops within the stop bound, nothing is stored, and the context notes the files left;
+  - **the status** → `lock` false then true as two events, from the saved bodies.
+- [ ] **Step 4:** (b): `modes check lrpt_decode --strict` and `modes check apt_decode --strict` each read `ok` with its generated fixture present. The fixtures are synthesised, so the unverified standing is not needed here: a row whose check does not read `ok` is deferred. One row's decode says nothing for the other's. A generated signal proves the chain and SatDump's arguments, not reception; a real pass is UAT 56.5's.
+- [ ] **Step 5 (Plan): no radio is opened.** Run each shipped row once on its fixture, on the build host with its radios attached, and show by Step 1's check that SatDump opened none. Start both rows at the same moment: both run, and neither hangs. **A row that cannot be shown to leave the radios alone does not land** (Review Focus 13), whatever its check reads.
+- [ ] **Step 6:** Docs, regeneration, gates. Commit.
+  - A how-to, `docs/how-to/receive-weather-satellite-pictures.md`. It says: set `timeout_s` to the pass, and the pictures come when the run ends by itself; a replay of a recording needs no timeout; **a Meteor job that is stopped leaves no pictures**, since SatDump needs longer than a stop allows (an APT job, and a very short Meteor run, usually finish in time); the status stops moving while the pictures are written, and the input counts as dropped then; read the run's length when a job ends early; SatDump's log and its daily fetch (question B).
+  - `docs/how-to/secure-a-node.md`, "What the node sends outside": a row for SatDump's fetch, by the answer to question B.
+  - `handlers/README.md` (`status`, `launch`, and anything of `artefacts` and `finish` the earlier phases left), `docs/reference/licensing.md` and `NOTICE` (SatDump, GPL-3.0, operator-installed), `CHANGELOG.md`.
+  - `UAT.md` 56.5, rewritten to this revision: no `frames`; 56.5.2's pictures come at the timeout; a check that a stopped Meteor job stores nothing and says how many files it left; 56.5.5's replay needs no timeout; a check that no radio is opened.
+  - `TODO.md`'s SatDump section rewritten to what is left: passes, Doppler, the L-band rows, rows generated from SatDump's list, and the lines this revision adds there.
 
 ---
 
 ## Phase 56.6: rows that ride packets, and Remote ID
 
-Spec: mechanism 7; Part B (`remote_id_decode`). The mesh work is 56.7 and holds nothing here: Remote ID lands on its scoped gates whatever the LoRa trial run finds. The full gates run once, on the final tree (Task 33 Step 2).
+Spec: mechanism 7; Part B (`remote_id_decode`). The mesh work was 56.7 and held nothing here. The LoRa trial run is done and the mesh row is parked, so this is the plan's last phase that builds, and the full gates run once at its end, on the final tree (Task 33 Step 2).
 
 ### Task 30: `rides.stream: packet`, the `packets` decoder and the attach
 
@@ -877,26 +1029,32 @@ Agent: Build (MiMo) for the docs and gates; Operator for the live checks.
 - Modify: `.github/workflows/ci.yml` (`SMOKE`) only if a smoke scenario was renamed
 
 - [ ] **Step 1:** Regenerate the four generated files; `--check` each.
-- [ ] **Step 2:** The scoped `scripts/gates.sh` for 56.6. Then, **only if Task 34 has already found the mesh row parked** (run Task 34 before this step; it is a trial run and touches no code): `ZETA_FULL_GATES=1 scripts/gates.sh --full` with a private `CARGO_TARGET_DIR` on this tree, which is then the final one; check for the `ui e2e skipped` line. If Task 34 found the frames, the full gates run at the end of Task 35 instead, and this step runs the scoped gates only.
+- [ ] **Step 2:** The scoped `scripts/gates.sh` for 56.6. Then the full gates: `ZETA_FULL_GATES=1 scripts/gates.sh --full` with a private `CARGO_TARGET_DIR` on this tree, which is the final one, since Task 34 found the mesh row parked (2026-12-10) and Task 35 does not run. Check for the `ui e2e skipped` line.
 - [ ] **Step 3:** `scripts/public-check.sh`, `scripts/check-doc-links.sh`.
-- [ ] **Step 4:** `TODO.md` lists every row and handler file of 56.1 to 56.6 as landed, deferred or unverified. Run the `UAT.md` checks that need no traffic; leave the others open with what they wait on. Commit.
+- [ ] **Step 4:** `TODO.md` lists every row and handler file of 56.1 to 56.6 as landed, deferred or unverified, and `meshtastic_decode` as parked. `UAT.md`'s 56.7 checks are marked parked, with Task 34's reason. Run the `UAT.md` checks that need no traffic; leave the others open with what they wait on. Commit.
 
 ---
 
 ## Phase 56.7: mesh
 
-Spec: Part B (`meshtastic_decode`); "Left to the builder" (the LoRa spike); ruling 8. Nothing in 56.1 to 56.6 waits on this phase, and it may never land.
+Spec: Part B (`meshtastic_decode`); "Left to the builder" (the LoRa spike); ruling 8. Nothing in 56.1 to 56.6 waits on this phase.
+
+**Closed, 2026-12-10: the trial run found no frames, the row is parked, and nothing of this phase is built.**
 
 ### Task 34: The LoRa trial run
 
 Agent: Plan (Fable 5.2).
 
-- [ ] **Step 1:** Not code for main. Find whether `onair-rx` can hand over raw LoRa frames for a chosen spreading factor, bandwidth and sync word (Meshtastic's presets and sync word differ from LoRaWAN's), as LoRaTap packets (link type 270). If it cannot, `meshtastic_decode` is **parked** (the operator, question 8): no new `onair-rx` mode is written or asked for, and what one would need is a `TODO.md` line.
-- [ ] **Step 2:** Write the result in `TODO.md` under this plan's entry. If the frames are there, go on to Task 35; if not, the row is parked, the phase ends here, and Task 33's tree is the final one.
+**Done, 2026-12-10: `meshtastic_decode` is parked.** `onair-rx` 0.5.1 (OnAir a63c3a8) cannot give Meshtastic's frames. Its only LoRa mode is `lorawan`, which takes no spreading factor, bandwidth or sync word: OnAir's LoRaWAN receiver searches sync word 0x34 only, on the channels and spreading factors of one LoRaWAN regional plan. Proved on a synthesised capture, with nothing off the air: of three frames with one payload, the one with sync word 0x34 on 868.1 MHz (SF7, 125 kHz) came out as a JSON line and a LoRaTap record (link type 270); the same frame with Meshtastic's 0x2B, and an EU_868 LongFast frame (869.525 MHz, SF11, 250 kHz, 0x2B), gave nothing. By decision 8, no `onair-rx` mode is written or asked for. `TODO.md`, under this plan's entry, says what a mode would need if this is reopened. The LoRaTap path itself works.
+
+- [x] **Step 1:** Not code for main. Find whether `onair-rx` can hand over raw LoRa frames for a chosen spreading factor, bandwidth and sync word (Meshtastic's presets and sync word differ from LoRaWAN's), as LoRaTap packets (link type 270). If it cannot, `meshtastic_decode` is **parked** (the operator, question 8): no new `onair-rx` mode is written or asked for, and what one would need is a `TODO.md` line.
+- [x] **Step 2:** Write the result in `TODO.md` under this plan's entry. If the frames are there, go on to Task 35; if not, the row is parked, the phase ends here, and Task 33's tree is the final one.
 
 ### Task 35: `meshtastic_decode` (only if the trial run passes)
 
 Agent: Build fallback (Haiku 5.5).
+
+**Not run: Task 34 found no frames (2026-12-10).** No step below is to be started. The text is kept for the day an `onair-rx` mode gives Meshtastic's frames.
 
 Proof: (b) on a pcap case.
 
@@ -917,7 +1075,12 @@ Numbers are those of revision 2, so earlier reports still read. A decision here 
 
 ### Left for the operator
 
-Nothing. Every question is decided below. Two later steps are the operator's and are outside this plan: publishing `intercept-rx` (where, and under whose account) and offering its DSC telecommand mapping upstream.
+Two questions, both from the SatDump trial run (revision 7). Neither holds a task before Task 29, and each has the plan author's recommendation, which the tasks are written to.
+
+- **A. May a stop wait longer than the node's stop bound for a program to finish?** This is a question of scope and risk. A Meteor pass takes SatDump from seconds to minutes to turn into pictures after it is told to stop, and a stop has 5 s (`STOP_BOUND`). As revised, a stopped Meteor job therefore leaves no pictures; the operator gets them by setting `timeout_s` to the pass, or from a replay, which needs no timeout. The other way is a job that goes on finishing after its stop: its lease released at once, its program and its run directory kept for up to `grace_ms`. That is a new state for the job's record, the page, the agent's guide, `replace`, a retune and the shutdown, and a stop that does not stop is the kind of surprise the bound exists to prevent. **Recommendation: not in plan 56.** Keep the rule above, say it plainly in the how-to, and keep the idea in `TODO.md` beside the pass prediction it belongs with: a job started by a pass ends by its timeout and never needs the stop. An answer the other way adds a task after 25b and moves the how-to and UAT 56.5.
+- **B. SatDump's own traffic and files.** This is a question of exposure. Each SatDump run writes a log under `~/.config/satdump`, and once a day SatDump fetches orbital elements from celestrak, on its own account and whatever the row does; with no network it still runs. `docs/how-to/secure-a-node.md` says the node sends nothing outside that the operator has not configured, so a row that starts SatDump adds a destination. The elements are what SatDump places its map overlays and projections with. **Recommendation: accept it and say it:** a line in "What the node sends outside" and in the how-to, naming celestrak, the once a day, and SatDump's own setting if Task 29 Step 1 finds one that turns it off. A home directory of the run's own was looked at and is worse: with no cache, SatDump would fetch at every start. An answer the other way defers both rows until SatDump can be run without the fetch.
+
+Two later steps are the operator's and are outside this plan: publishing `intercept-rx` (where, and under whose account) and offering its DSC telecommand mapping upstream.
 
 ### Decided
 
@@ -942,3 +1105,11 @@ Nothing. Every question is decided below. Two later steps are the operator's and
 - **17. A packet rider in a set.** Decided (plan author, 2026-12-09): not built; a rider is attached by hand, because no set the repository ships needs one, the member form would be new schema for sets with its own ordering rule (start, wait until running, attach), and the spec's sentence ("a set can start both") rested on a capability sets do not have. `TODO.md` keeps the idea. Task 30 loses its set step.
 - **18. The ISM subject's key.** Decided (plan author, 2026-12-09): a joined field path, because the other way, one subject per id with the models merged, would show two different devices as one, which is a wrong answer and not a lesser one; and the form is general (any program whose identity is split over fields), so it passes the spec's test for a mechanism. Unblocks Task 23 and `ism_decode`.
 - **19. A deferred or an unverified file.** Decided (plan author, 2026-12-09): a file whose program was never run, or ran and did not decode, is deferred and stays off main. A file may land unverified only when its program was run by hand and decoded, and the one thing missing is a fixture too large for git. Because that is exactly the standing of entries already on main (plan 45's HFDL and DFM, plan 46's `dvbt_decode`), and the outside review's objection was to rows proved by a fake alone, which this rule still forbids.
+- **20. A program's products in subdirectories.** Decided (plan author, 2026-12-10): `artefacts.patterns` takes a path of up to four parts, each a glob over one name; not a wrapper that flattens. Because a program that sorts its products into directories is a class, not one program (every SatDump pipeline has a directory for each instrument, and the L-band ones go deeper); because the directory is information (`MSU-MR` against `MSU-MR (Filled)`) that a flattened name would have to carry some other way; because a flattening wrapper would have to run after SatDump exits, so it could not `exec` it and would have to pass its signals on; and because ruling 4 is against a wrapper for an awkward program. The record's `file` is the path, a label only: the store names its files by id, so the route and the store's safety do not change. Moves Tasks 15, 16 and 19.
+- **21. Products written in place.** Decided (plan author, 2026-12-10): a block may say `artefacts.when: "exit"`, and its files are then taken only after its program's exit with status 0. Because SatDump writes each product under its final name and loads its own pictures and `product.cbor` again for the composites, so a sweep that moved a settled file during the run would break the run; and because after a kill a file written in place may be half a file, which the settle rule's last sweep would store as a picture. Choosing patterns that match only finished products, as revision 6 hoped, cannot work: nothing in a name says a file is finished. General: any program that writes in place or reads its products back. Moves Tasks 15 and 16.
+- **22. Asking a program to finish.** Decided (plan author, 2026-12-10): a block may declare `finish` with a signal and a `grace_ms`. At the end of its input the program gets the signal and the whole `grace_ms`; on a stop it gets the signal and at most 2 s, inside the node's stop bound, and is then killed. Not "pictures only from a run that reaches its timeout" alone, because SatDump ignores the end of its input, so without the signal a replay of a recording (`capture_decode`, and the row's own check) would give pictures only if the caller worked out a timeout shorter than the recording. And not a longer wait on a stop, because that changes what a stop means for the whole node, which is the operator's question A. The cost of the middle course is known and written down: an APT job and a short Meteor run keep their pictures on a stop, and a Meteor pass does not. General: any program that completes its output on a signal. Adds Task 25b; moves Tasks 16 and 29.
+- **23. The 72k and 80k pipelines.** Decided (plan author, 2026-12-10): one row, and no new `fields` form. Because `fields` already takes a list of pointers tried in order (`FieldPath::First`), which reads `deframer_lock` from `ccsds_conv_concat_decoder` or from `meteor_lrpt_decoder`, whichever the pipeline has; a second row would repeat the first but for one argument, which is what an option is for (decision 3 made two SSTV rows for a different reason: there the demodulator differs). The option's 80k value ships only if that pipeline is seen to decode (Task 29 Step 1), by decision 19's rule: the trial ran it on noise only. Moves Tasks 28 and 29.
+- **24. The row's status fields.** Decided (plan author, 2026-12-10): `lock` is `deframer_lock`; `viterbi_lock` is not mapped, since it reads 1 on garbage; there is no `frames`, since SatDump reports none and a file's size is not a status field (a mechanism to read one would serve this program only). The first value of a field named in `status.events` makes an event, so a job's events begin with `lock: false` and the operator sees the poll working. A response in which no declared field resolves is noted, because SatDump says nothing when its port is taken. Moves Tasks 28 and 29, and UAT 56.5, which Task 29 rewrites.
+- **25. The host's radios.** Decided (plan author, 2026-12-10): a block may carry a launcher (`launch`, Task 28b), a shell script among its `files` that the node runs in the run's own working directory and that ends by `exec`ing the program; SatDump's makes the `plugins/` directory of links. Not the `files` mechanism: the links are a list that depends on the host (which plugins, under which prefix), and a form that globbed a host directory into links with exceptions would be a field for SatDump alone. Not a wrapper the operator installs: ruling 4. Not `programs: ["sh"]` with the script as an argument, which a row can already write: the row would then read `ready` on a host with no SatDump, and its version, its install pointer and its failure texts would be the shell's. The launcher's body takes no placeholder, so it adds no way for a value to become shell text, and a row could already name any program, so it adds no exposure. **A SatDump row that opens a radio does not land** (the lease decides the band, and no program owns a radio). The operator may overturn this in favour of an installed wrapper; Tasks 28b and 29 would move.
+- **26. The SatDump fixtures are synthesised.** Decided (plan author, 2026-12-10): the rows' fixtures are made by scripts from the trial's generators, not fetched recordings. Because the repository's rule prefers a synthesised fixture; the trial already decoded both pipelines from generated signals; and a script that fetches somebody's recording depends on a server and on that recording's licence. So (b) is within reach on any host with SatDump, and neither row needs the unverified standing. What a generated signal does not prove (a real downlink's fading and Doppler) is UAT 56.5's field check. Moves Task 29.
+- **27. `timeout_s` defaults to 900.** Decided (plan author, 2026-12-10): 15 minutes, longer than any pass of a low orbit, with a range of 10 to 3600. Because a block's arguments are a fixed list, so the option cannot be left out to mean no limit; and because a job on this row that never ended would never write a picture. The how-to says the job ends by itself. Moves Task 29.
