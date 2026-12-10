@@ -590,7 +590,7 @@ fn an_audio_program_row_expands_to_channel_ssb_external() {
     assert_eq!(m.state, ModeState::Ready, "{:?}", m.reason);
     let tuning = Tuning {
         center_hz: Hz(7_100_000),
-        bandwidth_hz: Hz(2800),
+        bandwidth_hz: Hz(5_600),
     };
     let g = template::expand(
         &m.row,
@@ -623,7 +623,9 @@ fn an_audio_program_row_expands_to_channel_ssb_external() {
 }
 
 /// An SSB demodulator's audio bandwidth is bounded (the `ssb_demod` stage's own bounds):
-/// 8000 Hz is refused at row validation, the error naming the number.
+/// 8000 Hz is refused at row validation. The row's band is 16000 Hz wide — both
+/// sidebands of a legal audio bandwidth — so the band rule cannot be what refuses it:
+/// the error names `decoder.demod.audio_bandwidth_hz`, the stage's own bound.
 #[test]
 fn an_audio_program_rows_ssb_audio_bandwidth_is_bounded() {
     let dir = tempfile::tempdir().unwrap();
@@ -634,12 +636,16 @@ fn an_audio_program_rows_ssb_audio_bandwidth_is_bounded() {
             "kind": "ssb", "sideband": "usb",
             "audio_rate_hz": 48000, "audio_bandwidth_hz": 8000
         }),
-        5600,
+        16_000,
     );
     let reg = ModeRegistry::load(&stages(), Some(dir.path()));
     let m = reg.get("audio_ssb").expect("audio_ssb listed");
     assert_ne!(m.state, ModeState::Ready, "8000 Hz is out of bounds");
     let reason = m.reason.as_deref().expect("a reason");
+    assert!(
+        reason.starts_with("decoder.demod.audio_bandwidth_hz"),
+        "the error names the stage's own bound, not the band rule: {reason}"
+    );
     assert!(reason.contains("8000"), "{reason}");
 }
 
@@ -720,6 +726,34 @@ fn an_audio_program_rows_ssb_band_holds_both_sidebands() {
     let reason = m.reason.as_deref().expect("a reason");
     assert!(reason.contains("3000"), "{reason}");
     assert!(reason.contains("5600"), "{reason}");
+}
+
+/// An `am` or `ssb` demodulator's audio rate is above zero: the row's graph resamples
+/// its audio to it, and a rate of 0 is refused at row validation, the error naming
+/// `decoder.demod.audio_rate_hz`. The same refusal meets a handler entry's `demod`
+/// (`validate_program` is shared).
+#[test]
+fn an_audio_program_rows_am_and_ssb_need_an_audio_rate() {
+    for kind in ["am", "ssb"] {
+        let demod = match kind {
+            "am" => serde_json::json!({"kind": "am", "audio_rate_hz": 0}),
+            _ => serde_json::json!({
+                "kind": "ssb", "sideband": "usb",
+                "audio_rate_hz": 0, "audio_bandwidth_hz": 2800
+            }),
+        };
+        let dir = tempfile::tempdir().unwrap();
+        audio_demod_row(dir.path(), "audio_demod", demod, 5600);
+        let reg = ModeRegistry::load(&stages(), Some(dir.path()));
+        let m = reg.get("audio_demod").expect("audio_demod listed");
+        assert_ne!(m.state, ModeState::Ready, "{kind}: a rate of 0 is refused");
+        let reason = m.reason.as_deref().expect("a reason");
+        assert!(
+            reason.starts_with("decoder.demod.audio_rate_hz"),
+            "{kind}: the error names the field: {reason}"
+        );
+        assert!(reason.contains('0'), "{kind}: {reason}");
+    }
 }
 
 /// The RS41 row is an audio program row: `rs41mod` hears the NBFM demod's audio, its band

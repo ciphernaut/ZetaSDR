@@ -1444,6 +1444,26 @@ impl RowError {
     }
 }
 
+/// An `ssb` demodulator's job is centred on the suppressed carrier, so its row's band
+/// holds both sidebands: at least twice the demodulator's audio bandwidth. The message
+/// names both numbers, and a handler entry's `demod` is checked by the same rule (a
+/// row's own `demod` here, a handler file's in `handler_file::validate_entry`).
+pub(crate) fn check_ssb_band(band_width_hz: u64, audio_bandwidth_hz: u64) -> Result<(), RowError> {
+    (band_width_hz >= 2 * audio_bandwidth_hz)
+        .then_some(())
+        .ok_or_else(|| {
+            RowError::new(
+                "band.bandwidth_hz",
+                format!(
+                    "a {} Hz band holds one sideband of {} Hz of audio: it needs {}",
+                    band_width_hz,
+                    audio_bandwidth_hz,
+                    2 * audio_bandwidth_hz
+                ),
+            )
+        })
+}
+
 /// The integer placeholders a graph template may use, each with the dummy value it is
 /// checked with; `"$audio_policy"` ([`super::template::AUDIO_POLICY_PLACEHOLDER`]) is the
 /// one string placeholder, checked with the default policy's name.
@@ -2005,17 +2025,8 @@ pub fn validate(row: &ModeRow, stages: &StageRegistry) -> Result<(), RowError> {
             if let Some(Demod::Ssb {
                 audio_bandwidth_hz, ..
             }) = &p.demod
-                && row.band.bandwidth_hz < 2 * audio_bandwidth_hz
             {
-                return Err(RowError::new(
-                    "band.bandwidth_hz",
-                    format!(
-                        "a {} Hz band holds one sideband of {} Hz of audio: it needs {}",
-                        row.band.bandwidth_hz,
-                        audio_bandwidth_hz,
-                        2 * audio_bandwidth_hz
-                    ),
-                ));
+                check_ssb_band(row.band.bandwidth_hz, *audio_bandwidth_hz)?;
             }
             // Its own handler goes by its first program's file name: `none` is the
             // stand-in of a row with no decoder.
@@ -2317,6 +2328,20 @@ pub(crate) fn validate_program(p: &ProgramBlock) -> Result<(), RowError> {
                 DEMOD_SSB_MIN_AUDIO_BANDWIDTH_HZ,
                 DEMOD_SSB_MAX_AUDIO_BANDWIDTH_HZ
             ),
+        ));
+    }
+    // An am or ssb demodulator resamples its audio to `audio_rate_hz`, and a graph
+    // divides by it: zero is no rate. (An nbfm demodulator's rate is its stage's own
+    // business; it has never been refused here.)
+    if let Some(rate) = match &p.demod {
+        Some(Demod::Am { audio_rate_hz }) => Some(*audio_rate_hz),
+        Some(Demod::Ssb { audio_rate_hz, .. }) => Some(*audio_rate_hz),
+        _ => None,
+    } && rate == 0
+    {
+        return Err(RowError::new(
+            "decoder.demod.audio_rate_hz",
+            "0 is not an audio rate: the demodulator resamples its audio to it",
         ));
     }
     use SampleFormat::{Cf32, Cs16, F32, S16};

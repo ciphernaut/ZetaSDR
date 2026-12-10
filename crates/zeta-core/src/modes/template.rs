@@ -175,7 +175,7 @@ fn program_graph(
     // An audio program hears the channel through its demodulator.
     let demod = match (block.input.stream, &block.demod) {
         (InputStream::Iq, _) => None,
-        (InputStream::Audio, Some(d)) => Some(demod_node(d, sideband)?),
+        (InputStream::Audio, Some(d)) => Some(demod_node(row, d, sideband)?),
         (InputStream::Audio, None) => {
             return Err(OpError::Other {
                 message: format!("mode {}: audio input needs a demod", row.id.0),
@@ -375,10 +375,13 @@ fn frame_graph(block: &FrameBlock, tuning: Tuning, out_rate_hz: u64) -> Graph {
 /// The node a program row's `demod` runs as, its squelch off: a decoder hears the
 /// channel's noise too. `Some(sideband)` overrides an SSB demodulator's own; a sideband
 /// given for a demodulator that is not SSB is an error the caller must not cause.
-fn demod_node(demod: &Demod, sideband: Option<Sideband>) -> Result<Node, OpError> {
+fn demod_node(row: &ModeRow, demod: &Demod, sideband: Option<Sideband>) -> Result<Node, OpError> {
     if sideband.is_some() && !matches!(demod, Demod::Ssb { .. }) {
         return Err(OpError::Other {
-            message: "mode: a demodulator that is not ssb takes no sideband".into(),
+            message: format!(
+                "mode {}: a demodulator that is not ssb takes no sideband",
+                row.id.0
+            ),
         });
     }
     Ok(match demod {

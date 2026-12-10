@@ -308,6 +308,14 @@ pub fn validate_entry(
     // A `$opt` belongs in args or a file body only: nothing
     // substitutes it in extra/const, so the entry's own fields are walked too.
     check_opt_beside_block(&entry.extra, &entry.consts)?;
+    // A handler entry's `ssb` demodulator meets the same band rule as a row's own
+    // `demod` does (row.rs's `validate`): the row's band holds both sidebands.
+    if let Some(Demod::Ssb {
+        audio_bandwidth_hz, ..
+    }) = &entry.block.demod
+    {
+        super::row::check_ssb_band(row.band.bandwidth_hz, *audio_bandwidth_hz)?;
+    }
     let empty = serde_json::Map::new();
     let properties = row.event.schema["properties"].as_object().unwrap_or(&empty);
     if let Some(fields) = &entry.block.output.fields {
@@ -494,6 +502,66 @@ mod tests {
         }))
         .unwrap_err();
         assert_eq!(e.field, "install", "{e}");
+    }
+
+    /// An entry's `ssb` demodulator meets the row's band rule, as a row's own `demod`
+    /// does: a 3000 Hz row with an entry demodulating `ssb` at 2800 Hz of audio is
+    /// broken, the error naming both numbers.
+    #[test]
+    fn an_ssb_entry_meets_the_rows_band_rule() {
+        let mut row =
+            super::super::row::parse(include_str!("../../../../modes/adsb_decode.json")).unwrap();
+        row.band.bandwidth_hz = 3_000;
+        let f = parse_handler_file(&file(|v| {
+            v["modes"]["adsb_decode"]["input"] = serde_json::json!({
+                "stream": "audio", "format": "s16", "rate_hz": 48000, "via": "stdin",
+                "container": "raw"
+            });
+            v["modes"]["adsb_decode"]["demod"] = serde_json::json!({
+                "kind": "ssb", "sideband": "usb",
+                "audio_rate_hz": 48000, "audio_bandwidth_hz": 2800
+            });
+        }))
+        .unwrap()
+        .0;
+        let e = validate_entry(&f, &f.modes["adsb_decode"], &row).unwrap_err();
+        assert_eq!(
+            e.to_string(),
+            "band.bandwidth_hz: a 3000 Hz band holds one sideband of 2800 Hz of audio: \
+             it needs 5600",
+            "{e}"
+        );
+    }
+
+    /// An entry's `am` or `ssb` demodulator needs an audio rate above zero, as a row's
+    /// own does: the entry is broken, the error naming the field from the entry.
+    #[test]
+    fn an_am_or_ssb_entry_needs_an_audio_rate() {
+        let row =
+            super::super::row::parse(include_str!("../../../../modes/adsb_decode.json")).unwrap();
+        for (kind, extra) in [
+            ("am", serde_json::json!({})),
+            (
+                "ssb",
+                serde_json::json!({"sideband": "usb", "audio_bandwidth_hz": 2800}),
+            ),
+        ] {
+            let mut demod = serde_json::json!({"kind": kind, "audio_rate_hz": 0});
+            for (k, v) in extra.as_object().unwrap() {
+                demod[k] = v.clone();
+            }
+            let f = parse_handler_file(&file(|v| {
+                v["modes"]["adsb_decode"]["input"] = serde_json::json!({
+                    "stream": "audio", "format": "s16", "rate_hz": 48000, "via": "stdin",
+                    "container": "raw"
+                });
+                v["modes"]["adsb_decode"]["demod"] = demod.clone();
+            }))
+            .unwrap()
+            .0;
+            let e = validate_entry(&f, &f.modes["adsb_decode"], &row).unwrap_err();
+            assert_eq!(e.field, "demod.audio_rate_hz", "{kind}: {e}");
+        }
     }
 
     /// The file's schema derives, an entry's keys at one level as a file writes them.

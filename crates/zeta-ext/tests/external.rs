@@ -2837,7 +2837,10 @@ async fn run_row_graph(
     // Each node's stage, the real one its kind names, its inputs one per incoming edge
     // (else the root's input), its outputs the edges leaving it, its extras fresh
     // streams (a demodulator's squelch events; the program's events, read here).
-    let (tx, _) = broadcast::channel(64);
+    // The root feed's ring holds every chunk of the run: a sender driven as fast as the
+    // stages pull drops older frames from a small ring, cutting a high-rate feed's run
+    // short (its seconds need more chunks than a 48 kHz feed's).
+    let (tx, _) = broadcast::channel(iq.len().div_ceil(4_800).max(64));
     let mut tasks = Vec::new();
     let mut events = None;
     for n in &g.nodes {
@@ -2921,15 +2924,48 @@ async fn run_row_graph(
         .ok_or_else(|| "the program published no event".into())
 }
 
+/// The event's measured level of the tone at `f` Hz, dB below s16 full scale.
+fn level(ev: &Value, f: &str) -> f64 {
+    ev["levels_db"][f]
+        .as_f64()
+        .unwrap_or_else(|| panic!("{f} Hz in {ev}"))
+}
+
+/// The checks every measured tone meets (review 2, items 1 and 2): at least a second of
+/// samples after the half second the AGC needs to settle is skipped (an input that
+/// carried no tone gives none), and each measured tone at least 20 dB above the floor
+/// at `floor_hz`, a frequency no tone was sent at. Silence fails both — `measure`
+/// gives it the same level at every frequency — so what follows is proved by tones,
+/// not by an empty passband measuring alike at every frequency.
+fn assert_tones_stand(ev: &Value, tones: &[&str], floor_hz: &str) {
+    let n = ev["n"]
+        .as_u64()
+        .unwrap_or_else(|| panic!("the sample count n in {ev}"));
+    assert!(
+        n >= 48_000,
+        "{n} samples measured after the AGC's settling: less than a second at 48 kHz"
+    );
+    let floor = level(ev, floor_hz);
+    for t in tones {
+        let at = level(ev, t);
+        assert!(
+            at - floor >= 20.0,
+            "{t} Hz at {at} dB, the floor {floor_hz} Hz at {floor} dB: not 20 dB above"
+        );
+    }
+}
+
 /// A synthesised AM carrier with a 2400 Hz tone reaches the program's audio-measuring
 /// mode at 2400 Hz within 3 dB of the 1000 Hz tone's level: the demodulator's audio
-/// passband holds what a program needs (ACARS's tones at 48 kHz).
+/// passband holds what a program needs (ACARS's tones at 48 kHz). Both tones stand
+/// 20 dB above the 1700 Hz floor (no tone is sent there) over at least a second of
+/// measured samples, so the passband is proved by the two tones, not by silence.
 #[tokio::test]
 async fn an_am_program_row_passes_a_2400_hz_tone_within_3_db_of_a_1000_hz_tone() {
     let reg = registry(&[demod_row(
         "fake_am",
         json!({"kind": "am", "audio_rate_hz": 48_000}),
-        "1000,2400",
+        "1000,1700,2400",
     )]);
     let audio: Vec<f32> = synth::tone(48_000, 96_000, 1000.0, 0.25)
         .iter()
@@ -2944,69 +2980,149 @@ async fn an_am_program_row_passes_a_2400_hz_tone_within_3_db_of_a_1000_hz_tone()
     let ev = run_row_graph(&reg, "fake_am", tuning, &iq, 48_000)
         .await
         .expect("the row's graph runs");
-    let level = |f: &str| {
-        ev["levels_db"][f]
-            .as_f64()
-            .unwrap_or_else(|| panic!("{f} Hz in {ev}"))
-    };
-    let (at_1000, at_2400) = (level("1000"), level("2400"));
+    assert_tones_stand(&ev, &["1000", "2400"], "1700");
+    let (at_1000, at_2400) = (level(&ev, "1000"), level(&ev, "2400"));
     assert!(
         (at_1000 - at_2400).abs() <= 3.0,
         "2400 Hz at {at_2400} dB, 1000 Hz at {at_1000} dB: not within 3 dB"
     );
 }
 
-/// The wanted sideband and the other one (the plan's Task 8a): on a USB row at its
-/// least legal band, a wanted tone at the carrier + 1500 Hz and an equally loud tone
-/// on the other sideband at the carrier - 1000 Hz come out as the wanted tone within
-/// 3 dB of a lone tone's level, the other tone at least 30 dB under it. The same with
-/// the wanted tone at the top of the sideband (the audio bandwidth less 200 Hz), which
-/// proves the channel filter did not cut the top of the sideband.
+/// The SSB tests' feed rate, Hz: a radio-like 384 kHz, where the whole sideband sits on
+/// one gentle slope of the channel filter's skirt (the skirt is a fixed fraction of the
+/// source rate), as a radio-fed job hears it. A 48 kHz feed droops the sideband's top 4
+/// dB through the same skirt — a narrowband source's shape, not the row's; the graph
+/// still emits 48 kHz audio from it.
+const SSB_RATE_HZ: u32 = 384_000;
+
+/// The SSB tests' feed length, seconds: like the AM test's two seconds, leaving a
+/// second and a half of measured samples after the half second the AGC needs to settle.
+const SSB_SECS: usize = 2;
+
+/// The SSB tests' feed: the audio tones `freqs`, equal in level, as one signal on the
+/// upper (`usb`) or lower sideband of a suppressed carrier.
+fn ssb_feed(usb: bool, freqs: &[f64]) -> Vec<Complex<f32>> {
+    let len = SSB_RATE_HZ as usize * SSB_SECS;
+    freqs
+        .iter()
+        .map(|&f| {
+            synth::ssb_modulate(
+                &synth::tone(SSB_RATE_HZ, len, f, 0.5),
+                SSB_RATE_HZ,
+                SSB_RATE_HZ,
+                usb,
+                0.0,
+            )
+        })
+        .reduce(|a, b| a.iter().zip(&b).map(|(x, y)| x + y).collect())
+        .expect("a tone")
+}
+
+/// Silence fails the checks the AM test makes (review 2, item 1): `measure` floors
+/// every tone's power at 1.0 and its sample count at 1, so zeroed input measures the
+/// same level at every frequency and empty input measures no samples. The fake is fed
+/// zeros directly and its output must fail the test's checks — no tone 20 dB above the
+/// floor — so the AM test above cannot pass on a silent channel.
+#[test]
+fn silence_fails_the_am_tests_tone_checks() {
+    let measure = |pcm: &[u8]| {
+        use std::io::Write as _;
+        let mut child = std::process::Command::new(fake("fake_lines"))
+            .args(["--rate", "48000", "--measure", "1000,1700,2400"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .expect("the fake runs");
+        child
+            .stdin
+            .take()
+            .expect("stdin piped")
+            .write_all(pcm)
+            .expect("the fake reads its input");
+        let out = child.wait_with_output().expect("the fake ends");
+        assert!(out.status.success(), "{:?}", out.status);
+        serde_json::from_slice::<Value>(&out.stdout).expect("one JSON line")
+    };
+    // Two seconds of zeroed s16 samples: 72000 of them are measured after the skip.
+    let zeros = measure(&vec![0u8; 4 * 48_000]);
+    assert_eq!(zeros["n"], 72_000, "{zeros}");
+    let at_1000 = level(&zeros, "1000");
+    assert!(
+        at_1000 - level(&zeros, "1700") < 20.0,
+        "every tone measures the same level on zeros ({zeros}): silence must fail the \
+         AM test's 20 dB floor check"
+    );
+    // Fed nothing at all, there is not a second of samples to measure.
+    let empty = measure(&[]);
+    assert!(
+        empty["n"].as_u64().unwrap_or(0) < 48_000,
+        "{empty}: an empty input must fail the sample-count check"
+    );
+}
+
+/// The wanted sideband and the other one (the plan's Task 8a, review 2's item 2): on a
+/// USB row at its least legal band, a wanted tone at the carrier + 1500 Hz and an
+/// equally loud tone on the other sideband at the carrier - 1000 Hz come out as the
+/// wanted tone within 3 dB of a lone tone's level, the other tone at least 30 dB under
+/// it. The lone-tone comparison catches the other sideband but not a channel filter
+/// that cuts the top of the sideband (the top tone's lone run goes through the same
+/// cut), so the passband is checked in one run: a lower wanted tone (the carrier +
+/// 700 Hz) and the top tone (the carrier + 2600 Hz, the row's 2800 Hz of audio less
+/// 200 Hz) together, sharing the AGC's gain, the top within 3 dB of the lower.
 #[tokio::test]
 async fn a_usb_program_row_holds_its_sideband_from_bottom_to_top() {
-    let reg = registry(&[ssb_row("fake_ssb_usb", "usb", "1000,1500,2600")]);
+    let reg = registry(&[ssb_row("fake_ssb_usb", "usb", "700,1000,1500,1700,2600")]);
     let tuning = Tuning {
         center_hz: Hz(7_100_000),
         bandwidth_hz: Hz(SSB_BAND_HZ),
     };
-    // The wanted tone on the upper sideband, an equally loud one on the lower.
-    let wanted_iq = |f: f64| {
-        synth::ssb_modulate(
-            &synth::tone(48_000, 96_000, f, 0.5),
-            48_000,
-            48_000,
-            true,
-            0.0,
-        )
-    };
-    let other_iq = synth::ssb_modulate(
-        &synth::tone(48_000, 96_000, 1000.0, 0.5),
-        48_000,
-        48_000,
-        false,
-        0.0,
+    // The passband in one run: the lower wanted tone and the top tone together,
+    // sharing the AGC's gain, the top within 3 dB of the lower.
+    let ev = run_row_graph(
+        &reg,
+        "fake_ssb_usb",
+        tuning,
+        &ssb_feed(true, &[700.0, 2600.0]),
+        SSB_RATE_HZ as u64,
+    )
+    .await
+    .expect("the passband run's graph runs");
+    assert_tones_stand(&ev, &["700", "2600"], "1700");
+    let (at_700, at_2600) = (level(&ev, "700"), level(&ev, "2600"));
+    assert!(
+        (at_700 - at_2600).abs() <= 3.0,
+        "700 Hz at {at_700} dB, 2600 Hz at {at_2600} dB: the top of the sideband is cut"
     );
+    // The wanted tone on the upper sideband, an equally loud one on the lower.
     for wanted in [1500.0, 2600.0] {
-        let solo = run_row_graph(&reg, "fake_ssb_usb", tuning, &wanted_iq(wanted), 48_000)
-            .await
-            .expect("the lone tone's graph runs");
+        let solo = run_row_graph(
+            &reg,
+            "fake_ssb_usb",
+            tuning,
+            &ssb_feed(true, &[wanted]),
+            SSB_RATE_HZ as u64,
+        )
+        .await
+        .expect("the lone tone's graph runs");
         let solo_level = solo["levels_db"][format!("{wanted:.0}").as_str()]
             .as_f64()
             .unwrap_or_else(|| panic!("the lone {wanted:.0} Hz tone measured: {solo}"));
-        let both: Vec<Complex<f32>> = wanted_iq(wanted)
+        let both: Vec<Complex<f32>> = ssb_feed(true, &[wanted])
             .iter()
-            .zip(&other_iq)
+            .zip(ssb_feed(false, &[1000.0]))
             .map(|(a, b)| a + b)
             .collect();
-        let ev = run_row_graph(&reg, "fake_ssb_usb", tuning, &both, 48_000)
+        let ev = run_row_graph(&reg, "fake_ssb_usb", tuning, &both, SSB_RATE_HZ as u64)
             .await
             .expect("the row's graph runs");
+        let wanted_key = format!("{wanted:.0}");
+        assert_tones_stand(&ev, &[wanted_key.as_str()], "1700");
         let at = |f: &str| {
             ev["levels_db"][f]
                 .as_f64()
                 .unwrap_or_else(|| panic!("{f} Hz in {ev}"))
         };
-        let (wanted_level, other_level) = (at(&format!("{wanted:.0}")), at("1000"));
+        let (wanted_level, other_level) = (at(&wanted_key), at("1000"));
         assert!(
             (wanted_level - solo_level).abs() <= 3.0,
             "{wanted:.0} Hz at {wanted_level} dB, a lone tone's level {solo_level} dB: \
@@ -3020,53 +3136,64 @@ async fn a_usb_program_row_holds_its_sideband_from_bottom_to_top() {
     }
 }
 
-/// LSB mirrors USB (the plan's Task 8a): the same two tones demodulate on the lower
-/// sideband, the wanted one within 3 dB of a lone tone's level and the other at least
-/// 30 dB under it, at the bottom and the top of the sideband.
+/// LSB mirrors USB (the plan's Task 8a, review 2's item 2): the same two tones
+/// demodulate on the lower sideband, the wanted one within 3 dB of a lone tone's level
+/// and the other at least 30 dB under it, at the bottom and the top of the sideband,
+/// with the passband (a lower wanted tone at the carrier - 700 Hz and the top tone at
+/// the carrier - 2600 Hz) checked in one run.
 #[tokio::test]
 async fn an_lsb_program_row_mirrors_the_wanted_sideband() {
-    let reg = registry(&[ssb_row("fake_ssb_lsb", "lsb", "1000,1500,2600")]);
+    let reg = registry(&[ssb_row("fake_ssb_lsb", "lsb", "700,1000,1500,1700,2600")]);
     let tuning = Tuning {
         center_hz: Hz(7_100_000),
         bandwidth_hz: Hz(SSB_BAND_HZ),
     };
-    let wanted_iq = |f: f64| {
-        synth::ssb_modulate(
-            &synth::tone(48_000, 96_000, f, 0.5),
-            48_000,
-            48_000,
-            false,
-            0.0,
-        )
-    };
-    let other_iq = synth::ssb_modulate(
-        &synth::tone(48_000, 96_000, 1000.0, 0.5),
-        48_000,
-        48_000,
-        true,
-        0.0,
+    // The passband in one run: the lower wanted tone and the top tone together,
+    // sharing the AGC's gain, the top within 3 dB of the lower (as USB's run above).
+    let ev = run_row_graph(
+        &reg,
+        "fake_ssb_lsb",
+        tuning,
+        &ssb_feed(false, &[700.0, 2600.0]),
+        SSB_RATE_HZ as u64,
+    )
+    .await
+    .expect("the passband run's graph runs");
+    assert_tones_stand(&ev, &["700", "2600"], "1700");
+    let (at_700, at_2600) = (level(&ev, "700"), level(&ev, "2600"));
+    assert!(
+        (at_700 - at_2600).abs() <= 3.0,
+        "700 Hz at {at_700} dB, 2600 Hz at {at_2600} dB: the top of the sideband is cut"
     );
     for wanted in [1500.0, 2600.0] {
-        let solo = run_row_graph(&reg, "fake_ssb_lsb", tuning, &wanted_iq(wanted), 48_000)
-            .await
-            .expect("the lone tone's graph runs");
+        let solo = run_row_graph(
+            &reg,
+            "fake_ssb_lsb",
+            tuning,
+            &ssb_feed(false, &[wanted]),
+            SSB_RATE_HZ as u64,
+        )
+        .await
+        .expect("the lone tone's graph runs");
         let solo_level = solo["levels_db"][format!("{wanted:.0}").as_str()]
             .as_f64()
             .unwrap_or_else(|| panic!("the lone {wanted:.0} Hz tone measured: {solo}"));
-        let both: Vec<Complex<f32>> = wanted_iq(wanted)
+        let both: Vec<Complex<f32>> = ssb_feed(false, &[wanted])
             .iter()
-            .zip(&other_iq)
+            .zip(ssb_feed(true, &[1000.0]))
             .map(|(a, b)| a + b)
             .collect();
-        let ev = run_row_graph(&reg, "fake_ssb_lsb", tuning, &both, 48_000)
+        let ev = run_row_graph(&reg, "fake_ssb_lsb", tuning, &both, SSB_RATE_HZ as u64)
             .await
             .expect("the row's graph runs");
+        let wanted_key = format!("{wanted:.0}");
+        assert_tones_stand(&ev, &[wanted_key.as_str()], "1700");
         let at = |f: &str| {
             ev["levels_db"][f]
                 .as_f64()
                 .unwrap_or_else(|| panic!("{f} Hz in {ev}"))
         };
-        let (wanted_level, other_level) = (at(&format!("{wanted:.0}")), at("1000"));
+        let (wanted_level, other_level) = (at(&wanted_key), at("1000"));
         assert!(
             (wanted_level - solo_level).abs() <= 3.0,
             "{wanted:.0} Hz at {wanted_level} dB, a lone tone's level {solo_level} dB: \
