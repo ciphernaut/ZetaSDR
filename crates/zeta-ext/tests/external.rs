@@ -2988,11 +2988,13 @@ async fn an_am_program_row_passes_a_2400_hz_tone_within_3_db_of_a_1000_hz_tone()
     );
 }
 
-/// The SSB tests' feed rate, Hz: a radio-like 384 kHz, where the whole sideband sits on
-/// one gentle slope of the channel filter's skirt (the skirt is a fixed fraction of the
-/// source rate), as a radio-fed job hears it. A 48 kHz feed droops the sideband's top 4
-/// dB through the same skirt — a narrowband source's shape, not the row's; the graph
-/// still emits 48 kHz audio from it.
+/// The SSB tests' feed rate, Hz: a radio-like 384 kHz. The channel filter's taps have a
+/// fixed length (63 for these feeds, whose channels do not decimate), never sized from
+/// the cutoff, so its skirt spans a fixed share of the source rate and the sideband's
+/// top (2600 Hz against 700 Hz on the row's 5600 Hz band) rides into it by however deep
+/// the source rate puts it there: worst between about 48 and 200 kHz (about 4 dB at
+/// 48 kHz), nearly flat at 12 kHz and at 384 kHz and above. The passband runs feed this
+/// rate so that they test the demodulator; the 48 kHz run below pins the known droop.
 const SSB_RATE_HZ: u32 = 384_000;
 
 /// The SSB tests' feed length, seconds: like the AM test's two seconds, leaving a
@@ -3002,14 +3004,20 @@ const SSB_SECS: usize = 2;
 /// The SSB tests' feed: the audio tones `freqs`, equal in level, as one signal on the
 /// upper (`usb`) or lower sideband of a suppressed carrier.
 fn ssb_feed(usb: bool, freqs: &[f64]) -> Vec<Complex<f32>> {
-    let len = SSB_RATE_HZ as usize * SSB_SECS;
+    ssb_feed_at(SSB_RATE_HZ, usb, freqs)
+}
+
+/// The SSB tests' feed at `rate_hz`: the audio tones `freqs`, equal in level, as one
+/// signal on the upper (`usb`) or lower sideband of a suppressed carrier.
+fn ssb_feed_at(rate_hz: u32, usb: bool, freqs: &[f64]) -> Vec<Complex<f32>> {
+    let len = rate_hz as usize * SSB_SECS;
     freqs
         .iter()
         .map(|&f| {
             synth::ssb_modulate(
-                &synth::tone(SSB_RATE_HZ, len, f, 0.5),
-                SSB_RATE_HZ,
-                SSB_RATE_HZ,
+                &synth::tone(rate_hz, len, f, 0.5),
+                rate_hz,
+                rate_hz,
                 usb,
                 0.0,
             )
@@ -3134,6 +3142,36 @@ async fn a_usb_program_row_holds_its_sideband_from_bottom_to_top() {
              {other_level} dB: not 30 dB under"
         );
     }
+}
+
+/// A tripwire at the skirt's worst source rate (see `SSB_RATE_HZ`): the passband run of
+/// the USB test above, fed at 48 kHz, where the channel filter's fixed 63 taps put the
+/// sideband's top about 4 dB under its bottom. The top must stay within 6 dB of the
+/// lower tone, with the same sample-count and floor checks, so a change to the channel
+/// filter's taps shows up here: a fix that sizes them from the cutoff flattens the
+/// droop, and a regression deepens it past the bound.
+#[tokio::test]
+async fn a_usb_program_row_at_48_khz_pins_the_channel_filters_sideband_droop() {
+    let reg = registry(&[ssb_row("fake_ssb_usb", "usb", "700,1000,1500,1700,2600")]);
+    let tuning = Tuning {
+        center_hz: Hz(7_100_000),
+        bandwidth_hz: Hz(SSB_BAND_HZ),
+    };
+    let ev = run_row_graph(
+        &reg,
+        "fake_ssb_usb",
+        tuning,
+        &ssb_feed_at(48_000, true, &[700.0, 2600.0]),
+        48_000,
+    )
+    .await
+    .expect("the passband run's graph runs");
+    assert_tones_stand(&ev, &["700", "2600"], "1700");
+    let (at_700, at_2600) = (level(&ev, "700"), level(&ev, "2600"));
+    assert!(
+        (at_700 - at_2600).abs() <= 6.0,
+        "700 Hz at {at_700} dB, 2600 Hz at {at_2600} dB: the channel filter's droop moved"
+    );
 }
 
 /// LSB mirrors USB (the plan's Task 8a, review 2's item 2): the same two tones
