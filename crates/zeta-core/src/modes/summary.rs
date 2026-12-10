@@ -127,21 +127,29 @@ pub fn fill(template: &str, event: &Value) -> String {
 /// Whether the number `v` is outside the bounds `property` declares in the row's event
 /// schema: `minimum` and `maximum` inclusive, `exclusiveMinimum` and `exclusiveMaximum`
 /// exclusive (JSON Schema). A value that is not a number, a bound that is not one, or a
-/// property without bounds is within.
+/// property without bounds is within. A whole value against a whole bound is compared
+/// exactly: past 2^53 both round to the same `f64`, and a value just outside the bound
+/// would read within it.
 fn out_of_bounds(property: &Value, v: &Value) -> bool {
     let Some(x) = v.as_f64() else {
         return false;
     };
-    let beyond = |key: &str, inside: fn(f64, f64) -> bool| {
-        property
-            .get(key)
-            .and_then(Value::as_f64)
-            .is_some_and(|b| !inside(x, b))
+    let whole = |y: &Value| {
+        y.as_i64()
+            .map(i128::from)
+            .or_else(|| y.as_u64().map(i128::from))
     };
-    beyond("minimum", |x, b| x >= b)
-        || beyond("maximum", |x, b| x <= b)
-        || beyond("exclusiveMinimum", |x, b| x > b)
-        || beyond("exclusiveMaximum", |x, b| x < b)
+    let to = |b: &Value| match (whole(v), whole(b)) {
+        (Some(x), Some(b)) => Some(x.cmp(&b)),
+        _ => b.as_f64().and_then(|b| x.partial_cmp(&b)),
+    };
+    let beyond = |key: &str, out: fn(std::cmp::Ordering) -> bool| {
+        property.get(key).and_then(to).is_some_and(out)
+    };
+    beyond("minimum", |o| o == std::cmp::Ordering::Less)
+        || beyond("maximum", |o| o == std::cmp::Ordering::Greater)
+        || beyond("exclusiveMinimum", |o| o != std::cmp::Ordering::Greater)
+        || beyond("exclusiveMaximum", |o| o != std::cmp::Ordering::Less)
 }
 
 /// `fields` with the row's `derive` entries applied first (see [`derive::apply`]), then
@@ -151,7 +159,8 @@ fn out_of_bounds(property: &Value, v: &Value) -> bool {
 /// when the event carries a well-formed one, else `start_ns`. With a row `position`
 /// map and its `lat` and `lon` fields both numbers, `position` is
 /// `{lat, lon, alt_m}` (`alt_m` `null` unless its field is a number, converted from feet
-/// when the map's `alt_unit` is `ft`). A number outside the bounds its event-schema
+/// when the map's `alt_unit` is `ft`); one carried in `fields` is dropped when the row's
+/// own map writes none. A number outside the bounds its event-schema
 /// property declares (JSON Schema's `minimum`, `maximum`, `exclusiveMinimum` and
 /// `exclusiveMaximum`) reads `null`, before the summary is filled or the position
 /// derived: a handler that forwards a raw value the row's own decoder marks not
@@ -204,8 +213,13 @@ pub fn envelope(row: &ModeRow, handler: &str, start_ns: u64, mut fields: Value) 
         m.insert("handler".into(), handler.into());
         m.insert("summary".into(), summary.into());
         m.insert("t_ns".into(), t_ns.into());
+        // The row's map writes the position, and one carried in the fields never
+        // survives: a lat or lon the bounds nulled publishes no position, so no
+        // unchecked one reaches the map.
         if let Some(p) = position {
             m.insert("position".into(), p);
+        } else if row.position.is_some() {
+            m.remove("position");
         }
         if let Some(a) = row.access {
             m.insert("access".into(), a.word().into());
@@ -468,6 +482,59 @@ mod tests {
             json!({"lat": -27.4, "lon": 153.1}),
         );
         assert!(ev.get("position").is_none(), "{ev}");
+    }
+
+    /// A position the fields carry never survives its lat or lon being nulled: the row's
+    /// own map writes the position, and one from the program's line is dropped, so no
+    /// unchecked position reaches the map.
+    #[test]
+    fn an_incoming_position_whose_lat_or_lon_is_nulled_is_dropped() {
+        let row = crate::modes::parse(include_str!("../../../../modes/ais_decode.json")).unwrap();
+        let ev = envelope(
+            &row,
+            "ais_catcher",
+            7,
+            json!({
+                "mmsi": 503000001, "msg_type": 1, "lat": 92.0, "lon": 182.0,
+                "position": {"lat": 92.0, "lon": 182.0, "alt_m": null}
+            }),
+        );
+        assert_eq!(ev["lat"], Value::Null, "{ev}");
+        assert_eq!(ev["lon"], Value::Null, "{ev}");
+        assert!(ev.get("position").is_none(), "{ev}");
+        // In range, the row's own position stands over the incoming one.
+        let ev = envelope(
+            &row,
+            "ais_catcher",
+            7,
+            json!({
+                "mmsi": 503000001, "msg_type": 1, "lat": -27.3842, "lon": 153.1175,
+                "position": {"lat": 92.0, "lon": 182.0}
+            }),
+        );
+        assert_eq!(ev["position"]["lat"], -27.3842, "{ev}");
+    }
+
+    /// A whole value against a whole bound past 2^53 compares exactly: the f64 each
+    /// rounds to would read a value just outside the bound within it.
+    #[test]
+    fn an_integer_past_2_53_is_compared_exactly() {
+        let row = row(|v| {
+            v["event"]["schema"]["properties"]["n"] =
+                json!({"type": ["integer", "null"], "maximum": 9_007_199_254_740_992_i64});
+        });
+        let ev = envelope(
+            &row,
+            "dump1090",
+            7,
+            json!({"icao": "S1", "n": 9_007_199_254_740_993_i64}),
+        );
+        assert_eq!(ev["n"], Value::Null, "{ev}");
+        // At the bound, and one under it: kept.
+        for n in [9_007_199_254_740_992_i64, 9_007_199_254_740_991_i64] {
+            let ev = envelope(&row, "dump1090", 7, json!({"icao": "S1", "n": n}));
+            assert_eq!(ev["n"], n, "{ev}");
+        }
     }
 
     /// A number outside the bounds its event-schema property declares reads `null`,
