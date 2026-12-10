@@ -719,7 +719,7 @@ async fn a_mode_the_recording_cannot_hold_is_refused_before_anything_starts() {
             ..
         }) => assert_eq!(
             (field.as_str(), value, min),
-            ("bandwidth_hz", APRS_BAND_HZ, 2_000_000)
+            ("bandwidth_hz", APRS_BAND_HZ as i64, 2_000_000)
         ),
         r => panic!("the expansion's band error: {r:?}"),
     }

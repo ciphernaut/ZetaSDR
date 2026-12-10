@@ -1010,7 +1010,8 @@ mod tests {
                             };
                             assert!(
                                 (rate == 12_000 && bw == 12_500)
-                                    || row_least.is_some_and(|least| bw < least && min == least),
+                                    || row_least
+                                        .is_some_and(|least| { bw < least && min == least as i64 }),
                                 "{kind:?} {rate} {bw} {min}"
                             );
                         }

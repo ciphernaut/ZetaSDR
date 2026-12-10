@@ -3173,9 +3173,9 @@ impl JobKind {
             if tuning.bandwidth_hz.0 > out {
                 return Err(OpError::OutOfRange {
                     field: "bandwidth_hz".into(),
-                    value: tuning.bandwidth_hz.0,
+                    value: tuning.bandwidth_hz.0 as i64,
                     min: 1,
-                    max: out,
+                    max: out as i64,
                     suggested: None,
                     why: None,
                 });
@@ -5304,11 +5304,11 @@ pub enum OpError {
         /// The field that holds the number.
         field: String,
         /// The number sent.
-        value: u64,
+        value: i64,
         /// The least number that the field accepts.
-        min: u64,
+        min: i64,
         /// The greatest number that the field accepts.
-        max: u64,
+        max: i64,
         /// A number in range that the request probably meant, such as the number sent
         /// with its dropped zeros restored; `null` for none.
         #[schemars(required, schema_with = "crate::types::nullable::<u64>")]
@@ -5452,7 +5452,12 @@ impl std::fmt::Display for OpError {
             } => {
                 write!(f, "{field} {value} out of range {min}..={max}")?;
                 match suggested {
-                    Some(s) if s > max => f.write_str(&crate::port::over_cap(Some(*s), *max))?,
+                    Some(s) if (*s as i128) > (*max as i128) => {
+                        // A suggested Hz past the cap (a remote's `max_bandwidth_hz`).
+                        if let Ok(max) = u64::try_from(*max) {
+                            f.write_str(&crate::port::over_cap(Some(*s), max))?;
+                        }
+                    }
                     Some(s) => write!(f, "; did you mean {s}?")?,
                     None => {}
                 }
@@ -5604,9 +5609,9 @@ fn range(field: &str, value: u64, min: u64, max: u64) -> Result<(), OpError> {
     }
     Err(OpError::OutOfRange {
         field: field.into(),
-        value,
-        min,
-        max,
+        value: value as i64,
+        min: min as i64,
+        max: max as i64,
         suggested: suggest(value, min, max),
         why: None,
     })
@@ -5685,9 +5690,9 @@ fn port_error(e: PortError) -> OpError {
             suggested,
         } => OpError::OutOfRange {
             field: field.into(),
-            value,
-            min,
-            max,
+            value: value.min(i64::MAX as u64) as i64,
+            min: min.min(i64::MAX as u64) as i64,
+            max: max.min(i64::MAX as u64) as i64,
             suggested: suggested.or_else(|| suggest(value, min, max)),
             why: None,
         },
@@ -5926,25 +5931,32 @@ pub(crate) fn resolve_options(
                 Some(v) => Some(v),
                 // A whole number outside its range tells the range: `out_of_range`
                 // when it fits the error's numbers, else the option's own refusal.
+                // The number is read exactly (`as_i64` first, never through an f64
+                // alone), so a value past the floats' 2^53 precision is not rounded
+                // onto the edge and accepted.
                 None => {
-                    let num = v.as_f64().filter(|n| n.fract() == 0.0);
-                    let whole = |x: f64| x >= 0.0 && x <= u64::MAX as f64 && (x as u64) as f64 == x;
-                    return Err(match (num, o.min, o.max) {
-                        (Some(n), Some(min), Some(max))
-                            if (n < min || n > max) && whole(n) && whole(min) && whole(max) =>
-                        {
-                            let (n, min, max) = (n as u64, min as u64, max as u64);
+                    let out = match (crate::modes::exact_i128(v), o.min, o.max) {
+                        (Some(n), Some(min), Some(max)) if n < min as i128 || n > max as i128 => {
+                            let (n, min, max) = (n as i64, min as i64, max as i64);
                             OpError::OutOfRange {
                                 field: format!("options.{name}"),
                                 value: n,
                                 min,
                                 max,
-                                suggested: suggest(n, min, max),
+                                suggested: match (
+                                    u64::try_from(n),
+                                    u64::try_from(min),
+                                    u64::try_from(max),
+                                ) {
+                                    (Ok(n), Ok(min), Ok(max)) => suggest(n, min, max),
+                                    _ => None,
+                                },
                                 why: None,
                             }
                         }
                         _ => bad_option(&mode, name, o, v),
-                    });
+                    };
+                    return Err(out);
                 }
             },
             None => None,
@@ -10555,9 +10567,9 @@ fn limit(field: &str, value: u32, max: u64) -> Result<(), OpError> {
     }
     Err(OpError::OutOfRange {
         field: field.into(),
-        value: value as u64,
+        value: value as i64,
         min: 1,
-        max,
+        max: max as i64,
         suggested: None,
         why: None,
     })

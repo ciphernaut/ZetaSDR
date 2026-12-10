@@ -2071,6 +2071,99 @@ async fn a_bad_option_value_is_refused_and_holds_no_lease() {
     assert!(node.job_list().is_empty(), "{:?}", node.job_list());
 }
 
+/// An integer past what an f64 tells apart is compared exactly: 9007199254740993
+/// (`as_i64` exact) is outside a range ending 9007199254740992, not f64-rounded onto
+/// its edge and accepted.
+#[tokio::test]
+async fn a_whole_number_past_the_floats_precision_is_compared_exactly() {
+    let dir = tempfile::tempdir().unwrap();
+    let node = options_node(
+        dir.path(),
+        options_row_of(
+            serde_json::json!(["--limit", "$opt.limit"]),
+            serde_json::json!({"limit": {"default": 1, "min": 1, "max": 9007199254740992u64}}),
+        ),
+    )
+    .await;
+    assert_eq!(
+        node.apply(options_op(
+            serde_json::json!({"limit": 9007199254740993i64})
+        ))
+        .await,
+        Err(OpError::OutOfRange {
+            field: "options.limit".into(),
+            value: 9007199254740993,
+            min: 1,
+            max: 9007199254740992,
+            suggested: None,
+            why: None,
+        })
+    );
+}
+
+/// A negative whole number outside a range that spans negatives is `out_of_range`,
+/// like a positive one outside: the range tells, not the option's taken values.
+#[tokio::test]
+async fn a_negative_whole_number_outside_its_range_is_out_of_range() {
+    let dir = tempfile::tempdir().unwrap();
+    let node = options_node(
+        dir.path(),
+        options_row_of(
+            serde_json::json!(["--offset", "$opt.offset"]),
+            serde_json::json!({"offset": {"default": 0, "min": -5, "max": 0}}),
+        ),
+    )
+    .await;
+    let err = node
+        .apply(options_op(serde_json::json!({"offset": -6})))
+        .await;
+    let OpResult::Job(id) = node
+        .apply(options_op(serde_json::json!({"offset": -5})))
+        .await
+        .expect("-5 is within the range")
+    else {
+        panic!("a job")
+    };
+    let event = options_event(&node, &id, Duration::from_secs(10)).await;
+    assert_eq!(event, "--offset -5");
+    let rec = serde_json::to_value(listed(&node, &id)).unwrap();
+    assert_eq!(rec["options"], serde_json::json!({"offset": -5}));
+    let _ = node.job_stop(&id).await;
+    match err {
+        Err(e @ OpError::OutOfRange { .. }) => {
+            assert_eq!(e.to_string(), "options.offset -6 out of range -5..=0")
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+/// A number given for a list option matches the value its own decimal print spells
+/// (`1.5` matches `"1.5"`): what a CLI sends as a number is read as the value.
+#[tokio::test]
+async fn a_fractional_number_matches_the_values_string_it_prints() {
+    let dir = tempfile::tempdir().unwrap();
+    let node = options_node(
+        dir.path(),
+        options_row_of(
+            serde_json::json!(["--gain", "$opt.gain"]),
+            serde_json::json!({"gain": {"default": "1.5", "values": ["1.5", "2.5"]}}),
+        ),
+    )
+    .await;
+    let OpResult::Job(id) = node
+        .apply(options_op(serde_json::json!({"gain": 1.5})))
+        .await
+        .expect("1.5 prints 1.5")
+    else {
+        panic!("a job")
+    };
+    let event = options_event(&node, &id, Duration::from_secs(10)).await;
+    assert_eq!(event, "--gain 1.5");
+    let rec = serde_json::to_value(listed(&node, &id)).unwrap();
+    assert_eq!(rec["options"], serde_json::json!({"gain": "1.5"}));
+    let _ = node.job_stop(&id).await;
+}
+
 #[tokio::test]
 async fn the_same_start_twice_is_a_duplicate_and_another_option_value_is_another_job() {
     let dir = tempfile::tempdir().unwrap();

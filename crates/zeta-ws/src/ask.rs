@@ -134,9 +134,9 @@ pub(crate) async fn ask(State(st): State<Shared>, body: Body) -> Response {
             StatusCode::UNPROCESSABLE_ENTITY,
             OpError::OutOfRange {
                 field: "max_turns".into(),
-                value: turns,
-                min: MIN_TURNS,
-                max: MAX_TURNS,
+                value: turns as i64,
+                min: MIN_TURNS as i64,
+                max: MAX_TURNS as i64,
                 suggested: Some(turns.clamp(MIN_TURNS, MAX_TURNS)),
                 why: None,
             },

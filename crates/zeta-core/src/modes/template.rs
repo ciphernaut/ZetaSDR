@@ -411,9 +411,9 @@ pub fn check_band(
     }
     Err(OpError::OutOfRange {
         field: "bandwidth_hz".into(),
-        value: bw,
-        min,
-        max: source_rate_hz,
+        value: bw as i64,
+        min: min as i64,
+        max: source_rate_hz as i64,
         suggested: Some(row.band.bandwidth_hz),
         why: None,
     })

@@ -50,7 +50,7 @@ pub use row::{
     SubjectWaterfall, TestSpec, VersionProbe, WidthRule, center_khz_text, file_name_problem,
     is_mode_id, is_program_file_name, parse, program_pieces, validate,
 };
-pub(crate) use row::{FRAME_DECODE_STAGE, require_all, require_all_but_options};
+pub(crate) use row::{FRAME_DECODE_STAGE, exact_i128, require_all, require_all_but_options};
 
 pub use handler_file::{BUILTIN, HandlerBlockSpec, HandlerEntry, HandlerFile, NO_DECODER};
 pub use reload::{ModeStateChange, ModesReloaded};

@@ -889,30 +889,52 @@ impl ProgramOption {
                 if let Some(s) = v.as_str() {
                     return values.iter().any(|w| w == s).then(|| v.clone());
                 }
-                // A whole number whose decimal form is one of the values (a CLI's
-                // `--option baud=1200` sends the number); stored as the string.
-                let n = whole(v)?;
-                let s = n.to_string();
-                values.contains(&s).then_some(serde_json::Value::String(s))
+                if !v.is_number() {
+                    return None;
+                }
+                // A number whose decimal form is one of the values (a CLI's
+                // `--option baud=1200` sends the number it parses, `1.5` spells
+                // `"1.5"`): stored as the string.
+                let printed = match exact_i128(v) {
+                    Some(n) => n.to_string(),
+                    None => v.to_string(),
+                };
+                values
+                    .contains(&printed)
+                    .then_some(serde_json::Value::String(printed))
             }
             None => {
-                let n = whole(v)?;
-                let within = (n as f64) >= self.min.unwrap_or(f64::MIN)
-                    && (n as f64) <= self.max.unwrap_or(f64::MAX);
-                within.then(|| serde_json::Value::from(n))
+                let n = exact_i128(v)?;
+                let within = (n >= self.min.map(|m| m as i128).unwrap_or(i128::MIN))
+                    && (n <= self.max.map(|m| m as i128).unwrap_or(i128::MAX));
+                within.then(|| {
+                    // The exact integer the JSON holds, as the JSON holds it.
+                    serde_json::Number::from_i128(n)
+                        .map(serde_json::Value::Number)
+                        .unwrap_or_else(|| v.clone())
+                })
             }
         }
     }
 }
 
-/// A whole number as any JSON number form (`5`, `5.0`, `1e1`): its integer, so a
-/// fraction is `None` (an argument or a file body takes no fraction of a range).
-fn whole(v: &serde_json::Value) -> Option<i64> {
+/// The exact integer of `v`, read as the JSON holds it: `as_i64` first, then
+/// `as_u64`, then an f64's whole value when it survives the round trip. Never
+/// the f64 alone — past 2^53 it rounds (`9007199254740993` reads as
+/// `9007199254740992.0`), the reason the integer forms are read first.
+pub(crate) fn exact_i128(v: &serde_json::Value) -> Option<i128> {
+    if let Some(n) = v.as_i64() {
+        return Some(n as i128);
+    }
+    if let Some(n) = v.as_u64() {
+        return Some(n as i128);
+    }
     let n = v.as_f64()?;
-    if n.fract() != 0.0 || !(i64::MIN as f64..=i64::MAX as f64).contains(&n) {
+    if n.fract() != 0.0 {
         return None;
     }
-    Some(n as i64)
+    let i = n as i128;
+    (i as f64 == n).then_some(i)
 }
 
 /// `n` without a fraction when it has none (ranges are whole numbers).

@@ -5204,7 +5204,7 @@ async fn bin_hz_out_of_range_names_the_field() {
                 ..
             }) => assert_eq!(
                 (field.as_str(), v, min, max),
-                ("bin_hz", value, 1, 1_000_000)
+                ("bin_hz", value as i64, 1, 1_000_000)
             ),
             other => panic!("bin_hz {value}: expected OutOfRange, got {other:?}"),
         }
