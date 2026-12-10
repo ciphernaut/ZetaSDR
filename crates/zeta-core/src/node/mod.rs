@@ -3578,8 +3578,13 @@ impl Node {
     /// `Other` for a first node that takes input or a node with no edge into it whose
     /// stage takes input (nothing would feed it: there is no radio); `Expand(Unknown)`
     /// naming `captures[<i>]` for a capture not in the burst store.
-    pub async fn graph_start(&self, graph: Graph) -> Result<JobId, NodeError> {
+    pub async fn graph_start(&self, mut graph: Graph) -> Result<JobId, NodeError> {
         graph::validate(&graph, &self.inner.registry)?;
+        // The options the graph's decoders name are resolved before the walk below, so
+        // a value the row refuses is refused before anything is refused for the graph's
+        // shape, and the launched graph carries them resolved.
+        crate::ops::check_external_options(&mut graph, &self.inner.modes())
+            .map_err(NodeError::Expand)?;
         let registry = &self.inner.registry;
         let takes_input = |n: &crate::graph::Node| {
             registry
@@ -4458,6 +4463,10 @@ impl Node {
         let mut graph = graph;
         crate::ops::fill_squelch_params(&mut graph);
         graph::validate(&graph, &self.inner.registry)?;
+        // The options the graph's decoders name are resolved before the restart lock is
+        // taken, so a value the row refuses is refused before a running job is stopped.
+        crate::ops::check_external_options(&mut graph, &self.inner.modes())
+            .map_err(NodeError::Expand)?;
         // The restart lock before the record is read: a restart of the job meanwhile
         // (briefly `stopped` inside it) has ended, so `running` and the checks below read
         // the record as it stands. Held through the restart (see `Inner::swap_graph`).

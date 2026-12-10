@@ -534,6 +534,11 @@ pub async fn run_row(
             &paths,
             p.options,
         );
+        // The last guard: an option token the run's `options` left unresolved would
+        // reach the program's stdin as the token itself.
+        if let Some(t) = unresolved_opt(&body) {
+            return Err(fail(format!("unresolved option token {t}")));
+        }
         write_private_file(path, &body)
             .map_err(|e| fail(format!("cannot write {}: {e}", path.display())))?;
     }
@@ -545,6 +550,13 @@ pub async fn run_row(
         &paths,
         p.options,
     );
+    // The last guard: an option token the run's `options` left unresolved would
+    // reach the program as the token itself.
+    for a in &args {
+        if let Some(t) = unresolved_opt(a) {
+            return Err(fail(format!("unresolved option token {t}")));
+        }
+    }
     let mut child = proc::spawn(
         program,
         &args,
@@ -836,6 +848,19 @@ fn substitute(
         .iter()
         .map(|a| fill(block, a, ports, centre, fifo, paths, options))
         .collect()
+}
+
+/// The `$opt.<name>` token a filled string (an argument, a file body) still holds when
+/// the run's `options` left it unresolved — the last guard before the program runs,
+/// which fails rather than hand it the token itself. An option's value takes letters,
+/// digits and `_.+-` only, so what the filler left is one.
+fn unresolved_opt(s: &str) -> Option<String> {
+    let i = s.find("$opt.")?;
+    let name: String = s[i + "$opt.".len()..]
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '+' | '-'))
+        .collect();
+    Some(format!("$opt.{name}"))
 }
 
 /// `text` with its placeholders filled, in one pass over its pieces (see
@@ -2306,6 +2331,20 @@ mod tests {
             ]
         );
         assert_eq!(parser_name(Parser::Sbs), "SBS");
+    }
+
+    /// The `$opt.<name>` token the run's `options` left unresolved: the token itself,
+    /// named whole, wherever it stands in the filled string (`run_row` fails on it,
+    /// the last guard before the program runs).
+    #[test]
+    fn an_unresolved_option_token_is_named_whole() {
+        assert_eq!(unresolved_opt("--gain high"), None);
+        assert_eq!(unresolved_opt("no options here"), None);
+        assert_eq!(unresolved_opt("--gain $opt.gain"), Some("$opt.gain".into()));
+        assert_eq!(
+            unresolved_opt("x=$opt.baud_9k6!"),
+            Some("$opt.baud_9k6".into())
+        );
     }
 
     #[test]

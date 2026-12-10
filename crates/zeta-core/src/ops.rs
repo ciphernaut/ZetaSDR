@@ -7508,11 +7508,8 @@ pub(crate) async fn apply(node: &Node, op: Op, transport: &str) -> Result<OpResu
             .map(|r| OpResult::Graph(r.graph))
             .ok_or_else(|| unknown_job(node, &job)),
         Op::GraphPut { job, graph } => {
-            // The options a graph names are read by the stage unchecked by any
-            // `job_start`, so they are checked against the row's declaration here,
-            // before the job's graph is replaced.
-            check_external_options(&graph, &node.modes())?;
-            match replay_refusal(node, &job).or_else(|| owned_refusal(node, &job, false)) {
+            let e = replay_refusal(node, &job).or_else(|| owned_refusal(node, &job, false));
+            match e {
                 Some(e) => Err(e),
                 None => node
                     .job_graph_put(&job, graph)
@@ -7521,13 +7518,11 @@ pub(crate) async fn apply(node: &Node, op: Op, transport: &str) -> Result<OpResu
                     .map_err(|e| node_error(node, e)),
             }
         }
-        Op::GraphStart { graph } => {
-            check_external_options(&graph, &node.modes())?;
-            node.graph_start(graph)
-                .await
-                .map(OpResult::Job)
-                .map_err(|e| node_error(node, e))
-        }
+        Op::GraphStart { graph } => node
+            .graph_start(graph)
+            .await
+            .map(OpResult::Job)
+            .map_err(|e| node_error(node, e)),
         Op::BitsStart {
             capture,
             modulation,
@@ -10080,36 +10075,53 @@ pub(crate) fn inject_options(graph: &mut Graph, options: &BTreeMap<String, serde
     }
 }
 
-/// The `external_decode` nodes of a graph an operator hands the node whole
-/// (`graph_start`, `graph_put`): their `options` params are read by the stage as the
-/// job's resolved options, unchecked by any `job_start`, so they are checked here
-/// against the handler each node names (its row's own when it names none), the same
-/// way a `job_start`'s are: an option the row does not declare is `unknown`, a value
-/// it does not take is refused naming it.
-pub(crate) fn check_external_options(graph: &Graph, modes: &ModeRegistry) -> Result<(), OpError> {
-    for n in graph.nodes.iter().filter(|n| n.kind == "external_decode") {
-        let Some(asked) = n.params.get("options") else {
-            continue;
-        };
+/// The `external_decode` nodes of a graph: their `options` params are resolved against
+/// the handler each node names (its row's own when it names none), the same way a
+/// `job_start`'s are — an option the row does not declare is refused naming it, a
+/// value it does not take is refused naming what it takes — and the resolved map
+/// (every declared option's default filled in, whole numbers as their integers) is
+/// written back into the node's params, the form the stage runs. One call at every
+/// route that stores or launches a whole graph, so no escaped node runs what a
+/// `job_start` never checked.
+pub(crate) fn check_external_options(
+    graph: &mut Graph,
+    modes: &ModeRegistry,
+) -> Result<(), OpError> {
+    for n in graph
+        .nodes
+        .iter_mut()
+        .filter(|n| n.kind == "external_decode")
+    {
         let mode = n
             .params
             .get("mode")
             .and_then(|m| m.as_str())
-            .unwrap_or_default();
+            .unwrap_or_default()
+            .to_string();
         let handler = n
             .params
             .get("handler")
             .and_then(|h| h.as_str().map(String::from));
-        let kind = JobKind::Mode(ModeId(mode.into()));
-        let Some(asked) = asked.as_object() else {
-            return Err(other(format!(
-                "graph node {}: options takes an object",
-                n.id.0
-            )));
+        let kind = JobKind::Mode(ModeId(mode));
+        let asked: BTreeMap<String, serde_json::Value> = match n.params.get("options") {
+            // Absent: the row's own defaults, filled in below (a graph an older node
+            // stored whole, or one a hand named no option on).
+            None => BTreeMap::new(),
+            Some(asked) => {
+                let Some(asked) = asked.as_object() else {
+                    return Err(other(format!(
+                        "graph node {}: options takes an object",
+                        n.id.0
+                    )));
+                };
+                asked.iter().map(|(k, v)| (k.clone(), v.clone())).collect()
+            }
         };
-        let asked: BTreeMap<String, serde_json::Value> =
-            asked.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
-        check_options(&kind, handler.as_deref(), modes, &asked)?;
+        let resolved = check_options(&kind, handler.as_deref(), modes, &asked)?;
+        let had_options = n.params.get("options").is_some_and(|o| !o.is_null());
+        if !resolved.is_empty() || had_options {
+            n.params["options"] = serde_json::to_value(resolved).unwrap_or_default();
+        }
     }
     Ok(())
 }

@@ -259,6 +259,25 @@ async fn json_lines_rows_publish_enveloped_events() {
     assert!(next_event(&mut r.rx_out, 0).await.is_none());
 }
 
+/// An argument naming `$opt.<name>` the run's `options` left unresolved (a graph a
+/// route without the node's resolution stored whole): the run fails naming the token,
+/// rather than hand the program the token itself. The last guard.
+#[tokio::test]
+async fn an_unresolved_option_token_fails_the_run() {
+    let mut r = json_row("fake_opt", "cs16", "stdin", &["--gain", "$opt.gain"]);
+    r["decoder"]["options"] = json!({"gain": {"default": "mid", "values": ["low", "mid", "high"]}});
+    let reg = registry(&[r]);
+    let stage =
+        ExternalDecodeStage::new(Arc::new(reg)).with_env([("FAKE_LINES", r#"{"text":"{argv}"}"#)]);
+    let r = start_params(stage, json!({"mode": "fake_opt", "options": {}}), false);
+    send(&r.tx, 4, 480, 48_000);
+    let e = result_within(r.handle, 30).await.unwrap_err();
+    assert!(
+        e.to_string().contains("unresolved option token $opt.gain"),
+        "{e}"
+    );
+}
+
 /// `json_row` with the program's output mapped through `fields` (`missing` the row's
 /// output names, or none for the default): only the mapped fields reach the event, a
 /// field the line leaves out read per that setting.

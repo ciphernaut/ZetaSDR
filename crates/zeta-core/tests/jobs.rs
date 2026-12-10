@@ -2342,6 +2342,231 @@ async fn a_graph_started_whole_names_an_option_the_row_does_not_take() {
     let _ = node.job_stop(&id).await;
 }
 
+/// The job's event text once it reads `want` (the run before a restart may still
+/// deliver one of its own events first, so the job's first event is not necessarily
+/// the restarted run's). Panics naming the last text seen when `within` passes.
+/// The node's next event text `want` appears within `within` (events flow on streams
+/// whose provenance carries no job after a restart, so every event stream is read, and
+/// the run before a restart may still deliver one of its own events first). Panics
+/// naming the last text seen when `within` passes.
+async fn options_event_becoming(node: &Node, want: &str, within: Duration) {
+    let deadline = tokio::time::Instant::now() + within;
+    let mut last = String::new();
+    // Live receivers by stream id, so an event published while the loop sleeps is
+    // still held for the next drain (a receiver dropped between drains would miss it).
+    let mut rxs: std::collections::BTreeMap<
+        zeta_core::types::StreamId,
+        tokio::sync::broadcast::Receiver<zeta_core::stream::Frame>,
+    > = Default::default();
+    loop {
+        for s in node.bus().list() {
+            if s.kind == StreamKind::Event
+                && !rxs.contains_key(&s.id)
+                && let Some(rx) = node.bus().subscribe(&s.id)
+            {
+                rxs.insert(s.id.clone(), rx);
+            }
+        }
+        for rx in rxs.values_mut() {
+            while let Ok(f) = rx.try_recv() {
+                if let zeta_core::stream::Payload::Event(v) = f.payload
+                    && let Some(t) = v["text"].as_str()
+                {
+                    last = t.to_string();
+                    if last == want {
+                        return;
+                    }
+                }
+            }
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the node still on {last:?}, waiting for {want:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// The `external_decode` node of `job`'s stored graph, with its params set to
+/// `options`-`v`.
+async fn options_node_of(node: &Node, job: &JobId, v: serde_json::Value) -> Graph {
+    let OpResult::Graph(mut graph) = node
+        .apply(Op::GraphGet { job: job.clone() })
+        .await
+        .expect("the job's graph")
+    else {
+        panic!("a graph")
+    };
+    let n = graph
+        .nodes
+        .iter_mut()
+        .find(|n| n.kind == "external_decode")
+        .expect("the row's decoder node");
+    if v.is_null() {
+        if let Some(m) = n.params.as_object_mut() {
+            m.remove("options");
+        }
+    } else {
+        n.params["options"] = v;
+    }
+    graph
+}
+
+/// The `external_decode` node of `job`'s stored graph.
+async fn stored_decoder(node: &Node, job: &JobId) -> zeta_core::graph::Node {
+    let OpResult::Graph(graph) = node
+        .apply(Op::GraphGet { job: job.clone() })
+        .await
+        .expect("the job's graph")
+    else {
+        panic!("a graph")
+    };
+    graph
+        .nodes
+        .into_iter()
+        .find(|n| n.kind == "external_decode")
+        .expect("the row's decoder node")
+}
+
+/// A `graph_put` of the job's own graph with the `external_decode` node's `options`
+/// edited resolves them against the row's declaration, as a `job_start`'s are: the
+/// defaults filled in for the ones the graph leaves out, a whole number sent as a
+/// decimal (`5.0`) run as that integer (`5`), and the record keeps the resolved map.
+#[tokio::test]
+async fn a_graph_put_resolves_the_options_the_graph_names() {
+    let dir = tempfile::tempdir().unwrap();
+    let node = options_node(dir.path(), options_row("mid", 5)).await;
+    let Ok(OpResult::Job(id)) = node.apply(options_op(serde_json::json!({}))).await else {
+        panic!("a start")
+    };
+    let graph = options_node_of(
+        &node,
+        &id,
+        serde_json::json!({"gain": "high", "limit": 5.0}),
+    )
+    .await;
+    node.apply(Op::GraphPut {
+        job: id.clone(),
+        graph,
+    })
+    .await
+    .expect("the graph put");
+    options_event_becoming(&node, "--gain high --limit 5", Duration::from_secs(10)).await;
+    assert_eq!(
+        stored_decoder(&node, &id)
+            .await
+            .params
+            .get("options")
+            .cloned(),
+        Some(serde_json::json!({"gain": "high", "limit": 5})),
+    );
+    // The options the graph leaves out are filled from the row's declaration: the
+    // restarted job runs them.
+    let graph = options_node_of(&node, &id, serde_json::json!({"gain": "high"})).await;
+    node.apply(Op::GraphPut {
+        job: id.clone(),
+        graph,
+    })
+    .await
+    .expect("the graph put");
+    options_event_becoming(&node, "--gain high --limit 5", Duration::from_secs(10)).await;
+    let _ = node.job_stop(&id).await;
+}
+
+/// A `graph_put` naming a value the row does not take is refused before the running
+/// job is stopped: the put fails naming the option, and the job keeps running with
+/// the options it started with.
+#[tokio::test]
+async fn a_graph_put_refuses_a_bad_value_before_the_job_is_stopped() {
+    let dir = tempfile::tempdir().unwrap();
+    let node = options_node(dir.path(), options_row("mid", 5)).await;
+    let Ok(OpResult::Job(id)) = node.apply(options_op(serde_json::json!({}))).await else {
+        panic!("a start")
+    };
+    options_event_becoming(&node, "--gain mid --limit 5", Duration::from_secs(10)).await;
+    let graph = options_node_of(&node, &id, serde_json::json!({"gain": "other text"})).await;
+    let e = node
+        .job_graph_put(&id, graph)
+        .await
+        .expect_err("the put refused");
+    assert!(
+        e.to_string().contains("option gain takes low, mid, high"),
+        "{e}"
+    );
+    // The refused put stopped nothing: the job keeps running with its own options.
+    let rec = listed(&node, &id);
+    assert_eq!(rec.state, JobState::Running, "{rec:?}");
+    assert_eq!(
+        stored_decoder(&node, &id)
+            .await
+            .params
+            .get("options")
+            .cloned(),
+        Some(serde_json::json!({"gain": "mid", "limit": 5})),
+    );
+    let _ = node.job_stop(&id).await;
+}
+/// A `graph_start` graph's `external_decode` node names `options` the same way a
+/// `graph_put`'s does: resolved against the row's declaration (checked, the defaults
+/// filled in, a whole number sent as a decimal run as that integer) before the job is
+/// launched, so the started job runs them and its record keeps them resolved.
+#[tokio::test]
+async fn a_graph_start_resolves_the_options_its_decoder_names() {
+    let dir = tempfile::tempdir().unwrap();
+    let node = options_node(dir.path(), options_row("mid", 5)).await;
+    // A capture in the store to root the graph's replay chain.
+    let rate = 48_000u64;
+    let iq = vec![Complex::new(0.0f32, 0.0); rate as usize];
+    let cap = node
+        .bursts()
+        .write(
+            zeta_core::bursts::NewCapture {
+                source: SourceId("file0".into()),
+                set: JobId("c".into()),
+                center_hz: Hz(100_000_000),
+                bandwidth_hz: Hz(12_500),
+                sample_rate_hz: Hz(rate),
+                start_ns: 1_760_000_000_000_000_000,
+                end_ns: 1_760_000_001_000_000_000,
+                features: serde_json::json!({}),
+                signal: None,
+                job: JobId("c".into()),
+                watch: None,
+                allocations: serde_json::json!([]),
+                file_center_hz: None,
+                trial: false,
+            },
+            &iq,
+        )
+        .unwrap()
+        .id;
+    let graph: Graph = serde_json::from_value(serde_json::json!({
+        "id": "g",
+        "nodes": [
+            {"id": "c", "kind": "capture_in",
+             "params": {"captures": [cap], "loop": true, "realtime": false}},
+            {"id": "d", "kind": "external_decode",
+             "params": {"mode": OPT_MODE, "bandwidth_hz": 12_500,
+                        "options": {"gain": "high"}}}
+        ],
+        "edges": [{"from": "c", "to": "d", "kind": "iq"}],
+    }))
+    .unwrap();
+    let Ok(OpResult::Job(id)) = node.apply(Op::GraphStart { graph }).await else {
+        panic!("a start")
+    };
+    options_event_becoming(&node, "--gain high --limit 5", Duration::from_secs(10)).await;
+    assert_eq!(
+        stored_decoder(&node, &id)
+            .await
+            .params
+            .get("options")
+            .cloned(),
+        Some(serde_json::json!({"gain": "high", "limit": 5})),
+    );
+    let _ = node.job_stop(&id).await;
+}
+
 /// `job_start`'s `options` may name none with an explicit `null`: it reads as the
 /// empty map, the same start as one that left the field out.
 #[tokio::test]

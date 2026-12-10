@@ -275,6 +275,15 @@ impl Inner {
                     .and_then(|s| s.bank.clone()),
             };
         }
+        // The options the graph's decoders name, resolved at the one place every launch
+        // route passes — after the re-expansion above, so a rechosen handler's graph
+        // carries the options it resolved; the record's own already-resolved ones stay
+        // as they are, a whole graph's (an operator's, written by an older node) are
+        // checked and their defaults filled in.
+        if let Err(e) = crate::ops::check_external_options(&mut rec.graph, &self.modes()) {
+            self.release_unless_live(&rec.id);
+            return Err(NodeError::Expand(e));
+        }
         let id = rec.id.clone();
         // Weak: a running stage's note never keeps the node alive.
         let (inner, job) = (Arc::downgrade(self), id.clone());
