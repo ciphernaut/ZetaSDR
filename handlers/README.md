@@ -130,8 +130,8 @@ gives where it lives and its lifetime.
 > [!WARNING]
 > A run's paths are written into a program file's body as plain text, with no escaping by
 > format. A newline breaks a line-based config; a quote breaks JSON. A run directory whose
-> absolute path holds a character outside `A-Za-z0-9/._+-` is refused before anything is made,
-> naming the path. `zeta serve` warns of such a state directory at startup.
+> absolute path holds a character outside `A-Za-z0-9/._+-` is refused before anything is
+> made, naming the path. `zeta serve` warns of such a run directory at startup.
 
 `port_max` (at least 1024, `null` for the default) is the highest port the block's ports can
 be. With a value, every port the block takes (`$port`, `$packet_port`, `$ts_port`) is picked

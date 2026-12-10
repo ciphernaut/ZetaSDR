@@ -113,9 +113,9 @@ delete the node's subdirectories, though not read them.
 
 A run's paths are written into a program file's body as plain text, with no escaping by format.
 A run directory whose absolute path holds a character outside `A-Za-z0-9/._+-` is refused
-before anything is made, and the error names the path. A handler whose program reads files
-(direwolf, say) then refuses to run in it. `zeta serve` warns of such a state directory once
-at startup, naming the path.
+before anything is made, and the error names the path. The rule covers only a block that
+declares `files` (direwolf, say), whose program reads a file written there. `zeta serve` warns
+of such a run directory once at startup, naming the path.
 
 A node that crashes leaves its subdirectories behind. Nothing clears them at startup, under either
 the default or another directory. Remove stale `external-*` ones by hand.
@@ -170,9 +170,10 @@ marked failed with the reason.
 
 At the start, `zeta serve` prints one `zeta: warning:` line for each file it cannot read. A job
 record in a newer format reads `zeta: warning: unreadable job record <file>: format N newer than
-supported M`. The node skips that file and leaves it on disk. A state directory whose absolute
-path holds a character outside `A-Za-z0-9/._+-` prints
-`zeta: warning: state directory <path> holds <character>: handlers whose programs read files
+supported M`. The node skips that file and leaves it on disk. The run directory (under the state
+directory, or where `--run-dir` points) whose absolute path holds a character outside
+`A-Za-z0-9/._+-` prints
+`zeta: warning: run directory <path> holds <character>: handlers whose programs read files
 refuse to run in it`.
 
 ## What to back up

@@ -228,21 +228,20 @@ async fn main() -> ExitCode {
         if let Err(e) = zeta_ext::prepare_run_dir(&dir) {
             return fail(&e);
         }
-    }
-    // A state directory whose absolute path holds a character outside `A-Za-z0-9/._+-`
-    // makes every handler whose program reads files refuse to run there, naming the path
-    // (a program file's body takes the run's paths as plain text, with no escaping by
-    // format, and a newline or a quote can break the format the program reads). `serve`
-    // warns once at startup, so the operator sees it before the first such job fails.
-    if op.is_none()
-        && let Ok(state) = std::path::absolute(&state_dir)
-        && let Some(c) = zeta_ext::body_path_problem(&state)
-    {
-        eprintln!(
-            "zeta: warning: state directory {} holds {c:?}: handlers whose programs read \
-             files refuse to run in it (the path may hold only A-Z a-z 0-9 / . _ + -)",
-            state.display()
-        );
+        // A run directory whose absolute path holds a character outside `A-Za-z0-9/._+-`
+        // makes every program block that declares `files` refuse to run there, naming the
+        // path (a file body takes the run's paths as plain text, no escaping by format: a
+        // newline breaks a line-based config, a quote breaks JSON). `serve` warns of it
+        // once at startup, so the operator sees it before the first such job fails.
+        if let Ok(run) = std::path::absolute(&dir)
+            && let Some(c) = zeta_ext::body_path_problem(&run)
+        {
+            eprintln!(
+                "zeta: warning: run directory {} holds {c:?}: handlers whose programs read \
+                 files refuse to run in it (the path may hold only A-Z a-z 0-9 / . _ + -)",
+                run.display()
+            );
+        }
     }
     // One backend serves `transcribe` jobs (a one-shot can start or attach one) and, with
     // `serve --listen`, `POST /stt`.

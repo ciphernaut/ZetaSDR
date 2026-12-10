@@ -2893,23 +2893,32 @@ fn run_dir_is_refused_with_node_and_ignored_from_the_environment() {
     assert!(!text.contains("configured on the serving node"), "{text}");
 }
 
-/// A state directory whose absolute path holds a character a program file's body cannot
-/// take is warned about once at startup: handlers whose programs read files refuse to run
-/// in it, and the warning names the path.
+/// The run directory `serve` warns of: one whose absolute path holds a character a
+/// program file's body cannot take. The warning names the run directory, whether it came
+/// from `--run-dir`, the environment or the state directory's own `run`, and never the
+/// state directory itself.
 #[test]
-fn serve_warns_of_a_state_directory_a_program_file_cannot_take() {
+fn serve_warns_of_a_run_directory_a_program_file_cannot_take() {
     let dir = tempfile::tempdir().unwrap();
-    // A space in a parent's name: the state directory's absolute path holds it.
+    // A clean state directory, a run directory with a space in its path: the warning
+    // names the run directory.
+    let run = dir.path().join("run me");
+    let seen = serve_banner(dir.path(), &["--run-dir", run.to_str().unwrap()], &[]);
+    assert!(seen.contains("zeta: warning: run directory"), "{seen}");
+    assert!(seen.contains(run.to_str().unwrap()), "{seen}");
+    // A state directory with a space in its path, and a clean `--run-dir` outside it: no
+    // warning, for the run directory is what the program files take.
     let root = dir.path().join("warn me");
     std::fs::create_dir_all(&root).unwrap();
+    let clean = dir.path().join("clean-run");
+    let seen = serve_banner(&root, &["--run-dir", clean.to_str().unwrap()], &[]);
+    assert!(!seen.contains("zeta: warning: "), "{seen}");
+    // The default run directory under a bad state directory holds the bad path too: the
+    // warning names it.
     let seen = serve_banner(&root, &[], &[]);
-    assert!(seen.contains("zeta: warning: "), "{seen}");
+    assert!(seen.contains("zeta: warning: run directory"), "{seen}");
     assert!(
-        seen.contains(root.join("state").to_str().unwrap()),
-        "{seen}"
-    );
-    assert!(
-        seen.contains("handlers whose programs read files refuse to run"),
+        seen.contains(root.join("state").join("run").to_str().unwrap()),
         "{seen}"
     );
     // A plain path warns of nothing.

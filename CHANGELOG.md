@@ -14,7 +14,7 @@
   every placeholder the arguments take, plus `$file.<name>` (a declared file's path) and
   `$out_dir` (the run's output directory); `$$` writes a literal `$`. A run directory whose
   absolute path holds a character outside `A-Za-z0-9/._+-` is refused, naming the path, and
-  `zeta serve` warns of such a state directory at startup.
+  `zeta serve` warns of such a run directory at startup.
 - A program block can set `port_max` (at least 1024): its ports are then picked from
   `1024..=port_max`, below the kernel's ephemeral range, and must bind on every interface.
   A block with no free port in that range fails its run.

@@ -489,7 +489,7 @@ pub async fn run_row(
                     return Err(fail(format!(
                         "the run directory {text:?} holds {c:?}, which a program file cannot \
                          take in its body: only A-Z a-z 0-9 / . _ + - are allowed in the \
-                         state directory's path"
+                         run directory's path"
                     )));
                 }
             }
