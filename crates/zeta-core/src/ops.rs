@@ -385,11 +385,16 @@ pub enum Op {
         /// handlers`).
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         needs: Vec<StreamKind>,
-        /// Options a program row's `decoder.options` declares, resolved against the
-        /// handler the start runs: what the row's program is run with (an argument or a
-        /// file body takes `$opt.<name>`), defaults for the ones left out. `{}` (or
-        /// left out) for none; a kind whose chosen handler declares none is refused one.
-        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        /// Options a program row's `decoder.options` declares, set for the start (each
+        /// an argument or a file body takes as `$opt.<name>`), the handler's defaults
+        /// for the ones left out. `{}` or `null` (or left out) for none; a kind whose
+        /// chosen handler declares none is refused one.
+        #[serde(
+            default,
+            deserialize_with = "nullable_options",
+            skip_serializing_if = "BTreeMap::is_empty"
+        )]
+        #[schemars(required, schema_with = "nullable_options_schema")]
         options: BTreeMap<String, serde_json::Value>,
         /// Send to: start another handler of a running decoder's mode on its band, beside
         /// it, disturbing nothing. `null`, or left out, for an ordinary start. The start
@@ -1873,7 +1878,24 @@ fn nullable_audio_policy_schema(_: &mut schemars::SchemaGenerator) -> schemars::
     })
 }
 
-/// Schema of `job_start`'s and `plan_start`'s `speech_level`: `["string","null"]`, `auto`,
+/// Deserialize `job_start`'s `options` (see [`nullable_u64`]): a `null` reads as the
+/// empty map, the same as a field left out.
+fn nullable_options<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<BTreeMap<String, serde_json::Value>, D::Error> {
+    <Option<BTreeMap<String, serde_json::Value>>>::deserialize(d).map(|o| o.unwrap_or_default())
+}
+
+/// Schema of `job_start`'s `options`: `["object","null"]`, what a program row's
+/// `decoder.options` declares, resolved against the handler the start runs.
+fn nullable_options_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    schemars::json_schema!({
+        "type": ["object", "null"],
+        "description": "Options a program row's `decoder.options` declares, set for the start (each an argument or a file body takes as `$opt.<name>`), the handler's defaults for the ones left out. `{}` or `null` for none; a kind whose chosen handler declares none is refused one."
+    })
+}
+
+/// Schema of `job_start`'s `speech_level`: `["string","null"]`, `auto`,
 /// `off` or `null`.
 fn nullable_speech_level_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
     schemars::json_schema!({
@@ -2966,6 +2988,7 @@ impl JobKind {
         bank_bin_rate_hz: Option<u64>,
         stored: &Graph,
         opts: StartOpts<Option<&str>>,
+        options: &BTreeMap<String, serde_json::Value>,
         modes: &ModeRegistry,
     ) -> Result<Graph, OpError> {
         self.reexpand_carrying(
@@ -2975,6 +2998,7 @@ impl JobKind {
             bank_bin_rate_hz,
             stored,
             opts,
+            options,
             modes,
             &CARRIED_PARAMS,
         )
@@ -3003,6 +3027,7 @@ impl JobKind {
         bank_bin_rate_hz: Option<u64>,
         stored: &Graph,
         opts: StartOpts<Option<&str>>,
+        options: &BTreeMap<String, serde_json::Value>,
         modes: &ModeRegistry,
         carried: &[&str],
     ) -> Result<Graph, OpError> {
@@ -3043,15 +3068,11 @@ impl JobKind {
                     p.insert(key.into(), v.clone());
                 }
             }
-            // The job's resolved `options` are the job's, not the row's: they are
-            // given to the `external_decode` node's params at the start and ride
-            // every re-expansion of the graph.
-            if n.kind == "external_decode"
-                && let (Some(v), Some(p)) = (old.params.get("options"), n.params.as_object_mut())
-            {
-                p.insert("options".into(), v.clone());
-            }
         }
+        // The options the job runs, the record's resolved map (a handler changed at a
+        // relaunch has its own defaults there), given to the `external_decode` node's
+        // params at every re-expansion of the graph.
+        inject_options(&mut g, options);
         Ok(g)
     }
 
@@ -4539,9 +4560,10 @@ pub struct ModeHandlerInfo {
     /// name; `[]` for the row's own handler and an entry with none.
     #[serde(default)]
     pub extra: Vec<String>,
-    /// The options a `job_start` on the handler may set, with what each allows; `{}` for
-    /// none (an in-process handler, a program block without them).
-    #[serde(default)]
+    /// The options a `job_start` on the handler may set, with what each allows. Left
+    /// out when it declares none (an in-process handler, a program block without
+    /// them; a node from before options reads the handler without it).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub options: BTreeMap<String, crate::modes::ProgramOption>,
 }
 
@@ -5863,9 +5885,9 @@ pub(crate) fn check_options(
             return Ok(BTreeMap::new());
         }
         return Err(other(format!(
-            "{} runs no program that declares options ({} has none)",
+            "{} runs no program that declares options (option {} given)",
             kind.name(),
-            kind.name()
+            asked.keys().next().map(String::as_str).unwrap_or_default()
         )));
     };
     resolve_options(kind, row, &block.options, asked)
@@ -5873,8 +5895,9 @@ pub(crate) fn check_options(
 
 /// The options `block` declares resolved against `asked`: every declared option's
 /// default, with each asked option's value checked (one of its `values`, or within its
-/// range) in its place. The resolved map is what a `job_start` carries into its job
-/// (and what a duplicate start compares against).
+/// range) in its place, stored as the form it takes (a whole number as that integer,
+/// a number that spells a value as the value's string). The resolved map is what a
+/// `job_start` carries into its job (and what a duplicate start compares against).
 pub(crate) fn resolve_options(
     kind: &JobKind,
     row: Option<&ModeRow>,
@@ -5896,18 +5919,49 @@ pub(crate) fn resolve_options(
     let mut resolved = BTreeMap::new();
     for (name, o) in block {
         let v = match asked.get(name) {
-            Some(v) if !o.takes(v) => {
-                return Err(other(format!(
-                    "{mode} option {name} takes {} ({v} given)",
-                    o.allowed()
-                )));
-            }
-            Some(v) => v,
-            None => &o.default,
+            Some(v) => match o.canonical(v) {
+                Some(v) => Some(v),
+                // A whole number outside its range tells the range: `out_of_range`
+                // when it fits the error's numbers, else the option's own refusal.
+                None => {
+                    let num = v.as_f64().filter(|n| n.fract() == 0.0);
+                    let whole = |x: f64| x >= 0.0 && x <= u64::MAX as f64 && (x as u64) as f64 == x;
+                    return Err(match (num, o.min, o.max) {
+                        (Some(n), Some(min), Some(max))
+                            if (n < min || n > max) && whole(n) && whole(min) && whole(max) =>
+                        {
+                            let (n, min, max) = (n as u64, min as u64, max as u64);
+                            OpError::OutOfRange {
+                                field: format!("options.{name}"),
+                                value: n,
+                                min,
+                                max,
+                                suggested: suggest(n, min, max),
+                                why: None,
+                            }
+                        }
+                        _ => bad_option(&mode, name, o, v),
+                    });
+                }
+            },
+            None => None,
         };
-        resolved.insert(name.clone(), v.clone());
+        // A start that named nothing runs the option's default, as the declaration
+        // resolved it (a whole-number default stored as that integer).
+        let v = v.or_else(|| o.canonical(&o.default));
+        if let Some(v) = v {
+            resolved.insert(name.clone(), v);
+        }
     }
     Ok(resolved)
+}
+
+/// An option's value it does not take: what it takes, and what was given.
+fn bad_option(mode: &str, name: &str, o: &ProgramOption, v: &serde_json::Value) -> OpError {
+    other(format!(
+        "{mode} option {name} takes {} ({v} given)",
+        o.allowed()
+    ))
 }
 
 /// The options a start of `kind` runs with, resolved against its handler's program
@@ -6036,14 +6090,18 @@ const NEEDS_KINDS: [StreamKind; 4] = [
     StreamKind::Ts,
 ];
 
-/// `job_start`'s `handler` and `needs`, before anything else is looked at: `needs` holds
-/// [`NEEDS_KINDS`] only (else `unknown` on `needs` naming them), and a kind of no mode
-/// row takes neither (`<kind> has no handlers`). Which handler runs is decided under the
+/// `job_start`'s `handler`, `needs` and `options`, before anything else is looked at:
+/// `needs` holds [`NEEDS_KINDS`] only (else `unknown` on `needs` naming them), and a
+/// kind of no mode row takes neither (`<kind> has no handlers`). A `scan` and a
+/// `choose` leave the rest of the arm before the check of the options the start named
+/// (its own start; the choose's turn), so their options are refused here too, before
+/// anything is stopped, tuned or leased. Which handler runs is decided under the
 /// source's gate ([`JobKind::start_handler`]).
 fn check_handler_fields(
     kind: &JobKind,
     handler: Option<&str>,
     needs: &[StreamKind],
+    options: &BTreeMap<String, serde_json::Value>,
 ) -> Result<(), OpError> {
     if let Some(k) = needs.iter().find(|k| !NEEDS_KINDS.contains(k)) {
         return Err(OpError::Unknown {
@@ -6057,6 +6115,17 @@ fn check_handler_fields(
     }
     if kind.mode_id().is_none() && (handler.is_some() || !needs.is_empty()) {
         return Err(other(format!("{} has no handlers", kind.name())));
+    }
+    if !options.is_empty() && matches!(kind, JobKind::Scan | JobKind::Choose) {
+        return Err(other(format!(
+            "{} runs no program that declares options (option {} given)",
+            kind.name(),
+            options
+                .keys()
+                .next()
+                .map(String::as_str)
+                .unwrap_or_default()
+        )));
     }
     Ok(())
 }
@@ -6882,7 +6951,7 @@ pub(crate) async fn apply(node: &Node, op: Op, transport: &str) -> Result<OpResu
             check_look(&kind, dwell_ms, average, bits, method, bin_hz)?;
             check_dwell_scale(&kind, dwell_scale)?;
             check_choose(&kind, choose.as_ref())?;
-            check_handler_fields(&kind, handler.as_deref(), &needs)?;
+            check_handler_fields(&kind, handler.as_deref(), &needs, &options)?;
             // A scan the source sweeps takes no lease: there is no room to make.
             if method == Some(ScanMethod::Source) && !replace.is_empty() {
                 return Err(other(SCAN_REPLACE_STEPPED));
@@ -7045,7 +7114,10 @@ pub(crate) async fn apply(node: &Node, op: Op, transport: &str) -> Result<OpResu
                 }
             };
             // The options the start resolved against its handler, refused before any
-            // holder is stopped and anything is tuned or leased.
+            // holder is stopped and anything is tuned or leased. Whether the start
+            // named an option itself is the record's first: a start that named the
+            // default explicitly is still a duplicate of one that named nothing.
+            let options_given = !options.is_empty();
             let options = match check_options(&kind, resolved.as_deref(), &modes, &options) {
                 Ok(o) => o,
                 Err(e) => {
@@ -7166,6 +7238,7 @@ pub(crate) async fn apply(node: &Node, op: Op, transport: &str) -> Result<OpResu
                                     named: handler.is_some(),
                                     needs: needs.clone(),
                                     options: options.clone(),
+                                    options_given,
                                     group: sibling.as_ref().map(|s| s.group.clone()),
                                 },
                             },
@@ -7420,6 +7493,10 @@ pub(crate) async fn apply(node: &Node, op: Op, transport: &str) -> Result<OpResu
             .map(|r| OpResult::Graph(r.graph))
             .ok_or_else(|| unknown_job(node, &job)),
         Op::GraphPut { job, graph } => {
+            // The options a graph names are read by the stage unchecked by any
+            // `job_start`, so they are checked against the row's declaration here,
+            // before the job's graph is replaced.
+            check_external_options(&graph, &node.modes())?;
             match replay_refusal(node, &job).or_else(|| owned_refusal(node, &job, false)) {
                 Some(e) => Err(e),
                 None => node
@@ -7429,11 +7506,13 @@ pub(crate) async fn apply(node: &Node, op: Op, transport: &str) -> Result<OpResu
                     .map_err(|e| node_error(node, e)),
             }
         }
-        Op::GraphStart { graph } => node
-            .graph_start(graph)
-            .await
-            .map(OpResult::Job)
-            .map_err(|e| node_error(node, e)),
+        Op::GraphStart { graph } => {
+            check_external_options(&graph, &node.modes())?;
+            node.graph_start(graph)
+                .await
+                .map(OpResult::Job)
+                .map_err(|e| node_error(node, e))
+        }
         Op::BitsStart {
             capture,
             modulation,
@@ -8187,6 +8266,10 @@ pub(crate) async fn plan_start_channels(
             &modes,
         ) {
             Ok(graph) => {
+                // The plan's channel start names no option: what its job runs, and its
+                // record holds, is the handler the policy chose with the option
+                // defaults filled in, the same map the duplicate check compared.
+                let options = default_options(&pc.kind, pc.handler.as_deref(), &modes);
                 let (r, a) = node
                     .job_start_gated(
                         pc.kind.name(),
@@ -8197,7 +8280,11 @@ pub(crate) async fn plan_start_channels(
                         false,
                         StartOpts {
                             speech_level: pc.speech_level,
-                            handler: StartHandler::chosen(pc.handler.clone()),
+                            handler: StartHandler {
+                                handler: pc.handler.clone(),
+                                options,
+                                ..StartHandler::default()
+                            },
                             ..StartOpts::default()
                         },
                         serde_json::json!({}),
@@ -8807,6 +8894,9 @@ async fn start_set_job(
             n.params = p.clone();
         }
     }
+    // A set's member start names no option: the handler's defaults, the same map the
+    // set's duplicate check compared, given to the job's graph and record.
+    let defaults = default_options(kind, handler.as_deref(), &modes);
     let (r, after) = node
         .job_start_gated(
             kind.name(),
@@ -8818,7 +8908,13 @@ async fn start_set_job(
             StartOpts {
                 audio_policy: start_params.2,
                 speech_level,
-                handler: StartHandler::chosen(handler),
+                // A set's member start names no option: the handler's defaults, the
+                // same map the set's duplicate check compared (the graph carries them).
+                handler: StartHandler {
+                    handler: handler.clone(),
+                    options: defaults.clone(),
+                    ..StartHandler::default()
+                },
             },
             serde_json::json!({}),
             Some(guard),
@@ -9967,6 +10063,40 @@ pub(crate) fn inject_options(graph: &mut Graph, options: &BTreeMap<String, serde
     {
         n.params["options"] = serde_json::to_value(options).unwrap_or_default();
     }
+}
+
+/// The `external_decode` nodes of a graph an operator hands the node whole
+/// (`graph_start`, `graph_put`): their `options` params are read by the stage as the
+/// job's resolved options, unchecked by any `job_start`, so they are checked here
+/// against the handler each node names (its row's own when it names none), the same
+/// way a `job_start`'s are: an option the row does not declare is `unknown`, a value
+/// it does not take is refused naming it.
+pub(crate) fn check_external_options(graph: &Graph, modes: &ModeRegistry) -> Result<(), OpError> {
+    for n in graph.nodes.iter().filter(|n| n.kind == "external_decode") {
+        let Some(asked) = n.params.get("options") else {
+            continue;
+        };
+        let mode = n
+            .params
+            .get("mode")
+            .and_then(|m| m.as_str())
+            .unwrap_or_default();
+        let handler = n
+            .params
+            .get("handler")
+            .and_then(|h| h.as_str().map(String::from));
+        let kind = JobKind::Mode(ModeId(mode.into()));
+        let Some(asked) = asked.as_object() else {
+            return Err(other(format!(
+                "graph node {}: options takes an object",
+                n.id.0
+            )));
+        };
+        let asked: BTreeMap<String, serde_json::Value> =
+            asked.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+        check_options(&kind, handler.as_deref(), modes, &asked)?;
+    }
+    Ok(())
 }
 
 /// The handler a capture of a job records: its record's, else (a record from before

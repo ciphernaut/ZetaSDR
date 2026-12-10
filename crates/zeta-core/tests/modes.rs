@@ -4604,6 +4604,76 @@ fn an_option_name_and_its_string_values_are_checked() {
     }
 }
 
+/// An option's range may span negative numbers: its default is read as a whole
+/// number over them, not an unsigned one.
+#[test]
+fn an_option_range_may_span_negative_numbers() {
+    adsb_program(|d| {
+        d["options"] = serde_json::json!({"balance": {"default": -2, "min": -5, "max": 0}});
+    })
+    .unwrap();
+    let e = adsb_program(|d| {
+        d["options"] = serde_json::json!({"balance": {"default": -5.5, "min": -5, "max": 0}});
+    })
+    .unwrap_err();
+    assert_eq!(e.field, "decoder.options.balance", "{}", e.error);
+    assert!(e.error.contains("-5.5"), "{}", e.error);
+}
+
+/// An option's `values` list holds each value once.
+#[test]
+fn an_option_values_list_holds_no_repeated_entry() {
+    let e = adsb_program(|d| {
+        d["options"] = serde_json::json!({
+            "gain": {"default": "low", "values": ["low", "mid", "low"]}
+        });
+    })
+    .unwrap_err();
+    assert_eq!(e.field, "decoder.options.gain.values[2]", "{}", e.error);
+    assert!(e.error.contains("repeats"), "{}", e.error);
+    // The values of one entry are unique, not across options.
+    adsb_program(|d| {
+        d["options"] = serde_json::json!({
+            "gain": {"default": "low", "values": ["low", "mid"]},
+            "limit": {"default": "mid", "values": ["mid", "high"]}
+        });
+    })
+    .unwrap();
+}
+
+/// A `$opt.<name>` belongs in an argument or a file body only: anywhere else in a
+/// program block (the version probe's arguments, a program's name) it is never
+/// substituted, so it is refused at validation, naming where it stands.
+#[test]
+fn a_dollar_opt_outside_an_argument_or_a_file_body_is_refused() {
+    let e = adsb_program(|d| {
+        d["options"] = serde_json::json!({"gain": {"default": "mid", "values": ["mid"]}});
+        d["version"] =
+            serde_json::json!({"args": ["-V", "$opt.gain"], "match": "^v(\\d+)", "min": "0.4.0"});
+    })
+    .unwrap_err();
+    assert_eq!(e.field, "decoder.version.args[1]", "{}", e.error);
+    assert!(e.error.contains("$opt.gain"), "{}", e.error);
+    let e = adsb_program(|d| {
+        d["options"] = serde_json::json!({"gain": {"default": "mid", "values": ["mid"]}});
+        d["programs"] = serde_json::json!(["$opt.gain"]);
+    })
+    .unwrap_err();
+    assert_eq!(e.field, "decoder.programs[0]", "{}", e.error);
+    assert!(e.error.contains("$opt.gain"), "{}", e.error);
+    // The run arguments and the file bodies keep taking them.
+    adsb_program(|d| {
+        d["options"] = serde_json::json!({"gain": {"default": "mid", "values": ["mid"]}});
+        let mut args = d["args"].as_array_mut().unwrap().clone();
+        args.push("--gain".into());
+        args.push("$opt.gain".into());
+        d["args"] = serde_json::Value::Array(args);
+        d["files"] =
+            serde_json::json!([{"name": "conf", "body": "gain $opt.gain\n$packet_port\n"}]);
+    })
+    .unwrap();
+}
+
 /// A `$opt.<name>` in an argument or a file body names a declared option; one that is
 /// not declared is refused as an unknown placeholder.
 #[test]

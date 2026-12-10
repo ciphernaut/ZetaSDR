@@ -118,6 +118,13 @@ pub struct JobRecord {
     /// as empty).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub options: BTreeMap<String, serde_json::Value>,
+    /// The start named an option itself (`job_start`'s `options` held one), rather than
+    /// running the handler's defaults: a relaunch keeps what the record's `options`
+    /// say either way, so the flag only tells the two apart. A plan's and a set's
+    /// channel starts, and a `graph_start`, name none. Written only when set, so a
+    /// node built before it reads every record that is not one.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub options_given: bool,
     /// `handler` was named by the start, not chosen by the policy: a relaunch that finds
     /// it no longer ready fails the job instead of choosing again.
     #[serde(default)]

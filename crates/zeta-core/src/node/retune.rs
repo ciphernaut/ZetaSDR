@@ -125,6 +125,7 @@ impl Node {
                     bin_rate,
                     &rec.graph,
                     rec.start_opts(),
+                    &rec.options,
                     &inner.modes(),
                     &RETUNE_CARRIED_PARAMS,
                 )
@@ -316,6 +317,7 @@ impl Node {
                             bin_rate,
                             &rec.graph,
                             rec.start_opts(),
+                            &rec.options,
                             &modes,
                             &RETUNE_CARRIED_PARAMS,
                         )
@@ -501,6 +503,7 @@ impl Node {
                     None,
                     &rec.graph,
                     rec.start_opts(),
+                    &rec.options,
                     &self.inner.modes(),
                 ) {
                     drop(guard);

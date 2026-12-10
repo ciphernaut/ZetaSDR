@@ -2146,6 +2146,7 @@ async fn a_scan_stored_before_the_look_resumes_at_the_defaults() {
         sinks: Vec::new(),
         handler: None,
         options: Default::default(),
+        options_given: false,
         handler_named: false,
         needs: Vec::new(),
         group: None,

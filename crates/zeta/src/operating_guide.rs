@@ -374,7 +374,7 @@ fn hint(op: &str, field: &str) -> Option<&'static str> {
             "a mode row's kind only: the stream kinds the job must output, among `event`, `packet` and `audio`. `[]` unless the request asks for packets or audio; `[\"packet\"]` for a job to capture",
         ),
         "options" if op == "job_start" => Some(
-            "a program row's kind only: the row's or the chosen handler's `options`, each with its default; `{}` leaves each at its default",
+            "a program row's kind only: the row's or chosen handler's `options`, each with its default; `{}` leaves each at its default",
         ),
         "mode" if op == "handler_policy_set" => {
             Some("a mode id from `modes list`; `null` for the node-wide ranking")

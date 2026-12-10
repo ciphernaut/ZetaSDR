@@ -1007,13 +1007,24 @@ impl Inner {
             bin_rate,
             &rec.graph,
             opts,
+            &rec.options,
             modes,
         );
         // At the same rate the stored graph stands while one of today's expansions (on
         // the bank or the source rate) still gives it, or when none can be made.
         if rec.capture_rate_hz == Some(rate.0) {
-            let unbanked =
-                || kind.reexpand(&rec.source, rec.tuning, rate, None, &rec.graph, opts, modes);
+            let unbanked = || {
+                kind.reexpand(
+                    &rec.source,
+                    rec.tuning,
+                    rate,
+                    None,
+                    &rec.graph,
+                    opts,
+                    &rec.options,
+                    modes,
+                )
+            };
             let current = |g: &Result<Graph, _>| {
                 g.as_ref().is_ok_and(|g| {
                     self.sinked(g.clone(), &rec.sinks)
@@ -1060,6 +1071,7 @@ impl Inner {
                 bin_rate,
                 &rec.graph,
                 rec.start_opts(),
+                &rec.options,
                 &self.modes(),
             )
             .map_err(NodeError::Expand)?;

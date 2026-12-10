@@ -614,6 +614,7 @@ async fn a_record_failed_in_an_earlier_episode_is_not_recovered() {
         sinks: Vec::new(),
         handler: None,
         options: Default::default(),
+        options_given: false,
         handler_named: false,
         needs: Vec::new(),
         group: None,

@@ -556,6 +556,35 @@ fn job_start_options_reach_the_op() {
     );
 }
 
+/// `job start --option name=1200` sends the number it parses even for a values option:
+/// the node takes the number whose decimal form is one of the row's words.
+#[test]
+fn job_start_option_of_a_number_sent_as_one() {
+    let dir = tempfile::tempdir().unwrap();
+    zeta(
+        dir.path(),
+        &[
+            "job",
+            "start",
+            "--kind",
+            "aprs_decode",
+            "--source",
+            "tone",
+            "--center-hz",
+            "100000000",
+            "--bandwidth-hz",
+            "12500",
+            "--option",
+            "baud=1200",
+        ],
+    )
+    .assert()
+    .code(2);
+    let op = last_logged_op(dir.path());
+    assert_eq!(op["op"], "job_start", "{op}");
+    assert_eq!(op["options"], serde_json::json!({"baud": 1200}), "{op}");
+}
+
 /// `job start --beside JOB --handler ID` reads the named job and fills the kind and the
 /// band it left out; the job id and the handler reach the op.
 #[test]

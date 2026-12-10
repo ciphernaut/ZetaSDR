@@ -1840,7 +1840,19 @@ const OPT_MODE: &str = "opts_decode";
 /// The row of the options tests: `fake_lines` (zeta-ext's) run with `--gain $opt.gain
 /// --limit $opt.limit`, an option of each form, its own events on stdout.
 fn options_row(gain: &str, limit: u64) -> serde_json::Value {
-    serde_json::json!({
+    options_row_of(
+        serde_json::json!(["--gain", "$opt.gain", "--limit", "$opt.limit"]),
+        serde_json::json!({
+            "gain": {"default": gain, "values": ["low", "mid", "high"]},
+            "limit": {"default": limit, "min": 1, "max": 10}
+        }),
+    )
+}
+
+/// The row of the options tests with its decoder's `args` and `options` given whole:
+/// `fake_lines` (zeta-ext's), its own events on stdout.
+fn options_row_of(args: serde_json::Value, options: serde_json::Value) -> serde_json::Value {
+    let mut row = serde_json::json!({
         "id": OPT_MODE,
         "name": "opts_decode options row",
         "family": "general",
@@ -1856,20 +1868,18 @@ fn options_row(gain: &str, limit: u64) -> serde_json::Value {
                     .display()
                     .to_string()
             ],
-            "args": ["--gain", "$opt.gain", "--limit", "$opt.limit"],
             "input": {"stream": "iq", "format": "cs16", "rate_hz": 48_000, "via": "stdin"},
             "output": {"via": "stdout", "port": null, "parser": "json_lines"},
-            "install": {"debian": "fake-dec", "url": "https://example.org/fake-dec"},
-            "options": {
-                "gain": {"default": gain, "values": ["low", "mid", "high"]},
-                "limit": {"default": limit, "min": 1, "max": 10}
-            }
+            "install": {"debian": "fake-dec", "url": "https://example.org/fake-dec"}
         },
         "event": {"schema": {"type": "object", "properties": {}}, "summary": "line"},
         "identify": {"proof": "event", "min_events": 1, "dwell_ms": 1000, "min_span_ms": 1000,
             "quick": null},
         "catalogue": []
-    })
+    });
+    row["decoder"]["args"] = args;
+    row["decoder"]["options"] = options;
+    row
 }
 
 /// A node on the tone source over a modes directory holding `row`, its program rows run
@@ -1993,15 +2003,16 @@ async fn a_start_with_no_options_uses_the_defaults_and_the_record_shows_them() {
 async fn a_bad_option_value_is_refused_and_holds_no_lease() {
     let dir = tempfile::tempdir().unwrap();
     let node = options_node(dir.path(), options_row("mid", 5)).await;
-    // A value outside the option's own values, or its range.
+    // A value outside the option's own values; a fraction of a range (an argument
+    // takes no fraction).
     for (options, wanted) in [
         (
             serde_json::json!({"gain": "huge"}),
             "gain takes low, mid, high (\"huge\" given)",
         ),
         (
-            serde_json::json!({"limit": 11}),
-            "limit takes 1..=10 (11 given)",
+            serde_json::json!({"limit": 5.5}),
+            "limit takes 1..=10 (5.5 given)",
         ),
     ] {
         assert_eq!(
@@ -2011,6 +2022,20 @@ async fn a_bad_option_value_is_refused_and_holds_no_lease() {
             })
         );
     }
+    // A whole number outside its range tells the range: the `out_of_range` the other
+    // `job_start` fields give, naming the option and what it takes.
+    assert_eq!(
+        node.apply(options_op(serde_json::json!({"limit": 11})))
+            .await,
+        Err(OpError::OutOfRange {
+            field: "options.limit".into(),
+            value: 11,
+            min: 1,
+            max: 10,
+            suggested: None,
+            why: None,
+        })
+    );
     // An option the row does not declare.
     assert_eq!(
         node.apply(options_op(serde_json::json!({"nope": "low"})))
@@ -2021,7 +2046,8 @@ async fn a_bad_option_value_is_refused_and_holds_no_lease() {
             known: vec!["gain".into(), "limit".into()],
         })
     );
-    // A start of a kind whose row runs no program declares no options: asked for, named.
+    // A start of a kind whose row runs no program declares no options: asked for,
+    // named.
     assert_eq!(
         node.apply(
             serde_json::from_value(serde_json::json!({
@@ -2034,7 +2060,7 @@ async fn a_bad_option_value_is_refused_and_holds_no_lease() {
         )
         .await,
         Err(OpError::Other {
-            message: "fm_demod runs no program that declares options (fm_demod has none)".into(),
+            message: "fm_demod runs no program that declares options (option gain given)".into(),
         })
     );
     // Nothing started, so no lease is held.
@@ -2099,4 +2125,372 @@ async fn the_same_start_twice_is_a_duplicate_and_another_option_value_is_another
     let _ = node.job_stop(&id).await;
     let _ = node.job_stop(&other).await;
     let _ = node.job_stop(&defaults).await;
+}
+
+/// A whole number sent as a fraction (`5.0`, `1e1`) is read as the integer it is, so
+/// an explicit default still matches one filled in: the record stores the integer,
+/// the same number named again is a duplicate, and a fraction is refused elsewhere.
+#[tokio::test]
+async fn a_whole_number_given_as_a_fraction_is_read_as_the_integer() {
+    for as_number in [5u64, 10] {
+        let dir = tempfile::tempdir().unwrap();
+        let node = options_node(dir.path(), options_row("mid", as_number)).await;
+        // `{"limit": 5.0}` — a fraction the row takes as its whole number.
+        let fraction: serde_json::Value =
+            serde_json::from_str(&format!("{{\"limit\": {as_number}.0}}")).unwrap();
+        let r = node.apply(options_op(fraction)).await;
+        let Ok(OpResult::Job(id)) = r else {
+            panic!("{r:?}")
+        };
+        until_running(&node, &[&id]).await;
+        // The record holds the integer, not the fraction it was sent as.
+        let rec = listed(&node, &id);
+        assert_eq!(
+            rec.options.get("limit"),
+            Some(&serde_json::json!(as_number)),
+            "{rec:?}"
+        );
+        // A start that named nothing runs the same map: a duplicate.
+        assert_eq!(
+            node.apply(options_op(serde_json::json!({}))).await,
+            Err(OpError::Duplicate {
+                message: format!(
+                    "an identical {OPT_MODE} already runs on file0 at 100000000/12500 Hz as job {}",
+                    id.0
+                ),
+                job: id.clone(),
+            })
+        );
+        let _ = node.job_stop(&id).await;
+    }
+}
+
+/// An option of words takes the number whose decimal form is one of them (a CLI's
+/// `--option baud=1200` sends the number it parses), and stores the word; a number
+/// whose form is none of them is refused naming what it takes.
+#[tokio::test]
+async fn a_word_option_takes_the_number_whose_word_it_is() {
+    let dir = tempfile::tempdir().unwrap();
+    let row = options_row_of(
+        serde_json::json!(["--baud", "$opt.baud"]),
+        serde_json::json!({"baud": {"default": "1200", "values": ["1200", "9600"]}}),
+    );
+    let node = options_node(dir.path(), row).await;
+    let r = node
+        .apply(options_op(serde_json::json!({"baud": 1200})))
+        .await;
+    let Ok(OpResult::Job(id)) = r else {
+        panic!("{r:?}")
+    };
+    let event = options_event(&node, &id, Duration::from_secs(10)).await;
+    assert_eq!(event, "--baud 1200");
+    // The record holds the word, a string like the row declares it.
+    let rec = listed(&node, &id);
+    assert_eq!(rec.options.get("baud"), Some(&serde_json::json!("1200")));
+    // A number whose word is not one of the values is refused.
+    assert_eq!(
+        node.apply(options_op(serde_json::json!({"baud": 2400})))
+            .await,
+        Err(OpError::Other {
+            message: format!("{OPT_MODE} option baud takes 1200, 9600 (2400 given)"),
+        })
+    );
+    let _ = node.job_stop(&id).await;
+}
+
+/// A graph started whole (`graph_start`, `graph_put`) names the row on its
+/// `external_decode` node, and its resolved `options`: the stage reads them unchecked
+/// by any `job_start`, so they are checked against the row's declaration before the
+/// graph runs, naming the option and what it takes. Nothing starts.
+#[tokio::test]
+async fn a_graph_started_whole_names_an_option_the_row_does_not_take() {
+    let dir = tempfile::tempdir().unwrap();
+    let node = options_node(dir.path(), options_row("mid", 5)).await;
+    let graph: Graph = serde_json::from_value(serde_json::json!({
+        "id": "g",
+        "nodes": [{
+            "id": "d", "kind": "external_decode",
+            "params": {
+                "mode": OPT_MODE, "bandwidth_hz": 12_500,
+                "options": {"gain": "other text"}
+            }
+        }],
+        "edges": [],
+    }))
+    .unwrap();
+    assert_eq!(
+        node.apply(Op::GraphStart {
+            graph: graph.clone()
+        })
+        .await,
+        Err(OpError::Other {
+            message: format!("{OPT_MODE} option gain takes low, mid, high (\"other text\" given)"),
+        })
+    );
+    assert!(node.job_list().is_empty(), "{:?}", node.job_list());
+    // A `graph_put` of one on a running job is refused the same way: the job keeps
+    // its graph and runs on.
+    let Ok(OpResult::Job(id)) = node.apply(options_op(serde_json::json!({}))).await else {
+        panic!("a start")
+    };
+    until_running(&node, &[&id]).await;
+    assert_eq!(
+        node.apply(Op::GraphPut {
+            job: id.clone(),
+            graph,
+        })
+        .await,
+        Err(OpError::Other {
+            message: format!("{OPT_MODE} option gain takes low, mid, high (\"other text\" given)"),
+        })
+    );
+    let rec = listed(&node, &id);
+    assert_eq!(rec.state, JobState::Running, "{rec:?}");
+    let _ = node.job_stop(&id).await;
+}
+
+/// `job_start`'s `options` may name none with an explicit `null`: it reads as the
+/// empty map, the same start as one that left the field out.
+#[tokio::test]
+async fn a_null_options_field_reads_as_absent() {
+    let dir = tempfile::tempdir().unwrap();
+    let node = options_node(dir.path(), options_row("mid", 5)).await;
+    let r = node.apply(options_op(serde_json::Value::Null)).await;
+    let Ok(OpResult::Job(id)) = r else {
+        panic!("{r:?}")
+    };
+    let event = options_event(&node, &id, Duration::from_secs(10)).await;
+    assert_eq!(event, "--gain mid --limit 5");
+    // A start that named nothing is the same start: a duplicate.
+    assert_eq!(
+        node.apply(options_op(serde_json::json!({}))).await,
+        Err(OpError::Duplicate {
+            message: format!(
+                "an identical {OPT_MODE} already runs on file0 at 100000000/12500 Hz as job {}",
+                id.0
+            ),
+            job: id.clone(),
+        })
+    );
+    let _ = node.job_stop(&id).await;
+}
+
+/// A `scan` and a `choose` run no program a `job_start`'s `options` could set: asked
+/// for one, they are refused at the start's own checks, before anything is stopped (a
+/// `replace` naming a running job), tuned or leased.
+#[tokio::test]
+async fn a_scan_and_a_choose_with_options_are_refused_before_their_replace_stops_anything() {
+    let dir = tempfile::tempdir().unwrap();
+    let node = options_node(dir.path(), options_row("mid", 5)).await;
+    let Ok(OpResult::Job(id)) = node.apply(options_op(serde_json::json!({}))).await else {
+        panic!("a start")
+    };
+    until_running(&node, &[&id]).await;
+    for kind in ["scan", "choose"] {
+        let op: Op = serde_json::from_value(serde_json::json!({
+            "op": "job_start", "kind": kind, "source": "file0",
+            "center_hz": 100_000_000, "bandwidth_hz": 12_500,
+            "deviation_hz": null, "sideband": null, "elastic": false,
+            "replace": [id.0], "options": {"gain": "low"},
+        }))
+        .expect("a job_start op");
+        assert_eq!(
+            node.apply(op).await,
+            Err(OpError::Other {
+                message: format!(
+                    "{kind} runs no program that declares options (option gain given)"
+                ),
+            })
+        );
+        // The job the refused start named in `replace` was still running when it
+        // returned, nothing stopped for the refused start.
+        assert_eq!(
+            listed(&node, &id).state,
+            JobState::Running,
+            "{kind} stopped the replaced job"
+        );
+    }
+    let _ = node.job_stop(&id).await;
+}
+
+/// A mode's listed handler that declares no options carries no `options` block at all:
+/// a typed client from before options reads the answer without it.
+#[tokio::test]
+async fn a_listed_handler_declaring_no_options_carries_no_options_block() {
+    let dir = tempfile::tempdir().unwrap();
+    let node = options_node(dir.path(), options_row("mid", 5)).await;
+    let Ok(OpResult::Modes { modes }) = node
+        .apply(Op::ModesList {
+            family: None,
+            state: None,
+            role: None,
+        })
+        .await
+    else {
+        panic!("modes_list")
+    };
+    // The options row's own handler declares two.
+    let opts = modes
+        .iter()
+        .find(|m| m.id.0 == OPT_MODE)
+        .expect("the options row listed");
+    let handlers = serde_json::to_value(&opts.handlers).unwrap();
+    assert_eq!(
+        handlers[0]["options"],
+        serde_json::json!({
+            "gain": {"default": "mid", "min": null, "max": null,
+                     "values": ["low", "mid", "high"]},
+            "limit": {"default": 5, "min": 1.0, "max": 10.0, "values": null}
+        }),
+        "{handlers}"
+    );
+    // A handler that declares none is listed without the block.
+    let plain = modes
+        .iter()
+        .find(|m| m.handlers.iter().any(|h| h.options.is_empty()))
+        .expect("a handler with no options listed");
+    let handlers = serde_json::to_value(&plain.handlers).unwrap();
+    for h in handlers.as_array().unwrap() {
+        assert!(h.get("options").is_none(), "{h}");
+        // The same answer reads back with none.
+        let h: zeta_core::ops::ModeHandlerInfo =
+            serde_json::from_value(h.clone()).expect("a handler");
+        assert!(h.options.is_empty());
+    }
+}
+
+/// A node on [`h::Radio`] with the options row (its own handler declaring two) and a
+/// one-member set over it, so a plan and a set start [`OPT_MODE`] — a kind whose jobs
+/// run with options resolved.
+async fn radio_options_node(dir: &Path) -> Node {
+    let modes = dir.join("modes");
+    std::fs::create_dir_all(&modes).unwrap();
+    let row = options_row("mid", 5);
+    std::fs::write(modes.join(format!("{OPT_MODE}.json")), row.to_string()).unwrap();
+    let sets = dir.join("sets");
+    std::fs::create_dir_all(&sets).unwrap();
+    let set = format!(
+        r#"{{"id": "opts", "name": "opts", "notes": "", "radios": {{"r": {{"note": "UHF CB"}}}},
+            "members": [
+              {{"id": "m", "radio": "r", "op": "job_start", "kind": "{OPT_MODE}",
+                "center_hz": 476425000, "bandwidth_hz": 12500, "deviation_hz": null,
+                "sideband": null}}]}}"#
+    );
+    std::fs::write(sets.join("opts.json"), set).unwrap();
+    let ports: Vec<Arc<dyn Port>> = vec![h::Radio::new()];
+    let cfg = NodeConfig {
+        modes_dir: Some(modes),
+        sets_dir: Some(sets),
+        ..cfg(dir)
+    };
+    Node::open(cfg, h::stages(None), ports).await.unwrap()
+}
+
+/// A `plan_start` of [`OPT_MODE`] on channels 1 and 2 of the UHF CB plan.
+fn options_plan() -> Op {
+    Op::PlanStart {
+        plan: "uhf_cb_au".into(),
+        channels: Some(vec![1, 2]),
+        group: None,
+        kind: JobKind::Mode(zeta_core::modes::ModeId(OPT_MODE.into())),
+        source: SourceId(h::RADIO.into()),
+        deviation_hz: None,
+        sideband: None,
+        speech_level: None,
+        attach: None,
+        language: None,
+        replace: vec![],
+    }
+}
+
+/// A plan's channel start names no option of the row its kind runs: the job's record
+/// holds the handler's resolved defaults, so the same plan started again names those
+/// channels existing rather than starting beside them.
+#[tokio::test]
+async fn a_plan_of_a_kind_whose_row_declares_options_started_again_names_its_channels_existing() {
+    let dir = tempfile::tempdir().unwrap();
+    let node = radio_options_node(dir.path()).await;
+    let Ok(OpResult::PlanStart { started, .. }) = node.apply(options_plan()).await else {
+        panic!("the first plan")
+    };
+    let ids: Vec<JobId> = started.iter().map(|s| s.job.clone()).collect();
+    let refs: Vec<&JobId> = ids.iter().collect();
+    until_running(&node, &refs).await;
+    for id in &ids {
+        assert_eq!(
+            listed(&node, id).options,
+            std::collections::BTreeMap::from([
+                ("gain".to_string(), serde_json::json!("mid")),
+                ("limit".to_string(), serde_json::json!(5)),
+            ]),
+            "{id:?}"
+        );
+    }
+    match node.apply(options_plan()).await {
+        Ok(OpResult::PlanStart {
+            started,
+            existing,
+            refused,
+            ..
+        }) => {
+            assert!(started.is_empty(), "{started:?}");
+            let channels: Vec<u32> = existing.iter().map(|e| e.channel).collect();
+            assert_eq!(channels, vec![1, 2], "{existing:?}");
+            assert!(refused.is_empty(), "{refused:?}");
+        }
+        r => panic!("the second plan: {r:?}"),
+    }
+    for id in &ids {
+        let _ = node.job_stop(id).await;
+    }
+}
+
+/// A set's member start names no option of the row its kind runs: the job's record
+/// holds the handler's resolved defaults, so the same set started again names the
+/// member existing rather than starting beside it.
+#[tokio::test]
+async fn a_set_of_a_kind_whose_row_declares_options_started_again_names_its_member_existing() {
+    let dir = tempfile::tempdir().unwrap();
+    let node = radio_options_node(dir.path()).await;
+    let op = Op::SetStart {
+        set: "opts".into(),
+        radios: [("r".to_string(), Some(SourceId(h::RADIO.into())))]
+            .into_iter()
+            .collect(),
+        members: None,
+        replace: vec![],
+        prefer: vec![],
+    };
+    let Ok(OpResult::SetStart { started, .. }) = node.apply(op.clone()).await else {
+        panic!("the first set")
+    };
+    let ids: Vec<JobId> = started.iter().map(|s| s.job.clone()).collect();
+    let refs: Vec<&JobId> = ids.iter().collect();
+    until_running(&node, &refs).await;
+    for id in &ids {
+        assert_eq!(
+            listed(&node, id).options,
+            std::collections::BTreeMap::from([
+                ("gain".to_string(), serde_json::json!("mid")),
+                ("limit".to_string(), serde_json::json!(5)),
+            ]),
+            "{id:?}"
+        );
+    }
+    match node.apply(op).await {
+        Ok(OpResult::SetStart {
+            started,
+            existing,
+            refused,
+            ..
+        }) => {
+            assert!(started.is_empty(), "{started:?}");
+            assert_eq!(existing.len(), 1, "{existing:?}");
+            assert!(refused.is_empty(), "{refused:?}");
+        }
+        r => panic!("the second set: {r:?}"),
+    }
+    for id in &ids {
+        let _ = node.job_stop(id).await;
+    }
 }

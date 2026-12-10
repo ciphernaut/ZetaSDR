@@ -873,16 +873,46 @@ impl ProgramOption {
         }
     }
 
-    /// Whether the option may take `v`: a string of the list, or a number within the
-    /// range.
+    /// Whether the option may take `v`: a string of the list, or a whole number
+    /// within the range.
     pub fn takes(&self, v: &serde_json::Value) -> bool {
+        self.canonical(v).is_some()
+    }
+
+    /// The value the option stores for `v`, as the node keeps and runs it: a string
+    /// of the list, or a whole number within the range given as that integer (a
+    /// `5.0` sent is a `5` stored, so an explicit default still matches one filled
+    /// in). A value of another form, or a fraction, is `None`: refused.
+    pub fn canonical(&self, v: &serde_json::Value) -> Option<serde_json::Value> {
         match &self.values {
-            Some(values) => v.as_str().is_some_and(|s| values.contains(&s.to_string())),
-            None => v.as_f64().is_some_and(|n| {
-                n >= self.min.unwrap_or(f64::MIN) && n <= self.max.unwrap_or(f64::MAX)
-            }),
+            Some(values) => {
+                if let Some(s) = v.as_str() {
+                    return values.iter().any(|w| w == s).then(|| v.clone());
+                }
+                // A whole number whose decimal form is one of the values (a CLI's
+                // `--option baud=1200` sends the number); stored as the string.
+                let n = whole(v)?;
+                let s = n.to_string();
+                values.contains(&s).then_some(serde_json::Value::String(s))
+            }
+            None => {
+                let n = whole(v)?;
+                let within = (n as f64) >= self.min.unwrap_or(f64::MIN)
+                    && (n as f64) <= self.max.unwrap_or(f64::MAX);
+                within.then(|| serde_json::Value::from(n))
+            }
         }
     }
+}
+
+/// A whole number as any JSON number form (`5`, `5.0`, `1e1`): its integer, so a
+/// fraction is `None` (an argument or a file body takes no fraction of a range).
+fn whole(v: &serde_json::Value) -> Option<i64> {
+    let n = v.as_f64()?;
+    if n.fract() != 0.0 || !(i64::MIN as f64..=i64::MAX as f64).contains(&n) {
+        return None;
+    }
+    Some(n as i64)
 }
 
 /// `n` without a fraction when it has none (ranges are whole numbers).
@@ -2234,6 +2264,7 @@ pub(crate) fn validate_program(p: &ProgramBlock) -> Result<(), RowError> {
     for (i, arg) in p.args.iter().enumerate() {
         check_placeholders(arg, &format!("decoder.args[{i}]"), p)?;
     }
+    check_opt_outside(p)?;
     validate_files(p)?;
     validate_options(p)?;
     if p.output.via == OutputVia::Tcp && p.output.port.is_none() {
@@ -2342,6 +2373,7 @@ fn validate_options(p: &ProgramBlock) -> Result<(), RowError> {
         }
         match (&o.values, (o.min, o.max)) {
             (Some(values), (None, None)) => {
+                let mut seen: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
                 for (i, v) in values.iter().enumerate() {
                     let word =
                         !v.is_empty() && v.bytes().all(|c| matches!(c, b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_' | b'.' | b'+' | b'-'));
@@ -2351,6 +2383,12 @@ fn validate_options(p: &ProgramBlock) -> Result<(), RowError> {
                             format!(
                                 "\"{v}\" is not a plain word: letters, digits, `_`, `.` and `+`/`-`"
                             ),
+                        ));
+                    }
+                    if !seen.insert(v.as_str()) {
+                        return Err(RowError::new(
+                            format!("{at}.values[{i}]"),
+                            format!("\"{v}\" repeats an earlier value"),
                         ));
                     }
                 }
@@ -2366,15 +2404,11 @@ fn validate_options(p: &ProgramBlock) -> Result<(), RowError> {
                 }
             }
             (None, (Some(min), Some(max))) => {
-                // The range is whole numbers (an argument takes no fraction).
-                let n = o
-                    .default
-                    .as_u64()
-                    .or_else(|| o.default.as_i64().and_then(|n| u64::try_from(n).ok()));
+                // The range is whole numbers (an argument takes no fraction), spanning
+                // negative ones as well.
                 let whole = |v: f64| v.fract() == 0.0;
-                if !n.is_some_and(|n| {
-                    whole(min) && whole(max) && (n as f64) >= min && (n as f64) <= max
-                }) {
+                let n = o.default.as_f64().filter(|n| whole(*n));
+                if !n.is_some_and(|n| whole(min) && whole(max) && n >= min && n <= max) {
                     return Err(RowError::new(
                         at,
                         format!(
@@ -2394,6 +2428,64 @@ fn validate_options(p: &ProgramBlock) -> Result<(), RowError> {
         }
     }
     Ok(())
+}
+
+/// A `$opt.<name>` belongs in an argument or a file body, the two places `expand`
+/// substitutes it; anywhere else in a program block (a program's name, the version
+/// probe's arguments) it is never substituted, so it is refused here, naming where it
+/// stands.
+fn check_opt_outside(p: &ProgramBlock) -> Result<(), RowError> {
+    let block = serde_json::to_value(p).expect("a program block serializes");
+    // Validate_program's fields carry the `decoder.` prefix; the handler-file entry
+    // strips it back off.
+    let mut path = String::from("decoder");
+    opt_outside(&block, &mut path, false).map_or(Ok(()), Err)
+}
+
+/// The walk of [`check_opt_outside`]: `path` names where `v` stands (what it grew to),
+/// the root empty. The root's `args` and `files` (the run arguments and the file
+/// bodies) take `$opt.<name>`, so their subtrees are walked with no path and no check.
+fn opt_outside(v: &serde_json::Value, path: &mut String, skip: bool) -> Option<RowError> {
+    match v {
+        serde_json::Value::String(s) if !skip => s.contains("$opt.").then(|| {
+            RowError::new(
+                path.trim_start_matches('.').to_string(),
+                format!("\"{s}\" takes $opt.<name> only in args or a file body"),
+            )
+        }),
+        serde_json::Value::Array(a) => {
+            for (i, x) in a.iter().enumerate() {
+                let l = path.len();
+                if !skip {
+                    path.push_str(&format!("[{i}]"));
+                }
+                if let Some(e) = opt_outside(x, path, skip) {
+                    return Some(e);
+                }
+                path.truncate(l);
+            }
+            None
+        }
+        serde_json::Value::Object(o) => {
+            for (k, x) in o {
+                let l = path.len();
+                // The root's `args` and `files` (the run arguments and the file
+                // bodies) take `$opt.<name>`, so their subtrees are walked with no
+                // path and no check.
+                let body = skip || (path == "decoder" && (k == "args" || k == "files"));
+                if !body {
+                    path.push('.');
+                    path.push_str(k);
+                }
+                if let Some(e) = opt_outside(x, path, body) {
+                    return Some(e);
+                }
+                path.truncate(l);
+            }
+            None
+        }
+        _ => None,
+    }
 }
 
 /// A program block's `files`: each name a plain file name and held once, each body

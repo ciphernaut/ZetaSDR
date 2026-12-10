@@ -309,10 +309,11 @@ impl Inner {
     /// Settle the handler `rec` relaunches with ([`Inner::resolve_for_relaunch`]),
     /// before anything is leased: a handler no longer ready that the start named, or one
     /// with nothing left to choose, fails the launch with the reason; one chosen again is
-    /// recorded, with the change noted in the context as `handler: {was, now, why}`, and
-    /// the graph is expanded again for it at the capture (its `capture_rate_hz` cleared,
-    /// so [`Inner::fit_capture`] makes it whatever the rate). An attached job and an
-    /// operator's graph are left as they are.
+    /// recorded, with the change noted in the context as `handler: {was, now, why}`,
+    /// the job's options re-resolved against the one chosen (its defaults for the ones
+    /// the start left out), and the graph expanded again for it at the capture (its
+    /// `capture_rate_hz` cleared, so [`Inner::fit_capture`] makes it whatever the rate).
+    /// An attached job and an operator's graph are left as they are.
     pub(super) fn rehandle(&self, rec: &mut JobRecord) -> Result<(), NodeError> {
         if rec.input.is_some() || rec.operator_graph {
             return Ok(());
@@ -328,6 +329,12 @@ impl Inner {
                 c.insert("handler".into(), note);
             }
             None => rec.context = serde_json::json!({ "handler": note }),
+        }
+        // The options the rechosen handler declares, their defaults filled in: the
+        // ones the old handler took belong to it, not the job. A kind the node does
+        // not expand (an operator's graph) keeps what it had.
+        if let Some(kind) = self.expandable_kind(&rec.kind) {
+            rec.options = crate::ops::default_options(&kind, Some(&now), &self.modes());
         }
         rec.handler = Some(now);
         rec.capture_rate_hz = None;

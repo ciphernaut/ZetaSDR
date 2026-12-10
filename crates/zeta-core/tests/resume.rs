@@ -299,6 +299,7 @@ fn running(id: &JobId, kind: &str, tuning: Tuning, created_ns: u64) -> JobRecord
         stream: None,
         sinks: Vec::new(),
         handler: None,
+        options_given: false,
         options: Default::default(),
         handler_named: false,
         needs: Vec::new(),
@@ -915,6 +916,96 @@ async fn a_chosen_handler_gone_at_restart_is_chosen_again_and_noted() {
     let disk = on_disk(dir.path(), &id);
     assert_eq!(disk.handler.as_deref(), Some(OWN));
     assert_eq!(disk.context["handler"]["now"], OWN);
+}
+
+/// Plan 56: a rehandle resolves the handler it rechooses its own options. The row's own
+/// decoder and `alt` both declare `gain` with their own defaults; a job the policy chose
+/// `alt` for, resumed with `alt` gone, runs the row's own handler **with the row's own
+/// default**, on the record and in the graph, not the gone handler's.
+#[tokio::test]
+async fn a_rehandle_resolves_the_rechosen_handlers_own_options() {
+    let dir = tempfile::tempdir().unwrap();
+    let node = options_handler_node(dir.path(), false, "low", "high").await;
+    let ranked = node
+        .apply(Op::HandlerPolicySet {
+            mode: Some(zeta_core::modes::ModeId(MODE.into())),
+            order: vec![ALT.into()],
+        })
+        .await;
+    assert!(ranked.is_ok(), "{ranked:?}");
+    let id = h::start(&node, None, &[]).await;
+    let rec = record(&node, &id);
+    assert_eq!(rec.handler.as_deref(), Some(ALT), "{rec:?}");
+    assert_eq!(
+        rec.options,
+        std::collections::BTreeMap::from([("gain".to_string(), serde_json::json!("high"))]),
+        "{rec:?}"
+    );
+    assert_eq!(
+        decode_params(&rec)["options"],
+        serde_json::json!({"gain": "high"}),
+        "{rec:?}"
+    );
+    drop(node);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    let node = options_handler_node(dir.path(), true, "low", "high").await;
+    let rec = record(&node, &id);
+    assert_eq!(rec.state, JobState::Running, "{:?}", rec.state);
+    assert_eq!(rec.handler.as_deref(), Some(OWN));
+    // The rechosen handler's default, not the gone handler's option.
+    assert_eq!(
+        rec.options,
+        std::collections::BTreeMap::from([("gain".to_string(), serde_json::json!("low"))]),
+        "{rec:?}"
+    );
+    assert_eq!(
+        decode_params(&rec)["options"],
+        serde_json::json!({"gain": "low"}),
+        "{rec:?}"
+    );
+    let disk = on_disk(dir.path(), &id);
+    assert_eq!(
+        disk.options,
+        std::collections::BTreeMap::from([("gain".to_string(), serde_json::json!("low"))]),
+        "{disk:?}"
+    );
+    let _ = node.job_stop(&id).await;
+}
+
+/// [`handler_node`], with the row's own decoder and `alt`'s entry both declaring `gain`
+/// (`own_default` and `alt_default` their defaults), so a job of the mode runs with an
+/// option whichever handler runs.
+async fn options_handler_node(
+    dir: &Path,
+    alt_missing: bool,
+    own_default: &str,
+    alt_default: &str,
+) -> Node {
+    let cfg = h::cfg(dir, false);
+    let row_path = cfg.modes_dir.as_ref().unwrap().join(format!("{MODE}.json"));
+    let mut row: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&row_path).unwrap()).unwrap();
+    row["decoder"]["options"] = serde_json::json!({
+        "gain": {"default": own_default, "values": ["low", "mid", "high"]}
+    });
+    std::fs::write(&row_path, row.to_string()).unwrap();
+    let alt_path = cfg
+        .handlers_dir
+        .as_ref()
+        .unwrap()
+        .join(format!("{ALT}.json"));
+    let mut file: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&alt_path).unwrap()).unwrap();
+    file["modes"][MODE]["options"] = serde_json::json!({
+        "gain": {"default": alt_default, "values": ["low", "mid", "high"]}
+    });
+    std::fs::write(&alt_path, file.to_string()).unwrap();
+    let modes = h::registry(&h::stages(None), &cfg, alt_missing);
+    let ports: Vec<Arc<dyn Port>> = vec![h::Radio::new()];
+    Node::open_with_modes(cfg, h::stages(None), ports, Some(Arc::new(modes)))
+        .await
+        .unwrap()
 }
 
 // Plan 43: a Send to group never holds one handler twice.

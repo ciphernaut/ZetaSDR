@@ -3588,6 +3588,7 @@ mod tests {
             sinks: Vec::new(),
             handler: None,
             options: Default::default(),
+            options_given: false,
             handler_named: false,
             needs: Vec::new(),
             group: None,

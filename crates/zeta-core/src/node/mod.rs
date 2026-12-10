@@ -384,17 +384,10 @@ pub(crate) struct StartHandler {
     /// the start's given values, defaults filled in), run into the job's graph at every
     /// expansion and kept on its record. Empty for a job of no options.
     pub options: BTreeMap<String, serde_json::Value>,
+    /// The start named an option itself, rather than running the handler's defaults
+    /// (a plan's or a set's channel start names none).
+    pub options_given: bool,
     pub group: Option<JobId>,
-}
-
-impl StartHandler {
-    /// The policy's choice `handler` for a start that named none and needed nothing.
-    pub(crate) fn chosen(handler: Option<String>) -> Self {
-        Self {
-            handler,
-            ..Self::default()
-        }
-    }
 }
 
 /// The set of the burst capture `id` (every capture sharing its `set`), sorted by
@@ -450,6 +443,7 @@ fn running_record(
         handler_named: false,
         needs: Vec::new(),
         options: BTreeMap::new(),
+        options_given: false,
         group: None,
         replay: None,
         transient: false,
@@ -3502,6 +3496,7 @@ impl Node {
             handler_named: false,
             needs: Vec::new(),
             options: BTreeMap::new(),
+            options_given: false,
             group: None,
             replay,
             transient: false,
@@ -3565,6 +3560,7 @@ impl Node {
             handler_named: false,
             needs: Vec::new(),
             options: BTreeMap::new(),
+            options_given: false,
             group: None,
             replay: None,
             transient: false,
@@ -3684,6 +3680,7 @@ impl Node {
             handler_named: false,
             needs: Vec::new(),
             options: BTreeMap::new(),
+            options_given: false,
             group: None,
             replay: None,
             transient: false,
@@ -3783,6 +3780,7 @@ impl Node {
             handler_named: false,
             needs: Vec::new(),
             options: BTreeMap::new(),
+            options_given: false,
             group: None,
             replay: None,
             transient: false,
@@ -4329,6 +4327,7 @@ impl Node {
             handler_named: handler.named,
             needs: handler.needs,
             options: handler.options,
+            options_given: handler.options_given,
             group: handler.group,
             ..running_record(kind, source, tuning, graph, capture_rate_hz, elastic)
         };
@@ -4437,6 +4436,7 @@ impl Node {
                 bin_rate,
                 graph,
                 rec.start_opts(),
+                &rec.options,
                 &self.inner.modes(),
             )
             .is_ok_and(|g| {
@@ -5220,6 +5220,7 @@ mod tests {
             handler_named: false,
             needs: Vec::new(),
             options: BTreeMap::new(),
+            options_given: false,
             group: None,
             replay: None,
             transient: false,

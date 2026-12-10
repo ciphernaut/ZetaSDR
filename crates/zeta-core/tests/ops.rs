@@ -603,7 +603,7 @@ fn every_op_variant_denies_unknown_fields_and_requires_all() {
 /// written only on a transient job's record, and `held` only on a held job's, for the
 /// same reason. The host record's pipelines and notes leave out what they have not (a
 /// CPU row's `device`, an `ok` row's `reason`), so the record reads as spec 5.7's.
-const OPTIONAL_MEMBERS: [(&str, &str); 16] = [
+const OPTIONAL_MEMBERS: [(&str, &str); 17] = [
     (".$defs.JobRecord", "replay"),
     (".$defs.JobRecord", "transient"),
     (".$defs.JobRecord", "held"),
@@ -611,6 +611,8 @@ const OPTIONAL_MEMBERS: [(&str, &str); 16] = [
     (".$defs.JobRecord", "speech_level"),
     // The job's resolved options, written only when its row or handler declares any.
     (".$defs.JobRecord", "options"),
+    // The job's start named an option itself, written only when it did.
+    (".$defs.JobRecord", "options_given"),
     // A handler's declared option: one form or the other (`values`, or `min` and `max`).
     (".$defs.ProgramOption", "values"),
     (".$defs.ProgramOption", "min"),
@@ -2883,6 +2885,7 @@ fn demod_graphs_carry_the_squelch_params() {
                 None,
                 &stored,
                 StartOpts::default(),
+                &Default::default(),
                 &modes(),
             )
             .unwrap();
@@ -2904,6 +2907,7 @@ fn demod_graphs_carry_the_squelch_params() {
                 None,
                 &old,
                 StartOpts::default(),
+                &Default::default(),
                 &modes(),
             )
             .unwrap();
@@ -3618,8 +3622,9 @@ async fn job_start_rejects_sideband_on_other_kinds() {
     }
 }
 
-/// `job_start`'s `options` is required and an object of name to value, and required
-/// after `needs` as the guide lists it; a request from before it reads it as `{}`.
+/// `job_start`'s `options` is required and an object of name to value, or `null`, and
+/// required after `needs` as the guide lists it; a request from before it reads it as
+/// `{}`, and an explicit `null` reads the same.
 #[test]
 fn job_start_schema_requires_options_after_needs() {
     let s = schema();
@@ -3635,12 +3640,23 @@ fn job_start_schema_requires_options_after_needs() {
         .and_then(|i| req.get(i + 1));
     assert_eq!(want, Some(&serde_json::json!("options")), "{v}");
     let p = &v["properties"]["options"];
-    assert_eq!(p["type"], "object", "{v}");
+    assert_eq!(p["type"], serde_json::json!(["object", "null"]), "{v}");
     // A request from before the field still reads, as `{}`.
     let op: Op = serde_json::from_value(serde_json::json!({
         "op": "job_start", "kind": "dmr_decode", "source": "hackrf0",
         "center_hz": 420_000_000, "bandwidth_hz": 12_500, "deviation_hz": null,
         "sideband": null, "elastic": false, "replace": []
+    }))
+    .unwrap();
+    assert!(
+        matches!(op, Op::JobStart { ref options, .. } if options.is_empty()),
+        "{op:?}"
+    );
+    // A request that names none with an explicit `null` reads the same.
+    let op: Op = serde_json::from_value(serde_json::json!({
+        "op": "job_start", "kind": "dmr_decode", "source": "hackrf0",
+        "center_hz": 420_000_000, "bandwidth_hz": 12_500, "deviation_hz": null,
+        "sideband": null, "elastic": false, "replace": [], "options": null
     }))
     .unwrap();
     assert!(
@@ -3902,6 +3918,7 @@ fn reexpand_carries_the_guard_params() {
             None,
             &stored,
             StartOpts::default(),
+            &Default::default(),
             &modes(),
         )
         .unwrap();
@@ -3931,6 +3948,7 @@ fn reexpand_carries_the_guard_params() {
             None,
             &old,
             StartOpts::default(),
+            &Default::default(),
             &modes(),
         )
         .unwrap();
@@ -3957,6 +3975,7 @@ fn retune_expand(tuning: Tuning) -> zeta_core::graph::Graph {
             Some(256_000),
             &operator_stored(),
             StartOpts::default(),
+            &Default::default(),
             &modes(),
             &zeta_core::ops::RETUNE_CARRIED_PARAMS,
         )
@@ -4735,6 +4754,7 @@ fn demod_graphs_carry_denoise_and_the_voice_shaping() {
                     None,
                     &stored,
                     StartOpts::default(),
+                    &Default::default(),
                     &modes(),
                 ),
                 Some(c) => kind.reexpand_carrying(
@@ -4744,6 +4764,7 @@ fn demod_graphs_carry_denoise_and_the_voice_shaping() {
                     None,
                     &stored,
                     StartOpts::default(),
+                    &Default::default(),
                     &modes(),
                     c,
                 ),
@@ -4792,6 +4813,7 @@ fn a_wfm_graph_carries_stereo_through_a_reexpansion_and_a_retune() {
                 None,
                 &stored,
                 StartOpts::default(),
+                &Default::default(),
                 &modes(),
             ),
             Some(c) => kind.reexpand_carrying(
@@ -4801,6 +4823,7 @@ fn a_wfm_graph_carries_stereo_through_a_reexpansion_and_a_retune() {
                 None,
                 &stored,
                 StartOpts::default(),
+                &Default::default(),
                 &modes(),
                 c,
             ),
