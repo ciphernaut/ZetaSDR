@@ -34,9 +34,14 @@ default as a C program has it, so a write to a pipe nobody reads kills it; with
 `--pcap-again-ms N` the file's bytes are written again every 100 ms for N ms after.
 `--gate PATH` stops it reading stdin, once its first chunk and the lines are in, until the
 file PATH exists: a reader that is blocked for certain, however fast the host.
+`--measure F1,F2,...` reads raw s16le mono samples from stdin to EOF and prints one JSON
+line {"levels_db": {"F": dB}, "n": <samples>}: each named tone's level, dB below s16 full
+scale, over the samples after the first half second (--rate R, default 48000).
 """
 
+import array
 import json
+import math
 import os
 import signal
 import socket
@@ -49,6 +54,36 @@ import warnings
 WAV_HEADER_LEN = 44
 PCAP_HEADER_LEN = 24
 PCAP_RECORD_HEADER_LEN = 16
+
+
+def measure(args) -> int:
+    """--measure F1,F2,...: a program row's audio-measuring mode. Read raw s16le mono
+    samples from stdin to EOF, skip the first half second (the AGC settling), measure
+    each named tone's level with one Goertzel filter, and print one JSON line
+    {"levels_db": {"F": dB}, "n": <samples measured>} (dB below s16 full scale)."""
+    freqs = [float(f) for f in args[args.index("--measure") + 1].split(",")]
+    rate = int(args[args.index("--rate") + 1]) if "--rate" in args else 48_000
+    pcm = sys.stdin.buffer.read()
+    skip = 2 * (rate // 2)
+    samples = array.array("h", pcm[skip:])
+    if sys.byteorder == "big":
+        samples.byteswap()
+    n = len(samples)
+    levels = {}
+    for f in freqs:
+        w = 2.0 * math.pi * f / rate
+        coeff = 2.0 * math.cos(w)
+        s1 = s2 = 0.0
+        for x in samples:
+            s0 = x + coeff * s1 - s2
+            s2, s1 = s1, s0
+        power = s1 * s1 + s2 * s2 - coeff * s1 * s2
+        amp = 2.0 * math.sqrt(max(power, 1.0)) / max(n, 1)
+        levels[f"{f:g}"] = 20.0 * math.log10(max(amp, 1e-9) / 32768.0)
+    line = json.dumps({"levels_db": levels, "n": n})
+    sys.stdout.buffer.write((line + "\n").encode())
+    sys.stdout.buffer.flush()
+    return 0
 
 
 def write_chunked(conn, data: bytes) -> None:
@@ -226,6 +261,8 @@ def transport(port, path, serves):
 
 def main() -> int:
     args = sys.argv[1:]
+    if "--measure" in args:
+        return measure(args)
     lines = os.environ.get("FAKE_LINES", "")
     if "--lines-file" in args:
         with open(args[args.index("--lines-file") + 1]) as f:

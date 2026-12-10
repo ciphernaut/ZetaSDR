@@ -15,7 +15,7 @@ use std::collections::HashMap;
 use super::handler_file::own_handler_id;
 use super::{Decoder, Demod, FrameBlock, InputStream, ModeHandler, ModeRow, ProgramBlock};
 use crate::graph::{Edge, Graph, GraphId, Node, NodeId};
-use crate::ops::{AudioPolicy, Levelling, OpError};
+use crate::ops::{AudioPolicy, Levelling, OpError, Sideband};
 use crate::port::Tuning;
 use crate::stage::StageRegistry;
 use crate::types::StreamKind;
@@ -44,6 +44,11 @@ pub const SPEECH_LEVEL_PLACEHOLDER: &str = "$speech_level";
 /// block, [`super::ModeRegistry::program_block`]; a program row's own block when `None`
 /// and the handler is the row's own): its `external_decode` node's params are
 /// `{"mode": <id>}` for the row's own, `{"mode": <id>, "handler": <id>}` for any other.
+///
+/// `sideband` overrides the block's own in an `ssb` demodulator's node (`None` leaves the
+/// block's); a `Some` with a demodulator that is not `ssb` is an error the caller must
+/// not cause (the start refuses it first).
+#[allow(clippy::too_many_arguments)]
 pub fn expand(
     row: &ModeRow,
     handler: &ModeHandler,
@@ -52,6 +57,7 @@ pub fn expand(
     out_rate_hz: u64,
     audio_policy: AudioPolicy,
     speech_level: Option<Levelling>,
+    sideband: Option<Sideband>,
 ) -> Result<Graph, OpError> {
     let level = speech_level.or(row.speech_level).unwrap_or_default();
     let values = [
@@ -73,7 +79,7 @@ pub fn expand(
             }
         };
         let named = (!own).then_some(handler.id.as_str());
-        return program_graph(row, block, named, tuning, out_rate_hz);
+        return program_graph(row, block, named, tuning, out_rate_hz, sideband);
     }
     let Some(decoder) = &row.decoder else {
         return Err(no_decoder(row));
@@ -118,7 +124,7 @@ pub fn expand(
                 edges,
             })
         }
-        Decoder::Program(block) => program_graph(row, block, None, tuning, out_rate_hz),
+        Decoder::Program(block) => program_graph(row, block, None, tuning, out_rate_hz, sideband),
         Decoder::Frame(block) => Ok(frame_graph(block, tuning, out_rate_hz)),
         Decoder::Builtin(b) => Err(OpError::Other {
             message: format!(
@@ -146,6 +152,7 @@ fn program_graph(
     handler: Option<&str>,
     tuning: Tuning,
     out_rate_hz: u64,
+    sideband: Option<Sideband>,
 ) -> Result<Graph, OpError> {
     let channel = Node {
         id: NodeId::new(),
@@ -168,7 +175,7 @@ fn program_graph(
     // An audio program hears the channel through its demodulator.
     let demod = match (block.input.stream, &block.demod) {
         (InputStream::Iq, _) => None,
-        (InputStream::Audio, Some(d)) => Some(demod_node(d)),
+        (InputStream::Audio, Some(d)) => Some(demod_node(d, sideband)?),
         (InputStream::Audio, None) => {
             return Err(OpError::Other {
                 message: format!("mode {}: audio input needs a demod", row.id.0),
@@ -366,9 +373,15 @@ fn frame_graph(block: &FrameBlock, tuning: Tuning, out_rate_hz: u64) -> Graph {
 }
 
 /// The node a program row's `demod` runs as, its squelch off: a decoder hears the
-/// channel's noise too.
-fn demod_node(demod: &Demod) -> Node {
-    match demod {
+/// channel's noise too. `Some(sideband)` overrides an SSB demodulator's own; a sideband
+/// given for a demodulator that is not SSB is an error the caller must not cause.
+fn demod_node(demod: &Demod, sideband: Option<Sideband>) -> Result<Node, OpError> {
+    if sideband.is_some() && !matches!(demod, Demod::Ssb { .. }) {
+        return Err(OpError::Other {
+            message: "mode: a demodulator that is not ssb takes no sideband".into(),
+        });
+    }
+    Ok(match demod {
         Demod::Nbfm {
             deviation_hz,
             audio_rate_hz,
@@ -381,7 +394,28 @@ fn demod_node(demod: &Demod) -> Node {
                 "squelch": false,
             }),
         },
-    }
+        Demod::Am { audio_rate_hz } => Node {
+            id: NodeId::new(),
+            kind: "am_demod".into(),
+            params: serde_json::json!({
+                "audio_rate_hz": audio_rate_hz,
+                "squelch": false,
+            }),
+        },
+        Demod::Ssb {
+            sideband: own,
+            audio_rate_hz,
+            audio_bandwidth_hz,
+        } => Node {
+            id: NodeId::new(),
+            kind: "ssb_demod".into(),
+            params: serde_json::json!({
+                "sideband": sideband.unwrap_or(*own),
+                "audio_rate_hz": audio_rate_hz,
+                "audio_bandwidth_hz": audio_bandwidth_hz,
+            }),
+        },
+    })
 }
 
 /// Refuse a band narrower than an IQ program or a frame row needs: `band.min_hz` (else
@@ -483,7 +517,7 @@ mod tests {
         let none = ModeHandler::of_row(&row);
         assert_eq!(none.id, super::super::handler_file::NO_DECODER);
         let policy = AudioPolicy::default();
-        let e = expand(&row, &none, None, tuning, 2_400_000, policy, None).unwrap_err();
+        let e = expand(&row, &none, None, tuning, 2_400_000, policy, None, None).unwrap_err();
         assert_eq!(
             e.to_string(),
             "mode nodec_decode: handler none has no program"
@@ -492,7 +526,17 @@ mod tests {
             in_process: true,
             ..none.clone()
         };
-        let e = expand(&row, &in_process, None, tuning, 2_400_000, policy, None).unwrap_err();
+        let e = expand(
+            &row,
+            &in_process,
+            None,
+            tuning,
+            2_400_000,
+            policy,
+            None,
+            None,
+        )
+        .unwrap_err();
         assert_eq!(e.to_string(), "mode nodec_decode has no decoder of its own");
         let e = check_band(&row, None, tuning, 2_400_000).unwrap_err();
         assert_eq!(e.to_string(), "mode nodec_decode has no decoder of its own");
@@ -501,7 +545,17 @@ mod tests {
             id: "alt".into(),
             ..none
         };
-        let g = expand(&row, &alt, Some(&block), tuning, 2_400_000, policy, None).unwrap();
+        let g = expand(
+            &row,
+            &alt,
+            Some(&block),
+            tuning,
+            2_400_000,
+            policy,
+            None,
+            None,
+        )
+        .unwrap();
         assert!(g.nodes.iter().any(|n| n.kind == EXTERNAL_DECODE_KIND));
         assert_eq!(check_band(&row, Some(&block), tuning, 2_400_000), Ok(()));
     }
@@ -528,6 +582,7 @@ mod tests {
                 48_000,
                 AudioPolicy::default(),
                 set,
+                None,
             )
             .unwrap();
             let n = g.nodes.iter().find(|n| n.kind == row.id.0).unwrap();
@@ -559,7 +614,7 @@ mod tests {
                 center_hz: crate::types::Hz(1_090_000_000),
                 bandwidth_hz: crate::types::Hz(bw),
             };
-            let g = program_graph(&row, &block, None, tuning, 2_400_000).unwrap();
+            let g = program_graph(&row, &block, None, tuning, 2_400_000, None).unwrap();
             let n = g.nodes.iter().find(|n| n.kind == EXTERNAL_DECODE_KIND);
             assert_eq!(n.unwrap().params["bandwidth_hz"], bw);
         }

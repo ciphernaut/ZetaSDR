@@ -278,6 +278,7 @@ fn a_frame_row_expands_to_the_chain() {
         RATE_HZ as u64,
         Default::default(),
         None,
+        None,
     )
     .unwrap();
     let kinds: Vec<&str> = g.nodes.iter().map(|n| n.kind.as_str()).collect();

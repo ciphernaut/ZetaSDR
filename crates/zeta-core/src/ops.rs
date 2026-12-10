@@ -3216,6 +3216,7 @@ impl JobKind {
                 out,
                 opts.audio_policy.unwrap_or_default(),
                 opts.speech_level,
+                None,
             );
         }
         Ok(match self {
@@ -10034,6 +10035,7 @@ pub(crate) fn rider_graph(
         input.tuning,
         out,
         AudioPolicy::default(),
+        None,
         None,
     )
     .map_err(|e| refuse(e.to_string()))?;

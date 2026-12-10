@@ -12,6 +12,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::graph::{Edge, Graph, GraphId, Node};
+use crate::ops::Sideband;
 use crate::stage::StageRegistry;
 use crate::stream::LinkType;
 use crate::types::StreamKind;
@@ -1101,7 +1102,23 @@ pub enum Demod {
         deviation_hz: u64,
         audio_rate_hz: u64,
     },
+    /// Amplitude modulation (`am_demod`, squelch off): audio rate.
+    Am { audio_rate_hz: u64 },
+    /// Single sideband (`ssb_demod`, no squelch): the sideband, audio rate and audio
+    /// bandwidth. The job's centre is the suppressed carrier, so the row's band holds
+    /// both sidebands: at least twice the audio bandwidth.
+    Ssb {
+        sideband: Sideband,
+        audio_rate_hz: u64,
+        audio_bandwidth_hz: u64,
+    },
 }
+
+/// An `ssb` demodulator's least audio bandwidth, the `ssb_demod` stage's own bound.
+pub const DEMOD_SSB_MIN_AUDIO_BANDWIDTH_HZ: u64 = 500;
+
+/// An `ssb` demodulator's most audio bandwidth, the `ssb_demod` stage's own bound.
+pub const DEMOD_SSB_MAX_AUDIO_BANDWIDTH_HZ: u64 = 6_000;
 
 /// What the program reads.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -1983,6 +2000,23 @@ pub fn validate(row: &ModeRow, stages: &StageRegistry) -> Result<(), RowError> {
         }
         Decoder::Program(p) => {
             validate_program(p)?;
+            // An ssb row's job is centred on the suppressed carrier, so its band holds
+            // both sidebands: at least twice the demodulator's audio bandwidth.
+            if let Some(Demod::Ssb {
+                audio_bandwidth_hz, ..
+            }) = &p.demod
+                && row.band.bandwidth_hz < 2 * audio_bandwidth_hz
+            {
+                return Err(RowError::new(
+                    "band.bandwidth_hz",
+                    format!(
+                        "a {} Hz band holds one sideband of {} Hz of audio: it needs {}",
+                        row.band.bandwidth_hz,
+                        audio_bandwidth_hz,
+                        2 * audio_bandwidth_hz
+                    ),
+                ));
+            }
             // Its own handler goes by its first program's file name: `none` is the
             // stand-in of a row with no decoder.
             if super::handler_file::own_handler_id(row) == super::handler_file::NO_DECODER {
@@ -2268,6 +2302,22 @@ pub(crate) fn validate_program(p: &ProgramBlock) -> Result<(), RowError> {
             return Err(RowError::new("decoder.demod", "an iq row takes no demod"));
         }
         _ => {}
+    }
+    if let Some(Demod::Ssb {
+        audio_bandwidth_hz, ..
+    }) = &p.demod
+        && !(DEMOD_SSB_MIN_AUDIO_BANDWIDTH_HZ..=DEMOD_SSB_MAX_AUDIO_BANDWIDTH_HZ)
+            .contains(audio_bandwidth_hz)
+    {
+        return Err(RowError::new(
+            "decoder.demod.audio_bandwidth_hz",
+            format!(
+                "{} is out of bounds: {} to {}",
+                audio_bandwidth_hz,
+                DEMOD_SSB_MIN_AUDIO_BANDWIDTH_HZ,
+                DEMOD_SSB_MAX_AUDIO_BANDWIDTH_HZ
+            ),
+        ));
     }
     use SampleFormat::{Cf32, Cs16, F32, S16};
     if p.input.container == Container::Wav {
@@ -2835,6 +2885,7 @@ mod tests {
             tuning,
             48_000,
             crate::ops::AudioPolicy::default(),
+            None,
             None,
         )
         .unwrap();

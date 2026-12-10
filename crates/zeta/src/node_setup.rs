@@ -1079,6 +1079,13 @@ mod tests {
                                                             zeta_core::modes::Demod::Nbfm {
                                                                 audio_rate_hz,
                                                                 ..
+                                                            }
+                                                            | zeta_core::modes::Demod::Am {
+                                                                audio_rate_hz,
+                                                            }
+                                                            | zeta_core::modes::Demod::Ssb {
+                                                                audio_rate_hz,
+                                                                ..
                                                             } => *audio_rate_hz,
                                                         })
                                                     }

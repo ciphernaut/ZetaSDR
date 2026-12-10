@@ -9,11 +9,13 @@ use num_complex::Complex;
 use serde_json::{Value, json};
 use tokio::sync::broadcast;
 use tokio_util::sync::CancellationToken;
-use zeta_core::modes::{ModeRegistry, ModeState};
-use zeta_core::port::IqBlock;
+use zeta_core::modes::{ModeRegistry, ModeState, template};
+use zeta_core::ops::AudioPolicy;
+use zeta_core::port::{IqBlock, Tuning};
 use zeta_core::stage::{Stage, StageContext, StageError, StageRegistry};
 use zeta_core::stream::{Frame, Payload, StreamBus};
 use zeta_core::types::{Hz, Provenance, SourceId, Span, StreamId, StreamKind, Timestamp};
+use zeta_dsp::synth;
 use zeta_ext::{ExternalDecodeStage, ModesHandle};
 
 fn fake(name: &str) -> PathBuf {
@@ -2754,4 +2756,326 @@ async fn an_oversize_kiss_frame_cut_by_the_end_of_the_output_is_noted() {
     .await;
     drop(r.tx);
     let _ = result_within(r.handle, 10).await;
+}
+
+// The AM and SSB program rows: the demodulator the row's `decoder.demod` names runs
+// between the channel and the program, as a job of the row runs it (the plan's Task
+// 8a), and the fake program measures the audio it passes (`--measure`, above).
+
+/// The least legal band of an SSB row: 2 × 2800 Hz of audio, both sidebands held.
+const SSB_BAND_HZ: u64 = 5_600;
+
+/// A program row reading raw s16 audio at 48 kHz through `demod`, the program measuring
+/// the tone levels at `freqs` Hz (comma-separated): the AM and SSB rows' base.
+fn demod_row(id: &str, demod: Value, freqs: &str) -> Value {
+    let mut r = row(
+        id,
+        &fake("fake_lines"),
+        &["--rate", "48000", "--measure", freqs],
+        "s16",
+        48_000,
+        "stdin",
+        "stdout",
+        "json_lines",
+        "{n} samples, levels {levels_db}",
+        json!({"levels_db": {"type": "object"}, "n": {"type": "integer"}}),
+    );
+    r["decoder"]["input"] = json!({
+        "stream": "audio", "format": "s16", "rate_hz": 48_000, "via": "stdin", "container": "raw"
+    });
+    r["decoder"]["demod"] = demod;
+    r
+}
+
+/// An SSB program row demodulating `sideband` at 48 kHz, 2800 Hz of audio, at its
+/// least legal band: the row the sideband tests run.
+fn ssb_row(id: &str, sideband: &str, freqs: &str) -> Value {
+    let mut r = demod_row(
+        id,
+        json!({
+            "kind": "ssb", "sideband": sideband,
+            "audio_rate_hz": 48_000, "audio_bandwidth_hz": 2_800
+        }),
+        freqs,
+    );
+    r["band"]["bandwidth_hz"] = json!(SSB_BAND_HZ);
+    r
+}
+
+/// Run the graph `template::expand` builds for a job of mode `id` at `tuning` over `iq`
+/// at `rate_hz`, and return the event the row's program published. Each node's stage is
+/// the real one its kind names (a `launch` pared to these rows' graphs: one stream per
+/// edge, its node's stage spawned, the stream unregistered once the node has ended, so
+/// each next stage sees its input close in turn).
+async fn run_row_graph(
+    reg: &ModeRegistry,
+    id: &str,
+    tuning: Tuning,
+    iq: &[Complex<f32>],
+    rate_hz: u64,
+) -> Result<Value, String> {
+    let m = reg
+        .get(id)
+        .ok_or_else(|| format!("mode {id} is not listed"))?;
+    let g = template::expand(
+        &m.row,
+        &m.handlers[0],
+        None,
+        tuning,
+        rate_hz,
+        AudioPolicy::default(),
+        None,
+        None,
+    )
+    .map_err(|e| e.to_string())?;
+    let bus = Arc::new(StreamBus::new(1024));
+    let edges: Vec<StreamId> = g
+        .edges
+        .iter()
+        .map(|e| bus.register(e.kind, prov()))
+        .collect();
+    // Each node's stage, the real one its kind names, its inputs one per incoming edge
+    // (else the root's input), its outputs the edges leaving it, its extras fresh
+    // streams (a demodulator's squelch events; the program's events, read here).
+    let (tx, _) = broadcast::channel(64);
+    let mut tasks = Vec::new();
+    let mut events = None;
+    for n in &g.nodes {
+        let stage: Arc<dyn Stage> = match n.kind.as_str() {
+            "channel" => Arc::new(zeta_dsp::channel::ChannelStage::new()),
+            "am_demod" => Arc::new(zeta_dsp::am::AmDemodStage::new()),
+            "ssb_demod" => Arc::new(zeta_dsp::am::SsbDemodStage::new()),
+            "external_decode" => Arc::new(ExternalDecodeStage::new(Arc::new(reg.clone()))),
+            kind => panic!("no stage for {kind}"),
+        };
+        let mut inputs = Vec::new();
+        if g.edges.iter().any(|e| e.to == n.id) {
+            for (e, sid) in g.edges.iter().zip(&edges) {
+                if e.to == n.id {
+                    inputs.push(bus.subscribe(sid).expect("registered"));
+                }
+            }
+        } else {
+            inputs.push(tx.subscribe());
+        }
+        let kinds = stage.outputs_for(&n.params);
+        let mut leaving: Vec<(StreamKind, StreamId)> = g
+            .edges
+            .iter()
+            .zip(&edges)
+            .filter(|(e, _)| e.from == n.id)
+            .map(|(e, sid)| (e.kind, sid.clone()))
+            .collect();
+        let mut outputs = Vec::new();
+        for k in &kinds {
+            match leaving.iter().position(|(ek, _)| ek == k) {
+                Some(i) => outputs.push(leaving.remove(i).1),
+                None => outputs.push(bus.register(*k, prov())),
+            }
+        }
+        if n.kind.as_str() == template::EXTERNAL_DECODE_KIND {
+            let sid = outputs.first().expect("the program's event output");
+            events = Some(bus.subscribe(sid).expect("registered"));
+        }
+        let (params, cancel, ctx) = (
+            n.params.clone(),
+            CancellationToken::new(),
+            StageContext::new(SourceId("s".into())),
+        );
+        let (b, ins, outs) = (bus.clone(), inputs, outputs);
+        let handle =
+            tokio::spawn(async move { stage.run(params, ins, outs, b, cancel, ctx).await });
+        tasks.push((n.id.clone(), n.kind.clone(), handle));
+    }
+    for (at, chunk) in iq.chunks(4_800).enumerate() {
+        let t0 = Timestamp(at as u64 * 4_800 * 1_000_000_000 / rate_hz);
+        let frame = Frame::new(
+            StreamId::new(),
+            prov(),
+            Payload::Iq(IqBlock {
+                t0,
+                sample_rate_hz: Hz(rate_hz),
+                center_hz: Hz(tuning.center_hz.0),
+                samples: chunk.to_vec().into(),
+            }),
+        );
+        tx.send(frame)
+            .map_err(|_| "the channel stage is not running")?;
+    }
+    drop(tx);
+    let mut events = events.ok_or("the graph gave the program no event stream")?;
+    for (id, kind, handle) in tasks {
+        let run = tokio::time::timeout(Duration::from_secs(60), handle)
+            .await
+            .map_err(|_| format!("the {kind} stage of {id:?} did not end"))?
+            .map_err(|e| format!("the {kind} stage of {id:?} stopped: {e}"))?;
+        run.map_err(|e| format!("the {kind} stage of {id:?} failed: {e}"))?;
+        for (e, sid) in g.edges.iter().zip(&edges) {
+            if e.from == id {
+                bus.unregister(sid);
+            }
+        }
+    }
+    next_event(&mut events, 60)
+        .await
+        .ok_or_else(|| "the program published no event".into())
+}
+
+/// A synthesised AM carrier with a 2400 Hz tone reaches the program's audio-measuring
+/// mode at 2400 Hz within 3 dB of the 1000 Hz tone's level: the demodulator's audio
+/// passband holds what a program needs (ACARS's tones at 48 kHz).
+#[tokio::test]
+async fn an_am_program_row_passes_a_2400_hz_tone_within_3_db_of_a_1000_hz_tone() {
+    let reg = registry(&[demod_row(
+        "fake_am",
+        json!({"kind": "am", "audio_rate_hz": 48_000}),
+        "1000,2400",
+    )]);
+    let audio: Vec<f32> = synth::tone(48_000, 96_000, 1000.0, 0.25)
+        .iter()
+        .zip(synth::tone(48_000, 96_000, 2400.0, 0.25))
+        .map(|(a, b)| a + b)
+        .collect();
+    let iq = synth::am_modulate(&audio, 48_000, 48_000, 1.0, 0.0);
+    let tuning = Tuning {
+        center_hz: Hz(131_250_000),
+        bandwidth_hz: Hz(12_500),
+    };
+    let ev = run_row_graph(&reg, "fake_am", tuning, &iq, 48_000)
+        .await
+        .expect("the row's graph runs");
+    let level = |f: &str| {
+        ev["levels_db"][f]
+            .as_f64()
+            .unwrap_or_else(|| panic!("{f} Hz in {ev}"))
+    };
+    let (at_1000, at_2400) = (level("1000"), level("2400"));
+    assert!(
+        (at_1000 - at_2400).abs() <= 3.0,
+        "2400 Hz at {at_2400} dB, 1000 Hz at {at_1000} dB: not within 3 dB"
+    );
+}
+
+/// The wanted sideband and the other one (the plan's Task 8a): on a USB row at its
+/// least legal band, a wanted tone at the carrier + 1500 Hz and an equally loud tone
+/// on the other sideband at the carrier - 1000 Hz come out as the wanted tone within
+/// 3 dB of a lone tone's level, the other tone at least 30 dB under it. The same with
+/// the wanted tone at the top of the sideband (the audio bandwidth less 200 Hz), which
+/// proves the channel filter did not cut the top of the sideband.
+#[tokio::test]
+async fn a_usb_program_row_holds_its_sideband_from_bottom_to_top() {
+    let reg = registry(&[ssb_row("fake_ssb_usb", "usb", "1000,1500,2600")]);
+    let tuning = Tuning {
+        center_hz: Hz(7_100_000),
+        bandwidth_hz: Hz(SSB_BAND_HZ),
+    };
+    // The wanted tone on the upper sideband, an equally loud one on the lower.
+    let wanted_iq = |f: f64| {
+        synth::ssb_modulate(
+            &synth::tone(48_000, 96_000, f, 0.5),
+            48_000,
+            48_000,
+            true,
+            0.0,
+        )
+    };
+    let other_iq = synth::ssb_modulate(
+        &synth::tone(48_000, 96_000, 1000.0, 0.5),
+        48_000,
+        48_000,
+        false,
+        0.0,
+    );
+    for wanted in [1500.0, 2600.0] {
+        let solo = run_row_graph(&reg, "fake_ssb_usb", tuning, &wanted_iq(wanted), 48_000)
+            .await
+            .expect("the lone tone's graph runs");
+        let solo_level = solo["levels_db"][format!("{wanted:.0}").as_str()]
+            .as_f64()
+            .unwrap_or_else(|| panic!("the lone {wanted:.0} Hz tone measured: {solo}"));
+        let both: Vec<Complex<f32>> = wanted_iq(wanted)
+            .iter()
+            .zip(&other_iq)
+            .map(|(a, b)| a + b)
+            .collect();
+        let ev = run_row_graph(&reg, "fake_ssb_usb", tuning, &both, 48_000)
+            .await
+            .expect("the row's graph runs");
+        let at = |f: &str| {
+            ev["levels_db"][f]
+                .as_f64()
+                .unwrap_or_else(|| panic!("{f} Hz in {ev}"))
+        };
+        let (wanted_level, other_level) = (at(&format!("{wanted:.0}")), at("1000"));
+        assert!(
+            (wanted_level - solo_level).abs() <= 3.0,
+            "{wanted:.0} Hz at {wanted_level} dB, a lone tone's level {solo_level} dB: \
+             not within 3 dB"
+        );
+        assert!(
+            wanted_level - other_level >= 30.0,
+            "{wanted:.0} Hz at {wanted_level} dB, the other sideband's 1000 Hz at \
+             {other_level} dB: not 30 dB under"
+        );
+    }
+}
+
+/// LSB mirrors USB (the plan's Task 8a): the same two tones demodulate on the lower
+/// sideband, the wanted one within 3 dB of a lone tone's level and the other at least
+/// 30 dB under it, at the bottom and the top of the sideband.
+#[tokio::test]
+async fn an_lsb_program_row_mirrors_the_wanted_sideband() {
+    let reg = registry(&[ssb_row("fake_ssb_lsb", "lsb", "1000,1500,2600")]);
+    let tuning = Tuning {
+        center_hz: Hz(7_100_000),
+        bandwidth_hz: Hz(SSB_BAND_HZ),
+    };
+    let wanted_iq = |f: f64| {
+        synth::ssb_modulate(
+            &synth::tone(48_000, 96_000, f, 0.5),
+            48_000,
+            48_000,
+            false,
+            0.0,
+        )
+    };
+    let other_iq = synth::ssb_modulate(
+        &synth::tone(48_000, 96_000, 1000.0, 0.5),
+        48_000,
+        48_000,
+        true,
+        0.0,
+    );
+    for wanted in [1500.0, 2600.0] {
+        let solo = run_row_graph(&reg, "fake_ssb_lsb", tuning, &wanted_iq(wanted), 48_000)
+            .await
+            .expect("the lone tone's graph runs");
+        let solo_level = solo["levels_db"][format!("{wanted:.0}").as_str()]
+            .as_f64()
+            .unwrap_or_else(|| panic!("the lone {wanted:.0} Hz tone measured: {solo}"));
+        let both: Vec<Complex<f32>> = wanted_iq(wanted)
+            .iter()
+            .zip(&other_iq)
+            .map(|(a, b)| a + b)
+            .collect();
+        let ev = run_row_graph(&reg, "fake_ssb_lsb", tuning, &both, 48_000)
+            .await
+            .expect("the row's graph runs");
+        let at = |f: &str| {
+            ev["levels_db"][f]
+                .as_f64()
+                .unwrap_or_else(|| panic!("{f} Hz in {ev}"))
+        };
+        let (wanted_level, other_level) = (at(&format!("{wanted:.0}")), at("1000"));
+        assert!(
+            (wanted_level - solo_level).abs() <= 3.0,
+            "{wanted:.0} Hz at {wanted_level} dB, a lone tone's level {solo_level} dB: \
+             not within 3 dB"
+        );
+        assert!(
+            wanted_level - other_level >= 30.0,
+            "{wanted:.0} Hz at {wanted_level} dB, the other sideband's 1000 Hz at \
+             {other_level} dB: not 30 dB under"
+        );
+    }
 }

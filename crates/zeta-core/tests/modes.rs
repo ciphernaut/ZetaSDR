@@ -10,7 +10,7 @@ use zeta_core::modes::{
     SubjectWaterfall, parse, policy::HandlerPolicy, template, validate,
 };
 use zeta_core::node::{Node, NodeConfig};
-use zeta_core::ops::{ModeDetail, ModeInfo, Op, OpError, OpResult};
+use zeta_core::ops::{ModeDetail, ModeInfo, Op, OpError, OpResult, Sideband};
 use zeta_core::port::Tuning;
 use zeta_core::stage::{Backend, StageRegistry};
 use zeta_core::types::{Hz, StreamKind};
@@ -477,6 +477,7 @@ fn an_audio_program_row_expands_to_channel_nbfm_external() {
         48_000,
         Default::default(),
         None,
+        None,
     )
     .unwrap();
     let kinds: Vec<&str> = g.nodes.iter().map(|n| n.kind.as_str()).collect();
@@ -502,6 +503,223 @@ fn an_audio_program_row_expands_to_channel_nbfm_external() {
             (&g.nodes[1].id, &g.nodes[2].id, StreamKind::Audio),
         ]
     );
+}
+
+/// The embedded adsb_decode row as an operator audio program row with `demod` and a
+/// `band_hz` band, written to `dir`: the AM and SSB demodulator tests' base row.
+fn audio_demod_row(dir: &Path, id: &str, demod: serde_json::Value, band_hz: u64) {
+    let (_, text) = ModeRegistry::embedded()
+        .into_iter()
+        .find(|(f, _)| f.ends_with("adsb_decode.json"))
+        .expect("embedded adsb_decode");
+    let mut row: serde_json::Value = serde_json::from_str(text).unwrap();
+    row["id"] = id.into();
+    row["band"]["min_hz"] = serde_json::Value::Null;
+    row["band"]["bandwidth_hz"] = band_hz.into();
+    row["decoder"]["input"] = serde_json::json!({
+        "stream": "audio", "format": "s16", "rate_hz": 48000, "via": "stdin", "container": "wav"
+    });
+    row["decoder"]["demod"] = demod;
+    std::fs::write(dir.join(format!("{id}.json")), row.to_string()).unwrap();
+}
+
+/// An operator program row reading audio through an AM demod expands to
+/// `channel → am_demod → external_decode`, the demod's squelch off, its params exactly
+/// `AmParams` (no audio bandwidth, `denoise` left at its default).
+#[test]
+fn an_audio_program_row_expands_to_channel_am_external() {
+    let dir = tempfile::tempdir().unwrap();
+    audio_demod_row(
+        dir.path(),
+        "audio_am",
+        serde_json::json!({"kind": "am", "audio_rate_hz": 48000}),
+        10_000,
+    );
+    let reg = ModeRegistry::load(&stages(), Some(dir.path()));
+    let m = reg.get("audio_am").expect("audio_am listed");
+    assert_eq!(m.state, ModeState::Ready, "{:?}", m.reason);
+    let tuning = Tuning {
+        center_hz: Hz(131_725_000),
+        bandwidth_hz: Hz(10_000),
+    };
+    let g = template::expand(
+        &m.row,
+        &m.handlers[0],
+        None,
+        tuning,
+        48_000,
+        Default::default(),
+        None,
+        None,
+    )
+    .unwrap();
+    let kinds: Vec<&str> = g.nodes.iter().map(|n| n.kind.as_str()).collect();
+    assert_eq!(kinds, ["channel", "am_demod", "external_decode"]);
+    assert_eq!(
+        g.nodes[1].params,
+        serde_json::json!({"audio_rate_hz": 48000, "squelch": false})
+    );
+    let edges: Vec<(&NodeId, &NodeId, StreamKind)> =
+        g.edges.iter().map(|e| (&e.from, &e.to, e.kind)).collect();
+    assert_eq!(
+        edges,
+        [
+            (&g.nodes[0].id, &g.nodes[1].id, StreamKind::Iq),
+            (&g.nodes[1].id, &g.nodes[2].id, StreamKind::Audio),
+        ]
+    );
+}
+
+/// An operator program row reading audio through an SSB demod expands to
+/// `channel → ssb_demod → external_decode`, its params exactly `SsbParams` (no squelch,
+/// `denoise` left at its default).
+#[test]
+fn an_audio_program_row_expands_to_channel_ssb_external() {
+    let dir = tempfile::tempdir().unwrap();
+    audio_demod_row(
+        dir.path(),
+        "audio_ssb",
+        serde_json::json!({
+            "kind": "ssb", "sideband": "usb",
+            "audio_rate_hz": 48000, "audio_bandwidth_hz": 2800
+        }),
+        5600,
+    );
+    let reg = ModeRegistry::load(&stages(), Some(dir.path()));
+    let m = reg.get("audio_ssb").expect("audio_ssb listed");
+    assert_eq!(m.state, ModeState::Ready, "{:?}", m.reason);
+    let tuning = Tuning {
+        center_hz: Hz(7_100_000),
+        bandwidth_hz: Hz(2800),
+    };
+    let g = template::expand(
+        &m.row,
+        &m.handlers[0],
+        None,
+        tuning,
+        48_000,
+        Default::default(),
+        None,
+        None,
+    )
+    .unwrap();
+    let kinds: Vec<&str> = g.nodes.iter().map(|n| n.kind.as_str()).collect();
+    assert_eq!(kinds, ["channel", "ssb_demod", "external_decode"]);
+    assert_eq!(
+        g.nodes[1].params,
+        serde_json::json!({
+            "sideband": "usb", "audio_rate_hz": 48000, "audio_bandwidth_hz": 2800
+        })
+    );
+    let edges: Vec<(&NodeId, &NodeId, StreamKind)> =
+        g.edges.iter().map(|e| (&e.from, &e.to, e.kind)).collect();
+    assert_eq!(
+        edges,
+        [
+            (&g.nodes[0].id, &g.nodes[1].id, StreamKind::Iq),
+            (&g.nodes[1].id, &g.nodes[2].id, StreamKind::Audio),
+        ]
+    );
+}
+
+/// An SSB demodulator's audio bandwidth is bounded (the `ssb_demod` stage's own bounds):
+/// 8000 Hz is refused at row validation, the error naming the number.
+#[test]
+fn an_audio_program_rows_ssb_audio_bandwidth_is_bounded() {
+    let dir = tempfile::tempdir().unwrap();
+    audio_demod_row(
+        dir.path(),
+        "audio_ssb",
+        serde_json::json!({
+            "kind": "ssb", "sideband": "usb",
+            "audio_rate_hz": 48000, "audio_bandwidth_hz": 8000
+        }),
+        5600,
+    );
+    let reg = ModeRegistry::load(&stages(), Some(dir.path()));
+    let m = reg.get("audio_ssb").expect("audio_ssb listed");
+    assert_ne!(m.state, ModeState::Ready, "8000 Hz is out of bounds");
+    let reason = m.reason.as_deref().expect("a reason");
+    assert!(reason.contains("8000"), "{reason}");
+}
+
+/// An SSB demodulator names its sideband: a row without one is refused at row
+/// validation, the error naming the missing field.
+#[test]
+fn an_audio_program_rows_ssb_needs_its_sideband() {
+    let dir = tempfile::tempdir().unwrap();
+    audio_demod_row(
+        dir.path(),
+        "audio_ssb",
+        serde_json::json!({
+            "kind": "ssb", "audio_rate_hz": 48000, "audio_bandwidth_hz": 2800
+        }),
+        5600,
+    );
+    let reg = ModeRegistry::load(&stages(), Some(dir.path()));
+    let m = reg.get("audio_ssb").expect("audio_ssb listed");
+    assert_ne!(m.state, ModeState::Ready, "a sideband is required");
+    let reason = m.reason.as_deref().expect("a reason");
+    assert!(reason.contains("sideband"), "{reason}");
+}
+
+/// `template::expand`'s `sideband` argument overrides the block's own in the `ssb_demod`
+/// node: a row whose block says `usb`, expanded with `Some(lsb)`, gives `lsb` in the node.
+#[test]
+fn an_expand_sideband_overrides_the_blocks_own() {
+    let dir = tempfile::tempdir().unwrap();
+    audio_demod_row(
+        dir.path(),
+        "audio_ssb",
+        serde_json::json!({
+            "kind": "ssb", "sideband": "usb",
+            "audio_rate_hz": 48000, "audio_bandwidth_hz": 2800
+        }),
+        5600,
+    );
+    let reg = ModeRegistry::load(&stages(), Some(dir.path()));
+    let m = reg.get("audio_ssb").expect("audio_ssb listed");
+    assert_eq!(m.state, ModeState::Ready, "{:?}", m.reason);
+    let tuning = Tuning {
+        center_hz: Hz(7_100_000),
+        bandwidth_hz: Hz(5600),
+    };
+    let g = template::expand(
+        &m.row,
+        &m.handlers[0],
+        None,
+        tuning,
+        48_000,
+        Default::default(),
+        None,
+        Some(Sideband::Lsb),
+    )
+    .unwrap();
+    let node = g.nodes.iter().find(|n| n.kind == "ssb_demod").unwrap();
+    assert_eq!(node.params["sideband"], "lsb");
+}
+
+/// An SSB row's band holds both sidebands: the job's centre is the suppressed carrier,
+/// so a row with a 3000 Hz band and a 2800 Hz audio bandwidth is refused, the error
+/// naming both numbers.
+#[test]
+fn an_audio_program_rows_ssb_band_holds_both_sidebands() {
+    let dir = tempfile::tempdir().unwrap();
+    audio_demod_row(
+        dir.path(),
+        "audio_ssb",
+        serde_json::json!({
+            "kind": "ssb", "sideband": "usb",
+            "audio_rate_hz": 48000, "audio_bandwidth_hz": 2800
+        }),
+        3000,
+    );
+    let reg = ModeRegistry::load(&stages(), Some(dir.path()));
+    let m = reg.get("audio_ssb").expect("audio_ssb listed");
+    assert_ne!(m.state, ModeState::Ready, "a 3000 Hz band is too narrow");
+    let reason = m.reason.as_deref().expect("a reason");
+    assert!(reason.contains("3000"), "{reason}");
+    assert!(reason.contains("5600"), "{reason}");
 }
 
 /// The RS41 row is an audio program row: `rs41mod` hears the NBFM demod's audio, its band
