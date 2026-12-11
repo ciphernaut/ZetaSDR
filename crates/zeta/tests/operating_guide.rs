@@ -265,7 +265,7 @@ fn capture_ops_are_in_the_guide() {
         "CLI: `zeta capture classify --capture",
         "CLI: `zeta capture delete --capture",
         "\"op\":\"capture_delete\"",
-        "CLI: `zeta capture decode --capture <id> --kind aprs_decode [--handler ID] [--packets]`",
+        "CLI: `zeta capture decode --capture <id> --kind aprs_decode [--handler ID] [--option NAME=VALUE]... [--packets]`",
         "\"op\":\"capture_decode\"",
         "allow.delete_captures",
         "GET /captures/<id>.sigmf-meta",

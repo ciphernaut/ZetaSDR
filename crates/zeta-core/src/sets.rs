@@ -13,6 +13,7 @@
 //! Its `members` are `job_start` and `plan_start` requests without `source`, `elastic`
 //! and `replace`; a `watch` member carries `params` for its `detect` node.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use schemars::JsonSchema;
@@ -127,6 +128,15 @@ fn radios_schema(g: &mut schemars::SchemaGenerator) -> schemars::Schema {
     schemars::json_schema!({"type": "object", "additionalProperties": radio})
 }
 
+/// Schema of a `job_start` member's `options`: `["object","null"]`, what the row's
+/// `decoder.options` declares, as `job_start` takes them; `null` (or absent) for none.
+fn member_options_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    schemars::json_schema!({
+        "type": ["object", "null"],
+        "description": "Options the row's `decoder.options` declares, as `job_start` takes them; the handler's defaults for the ones left out. `null` (or absent) for none."
+    })
+}
+
 /// One member of a set: a `job_start` or a `plan_start` without `source`, `elastic` and
 /// `replace`, on the role `radio`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -145,6 +155,18 @@ pub enum Member {
         #[serde(deserialize_with = "crate::modes::nullable")]
         #[schemars(required, schema_with = "crate::modes::nullable_enum::<Sideband>")]
         sideband: Option<Sideband>,
+        /// Options the row's `decoder.options` declares, as `job_start` takes them
+        /// (each an argument or a file body takes as `$opt.<name>`), the handler's
+        /// defaults for the ones left out; absent (or `null`) for none. Resolved at
+        /// the member's check: a job whose options differ is not this member's, and
+        /// the member's job runs the resolved values.
+        #[serde(
+            default,
+            deserialize_with = "crate::ops::nullable_options",
+            skip_serializing_if = "BTreeMap::is_empty"
+        )]
+        #[schemars(default, schema_with = "member_options_schema")]
+        options: BTreeMap<String, Value>,
         /// A `watch` member's params for its `detect` node; absent on any other kind.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         params: Option<Value>,

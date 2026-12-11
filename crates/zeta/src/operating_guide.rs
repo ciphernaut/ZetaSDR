@@ -394,6 +394,9 @@ fn hint(op: &str, field: &str) -> Option<&'static str> {
         "handler" if op == "capture_decode" => Some(
             "a handler id of the mode (`modes list`'s `handlers[].id`); `null` for the handler policy's choice",
         ),
+        "options" if op == "capture_decode" => Some(
+            "the row's or chosen handler's `options`, each with its default; the resolved values are part of the replay's identity",
+        ),
         "packets" if op == "capture_decode" => Some(
             "`true` writes the handler's packets to a capture file from the recording's first sample (it must output `packet`); `false` for none",
         ),
@@ -869,7 +872,7 @@ fn cli_form(op: &str, fields: &[(&str, &Value)], defs: &Value) -> String {
         return "zeta bits start --capture <id> [--modulation fsk|psk|ook] [--symbol-rate-baud N] [--order N] [--then-tail MAX_FRAMES,TIMEOUT_MS] [--keep]".into();
     }
     if op == "capture_decode" {
-        return "zeta capture decode --capture <id> --kind aprs_decode [--handler ID] [--packets]"
+        return "zeta capture decode --capture <id> --kind aprs_decode [--handler ID] [--option NAME=VALUE]... [--packets]"
             .into();
     }
     if op == "origin_lookup" {

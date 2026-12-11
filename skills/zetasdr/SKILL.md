@@ -1456,16 +1456,18 @@ These are refused, with nothing started:
 - a handler that is not ready, or lacks packets when asked, is refused as by `job_start`: `<mode>: handler <id> is unavailable: <reason>`, `<mode>: handler <id> outputs no packet`, `no_handler`;
 - a mode the recording cannot hold is refused by its expansion. That is `out_of_range` on `bandwidth_hz`, for a band narrower than the mode's handler needs, or wider than its channel rate.
 - a mode whose band meets none of its `band.range_hz` is `<kind> works <lo>–<hi>[, …] MHz; the recording is <lo>–<hi> MHz`. A recording cannot be moved.
-- a replay of the same recording (any capture of its set), mode and handler while one runs is a `duplicate`. It names the capture asked for: `capture <id> is already replaying as <kind> via <handler>: job <job>`.
+- an option the row's `decoder.options` does not declare, or a value it does not take, is refused as `job_start` refuses both;
+- a replay of the same recording (any capture of its set), mode, handler and resolved options (decision 14) while one runs is a `duplicate`. It names the capture asked for: `capture <id> is already replaying as <kind> via <handler>: job <job>`. One that differs only in an option's value runs beside the first.
 
 - capture: string; an id from `capture list`: its whole set is replayed, from the first capture
 - kind: string; a mode row's id (`modes list`), not a built-in job kind
 - handler: string or null; a handler id of the mode (`modes list`'s `handlers[].id`); `null` for the handler policy's choice
+- options: object or null; the row's or chosen handler's `options`, each with its default; the resolved values are part of the replay's identity
 - packets: boolean; `true` writes the handler's packets to a capture file from the recording's first sample (it must output `packet`); `false` for none
 
-JSON: `{"op":"capture_decode","capture":"<id>","kind":"aprs_decode","handler":null,"packets":false}`
+JSON: `{"op":"capture_decode","capture":"<id>","kind":"aprs_decode","handler":null,"options":null,"packets":false}`
 
-CLI: `zeta capture decode --capture <id> --kind aprs_decode [--handler ID] [--packets]`
+CLI: `zeta capture decode --capture <id> --kind aprs_decode [--handler ID] [--option NAME=VALUE]... [--packets]`
 
 ### knowledge_lookup
 

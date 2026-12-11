@@ -407,9 +407,10 @@ pub enum Op {
         ///   nothing)`).
         /// - `handler` must be named: `beside needs a handler: one of <the ready handlers
         ///   the group does not run>`, or `none is free`.
-        /// - A handler a running member of the group already runs is a `duplicate` naming
-        ///   that member (`handler <h> already runs beside job <id> as job <member>`). So
-        ///   is one a job outside the group runs on the band.
+        /// - A handler a running member of the group already runs, with the start's
+        ///   resolved options, is a `duplicate` naming that member (`handler <h> already
+        ///   runs beside job <id> as job <member>`). Another option value is a second
+        ///   sibling. So is one a job outside the group runs on the band.
         ///
         /// An unknown job is `unknown`, and one that is not running is `job <id> is
         /// <state>`. These are `job <id> cannot be sent from: <why>`: an attached job, one
@@ -1232,9 +1233,12 @@ pub enum Op {
     ///   needs, or wider than its channel rate.
     /// - a mode whose band meets none of its `band.range_hz` is `<kind> works <lo>–<hi>[,
     ///   …] MHz; the recording is <lo>–<hi> MHz`. A recording cannot be moved.
-    /// - a replay of the same recording (any capture of its set), mode and handler while
-    ///   one runs is a `duplicate`. It names the capture asked for: `capture <id> is
-    ///   already replaying as <kind> via <handler>: job <job>`.
+    /// - an option the row's `decoder.options` does not declare, or a value it does not
+    ///   take, is refused as `job_start` refuses both;
+    /// - a replay of the same recording (any capture of its set), mode, handler and
+    ///   resolved options (decision 14) while one runs is a `duplicate`. It names the
+    ///   capture asked for: `capture <id> is already replaying as <kind> via <handler>:
+    ///   job <job>`. One that differs only in an option's value runs beside the first.
     #[schemars(transform = require_packets)]
     CaptureDecode {
         /// Any capture of the set, an id from `capture_list`.
@@ -1251,6 +1255,18 @@ pub enum Op {
         /// block, and a `packets` job is attached to it in that lead, under the same call.
         #[serde(default)]
         packets: bool,
+        /// Options a program row's `decoder.options` declares, set for the replay (each
+        /// an argument or a file body takes as `$opt.<name>`), the handler's defaults
+        /// for the ones left out. Resolved against the handler the replay runs and part
+        /// of its identity. `{}` or `null` (or left out) for none; a handler that
+        /// declares none is refused one.
+        #[serde(
+            default,
+            deserialize_with = "nullable_options",
+            skip_serializing_if = "BTreeMap::is_empty"
+        )]
+        #[schemars(required, schema_with = "nullable_options_schema")]
+        options: BTreeMap<String, serde_json::Value>,
     },
     /// Band-plan allocations in `region` and known signatures overlapping the
     /// band, from every registered knowledge provider.
@@ -1880,7 +1896,7 @@ fn nullable_audio_policy_schema(_: &mut schemars::SchemaGenerator) -> schemars::
 
 /// Deserialize `job_start`'s `options` (see [`nullable_u64`]): a `null` reads as the
 /// empty map, the same as a field left out.
-fn nullable_options<'de, D: serde::Deserializer<'de>>(
+pub(crate) fn nullable_options<'de, D: serde::Deserializer<'de>>(
     d: D,
 ) -> Result<BTreeMap<String, serde_json::Value>, D::Error> {
     <Option<BTreeMap<String, serde_json::Value>>>::deserialize(d).map(|o| o.unwrap_or_default())
@@ -2272,21 +2288,24 @@ fn require_attach_stream(schema: &mut schemars::Schema) {
     }
 }
 
-/// `capture_decode` requires its `packets`, after `handler`, and shows no default for
-/// it; it still defaults to `false` when a request leaves it out.
+/// `capture_decode` requires its `packets` and `options`, after `handler`, and shows
+/// no default for them; they still default to `false` and `null` when a request
+/// leaves them out.
 fn require_packets(schema: &mut schemars::Schema) {
-    if let Some(serde_json::Value::Array(req)) = schema.get_mut("required") {
-        req.retain(|f| f != "packets");
-        let at = req
-            .iter()
-            .position(|f| f == "handler")
-            .map_or(req.len(), |i| i + 1);
-        req.insert(at, "packets".into());
-    }
-    if let Some(serde_json::Value::Object(props)) = schema.get_mut("properties")
-        && let Some(serde_json::Value::Object(p)) = props.get_mut("packets")
-    {
-        p.remove("default");
+    for f in ["packets", "options"] {
+        if let Some(serde_json::Value::Array(req)) = schema.get_mut("required") {
+            req.retain(|r| r != f);
+            let at = req
+                .iter()
+                .position(|r| r == "handler")
+                .map_or(req.len(), |i| i + 1);
+            req.insert(at, f.into());
+        }
+        if let Some(serde_json::Value::Object(props)) = schema.get_mut("properties")
+            && let Some(serde_json::Value::Object(p)) = props.get_mut(f)
+        {
+            p.remove("default");
+        }
     }
 }
 
@@ -6179,16 +6198,25 @@ struct Beside {
     group: JobId,
     /// The job is in no group yet: once the sibling runs, its `group` is written.
     new_group: bool,
-    /// The running members and the handler each runs (the named job alone when it has
-    /// no group yet), oldest first.
-    members: Vec<(JobId, String)>,
+    /// The running members, the handler each runs and the options it resolved (the
+    /// named job alone when it has no group yet), oldest first.
+    members: Vec<(JobId, String, BTreeMap<String, serde_json::Value>)>,
 }
 
 impl Beside {
-    /// The refusal of a start of `handler` that a running member already runs.
-    fn repeat(&self, handler: Option<&str>) -> Option<OpError> {
+    /// The refusal of a start of `handler` with `options` that a running member
+    /// already runs: the same handler and the same resolved options (decision 14),
+    /// so a start that differs only in an option's value is a second sibling.
+    fn repeat(
+        &self,
+        handler: Option<&str>,
+        options: &BTreeMap<String, serde_json::Value>,
+    ) -> Option<OpError> {
         let h = handler?;
-        let (member, _) = self.members.iter().find(|(_, runs)| runs == h)?;
+        let (member, _, _) = self
+            .members
+            .iter()
+            .find(|(_, runs, resolved)| runs == h && resolved == options)?;
         Some(OpError::Duplicate {
             job: member.clone(),
             message: format!(
@@ -6205,7 +6233,9 @@ impl Beside {
 /// elastic and no replay (a recording's decode is no one's sibling; refused before the
 /// source is looked up, as a replay's is `node`); `replace` is empty; the band is the
 /// job's record's (`tuning`), the first field that differs named; a `handler` is named
-/// (else the ready ones the group does not run are listed). A handler the group runs is refused by [`Beside::repeat`], before
+/// (else the ready ones the group does not run are listed). A handler a running member
+/// of the group already runs, with the same resolved options, is refused by
+/// [`Beside::repeat`], with another option value a second sibling, before
 /// the ordinary duplicate check.
 fn check_beside(
     node: &Node,
@@ -6292,21 +6322,19 @@ fn check_beside(
     // A record with no handler runs the row's own, as the duplicate rule reads it.
     let own = mode.own_handler();
     let runs = |r: &JobRecord| r.handler.clone().unwrap_or_else(|| own.clone());
+    let member = |r: &JobRecord| (r.id.clone(), runs(r), r.options.clone());
     let (group, members) = match &rec.group {
         Some(g) => (
             g.clone(),
-            node.group_members(g)
-                .iter()
-                .map(|r| (r.id.clone(), runs(r)))
-                .collect(),
+            node.group_members(g).iter().map(member).collect(),
         ),
-        None => (rec.id.clone(), vec![(rec.id.clone(), runs(rec))]),
+        None => (rec.id.clone(), vec![member(rec)]),
     };
     if ask.handler.is_none() {
         let free: Vec<&str> = mode
             .handlers
             .iter()
-            .filter(|h| h.state == ModeState::Ready && !members.iter().any(|(_, r)| r == &h.id))
+            .filter(|h| h.state == ModeState::Ready && !members.iter().any(|(_, r, _)| r == &h.id))
             .map(|h| h.id.as_str())
             .collect();
         return Err(other(match free.is_empty() {
@@ -7154,11 +7182,12 @@ pub(crate) async fn apply(node: &Node, op: Op, transport: &str) -> Result<OpResu
                     return Err(e);
                 }
             };
-            // Then the job and the band beside it, and a handler its group runs; the
-            // ordinary duplicate check below still names a job outside the group.
+            // Then the job and the band beside it, and a handler its group runs with
+            // the start's resolved options; the ordinary duplicate check below still
+            // names a job outside the group.
             let sibling = match beside.as_ref().map(|b| {
                 check_beside(node, b, &ask, &modes)
-                    .and_then(|s| s.repeat(resolved.as_deref()).map_or(Ok(s), Err))
+                    .and_then(|s| s.repeat(resolved.as_deref(), &options).map_or(Ok(s), Err))
             }) {
                 Some(Err(e)) => {
                     drop(guard);
@@ -7552,8 +7581,9 @@ pub(crate) async fn apply(node: &Node, op: Op, transport: &str) -> Result<OpResu
             kind,
             handler,
             packets,
+            options,
         } => node
-            .capture_decode(&capture, &kind, handler.as_deref(), packets)
+            .capture_decode(&capture, &kind, handler.as_deref(), packets, &options)
             .await
             .map(OpResult::Job)
             .map_err(|e| node_error(node, e)),
@@ -8729,6 +8759,9 @@ enum SetMemberStart {
         /// in: carried, never resolved again, so the map the duplicate check compared
         /// is the one the job's graph and record get.
         options: BTreeMap<String, serde_json::Value>,
+        /// The member named an option itself, rather than running the handler's
+        /// defaults: the record's `options_given`.
+        options_given: bool,
     },
     Plan {
         pc: PlanChannels,
@@ -8914,7 +8947,8 @@ fn gate_of<'g>(
 /// a start naming none gets it. `handler` and `options` are the member's check's
 /// resolution, carried to the launch: the map the set's duplicate check compared is
 /// the one the job's graph and record get, and the handler the check named is the one
-/// the expansion runs, whatever a reload or a policy change does in between.
+/// the expansion runs, whatever a reload or a policy change does in between. The
+/// member's own `options_given` says whether it named an option itself.
 #[allow(clippy::too_many_arguments)]
 async fn start_set_job(
     node: &Node,
@@ -8922,6 +8956,7 @@ async fn start_set_job(
     kind: &JobKind,
     handler: Option<&str>,
     options: &BTreeMap<String, serde_json::Value>,
+    options_given: bool,
     tuning: Tuning,
     start_params: (Option<Hz>, Option<Sideband>, Option<AudioPolicy>),
     speech_level: Option<Levelling>,
@@ -8952,8 +8987,9 @@ async fn start_set_job(
             n.params = p.clone();
         }
     }
-    // A set's member start names no option: the handler's defaults, the same map the
-    // set's duplicate check compared, given to the job's graph and record.
+    // The member's resolved options, the same map the set's duplicate check compared,
+    // given to the job's graph and record, `options_given` saying whether the member
+    // named an option itself.
     let (r, after) = node
         .job_start_gated(
             kind.name(),
@@ -8965,11 +9001,10 @@ async fn start_set_job(
             StartOpts {
                 audio_policy: start_params.2,
                 speech_level,
-                // A set's member start names no option: the handler's defaults, the
-                // same map the set's duplicate check compared (the graph carries them).
                 handler: StartHandler {
                     handler: handler.map(String::from),
                     options: options.clone(),
+                    options_given,
                     ..StartHandler::default()
                 },
             },
@@ -9095,6 +9130,7 @@ async fn set_start(
                 bandwidth_hz,
                 deviation_hz,
                 sideband,
+                options,
                 params,
                 audio_policy,
                 speech_level,
@@ -9118,8 +9154,17 @@ async fn set_start(
                     // options once here: the duplicate check below and the launch
                     // carry both, so the map the one compares is the map the other
                     // runs, whatever a modes reload or a policy change does between.
+                    // A member that names an option resolves it as `job_start` does,
+                    // the named value checked against the handler's declaration.
                     let handler = node.plain_handler(kind, &modes).ok().flatten();
-                    let options = default_options(kind, handler.as_deref(), &modes);
+                    let options_given = !options.is_empty();
+                    let options = match check_options(kind, handler.as_deref(), &modes, options) {
+                        Ok(o) => o,
+                        Err(error) => {
+                            refused.push(refuse(error));
+                            continue;
+                        }
+                    };
                     SetMemberStart::Job {
                         kind: kind.clone(),
                         tuning: Tuning {
@@ -9137,6 +9182,7 @@ async fn set_start(
                         ),
                         handler,
                         options,
+                        options_given,
                     }
                 }
                 Err(error) => {
@@ -9584,6 +9630,7 @@ async fn set_start(
                     speech_level,
                     handler,
                     options,
+                    options_given,
                 } if c.existing_job.is_none() => {
                     let (r, after_start) = start_set_job(
                         node,
@@ -9591,6 +9638,7 @@ async fn set_start(
                         kind,
                         handler.as_deref(),
                         options,
+                        *options_given,
                         *tuning,
                         (*deviation, *sideband, *audio_policy),
                         *speech_level,

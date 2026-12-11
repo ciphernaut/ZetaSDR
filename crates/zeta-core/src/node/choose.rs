@@ -40,7 +40,7 @@
 //! ends `stopped`, a `cannot_tell` included: a source with no ring answers
 //! `cannot_tell`, its reason that the source is not capturing.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::time::Duration;
@@ -1569,8 +1569,16 @@ fn replay_task(
     let (node, slice, row) = (Node::handle(inner), slice.to_string(), row.to_string());
     let owner = Some(owner.clone());
     tokio::spawn(async move {
-        node.capture_decode_owned(&slice, &row, None, false, owner, Some(band))
-            .await
+        node.capture_decode_owned(
+            &slice,
+            &row,
+            None,
+            false,
+            owner,
+            Some(band),
+            &BTreeMap::new(),
+        )
+        .await
     })
 }
 

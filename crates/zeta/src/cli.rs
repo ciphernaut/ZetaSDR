@@ -697,6 +697,11 @@ pub enum CaptureCmd {
         /// handler must give packets)
         #[arg(long)]
         packets: bool,
+        /// A mode only: an option the replayed row's `decoder.options` declares, as
+        /// `--option name=value` (a number for a range option, one of its words
+        /// otherwise); repeatable; absent = each option's default
+        #[arg(long = "option", value_name = "NAME=VALUE")]
+        option: Vec<OptionArg>,
     },
 }
 
@@ -2524,11 +2529,13 @@ impl Command {
                 kind,
                 handler,
                 packets,
+                option,
             }) => Op::CaptureDecode {
                 capture,
                 kind,
                 handler,
                 packets,
+                options: option.into_iter().map(|o| (o.name, o.value)).collect(),
             },
             Command::Packets(PacketsCmd::List) => Op::PacketsList {},
             Command::Packets(PacketsCmd::Delete { capture }) => Op::PacketsDelete { capture },
@@ -3260,6 +3267,7 @@ mod cli_capture_decode_tests {
                 kind,
                 handler,
                 packets,
+                ..
             }) => {
                 assert_eq!(capture, "C");
                 assert_eq!(kind, "aprs_decode");
@@ -3279,16 +3287,27 @@ mod cli_capture_decode_tests {
             "adsb_decode",
             "--handler",
             "dump1090",
+            "--option",
+            "gain=high",
             "--packets",
         ])
         .into_op()
         .unwrap()
         {
             Some(Op::CaptureDecode {
-                handler, packets, ..
+                handler,
+                packets,
+                options,
+                ..
             }) => {
                 assert_eq!(handler.as_deref(), Some("dump1090"));
                 assert!(packets);
+                assert_eq!(
+                    options,
+                    [("gain".to_string(), serde_json::json!("high"))]
+                        .into_iter()
+                        .collect()
+                );
             }
             other => panic!("{other:?}"),
         }

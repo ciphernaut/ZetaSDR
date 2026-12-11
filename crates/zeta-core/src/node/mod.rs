@@ -3810,8 +3810,9 @@ impl Node {
         kind: &str,
         handler: Option<&str>,
         packets: bool,
+        options: &BTreeMap<String, serde_json::Value>,
     ) -> Result<JobId, NodeError> {
-        self.capture_decode_owned(capture, kind, handler, packets, None, None)
+        self.capture_decode_owned(capture, kind, handler, packets, None, None, options)
             .await
     }
 
@@ -3819,6 +3820,7 @@ impl Node {
     /// trial), so the replay is the owner's to stop and goes once it ends; and with
     /// `band`, the row expanded at that band (a trial's row at its own band) instead of
     /// the first capture's. A band reaching past the first capture's is refused.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn capture_decode_owned(
         &self,
         capture: &str,
@@ -3827,6 +3829,7 @@ impl Node {
         packets: bool,
         owner: Option<JobId>,
         band: Option<Tuning>,
+        options: &BTreeMap<String, serde_json::Value>,
     ) -> Result<JobId, NodeError> {
         let set = capture_set(&self.bursts(), capture)?;
         let (first, last) = (&set[0], &set[set.len() - 1]);
@@ -3855,6 +3858,13 @@ impl Node {
         };
         let resolved = k
             .start_handler(handler, &needs, &modes, &self.handler_policy())
+            .map_err(NodeError::Expand)?;
+        // The replay's options, resolved against the handler it runs before anything
+        // starts (a `choose` trial or the CLI passes none, taking the handler's
+        // defaults): the map is part of the replay's identity below, and the values
+        // the graph and the record carry.
+        let options_given = !options.is_empty();
+        let options = crate::ops::check_options(&k, resolved.as_deref(), &modes, options)
             .map_err(NodeError::Expand)?;
         let recorded = Tuning {
             center_hz: first.center_hz,
@@ -3890,6 +3900,9 @@ impl Node {
                 &modes,
             )
             .map_err(NodeError::Expand)?;
+        // The resolved options run the row's program, as a `job_start`'s do; the
+        // launch re-checks the node's map against the row as the one choke point.
+        crate::ops::inject_options(&mut graph, &options);
         // A recording cannot be moved: one whose band meets none of the row's ranges is
         // refused (after the width, as the page's Send to says them), worded as its title.
         if let Ok(Some(mode)) = k.loaded_mode(&modes)
@@ -3958,6 +3971,7 @@ impl Node {
                 && r.context["replay"]["captures"] == same_set
                 && r.kind == kind
                 && r.handler == resolved
+                && r.options == options
         });
         if let Some(r) = running {
             return Err(NodeError::Expand(OpError::Duplicate {
@@ -3981,6 +3995,8 @@ impl Node {
             handler: resolved,
             handler_named: handler.is_some(),
             needs,
+            options,
+            options_given,
             replay: Some(capture.to_string()),
             owner,
             ..running_record(
@@ -4649,8 +4665,16 @@ impl Node {
         kind: &str,
         band: Tuning,
     ) -> Result<JobId, NodeError> {
-        self.capture_decode_owned(capture, kind, None, false, None, Some(band))
-            .await
+        self.capture_decode_owned(
+            capture,
+            kind,
+            None,
+            false,
+            None,
+            Some(band),
+            &BTreeMap::new(),
+        )
+        .await
     }
 
     /// [`Node::cutter`], for tests of what the node was given.

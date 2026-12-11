@@ -1819,6 +1819,7 @@ async fn nothing_starts_a_row_with_no_decoder_and_no_handler() {
                 kind: h::NODEC.into(),
                 handler: None,
                 packets,
+                options: std::collections::BTreeMap::new(),
             })
             .await;
         assert_eq!(r, nodec_refusal(reason), "packets {packets}");
@@ -1901,6 +1902,27 @@ async fn options_set_node(dir: &Path, row: serde_json::Value) -> Node {
               {{"id": "m", "radio": "r", "op": "job_start", "kind": "{OPT_MODE}",
                 "center_hz": 100000000, "bandwidth_hz": 12500, "deviation_hz": null,
                 "sideband": null}}]}}"#
+    );
+    std::fs::write(sets.join("opts.json"), set).unwrap();
+    options_node_over(dir, row, Some(sets)).await
+}
+
+/// [`options_set_node`] over [`options_node`]: the one-member set `opts` over
+/// [`OPT_MODE`], its member naming `options` of the row (`null` for none, running the
+/// handler's own defaults).
+async fn options_set_node_of(
+    dir: &Path,
+    row: serde_json::Value,
+    options: serde_json::Value,
+) -> Node {
+    let sets = dir.join("sets");
+    std::fs::create_dir_all(&sets).unwrap();
+    let set = format!(
+        r#"{{"id": "opts", "name": "opts", "notes": "", "radios": {{"r": {{"note": "opts"}}}},
+            "members": [
+              {{"id": "m", "radio": "r", "op": "job_start", "kind": "{OPT_MODE}",
+                "center_hz": 100000000, "bandwidth_hz": 12500, "deviation_hz": null,
+                "sideband": null, "options": {options}}}]}}"#
     );
     std::fs::write(sets.join("opts.json"), set).unwrap();
     options_node_over(dir, row, Some(sets)).await
@@ -3018,4 +3040,231 @@ async fn a_plan_and_a_set_launch_run_the_options_map_their_checks_resolved() {
             let _ = node.job_stop(id).await;
         }
     }
+}
+
+// Plan 56, task 7a: options in a live start — a sibling, a replay and a set member.
+
+/// A `job_start` of [`OPT_MODE`] sent from `beside`, naming the row's own handler
+/// (`fake_lines`) with `options`, at the band the options tests use.
+fn options_beside(beside: &JobId, options: serde_json::Value) -> Op {
+    serde_json::from_value(serde_json::json!({
+        "op": "job_start", "kind": OPT_MODE, "source": "file0",
+        "center_hz": 100_000_000, "bandwidth_hz": 12_500,
+        "deviation_hz": null, "sideband": null, "elastic": false, "replace": [],
+        "handler": "fake_lines", "options": options, "beside": beside.0,
+    }))
+    .expect("a job_start op")
+}
+
+/// A sibling sent from a running job of the options row with an option of its own
+/// runs with it: the program's arguments are substituted from the start's resolved
+/// options, and the job's record keeps them and `options_given`.
+#[tokio::test]
+async fn a_sibling_sent_with_an_option_runs_with_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let node = options_node(dir.path(), options_row("mid", 5)).await;
+    let first = started(node.apply(options_op(serde_json::json!({}))).await);
+    until_running(&node, &[&first]).await;
+    let sibling = started(
+        node.apply(options_beside(&first, serde_json::json!({"gain": "high"})))
+            .await,
+    );
+    until_running(&node, &[&first, &sibling]).await;
+    assert_eq!(
+        options_event(&node, &sibling, Duration::from_secs(10)).await,
+        "--gain high --limit 5"
+    );
+    let rec = listed(&node, &sibling);
+    assert_eq!(
+        rec.options,
+        std::collections::BTreeMap::from([
+            ("gain".to_string(), serde_json::json!("high")),
+            ("limit".to_string(), serde_json::json!(5)),
+        ]),
+        "{rec:?}"
+    );
+    assert!(rec.options_given, "{rec:?}");
+    // The two share the group, as a sibling without options does.
+    assert_eq!(listed(&node, &first).group, Some(first.clone()));
+    assert_eq!(rec.group, Some(first.clone()));
+    let _ = node.job_stop(&first).await;
+    let _ = node.job_stop(&sibling).await;
+}
+
+/// The same sibling start twice is a duplicate naming the member that already runs
+/// it; a start that differs only in the option value is a second sibling, running
+/// beside the first with its own arguments.
+#[tokio::test]
+async fn the_same_sibling_start_twice_is_a_duplicate_and_another_option_value_is_not() {
+    let dir = tempfile::tempdir().unwrap();
+    let node = options_node(dir.path(), options_row("mid", 5)).await;
+    let first = started(node.apply(options_op(serde_json::json!({}))).await);
+    until_running(&node, &[&first]).await;
+    let sibling = started(
+        node.apply(options_beside(&first, serde_json::json!({"gain": "high"})))
+            .await,
+    );
+    until_running(&node, &[&sibling]).await;
+    assert_eq!(
+        node.apply(options_beside(&first, serde_json::json!({"gain": "high"}),))
+            .await,
+        Err(OpError::Duplicate {
+            message: format!(
+                "handler fake_lines already runs beside job {} as job {}",
+                first.0, sibling.0
+            ),
+            job: sibling.clone(),
+        }),
+        "the same start twice"
+    );
+    // A start that differs only in the option value is a second job: the lease
+    // decides whether both fit, and here both do.
+    let second = started(
+        node.apply(options_beside(&first, serde_json::json!({"gain": "low"})))
+            .await,
+    );
+    until_running(&node, &[&first, &sibling, &second]).await;
+    assert_eq!(
+        options_event(&node, &second, Duration::from_secs(10)).await,
+        "--gain low --limit 5"
+    );
+    for id in [&first, &sibling, &second] {
+        assert_eq!(listed(&node, id).group, Some(first.clone()), "{id:?}");
+    }
+    let _ = node.job_stop(&first).await;
+    let _ = node.job_stop(&sibling).await;
+    let _ = node.job_stop(&second).await;
+}
+
+/// A sibling whose option the row does not take is refused before anything starts:
+/// no sibling job is left behind (the job sent from is still the only one).
+#[tokio::test]
+async fn a_bad_option_on_a_sibling_is_refused_before_anything_starts() {
+    let dir = tempfile::tempdir().unwrap();
+    let node = options_node(dir.path(), options_row("mid", 5)).await;
+    let first = started(node.apply(options_op(serde_json::json!({}))).await);
+    until_running(&node, &[&first]).await;
+    assert_eq!(
+        node.apply(options_beside(&first, serde_json::json!({"nope": "low"})))
+            .await,
+        Err(OpError::Unknown {
+            field: "options.nope".into(),
+            value: "nope".into(),
+            known: vec!["gain".into(), "limit".into()],
+        }),
+        "an option the row does not declare"
+    );
+    assert_eq!(
+        node.apply(options_beside(&first, serde_json::json!({"gain": "huge"})))
+            .await,
+        Err(OpError::Other {
+            message: format!("{OPT_MODE} option gain takes low, mid, high (\"huge\" given)"),
+        }),
+        "a value the option does not take"
+    );
+    // Nothing started: the job sent from is the only one, in no group.
+    let jobs = node.job_list();
+    assert_eq!(jobs.len(), 1, "{jobs:?}");
+    assert_eq!(jobs[0].id, first, "{jobs:?}");
+    assert_eq!(jobs[0].group, None, "{jobs:?}");
+    let _ = node.job_stop(&first).await;
+}
+
+/// A set's member may name options of its row: the member's job runs with the
+/// resolved values (`options_given` set, the program's arguments substituted), and
+/// the same set started again names the member existing rather than starting beside
+/// it.
+#[tokio::test]
+async fn a_set_member_with_options_starts_with_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let node = options_set_node_of(
+        dir.path(),
+        options_row("mid", 5),
+        serde_json::json!({"gain": "low"}),
+    )
+    .await;
+    let op = serde_json::from_value::<Op>(serde_json::json!({
+        "op": "set_start", "set": "opts",
+        "radios": {"r": "file0"}, "members": null, "replace": [], "prefer": []
+    }))
+    .expect("a set_start op");
+    let Ok(OpResult::SetStart { started, .. }) = node.apply(op.clone()).await else {
+        panic!("the first set")
+    };
+    let ids: Vec<JobId> = started.iter().map(|s| s.job.clone()).collect();
+    let refs: Vec<&JobId> = ids.iter().collect();
+    until_running(&node, &refs).await;
+    for id in &ids {
+        assert_eq!(
+            options_event(&node, id, Duration::from_secs(10)).await,
+            "--gain low --limit 5",
+            "{id:?}"
+        );
+        let rec = listed(&node, id);
+        assert_eq!(
+            rec.options,
+            std::collections::BTreeMap::from([
+                ("gain".to_string(), serde_json::json!("low")),
+                ("limit".to_string(), serde_json::json!(5)),
+            ]),
+            "{rec:?}"
+        );
+        assert!(rec.options_given, "{rec:?}");
+    }
+    // The same set again: the member with its options is the one already running.
+    match node.apply(op).await {
+        Ok(OpResult::SetStart {
+            started,
+            existing,
+            refused,
+            ..
+        }) => {
+            assert!(started.is_empty(), "{started:?}");
+            assert_eq!(existing.len(), 1, "{existing:?}");
+            assert!(refused.is_empty(), "{refused:?}");
+        }
+        r => panic!("the second set: {r:?}"),
+    }
+    for id in &ids {
+        let _ = node.job_stop(id).await;
+    }
+}
+
+/// A set member naming an option its row does not take is refused before anything
+/// starts: the member is refused, nothing of the set is started and no lease is
+/// held.
+#[tokio::test]
+async fn a_bad_option_on_a_set_member_is_refused_before_anything_starts() {
+    let dir = tempfile::tempdir().unwrap();
+    let node = options_set_node_of(
+        dir.path(),
+        options_row("mid", 5),
+        serde_json::json!({"gain": "huge"}),
+    )
+    .await;
+    let op = serde_json::from_value::<Op>(serde_json::json!({
+        "op": "set_start", "set": "opts",
+        "radios": {"r": "file0"}, "members": null, "replace": [], "prefer": []
+    }))
+    .expect("a set_start op");
+    let OpResult::SetStart {
+        started, refused, ..
+    } = node.apply(op).await.expect("the set starts")
+    else {
+        panic!("a set_start")
+    };
+    assert!(started.is_empty(), "{started:?}");
+    assert_eq!(refused.len(), 1, "{refused:?}");
+    assert_eq!(refused[0].member, "m", "{refused:?}");
+    assert_eq!(
+        refused[0].error.to_string(),
+        format!("{OPT_MODE} option gain takes low, mid, high (\"huge\" given)"),
+        "{refused:?}"
+    );
+    // Nothing started: no job, no lease.
+    assert!(node.job_list().is_empty(), "{:?}", node.job_list());
+    common::until("no lease held", Duration::from_secs(2), || {
+        node.lease_holders(&SourceId("file0".into())).is_empty()
+    })
+    .await;
 }

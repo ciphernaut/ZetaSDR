@@ -50,6 +50,9 @@ A `job_start` member:
   `identify` and `choose` cannot be set members.
 - `center_hz`, `bandwidth_hz`: the band, in hertz.
 - `deviation_hz`, `sideband`: as `job_start` takes them; `null` for the kind's default.
+- `options` (optional): the row's `decoder.options`, as `job_start` takes them. The member
+  starts with them; a job already running them is the member's job (`existing`), and one
+  running other values is not. Absent, each option takes its default.
 - `params` (optional): a `watch` member's params for its `detect` node (`modes`, `persist_ms`,
   `hold_ms` and the rest). No other kind takes it, and it must not carry `prefer`.
 - `audio_policy` (optional): for a kind with several voices (`dmr_decode`), what the main audio

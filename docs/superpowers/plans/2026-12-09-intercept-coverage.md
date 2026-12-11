@@ -281,8 +281,8 @@ Proof: (a). Identity is decision 14.
 - `beside` and `capture_decode` take `options`, resolved against their own handler and part of their identity: a `beside` start matches a running member of the group with the same handler and the same resolved options; a replay matches the same capture set, mode, handler and resolved options.
 - A set's `job_start` member takes `options`.
 
-- [ ] **Step 1:** Failing tests: a sibling started `beside` with an option runs with it; the same `beside` start twice is a duplicate, with another option value it is a second sibling; a replay with an option, twice, is a duplicate, and with another value is not; a set member with `options` starts with them; a bad option on each of the three is refused before anything starts.
-- [ ] **Step 2:** Implement; run; expect PASS. Commit (`Modes: options on a sibling, a replay and a set member`).
+- [x] **Step 1:** Failing tests: a sibling started `beside` with an option runs with it; the same `beside` start twice is a duplicate, with another option value it is a second sibling; a replay with an option, twice, is a duplicate, and with another value is not; a set member with `options` starts with them; a bad option on each of the three is refused before anything starts.
+- [x] **Step 2:** Implement; run; expect PASS. Commit (`Modes: options on a sibling, a replay and a set member`).
 
 ### Task 7b: Options through a relaunch
 

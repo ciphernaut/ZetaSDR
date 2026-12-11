@@ -142,6 +142,7 @@ async fn decode(
         kind: kind.into(),
         handler: handler.map(String::from),
         packets,
+        options: std::collections::BTreeMap::new(),
     })
     .await
 }
@@ -1372,4 +1373,202 @@ async fn a_capture_decode_with_a_band_outside_the_recording_is_refused() {
     assert_eq!(channel["center_hz"], inside.center_hz.0, "{channel}");
     assert_eq!(channel["bandwidth_hz"], inside.bandwidth_hz.0, "{channel}");
     until_stopped(&node, &id, Duration::from_secs(20)).await;
+}
+
+// Plan 56, task 7a: a replay takes the options of the row it replays, resolved
+// against its own handler and part of its identity.
+
+/// The options row's id (`opts_decode`), a program row of the plan 56 tests whose own
+/// handler declares `gain` and `limit` and runs `fake_lines` on stdout.
+const OPT_MODE: &str = "opts_decode";
+
+/// A node on `dir` whose modes directory holds the options row, its program run by
+/// the real `external_decode` (`fake_lines` printing its own arguments as events).
+async fn options_node(dir: &Path) -> Node {
+    let modes = dir.join("modes");
+    std::fs::create_dir_all(&modes).unwrap();
+    let row = serde_json::json!({
+        "id": OPT_MODE,
+        "name": "opts_decode options row",
+        "family": "general",
+        "band": {"bandwidth_hz": 12_500, "centers_hz": [], "min_hz": null},
+        "modulation": [],
+        "label": "OPTS",
+        "protocol": "opts",
+        "decoder": {
+            "kind": "program",
+            "programs": [
+                Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("../zeta-ext/tests/fake_lines")
+                    .display()
+                    .to_string()
+            ],
+            "input": {"stream": "iq", "format": "cs16", "rate_hz": 48_000, "via": "stdin"},
+            "output": {"via": "stdout", "port": null, "parser": "json_lines"},
+            "args": ["--gain", "$opt.gain", "--limit", "$opt.limit"],
+            "options": {
+                "gain": {"default": "mid", "values": ["low", "mid", "high"]},
+                "limit": {"default": 5, "min": 1, "max": 10}
+            },
+            "install": {"debian": "fake-dec", "url": "https://example.org/fake-dec"}
+        },
+        "event": {"schema": {"type": "object", "properties": {}}, "summary": "line"},
+        "identify": {"proof": "event", "min_events": 1, "dwell_ms": 1000, "min_span_ms": 1000,
+            "quick": null},
+        "catalogue": []
+    });
+    std::fs::write(modes.join(format!("{OPT_MODE}.json")), row.to_string()).unwrap();
+    let handle = zeta_ext::ModesHandle::default();
+    let mut stages = zeta_core::stage::StageRegistry::new();
+    zeta_dsp::register_all(&mut stages);
+    stages.register(Arc::new(
+        zeta_ext::ExternalDecodeStage::deferred(handle.clone()).with_env([
+            ("FAKE_LINES", r#"{"text":"{argv}"}"#),
+            ("FAKE_AFTER_BYTES", "0"),
+            ("FAKE_REPEAT_BYTES", "4800"),
+        ]),
+    ));
+    let cfg = zeta_core::node::NodeConfig {
+        modes_dir: Some(modes),
+        ..h::cfg(dir, false)
+    };
+    let ports: Vec<Arc<dyn Port>> = vec![h::Radio::new()];
+    Node::open_with_handle(cfg, stages, ports, handle)
+        .await
+        .unwrap()
+}
+
+/// `secs` of silence at the options row's band, as one capture of the set `opts`;
+/// its id.
+fn write_opts_capture(node: &Node, secs: u64) -> String {
+    write_capture(
+        node,
+        "opts",
+        (APRS_CENTER_HZ, APRS_BAND_HZ, APRS_RATE_HZ),
+        T0_NS,
+        &vec![num_complex::Complex::new(0.0f32, 0.0); APRS_RATE_HZ as usize * secs as usize],
+    )
+}
+
+/// A `capture_decode` of `capture` into the options row with `options`.
+async fn decode_opts(
+    node: &Node,
+    capture: &str,
+    options: serde_json::Value,
+) -> Result<OpResult, OpError> {
+    let op = serde_json::json!({
+        "op": "capture_decode", "capture": capture, "kind": OPT_MODE,
+        "handler": null, "packets": false, "options": options,
+    });
+    node.apply(serde_json::from_value::<Op>(op).expect("a capture_decode op"))
+        .await
+}
+
+/// The first event of the replay job `id` on the replay feed, its `text` the
+/// program's substituted arguments.
+async fn options_replay_event(node: &Node, id: &JobId, within: Duration) -> String {
+    let mut feed = replay_feed(node);
+    let deadline = tokio::time::Instant::now() + within;
+    loop {
+        let f = tokio::time::timeout_at(deadline, feed.recv())
+            .await
+            .expect("an event of the replay")
+            .expect("the feed stays open");
+        let Some(v) = event_of(&f) else { continue };
+        // Two replays run at once (another option value is a second replay): only
+        // this job's events count.
+        if f.provenance.job.as_ref() != Some(id) {
+            continue;
+        }
+        if v.get("handler").is_none() || v.get("text").is_none() {
+            continue;
+        }
+        return v["text"].as_str().expect("the row's text").to_string();
+    }
+}
+
+/// Wait until the replay `id` is listed `Running`.
+async fn until_running(node: &Node, id: &JobId) {
+    until("the replay runs", Duration::from_secs(10), || {
+        record(node, id).state == JobState::Running
+    })
+    .await;
+}
+
+/// A replay with an option runs with it: the options are resolved against the row's
+/// own handler, substituted into the program's arguments, and kept on the job's
+/// record with `options_given` set.
+#[tokio::test]
+async fn a_replay_with_an_option_runs_with_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let node = options_node(dir.path()).await;
+    let cap = write_opts_capture(&node, 2);
+    let id = started(decode_opts(&node, &cap, serde_json::json!({"gain": "high"})).await);
+    until_running(&node, &id).await;
+    assert_eq!(
+        options_replay_event(&node, &id, Duration::from_secs(10)).await,
+        "--gain high --limit 5"
+    );
+    let rec = record(&node, &id);
+    assert_eq!(
+        rec.options,
+        std::collections::BTreeMap::from([
+            ("gain".to_string(), serde_json::json!("high")),
+            ("limit".to_string(), serde_json::json!(5)),
+        ]),
+        "{rec:?}"
+    );
+    assert!(rec.options_given, "{rec:?}");
+    until_stopped(&node, &id, Duration::from_secs(20)).await;
+}
+
+/// The same replay with an option twice is a duplicate naming the first; one that
+/// differs only in the option value is a second replay, running beside the first.
+#[tokio::test]
+async fn the_same_replay_with_an_option_twice_is_a_duplicate_and_another_value_is_not() {
+    let dir = tempfile::tempdir().unwrap();
+    let node = options_node(dir.path()).await;
+    let cap = write_opts_capture(&node, 3);
+    let first = started(decode_opts(&node, &cap, serde_json::json!({"gain": "high"})).await);
+    until_running(&node, &first).await;
+    assert_eq!(
+        decode_opts(&node, &cap, serde_json::json!({"gain": "high"})).await,
+        Err(OpError::Duplicate {
+            message: format!(
+                "capture {cap} is already replaying as {OPT_MODE} via fake_lines: job {}",
+                first.0
+            ),
+            job: first.clone(),
+        }),
+        "the same replay twice"
+    );
+    let second = started(decode_opts(&node, &cap, serde_json::json!({"gain": "low"})).await);
+    until_running(&node, &second).await;
+    assert_eq!(
+        options_replay_event(&node, &second, Duration::from_secs(10)).await,
+        "--gain low --limit 5"
+    );
+    until_stopped(&node, &first, Duration::from_secs(20)).await;
+    until_stopped(&node, &second, Duration::from_secs(20)).await;
+}
+
+/// A replay naming an option its row does not take is refused before anything
+/// starts: no replay record is left behind.
+#[tokio::test]
+async fn a_bad_option_on_a_replay_is_refused_before_anything_starts() {
+    let dir = tempfile::tempdir().unwrap();
+    let node = options_node(dir.path()).await;
+    let cap = write_opts_capture(&node, 1);
+    assert_eq!(
+        decode_opts(&node, &cap, serde_json::json!({"gain": "huge"})).await,
+        Err(OpError::Other {
+            message: format!("{OPT_MODE} option gain takes low, mid, high (\"huge\" given)"),
+        }),
+        "a value the option does not take"
+    );
+    assert!(
+        node.job_list().iter().all(|r| r.replay.is_none()),
+        "a refused replay left a record: {:?}",
+        node.job_list()
+    );
 }
