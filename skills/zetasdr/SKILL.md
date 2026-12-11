@@ -668,7 +668,7 @@ A start of a kind whose chosen handler declares none is refused an option, namin
 `beside` names a running job of a mode, and starts a sibling on the same band by another handler. Use it to compare two decoders on one signal. Or use it to capture packets from a handler that gives them, when the running one gives none. The start must match the named job:
 - `kind`, `source`, `center_hz` and `bandwidth_hz` must equal that job's (its record's `tuning`);
 - `deviation_hz` and `sideband` must be `null`, `elastic` false and `replace` empty;
-- `handler` is required. Without one, the start is refused naming the free ids: `beside needs a handler: one of <ids>`, or, when the group runs them all, `the group already runs <them>; name one with another option value for a second sibling`.
+- `handler` is required. Without one, the start is refused naming the free ids: `beside needs a handler: one of <ids>`, or, when the group runs them all, `the group already runs <them>`. The second-sibling advice is given only when the mode's program declares options.
 
 The named job must be running, not attached, not owned by a controller, not elastic, and of a mode row. A handler the group already runs, with the start's resolved options, is a `duplicate` naming that member: `handler <h> already runs beside job <beside> as job <member>`. Another option value is a second sibling. A job outside the group running that handler on the band is the ordinary `duplicate`. Nothing is tuned, and nothing is stopped.
 

@@ -769,10 +769,19 @@ struct Inner {
     /// ([`Node::test_stop_bound_ms`]).
     #[cfg(feature = "test-fixtures")]
     stop_bound_override_ms: std::sync::atomic::AtomicU64,
+    /// Tests only: this node's key in the pause seam
+    /// ([`crate::test_fixtures::pause_at_on`]): each node its own, so tests running in
+    /// parallel each pause their own node and no other's.
+    #[cfg(feature = "test-fixtures")]
+    pause_key: u64,
 }
 
 /// A port's heal counter ([`Port::healed`]) with its source, for `recover::watch_healed`.
 type HealCounter = (SourceId, tokio::sync::watch::Receiver<u64>);
+
+/// The next node's key in the pause seam ([`Inner::pause_key`]).
+#[cfg(feature = "test-fixtures")]
+static PAUSE_KEYS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 #[cfg(feature = "test-fixtures")]
 impl Node {
@@ -782,6 +791,12 @@ impl Node {
         self.inner
             .stop_bound_override_ms
             .store(ms, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Tests only: this node's key in the pause seam
+    /// ([`crate::test_fixtures::pause_at_on`]).
+    pub(crate) fn pause_key(&self) -> u64 {
+        self.inner.pause_key
     }
 }
 
@@ -2346,6 +2361,8 @@ impl Node {
                 resuming: Mutex::new(HashMap::new()),
                 #[cfg(feature = "test-fixtures")]
                 stop_bound_override_ms: std::sync::atomic::AtomicU64::new(0),
+                #[cfg(feature = "test-fixtures")]
+                pause_key: PAUSE_KEYS.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             }),
             load_errors,
             job_load_errors,

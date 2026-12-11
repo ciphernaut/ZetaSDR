@@ -457,10 +457,12 @@ impl Stage for TwoVoiceTestStage {
     }
 }
 
-/// The pause points [`pause_at`] armed: each point's name, the sender told when it is
+/// The pause points [`pause_at`] and [`pause_at_on`] armed: each point's name, the key
+/// of the node it pauses (`None` for one any node reaches), the sender told when it is
 /// reached and the receiver the paused code then waits on.
 type Pause = (
     &'static str,
+    Option<u64>,
     tokio::sync::oneshot::Sender<()>,
     tokio::sync::oneshot::Receiver<()>,
 );
@@ -474,30 +476,73 @@ static PAUSES: Mutex<Vec<Pause>> = Mutex::new(Vec::new());
 /// - `cut_settle`: the settle of a capture move cut short, before it takes the gate;
 /// - `move_held`: a capture move (a retune of one job, a widen or a fit) that has held a
 ///   job's attached jobs, before that job's relaunch;
-/// - `watch_end`: a watch's run ended, before its exit path reads its port's fault;
-/// - `launch_options`: a launch reached the check of its graph's decoder options, before
-///   it runs; the registry the start resolved them against is held meanwhile, so a test
-///   may reload the rows and see the launch keep the start's findings.
+/// - `watch_end`: a watch's run ended, before its exit path reads its port's fault.
 pub fn pause_at(
     point: &'static str,
 ) -> (
     tokio::sync::oneshot::Receiver<()>,
     tokio::sync::oneshot::Sender<()>,
 ) {
+    arm(point, None)
+}
+
+/// [`pause_at`] keyed to `node`: only `node`'s own code pauses, so tests running in
+/// parallel with the default test threads each pause their own node and no other's.
+/// The points:
+/// - `launch_options`: a launch reached the check of its graph's decoder options, before
+///   it runs; the registry the start resolved them against is held meanwhile, so a test
+///   may reload the rows and see the launch keep the start's findings;
+/// - `set_member_launch`: a set's member reached its launch, after the set replaced its
+///   holders and leased its band, before the launch reads the mode rows;
+/// - `plan_channels_launch`: a plan's channels reached their launches, after the plan
+///   replaced its holders and leased its band, before each channel's launch reads the
+///   mode rows.
+pub fn pause_at_on(
+    point: &'static str,
+    node: &crate::node::Node,
+) -> (
+    tokio::sync::oneshot::Receiver<()>,
+    tokio::sync::oneshot::Sender<()>,
+) {
+    arm(point, Some(node.pause_key()))
+}
+
+fn arm(
+    point: &'static str,
+    key: Option<u64>,
+) -> (
+    tokio::sync::oneshot::Receiver<()>,
+    tokio::sync::oneshot::Sender<()>,
+) {
     let (reached_tx, reached_rx) = tokio::sync::oneshot::channel();
     let (resume_tx, resume_rx) = tokio::sync::oneshot::channel();
-    PAUSES.lock().unwrap().push((point, reached_tx, resume_rx));
+    PAUSES
+        .lock()
+        .unwrap()
+        .push((point, key, reached_tx, resume_rx));
     (reached_rx, resume_tx)
 }
 
 /// Wait at `point` if [`pause_at`] armed it; else return at once.
 pub(crate) async fn pause(point: &str) {
+    wait_for(point, None).await
+}
+
+/// [`pause`] for [`pause_at_on`]: a node's own keyed pause, so tests running at once
+/// pause one node and no other's.
+pub(crate) async fn pause_on(point: &str, key: u64) {
+    wait_for(point, Some(key)).await
+}
+
+async fn wait_for(point: &str, key: Option<u64>) {
     let armed = {
         let mut pauses = PAUSES.lock().unwrap();
-        let at = pauses.iter().position(|(p, _, _)| *p == point);
+        let at = pauses
+            .iter()
+            .position(|(p, k, _, _)| *p == point && *k == key);
         at.map(|i| pauses.remove(i))
     };
-    if let Some((_, reached, resume)) = armed {
+    if let Some((_, _, reached, resume)) = armed {
         let _ = reached.send(());
         let _ = resume.await;
     }

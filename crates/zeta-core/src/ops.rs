@@ -5,6 +5,7 @@
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -407,8 +408,9 @@ pub enum Op {
         ///   nothing)`).
         /// - `handler` must be named: `beside needs a handler: one of <the ready handlers
         ///   the group does not run>`, or, when the group runs them all, `the group
-        ///   already runs <them>; name one with another option value for a second
-        ///   sibling`.
+        ///   already runs <them>` — with `; name one with another option value for a
+        ///   second sibling` only when the mode's program declares options (only then
+        ///   is there another value to name).
         /// - A handler a running member of the group already runs, with the start's
         ///   resolved options, is a `duplicate` naming that member (`handler <h> already
         ///   runs beside job <id> as job <member>`). Another option value is a second
@@ -6339,17 +6341,25 @@ fn check_beside(
             .filter(|h| h.state == ModeState::Ready && !members.iter().any(|(_, r, _)| r == &h.id))
             .map(|h| h.id.as_str())
             .collect();
-        return Err(other(match free.is_empty() {
-            true => format!(
-                "beside needs a handler: the group already runs {}; name one with \
-                 another option value for a second sibling",
-                members
-                    .iter()
-                    .map(|(_, r, _)| r.as_str())
-                    .collect::<Vec<_>>()
-                    .join(", ")
+        // The second-sibling advice only when the mode's row takes options at all:
+        // another option value is one to name only when a program declares options.
+        let takes_options = members.iter().any(|(_, r, _)| {
+            modes
+                .program_block(&mode.row.id.0, r)
+                .is_some_and(|b| !b.options.is_empty())
+        });
+        let runs = members
+            .iter()
+            .map(|(_, r, _)| r.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        return Err(other(match (free.is_empty(), takes_options) {
+            (true, true) => format!(
+                "beside needs a handler: the group already runs {runs}; name one with \
+                 another option value for a second sibling"
             ),
-            false => format!("beside needs a handler: one of {}", free.join(", ")),
+            (true, false) => format!("beside needs a handler: the group already runs {runs}"),
+            (false, _) => format!("beside needs a handler: one of {}", free.join(", ")),
         }));
     }
     Ok(Beside {
@@ -8318,6 +8328,7 @@ fn merge_after(source: &SourceId, a: AfterGate, b: AfterGate) -> AfterGate {
 /// gate goes). `options` is the map the start's preflight resolved once ([`plan_start`]):
 /// the launches carry it, never a fresh resolution, so what a channel's job runs and
 /// holds is what its duplicate check compared.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn plan_start_channels(
     node: &Node,
     pc: &PlanChannels,
@@ -8326,11 +8337,16 @@ pub(crate) async fn plan_start_channels(
     granted: Tuning,
     guard: &tokio::sync::OwnedMutexGuard<()>,
     options: &BTreeMap<String, serde_json::Value>,
+    modes: &Arc<ModeRegistry>,
 ) -> (Vec<PlanStarted>, Vec<PlanRefused>, AfterGate) {
     // Every channel to start counts toward a narrow capture's bank, not only the first.
     node.prepare_bank(source, granted, to_start.len());
+    // Sound the plan-channels seam: a test may reload the rows here, between the plan's
+    // check of its channels and their launches, and see the launches keep the check's
+    // findings.
+    #[cfg(feature = "test-fixtures")]
+    crate::test_fixtures::pause_on("plan_channels_launch", node.pause_key()).await;
     let bin_rate = node.bank_bin_rate(source, granted);
-    let modes = node.modes();
     let (mut started, mut refused) = (Vec::new(), Vec::new());
     let mut after = AfterGate::Nothing;
     for &n in to_start {
@@ -8346,7 +8362,7 @@ pub(crate) async fn plan_start_channels(
                 handler: pc.handler.as_deref(),
                 ..StartOpts::default()
             },
-            &modes,
+            modes,
         ) {
             Ok(graph) => {
                 let (r, a) = node
@@ -8368,7 +8384,7 @@ pub(crate) async fn plan_start_channels(
                         },
                         serde_json::json!({}),
                         Some(guard),
-                        Some(&modes),
+                        Some(modes),
                     )
                     .await;
                 after = merge_after(source, after, a);
@@ -8479,6 +8495,10 @@ async fn plan_start(
     replace: Vec<JobId>,
 ) -> Result<OpResult, OpError> {
     // 1. Validate: nothing has happened yet.
+    // One modes registry from here to the launches: the channels' check and their
+    // launches read the same rows, so a reload in between cannot split what the one
+    // checked from what the others run.
+    let modes = node.modes();
     let (mut pc, language) = plan_check_as(
         node,
         &plan,
@@ -8487,7 +8507,7 @@ async fn plan_start(
         (deviation_hz, sideband),
         (attach.as_ref(), language.as_deref()),
     )?;
-    check_speech_level(&pc.kind, pc.kind.mode_row(&node.modes())?, speech_level)?;
+    check_speech_level(&pc.kind, pc.kind.mode_row(&modes)?, speech_level)?;
     pc.speech_level = speech_level;
     let port = node
         .port(&source)
@@ -8500,7 +8520,7 @@ async fn plan_start(
     // channel is found running or started, so the duplicate check and the launches
     // carry the same map (a mode reloaded or a handler re-picked in between cannot
     // split what the two compare and run).
-    let options = plan_channel_options(&pc.kind, pc.handler.as_deref(), &node.modes());
+    let options = plan_channel_options(&pc.kind, pc.handler.as_deref(), &modes);
     // 2. The channels an identical rigid job already runs on.
     let (mut existing, to_start) = plan_existing(node, &pc, &source, &replace, &attach, &options);
     // 3. The attached stage must be ready: refused, with nothing done, otherwise.
@@ -8544,8 +8564,17 @@ async fn plan_start(
             }
         };
         // 6. Each channel inside the capture, in channel-number order.
-        let (started, refused, after) =
-            plan_start_channels(node, &pc, &source, &to_start, granted, &guard, &options).await;
+        let (started, refused, after) = plan_start_channels(
+            node,
+            &pc,
+            &source,
+            &to_start,
+            granted,
+            &guard,
+            &options,
+            &node.modes(),
+        )
+        .await;
         // The tune above moved the capture: the elastic jobs follow once the gate goes.
         let moved = match tuned {
             true => AfterGate::Relaunch {
@@ -8964,6 +8993,7 @@ fn gate_of<'g>(
 #[allow(clippy::too_many_arguments)]
 async fn start_set_job(
     node: &Node,
+    modes: &Arc<ModeRegistry>,
     source: &SourceId,
     kind: &JobKind,
     handler: Option<&str>,
@@ -8976,7 +9006,11 @@ async fn start_set_job(
     capture: Tuning,
     guard: &tokio::sync::OwnedMutexGuard<()>,
 ) -> (Result<JobId, OpError>, AfterGate) {
-    let modes = node.modes();
+    // Sound the set-member seam: a test may reload the rows here, between the set's
+    // check of the member and its launch, and see the launch keep the check's
+    // findings.
+    #[cfg(feature = "test-fixtures")]
+    crate::test_fixtures::pause_on("set_member_launch", node.pause_key()).await;
     let graph = match kind.expand_voiced(
         source,
         tuning,
@@ -8988,7 +9022,7 @@ async fn start_set_job(
             speech_level,
             handler,
         },
-        &modes,
+        modes,
     ) {
         Ok(g) => g,
         Err(e) => return (Err(e), AfterGate::Nothing),
@@ -9022,7 +9056,7 @@ async fn start_set_job(
             },
             serde_json::json!({}),
             Some(guard),
-            Some(&modes),
+            Some(modes),
         )
         .await;
     (r.map_err(|e| node_error(node, e)), after)
@@ -9647,6 +9681,7 @@ async fn set_start(
                 } if c.existing_job.is_none() => {
                     let (r, after_start) = start_set_job(
                         node,
+                        &node.modes(),
                         &c.source,
                         kind,
                         handler.as_deref(),
@@ -9677,9 +9712,17 @@ async fn set_start(
                 SetMemberStart::Plan { pc, options, .. } => {
                     // Channel by channel, each recorded as it starts.
                     for &n in &c.plan_left {
-                        let (started, no, after_start) =
-                            plan_start_channels(node, pc, &c.source, &[n], capture, guard, options)
-                                .await;
+                        let (started, no, after_start) = plan_start_channels(
+                            node,
+                            pc,
+                            &c.source,
+                            &[n],
+                            capture,
+                            guard,
+                            options,
+                            &modes,
+                        )
+                        .await;
                         a = merge_after(&c.source, a, after_start);
                         for s in started {
                             record(&mut inst, c.id, &s.job);

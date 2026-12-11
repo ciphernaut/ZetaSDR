@@ -292,7 +292,7 @@ impl Inner {
         // checked and their defaults filled in. The registry is the one the start
         // resolved them against (`modes`), never a newer one a reload swapped in.
         #[cfg(feature = "test-fixtures")]
-        crate::test_fixtures::pause("launch_options").await;
+        crate::test_fixtures::pause_on("launch_options", self.pause_key).await;
         let modes = modes.cloned().unwrap_or_else(|| self.modes());
         if let Err(e) = crate::ops::check_external_options(&mut rec.graph, &modes) {
             self.release_unless_live(&rec.id);

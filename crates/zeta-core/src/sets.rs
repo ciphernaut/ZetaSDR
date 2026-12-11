@@ -518,19 +518,24 @@ fn validate_member(
                 // and each handler file's entry for the mode — so a typo is caught
                 // before the set starts (a name only some handler takes passes here,
                 // its start deciding). The values are the start's own check, as
-                // `job_start` checks them; a mode whose program blocks cannot be
-                // read (in process, broken) declares none, and passes.
+                // `job_start` checks them. A mode whose readable program blocks
+                // declare no options takes none: a member naming one is caught here
+                // rather than refused at the start. One whose blocks cannot be read
+                // (in process, broken) declares none, and passes.
                 if let Some(row) = row {
-                    let known: BTreeSet<String> = modes
+                    let blocks: Vec<_> = modes
                         .get(&row.id.0)
                         .map(|m| {
                             m.handlers
                                 .iter()
                                 .filter_map(|h| modes.program_block(&row.id.0, &h.id))
-                                .flat_map(|b| b.options.keys().cloned().collect::<Vec<_>>())
                                 .collect()
                         })
                         .unwrap_or_default();
+                    let known: BTreeSet<String> = blocks
+                        .iter()
+                        .flat_map(|b| b.options.keys().cloned().collect::<Vec<_>>())
+                        .collect();
                     if !known.is_empty() {
                         for name in options.keys() {
                             if !known.contains(name) {
@@ -543,6 +548,12 @@ fn validate_member(
                                 ));
                             }
                         }
+                    } else if !blocks.is_empty() && !options.is_empty() {
+                        let name = options.keys().next().unwrap();
+                        return Err(SetError::new(
+                            "options",
+                            format!("unknown option {name:?}; {} takes no options", kind.name()),
+                        ));
                     }
                 }
             }

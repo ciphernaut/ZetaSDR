@@ -1403,12 +1403,39 @@ async fn beside_without_a_handler_names_the_free_ones() {
     assert_eq!(
         h::start_beside(&node, &first, None, &[]).await,
         Err(OpError::Other {
-            message: format!(
-                "beside needs a handler: the group already runs dump1090, {ALT}; \
-                 name one with another option value for a second sibling"
-            ),
+            message: format!("beside needs a handler: the group already runs dump1090, {ALT}"),
         })
     );
+}
+
+/// The Send-to group's second-sibling advice is given only when the mode's program
+/// declares options: a beside start naming no handler of a mode whose row takes
+/// options is told to name another option value, the group already running the row's
+/// one handler.
+#[tokio::test]
+async fn a_beside_start_naming_no_handler_of_a_mode_with_options_is_told_the_sibling() {
+    let dir = tempfile::tempdir().unwrap();
+    let node = options_node(dir.path(), options_row("mid", 5)).await;
+    let first = started(node.apply(options_op(serde_json::json!({}))).await);
+    until_running(&node, &[&first]).await;
+    let op = serde_json::from_value::<Op>(serde_json::json!({
+        "op": "job_start", "kind": OPT_MODE, "source": "file0",
+        "center_hz": 100_000_000, "bandwidth_hz": 12_500,
+        "deviation_hz": null, "sideband": null, "elastic": false, "replace": [],
+        "options": {}, "beside": first.0,
+    }))
+    .expect("a job_start op");
+    assert_eq!(
+        node.apply(op).await,
+        Err(OpError::Other {
+            message: concat!(
+                "beside needs a handler: the group already runs fake_lines; ",
+                "name one with another option value for a second sibling"
+            )
+            .into(),
+        })
+    );
+    let _ = node.job_stop(&first).await;
 }
 
 #[tokio::test]
@@ -3439,15 +3466,51 @@ async fn a_set_member_with_an_unknown_option_name_is_broken_at_load() {
     );
 }
 
+/// A set member naming an option of a mode whose readable program blocks declare
+/// none is caught at load too: the set is `broken`, naming the member's field and
+/// the mode it names taking no options (the values, checked as `job_start` checks
+/// them, when the set starts). A mode whose blocks cannot be read (in process,
+/// broken) declares none, and passes.
+#[tokio::test]
+async fn a_set_member_naming_an_option_of_a_mode_that_takes_none_is_broken_at_load() {
+    let dir = tempfile::tempdir().unwrap();
+    let node = options_set_node_of(
+        dir.path(),
+        options_row_of(
+            serde_json::json!(["--gain", "typed"]),
+            serde_json::json!({}),
+        ),
+        serde_json::json!({"gain": "high"}),
+    )
+    .await;
+    let Ok(OpResult::Sets(sets)) = node.apply(Op::SetList {}).await else {
+        panic!("set_list")
+    };
+    let opts = sets
+        .iter()
+        .find(|s| s.id == "opts")
+        .expect("the opts set listed");
+    assert_eq!(opts.state, SetState::Broken, "{opts:?}");
+    assert_eq!(
+        opts.reason.as_deref(),
+        Some(concat!(
+            "members[0].options: unknown option \"gain\"; ",
+            "opts_decode takes no options"
+        )),
+        "{opts:?}"
+    );
+}
+
 /// A start's options are resolved against one modes registry, from its check to its
 /// launch: a reload between the two (a row dropping an option the start named)
 /// changes nothing the job runs, the launch carrying the registry the start checked
 /// against rather than the node's newer one.
+#[cfg(feature = "test-fixtures")]
 #[tokio::test]
 async fn a_start_launches_with_the_modes_it_checked_its_options_against() {
     let dir = tempfile::tempdir().unwrap();
     let node = options_node(dir.path(), options_row("mid", 5)).await;
-    let (reached, resume) = zeta_core::test_fixtures::pause_at("launch_options");
+    let (reached, resume) = zeta_core::test_fixtures::pause_at_on("launch_options", &node);
     let mut applying = Box::pin(node.apply(options_op(serde_json::json!({
         "gain": "high", "limit": 9
     }))));
@@ -3493,4 +3556,128 @@ async fn a_start_launches_with_the_modes_it_checked_its_options_against() {
     );
     assert!(rec.options_given, "{rec:?}");
     let _ = node.job_stop(&job).await;
+}
+
+/// A set's member launches with the modes the set checked it against: a reload
+/// between the set's check of the member and the member's launch (a row dropping the
+/// value the member named) changes nothing the member's job runs, the member's
+/// launch carrying the registry the set checked against rather than the node's newer
+/// one. The set had already stopped nothing and leased nothing when the reload lands.
+#[cfg(feature = "test-fixtures")]
+#[tokio::test]
+async fn a_set_member_launches_with_the_modes_its_set_checked_it_against() {
+    let dir = tempfile::tempdir().unwrap();
+    let node = options_set_node_of(
+        dir.path(),
+        options_row("mid", 5),
+        serde_json::json!({"gain": "high"}),
+    )
+    .await;
+    let op = serde_json::from_value::<Op>(serde_json::json!({
+        "op": "set_start", "set": "opts",
+        "radios": {"r": "file0"}, "members": null, "replace": [], "prefer": []
+    }))
+    .expect("a set_start op");
+    // The pause point is the member's launch, up to which the set has checked the
+    // member (`gain: high` passes the row's values) and is about to launch it.
+    let (reached, resume) = zeta_core::test_fixtures::pause_at_on("set_member_launch", &node);
+    let mut applying = Box::pin(node.apply(op));
+    tokio::select! {
+        r = &mut applying => panic!("the set ended before its member's launch: {r:?}"),
+        r = reached => r.expect("the member reached its launch"),
+    }
+    // Between the set's check of the member and its launch: the row rewritten so the
+    // value the member named (`gain: high`) is one its handler no longer takes, the
+    // registry reloaded on it. The member still launches with the set's options: its
+    // job's program gets them, not the reload's refusal.
+    let narrowed = options_row_of(
+        serde_json::json!(["--gain", "$opt.gain", "--limit", "$opt.limit"]),
+        serde_json::json!({
+            "gain": {"default": "mid", "values": ["low", "mid"]},
+            "limit": {"default": 5, "min": 1, "max": 10}
+        }),
+    );
+    std::fs::write(
+        dir.path().join("modes").join(format!("{OPT_MODE}.json")),
+        narrowed.to_string(),
+    )
+    .unwrap();
+    node.apply(Op::ModesReload {})
+        .await
+        .expect("the modes reload");
+    resume.send(()).expect("the member's launch resumes");
+    let OpResult::SetStart {
+        started, refused, ..
+    } = applying.await.expect("the set")
+    else {
+        panic!("a set_start")
+    };
+    assert!(refused.is_empty(), "{refused:?}");
+    assert_eq!(started.len(), 1, "{started:?}");
+    let job = started[0].job.clone();
+    until_running(&node, &[&job]).await;
+    assert_eq!(
+        options_event(&node, &job, Duration::from_secs(10)).await,
+        "--gain high --limit 5"
+    );
+    let _ = node.job_stop(&job).await;
+}
+
+/// A plan's channels launch with the modes the plan checked them against: a reload
+/// between the plan's check of its channels and their launches (a row dropping the
+/// default a channel resolved) changes nothing the channels' jobs run, the launches
+/// carrying the registry the plan checked against rather than the node's newer one.
+#[cfg(feature = "test-fixtures")]
+#[tokio::test]
+async fn a_plan_s_channels_launch_with_the_modes_its_plan_checked_them_against() {
+    let dir = tempfile::tempdir().unwrap();
+    let node = radio_options_node(dir.path()).await;
+    // The pause point is the plan's channel launches, up to which the plan has
+    // resolved its channels' options (the row's defaults, `gain: mid`) and leased the
+    // band, and is about to launch them.
+    let (reached, resume) = zeta_core::test_fixtures::pause_at_on("plan_channels_launch", &node);
+    let mut applying = Box::pin(node.apply(options_plan()));
+    tokio::select! {
+        r = &mut applying => panic!("the plan ended before its channels' launch: {r:?}"),
+        r = reached => r.expect("the plan's channels reached their launch"),
+    }
+    // Between the plan's check of its channels and their launches: the row rewritten
+    // so the default the channels resolved (`gain: mid`) is one its handler no longer
+    // takes, the registry reloaded on it. The channels still launch with the plan's
+    // options: their jobs' graphs get them, not the reload's refusal.
+    let narrowed = options_row_of(
+        serde_json::json!(["--gain", "$opt.gain", "--limit", "$opt.limit"]),
+        serde_json::json!({
+            "gain": {"default": "low", "values": ["low"]},
+            "limit": {"default": 5, "min": 1, "max": 10}
+        }),
+    );
+    std::fs::write(
+        dir.path().join("modes").join(format!("{OPT_MODE}.json")),
+        narrowed.to_string(),
+    )
+    .unwrap();
+    node.apply(Op::ModesReload {})
+        .await
+        .expect("the modes reload");
+    resume.send(()).expect("the plan's channels resume");
+    let OpResult::PlanStart {
+        started, refused, ..
+    } = applying.await.expect("the plan")
+    else {
+        panic!("a plan_start")
+    };
+    assert!(refused.is_empty(), "{refused:?}");
+    assert_eq!(started.len(), 2, "{started:?}");
+    let ids: Vec<JobId> = started.iter().map(|s| s.job.clone()).collect();
+    let refs: Vec<&JobId> = ids.iter().collect();
+    until_running(&node, &refs).await;
+    for id in &ids {
+        assert_eq!(
+            stored_decoder(&node, id).await.params.get("options"),
+            Some(&serde_json::json!({"gain": "mid", "limit": 5})),
+            "{id:?}"
+        );
+        let _ = node.job_stop(id).await;
+    }
 }
