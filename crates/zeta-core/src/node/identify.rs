@@ -202,7 +202,7 @@ impl Inner {
     ) -> tokio::task::JoinHandle<Result<(), NodeError>> {
         let inner = self.clone();
         tokio::spawn(async move {
-            let (r, after) = inner.launch_gated(rec, Some(&gate)).await;
+            let (r, after) = inner.launch_gated(rec, Some(&gate), None).await;
             drop(gate);
             inner.after_gate(after).await;
             r

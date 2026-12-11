@@ -474,7 +474,10 @@ static PAUSES: Mutex<Vec<Pause>> = Mutex::new(Vec::new());
 /// - `cut_settle`: the settle of a capture move cut short, before it takes the gate;
 /// - `move_held`: a capture move (a retune of one job, a widen or a fit) that has held a
 ///   job's attached jobs, before that job's relaunch;
-/// - `watch_end`: a watch's run ended, before its exit path reads its port's fault.
+/// - `watch_end`: a watch's run ended, before its exit path reads its port's fault;
+/// - `launch_options`: a launch reached the check of its graph's decoder options, before
+///   it runs; the registry the start resolved them against is held meanwhile, so a test
+///   may reload the rows and see the launch keep the start's findings.
 pub fn pause_at(
     point: &'static str,
 ) -> (

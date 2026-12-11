@@ -656,16 +656,16 @@ A program row, or a handler file's entry, declares what a start of it can set. E
 
 `job_start`'s `options` gives them by name. The value is one of the option's `values`, or a number within its range. An option left out takes its default. The resolved values reach the program as `$opt.<name>` in its `args` or a file body, nowhere else.
 
-A start of a kind whose chosen handler declares none is refused an option, naming it. So is an unknown name, or a value the option does not take, before any lease is held. The job's record keeps the resolved `options`, and they are part of its identity. The same start with another value is a second job, and the lease decides whether both fit. On the CLI, `--option name=value`, repeatable. A value that is a number reads as one.
+A start of a kind whose chosen handler declares none is refused an option, naming it. So is an unknown name, or a value the option does not take, before any lease is held. The job's record keeps the resolved `options`, and they are part of its identity: equal ones are one job, a `duplicate`. Naming an option's default value is naming nothing. Another value is a second job, and the lease decides whether both fit. On the CLI, `--option name=value`, repeatable; a value that is a number reads as one.
 
 #### Beside
 
 `beside` names a running job of a mode, and starts a sibling on the same band by another handler. Use it to compare two decoders on one signal. Or use it to capture packets from a handler that gives them, when the running one gives none. The start must match the named job:
 - `kind`, `source`, `center_hz` and `bandwidth_hz` must equal that job's (its record's `tuning`);
 - `deviation_hz` and `sideband` must be `null`, `elastic` false and `replace` empty;
-- `handler` is required. Without one, the start is refused naming the free ids: `beside needs a handler: one of <ids>`.
+- `handler` is required. Without one, the start is refused naming the free ids: `beside needs a handler: one of <ids>`, or, when the group runs them all, `the group already runs <them>; name one with another option value for a second sibling`.
 
-The named job must be running, not attached, not owned by a controller, not elastic, and of a mode row. A handler the group already runs is a `duplicate` naming that member: `handler <h> already runs beside job <beside> as job <member>`. A job outside the group running that handler on the band is the ordinary `duplicate`. Nothing is tuned, and nothing is stopped.
+The named job must be running, not attached, not owned by a controller, not elastic, and of a mode row. A handler the group already runs, with the start's resolved options, is a `duplicate` naming that member: `handler <h> already runs beside job <beside> as job <member>`. Another option value is a second sibling. A job outside the group running that handler on the band is the ordinary `duplicate`. Nothing is tuned, and nothing is stopped.
 
 Both records carry `group`, the id of the job the first start was beside. The first job gets it once its sibling has launched. So `job_list` shows who runs together. `job_stop` stops one job, and leaves the others. Read each job's events and compare.
 

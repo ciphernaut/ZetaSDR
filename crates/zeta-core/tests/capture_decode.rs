@@ -1552,6 +1552,41 @@ async fn the_same_replay_with_an_option_twice_is_a_duplicate_and_another_value_i
     until_stopped(&node, &second, Duration::from_secs(20)).await;
 }
 
+/// A replay naming the row's default option explicitly is the replay that named
+/// nothing (call 14): a duplicate naming it, and one naming another value a second
+/// replay, running beside the first.
+#[tokio::test]
+async fn a_replay_naming_the_default_option_is_the_replay_that_named_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let node = options_node(dir.path()).await;
+    let cap = write_opts_capture(&node, 3);
+    let first = started(decode_opts(&node, &cap, serde_json::json!({})).await);
+    until_running(&node, &first).await;
+    assert_eq!(
+        options_replay_event(&node, &first, Duration::from_secs(10)).await,
+        "--gain mid --limit 5"
+    );
+    assert_eq!(
+        decode_opts(&node, &cap, serde_json::json!({"gain": "mid"})).await,
+        Err(OpError::Duplicate {
+            message: format!(
+                "capture {cap} is already replaying as {OPT_MODE} via fake_lines: job {}",
+                first.0
+            ),
+            job: first.clone(),
+        }),
+        "a replay naming the default"
+    );
+    let second = started(decode_opts(&node, &cap, serde_json::json!({"gain": "low"})).await);
+    until_running(&node, &second).await;
+    assert_eq!(
+        options_replay_event(&node, &second, Duration::from_secs(10)).await,
+        "--gain low --limit 5"
+    );
+    until_stopped(&node, &first, Duration::from_secs(20)).await;
+    until_stopped(&node, &second, Duration::from_secs(20)).await;
+}
+
 /// A replay naming an option its row does not take is refused before anything
 /// starts: no replay record is left behind.
 #[tokio::test]

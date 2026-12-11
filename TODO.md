@@ -53,6 +53,7 @@ Each row and handler file is proved at three levels (the plan's "Three levels of
   - AIS-catcher is not packaged for the field host's distribution: it is built from source (its tag `v0.71`, cmake and make, no extra libraries needed for stdin input).
   - A version floor per handler entry; a file has one.
   - A sibling (`beside`) with a sideband of its own; `beside` takes no `sideband`.
+  - The page's Send-to filter (`groupHandlers`, `crates/zeta-ui/web/actions.js`) hides every handler a group runs, so it offers none of the second siblings another option value starts (plan 56 task 7a); the page is changed in its own task, when it asks for options.
   - A job that goes on finishing after its stop, its lease released at once. The operator ruled it out of plan 56 (2026-12-10, the plan's decision 28): a stop keeps its 5 s bound. A stop gives a signalled program 2 s, so a stopped Meteor job leaves no pictures. It belongs with pass prediction: a job a pass starts ends by its timeout.
   - A stopped or killed SatDump run's `.cadu` (the frames, appended to through the run) is dropped with the run directory. Kept, it would let the pictures be made afterwards with SatDump's offline form (`satdump meteor_m2-x_lrpt cadu <file> <dir>`, which the trial ran). The store takes no `.cadu` today.
   - A version ceiling for a block. `version` has a floor only, and SatDump 2.0 moved the live command line.

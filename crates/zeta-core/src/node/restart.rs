@@ -164,17 +164,17 @@ impl Node {
             Err(e) => (Err(e), AfterGate::Nothing),
             Ok(()) if scan => {
                 self.inner
-                    .launch_replacing(rec, guard.as_ref(), replace)
+                    .launch_replacing(rec, guard.as_ref(), replace, None)
                     .await
             }
             Ok(()) => match guard.as_ref() {
                 Some(g) if !replace.is_empty() => {
                     match self.replace_holders(&rec.source, replace, g).await {
-                        Ok(()) => self.inner.launch_gated(rec, Some(g)).await,
+                        Ok(()) => self.inner.launch_gated(rec, Some(g), None).await,
                         Err(e) => (Err(e), AfterGate::Nothing),
                     }
                 }
-                g => self.inner.launch_gated(rec, g).await,
+                g => self.inner.launch_gated(rec, g, None).await,
             },
         };
         // Off the watch's list once the launch ran, still under the gate: a launch that

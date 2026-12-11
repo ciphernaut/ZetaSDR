@@ -465,7 +465,7 @@ impl Inner {
             let launched = match &only {
                 None => self.launch(rec).await,
                 Some(s) => {
-                    let (r, after) = self.launch_gated(rec, Some(s.gate)).await;
+                    let (r, after) = self.launch_gated(rec, Some(s.gate), None).await;
                     out.after.push(after);
                     r
                 }

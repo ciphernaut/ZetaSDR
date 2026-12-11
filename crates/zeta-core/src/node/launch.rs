@@ -21,7 +21,7 @@ use super::{
 use crate::graph::{self, Graph, GraphError, NodeId};
 use crate::job::{JobRecord, JobState};
 use crate::lease::LeaseError;
-use crate::modes::{Identity, Station};
+use crate::modes::{Identity, ModeRegistry, Station};
 use crate::ops::{JobKind, local_hardware};
 use crate::packet_capture::PACKET_CAPTURE_KIND;
 use crate::port::{IqReceiver, Port, Tuning};
@@ -102,7 +102,7 @@ pub(crate) enum AfterGate {
 impl Inner {
     /// [`Inner::launch_gated`] without a held gate, running its [`AfterGate`].
     pub(super) async fn launch(self: &Arc<Self>, rec: JobRecord) -> Result<(), NodeError> {
-        let (r, after) = self.launch_gated(rec, None).await;
+        let (r, after) = self.launch_gated(rec, None, None).await;
         self.after_gate(after).await;
         r
     }
@@ -138,12 +138,18 @@ impl Inner {
     /// under it and nothing here takes the gate: the relaunch of the elastic jobs
     /// a tune moved (or a scan's stop of them) is returned instead, for the
     /// caller to run with [`Inner::after_gate`] once it drops the guard.
+    ///
+    /// `modes` is the registry the start read when it resolved the record's
+    /// options: the launch checks them against it, never against a registry a
+    /// reload swapped in between. `None` only where no start resolved them (a
+    /// resume, a retry: the registry as it stands).
     pub(super) async fn launch_gated(
         self: &Arc<Self>,
         rec: JobRecord,
         gate: Option<&OwnedMutexGuard<()>>,
+        modes: Option<&Arc<ModeRegistry>>,
     ) -> (Result<(), NodeError>, AfterGate) {
-        self.launch_replacing(rec, gate, &[]).await
+        self.launch_replacing(rec, gate, &[], modes).await
     }
 
     /// [`Inner::launch_gated`] of a scan with the `replace` holders a `job_start`
@@ -155,9 +161,12 @@ impl Inner {
         rec: JobRecord,
         gate: Option<&OwnedMutexGuard<()>>,
         replace: &[JobId],
+        modes: Option<&Arc<ModeRegistry>>,
     ) -> (Result<(), NodeError>, AfterGate) {
         let mut after = AfterGate::Nothing;
-        let r = self.launch_inner(rec, gate, replace, &mut after).await;
+        let r = self
+            .launch_inner(rec, gate, replace, modes, &mut after)
+            .await;
         if r.is_err() {
             match &mut after {
                 // The port moved and the new job did not start: every elastic job follows.
@@ -175,6 +184,7 @@ impl Inner {
         mut rec: JobRecord,
         gate: Option<&OwnedMutexGuard<()>>,
         replace: &[JobId],
+        modes: Option<&Arc<ModeRegistry>>,
         after: &mut AfterGate,
     ) -> Result<(), NodeError> {
         debug_assert!(
@@ -279,8 +289,12 @@ impl Inner {
         // route passes — after the re-expansion above, so a rechosen handler's graph
         // carries the options it resolved; the record's own already-resolved ones stay
         // as they are, a whole graph's (an operator's, written by an older node) are
-        // checked and their defaults filled in.
-        if let Err(e) = crate::ops::check_external_options(&mut rec.graph, &self.modes()) {
+        // checked and their defaults filled in. The registry is the one the start
+        // resolved them against (`modes`), never a newer one a reload swapped in.
+        #[cfg(feature = "test-fixtures")]
+        crate::test_fixtures::pause("launch_options").await;
+        let modes = modes.cloned().unwrap_or_else(|| self.modes());
+        if let Err(e) = crate::ops::check_external_options(&mut rec.graph, &modes) {
             self.release_unless_live(&rec.id);
             return Err(NodeError::Expand(e));
         }
@@ -290,7 +304,6 @@ impl Inner {
         let (mix_node, mix_job) = (inner.clone(), id.clone());
         // The row the job's kind expands from, for the events' envelope; a row that is
         // not ready never got this far (the expand refused it).
-        let modes = self.modes();
         let mode = self
             .expandable_kind(&rec.kind)
             .and_then(|k| k.mode_row(&modes).ok().flatten())

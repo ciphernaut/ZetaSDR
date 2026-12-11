@@ -13,7 +13,7 @@
 //! Its `members` are `job_start` and `plan_start` requests without `source`, `elastic`
 //! and `replace`; a `watch` member carries `params` for its `detect` node.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use schemars::JsonSchema;
@@ -486,6 +486,7 @@ fn validate_member(
             bandwidth_hz,
             deviation_hz,
             sideband,
+            options,
             params,
             audio_policy,
             speech_level,
@@ -512,6 +513,38 @@ fn validate_member(
                     SetError::new("audio_policy", e)
                 })?;
                 check_member_speech_level(kind, row, *speech_level)?;
+                // The member's `options` names are checked at load against the ones
+                // the mode's handlers declare — the union of the row's own decoder's
+                // and each handler file's entry for the mode — so a typo is caught
+                // before the set starts (a name only some handler takes passes here,
+                // its start deciding). The values are the start's own check, as
+                // `job_start` checks them; a mode whose program blocks cannot be
+                // read (in process, broken) declares none, and passes.
+                if let Some(row) = row {
+                    let known: BTreeSet<String> = modes
+                        .get(&row.id.0)
+                        .map(|m| {
+                            m.handlers
+                                .iter()
+                                .filter_map(|h| modes.program_block(&row.id.0, &h.id))
+                                .flat_map(|b| b.options.keys().cloned().collect::<Vec<_>>())
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    if !known.is_empty() {
+                        for name in options.keys() {
+                            if !known.contains(name) {
+                                return Err(SetError::new(
+                                    "options",
+                                    format!(
+                                        "unknown option {name:?}; known: {}",
+                                        known.iter().cloned().collect::<Vec<_>>().join(", ")
+                                    ),
+                                ));
+                            }
+                        }
+                    }
+                }
             }
             if bandwidth_hz.0 == 0 {
                 return Err(SetError::new("bandwidth_hz", "at least 1 Hz"));

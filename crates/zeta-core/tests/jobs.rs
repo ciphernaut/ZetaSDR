@@ -995,6 +995,7 @@ mod common;
 use common::handlers::{self as h, ALT, MODE, OWN};
 use zeta_core::modes::policy::Passed;
 use zeta_core::ops::{JobKind, Op, OpError, OpResult};
+use zeta_core::sets::SetState;
 use zeta_core::types::StreamKind;
 
 /// A node on [`h::Radio`] with the `alt` handler file (packets beside its events when
@@ -1402,7 +1403,10 @@ async fn beside_without_a_handler_names_the_free_ones() {
     assert_eq!(
         h::start_beside(&node, &first, None, &[]).await,
         Err(OpError::Other {
-            message: "beside needs a handler: none is free".into(),
+            message: format!(
+                "beside needs a handler: the group already runs dump1090, {ALT}; \
+                 name one with another option value for a second sibling"
+            ),
         })
     );
 }
@@ -1926,6 +1930,33 @@ async fn options_set_node_of(
     );
     std::fs::write(sets.join("opts.json"), set).unwrap();
     options_node_over(dir, row, Some(sets)).await
+}
+
+/// [`options_node`] with several one-member sets over [`OPT_MODE`], each of a `(id,
+/// options)` entry: the member of `id` with its `options` (`null` for no `options`
+/// field, running the handler's own defaults).
+async fn options_node_sets(
+    dir: &Path,
+    row: serde_json::Value,
+    sets: &[(&str, Option<serde_json::Value>)],
+) -> Node {
+    let sets_dir = dir.join("sets");
+    std::fs::create_dir_all(&sets_dir).unwrap();
+    for (id, options) in sets {
+        let options = match options {
+            Some(o) => format!(", \"options\": {o}"),
+            None => String::new(),
+        };
+        let set = format!(
+            r#"{{"id": "{id}", "name": "{id}", "notes": "", "radios": {{"r": {{"note": "{id}"}}}},
+                "members": [
+                  {{"id": "m", "radio": "r", "op": "job_start", "kind": "{OPT_MODE}",
+                    "center_hz": 100000000, "bandwidth_hz": 12500, "deviation_hz": null,
+                    "sideband": null{options}}}]}}"#
+        );
+        std::fs::write(sets_dir.join(format!("{id}.json")), set).unwrap();
+    }
+    options_node_over(dir, row, Some(sets_dir)).await
 }
 
 /// [`options_node`] with the operator's sets directory `sets` beside its modes one.
@@ -3230,6 +3261,43 @@ async fn a_set_member_with_options_starts_with_them() {
     }
 }
 
+/// The identity a beside start names the default explicitly for is the resolved map
+/// (call 14): a sibling naming the default is the job that already runs the handler
+/// beside itself — a duplicate — and one naming another value is a second sibling.
+#[tokio::test]
+async fn a_beside_start_naming_the_default_option_runs_beside_it_with_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let node = options_node(dir.path(), options_row("mid", 5)).await;
+    let first = started(node.apply(options_op(serde_json::json!({}))).await);
+    until_running(&node, &[&first]).await;
+    // A sibling naming the default (`gain` is `mid`, `limit` is 5) is the first job
+    // itself: a duplicate, naming it.
+    assert_eq!(
+        node.apply(options_beside(&first, serde_json::json!({"gain": "mid"})))
+            .await,
+        Err(OpError::Duplicate {
+            message: format!(
+                "handler fake_lines already runs beside job {} as job {}",
+                first.0, first.0
+            ),
+            job: first.clone(),
+        }),
+        "a sibling naming the default"
+    );
+    // One naming another value is a second sibling, with its own arguments.
+    let second = started(
+        node.apply(options_beside(&first, serde_json::json!({"gain": "low"})))
+            .await,
+    );
+    until_running(&node, &[&first, &second]).await;
+    assert_eq!(
+        options_event(&node, &second, Duration::from_secs(10)).await,
+        "--gain low --limit 5"
+    );
+    let _ = node.job_stop(&first).await;
+    let _ = node.job_stop(&second).await;
+}
+
 /// A set member naming an option its row does not take is refused before anything
 /// starts: the member is refused, nothing of the set is started and no lease is
 /// held.
@@ -3267,4 +3335,162 @@ async fn a_bad_option_on_a_set_member_is_refused_before_anything_starts() {
         node.lease_holders(&SourceId("file0".into())).is_empty()
     })
     .await;
+}
+
+/// A set member naming the row's default option explicitly names the member that
+/// already runs beside it (call 14): the set's member listing `existing` names the
+/// running job, and one naming another value starts a second job beside it.
+#[tokio::test]
+async fn a_set_member_naming_the_row_s_default_option_runs_beside_the_member_that_named_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let node = options_node_sets(
+        dir.path(),
+        options_row("mid", 5),
+        &[
+            ("plain", None),
+            ("dflt", Some(serde_json::json!({"gain": "mid"}))),
+            ("other", Some(serde_json::json!({"gain": "low"}))),
+        ],
+    )
+    .await;
+    let op = |set: &str| {
+        serde_json::from_value::<Op>(serde_json::json!({
+            "op": "set_start", "set": set,
+            "radios": {"r": "file0"}, "members": null, "replace": [], "prefer": []
+        }))
+        .expect("a set_start op")
+    };
+    // The plain set starts the member with the row's defaults resolved (`gain` is
+    // `mid`, `limit` is 5), the member naming no option of its own.
+    let Ok(OpResult::SetStart {
+        started: plain_started,
+        ..
+    }) = node.apply(op("plain")).await
+    else {
+        panic!("the plain set")
+    };
+    let refs: Vec<&JobId> = plain_started.iter().map(|s| &s.job).collect();
+    until_running(&node, &refs).await;
+    let plain = plain_started[0].job.clone();
+    // A set member naming the row's default option explicitly names the member that
+    // named nothing: the set's second `set_start` names the member in `existing`,
+    // rather than starting a second sibling.
+    match node.apply(op("dflt")).await {
+        Ok(OpResult::SetStart {
+            started,
+            existing,
+            refused,
+            ..
+        }) => {
+            assert!(started.is_empty(), "{started:?}");
+            assert_eq!(existing.len(), 1, "{existing:?}");
+            assert_eq!(existing[0].member, "m", "{existing:?}");
+            assert_eq!(existing[0].job, plain, "{existing:?}");
+            assert!(refused.is_empty(), "{refused:?}");
+        }
+        r => panic!("the dflt set: {r:?}"),
+    }
+    // One naming another value is a second job beside it, with its own arguments.
+    let Ok(OpResult::SetStart {
+        started: other_started,
+        ..
+    }) = node.apply(op("other")).await
+    else {
+        panic!("the other set")
+    };
+    let second = other_started[0].job.clone();
+    until_running(&node, &[&plain, &second]).await;
+    assert_eq!(
+        options_event(&node, &second, Duration::from_secs(10)).await,
+        "--gain low --limit 5"
+    );
+    let _ = node.job_stop(&plain).await;
+    let _ = node.job_stop(&second).await;
+}
+
+/// A set member's `options` name is caught at load, when the mode's handlers declare
+/// no such name: the set is `broken`, naming the member's field and the known names
+/// (the values, checked as `job_start` checks them, when the set starts). A name the
+/// row takes loads; its value is the start's own check.
+#[tokio::test]
+async fn a_set_member_with_an_unknown_option_name_is_broken_at_load() {
+    let dir = tempfile::tempdir().unwrap();
+    let node = options_set_node_of(
+        dir.path(),
+        options_row("mid", 5),
+        serde_json::json!({"gian": "low"}),
+    )
+    .await;
+    let Ok(OpResult::Sets(sets)) = node.apply(Op::SetList {}).await else {
+        panic!("set_list")
+    };
+    let opts = sets
+        .iter()
+        .find(|s| s.id == "opts")
+        .expect("the opts set listed");
+    assert_eq!(opts.state, SetState::Broken, "{opts:?}");
+    assert_eq!(
+        opts.reason.as_deref(),
+        Some(concat!(
+            "members[0].options: unknown option \"gian\"; ",
+            "known: gain, limit"
+        )),
+        "{opts:?}"
+    );
+}
+
+/// A start's options are resolved against one modes registry, from its check to its
+/// launch: a reload between the two (a row dropping an option the start named)
+/// changes nothing the job runs, the launch carrying the registry the start checked
+/// against rather than the node's newer one.
+#[tokio::test]
+async fn a_start_launches_with_the_modes_it_checked_its_options_against() {
+    let dir = tempfile::tempdir().unwrap();
+    let node = options_node(dir.path(), options_row("mid", 5)).await;
+    let (reached, resume) = zeta_core::test_fixtures::pause_at("launch_options");
+    let mut applying = Box::pin(node.apply(options_op(serde_json::json!({
+        "gain": "high", "limit": 9
+    }))));
+    tokio::select! {
+        r = &mut applying => panic!("the start ended before its launch's check: {r:?}"),
+        r = reached => r.expect("the launch reached its check"),
+    }
+    // Between the start's check and its launch: the row rewritten so the value the
+    // start resolved (`gain: high`) is one its handler no longer takes, the registry
+    // reloaded on it. The launch still runs the start's options: the job's program
+    // gets them (the row's own argument template still names `gain`), not the
+    // reload's refusal.
+    let narrowed = options_row_of(
+        serde_json::json!(["--gain", "$opt.gain", "--limit", "$opt.limit"]),
+        serde_json::json!({
+            "gain": {"default": "mid", "values": ["low", "mid"]},
+            "limit": {"default": 5, "min": 1, "max": 10}
+        }),
+    );
+    std::fs::write(
+        dir.path().join("modes").join(format!("{OPT_MODE}.json")),
+        narrowed.to_string(),
+    )
+    .unwrap();
+    node.apply(Op::ModesReload {})
+        .await
+        .expect("the modes reload");
+    resume.send(()).expect("the launch resumes");
+    let job = started(applying.await);
+    until_running(&node, &[&job]).await;
+    assert_eq!(
+        options_event(&node, &job, Duration::from_secs(10)).await,
+        "--gain high --limit 9"
+    );
+    let rec = listed(&node, &job);
+    assert_eq!(
+        rec.options,
+        std::collections::BTreeMap::from([
+            ("gain".to_string(), serde_json::json!("high")),
+            ("limit".to_string(), serde_json::json!(9)),
+        ]),
+        "{rec:?}"
+    );
+    assert!(rec.options_given, "{rec:?}");
+    let _ = node.job_stop(&job).await;
 }

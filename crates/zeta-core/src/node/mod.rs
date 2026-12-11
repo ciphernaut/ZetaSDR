@@ -4009,7 +4009,11 @@ impl Node {
             )
         };
         let id = rec.id.clone();
-        self.inner.launch(rec).await?;
+        // The launch checks the replay's options against the registry it resolved them
+        // from (`modes` above), so a reload mid-launch changes nothing it runs.
+        let (r, after) = self.inner.launch_gated(rec, None, Some(&modes)).await;
+        self.inner.after_gate(after).await;
+        r?;
         if packets {
             // The attachment is made during `capture_in`'s lead, before its first sample.
             // One that fails ends the replay: the op is its error, whatever the stop says.
@@ -4330,6 +4334,7 @@ impl Node {
         opts: StartOpts<StartHandler>,
         context: serde_json::Value,
         guard: Option<&OwnedMutexGuard<()>>,
+        modes: Option<&Arc<crate::modes::ModeRegistry>>,
     ) -> (Result<JobId, NodeError>, AfterGate) {
         let StartOpts {
             audio_policy,
@@ -4352,7 +4357,7 @@ impl Node {
             group: handler.group,
             ..running_record(kind, source, tuning, graph, capture_rate_hz, elastic)
         };
-        self.start_record_gated(rec, guard, &[]).await
+        self.start_record_gated(rec, guard, &[], modes).await
     }
 
     /// [`Node::job_start_gated`] of a scan with the holders `replace` names, which
@@ -4372,7 +4377,7 @@ impl Node {
         replace: &[JobId],
     ) -> (Result<JobId, NodeError>, AfterGate) {
         let rec = running_record(kind, source, tuning, graph, capture_rate_hz, elastic);
-        self.start_record_gated(rec, guard, replace).await
+        self.start_record_gated(rec, guard, replace, None).await
     }
 
     /// The body of [`Node::job_start_gated`] and [`Node::scan_start_replacing`]: check the
@@ -4382,12 +4387,16 @@ impl Node {
         rec: JobRecord,
         guard: Option<&OwnedMutexGuard<()>>,
         replace: &[JobId],
+        modes: Option<&Arc<crate::modes::ModeRegistry>>,
     ) -> (Result<JobId, NodeError>, AfterGate) {
         if let Err(e) = self.check_watch_policy(&rec.graph, rec.tuning) {
             return (Err(e), AfterGate::Nothing);
         }
         let id = rec.id.clone();
-        let (r, after) = self.inner.launch_replacing(rec, guard, replace).await;
+        let (r, after) = self
+            .inner
+            .launch_replacing(rec, guard, replace, modes)
+            .await;
         (r.map(|()| id), after)
     }
 

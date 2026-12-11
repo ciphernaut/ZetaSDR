@@ -406,7 +406,9 @@ pub enum Op {
         /// - `replace` must be `[]` (`beside: replace must be empty (Send to stops
         ///   nothing)`).
         /// - `handler` must be named: `beside needs a handler: one of <the ready handlers
-        ///   the group does not run>`, or `none is free`.
+        ///   the group does not run>`, or, when the group runs them all, `the group
+        ///   already runs <them>; name one with another option value for a second
+        ///   sibling`.
         /// - A handler a running member of the group already runs, with the start's
         ///   resolved options, is a `duplicate` naming that member (`handler <h> already
         ///   runs beside job <id> as job <member>`). Another option value is a second
@@ -6338,7 +6340,15 @@ fn check_beside(
             .map(|h| h.id.as_str())
             .collect();
         return Err(other(match free.is_empty() {
-            true => "beside needs a handler: none is free".to_string(),
+            true => format!(
+                "beside needs a handler: the group already runs {}; name one with \
+                 another option value for a second sibling",
+                members
+                    .iter()
+                    .map(|(_, r, _)| r.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
             false => format!("beside needs a handler: one of {}", free.join(", ")),
         }));
     }
@@ -7305,6 +7315,7 @@ pub(crate) async fn apply(node: &Node, op: Op, transport: &str) -> Result<OpResu
                                 None => serde_json::json!({}),
                             },
                             guard.as_ref(),
+                            Some(&modes),
                         )
                         .await;
                     // The job sent from joins the group it names once the sibling runs,
@@ -8357,6 +8368,7 @@ pub(crate) async fn plan_start_channels(
                         },
                         serde_json::json!({}),
                         Some(guard),
+                        Some(&modes),
                     )
                     .await;
                 after = merge_after(source, after, a);
@@ -9010,6 +9022,7 @@ async fn start_set_job(
             },
             serde_json::json!({}),
             Some(guard),
+            Some(&modes),
         )
         .await;
     (r.map_err(|e| node_error(node, e)), after)

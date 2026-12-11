@@ -772,7 +772,7 @@ impl Inner {
         };
         #[cfg(feature = "test-fixtures")]
         crate::test_fixtures::pause("relaunch").await;
-        let (r, after) = self.launch_gated(rec, gate).await;
+        let (r, after) = self.launch_gated(rec, gate, None).await;
         if let Err(e) = &r {
             self.fail_relaunch(&id, run, e);
         }
