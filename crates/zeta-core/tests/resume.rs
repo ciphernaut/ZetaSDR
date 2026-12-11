@@ -1030,6 +1030,145 @@ async fn an_options_giving_job_whose_handler_is_gone_fails_its_resume() {
     assert_eq!(rec.handler.as_deref(), Some(ALT), "{rec:?}");
 }
 
+/// Plan 56: a record written before options (no `options` or `options_given` key, its
+/// graph's decoder node carrying no `options` param) loads with an empty map and
+/// `options_given: false`, and resumes as before: the row's own handler chosen by the
+/// policy keeps running the job.
+#[tokio::test]
+async fn an_old_record_written_before_options_loads_empty() {
+    let dir = tempfile::tempdir().unwrap();
+    let node = options_handler_node(dir.path(), false, "low", "high").await;
+    let ranked = node
+        .apply(Op::HandlerPolicySet {
+            mode: Some(zeta_core::modes::ModeId(MODE.into())),
+            order: vec![ALT.into()],
+        })
+        .await;
+    assert!(ranked.is_ok(), "{ranked:?}");
+    let start = serde_json::json!({
+        "op": "job_start", "kind": MODE, "source": h::RADIO,
+        "center_hz": 1_090_000_000, "bandwidth_hz": 2_400_000,
+        "deviation_hz": null, "sideband": null, "elastic": false, "replace": [],
+        "options": {"gain": "mid"},
+    });
+    let Ok(OpResult::Job(id)) = node
+        .apply(serde_json::from_value::<Op>(start).expect("a job_start op"))
+        .await
+    else {
+        panic!("a start")
+    };
+    drop(node);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    // The same record as a node built before options would have written it: no
+    // `options`, no `options_given`, no `options` in the decoder node's params.
+    let p = dir
+        .path()
+        .join("state")
+        .join("jobs")
+        .join(format!("{}.json", id.0));
+    let mut json: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
+    let obj = json.as_object_mut().unwrap();
+    obj.remove("options");
+    obj.remove("options_given");
+    if let Some(nodes) = json["graph"]["nodes"].as_array_mut() {
+        for n in nodes {
+            if n["kind"] == "external_decode" {
+                n["params"].as_object_mut().unwrap().remove("options");
+            }
+        }
+    }
+    std::fs::write(&p, serde_json::to_vec(&json).unwrap()).unwrap();
+
+    let node = options_handler_node(dir.path(), false, "low", "high").await;
+    common::until("the job resumed", Duration::from_secs(10), || {
+        matches!(record(&node, &id).state, JobState::Running)
+    })
+    .await;
+    let rec = record(&node, &id);
+    assert_eq!(rec.state, JobState::Running, "{:?}", rec.state);
+    assert!(rec.options.is_empty(), "{rec:?}");
+    assert!(!rec.options_given, "{rec:?}");
+    // The graph is whole again: the row's own handler's default resolved into the
+    // decoder node's params, so the program runs with a gain, not without one.
+    assert_eq!(
+        decode_params(&rec)["options"],
+        serde_json::json!({"gain": "high"}),
+        "{rec:?}"
+    );
+    let _ = node.job_stop(&id).await;
+}
+
+/// Plan 56: a record with an explicit option round-trips the disk: the node stopped
+/// and restarted, the record on disk keeps the option it was given and the
+/// `options_given` flag, and the relaunched job runs it again, not the handler's
+/// default.
+#[tokio::test]
+async fn a_record_with_an_explicit_option_round_trips_the_disk() {
+    let dir = tempfile::tempdir().unwrap();
+    let node = options_handler_node(dir.path(), false, "low", "high").await;
+    let ranked = node
+        .apply(Op::HandlerPolicySet {
+            mode: Some(zeta_core::modes::ModeId(MODE.into())),
+            order: vec![ALT.into()],
+        })
+        .await;
+    assert!(ranked.is_ok(), "{ranked:?}");
+    let start = serde_json::json!({
+        "op": "job_start", "kind": MODE, "source": h::RADIO,
+        "center_hz": 1_090_000_000, "bandwidth_hz": 2_400_000,
+        "deviation_hz": null, "sideband": null, "elastic": false, "replace": [],
+        "options": {"gain": "mid"},
+    });
+    let Ok(OpResult::Job(id)) = node
+        .apply(serde_json::from_value::<Op>(start).expect("a job_start op"))
+        .await
+    else {
+        panic!("a start")
+    };
+    let rec = record(&node, &id);
+    assert_eq!(
+        (
+            rec.handler.as_deref(),
+            rec.options.get("gain").and_then(|g| g.as_str()),
+            rec.options_given,
+        ),
+        (Some(ALT), Some("mid"), true),
+        "{rec:?}"
+    );
+    drop(node);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    let node = options_handler_node(dir.path(), false, "low", "high").await;
+    common::until("the job resumed", Duration::from_secs(10), || {
+        matches!(record(&node, &id).state, JobState::Running)
+    })
+    .await;
+    let rec = record(&node, &id);
+    assert_eq!(rec.state, JobState::Running, "{:?}", rec.state);
+    assert_eq!(rec.handler.as_deref(), Some(ALT), "{rec:?}");
+    assert_eq!(
+        rec.options.get("gain").and_then(|g| g.as_str()),
+        Some("mid"),
+        "{rec:?}"
+    );
+    assert!(rec.options_given, "{rec:?}");
+    assert_eq!(
+        decode_params(&rec)["options"],
+        serde_json::json!({"gain": "mid"}),
+        "{rec:?}"
+    );
+    let disk = on_disk(dir.path(), &id);
+    assert_eq!(
+        disk.options.get("gain").and_then(|g| g.as_str()),
+        Some("mid"),
+        "{disk:?}"
+    );
+    assert!(disk.options_given, "{disk:?}");
+    let _ = node.job_stop(&id).await;
+}
+
 /// [`handler_node`], with the row's own decoder and `alt`'s entry both declaring `gain`
 /// (`own_default` and `alt_default` their defaults), so a job of the mode runs with an
 /// option whichever handler runs.

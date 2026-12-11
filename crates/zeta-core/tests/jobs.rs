@@ -1,6 +1,6 @@
 //! Node job runtime: persistence, stop, resume and the per-source ring.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -1885,6 +1885,29 @@ fn options_row_of(args: serde_json::Value, options: serde_json::Value) -> serde_
 /// A node on the tone source over a modes directory holding `row`, its program rows run
 /// by the real `external_decode` (zeta-ext's), not the stand-in.
 async fn options_node(dir: &Path, row: serde_json::Value) -> Node {
+    options_node_over(dir, row, None).await
+}
+
+/// [`options_node`] with the one-member set `opts` over [`OPT_MODE`]: its member starts
+/// on the `file0` source at the `job_start` band the options tests use, so a
+/// `set_start` runs the whole set route — the member's check, its duplicate look and
+/// its launch — on the real `external_decode`.
+async fn options_set_node(dir: &Path, row: serde_json::Value) -> Node {
+    let sets = dir.join("sets");
+    std::fs::create_dir_all(&sets).unwrap();
+    let set = format!(
+        r#"{{"id": "opts", "name": "opts", "notes": "", "radios": {{"r": {{"note": "opts"}}}},
+            "members": [
+              {{"id": "m", "radio": "r", "op": "job_start", "kind": "{OPT_MODE}",
+                "center_hz": 100000000, "bandwidth_hz": 12500, "deviation_hz": null,
+                "sideband": null}}]}}"#
+    );
+    std::fs::write(sets.join("opts.json"), set).unwrap();
+    options_node_over(dir, row, Some(sets)).await
+}
+
+/// [`options_node`] with the operator's sets directory `sets` beside its modes one.
+async fn options_node_over(dir: &Path, row: serde_json::Value, sets: Option<PathBuf>) -> Node {
     let modes = dir.join("modes");
     std::fs::create_dir_all(&modes).unwrap();
     std::fs::write(modes.join(format!("{OPT_MODE}.json")), row.to_string()).unwrap();
@@ -1901,6 +1924,7 @@ async fn options_node(dir: &Path, row: serde_json::Value) -> Node {
     ));
     let cfg = NodeConfig {
         modes_dir: Some(modes),
+        sets_dir: sets,
         ..cfg(dir)
     };
     let node = Node::open_with_handle(cfg, stages, vec![port], handle)
@@ -2920,5 +2944,78 @@ async fn a_set_of_a_kind_whose_row_declares_options_started_again_names_its_memb
     }
     for id in &ids {
         let _ = node.job_stop(id).await;
+    }
+}
+
+/// A plan's channel launch, as a set's member launch, runs the options map its
+/// preflight resolved — the row's own handler's defaults, never a map resolved again
+/// at the launch — so the graph the job runs (`external_decode`'s `options`) is the
+/// map its duplicate check compared, and the program's arguments are substituted from
+/// it. The whole route, end to end, on the real `external_decode` stage.
+#[tokio::test]
+async fn a_plan_and_a_set_launch_run_the_options_map_their_checks_resolved() {
+    // The plan: a channel start that puts a decoder on the air, its graph carrying the
+    // map its check resolved.
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let node = radio_options_node(dir.path()).await;
+        let Ok(OpResult::PlanStart { started, .. }) = node.apply(options_plan()).await else {
+            panic!("the plan")
+        };
+        let ids: Vec<JobId> = started.iter().map(|s| s.job.clone()).collect();
+        let refs: Vec<&JobId> = ids.iter().collect();
+        until_running(&node, &refs).await;
+        for id in &ids {
+            assert_eq!(
+                stored_decoder(&node, id).await.params.get("options"),
+                Some(&serde_json::json!({"gain": "mid", "limit": 5})),
+                "{id:?}"
+            );
+            assert_eq!(
+                listed(&node, id).options,
+                std::collections::BTreeMap::from([
+                    ("gain".to_string(), serde_json::json!("mid")),
+                    ("limit".to_string(), serde_json::json!(5)),
+                ]),
+                "{id:?}"
+            );
+            assert!(!listed(&node, id).options_given, "{id:?}");
+            let _ = node.job_stop(id).await;
+        }
+    }
+    // The set: its member's launch runs the map its check resolved, its arguments read
+    // from the graph's node.
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let node = options_set_node(dir.path(), options_row("mid", 5)).await;
+        let op = Op::SetStart {
+            set: "opts".into(),
+            radios: [("r".to_string(), Some(SourceId("file0".into())))]
+                .into_iter()
+                .collect(),
+            members: None,
+            replace: vec![],
+            prefer: vec![],
+        };
+        let Ok(OpResult::SetStart { started, .. }) = node.apply(op).await else {
+            panic!("the set")
+        };
+        let ids: Vec<JobId> = started.iter().map(|s| s.job.clone()).collect();
+        let refs: Vec<&JobId> = ids.iter().collect();
+        until_running(&node, &refs).await;
+        for id in &ids {
+            assert_eq!(
+                stored_decoder(&node, id).await.params.get("options"),
+                Some(&serde_json::json!({"gain": "mid", "limit": 5})),
+                "{id:?}"
+            );
+            assert_eq!(
+                options_event(&node, id, Duration::from_secs(10)).await,
+                "--gain mid --limit 5",
+                "{id:?}"
+            );
+            assert!(!listed(&node, id).options_given, "{id:?}");
+            let _ = node.job_stop(id).await;
+        }
     }
 }
