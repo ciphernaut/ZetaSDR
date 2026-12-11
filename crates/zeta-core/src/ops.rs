@@ -8171,6 +8171,19 @@ fn plan_check_as(
     Ok((pc, language))
 }
 
+/// The options a plan's or a set's channel start runs: the handler [`plan_check`]
+/// resolved with its option defaults filled in, `default_options` of it — the map
+/// resolved once at the preflight, before any channel is found running or started, so
+/// the duplicate check and the launches carry the same map whatever a reload or a
+/// policy change does between them.
+pub(crate) fn plan_channel_options(
+    kind: &JobKind,
+    handler: Option<&str>,
+    modes: &ModeRegistry,
+) -> BTreeMap<String, serde_json::Value> {
+    default_options(kind, handler, modes)
+}
+
 /// `plan_start`'s checks of `attach` and `language` (attachable, a language only with
 /// an attach, BCP-47) and of the attached stage's readiness: the language (`en` for
 /// `null`) and the stage's readiness (`None` without `attach`). A stage that is not
@@ -8205,13 +8218,15 @@ fn attach_readiness(node: &Node, attach: Option<&JobKind>) -> Result<Option<Read
 /// `plan_start`'s step 2: the channels of `pc` an identical rigid job already runs on
 /// `source` (with the running job of the `attach` kind reading it), and the channels
 /// left to start. A job `replace` names is about to stop, so its channel is started
-/// again.
+/// again. `options` is the map the start's preflight resolved once ([`plan_start`]):
+/// the duplicate check compares it, as the launch carries it, so the two never differ.
 pub(crate) fn plan_existing(
     node: &Node,
     pc: &PlanChannels,
     source: &SourceId,
     replace: &[JobId],
     attach: &Option<JobKind>,
+    options: &BTreeMap<String, serde_json::Value>,
 ) -> (Vec<PlanExisting>, Vec<u32>) {
     let mut existing = Vec::new();
     let mut to_start = Vec::new();
@@ -8224,7 +8239,7 @@ pub(crate) fn plan_existing(
                 band,
                 (pc.deviation.map(|d| d.0), pc.sideband),
                 pc.handler.as_deref(),
-                &default_options(&pc.kind, pc.handler.as_deref(), &node.modes()),
+                options,
                 !pc.deviation_from_plan,
             )
             .filter(|j| !replace.contains(j));
@@ -8258,7 +8273,9 @@ fn merge_after(source: &SourceId, a: AfterGate, b: AfterGate) -> AfterGate {
 /// capture `granted`, which the caller already holds under the source's gate (`guard`),
 /// in the order given; a start that fails is that channel's refusal and the rest go
 /// on. Also what is left for after the gate (run it with [`Node::after_gate`] once the
-/// gate goes).
+/// gate goes). `options` is the map the start's preflight resolved once ([`plan_start`]):
+/// the launches carry it, never a fresh resolution, so what a channel's job runs and
+/// holds is what its duplicate check compared.
 pub(crate) async fn plan_start_channels(
     node: &Node,
     pc: &PlanChannels,
@@ -8266,6 +8283,7 @@ pub(crate) async fn plan_start_channels(
     to_start: &[u32],
     granted: Tuning,
     guard: &tokio::sync::OwnedMutexGuard<()>,
+    options: &BTreeMap<String, serde_json::Value>,
 ) -> (Vec<PlanStarted>, Vec<PlanRefused>, AfterGate) {
     // Every channel to start counts toward a narrow capture's bank, not only the first.
     node.prepare_bank(source, granted, to_start.len());
@@ -8289,10 +8307,6 @@ pub(crate) async fn plan_start_channels(
             &modes,
         ) {
             Ok(graph) => {
-                // The plan's channel start names no option: what its job runs, and its
-                // record holds, is the handler the policy chose with the option
-                // defaults filled in, the same map the duplicate check compared.
-                let options = default_options(&pc.kind, pc.handler.as_deref(), &modes);
                 let (r, a) = node
                     .job_start_gated(
                         pc.kind.name(),
@@ -8305,7 +8319,7 @@ pub(crate) async fn plan_start_channels(
                             speech_level: pc.speech_level,
                             handler: StartHandler {
                                 handler: pc.handler.clone(),
-                                options,
+                                options: options.clone(),
                                 ..StartHandler::default()
                             },
                             ..StartOpts::default()
@@ -8439,8 +8453,13 @@ async fn plan_start(
     // One hold of the source's gate covers every step that follows up to the last
     // start: no other caller's tune slips between the lease decision and the starts.
     let guard = node.gate_guard(&source).await;
+    // The options every channel launched below runs: resolved once here, before any
+    // channel is found running or started, so the duplicate check and the launches
+    // carry the same map (a mode reloaded or a handler re-picked in between cannot
+    // split what the two compare and run).
+    let options = plan_channel_options(&pc.kind, pc.handler.as_deref(), &node.modes());
     // 2. The channels an identical rigid job already runs on.
-    let (mut existing, to_start) = plan_existing(node, &pc, &source, &replace, &attach);
+    let (mut existing, to_start) = plan_existing(node, &pc, &source, &replace, &attach, &options);
     // 3. The attached stage must be ready: refused, with nothing done, otherwise.
     let readiness = attach_readiness(node, attach.as_ref())?;
     // The bounding band against the source's ranges before anything is stopped: its
@@ -8483,7 +8502,7 @@ async fn plan_start(
         };
         // 6. Each channel inside the capture, in channel-number order.
         let (started, refused, after) =
-            plan_start_channels(node, &pc, &source, &to_start, granted, &guard).await;
+            plan_start_channels(node, &pc, &source, &to_start, granted, &guard, &options).await;
         // The tune above moved the capture: the elastic jobs follow once the gate goes.
         let moved = match tuned {
             true => AfterGate::Relaunch {
@@ -8701,9 +8720,22 @@ enum SetMemberStart {
         audio_policy: Option<AudioPolicy>,
         /// The member's own speech level, else the set's when the row has vocoder speech.
         speech_level: Option<Levelling>,
+        /// The handler the member's check resolved (the policy's choice, `null` for a
+        /// kind of no row): carried, never resolved again, so the duplicate check and
+        /// the launch run the one handler.
+        handler: Option<String>,
+        /// The member's check's resolution of the handler's options, defaults filled
+        /// in: carried, never resolved again, so the map the duplicate check compared
+        /// is the one the job's graph and record get.
+        options: BTreeMap<String, serde_json::Value>,
     },
     Plan {
         pc: PlanChannels,
+        /// The member's check's resolution of the channels' options (the handler
+        /// `pc` resolved, its defaults filled in): carried, never resolved again, so
+        /// the map the duplicate check compared is the one the launches give the
+        /// channels' jobs.
+        options: BTreeMap<String, serde_json::Value>,
         /// `None` also when the attach stage is not ready (a warning says so).
         attach: Option<JobKind>,
         language: String,
@@ -8878,12 +8910,17 @@ fn gate_of<'g>(
 /// under the source's gate (`guard`): the graph expanded at the capture's rate with the
 /// member's audio policy (kept on the job's record), a `watch` member's `params` set on
 /// its `detect` node before the start (no restart). A mode runs the policy's handler, as
-/// a start naming none gets it.
+/// a start naming none gets it. `handler` and `options` are the member's check's
+/// resolution, carried to the launch: the map the set's duplicate check compared is
+/// the one the job's graph and record get, and the handler the check named is the one
+/// the expansion runs, whatever a reload or a policy change does in between.
 #[allow(clippy::too_many_arguments)]
 async fn start_set_job(
     node: &Node,
     source: &SourceId,
     kind: &JobKind,
+    handler: Option<&str>,
+    options: &BTreeMap<String, serde_json::Value>,
     tuning: Tuning,
     start_params: (Option<Hz>, Option<Sideband>, Option<AudioPolicy>),
     speech_level: Option<Levelling>,
@@ -8892,26 +8929,23 @@ async fn start_set_job(
     guard: &tokio::sync::OwnedMutexGuard<()>,
 ) -> (Result<JobId, OpError>, AfterGate) {
     let modes = node.modes();
-    let expanded = node.plain_handler(kind, &modes).and_then(|handler| {
-        let graph = kind.expand_voiced(
-            source,
-            tuning,
-            capture.bandwidth_hz,
-            node.bank_bin_rate(source, capture),
-            (start_params.0, start_params.1),
-            StartOpts {
-                audio_policy: start_params.2,
-                speech_level,
-                handler: handler.as_deref(),
-            },
-            &modes,
-        )?;
-        Ok((graph, handler))
-    });
-    let (mut graph, handler) = match expanded {
+    let graph = match kind.expand_voiced(
+        source,
+        tuning,
+        capture.bandwidth_hz,
+        node.bank_bin_rate(source, capture),
+        (start_params.0, start_params.1),
+        StartOpts {
+            audio_policy: start_params.2,
+            speech_level,
+            handler,
+        },
+        &modes,
+    ) {
         Ok(g) => g,
         Err(e) => return (Err(e), AfterGate::Nothing),
     };
+    let mut graph = graph;
     if let Some(p) = params {
         for n in graph.nodes.iter_mut().filter(|n| n.kind == DETECT_STAGE) {
             n.params = p.clone();
@@ -8919,7 +8953,6 @@ async fn start_set_job(
     }
     // A set's member start names no option: the handler's defaults, the same map the
     // set's duplicate check compared, given to the job's graph and record.
-    let defaults = default_options(kind, handler.as_deref(), &modes);
     let (r, after) = node
         .job_start_gated(
             kind.name(),
@@ -8934,8 +8967,8 @@ async fn start_set_job(
                 // A set's member start names no option: the handler's defaults, the
                 // same map the set's duplicate check compared (the graph carries them).
                 handler: StartHandler {
-                    handler: handler.clone(),
-                    options: defaults.clone(),
+                    handler: handler.map(String::from),
+                    options: options.clone(),
                     ..StartHandler::default()
                 },
             },
@@ -9079,22 +9112,32 @@ async fn set_start(
                     }
                 },
             ) {
-                Ok(deviation) => SetMemberStart::Job {
-                    kind: kind.clone(),
-                    tuning: Tuning {
-                        center_hz: *center_hz,
-                        bandwidth_hz: *bandwidth_hz,
-                    },
-                    deviation,
-                    sideband: *sideband,
-                    params: params.clone(),
-                    audio_policy: *audio_policy,
-                    speech_level: set_speech_level(
-                        *speech_level,
-                        file.speech_level,
-                        kind.mode_row(&modes).ok().flatten(),
-                    ),
-                },
+                Ok(deviation) => {
+                    // The member's check resolves its handler and the handler's
+                    // options once here: the duplicate check below and the launch
+                    // carry both, so the map the one compares is the map the other
+                    // runs, whatever a modes reload or a policy change does between.
+                    let handler = node.plain_handler(kind, &modes).ok().flatten();
+                    let options = default_options(kind, handler.as_deref(), &modes);
+                    SetMemberStart::Job {
+                        kind: kind.clone(),
+                        tuning: Tuning {
+                            center_hz: *center_hz,
+                            bandwidth_hz: *bandwidth_hz,
+                        },
+                        deviation,
+                        sideband: *sideband,
+                        params: params.clone(),
+                        audio_policy: *audio_policy,
+                        speech_level: set_speech_level(
+                            *speech_level,
+                            file.speech_level,
+                            kind.mode_row(&modes).ok().flatten(),
+                        ),
+                        handler,
+                        options,
+                    }
+                }
                 Err(error) => {
                     refused.push(refuse(error));
                     continue;
@@ -9155,11 +9198,16 @@ async fn set_start(
                             continue;
                         }
                     };
+                // The member's check resolves the channels' options once here: the
+                // duplicate check below and the launches carry the map, so what the
+                // one compares is what the others run, whatever happens in between.
+                let options = plan_channel_options(&pc.kind, pc.handler.as_deref(), &modes);
                 SetMemberStart::Plan {
                     pc,
                     attach,
                     language,
                     readiness,
+                    options,
                 }
             }
         };
@@ -9313,10 +9361,13 @@ async fn set_start(
                 deviation,
                 sideband,
                 params,
+                handler,
+                options,
                 ..
             } => {
-                // The member's job runs the policy's handler: one on another is not it.
-                let handler = node.plain_handler(kind, &modes).ok().flatten();
+                // The member's job runs the policy's handler: one on another is not
+                // it. The check's resolution, carried: the map the duplicate check
+                // compares is the one the launch runs.
                 c.existing_job = node
                     .duplicate_of(
                         &c.source,
@@ -9324,7 +9375,7 @@ async fn set_start(
                         *tuning,
                         (deviation.map(|d| d.0), *sideband),
                         handler.as_deref(),
-                        &default_options(kind, handler.as_deref(), &node.modes()),
+                        options,
                     )
                     .filter(|j| !replace.contains(j));
                 if *kind == JobKind::Watch
@@ -9344,8 +9395,14 @@ async fn set_start(
                     }
                 }
             }
-            SetMemberStart::Plan { pc, attach, .. } => {
-                let (existing, left) = plan_existing(node, pc, &c.source, &replace, attach);
+            SetMemberStart::Plan {
+                pc,
+                attach,
+                options,
+                ..
+            } => {
+                let (existing, left) =
+                    plan_existing(node, pc, &c.source, &replace, attach, options);
                 c.plan_existing = existing;
                 c.plan_left = left;
             }
@@ -9524,11 +9581,15 @@ async fn set_start(
                     params,
                     audio_policy,
                     speech_level,
+                    handler,
+                    options,
                 } if c.existing_job.is_none() => {
                     let (r, after_start) = start_set_job(
                         node,
                         &c.source,
                         kind,
+                        handler.as_deref(),
+                        options,
                         *tuning,
                         (*deviation, *sideband, *audio_policy),
                         *speech_level,
@@ -9551,11 +9612,12 @@ async fn set_start(
                         }),
                     }
                 }
-                SetMemberStart::Plan { pc, .. } => {
+                SetMemberStart::Plan { pc, options, .. } => {
                     // Channel by channel, each recorded as it starts.
                     for &n in &c.plan_left {
                         let (started, no, after_start) =
-                            plan_start_channels(node, pc, &c.source, &[n], capture, guard).await;
+                            plan_start_channels(node, pc, &c.source, &[n], capture, guard, options)
+                                .await;
                         a = merge_after(&c.source, a, after_start);
                         for s in started {
                             record(&mut inst, c.id, &s.job);
@@ -9603,6 +9665,7 @@ async fn set_start(
             attach: Some(a),
             language,
             readiness,
+            ..
         } = &c.what
         else {
             continue;
