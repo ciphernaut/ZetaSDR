@@ -10179,6 +10179,14 @@ pub(crate) fn check_external_options(
             .get("handler")
             .and_then(|h| h.as_str().map(String::from));
         let kind = JobKind::Mode(ModeId(mode));
+        // A decoder whose row cannot be read now — say a `modes reload` removed it, or
+        // a broken row's — keeps its stored `options` as they are: the record's own are
+        // already resolved (nothing is left to resolve for one that declares none), and
+        // the stage itself fails the job naming the row (`unknown mode <id>`), as it did
+        // before options, rather than the launch refusing the restart.
+        if kind.mode_row(modes).is_err() {
+            continue;
+        }
         let asked: BTreeMap<String, serde_json::Value> = match n.params.get("options") {
             // Absent: the row's own defaults, filled in below (a graph an older node
             // stored whole, or one a hand named no option on).
