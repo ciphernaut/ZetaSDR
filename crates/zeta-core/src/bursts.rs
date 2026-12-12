@@ -1408,6 +1408,7 @@ mod tests {
                 trial_keep_bytes: u64::MAX,
                 expire_at_open: true,
                 artefacts_keep_bytes: u64::MAX,
+                artefacts_expire_at_open: false,
             },
         )
         .unwrap()
@@ -1659,6 +1660,7 @@ mod tests {
                 trial_keep_bytes: u64::MAX,
                 expire_at_open: true,
                 artefacts_keep_bytes: u64::MAX,
+                artefacts_expire_at_open: false,
             },
         );
         assert!(r.write(new_capture(t(2)), &samples()).is_err());
@@ -1832,6 +1834,7 @@ mod tests {
                 trial_keep_bytes,
                 expire_at_open: true,
                 artefacts_keep_bytes: u64::MAX,
+                artefacts_expire_at_open: false,
             },
         )
         .unwrap()
@@ -2067,6 +2070,7 @@ mod tests {
                 trial_keep_bytes: w,
                 expire_at_open: false,
                 artefacts_keep_bytes: u64::MAX,
+                artefacts_expire_at_open: false,
             },
         )
         .unwrap();
@@ -2419,6 +2423,7 @@ mod tests {
                 trial_keep_bytes: u64::MAX,
                 expire_at_open: true,
                 artefacts_keep_bytes: u64::MAX,
+                artefacts_expire_at_open: false,
             },
         )
         .unwrap()
