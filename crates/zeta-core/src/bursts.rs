@@ -52,6 +52,11 @@ pub struct BurstPolicy {
     /// never read it.
     #[serde(default)]
     pub artefacts_keep_bytes: u64,
+    /// Whether the artefact store expires at open, set by the artefact flag alone
+    /// (`--artefacts-keep-bytes`): each store's open-time expiry is switched on only
+    /// by its own flags, never by another store's.
+    #[serde(default = "yes")]
+    pub artefacts_expire_at_open: bool,
 }
 
 impl Default for BurstPolicy {
@@ -62,6 +67,7 @@ impl Default for BurstPolicy {
             trial_keep_bytes: BURSTS_TRIAL_KEEP_BYTES_DEFAULT,
             expire_at_open: true,
             artefacts_keep_bytes: crate::artefacts::ARTEFACTS_KEEP_BYTES,
+            artefacts_expire_at_open: true,
         }
     }
 }

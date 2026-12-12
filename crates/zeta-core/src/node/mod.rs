@@ -2217,7 +2217,7 @@ impl Node {
         } else {
             crate::artefacts::ArtefactStore::open_read_only(&cfg.state_dir, artefact_policy)
         };
-        if cfg.burst_policy.expire_at_open {
+        if cfg.burst_policy.artefacts_expire_at_open {
             artefacts.expire();
         }
         let signatures = crate::signatures::SignatureStore::open(&cfg.state_dir).map_err(io)?;

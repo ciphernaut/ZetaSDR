@@ -231,7 +231,9 @@ impl Cli {
     /// `--bursts-keep-days` where given. The store is expired at open only when one of
     /// them was given (the caller also turns that on for `serve` and off for a one-shot
     /// under a running serve), so a plain one-shot never applies the default policy to
-    /// captures `zeta serve` keeps under its own.
+    /// captures `zeta serve` keeps under its own. The artefact store's open-time expiry
+    /// is switched on by `--artefacts-keep-bytes` alone: each store's policy is set by
+    /// its own flags, never by another store's.
     pub fn burst_policy(&self) -> zeta_core::bursts::BurstPolicy {
         let d = zeta_core::bursts::BurstPolicy::default();
         zeta_core::bursts::BurstPolicy {
@@ -244,9 +246,9 @@ impl Cli {
                 .map_or(d.trial_keep_bytes, |mb| mb.saturating_mul(1 << 20)),
             expire_at_open: self.bursts_keep_mb.is_some()
                 || self.bursts_keep_days.is_some()
-                || self.bursts_trial_mb.is_some()
-                || self.artefacts_keep_bytes.is_some(),
+                || self.bursts_trial_mb.is_some(),
             artefacts_keep_bytes: self.artefacts_keep_bytes.unwrap_or(d.artefacts_keep_bytes),
+            artefacts_expire_at_open: self.artefacts_keep_bytes.is_some(),
         }
     }
 

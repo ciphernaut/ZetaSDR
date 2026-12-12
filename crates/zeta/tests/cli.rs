@@ -5051,6 +5051,7 @@ fn bursts_keep_flags_reach_the_store() {
                 trial_keep_bytes: u64::MAX,
                 expire_at_open: true,
                 artefacts_keep_bytes: u64::MAX,
+                artefacts_expire_at_open: false,
             },
         )
         .unwrap();
@@ -5128,6 +5129,120 @@ fn bursts_keep_flags_reach_the_store() {
             .clone();
         assert!(String::from_utf8_lossy(&out).contains(name));
     }
+}
+
+#[test]
+fn artefacts_keep_bytes_expires_only_the_artefact_store() {
+    use zeta_core::artefacts::{ArtefactStore, NewArtefact};
+    use zeta_core::bursts::{BurstPolicy, BurstStore, NewCapture};
+    use zeta_core::types::{Hz, JobId, SourceId};
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("state");
+    {
+        let store = BurstStore::open(
+            &state,
+            BurstPolicy {
+                keep_bytes: u64::MAX,
+                keep_days: 7,
+                trial_keep_bytes: u64::MAX,
+                expire_at_open: true,
+                artefacts_keep_bytes: u64::MAX,
+                artefacts_expire_at_open: false,
+            },
+        )
+        .unwrap();
+        // About 1 MB each (131072 samples of 8 bytes = 1 MiB).
+        let samples = vec![num_complex::Complex::new(0.1f32, 0.2); 131_072];
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos() as u64;
+        for i in 0..2u64 {
+            store
+                .write(
+                    NewCapture {
+                        source: SourceId("tone".into()),
+                        set: JobId("set".into()),
+                        center_hz: Hz(100_000_000),
+                        bandwidth_hz: Hz(12_500),
+                        sample_rate_hz: Hz(48_000),
+                        start_ns: now - 1_000_000_000 * (10 - i),
+                        end_ns: now,
+                        features: serde_json::json!({}),
+                        signal: None,
+                        job: JobId("job".into()),
+                        watch: None,
+                        allocations: serde_json::json!([]),
+                        file_center_hz: None,
+                        trial: false,
+                    },
+                    &samples,
+                )
+                .unwrap();
+        }
+    }
+    // One artefact, aged past the store's default `keep_days`, over a small budget's
+    // bound: each of the two stores' own flags drops it, and no other store's does.
+    {
+        let file = dir.path().join("product.png");
+        std::fs::write(&file, vec![7u8; 200]).unwrap();
+        let store = ArtefactStore::open(&state, BurstPolicy::default()).unwrap();
+        store
+            .add(
+                NewArtefact {
+                    job: JobId("job".into()),
+                    mode: Some("apt_decode".into()),
+                    handler: Some("onair".into()),
+                    center_hz: Hz(137_100_000),
+                    file: "product.png".into(),
+                    access: None,
+                },
+                &file,
+            )
+            .unwrap();
+        drop(store);
+        let index = state.join("artefacts").join("index.json");
+        let mut v: Value = serde_json::from_slice(&std::fs::read(&index).unwrap()).unwrap();
+        v[0]["time"] = (std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos() as u64
+            - 9 * 86_400 * 1_000_000_000)
+            .into();
+        std::fs::write(&index, serde_json::to_vec(&v).unwrap()).unwrap();
+    }
+    let list = |args: &[&str]| -> usize {
+        let out = zeta(dir.path(), args)
+            .assert()
+            .success()
+            .get_output()
+            .stdout
+            .clone();
+        json(&out)["value"].as_array().unwrap().len()
+    };
+    let artefacts = |_: ()| -> usize {
+        let index = state.join("artefacts").join("index.json");
+        serde_json::from_slice::<Value>(&std::fs::read(&index).unwrap())
+            .unwrap()
+            .as_array()
+            .map_or(0, |a| a.len())
+    };
+    // A burst flag expires the burst store only: the artefact outlives it, whatever
+    // the artefact defaults would drop.
+    assert_eq!(list(&["--bursts-keep-mb", "1", "capture", "list"]), 1);
+    assert_eq!(
+        artefacts(()),
+        1,
+        "a burst flag expired the artefact store at open"
+    );
+    // An artefact flag expires the artefact store only: the burst store keeps what
+    // the last run left, however old its captures read.
+    assert_eq!(
+        list(&["--artefacts-keep-bytes", "100", "capture", "list"]),
+        1,
+        "an artefact flag expired the burst store at open"
+    );
+    assert_eq!(artefacts(()), 0, "the artefact store held over its budget");
 }
 
 #[test]

@@ -213,6 +213,10 @@ async fn main() -> ExitCode {
         None => true,
         Some(_) => burst_policy.expire_at_open && owns_state_dir,
     };
+    burst_policy.artefacts_expire_at_open = match op {
+        None => true,
+        Some(_) => burst_policy.artefacts_expire_at_open && owns_state_dir,
+    };
     // `serve` holds the state dir until it exits; the guard removes the lock.
     let _lock = match op {
         None => match serve_lock::acquire(&state_dir) {
