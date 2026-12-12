@@ -17,6 +17,7 @@ ACARS aircraft messages. Bandwidth: 10 kHz.
 | Handler | Runs as | Program it needs | How to get it |
 |---|---|---|---|
 | `builtin` | stages inside the node | none | |
+| `acarsdec` | an external program | `acarsdec` 4.3 or later | <https://github.com/f00b4r0/acarsdec> |
 | `onair` (OnAir) | an external program | `onair-rx` 0.5.0 or later | <https://github.com/ciphernaut/onair-rx> |
 
 A downlink whose text is a position report carries lat, lon, sometimes alt_ft, and a position. A downlink has a digit block id and downlink true. The position labels are H1, 80, 16, 3L and QQ. The position is the aircraft's own report, typically a few minutes old by the time it is relayed. Uplinks are never parsed. An uplink lights the register's transmitter sites on the channel as `heard`, and `job_context.stations` counts uplinks under `*`.

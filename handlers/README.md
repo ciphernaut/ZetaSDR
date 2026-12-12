@@ -41,7 +41,7 @@ decoder.
   `unavailable`: `<program>: its version could not be read (<what happened>)`.
 - `exit` (optional, 0 to 255, default 0): the exit status the probe's run ends with. Name it
   for a program that prints its version only with its usage text and then ends non-zero:
-  `"exit": 1`. Any other status is then no version read, 0 included.
+  `"exit": 1`, as `acarsdec.json` does. Any other status is then no version read, 0 included.
   A value that is not a whole number from 0 to 255 breaks the file at load.
 - The startup line names the version read (`found <path> (handler <id>, version <v>)`).
   `zeta modes check` prints that line, and skips a refused handler with its reason.
@@ -147,6 +147,27 @@ only a low port. Without one, ports are picked above the ephemeral range.
 > (Dire Wolf) has no bind option. Its KISS port listens on all of them for as long as the run
 > lasts. An operator who cares blocks inbound connections to the node at its firewall.
 > Nothing is transmitted: the node's run configures no transmit (TX) device.
+
+## The embedded `acarsdec.json`
+
+`acarsdec.json` runs acarsdec's f00b4r0 fork for `acars_decode`, on the channel's audio from
+`am` (s16, 48 kHz). It runs it with `-A`, so it gives aircraft messages only.
+
+- Its least version is 4.3. The fork prints its version only before its usage text, on a run
+  that ends 1 (`-h`), so the file's `version` block names `"exit": 1`. Its `match` needs the
+  fork's second author in the banner, so the original acarsdec reads `unavailable`.
+- The handler drops uplinks. The row's own decoder beside it still reports them.
+- Mapped from the program's line: `reg`, `mode`, `label`, `block_id`, `msg_no`, `flight` and
+  `text`.
+- Constants: `downlink` true (`-A` prints no uplink) and `crc_ok` true. The program prints
+  only a block whose check fits, as received or after its own repair. It repairs up to three
+  bytes with a parity error, or two wrong bits. It does not mark a repaired block.
+- Not mapped, because the program never gives them: `lat`, `lon` and `alt_ft`. The row reads
+  them from the text, as for its own decoder.
+- Not mapped: `ack`. The program writes `false` for no acknowledgement, which the row's `ack`
+  (a string or null) cannot hold. Its value is `ack_raw` in `extra`.
+- `extra`: `sublabel`, `mfi`, `level_db`, `noise_db`, `errors` (bytes with a parity error), `ack_raw`,
+  and `libacars`, the object of fields libacars decoded from the text.
 
 ## A mode row with no decoder of its own
 

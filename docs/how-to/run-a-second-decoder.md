@@ -208,6 +208,42 @@ its name, callsign and destination, as AIS-catcher joins the report's sentences 
   own decoder gives `A` or `B`.
 - `signal_power_db` and `ppm` arrive in `extra`.
 
+### acarsdec (ACARS)
+
+`handlers/acarsdec.json` runs acarsdec for `acars_decode`: start the job with
+`--handler acarsdec`. It takes the [f00b4r0 fork](https://github.com/f00b4r0/acarsdec) only,
+which reads raw audio on stdin (`--sndfile`) and prints JSON (`--output json:file`). The
+node demodulates the channel itself (AM) and feeds acarsdec the audio (s16, 48 kHz).
+
+The least version is 4.3. The fork's own package 4.4.1 reports 4.3.1 and is taken. Build the
+fork [from source](https://github.com/f00b4r0/acarsdec), or install its package. The original
+acarsdec reads `unavailable`: its version line names no second author.
+
+- acarsdec runs with `-A`: it gives aircraft messages only, one event a message. The handler
+  drops uplinks, so it lights no transmitter site and counts no uplink. The row's own decoder
+  beside it still reports them.
+- The row's fields it gives: `reg`, `mode`, `label`, `block_id`, `msg_no`, `flight` and `text`.
+  `downlink` and `crc_ok` are true on every event.
+- acarsdec prints only a block whose check fits, as received or after its own repair. It
+  repairs up to three bytes with a parity error, or two wrong bits. It does not mark a
+  repaired block.
+  `errors` in `extra` counts the bytes with a parity error.
+- The program gives no position. `lat`, `lon`, `alt_ft` and the position are the row's own
+  reading of a position report's text, as for the row's own decoder.
+- `ack` is left out. acarsdec writes `false` for no acknowledgement, where the row's field is
+  a string or null. Its value arrives as `ack_raw` in `extra`.
+- `text` is the text after acarsdec's own split. A message that begins with a sublabel
+  (`#M1B`) has it taken off the text and given as `sublabel` and `mfi`. The row's own decoder
+  keeps it in `text`.
+- acarsdec joins the blocks of a long message itself, by its default. The shipped fixture is
+  one block, so no fixture proves a joined message.
+- `sublabel`, `mfi`, `level_db`, `noise_db`, `errors`, `ack_raw` and
+  `libacars` arrive in `extra`. `libacars` holds what libacars decoded from the text: a media
+  advisory, ADS-C or CPDLC, for the labels it knows.
+
+acarsdec is under GPL-2.0 and is one of the external programs of
+[the licence page](../reference/licensing.md).
+
 ## The wide input costs CPU
 
 OnAir's receivers need more rate than the mode row's channel has. The node resamples the narrow

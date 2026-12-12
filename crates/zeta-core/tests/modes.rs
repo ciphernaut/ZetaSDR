@@ -2700,8 +2700,9 @@ async fn a_modes_list_answer_fits_the_published_result_schema() {
     assert!(required.contains(&"state".into()), "{required:?}");
 }
 
-/// With no handler beyond each row's own (the embedded OnAir, direwolf and multimon files
-/// replaced by operator files of their ids serving no mode), every mode's own fields read as the row's
+/// With no handler beyond each row's own (the embedded OnAir, direwolf, multimon,
+/// AIS-catcher and acarsdec files replaced by operator files of their ids serving no
+/// mode), every mode's own fields read as the row's
 /// (the pre-handler listing), and its one handler is the row's own (a row with no decoder
 /// of its own lists none, and is unavailable).
 #[tokio::test]
@@ -2736,6 +2737,11 @@ async fn a_node_with_no_handlers_beyond_the_rows_lists_modes_as_before() {
         "install": {"url": "https://example.invalid/multimon"}, "modes": {},
     });
     std::fs::write(handlers.join("multimon.json"), no_multimon.to_string()).unwrap();
+    let no_acarsdec = serde_json::json!({
+        "id": "acarsdec", "name": "acarsdec", "programs": ["acarsdec"],
+        "install": {"url": "https://example.invalid/acarsdec"}, "modes": {},
+    });
+    std::fs::write(handlers.join("acarsdec.json"), no_acarsdec.to_string()).unwrap();
     let cfg = NodeConfig {
         handlers_dir: Some(handlers),
         ..cfg(dir.path(), &modes)
@@ -4855,6 +4861,119 @@ fn a_handler_entry_takes_files_and_checks_them() {
         reg.handler("adsb_decode", "alt").unwrap().state,
         ModeState::Broken
     );
+}
+
+/// `handlers/acarsdec.json` ships in the node: acarsdec (the f00b4r0 fork) is
+/// `acars_decode`'s second handler. It is fed the channel's audio from `am` as `s16` at
+/// 48 kHz on stdin (`-m 4`: four times its 12 kHz base rate) and prints one JSON object a
+/// message on stdout, read by `json_lines`. `-A` keeps aircraft messages only, which is
+/// what lets the entry say `downlink` is true of every event; the program prints only
+/// blocks whose check passed, so `crc_ok` is constant too. `lat`, `lon` and `alt_ft` are
+/// not mapped: the row reads them from the text. `ack` is not mapped: the program writes
+/// `false` for none, which the row's string field cannot hold.
+#[test]
+fn the_embedded_acarsdec_handler_serves_acars() {
+    let reg = ModeRegistry::load(&stages(), None);
+    let file = reg
+        .handler_files()
+        .iter()
+        .find(|f| f.id == "acarsdec")
+        .expect("the embedded acarsdec file");
+    assert_eq!(file.file, "handlers/acarsdec.json");
+    assert_eq!(
+        file.broken_entries(),
+        Vec::<String>::new(),
+        "{:?}",
+        file.reason
+    );
+    assert_eq!(
+        handler_ids(&reg, "acars_decode"),
+        ["builtin", "acarsdec", "onair"]
+    );
+    let block = reg.program_block("acars_decode", "acarsdec").unwrap();
+    assert_eq!(block.programs, ["acarsdec"]);
+    assert_eq!(block.input.rate_hz, 48_000);
+    assert_eq!(block.input.format, zeta_core::modes::SampleFormat::S16);
+    assert_eq!(block.output.via, zeta_core::modes::OutputVia::Stdout);
+    assert_eq!(block.output.parser, zeta_core::modes::Parser::JsonLines);
+    assert_eq!(
+        block.args,
+        [
+            "-A",
+            "-m",
+            "4",
+            "--sndfile",
+            "file=/dev/stdin,subtype=2,endian=little",
+            "--output",
+            "json:file"
+        ]
+    );
+    let fields = block.output.fields.as_ref().unwrap();
+    let mapped: Vec<&str> = fields.keys().map(String::as_str).collect();
+    assert_eq!(
+        mapped,
+        [
+            "block_id", "flight", "label", "mode", "msg_no", "reg", "text"
+        ]
+    );
+    assert_eq!(
+        reg.handler_consts("acars_decode", "acarsdec"),
+        std::collections::BTreeMap::from([
+            ("crc_ok".to_string(), serde_json::json!(true)),
+            ("downlink".to_string(), serde_json::json!(true)),
+        ])
+    );
+    // The fork has no way to print its version and end 0 before 4.7: `-h` prints its
+    // banner, then its usage, and ends 1, from 4.3 to 4.7 alike.
+    assert_eq!(
+        file.handler.as_ref().unwrap().version,
+        Some(zeta_core::modes::VersionProbe {
+            args: vec!["-h".into()],
+            pattern: "(?m)^Acarsdec (\\d+(?:\\.\\d+)*)\\S* Copyright [^\\n]*Thibaut VARENE".into(),
+            min: "4.3".into(),
+            exit: 1,
+        })
+    );
+}
+
+/// The shipped `acarsdec.json`'s version block admits the f00b4r0 fork only, by the
+/// banner its `-h` prints before its usage (exit 1): the packaged 4.4.1 build, which
+/// reports 4.3.1, is ready. The original lineage's banner names no second author and is
+/// refused, as is a fork older than the floor.
+#[test]
+fn the_acarsdec_version_block_admits_the_fork_only() {
+    let text = include_str!("../../../handlers/acarsdec.json");
+    let file: serde_json::Value = serde_json::from_str(text).unwrap();
+    let version = file["version"].clone();
+    let dir = tempfile::tempdir().unwrap();
+    let banner = |line: &str| format!("echo '{line}' >&2; echo 'Usage: acarsdec' >&2; exit 1");
+    let fork = "Acarsdec 4.3.1-1-21-gdfd62e2 Copyright (c) 2007-2022,2025 Thierry Leconte, \
+                (c) 2024-2025 Thibaut VARENE";
+    let program = stand_in(dir.path(), "acarsdec", &banner(fork));
+    let (reg, _) = probed_alt(&program, Some(version.clone()));
+    let alt = reg.handler("adsb_decode", "alt").unwrap();
+    assert_eq!(alt.state, ModeState::Ready, "{alt:?}");
+    assert_eq!(alt.version.as_deref(), Some("4.3.1"));
+    for (line, what) in [
+        (
+            "Acarsdec v3.7 Copyright (c) 2022 Thierry Leconte",
+            "nothing it printed matched",
+        ),
+        (
+            "Acarsdec 4.3.1 Copyright (c) 2022 Thierry Leconte",
+            "nothing it printed matched",
+        ),
+        (
+            "Acarsdec 4.2 Copyright (c) 2022 Thierry Leconte, (c) 2024 Thibaut VARENE",
+            "4.2 is older than 4.3",
+        ),
+    ] {
+        let program = stand_in(dir.path(), "acarsdec", &banner(line));
+        let (reg, _) = probed_alt(&program, Some(version.clone()));
+        let alt = reg.handler("adsb_decode", "alt").unwrap();
+        assert_eq!(alt.state, ModeState::Unavailable, "{line}");
+        assert!(alt.reason.as_deref().unwrap().contains(what), "{alt:?}");
+    }
 }
 
 /// `handlers/ais_catcher.json` ships in the node: AIS-catcher is `ais_decode`'s second

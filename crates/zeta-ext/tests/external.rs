@@ -1032,6 +1032,133 @@ async fn the_multimon_handler_entry_maps_a_pocsag_line() {
     assert!(matches!(result_within(r.handle, 10).await, Ok(())));
 }
 
+/// acarsdec 4.3.1's (the f00b4r0 fork's) `--output json:file` line for the `acars_decode`
+/// row's own synthesised H1 position report, recorded from the real program run as the
+/// shipped entry runs it, with `-i zeta-test` added so the line carries no host name.
+const ACARSDEC_H1: &str = r#"{"timestamp":1797082325.236937,"station_id":"zeta-test","channel":0,"freq":0.000,"level":-10.0,"noise":-91.9,"error":0,"mode":"2","label":"H1","block_id":"2","ack":false,"tail":"VH-ZET","flight":"ZET001","msgno":"M01A","text":"POSS27231E153071,ALPHA,025131,165,BRAVO,025351,CHARL,M9,252035,168","sublabel":"M1","assstat":"skipped","app":{"name":"acarsdec","ver":"4.3.1-1-21-gdfd62e2"}}"#;
+/// Its line for a synthesised media advisory (label SA) of the same made-up aircraft,
+/// which libacars decodes: the decoded fields are the `libacars` object. Recorded the
+/// same way.
+const ACARSDEC_SA: &str = r#"{"timestamp":1797082326.2427411,"station_id":"zeta-test","channel":0,"freq":0.000,"level":-10.0,"noise":-91.9,"error":0,"mode":"2","label":"SA","block_id":"2","ack":false,"tail":"VH-ZET","flight":"ZET001","msgno":"S02A","text":"0EV025131V/","assstat":"skipped","libacars":{"media-adv":{"err":false,"version":0,"current_link":{"code":"V","descr":"VHF ACARS","established":true,"time":{"hour":2,"min":51,"sec":31}},"links_avail":[{"code":"V","descr":"VHF ACARS"}]}},"app":{"name":"acarsdec","ver":"4.3.1-1-21-gdfd62e2"}}"#;
+
+/// One recorded line through the shipped `handlers/acarsdec.json`'s `acars_decode` entry,
+/// with the row's own `modes/acars_decode.json`: the entry's input, output, constants and
+/// field map are the files'; only the program and its arguments are the fake's.
+async fn one_acarsdec_line(line: &str) -> Value {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../handlers/acarsdec.json");
+    let text =
+        std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("handlers/acarsdec.json: {e}"));
+    let mut file: Value = serde_json::from_str(&text).expect("the file parses");
+    assert_eq!(file["id"], "acarsdec");
+    let dir = tempfile::tempdir().unwrap();
+    let lines = dir.path().join("acarsdec-lines");
+    std::fs::write(&lines, format!("{line}\n")).unwrap();
+    file["programs"] = json!([fake("fake_lines").display().to_string()]);
+    file["modes"]["acars_decode"]["args"] = json!(["--lines-file", lines.display().to_string()]);
+    file.as_object_mut().unwrap().remove("version");
+    let modes = dir.path().join("modes");
+    std::fs::create_dir_all(&modes).unwrap();
+    std::fs::write(
+        modes.join("acars_decode.json"),
+        include_str!("../../../modes/acars_decode.json"),
+    )
+    .unwrap();
+    let handlers = dir.path().join("handlers");
+    std::fs::create_dir_all(&handlers).unwrap();
+    std::fs::write(handlers.join("acarsdec.json"), file.to_string()).unwrap();
+    let mut stages = StageRegistry::new();
+    zeta_dsp::register_all(&mut stages);
+    stages.register(Arc::new(ExternalDecodeStage::deferred(
+        ModesHandle::default(),
+    )));
+    let reg = ModeRegistry::load_with(&stages, Some(&modes), Some(&handlers));
+    let h = reg
+        .handler("acars_decode", "acarsdec")
+        .expect("acarsdec serves acars_decode");
+    assert_eq!(h.state, ModeState::Ready, "{:?}", h.reason);
+    let stage = ExternalDecodeStage::new(Arc::new(reg));
+    let mut r = start_params(
+        stage,
+        json!({"mode": "acars_decode", "handler": "acarsdec"}),
+        false,
+    );
+    // fake_lines writes its lines after 1024 bytes of input.
+    for _ in 0..4 {
+        r.tx.send(audio_frame(480, 48_000)).unwrap();
+    }
+    let v = next_event(&mut r.rx_out, 10)
+        .await
+        .expect("the line's event");
+    drop(r.tx);
+    assert!(matches!(result_within(r.handle, 10).await, Ok(())));
+    v
+}
+
+/// The entry on acarsdec's line for the row's own position report: the row's subject key
+/// (`reg`) and every field of the row's schema the program reports, each named with
+/// `.get()` so a field the mapping dropped fails the test. The program reports no
+/// `downlink` and no `crc_ok`: the entry runs it with `-A` (aircraft messages only) and it
+/// prints only blocks whose check passed, so both are the entry's constants. It reports no
+/// position either: `lat`, `lon` and `alt_ft` are the row's own reading of the text.
+/// Its `ack` is `false` for no acknowledgement, which the row's `ack` (a string or null)
+/// cannot hold: the entry leaves `ack` unmapped and gives the program's value as
+/// `ack_raw`. What the row's schema lacks is under the entry's `extra` names, and nothing
+/// else of the line (the station id, the program's name) reaches the event.
+#[tokio::test]
+async fn the_acarsdec_handler_entry_maps_a_position_report() {
+    let v = one_acarsdec_line(ACARSDEC_H1).await;
+    assert_eq!(v.get("protocol"), Some(&json!("acars")), "{v}");
+    assert_eq!(v.get("handler"), Some(&json!("acarsdec")), "{v}");
+    assert_eq!(v.get("reg"), Some(&json!("VH-ZET")), "{v}");
+    assert_eq!(v.get("mode"), Some(&json!("2")), "{v}");
+    assert_eq!(v.get("label"), Some(&json!("H1")), "{v}");
+    assert_eq!(v.get("block_id"), Some(&json!("2")), "{v}");
+    assert_eq!(v.get("msg_no"), Some(&json!("M01A")), "{v}");
+    assert_eq!(v.get("flight"), Some(&json!("ZET001")), "{v}");
+    assert_eq!(
+        v.get("text"),
+        Some(&json!(
+            "POSS27231E153071,ALPHA,025131,165,BRAVO,025351,CHARL,M9,252035,168"
+        )),
+        "{v}"
+    );
+    assert_eq!(v.get("crc_ok"), Some(&json!(true)), "{v}");
+    assert_eq!(v.get("downlink"), Some(&json!(true)), "{v}");
+    assert!((v["lat"].as_f64().unwrap() + 27.385).abs() < 1e-3, "{v}");
+    assert!((v["lon"].as_f64().unwrap() - 153.1183).abs() < 1e-3, "{v}");
+    assert_eq!(v.get("alt_ft"), Some(&json!(16500)), "{v}");
+    assert!(
+        (v["position"]["lat"].as_f64().unwrap() + 27.385).abs() < 1e-3,
+        "{v}"
+    );
+    assert!(v.get("ack").is_none(), "{v}");
+    assert_eq!(v.get("ack_raw"), Some(&json!(false)), "{v}");
+    assert_eq!(v.get("sublabel"), Some(&json!("M1")), "{v}");
+    assert_eq!(v.get("level_db"), Some(&json!(-10.0)), "{v}");
+    assert_eq!(v.get("noise_db"), Some(&json!(-91.9)), "{v}");
+    assert_eq!(v.get("errors"), Some(&json!(0)), "{v}");
+    for unmapped in ["station_id", "app", "tail", "msgno", "timestamp", "assstat"] {
+        assert!(v.get(unmapped).is_none(), "{unmapped}: {v}");
+    }
+}
+
+/// The entry on acarsdec's line for a message libacars decodes: the decoded fields are
+/// the event's `libacars`, whole. The text is no position report, so the event has no
+/// position.
+#[tokio::test]
+async fn the_acarsdec_handler_entry_puts_libacars_fields_under_extra() {
+    let v = one_acarsdec_line(ACARSDEC_SA).await;
+    assert_eq!(v.get("reg"), Some(&json!("VH-ZET")), "{v}");
+    assert_eq!(v.get("label"), Some(&json!("SA")), "{v}");
+    assert_eq!(v.get("text"), Some(&json!("0EV025131V/")), "{v}");
+    assert_eq!(
+        v.pointer("/libacars/media-adv/current_link/descr"),
+        Some(&json!("VHF ACARS")),
+        "{v}"
+    );
+    assert!(v.get("position").is_none(), "{v}");
+}
+
 /// AIS-catcher 0.71's `-o 5` line for a type 1 position report (the row's own synthesised
 /// one), recorded from the real program run as the shipped entry runs it.
 const AIS_CATCHER_TYPE_1: &str = r#"{"class":"AIS","device":"AIS-catcher","version":71,"driver":7,"hardware":"File (RAW)","rxtime":"20261209232026","rxuxtime":1796858426.85198,"scaled":true,"channel":"?","nmea":["!AIVDM,1,1,,,17Odch@P1s:tra9hE:B1hgwp0000,0*1B"],"signalpower":-6.750234,"ppm":0.014284,"type":1,"repeat":0,"mmsi":503000001,"status":0,"status_text":"Under way using engine","turn_unscaled":-128,"speed":12.3,"accuracy":false,"lon":153.117493,"lat":-27.384199,"course":45,"maneuver":0,"power":false,"raim":false,"radio":0}"#;

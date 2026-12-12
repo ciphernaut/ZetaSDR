@@ -1,0 +1,46 @@
+{
+  "id": "acarsdec",
+  "name": "acarsdec",
+  "programs": ["acarsdec"],
+  "install": { "url": "https://github.com/f00b4r0/acarsdec" },
+  "version": {
+    "args": ["-h"],
+    "match": "(?m)^Acarsdec (\\d+(?:\\.\\d+)*)\\S* Copyright [^\\n]*Thibaut VARENE",
+    "min": "4.3",
+    "exit": 1
+  },
+  "modes": {
+    "acars_decode": {
+      "args": [
+        "-A", "-m", "4", "--sndfile", "file=/dev/stdin,subtype=2,endian=little",
+        "--output", "json:file"
+      ],
+      "input": { "stream": "audio", "format": "s16", "rate_hz": 48000, "via": "stdin", "container": "raw" },
+      "demod": { "kind": "am", "audio_rate_hz": 48000 },
+      "output": {
+        "via": "stdout",
+        "parser": "json_lines",
+        "missing": "null",
+        "fields": {
+          "mode": "/mode",
+          "reg": "/tail",
+          "label": "/label",
+          "block_id": "/block_id",
+          "msg_no": "/msgno",
+          "flight": "/flight",
+          "text": "/text"
+        }
+      },
+      "const": { "crc_ok": true, "downlink": true },
+      "extra": {
+        "sublabel": "/sublabel",
+        "mfi": "/mfi",
+        "level_db": "/level",
+        "noise_db": "/noise",
+        "errors": "/error",
+        "ack_raw": "/ack",
+        "libacars": "/libacars"
+      }
+    }
+  }
+}

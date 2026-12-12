@@ -48,7 +48,7 @@ These decoders are GPL programs:
 - dump1090;
 - the rs1729 sonde decoders (`rs41mod`, `dfm09mod`, `m20mod`);
 - `dumphfdl`, `dumpvdl2` and `multimon-ng`;
-- Dire Wolf (`direwolf`) and AIS-catcher;
+- Dire Wolf (`direwolf`), AIS-catcher and acarsdec (the f00b4r0 fork);
 - the operator-built `zeta-mbe` (linking mbelib-neo) and `dvbt-rx` (wrapping SDRangel's DVB
   receiver).
 
@@ -56,10 +56,12 @@ These decoders are GPL programs:
 the operator has installed them. It never links them and never ships them. A missing one only
 makes its mode row `unavailable`.
 
-Three of them decode a mode the node decodes itself, beside the row's own decoder: Dire Wolf
-(APRS), multimon-ng (POCSAG) and AIS-catcher (AIS). Each runs through a shipped handler file.
-Their licences, read from each project's licence file and the headers of its sources:
-GPL-2.0-or-later, GPL-2.0-or-later and GPL-3.0-or-later. The handler files
+Four of them decode a mode the node decodes itself, beside the row's own decoder: Dire Wolf
+(APRS), multimon-ng (POCSAG), AIS-catcher (AIS) and acarsdec (ACARS). Each runs through a
+shipped handler file. Their licences are read from each project's licence file and the headers
+of its sources. They are GPL-2.0-or-later, GPL-2.0-or-later, GPL-3.0-or-later and GPL-2.0-only.
+acarsdec's is read from its licence file and README. Its source headers name the GNU Library
+General Public License version 2. The handler files
 ([`handlers/README.md`](../../handlers/README.md)) ship; the programs never do.
 
 A new decoder under the GPL follows the same rule: a program row that the operator installs, not
@@ -94,6 +96,7 @@ and never ships:
 | [Dire Wolf](https://github.com/wb2osz/direwolf) | APRS, through the shipped `handlers/direwolf.json` beside the row's own decoder |
 | multimon-ng | FLEX and POCSAG pagers |
 | [AIS-catcher](https://github.com/jvde-github/AIS-catcher) | AIS, through the shipped `handlers/ais_catcher.json` beside the row's own decoder |
+| [acarsdec](https://github.com/f00b4r0/acarsdec), the f00b4r0 fork | ACARS, through the shipped `handlers/acarsdec.json` beside the row's own decoder |
 | Codec 2's `c2dec` | M17 speech |
 | mbelib-neo, through `zeta-mbe` | P25 and DMR speech |
 | SDRangel's DVB receiver, through `dvbt-rx` | DVB-T |

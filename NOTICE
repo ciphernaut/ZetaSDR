@@ -68,6 +68,11 @@ External programs
              decoder. https://github.com/wb2osz/direwolf
              Licence: GPL-2.0-or-later (its licence file and source
              headers).
+  acarsdec   ACARS, through handlers/acarsdec.json beside the built-in
+             decoder: the f00b4r0 fork. https://github.com/f00b4r0/acarsdec
+             Licence: GPL-2.0-only (its licence file and README; the
+             headers of its sources name the GNU Library General
+             Public License version 2).
   multimon-ng
              FLEX and POCSAG pagers. https://github.com/EliasOenal/multimon-ng
              Licence: GPL-2.0-or-later (the headers of its sources).
