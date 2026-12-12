@@ -44,9 +44,9 @@ pub use row::{
     DecoderKind, Demod, Derive, ENVELOPE_FIELDS, Event, Extractor, FRAME_PARSERS, Family,
     FieldPath, FrameBlock, FrameDemod, Handler, HandlerBlock, IDENTITY_REGISTERS, IDENTITY_STRIPS,
     Identify, Identity, InputStream, InputVia, Install, Missing, ModeId, ModeRow, OutputVia,
-    PacketParserKind, Parser, Piece, PositionMap, ProgramBlock, ProgramInput, ProgramOption,
-    ProgramOutput, ProgramPackets, Proof, QUICK_ATTEMPTS, Ranges, RideStream, Rides, Role,
-    RowError, RowTest, SampleFormat, Station, Subject, SubjectColumn, SubjectUnit,
+    PacketParserKind, Parser, Piece, PositionMap, ProgramArtefacts, ProgramBlock, ProgramInput,
+    ProgramOption, ProgramOutput, ProgramPackets, Proof, QUICK_ATTEMPTS, Ranges, RideStream, Rides,
+    Role, RowError, RowTest, SampleFormat, Station, Subject, SubjectColumn, SubjectUnit,
     SubjectWaterfall, TestSpec, VersionProbe, WidthRule, center_khz_text, file_name_problem,
     is_mode_id, is_program_file_name, parse, program_pieces, validate,
 };

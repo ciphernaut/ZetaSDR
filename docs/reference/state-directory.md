@@ -40,6 +40,7 @@ what the operations set, so a source that is not named again leaves its record u
 |---|---|---|
 | `bursts/` | Stored captures, each a SigMF pair `<id>.sigmf-meta` and `<id>.sigmf-data`, with `index.json`. A `capture` job, `iq read` and a `choose` job's trial slices write them. With `--bursts-dir`, the samples of unpinned captures are in that directory instead, and `volatile-dir` names it. Each record's `store` says where its samples are: `state` or `volatile`. An index that could not be read is kept as `index.json.unread-<id>`, and one that did not parse as `index.json.broken-<id>`. | 256 MiB of unpinned captures and 7 days (`--bursts-keep-mb`, `--bursts-keep-days`); 64 MiB of trial slices (`--bursts-trial-mb`) |
 | `packets/` | Packet files, each `<id>.pcapng`, with `index.json`. A `packets` job writes them. | One file grows to 256 MiB, then a new one starts. The store keeps 4 GiB and the same days as `bursts/`. |
+| `artefacts/` | The files a program writes under its run's output directory, each stored as `<id>.<ext>` (the extension of its name under that directory), with `index.json`. A row's `decoder.artefacts` names them by glob; a file is taken once it has stopped changing (`when: settled`, the default) or at the program's clean exit (`when: exit`). A restricted row's program stores none: its files stay in the run directory until it is dropped. | 1 GiB and the same days as `bursts/` (`--artefacts-keep-bytes`); one file is at most 64 MiB and settles for 2000 ms, both set per row |
 | `signatures/<id>.json` | One learned signature each | None: `signature_delete` removes one |
 | `sessions/<job id>.json` | What one exploration job (`capture`, `bits`, `graph`, a frame row's job) saw and what came of it | `zeta serve` removes it when it starts, once none of the captures it lists is left in `bursts/`. It also removes one that ended over 24 hours ago and holds nothing. A capture, a live proposal, a signature that names its job or proposal, or a proved outcome keeps a session. |
 
@@ -147,7 +148,7 @@ a pinned radio.
 | 1 | Take `serve.lock`, check `run/`, and load the modes with `modes-checked.json`. |
 | 2 | Read `jobs/`. Drop leftover temp files and transient records. Mark stopped each running `packets` job, replay and `choose`: these never resume. |
 | 3 | Read `station.json`, the two policies and `sources/`. |
-| 4 | Open `bursts/`, `packets/`, `signatures/` and `sessions/`. Load the sets and `set-instances/`. |
+| 4 | Open `bursts/`, `packets/`, `artefacts/`, `signatures/` and `sessions/`. Load the sets and `set-instances/`. |
 | 5 | Attach each source. Restore its capture policy, then its input, its gain and its pin. |
 | 6 | Tune each unpinned source to the band bounding its rigid jobs, when the radio can capture it. |
 | 7 | Relaunch the jobs, in the order of the next table. |
@@ -182,7 +183,7 @@ Stop `zeta serve` before you copy, so no file changes during the copy.
 
 | Back up | Optional | Leave out |
 |---|---|---|
-| `jobs/`, `sources/`, `set-instances/`, `signatures/`, `station.json`, `handler-policy.json`, `choice-policy.json`, `modes-checked.json` | `bursts/`, `packets/` and `sessions/` for the captures and what was seen in them; the logs for an audit trail | `serve.lock`, `run/`, `stt/`, `av-trial.json`, `av-trial/` |
+| `jobs/`, `sources/`, `set-instances/`, `signatures/`, `station.json`, `handler-policy.json`, `choice-policy.json`, `modes-checked.json` | `bursts/`, `packets/` and `sessions/` for the captures and what was seen in them; `artefacts/` for the files a program wrote; the logs for an audit trail | `serve.lock`, `run/`, `stt/`, `av-trial.json`, `av-trial/` |
 
 [Upgrade and roll back](../how-to/upgrade-and-roll-back.md) gives the commands, and says when an
 older build cannot read a newer state directory.

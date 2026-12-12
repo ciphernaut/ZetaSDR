@@ -340,6 +340,7 @@ impl Inner {
             station: self.station.lock().unwrap().clone(),
             bursts: Some(self.bursts.clone()),
             packets: Some(self.packets.clone()),
+            artefacts: Some(self.artefacts.clone()),
             replay: rec.replay.clone(),
             ..StageContext::new(streams_source(&rec))
         }

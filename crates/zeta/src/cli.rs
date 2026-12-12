@@ -165,6 +165,15 @@ pub struct Cli {
         value_parser = clap::value_parser!(u32).range(1..)
     )]
     pub bursts_keep_days: Option<u32>,
+    /// Keep at most BYTES of a program's stored files (`state_dir/artefacts`; default 1 GiB), the longest-stored first
+    #[arg(
+        long,
+        global = true,
+        env = "ZETA_ARTEFACTS_KEEP_BYTES",
+        value_name = "BYTES",
+        value_parser = clap::value_parser!(u64).range(1..)
+    )]
+    pub artefacts_keep_bytes: Option<u64>,
     /// Keep the samples of unpinned burst captures and trial slices in PATH (a tmpfs the
     /// operator mounts, say) instead of the state directory; a pin moves them into it. PATH
     /// must be outside the state directory
@@ -235,7 +244,9 @@ impl Cli {
                 .map_or(d.trial_keep_bytes, |mb| mb.saturating_mul(1 << 20)),
             expire_at_open: self.bursts_keep_mb.is_some()
                 || self.bursts_keep_days.is_some()
-                || self.bursts_trial_mb.is_some(),
+                || self.bursts_trial_mb.is_some()
+                || self.artefacts_keep_bytes.is_some(),
+            artefacts_keep_bytes: self.artefacts_keep_bytes.unwrap_or(d.artefacts_keep_bytes),
         }
     }
 
@@ -279,6 +290,9 @@ impl Cli {
             }
             if from_env("bursts_keep_days") {
                 cli.bursts_keep_days = None;
+            }
+            if from_env("artefacts_keep_bytes") {
+                cli.artefacts_keep_bytes = None;
             }
             if from_env("bursts_dir") {
                 cli.bursts_dir = None;
@@ -390,6 +404,7 @@ impl Cli {
             || self.bursts_keep_days.is_some()
             || self.bursts_trial_mb.is_some()
             || self.bursts_dir.is_some()
+            || self.artefacts_keep_bytes.is_some()
     }
 }
 

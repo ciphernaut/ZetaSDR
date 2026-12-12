@@ -5050,6 +5050,7 @@ fn bursts_keep_flags_reach_the_store() {
                 keep_days: 7,
                 trial_keep_bytes: u64::MAX,
                 expire_at_open: true,
+                artefacts_keep_bytes: u64::MAX,
             },
         )
         .unwrap();
@@ -5117,6 +5118,7 @@ fn bursts_keep_flags_reach_the_store() {
     for (flag, name) in [
         ("--bursts-keep-mb", "bursts-keep-mb"),
         ("--bursts-keep-days", "bursts-keep-days"),
+        ("--artefacts-keep-bytes", "artefacts-keep-bytes"),
     ] {
         let out = zeta(dir.path(), &[flag, "0", "capture", "list"])
             .assert()

@@ -14,8 +14,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::row::{
-    Demod, FieldPath, Install, ModeRow, ProgramBlock, ProgramFile, ProgramInput, ProgramOption,
-    ProgramOutput, ProgramPackets, ProgramTransport, RowError, VersionProbe,
+    Demod, FieldPath, Install, ModeRow, ProgramArtefacts, ProgramBlock, ProgramFile, ProgramInput,
+    ProgramOption, ProgramOutput, ProgramPackets, ProgramTransport, RowError, VersionProbe,
     check_opt_beside_block, validate_program, validate_version,
 };
 
@@ -81,6 +81,10 @@ struct EntryFields {
     transport: Option<ProgramTransport>,
     #[serde(default)]
     demod: Option<Demod>,
+    /// The files the program writes under its output directory, which the artefact
+    /// store keeps (see [`ProgramArtefacts`]); `null` for none.
+    #[serde(default)]
+    artefacts: Option<ProgramArtefacts>,
     /// Files the program is given, as a program row's `files` are; empty for none.
     #[serde(default)]
     files: Vec<ProgramFile>,
@@ -115,6 +119,7 @@ impl From<EntryFields> for HandlerEntry {
                 demod: e.demod,
                 files: e.files,
                 options: e.options,
+                artefacts: e.artefacts,
                 port_max: e.port_max,
             },
             extra: e.extra,
@@ -138,6 +143,10 @@ pub struct HandlerBlockSpec {
     pub transport: Option<ProgramTransport>,
     #[serde(default)]
     pub demod: Option<Demod>,
+    /// The files the program writes under its output directory, which the artefact
+    /// store keeps (see [`ProgramArtefacts`]); `null` for none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub artefacts: Option<ProgramArtefacts>,
     /// The files the program is given, as a program row's `files` are; `[]` for none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<ProgramFile>,
@@ -153,7 +162,8 @@ pub struct HandlerBlockSpec {
 
 impl HandlerEntry {
     /// The program block that runs this entry: `file`'s `programs`, `install` and
-    /// `version`, the entry's `args`, `input`, `output`, `packets`, `demod`, `files` and `options`.
+    /// `version`, the entry's `args`, `input`, `output`, `packets`, `demod`, `files`,
+    /// `artefacts` and `options`.
     pub fn program_block(&self, file: &HandlerFile) -> ProgramBlock {
         let b = &self.block;
         ProgramBlock {
@@ -167,6 +177,7 @@ impl HandlerEntry {
             transport: b.transport.clone(),
             files: b.files.clone(),
             options: b.options.clone(),
+            artefacts: b.artefacts.clone(),
             version: file.version.clone(),
             port_max: b.port_max,
         }
@@ -298,7 +309,7 @@ pub fn validate_entry(
     entry: &HandlerEntry,
     row: &ModeRow,
 ) -> Result<(), RowError> {
-    validate_program(&entry.program_block(file)).map_err(|e| RowError {
+    validate_program(&entry.program_block(file), row.access.as_ref()).map_err(|e| RowError {
         field: e
             .field
             .strip_prefix("decoder.")
@@ -576,6 +587,7 @@ mod tests {
             keys,
             [
                 "args",
+                "artefacts",
                 "const",
                 "demod",
                 "extra",

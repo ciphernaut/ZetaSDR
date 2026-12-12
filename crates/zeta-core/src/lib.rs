@@ -1,6 +1,7 @@
 //! ZetaSDR core runtime.
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+pub mod artefacts;
 pub mod bank;
 pub mod bits;
 pub mod bursts;

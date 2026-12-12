@@ -1,0 +1,797 @@
+//! The artefact store: the files a program writes under its run's output directory
+//! (`$out_dir`), moved in whole once they are settled and kept under
+//! `state_dir/artefacts/` as `<id>.<ext>`, with an `index.json` of one
+//! [`ArtefactRecord`] each — a picture a decoder drew of a pass, a program's product
+//! file. The store names what it keeps by the record's id: the record's `file` is the
+//! program's own name for the file (its path under the output directory, `/` between
+//! parts), a label only, never a path the store opens.
+//!
+//! The store keeps within a [`BurstPolicy`] of its own ([`artefact_policy`]:
+//! [`ARTEFACTS_KEEP_BYTES`], 1 GiB, from `--artefacts-keep-bytes`) with the burst
+//! store's `keep_days`, the records stored longest ago going first. A process that
+//! does not own the state directory (a one-shot beside `zeta serve`) opens the store
+//! read-only ([`ArtefactStore::open_read_only`]): it reads the index as serve last
+//! wrote it and changes nothing.
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use crate::bursts::BurstPolicy;
+use crate::modes::Access;
+use crate::types::{Hz, JobId, Timestamp};
+
+/// The store's directory under the state directory.
+pub const ARTEFACTS_DIR: &str = "artefacts";
+/// The bytes the store keeps by default: 1 GiB (`--artefacts-keep-bytes`).
+pub const ARTEFACTS_KEEP_BYTES: u64 = 1 << 30;
+/// How long a file must be unchanged before the sweep takes it, in milliseconds; the
+/// block's `artefacts.settle_ms` default.
+pub const ARTEFACT_SETTLE_MS: u64 = 2000;
+/// The most one file may be, in bytes; the block's `artefacts.max_bytes` default.
+pub const ARTEFACT_MAX_BYTES: u64 = 64 * 1024 * 1024;
+const INDEX_FILE: &str = "index.json";
+const NS_PER_DAY: u64 = 86_400 * 1_000_000_000;
+
+/// Why a read-only store refuses a change.
+const READ_ONLY: &str = "the artefact store is read-only: another process owns the state directory";
+
+/// The artefact store's policy beside the burst store's: its own byte budget with the
+/// burst store's `keep_days` and expiry gate.
+pub fn artefact_policy(burst: BurstPolicy) -> BurstPolicy {
+    BurstPolicy {
+        keep_bytes: burst.artefacts_keep_bytes,
+        ..burst
+    }
+}
+
+/// One stored file: a record in the store's index.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ArtefactRecord {
+    /// A fresh ULID; the file kept is `<dir>/<id>.<ext>`, the extension of `file`.
+    pub id: String,
+    /// The job whose program wrote the file.
+    pub job: JobId,
+    /// The row the job ran (`modes_list`'s `modes`); `null` for a job of no row.
+    pub mode: Option<String>,
+    /// The handler that ran (`modes_list`'s `handlers`); `null` for a job of no row.
+    pub handler: Option<String>,
+    /// The radio's centre the job ran at.
+    pub center_hz: Hz,
+    /// The program's name for the file: its path under its output directory, `/`
+    /// between parts (`picture.png`, `MSU-MR/MSU-MR-1.png`). A label only: the store
+    /// names what it keeps by the id.
+    pub file: String,
+    /// `image/png`, `image/jpeg`, `application/json` or `application/cbor`, from the
+    /// file's extension.
+    pub media_type: String,
+    /// When the file was stored.
+    pub time: Timestamp,
+    pub bytes: u64,
+    /// The row's access.
+    pub access: Option<Access>,
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub path: PathBuf,
+}
+
+/// What a program wrote under its output directory, before it is stored.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NewArtefact {
+    pub job: JobId,
+    /// The row the job ran, when its kind is a row.
+    pub mode: Option<String>,
+    /// The handler that ran; `None` for a job of no handler.
+    pub handler: Option<String>,
+    pub center_hz: Hz,
+    /// The program's name for the file (see [`ArtefactRecord::file`]).
+    pub file: String,
+    pub access: Option<Access>,
+}
+
+#[derive(Debug, thiserror::Error, PartialEq)]
+pub enum ArtefactError {
+    #[error("unknown artefact {0}")]
+    Unknown(String),
+    #[error("io: {0}")]
+    Io(String),
+    #[error("{READ_ONLY}")]
+    ReadOnly,
+    #[error("a restricted row stores no artefacts")]
+    Restricted,
+    #[error("{0}")]
+    File(String),
+}
+
+/// The store: the directory and its index, every change written through.
+pub struct ArtefactStore {
+    dir: PathBuf,
+    policy: BurstPolicy,
+    index: Mutex<Vec<ArtefactRecord>>,
+    /// Opened by [`ArtefactStore::open_read_only`]: nothing is written.
+    read_only: bool,
+}
+
+impl ArtefactStore {
+    /// Open (making it if missing) `state_dir/artefacts`, reading `index.json`. A
+    /// record whose file is gone is dropped; nothing is expired here.
+    pub fn open(state_dir: &Path, policy: BurstPolicy) -> std::io::Result<Arc<Self>> {
+        let dir = state_dir.join(ARTEFACTS_DIR);
+        std::fs::create_dir_all(&dir)?;
+        let read: Vec<ArtefactRecord> = match std::fs::read(dir.join(INDEX_FILE)) {
+            Err(_) => Vec::new(),
+            Ok(b) => serde_json::from_slice(&b).unwrap_or_else(|e| {
+                eprintln!("zeta: artefacts: index unreadable ({e}); listed as empty");
+                Vec::new()
+            }),
+        };
+        let kept = read
+            .into_iter()
+            .filter_map(|mut r| {
+                r.path = dir.join(format!("{}.{}", r.id, ext(&r.file)));
+                r.path.is_file().then_some(r)
+            })
+            .collect();
+        Ok(Arc::new(Self {
+            dir,
+            policy,
+            index: Mutex::new(kept),
+            read_only: false,
+        }))
+    }
+
+    /// Open `state_dir/artefacts` read-only, for a process that does not own the state
+    /// directory while another (`zeta serve`) writes it: the index is read as it is,
+    /// and no file, index or directory is made, rewritten or trimmed. A missing or
+    /// unreadable index reads as empty. `add`, `delete` and `expire` change nothing.
+    pub fn open_read_only(state_dir: &Path, policy: BurstPolicy) -> Arc<Self> {
+        let dir = state_dir.join(ARTEFACTS_DIR);
+        let index: Vec<ArtefactRecord> = match std::fs::read(dir.join(INDEX_FILE)) {
+            Err(_) => Vec::new(),
+            Ok(b) => serde_json::from_slice(&b).unwrap_or_else(|e| {
+                eprintln!("zeta: artefacts: index unreadable ({e}); listed as empty");
+                Vec::new()
+            }),
+        };
+        let index = index
+            .into_iter()
+            .map(|mut r| {
+                r.path = dir.join(format!("{}.{}", r.id, ext(&r.file)));
+                r
+            })
+            .collect();
+        Arc::new(Self {
+            dir,
+            policy,
+            index: Mutex::new(index),
+            read_only: true,
+        })
+    }
+
+    /// The store's directory, `state_dir/artefacts`.
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    /// Every record, in the order they were stored.
+    pub fn list(&self) -> Vec<ArtefactRecord> {
+        self.index.lock().unwrap().clone()
+    }
+
+    /// The record `id`.
+    pub fn get(&self, id: &str) -> Option<ArtefactRecord> {
+        self.index
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|r| r.id == id)
+            .cloned()
+    }
+
+    /// Move the file `path` (a whole file under a run's output directory) into the
+    /// store as `new`, then expire. A restricted row's file is refused at the store
+    /// too (ruling 7), so a later path cannot store one by mistake.
+    pub fn add(&self, new: NewArtefact, path: &Path) -> Result<ArtefactRecord, ArtefactError> {
+        if self.read_only {
+            return Err(ArtefactError::ReadOnly);
+        }
+        if new.access == Some(Access::Restricted) {
+            return Err(ArtefactError::Restricted);
+        }
+        let media_type = check_file(&new.file)?;
+        let id = ulid::Ulid::generate().to_string();
+        let stored = self.dir.join(format!("{id}.{}", ext(&new.file)));
+        let bytes = move_in(path, &stored).map_err(|e| ArtefactError::Io(e.to_string()))?;
+        let record = ArtefactRecord {
+            id: id.clone(),
+            job: new.job,
+            mode: new.mode,
+            handler: new.handler,
+            center_hz: new.center_hz,
+            file: new.file.clone(),
+            media_type: media_type.clone(),
+            time: Timestamp(now_ns()),
+            bytes,
+            access: new.access,
+            path: stored,
+        };
+        let mut index = self.index.lock().unwrap();
+        index.push(record.clone());
+        if let Err(e) = self.persist(&index) {
+            index.pop();
+            let _ = std::fs::remove_file(&record.path);
+            return Err(ArtefactError::Io(e.to_string()));
+        }
+        drop(index);
+        self.expire();
+        Ok(record)
+    }
+
+    /// Remove the artefact `id` and its file.
+    pub fn delete(&self, id: &str) -> Result<ArtefactRecord, ArtefactError> {
+        if self.read_only {
+            return Err(ArtefactError::ReadOnly);
+        }
+        let mut index = self.index.lock().unwrap();
+        let Some(i) = index.iter().position(|r| r.id == id) else {
+            return Err(ArtefactError::Unknown(id.into()));
+        };
+        let rec = index.remove(i);
+        if let Err(e) = self.persist(&index) {
+            index.insert(i, rec.clone());
+            return Err(ArtefactError::Io(e.to_string()));
+        }
+        let _ = std::fs::remove_file(&rec.path);
+        Ok(rec)
+    }
+
+    /// Apply the policy: the records stored longest ago go until the bytes held fit
+    /// `keep_bytes` (the newest file stays, however big), then every record stored
+    /// longer than `keep_days` ago. Returns the ids removed; a read-only store
+    /// removes none.
+    pub fn expire(&self) -> Vec<String> {
+        if self.read_only {
+            return Vec::new();
+        }
+        let mut index = self.index.lock().unwrap();
+        let mut order: Vec<usize> = (0..index.len()).collect();
+        order.sort_by_key(|&i| (index[i].time.0, index[i].id.clone()));
+        let mut total: u64 = index.iter().map(|r| r.bytes).sum();
+        let mut gone = vec![false; index.len()];
+        for &i in &order[..order.len().saturating_sub(1)] {
+            if total <= self.policy.keep_bytes {
+                break;
+            }
+            gone[i] = true;
+            total -= index[i].bytes;
+        }
+        let cutoff =
+            now_ns().saturating_sub(u64::from(self.policy.keep_days).saturating_mul(NS_PER_DAY));
+        for (i, r) in index.iter().enumerate() {
+            if r.time.0 < cutoff {
+                gone[i] = true;
+            }
+        }
+        if !gone.contains(&true) {
+            return Vec::new();
+        }
+        let all = std::mem::take(&mut *index);
+        let (removed, kept): (Vec<_>, Vec<_>) =
+            all.into_iter().enumerate().partition(|(i, _)| gone[*i]);
+        let removed: Vec<ArtefactRecord> = removed.into_iter().map(|(_, r)| r).collect();
+        let kept: Vec<ArtefactRecord> = kept.into_iter().map(|(_, r)| r).collect();
+        if self.persist(&kept).is_err() {
+            *index = kept.into_iter().chain(removed).collect();
+            return Vec::new();
+        }
+        *index = kept;
+        removed
+            .iter()
+            .map(|r| {
+                let _ = std::fs::remove_file(&r.path);
+                r.id.clone()
+            })
+            .collect()
+    }
+
+    /// Write `index` to `index.json` atomically (a temp file, then a rename).
+    fn persist(&self, index: &[ArtefactRecord]) -> std::io::Result<()> {
+        if self.read_only {
+            return Err(std::io::Error::other(READ_ONLY));
+        }
+        let json = serde_json::to_vec(index)?;
+        let tmp = self.dir.join(format!("{INDEX_FILE}.tmp"));
+        std::fs::write(&tmp, json)?;
+        std::fs::rename(&tmp, self.dir.join(INDEX_FILE))
+    }
+}
+
+/// The extension of `file`, the part after the last `.` of its last `/`-part.
+fn ext(file: &str) -> String {
+    file.rsplit('/')
+        .next()
+        .and_then(|name| name.rsplit_once('.'))
+        .map_or_else(String::new, |(_, e)| e.to_string())
+}
+
+/// Check `file` as the program's label for what it wrote, and give its media type:
+/// each of its `/`-separated parts must be a non-empty name but `.` or `..`, with no
+/// control character, the whole no more than 255 bytes, and its extension one the
+/// store knows (`png`, `jpg`, `jpeg`, `json`, `cbor`).
+fn check_file(file: &str) -> Result<String, ArtefactError> {
+    if file.is_empty() {
+        return Err(ArtefactError::File(
+            "names no file: one to four `/`-separated parts".into(),
+        ));
+    }
+    if file.len() > 255 {
+        return Err(ArtefactError::File(format!(
+            "{} bytes: a file names at most 255",
+            file.len()
+        )));
+    }
+    if file.bytes().any(|b| b < 0x20 || b == 0x7f) {
+        return Err(ArtefactError::File("holds a control character".into()));
+    }
+    for part in file.split('/') {
+        if part.is_empty() {
+            return Err(ArtefactError::File("holds an empty part".into()));
+        }
+        if part == "." || part == ".." {
+            return Err(ArtefactError::File(format!("a part is {part:?}")));
+        }
+    }
+    let media = match ext(file).as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "json" => "application/json",
+        "cbor" => "application/cbor",
+        other => {
+            return Err(ArtefactError::File(format!(
+                ".{other} is not a known extension"
+            )));
+        }
+    };
+    Ok(media.into())
+}
+
+/// Move `from` to `to`: a rename, or a copy and remove across file systems. The size
+/// of what landed at `to`.
+fn move_in(from: &Path, to: &Path) -> std::io::Result<u64> {
+    if !std::fs::metadata(from).is_ok_and(|m| m.is_file()) {
+        return Err(std::io::Error::other("not a regular file"));
+    }
+    if std::fs::rename(from, to).is_ok() {
+        return std::fs::metadata(to).map(|m| m.len());
+    }
+    let bytes = std::fs::copy(from, to)?;
+    let _ = std::fs::remove_file(from);
+    Ok(bytes)
+}
+
+/// One `artefacts.patterns` entry: a path of one to four parts, each a glob over one
+/// name. A `*` matches any run of characters but `/` (a `*` never crosses a `/` and
+/// there is no `**`); every other character is literal.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Pattern {
+    parts: Vec<String>,
+}
+
+impl Pattern {
+    /// Parse `pattern`, refusing what no file under an output directory is named by:
+    /// an empty pattern, a leading `/`, an empty part, a part of `.` or `..`, a part
+    /// holding a control character, a `**`, or more than four parts.
+    pub fn parse(pattern: &str) -> Result<Self, String> {
+        if pattern.is_empty() {
+            return Err("names no file: one to four `/`-separated parts".into());
+        }
+        if pattern.len() > 255 {
+            return Err(format!(
+                "{} bytes: a pattern names at most 255",
+                pattern.len()
+            ));
+        }
+        if pattern.bytes().any(|b| b < 0x20 || b == 0x7f) {
+            return Err("holds a control character".into());
+        }
+        let parts: Vec<String> = pattern.split('/').map(String::from).collect();
+        if parts.len() > 4 {
+            return Err(format!("has {} parts: at most four", parts.len()));
+        }
+        for part in &parts {
+            if part.is_empty() {
+                return Err("holds an empty part".into());
+            }
+            if part == "." || part == ".." {
+                return Err(format!("a part is {part:?}"));
+            }
+            if part.contains("**") {
+                return Err("a `*` never crosses a `/` (there is no `**`)".into());
+            }
+        }
+        Ok(Self { parts })
+    }
+
+    /// Whether `file`, a program's label (a path under its output directory, `/`
+    /// between parts), matches: as many parts as the pattern, each matching its part.
+    pub fn matches(&self, file: &str) -> bool {
+        let parts: Vec<&str> = file.split('/').collect();
+        parts.len() == self.parts.len() && parts.iter().zip(&self.parts).all(|(f, p)| glob(p, f))
+    }
+
+    /// The pattern's part for a directory at `depth` under the output directory (0
+    /// for the first), to test a directory's name against before entering it: a
+    /// directory is worth entering only when the pattern reaches files beneath.
+    pub fn dir_part(&self, depth: usize) -> Option<&str> {
+        (depth + 1 < self.parts.len())
+            .then(|| self.parts.get(depth).map(String::as_str))
+            .flatten()
+    }
+}
+
+/// Whether `name` matches the glob `pattern` over one name (no `/` in either).
+fn glob(pattern: &str, name: &str) -> bool {
+    let Some((head, tail)) = pattern.split_once('*') else {
+        return pattern == name;
+    };
+    let Some(rest) = name.strip_prefix(head) else {
+        return false;
+    };
+    // A `*` matches any run of characters (or none); the rest may match from any
+    // point past the head.
+    if tail.is_empty() {
+        return true;
+    }
+    for (at, _) in rest.char_indices() {
+        if glob(tail, &rest[at..]) {
+            return true;
+        }
+    }
+    false
+}
+
+fn now_ns() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos() as u64)
+}
+
+/// Set the record `id`'s `time` to `days` ago, so an expiry test can age it.
+#[cfg(test)]
+fn age(store: &ArtefactStore, id: &str, days: u64) {
+    let now = now_ns();
+    let mut index = store.index.lock().unwrap();
+    let r = index.iter_mut().find(|r| r.id == id).unwrap();
+    r.time = Timestamp(now - days * NS_PER_DAY);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A whole `file`-labelled file of `body` bytes, kept in a scratch directory
+    /// that outlives the test's use of it.
+    fn scratch(file: &str, body: usize) -> (tempfile::TempDir, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(file.replace('/', "_"));
+        std::fs::write(&path, vec![7u8; body]).unwrap();
+        (dir, path)
+    }
+
+    fn new(file: &str) -> NewArtefact {
+        NewArtefact {
+            job: JobId("job-1".into()),
+            mode: Some("apt_decode".into()),
+            handler: Some("onair".into()),
+            center_hz: Hz(137_100_000),
+            file: file.into(),
+            access: None,
+        }
+    }
+
+    fn store(dir: &Path, keep_bytes: u64) -> Arc<ArtefactStore> {
+        ArtefactStore::open(
+            dir,
+            BurstPolicy {
+                keep_bytes,
+                ..BurstPolicy::default()
+            },
+        )
+        .unwrap()
+    }
+
+    /// A file is moved in whole, listed with the program's own name for it and its
+    /// media type, kept under the store's directory as the record's id, and deleted
+    /// with its record.
+    #[test]
+    fn a_file_is_moved_in_listed_and_deleted() {
+        let state = tempfile::tempdir().unwrap();
+        let s = store(state.path(), ARTEFACTS_KEEP_BYTES);
+        let (held, path) = scratch("x.png", 300);
+        let r = s.add(new("picture.png"), &path).unwrap();
+        assert!(!path.exists(), "moved in");
+        assert_eq!(
+            (
+                r.job.clone(),
+                r.mode.clone(),
+                r.handler.clone(),
+                r.center_hz,
+                r.file.clone(),
+                r.media_type.clone(),
+                r.bytes
+            ),
+            (
+                JobId("job-1".into()),
+                Some("apt_decode".to_string()),
+                Some("onair".to_string()),
+                Hz(137_100_000),
+                "picture.png".to_string(),
+                "image/png".to_string(),
+                300
+            )
+        );
+        let name = r.path.file_name().unwrap().to_string_lossy().into_owned();
+        assert_eq!(name, format!("{}.png", r.id));
+        assert!(r.path.starts_with(s.dir()));
+        assert_eq!(s.list(), vec![r.clone()]);
+        assert_eq!(s.get(&r.id), Some(r.clone()));
+        assert_eq!(s.delete(&r.id).unwrap(), r);
+        assert!(s.list().is_empty());
+        assert!(!r.path.exists(), "the file goes with the record");
+        drop(held);
+    }
+
+    /// A multi-part label is kept as given: two files of one base name in two
+    /// directories are two records.
+    #[test]
+    fn a_multi_part_label_is_kept_as_given() {
+        let state = tempfile::tempdir().unwrap();
+        let s = store(state.path(), ARTEFACTS_KEEP_BYTES);
+        let (held, a) = scratch("a.png", 10);
+        let (held2, b) = scratch("b.png", 20);
+        let ra = s.add(new("MSU-MR/MSU-MR-1.png"), &a).unwrap();
+        let rb = s.add(new("MSU-MR (Filled)/MSU-MR-1.png"), &b).unwrap();
+        assert_eq!(ra.file, "MSU-MR/MSU-MR-1.png");
+        assert_eq!(rb.file, "MSU-MR (Filled)/MSU-MR-1.png");
+        assert_ne!(ra.id, rb.id);
+        assert_ne!(ra.path, rb.path);
+        let files: Vec<String> = s.list().into_iter().map(|r| r.file).collect();
+        assert_eq!(
+            files,
+            ["MSU-MR/MSU-MR-1.png", "MSU-MR (Filled)/MSU-MR-1.png"]
+        );
+        drop((held, held2));
+    }
+
+    /// The store never opens the label: a bad one is refused without moving the file.
+    #[test]
+    fn a_bad_file_label_is_refused_untouched() {
+        let state = tempfile::tempdir().unwrap();
+        let s = store(state.path(), ARTEFACTS_KEEP_BYTES);
+        let (held, path) = scratch("x.png", 5);
+        for file in [
+            "",
+            "b.png/",
+            "a//b.png",
+            "../b.png",
+            "a/../b.png",
+            "./b.png",
+            "a/./b.png",
+            "\u{7}.png",
+            "a\nb.png",
+        ] {
+            let e = s.add(new(file), &path).unwrap_err();
+            assert!(matches!(e, ArtefactError::File(_)), "{file:?}: {e}");
+        }
+        // The whole label is at most 255 bytes.
+        let long = format!("{}.png", "a".repeat(300));
+        assert!(matches!(
+            s.add(new(&long), &path).unwrap_err(),
+            ArtefactError::File(_)
+        ));
+        assert!(path.exists(), "the file is not moved by a refusal");
+        assert!(s.list().is_empty());
+        drop(held);
+    }
+
+    /// Only the extensions the store knows are taken, with their media types.
+    #[test]
+    fn an_unknown_extension_is_refused() {
+        let state = tempfile::tempdir().unwrap();
+        let s = store(state.path(), ARTEFACTS_KEEP_BYTES);
+        for (name, media) in [
+            ("p.png", "image/png"),
+            ("p.jpg", "image/jpeg"),
+            ("p.jpeg", "image/jpeg"),
+            ("p.json", "application/json"),
+            ("p.cbor", "application/cbor"),
+        ] {
+            let (held, path) = scratch("x", 5);
+            let r = s.add(new(name), &path).unwrap();
+            assert_eq!(r.media_type, media, "{name}");
+            drop(held);
+        }
+        for name in ["p.txt", "p", "p.PNG"] {
+            let (held, path) = scratch("x", 5);
+            let e = s.add(new(name), &path).unwrap_err();
+            assert!(matches!(e, ArtefactError::File(_)), "{name}: {e}");
+            assert!(path.exists(), "{name}: not moved");
+            drop(held);
+        }
+    }
+
+    /// A restricted row's file is refused at the store (ruling 7): a later path
+    /// cannot store one by mistake.
+    #[test]
+    fn a_restricted_add_is_refused() {
+        let state = tempfile::tempdir().unwrap();
+        let s = store(state.path(), ARTEFACTS_KEEP_BYTES);
+        let (held, path) = scratch("x.png", 5);
+        let e = s
+            .add(
+                NewArtefact {
+                    access: Some(Access::Restricted),
+                    ..new("x.png")
+                },
+                &path,
+            )
+            .unwrap_err();
+        assert_eq!(e, ArtefactError::Restricted);
+        assert!(path.exists());
+        assert!(s.list().is_empty());
+        drop(held);
+    }
+
+    /// The budget evicts the record stored longest ago; the newest file stays however
+    /// big, and one record is the atom.
+    #[test]
+    fn the_budget_evicts_the_oldest() {
+        let state = tempfile::tempdir().unwrap();
+        let s = store(state.path(), 25);
+        let mut ids = Vec::new();
+        for i in 0..3 {
+            let (held, path) = scratch("x.png", 10);
+            ids.push(s.add(new(&format!("{i}.png")), &path).unwrap().id);
+            drop(held);
+        }
+        // Three records of 10 bytes: two fit the 25-byte budget, the third's add took
+        // the oldest.
+        let left: Vec<String> = s.list().into_iter().map(|r| r.id).collect();
+        assert_eq!(left, [ids[1].clone(), ids[2].clone()]);
+        assert!(
+            !state
+                .path()
+                .join(ARTEFACTS_DIR)
+                .join(format!("{}.png", ids[0]))
+                .exists()
+        );
+        // A budget that cannot hold a single record still keeps the newest one: one
+        // record is the atom.
+        let tight = store(state.path(), 1);
+        assert_eq!(tight.expire(), [ids[1].clone()]);
+        let left: Vec<String> = tight.list().into_iter().map(|r| r.id).collect();
+        assert_eq!(left, [ids[2].clone()]);
+        assert_eq!(tight.expire(), Vec::<String>::new(), "the last one stays");
+        assert_eq!(tight.list().len(), 1);
+    }
+
+    /// `keep_days` ages a record however many bytes it holds.
+    #[test]
+    fn keep_days_ages_a_record() {
+        let state = tempfile::tempdir().unwrap();
+        let s = store(state.path(), ARTEFACTS_KEEP_BYTES);
+        let (held, path) = scratch("x.png", 10);
+        let r = s.add(new("x.png"), &path).unwrap();
+        age(&s, &r.id, u64::from(BurstPolicy::default().keep_days) + 1);
+        assert_eq!(s.expire(), vec![r.id.clone()]);
+        assert!(s.list().is_empty());
+        drop(held);
+    }
+
+    /// A read-only open changes nothing: `add`, `delete` and `expire` are refused,
+    /// and the index is neither rewritten nor trimmed.
+    #[test]
+    fn a_read_only_open_refuses_writes_and_touches_nothing() {
+        let state = tempfile::tempdir().unwrap();
+        let s = store(state.path(), ARTEFACTS_KEEP_BYTES);
+        let (held, path) = scratch("x.png", 10);
+        let r = s.add(new("x.png"), &path).unwrap();
+        drop((s, held));
+        let index = state.path().join(ARTEFACTS_DIR).join(INDEX_FILE);
+        let before = std::fs::read(&index).unwrap();
+        let ro = ArtefactStore::open_read_only(
+            state.path(),
+            BurstPolicy {
+                keep_bytes: 0,
+                keep_days: 0,
+                ..BurstPolicy::default()
+            },
+        );
+        assert_eq!(ro.list(), vec![r.clone()]);
+        let (held2, other) = scratch("y.png", 4);
+        assert_eq!(ro.add(new("y.png"), &other), Err(ArtefactError::ReadOnly));
+        assert_eq!(ro.delete(&r.id), Err(ArtefactError::ReadOnly));
+        assert!(ro.expire().is_empty());
+        assert_eq!(std::fs::read(&index).unwrap(), before, "index unchanged");
+        drop(held2);
+    }
+
+    /// A record whose file is gone is dropped at open; a file the index does not know
+    /// is left alone.
+    #[test]
+    fn an_entry_whose_file_is_gone_is_dropped_at_open() {
+        let state = tempfile::tempdir().unwrap();
+        let s = store(state.path(), ARTEFACTS_KEEP_BYTES);
+        let mut ids = Vec::new();
+        for i in 0..2 {
+            let (held, path) = scratch("x.png", 10);
+            ids.push(s.add(new(&format!("{i}.png")), &path).unwrap().id);
+            drop(held);
+        }
+        drop(s);
+        let gone = state
+            .path()
+            .join(ARTEFACTS_DIR)
+            .join(format!("{}.png", ids[1]));
+        std::fs::remove_file(&gone).unwrap();
+        let s = store(state.path(), ARTEFACTS_KEEP_BYTES);
+        let left: Vec<String> = s.list().into_iter().map(|r| r.id).collect();
+        assert_eq!(left, [ids[0].clone()]);
+    }
+
+    /// A pattern is a path of one to four parts, each a glob over one name.
+    #[test]
+    fn a_pattern_parses_and_matches() {
+        for pattern in [
+            "*.png",
+            "*/*.png",
+            "*/product.cbor",
+            "a/b/c/*.png",
+            "p.png",
+            "x?.png",
+        ] {
+            Pattern::parse(pattern).unwrap_or_else(|e| panic!("{pattern:?}: {e}"));
+        }
+        for pattern in [
+            "",
+            "..",
+            "/a.png",
+            "a//b.png",
+            "./a.png",
+            "a/../b.png",
+            "a/./b.png",
+            "**.png",
+            "a/**/b.png",
+            "a/b/c/d/e.png",
+        ] {
+            assert!(Pattern::parse(pattern).is_err(), "{pattern:?}");
+        }
+        let m = |pattern: &str, file: &str| Pattern::parse(pattern).unwrap().matches(file);
+        assert!(m("*/*.png", "a/b.png"));
+        assert!(m("*/*.png", "a (b)/c.png"));
+        assert!(!m("*/*.png", "a/b/c.png"), "a `*` never crosses a `/`");
+        assert!(!m("*/*.png", "b.png"));
+        assert!(m("*.png", "picture.png"));
+        assert!(!m("*.png", "picture.png.part"));
+        assert!(m("*.png", ".png"), "a `*` matches no character");
+        assert!(m("pic*png", "picture.png"));
+        assert!(!m("pic*png", "pic.png.part"));
+    }
+
+    /// A pattern names the directories it enters: one whose name matches a part has
+    /// matching files beneath it; the last part names a file, so no directory there.
+    #[test]
+    fn a_pattern_names_the_directories_it_enters() {
+        let p = Pattern::parse("a/*/c.png").unwrap();
+        assert_eq!(p.dir_part(0), Some("a"));
+        assert_eq!(p.dir_part(1), Some("*"));
+        assert_eq!(p.dir_part(2), None);
+        let p = Pattern::parse("*/*.png").unwrap();
+        assert_eq!(p.dir_part(0), Some("*"));
+        assert_eq!(p.dir_part(1), None);
+        let p = Pattern::parse("*.png").unwrap();
+        assert_eq!(p.dir_part(0), None);
+    }
+}

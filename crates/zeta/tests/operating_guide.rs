@@ -341,6 +341,8 @@ fn bursts_keep_flags_are_in_the_running_section() {
         "--bursts-dir PATH",
         "ZETA_BURSTS_DIR",
         "bursts/volatile-dir",
+        "--artefacts-keep-bytes N",
+        "ZETA_ARTEFACTS_KEEP_BYTES",
     ] {
         assert!(md.contains(needle), "missing {needle}");
     }

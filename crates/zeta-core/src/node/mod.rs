@@ -659,6 +659,9 @@ struct Inner {
     bursts: Arc<crate::bursts::BurstStore>,
     /// The packet captures `packet_capture` jobs wrote, opened (and expired) at `open`.
     packets: Arc<crate::packets::PacketStore>,
+    /// The artefacts external programs wrote into the store, opened (and expired) at
+    /// `open`.
+    artefacts: Arc<crate::artefacts::ArtefactStore>,
     /// The learned signatures, opened at `open`.
     signatures: Arc<crate::signatures::SignatureStore>,
     /// The exploration jobs' session records (see [`propose::record_session`]),
@@ -2206,6 +2209,17 @@ impl Node {
         if cfg.burst_policy.expire_at_open {
             packets.expire();
         }
+        // The artefact store (a program's written files) beside it, with its own byte
+        // budget (`--artefacts-keep-bytes`) and the same rules of ownership.
+        let artefact_policy = crate::artefacts::artefact_policy(cfg.burst_policy);
+        let artefacts = if cfg.owns_state_dir {
+            crate::artefacts::ArtefactStore::open(&cfg.state_dir, artefact_policy).map_err(io)?
+        } else {
+            crate::artefacts::ArtefactStore::open_read_only(&cfg.state_dir, artefact_policy)
+        };
+        if cfg.burst_policy.expire_at_open {
+            artefacts.expire();
+        }
         let signatures = crate::signatures::SignatureStore::open(&cfg.state_dir).map_err(io)?;
         load_errors.extend(signatures.load_errors().iter().cloned());
         // Every node lists and scores its accepted signatures.
@@ -2316,6 +2330,7 @@ impl Node {
                 host_probe: RwLock::new(None),
                 bursts,
                 packets,
+                artefacts,
                 signatures,
                 sessions,
                 proposing: Mutex::new(()),

@@ -106,6 +106,9 @@ pub struct StageContext {
     /// The node's packet capture store, `Some` for every job in a node (only a
     /// `packet_capture` stage writes to it).
     pub packets: Option<Arc<crate::packets::PacketStore>>,
+    /// The node's artefact store, `Some` for every job in a node (only an external
+    /// program stage writes to it).
+    pub artefacts: Option<Arc<crate::artefacts::ArtefactStore>>,
     /// The id of the capture this job replays into a decoder, `Some` only for a replay
     /// job: its events carry it as `replay` ([`crate::modes::summary::mark_replay`]).
     pub replay: Option<String>,
@@ -128,6 +131,7 @@ impl StageContext {
             station: None,
             bursts: None,
             packets: None,
+            artefacts: None,
             replay: None,
             held: None,
         }
@@ -137,6 +141,14 @@ impl StageContext {
     pub fn with_bursts(self, bursts: Arc<crate::bursts::BurstStore>) -> Self {
         Self {
             bursts: Some(bursts),
+            ..self
+        }
+    }
+
+    /// This context with the node's artefact store.
+    pub fn with_artefacts(self, artefacts: Arc<crate::artefacts::ArtefactStore>) -> Self {
+        Self {
+            artefacts: Some(artefacts),
             ..self
         }
     }

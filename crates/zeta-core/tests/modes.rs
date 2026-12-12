@@ -4764,6 +4764,215 @@ fn port_max_is_at_least_1024() {
     );
 }
 
+/// A program row's `decoder.artefacts`: the files its program writes under its output
+/// directory, which the artefact store keeps. `patterns` names them by glob, `when` says
+/// when they are taken, `settle_ms` how long a file must be unchanged for and
+/// `max_bytes` how big one may be.
+#[test]
+fn a_program_block_declares_artefacts() {
+    // A block of patterns only: `when` defaults to `settled`, `settle_ms` to 2000 and
+    // one file to at most 64 MiB.
+    let mut v = embedded_row("adsb_decode");
+    v["decoder"]["artefacts"] =
+        serde_json::json!({"patterns": ["*.png", "*/MSU-MR/*.png", "a/b/c/*.png"]});
+    let row = parse(&v.to_string()).unwrap();
+    let Some(Decoder::Program(block)) = row.decoder.as_ref() else {
+        panic!("a program row")
+    };
+    let artefacts = block.artefacts.as_ref().unwrap();
+    assert_eq!(
+        artefacts.patterns,
+        ["*.png", "*/MSU-MR/*.png", "a/b/c/*.png"]
+    );
+    assert_eq!(artefacts.when, "settled");
+    assert_eq!(artefacts.settle_ms, 2000);
+    assert_eq!(artefacts.max_bytes, 64 * 1024 * 1024);
+    // It round-trips.
+    assert_eq!(parse(&v.to_string()).unwrap(), row);
+    // All four keys given.
+    adsb_program(|d| {
+        d["artefacts"] = serde_json::json!({
+            "patterns": ["*/product.cbor"],
+            "when": "exit",
+            "settle_ms": 2600,
+            "max_bytes": 1048576
+        });
+    })
+    .unwrap();
+}
+
+/// A restricted row's events are shown to fewer people, so the files its program writes
+/// are never stored: an `artefacts` block on such a row is refused.
+#[test]
+fn a_restricted_row_declares_no_artefacts() {
+    let mut v = embedded_row("adsb_decode");
+    v["access"] = "restricted".into();
+    v["decoder"]["artefacts"] = serde_json::json!({"patterns": ["*.png"]});
+    let e = validate(&parse(&v.to_string()).unwrap(), &stages()).unwrap_err();
+    assert_eq!(e.field, "decoder.artefacts", "{e}");
+    assert!(e.error.contains("restricted"), "{e}");
+    // The same row, open, takes the block.
+    v["access"] = serde_json::Value::Null;
+    validate(&parse(&v.to_string()).unwrap(), &stages()).unwrap();
+}
+
+/// A pattern names a file under the output directory: one to four `/`-separated parts,
+/// each a glob over one name, so a leading `/`, an empty part, a `.` or `..` part, a
+/// `**` and a fifth part are refused.
+#[test]
+fn an_artefacts_pattern_is_a_path_of_one_to_four_parts() {
+    for pattern in [
+        "",
+        "/a.png",
+        "a//b.png",
+        "./a.png",
+        "../b.png",
+        "a/./b.png",
+        "a/../b.png",
+        "**.png",
+        "a/**/b.png",
+        "a/b/c/d/e.png",
+    ] {
+        let e = adsb_program(|d| {
+            d["artefacts"] = serde_json::json!({"patterns": [pattern]});
+        })
+        .unwrap_err();
+        assert_eq!(e.field, "decoder.artefacts.patterns[0]", "{pattern:?}: {e}");
+    }
+    // An empty patterns list names nothing.
+    let e = adsb_program(|d| d["artefacts"] = serde_json::json!({"patterns": []})).unwrap_err();
+    assert_eq!(e.field, "decoder.artefacts.patterns", "{}", e.error);
+}
+
+/// `when` is `settled` (a file is taken once it has stopped changing) or `exit` (the
+/// program's clean exit), a file must be given a settle time, and one file may not be
+/// of no size.
+#[test]
+fn artefacts_are_taken_settled_or_at_the_programs_exit() {
+    for when in ["settled", "exit"] {
+        adsb_program(|d| {
+            d["artefacts"] = serde_json::json!({"patterns": ["*.png"], "when": when});
+        })
+        .unwrap();
+    }
+    for when in ["never", "run", ""] {
+        let e = adsb_program(|d| {
+            d["artefacts"] = serde_json::json!({"patterns": ["*.png"], "when": when});
+        })
+        .unwrap_err();
+        assert_eq!(e.field, "decoder.artefacts.when", "{when:?}: {e}");
+    }
+    for (field, block) in [
+        (
+            "settle_ms",
+            serde_json::json!({"patterns": ["*.png"], "settle_ms": 0}),
+        ),
+        (
+            "max_bytes",
+            serde_json::json!({"patterns": ["*.png"], "max_bytes": 0}),
+        ),
+    ] {
+        let e = adsb_program(|d| d["artefacts"] = block).unwrap_err();
+        assert_eq!(e.field, format!("decoder.artefacts.{field}"), "{e}");
+    }
+}
+
+/// A handler file `id` serving `mode` with a JSON-lines entry mapping the row's subject
+/// key, `edit` applied to the entry.
+fn handler_entry_file(mode: &str, id: &str, edit: impl FnOnce(&mut serde_json::Value)) -> String {
+    let mut entry = serde_json::json!({
+        "args": ["--rate", "$rate_hz"],
+        "input": {"stream": "iq", "format": "cs16", "rate_hz": 12500, "via": "stdin"},
+        "output": {
+            "via": "stdout",
+            "parser": "json_lines",
+            "fields": {"address": "/address"}
+        }
+    });
+    edit(&mut entry);
+    serde_json::json!({
+        "id": id,
+        "name": "Alternative",
+        "programs": ["zeta-alt-decoder"],
+        "install": {"url": "https://example.invalid/alt"},
+        "modes": {mode: entry}
+    })
+    .to_string()
+}
+
+/// A handler entry's `artefacts` is checked against its row: an open row's may be
+/// declared, a restricted row's may not (the entry is checked against its row, which is
+/// where a `decoder: null` row's program is declared).
+#[test]
+fn a_handler_entry_declares_artefacts_for_open_rows_only() {
+    // An open row's handler entry: accepted, on the entry's program block.
+    let text = adsb_handler_file("alt", |f| {
+        f["modes"]["adsb_decode"]["artefacts"] =
+            serde_json::json!({"patterns": ["*.png"], "when": "exit"});
+    });
+    let reg = with_handler_files(&[("alt.json", &text)]);
+    let alt = reg.handler("adsb_decode", "alt").unwrap();
+    assert_eq!(alt.state, ModeState::Ready, "{:?}", alt.reason);
+    let block = reg.program_block("adsb_decode", "alt").unwrap();
+    assert_eq!(block.artefacts.as_ref().unwrap().when, "exit");
+
+    // A restricted row's entry: refused.
+    let text = handler_entry_file("pocsag_decode", "alt", |e| {
+        e["artefacts"] = serde_json::json!({"patterns": ["*.png"]});
+    });
+    let reg = with_handler_files(&[("alt.json", &text)]);
+    let alt = reg.handler("pocsag_decode", "alt").unwrap();
+    assert_eq!(alt.state, ModeState::Broken, "{alt:?}");
+    assert_eq!(
+        alt.reason.as_deref(),
+        Some("artefacts: a restricted row stores no artefacts")
+    );
+
+    // A row with no decoder of its own: the entry is its program, and a restricted
+    // one may not declare artefacts either.
+    let dir = tempfile::tempdir().unwrap();
+    let mut row = embedded_row("adsb_decode");
+    row["access"] = "restricted".into();
+    row["decoder"] = serde_json::Value::Null;
+    row["test"] = serde_json::Value::Null;
+    row["catalogue"] = serde_json::json!([]);
+    row["identify"]["quick"] = serde_json::Value::Null;
+    row["id"] = "nodec_restricted".into();
+    let modes = dir.path().join("modes");
+    std::fs::create_dir_all(&modes).unwrap();
+    std::fs::write(modes.join("nodec_restricted.json"), row.to_string()).unwrap();
+    let fields: serde_json::Map<String, serde_json::Value> = [
+        "icao",
+        "msg",
+        "callsign",
+        "altitude_ft",
+        "ground_speed_kt",
+        "track_deg",
+        "lat",
+        "lon",
+        "vertical_rate_fpm",
+        "on_ground",
+        "squawk",
+    ]
+    .iter()
+    .map(|f| (f.to_string(), format!("/{f}").into()))
+    .collect();
+    let text = handler_entry_file("nodec_restricted", "alt", |e| {
+        e["output"]["fields"] = fields.into();
+        e["artefacts"] = serde_json::json!({"patterns": ["*.png"]});
+    });
+    let handlers = dir.path().join("handlers");
+    std::fs::create_dir_all(&handlers).unwrap();
+    std::fs::write(handlers.join("alt.json"), text).unwrap();
+    let reg = ModeRegistry::load_with(&stages(), Some(&modes), Some(&handlers));
+    let alt = reg.handler("nodec_restricted", "alt").unwrap();
+    assert_eq!(alt.state, ModeState::Broken, "{alt:?}");
+    assert_eq!(
+        alt.reason.as_deref(),
+        Some("artefacts: a restricted row stores no artefacts")
+    );
+}
+
 /// `handlers/direwolf.json` ships in the node: direwolf is `aprs_decode`'s second handler,
 /// fed 22050 Hz audio from `nbfm`, reading its KISS frames from the port its configuration
 /// names. Its configuration is one of its files; its rate is given twice, as the file and as

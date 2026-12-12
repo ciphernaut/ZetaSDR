@@ -812,6 +812,10 @@ pub struct ProgramBlock {
     /// `null` for no floor (the program is only looked up).
     #[serde(default)]
     pub version: Option<VersionProbe>,
+    /// The files the program writes under its output directory, which the artefact
+    /// store keeps once they settle (see [`ProgramArtefacts`]); `null` for none.
+    #[serde(default)]
+    pub artefacts: Option<ProgramArtefacts>,
     /// The highest port this block's ports may be, at least 1024. `null` for the default:
     /// zeta picks a port above the kernel's ephemeral range. With a value, every port the
     /// block takes (`$port`, `$packet_port`, `$ts_port`) is picked from `1024..=port_max`
@@ -819,6 +823,43 @@ pub struct ProgramBlock {
     /// is at most 49151). A block with no free port in that range fails its run.
     #[serde(default)]
     pub port_max: Option<u16>,
+}
+
+/// What a program row's `decoder.artefacts` block says of the files its program writes
+/// under its output directory, which the artefact store keeps (see
+/// [`crate::artefacts`]). `patterns` names the files taken; `when` says when, a file
+/// must be unchanged for `settle_ms` before it is taken, and one file may be at most
+/// `max_bytes`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(deny_unknown_fields)]
+pub struct ProgramArtefacts {
+    /// The files taken, by glob: each a path of one to four `/`-separated parts
+    /// (`*.png`, `*/*.png`, `*/product.cbor`), matched under the run's output
+    /// directory. A `*` matches any run of characters but `/`; there is no `**`.
+    pub patterns: Vec<String>,
+    /// `settled` (the default: a file is taken once it has stopped changing) or
+    /// `exit` (files are taken only when the program has exited with status 0).
+    #[serde(default = "default_artefact_when")]
+    pub when: String,
+    /// How long a file must be unchanged before it is taken, in milliseconds.
+    #[serde(default = "default_artefact_settle_ms")]
+    pub settle_ms: u64,
+    /// The most one file may be, in bytes.
+    #[serde(default = "default_artefact_max_bytes")]
+    pub max_bytes: u64,
+}
+
+fn default_artefact_when() -> String {
+    "settled".into()
+}
+
+fn default_artefact_settle_ms() -> u64 {
+    crate::artefacts::ARTEFACT_SETTLE_MS
+}
+
+fn default_artefact_max_bytes() -> u64 {
+    crate::artefacts::ARTEFACT_MAX_BYTES
 }
 
 /// A raw transport stream served by a handler on loopback.
@@ -2038,7 +2079,7 @@ pub fn validate(row: &ModeRow, stages: &StageRegistry) -> Result<(), RowError> {
             validate_graph(nodes, edges, stages)
         }
         Decoder::Program(p) => {
-            validate_program(p)?;
+            validate_program(p, row.access.as_ref())?;
             // An ssb row's job is centred on the suppressed carrier, so its band holds
             // both sidebands: at least twice the demodulator's audio bandwidth.
             if let Some(Demod::Ssb {
@@ -2316,7 +2357,7 @@ fn fill(v: &mut serde_json::Value, field: &str) -> Result<(), RowError> {
     Ok(())
 }
 
-pub(crate) fn validate_program(p: &ProgramBlock) -> Result<(), RowError> {
+pub(crate) fn validate_program(p: &ProgramBlock, access: Option<&Access>) -> Result<(), RowError> {
     if p.programs.is_empty() {
         return Err(RowError::new(
             "decoder.programs",
@@ -2450,7 +2491,56 @@ pub(crate) fn validate_program(p: &ProgramBlock) -> Result<(), RowError> {
     match &p.packets {
         Some(packets) => validate_packets(packets, p.output.via, p.uses("$packet_port")),
         None => Ok(()),
+    }?;
+    validate_artefacts(p, access)
+}
+
+/// The block's `artefacts`: its patterns name files under the run's output directory
+/// (see [`crate::artefacts::Pattern::parse`]), its `when` is `settled` or `exit`, a
+/// file must be given a settle time, and one file may not be of no size. A restricted
+/// row's events are shown to fewer people, so its program's files are never stored: the
+/// block on such a row is refused, whoever declares it (the row's own `decoder`, or a
+/// handler entry for it).
+fn validate_artefacts(p: &ProgramBlock, access: Option<&Access>) -> Result<(), RowError> {
+    let Some(a) = &p.artefacts else {
+        return Ok(());
+    };
+    if access == Some(&Access::Restricted) {
+        return Err(RowError::new(
+            "decoder.artefacts",
+            "a restricted row stores no artefacts",
+        ));
     }
+    if a.patterns.is_empty() {
+        return Err(RowError::new(
+            "decoder.artefacts.patterns",
+            "names no file: give at least one pattern",
+        ));
+    }
+    for (i, pattern) in a.patterns.iter().enumerate() {
+        if let Err(e) = crate::artefacts::Pattern::parse(pattern) {
+            return Err(RowError::new(format!("decoder.artefacts.patterns[{i}]"), e));
+        }
+    }
+    if !matches!(a.when.as_str(), "settled" | "exit") {
+        return Err(RowError::new(
+            "decoder.artefacts.when",
+            format!("{:?} is not a when: settled or exit", a.when),
+        ));
+    }
+    if a.settle_ms == 0 {
+        return Err(RowError::new(
+            "decoder.artefacts.settle_ms",
+            "0 is no settle time: a file must be unchanged for one first",
+        ));
+    }
+    if a.max_bytes == 0 {
+        return Err(RowError::new(
+            "decoder.artefacts.max_bytes",
+            "0 is no size bound: give at least one byte",
+        ));
+    }
+    Ok(())
 }
 
 /// Each placeholder in `text` is one a program takes: a `PROGRAM_PLACEHOLDERS` name,

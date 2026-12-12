@@ -47,6 +47,11 @@ pub struct BurstPolicy {
     /// the state directory or was given no policy of its own, so it never deletes what
     /// `zeta serve`'s policy keeps; such a process writes without expiring.
     pub expire_at_open: bool,
+    /// The artefact store's own byte budget ([`crate::artefacts`]), reached only
+    /// through [`crate::artefacts::artefact_policy`]: the burst store's fields above
+    /// never read it.
+    #[serde(default)]
+    pub artefacts_keep_bytes: u64,
 }
 
 impl Default for BurstPolicy {
@@ -56,6 +61,7 @@ impl Default for BurstPolicy {
             keep_days: BURSTS_KEEP_DAYS_DEFAULT,
             trial_keep_bytes: BURSTS_TRIAL_KEEP_BYTES_DEFAULT,
             expire_at_open: true,
+            artefacts_keep_bytes: crate::artefacts::ARTEFACTS_KEEP_BYTES,
         }
     }
 }
@@ -1395,6 +1401,7 @@ mod tests {
                 keep_days: 7,
                 trial_keep_bytes: u64::MAX,
                 expire_at_open: true,
+                artefacts_keep_bytes: u64::MAX,
             },
         )
         .unwrap()
@@ -1645,6 +1652,7 @@ mod tests {
                 keep_days: 1,
                 trial_keep_bytes: u64::MAX,
                 expire_at_open: true,
+                artefacts_keep_bytes: u64::MAX,
             },
         );
         assert!(r.write(new_capture(t(2)), &samples()).is_err());
@@ -1817,6 +1825,7 @@ mod tests {
                 keep_days: 7,
                 trial_keep_bytes,
                 expire_at_open: true,
+                artefacts_keep_bytes: u64::MAX,
             },
         )
         .unwrap()
@@ -2051,6 +2060,7 @@ mod tests {
                 keep_days: 7,
                 trial_keep_bytes: w,
                 expire_at_open: false,
+                artefacts_keep_bytes: u64::MAX,
             },
         )
         .unwrap();
@@ -2402,6 +2412,7 @@ mod tests {
                 keep_days: 7,
                 trial_keep_bytes: u64::MAX,
                 expire_at_open: true,
+                artefacts_keep_bytes: u64::MAX,
             },
         )
         .unwrap()
