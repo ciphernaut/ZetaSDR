@@ -82,6 +82,7 @@ use crate::packet_parsers::{PacketParser, Parsed};
 use crate::parsers::kiss_frames;
 use crate::proc::{self, AbortOnDrop, EXIT_GRACE, LINE_MAX, Pipes, Proc, lock};
 
+mod artefacts;
 mod transport;
 
 /// The stage kind.
@@ -463,8 +464,10 @@ pub async fn run_row(
     // The run's directory lives as long as the run. It holds a fifo's pipe (`input`), the
     // program's files (`files/`) and its output directory (`out/`), so none of them can
     // meet another.
-    let needs_run_dir =
-        block.input.via == InputVia::Fifo || !block.files.is_empty() || block.uses("$out_dir");
+    let needs_run_dir = block.input.via == InputVia::Fifo
+        || !block.files.is_empty()
+        || block.uses("$out_dir")
+        || block.artefacts.is_some();
     let run_guard = match (needs_run_dir, run_dir) {
         (false, _) => None,
         (true, None) => {
@@ -516,7 +519,7 @@ pub async fn run_row(
                 .map(|f| (f.name.clone(), dir.join(&f.name)))
                 .collect();
         }
-        if block.uses("$out_dir") {
+        if block.uses("$out_dir") || block.artefacts.is_some() {
             let out = run.join("out");
             private_dir(&out).map_err(|e| fail(format!("cannot make {}: {e}", out.display())))?;
             paths.out_dir = Some(out);
@@ -585,6 +588,7 @@ pub async fn run_row(
     };
 
     let last_prov = Arc::new(Mutex::new(None));
+    let centre = Arc::new(Mutex::new(None));
     let origin = Arc::new(std::sync::OnceLock::new());
     // Set by the feed before it drops its writer, so a child exiting on that EOF is
     // seen as a clean end even before the writer task's result is.
@@ -600,6 +604,7 @@ pub async fn run_row(
         sink,
         origin: origin.clone(),
         last_prov: last_prov.clone(),
+        centre: centre.clone(),
         input_done: input_done.clone(),
         skips: skips.clone(),
     };
@@ -646,6 +651,27 @@ pub async fn run_row(
     });
     // The packet output is read once the events' output is connected; the task ends
     // with the run (one whose input is done drains it first).
+    let sweep = match (
+        &ctx.artefacts,
+        block.artefacts.as_ref(),
+        paths.out_dir.as_ref(),
+    ) {
+        (Some(store), Some(art), Some(out_dir)) => Some(artefacts::Sweep::start(artefacts::Cfg {
+            art: art.clone(),
+            out_dir: out_dir.clone(),
+            store: store.clone(),
+            row: p.row.clone(),
+            handler: p.handler.to_string(),
+            out: out.clone(),
+            bus: bus.clone(),
+            source: ctx.source.clone(),
+            replay: ctx.replay.clone(),
+            last_prov: last_prov.clone(),
+            centre: centre.clone(),
+            notes: notes.clone(),
+        })),
+        _ => None,
+    };
     let mut packet_task = match &block.packets {
         None => None,
         Some(p) => {
@@ -696,6 +722,7 @@ pub async fn run_row(
     let publisher = Publisher {
         row,
         handler: p.handler,
+        sweep: sweep.clone(),
         parser: block.output.parser,
         fields: block.output.fields.as_ref(),
         missing: block.output.missing,
@@ -739,6 +766,13 @@ pub async fn run_row(
     drop(ts_task);
     drop(packet_task);
     proc::reap(&mut child, id).await;
+    // The sweep takes what the program left behind, so it runs after the reaping
+    // and before the run's directory is dropped.
+    if let Some(sweep) = &sweep {
+        sweep
+            .end(result.is_ok(), matches!(result, Err(StageError::Cancelled)))
+            .await;
+    }
     drop(run_guard);
     result
 }
@@ -1072,6 +1106,11 @@ struct Publisher<'a> {
     row: &'a ModeRow,
     /// The handler whose program runs, named in every event.
     handler: &'a str,
+    /// The run's artefact sweep ([`artefacts::Sweep`]), when the row declares
+    /// `decoder.artefacts` and the context carries a store: a line naming a
+    /// file under the output directory is handed to it to publish, once the
+    /// file is stored.
+    sweep: Option<artefacts::Sweep>,
     parser: Parser,
     fields: Option<&'a BTreeMap<String, FieldPath>>,
     /// Whether a mapped field the program leaves out of a line reads `null`
@@ -1285,6 +1324,20 @@ impl Publisher<'_> {
             fields,
         );
         zeta_core::modes::summary::mark_replay(&mut ev, self.replay);
+        // A line naming a file under the output directory of a row that sweeps
+        // artefacts (see [`artefacts`]) goes to the sweep instead: it holds the
+        // event until the file is stored, then publishes it with the artefact's
+        // id (or `null`, and why, when the file never settles). A `file` that is
+        // not a label (an absolute path, `.` or `..`) names nothing there, so
+        // its event is published as it is.
+        let label = ev
+            .get("file")
+            .and_then(Value::as_str)
+            .and_then(artefacts::file_label);
+        if let (Some(sweep), Some(label)) = (&self.sweep, label) {
+            sweep.line(ev, prov, label);
+            return;
+        }
         self.bus
             .publish(Frame::new(self.out.clone(), prov, Payload::Event(ev)));
     }
@@ -1654,6 +1707,9 @@ struct Feed {
     first: Option<Frame>,
     sink: Sink,
     last_prov: Arc<Mutex<Option<Provenance>>>,
+    /// The centre of the last input frame, the record's `centre_hz`
+    /// (see `external::artefacts`).
+    centre: Arc<Mutex<Option<u64>>>,
     origin: Arc<std::sync::OnceLock<Timestamp>>,
     input_done: Arc<AtomicBool>,
     /// What the input dropped, counted for the job's context.
@@ -1805,6 +1861,11 @@ impl Feed {
             prev_end = Some(frame.provenance.span.end_ns.0);
             self.origin.get_or_init(|| frame.provenance.span.start_ns);
             *lock(&self.last_prov) = Some(frame.provenance.clone());
+            // The capture's centre, for the artefacts the run's program writes
+            // (see `external::artefacts`): each record's `centre_hz`.
+            if let Payload::Iq(b) = &frame.payload {
+                *lock(&self.centre) = Some(b.center_hz.0);
+            }
             if let Some(h) = self.header.take()
                 && w.write_all(&h).await.is_err()
             {
@@ -2109,6 +2170,7 @@ mod tests {
         let publisher = |replay| Publisher {
             row: &row,
             handler: "h",
+            sweep: None,
             parser: Parser::JsonLines,
             fields: None,
             missing: Missing::default(),
@@ -2165,6 +2227,7 @@ mod tests {
         let publisher = Publisher {
             row: &row,
             handler: "h",
+            sweep: None,
             parser: Parser::JsonLines,
             fields: Some(&fields),
             missing: Missing::Null,

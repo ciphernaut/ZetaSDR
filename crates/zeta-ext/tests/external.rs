@@ -9,12 +9,14 @@ use num_complex::Complex;
 use serde_json::{Value, json};
 use tokio::sync::broadcast;
 use tokio_util::sync::CancellationToken;
+use zeta_core::artefacts::ArtefactStore;
+use zeta_core::bursts::BurstPolicy;
 use zeta_core::modes::{ModeRegistry, ModeState, template};
 use zeta_core::ops::AudioPolicy;
 use zeta_core::port::{IqBlock, Tuning};
 use zeta_core::stage::{Stage, StageContext, StageError, StageRegistry};
 use zeta_core::stream::{Frame, Payload, StreamBus};
-use zeta_core::types::{Hz, Provenance, SourceId, Span, StreamId, StreamKind, Timestamp};
+use zeta_core::types::{Hz, JobId, Provenance, SourceId, Span, StreamId, StreamKind, Timestamp};
 use zeta_dsp::synth;
 use zeta_ext::{ExternalDecodeStage, ModesHandle};
 
@@ -159,6 +161,8 @@ struct Running {
     bus: Arc<StreamBus>,
     /// The packet output, when the stage was given one.
     packets: Option<StreamId>,
+    /// The run's cancel token: cancelling it stops the run (as the node's stop does).
+    cancel: CancellationToken,
     handle: tokio::task::JoinHandle<Result<(), StageError>>,
 }
 
@@ -189,17 +193,12 @@ fn start_params(stage: ExternalDecodeStage, params: Value, packets: bool) -> Run
         n.lock().unwrap().push(v);
     }));
     let outputs = std::iter::once(out).chain(packets.clone()).collect();
+    let cancel = CancellationToken::new();
+    let run_cancel = cancel.clone();
     let b = bus.clone();
     let handle = tokio::spawn(async move {
         stage
-            .run(
-                params,
-                vec![rx_in],
-                outputs,
-                b,
-                CancellationToken::new(),
-                ctx,
-            )
+            .run(params, vec![rx_in], outputs, b, run_cancel, ctx)
             .await
     });
     Running {
@@ -209,6 +208,7 @@ fn start_params(stage: ExternalDecodeStage, params: Value, packets: bool) -> Run
         notes,
         bus,
         packets,
+        cancel,
         handle,
     }
 }
@@ -3423,5 +3423,463 @@ async fn an_lsb_program_row_mirrors_the_wanted_sideband() {
             "{wanted:.0} Hz at {wanted_level} dB, the other sideband's 1000 Hz at \
              {other_level} dB: not 30 dB under"
         );
+    }
+}
+
+/// external_decode's program rows may keep the files their programs write (their
+/// `decoder.artefacts`), in the `ArtefactStore` the context carries. The tests below
+/// run the fake `fake_artefacts` and read what ends up in the store, as `artefacts_list`
+/// does not exist yet (task 17).
+mod artefacts {
+    use super::*;
+
+    /// A program row `id` running `fake_artefacts` with `args`, its `decoder.artefacts`
+    /// block `artefacts`.
+    fn artefacts_row(id: &str, args: &[&str], artefacts: Value) -> Value {
+        let mut r = row(
+            id,
+            &fake("fake_artefacts"),
+            args,
+            "cs16",
+            48_000,
+            "stdin",
+            "stdout",
+            "json_lines",
+            "{file}",
+            json!({
+                "file": {"type": "string"},
+                "text": {"type": "string"},
+                "n": {"type": "integer"}
+            }),
+        );
+        r["decoder"]["artefacts"] = artefacts;
+        r
+    }
+
+    /// The store the sweep keeps artefacts in, beside the run's directory.
+    fn arf_store(dir: &Path) -> Arc<ArtefactStore> {
+        ArtefactStore::open(dir, BurstPolicy::default()).unwrap()
+    }
+
+    /// A run of an artefacts row: like [`start`], with the artefact store `store` in
+    /// the context (what the sweep writes) and the job's own id, so records name the
+    /// job.
+    fn start_artefacts(
+        stage: ExternalDecodeStage,
+        mode: &str,
+        store: Arc<ArtefactStore>,
+    ) -> Running {
+        let bus = Arc::new(StreamBus::new(64));
+        let out = bus.register(StreamKind::Event, prov());
+        let rx_out = bus.subscribe(&out).unwrap();
+        let (tx, rx_in) = broadcast::channel(64);
+        let context = Arc::new(Mutex::new(json!({})));
+        let notes = Arc::new(Mutex::new(Vec::new()));
+        let (c, n) = (context.clone(), notes.clone());
+        let cancel = CancellationToken::new();
+        let run_cancel = cancel.clone();
+        let mode = mode.to_string();
+        let ctx = StageContext::new(SourceId("s".into()))
+            .with_note(Arc::new(move |v: Value| {
+                let mut cx = c.lock().unwrap();
+                for (k, x) in v.as_object().unwrap() {
+                    cx[k] = x.clone();
+                }
+                n.lock().unwrap().push(v);
+            }))
+            .with_artefacts(store.clone());
+        let b = bus.clone();
+        let handle = tokio::spawn(async move {
+            stage
+                .run(
+                    json!({ "mode": mode }),
+                    vec![rx_in],
+                    vec![out],
+                    b,
+                    run_cancel,
+                    ctx,
+                )
+                .await
+        });
+        Running {
+            tx,
+            rx_out,
+            context,
+            notes,
+            bus,
+            packets: None,
+            cancel,
+            handle,
+        }
+    }
+
+    /// [`send`] with the job's id in the frames' provenance: the job a node runs
+    /// carries there, and the artefact records name.
+    fn send_job(tx: &broadcast::Sender<Frame>, frames: usize, samples: usize, rate_hz: u64) {
+        for _ in 0..frames {
+            let mut f = iq_frame(&tone(samples), rate_hz);
+            f.provenance.job = Some(JobId("job-1".into()));
+            let _ = tx.send(f);
+        }
+    }
+
+    /// A file written slowly is stored only once it has settled, and its event carries
+    /// the artefact's id.
+    #[tokio::test]
+    async fn a_file_written_slowly_is_stored_once_it_has_settled() {
+        let rows = [artefacts_row(
+            "fake_artefacts",
+            &["--out", "$out_dir", "--settle-ms", "600", "slow"],
+            json!({"patterns": ["*.png"], "settle_ms": 600}),
+        )];
+        let dir = tempfile::tempdir().unwrap();
+        let store = arf_store(dir.path());
+        let stage = ExternalDecodeStage::new(Arc::new(registry(&rows)))
+            .with_run_dir(dir.path().join("run"));
+        let mut r = start_artefacts(stage, "fake_artefacts", store.clone());
+        send_job(&r.tx, 1, 480, 48_000);
+        // Half a file, and one whole but young, are never moved.
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        assert!(
+            store.list().is_empty(),
+            "stored a file that had not settled"
+        );
+        until("the file is stored", || store.list().len() == 1).await;
+        let rec = &store.list()[0];
+        assert_eq!(rec.file, "picture.png");
+        assert_eq!(rec.bytes, 128);
+        assert_eq!(rec.media_type, "image/png");
+        assert_eq!(rec.center_hz.0, 144_800_000);
+        assert_eq!(rec.job, JobId("job-1".into()));
+        assert_eq!(rec.mode.as_deref(), Some("fake_artefacts"));
+        assert!(rec.handler.is_some());
+        let ev = next_event(&mut r.rx_out, 10).await.expect("an event");
+        assert_eq!(ev["artefact"], rec.id, "{ev}");
+        assert_eq!(ev["file"], "picture.png");
+        assert_eq!(ev["text"], "written");
+        assert!(
+            next_event(&mut r.rx_out, 1).await.is_none(),
+            "one event for the line and its file"
+        );
+        drop(r.tx);
+        assert!(matches!(result_within(r.handle, 10).await, Ok(())));
+    }
+
+    /// A link, a name no pattern matches and an oversized file are never moved, and
+    /// each kind is noted once.
+    #[tokio::test]
+    async fn a_link_an_unmatched_name_and_an_oversize_file_are_skipped_once_each() {
+        let rows = [artefacts_row(
+            "fake_artefacts",
+            &["--out", "$out_dir", "--settle-ms", "200", "mixed"],
+            json!({"patterns": ["*.png"], "settle_ms": 200, "max_bytes": 100}),
+        )];
+        let dir = tempfile::tempdir().unwrap();
+        let store = arf_store(dir.path());
+        let stage = ExternalDecodeStage::new(Arc::new(registry(&rows)))
+            .with_run_dir(dir.path().join("run"));
+        let r = start_artefacts(stage, "fake_artefacts", store.clone());
+        send_job(&r.tx, 1, 480, 48_000);
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        assert!(
+            store.list().is_empty(),
+            "stored a link, an unmatched name or an oversized file"
+        );
+        let skipped = r.context.lock().unwrap()["external"]["artefacts"]["skipped"].clone();
+        assert_eq!(
+            skipped,
+            json!({"symlink": 1, "name": 1, "bytes": 1}),
+            "{skipped}"
+        );
+        let count = r
+            .notes
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|n| n["external"]["artefacts"]["skipped"].is_object())
+            .count();
+        assert_eq!(count, 3, "each kind noted once");
+        drop(r.tx);
+        assert!(matches!(result_within(r.handle, 10).await, Ok(())));
+    }
+
+    /// A line first, then the file it names: one event, with the artefact's id.
+    #[tokio::test]
+    async fn a_line_then_its_file_is_one_event_with_the_artefact_id() {
+        let rows = [artefacts_row(
+            "fake_artefacts",
+            &["--out", "$out_dir", "--settle-ms", "400", "linefirst"],
+            json!({"patterns": ["*.png"], "settle_ms": 400}),
+        )];
+        let dir = tempfile::tempdir().unwrap();
+        let store = arf_store(dir.path());
+        let stage = ExternalDecodeStage::new(Arc::new(registry(&rows)))
+            .with_run_dir(dir.path().join("run"));
+        let mut r = start_artefacts(stage, "fake_artefacts", store.clone());
+        send_job(&r.tx, 1, 480, 48_000);
+        let ev = next_event(&mut r.rx_out, 10).await.expect("an event");
+        assert_eq!(ev["file"], "picture.png");
+        assert_eq!(ev["text"], "written");
+        until("the file is stored", || store.list().len() == 1).await;
+        let rec = &store.list()[0];
+        assert_eq!(rec.file, "picture.png");
+        assert_eq!(ev["artefact"], rec.id, "{ev}");
+        assert!(
+            next_event(&mut r.rx_out, 1).await.is_none(),
+            "one event for the line and its file"
+        );
+        drop(r.tx);
+        assert!(matches!(result_within(r.handle, 10).await, Ok(())));
+    }
+
+    /// A file stored first, then the line a second later: the line is the event, with
+    /// the artefact's id, and no second event is made.
+    #[tokio::test]
+    async fn a_file_then_its_line_a_second_later_is_one_event_the_lines() {
+        let rows = [artefacts_row(
+            "fake_artefacts",
+            &["--out", "$out_dir", "--settle-ms", "2000", "filefirst"],
+            json!({"patterns": ["*.png"], "settle_ms": 2000}),
+        )];
+        let dir = tempfile::tempdir().unwrap();
+        let store = arf_store(dir.path());
+        let stage = ExternalDecodeStage::new(Arc::new(registry(&rows)))
+            .with_run_dir(dir.path().join("run"));
+        let mut r = start_artefacts(stage, "fake_artefacts", store.clone());
+        send_job(&r.tx, 1, 480, 48_000);
+        let ev = next_event(&mut r.rx_out, 10).await.expect("an event");
+        assert_eq!(
+            ev["text"], "written",
+            "the line's event, not the file's own"
+        );
+        assert_eq!(store.list().len(), 1);
+        assert_eq!(ev["artefact"], store.list()[0].id, "{ev}");
+        assert!(
+            next_event(&mut r.rx_out, 1).await.is_none(),
+            "one event, the line's"
+        );
+        drop(r.tx);
+        assert!(matches!(result_within(r.handle, 10).await, Ok(())));
+    }
+
+    /// A line naming a file that never appears is published with `artefact: null` and
+    /// an error saying so.
+    #[tokio::test]
+    async fn a_line_naming_a_file_that_never_appears_is_its_own_event() {
+        let rows = [artefacts_row(
+            "fake_artefacts",
+            &["--out", "$out_dir", "--settle-ms", "400", "never"],
+            json!({"patterns": ["*.png"], "settle_ms": 400}),
+        )];
+        let dir = tempfile::tempdir().unwrap();
+        let store = arf_store(dir.path());
+        let stage = ExternalDecodeStage::new(Arc::new(registry(&rows)))
+            .with_run_dir(dir.path().join("run"));
+        let mut r = start_artefacts(stage, "fake_artefacts", store.clone());
+        send_job(&r.tx, 1, 480, 48_000);
+        drop(r.tx);
+        assert!(matches!(result_within(r.handle, 10).await, Ok(())));
+        let ev = next_event(&mut r.rx_out, 10).await.expect("an event");
+        assert_eq!(ev["file"], "missing.png");
+        assert!(ev["artefact"].is_null(), "{ev}");
+        assert!(ev["artefact_error"].is_string(), "{ev}");
+        assert!(store.list().is_empty());
+    }
+
+    /// A killed program's settled file is stored, and a `picture.png.part` beside it
+    /// is not.
+    #[tokio::test]
+    async fn a_killed_programs_settled_file_is_stored_and_its_part_is_not() {
+        let rows = [artefacts_row(
+            "fake_artefacts",
+            &["--out", "$out_dir", "--settle-ms", "400", "killed"],
+            json!({"patterns": ["*.png"], "settle_ms": 400}),
+        )];
+        let dir = tempfile::tempdir().unwrap();
+        let store = arf_store(dir.path());
+        let stage = ExternalDecodeStage::new(Arc::new(registry(&rows)))
+            .with_run_dir(dir.path().join("run"));
+        let r = start_artefacts(stage, "fake_artefacts", store.clone());
+        send_job(&r.tx, 1, 480, 48_000);
+        until("the settled file is stored", || store.list().len() == 1).await;
+        let rec = &store.list()[0];
+        assert_eq!(rec.file, "picture.png");
+        assert_eq!(rec.bytes, 64);
+        r.cancel.cancel();
+        assert!(matches!(
+            result_within(r.handle, 10).await,
+            Err(StageError::Cancelled)
+        ));
+        assert_eq!(store.list().len(), 1, "the part file was stored too");
+    }
+
+    /// The hold expires, then the line comes: two events with one id, one file in the
+    /// store.
+    #[tokio::test]
+    async fn a_line_after_the_hold_expired_publishes_with_the_same_id() {
+        let rows = [artefacts_row(
+            "fake_artefacts",
+            &["--out", "$out_dir", "--settle-ms", "1000", "holdline"],
+            json!({"patterns": ["*.png"], "settle_ms": 1000}),
+        )];
+        let dir = tempfile::tempdir().unwrap();
+        let store = arf_store(dir.path());
+        let stage = ExternalDecodeStage::new(Arc::new(registry(&rows)))
+            .with_run_dir(dir.path().join("run"));
+        let mut r = start_artefacts(stage, "fake_artefacts", store.clone());
+        send_job(&r.tx, 1, 480, 48_000);
+        let first = next_event(&mut r.rx_out, 10)
+            .await
+            .expect("the file's own event");
+        let second = next_event(&mut r.rx_out, 10)
+            .await
+            .expect("the line's event");
+        assert_eq!(second["text"], "written");
+        assert_eq!(first["artefact"], second["artefact"], "{first} {second}");
+        drop(r.tx);
+        assert!(matches!(result_within(r.handle, 10).await, Ok(())));
+        let list = store.list();
+        assert_eq!(list.len(), 1, "the file was stored twice");
+        assert_eq!(list[0].file, "picture.png");
+    }
+
+    /// The job is stopped 500 ms after the file is written, inside the settle time:
+    /// the file is in the store.
+    #[tokio::test]
+    async fn a_run_stopped_inside_the_settle_time_stores_the_file() {
+        let rows = [artefacts_row(
+            "fake_artefacts",
+            &["--out", "$out_dir", "--settle-ms", "2000", "plain"],
+            json!({"patterns": ["*.png"], "settle_ms": 2000}),
+        )];
+        let dir = tempfile::tempdir().unwrap();
+        let store = arf_store(dir.path());
+        let stage = ExternalDecodeStage::new(Arc::new(registry(&rows)))
+            .with_run_dir(dir.path().join("run"));
+        let r = start_artefacts(stage, "fake_artefacts", store.clone());
+        send_job(&r.tx, 1, 480, 48_000);
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        r.cancel.cancel();
+        assert!(matches!(
+            result_within(r.handle, 10).await,
+            Err(StageError::Cancelled)
+        ));
+        until("the file is stored", || {
+            store.list().iter().any(|rec| rec.file == "picture.png")
+        })
+        .await;
+    }
+
+    /// Subdirectories: with patterns `*.json` and `*/*.png`, three records, with
+    /// `file` `a (b)/two.png`, `a/one.png` and `top.json`, their events in that
+    /// order; the linked directory and the deeper file are not stored.
+    #[tokio::test]
+    async fn subdirectories_are_swept_only_as_far_as_the_patterns_reach() {
+        let rows = [artefacts_row(
+            "fake_artefacts",
+            &["--out", "$out_dir", "--settle-ms", "400", "subdirs"],
+            json!({"patterns": ["*.json", "*/*.png"], "settle_ms": 400}),
+        )];
+        let dir = tempfile::tempdir().unwrap();
+        let store = arf_store(dir.path());
+        let stage = ExternalDecodeStage::new(Arc::new(registry(&rows)))
+            .with_run_dir(dir.path().join("run"));
+        let mut r = start_artefacts(stage, "fake_artefacts", store.clone());
+        send_job(&r.tx, 1, 480, 48_000);
+        until("three files are stored", || store.list().len() == 3).await;
+        let files: Vec<String> = store.list().into_iter().map(|rec| rec.file).collect();
+        assert_eq!(
+            files,
+            ["a (b)/two.png", "a/one.png", "top.json"],
+            "{files:?}"
+        );
+        for file in &files {
+            let ev = next_event(&mut r.rx_out, 10).await.expect("an event");
+            assert_eq!(ev["file"], *file, "{ev}");
+            assert!(ev["artefact"].is_string(), "{ev}");
+        }
+        r.cancel.cancel();
+        assert!(matches!(
+            result_within(r.handle, 10).await,
+            Err(StageError::Cancelled)
+        ));
+    }
+
+    /// `when: exit`, a clean exit: the fake writes `a/one.png`, reads it back two
+    /// settle times later (it exits 3 if the file is gone), then exits 0: the file
+    /// was not moved while it ran, and is in the store after.
+    #[tokio::test]
+    async fn when_exit_a_file_is_not_moved_while_the_program_reads_it() {
+        let rows = [artefacts_row(
+            "fake_artefacts",
+            &["--out", "$out_dir", "--settle-ms", "400", "exitread"],
+            json!({"patterns": ["*/*.png"], "settle_ms": 400, "when": "exit"}),
+        )];
+        let dir = tempfile::tempdir().unwrap();
+        let store = arf_store(dir.path());
+        let stage = ExternalDecodeStage::new(Arc::new(registry(&rows)))
+            .with_run_dir(dir.path().join("run"));
+        let r = start_artefacts(stage, "fake_artefacts", store.clone());
+        send_job(&r.tx, 1, 480, 48_000);
+        drop(r.tx);
+        assert!(
+            matches!(result_within(r.handle, 10).await, Ok(())),
+            "the program read its file back"
+        );
+        until("the file is stored", || {
+            store.list().iter().any(|rec| rec.file == "a/one.png")
+        })
+        .await;
+    }
+
+    /// `when: exit`, a kill: the fake writes half of `a/one.png` and sleeps; the job
+    /// is stopped: the store is empty and the context notes one file left.
+    #[tokio::test]
+    async fn when_exit_a_killed_program_leaves_one_file_noted() {
+        let rows = [artefacts_row(
+            "fake_artefacts",
+            &["--out", "$out_dir", "--settle-ms", "400", "exitkill"],
+            json!({"patterns": ["*/*.png"], "settle_ms": 400, "when": "exit"}),
+        )];
+        let dir = tempfile::tempdir().unwrap();
+        let store = arf_store(dir.path());
+        let stage = ExternalDecodeStage::new(Arc::new(registry(&rows)))
+            .with_run_dir(dir.path().join("run"));
+        let r = start_artefacts(stage, "fake_artefacts", store.clone());
+        send_job(&r.tx, 1, 480, 48_000);
+        tokio::time::sleep(Duration::from_millis(1200)).await;
+        assert!(
+            store.list().is_empty(),
+            "the file was moved while the program ran"
+        );
+        r.cancel.cancel();
+        assert!(matches!(
+            result_within(r.handle, 10).await,
+            Err(StageError::Cancelled)
+        ));
+        assert!(store.list().is_empty());
+        assert_eq!(
+            r.context.lock().unwrap()["external"]["artefacts"]["left"],
+            1
+        );
+    }
+
+    /// `when: exit`, exit 3: the store is empty.
+    #[tokio::test]
+    async fn when_exit_an_exit_3_stores_nothing() {
+        let rows = [artefacts_row(
+            "fake_artefacts",
+            &["--out", "$out_dir", "--settle-ms", "400", "exit3"],
+            json!({"patterns": ["*/*.png"], "settle_ms": 400, "when": "exit"}),
+        )];
+        let dir = tempfile::tempdir().unwrap();
+        let store = arf_store(dir.path());
+        let stage = ExternalDecodeStage::new(Arc::new(registry(&rows)))
+            .with_run_dir(dir.path().join("run"));
+        let r = start_artefacts(stage, "fake_artefacts", store.clone());
+        send_job(&r.tx, 1, 480, 48_000);
+        let out = result_within(r.handle, 10).await;
+        assert!(matches!(out, Err(StageError::Failed(_))), "{out:?}");
+        assert!(store.list().is_empty());
     }
 }

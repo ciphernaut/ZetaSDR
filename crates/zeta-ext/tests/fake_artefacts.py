@@ -1,0 +1,143 @@
+"""Test stand-in for a program that writes files external_decode's artefact sweep keeps.
+
+Takes `--out DIR` (its run's output directory, `$out_dir`), `--settle-ms N` (its row's
+`artefacts.settle_ms`, so its timing follows the row's) and a mode that picks what it
+does:
+
+  slow       `picture.png` in two halves half a settle apart, then a line naming it
+  mixed      an oversized `picture.png`, a `notes.txt` no pattern matches and a
+             symbolic link `link.png`
+  linefirst  the line naming `picture.png`, then the file half a settle later
+  filefirst  `picture.png`, then the line naming it a second after it settles
+  never      a line naming a `missing.png` that is never written
+  holdline   `picture.png`, then the line naming it three settles after writing it
+  killed     `picture.png` and `picture.png.part`, then sleeps
+  plain      `picture.png`, then sleeps
+  subdirs    `top.json`, `a/one.png`, `a (b)/two.png`, `a/notes.txt`, `a/deep/three.png`
+             and `link`, a symbolic link to a directory holding `four.png`
+  exitread   `a/one.png`, read back two settles later (exit 3 if it was moved), then
+             reads its input to its end and exits 0
+  exitkill   half of `a/one.png`, then sleeps
+  exit3      `a/one.png`, then exits 3
+
+A line is one JSON object on stdout, as a program row's parser takes. The modes that
+read their input use only its end, as the run's end.
+"""
+
+import json
+import os
+import sys
+import time
+
+
+def line(name):
+    print(json.dumps({"text": "written", "file": name}), flush=True)
+
+
+def write(path, body):
+    with open(path, "wb") as h:
+        h.write(body)
+
+
+def sleep_settles(n, settle_ms):
+    time.sleep(n * settle_ms / 1000.0)
+
+
+def main(argv):
+    out, settle_ms, mode = None, 400, None
+    i = 0
+    while i < len(argv):
+        a = argv[i]
+        if a == "--out":
+            out = argv[i + 1]
+        elif a == "--settle-ms":
+            settle_ms = int(argv[i + 1])
+        else:
+            mode = a
+        i += 2
+    if mode == "slow":
+        write(f"{out}/picture.png", b"1" * 64)
+        sleep_settles(0.5, settle_ms)
+        with open(f"{out}/picture.png", "ab") as h:
+            h.write(b"2" * 64)
+        line("picture.png")
+        sys.stdin.buffer.read()
+        return 0
+    if mode == "mixed":
+        write(f"{out}/picture.png", b"x" * 150)
+        write(f"{out}/notes.txt", b"notes\n")
+        os.symlink("notes.txt", f"{out}/link.png")
+        sys.stdin.buffer.read()
+        return 0
+    if mode == "linefirst":
+        line("picture.png")
+        sleep_settles(0.5, settle_ms)
+        write(f"{out}/picture.png", b"y" * 64)
+        sys.stdin.buffer.read()
+        return 0
+    if mode == "filefirst":
+        write(f"{out}/picture.png", b"y" * 64)
+        sleep_settles(1.0, settle_ms)
+        time.sleep(1.0)
+        line("picture.png")
+        sys.stdin.buffer.read()
+        return 0
+    if mode == "never":
+        line("missing.png")
+        sys.stdin.buffer.read()
+        return 0
+    if mode == "holdline":
+        write(f"{out}/picture.png", b"y" * 64)
+        sleep_settles(3.0, settle_ms)
+        line("picture.png")
+        sys.stdin.buffer.read()
+        return 0
+    if mode == "killed":
+        write(f"{out}/picture.png", b"y" * 64)
+        write(f"{out}/picture.png.part", b"y" * 16)
+        time.sleep(60)
+        return 0
+    if mode == "plain":
+        write(f"{out}/picture.png", b"y" * 64)
+        time.sleep(60)
+        return 0
+    if mode == "subdirs":
+        write(f"{out}/top.json", b"{}")
+        os.makedirs(f"{out}/a")
+        write(f"{out}/a/one.png", b"z" * 64)
+        os.makedirs(f"{out}/a (b)")
+        write(f"{out}/a (b)/two.png", b"z" * 64)
+        write(f"{out}/a/notes.txt", b"notes\n")
+        os.makedirs(f"{out}/a/deep")
+        write(f"{out}/a/deep/three.png", b"z" * 64)
+        # A directory outside the output directory, linked into it: following
+        # the link would store a file the program never wrote under `out`.
+        linked = os.path.join(os.path.dirname(out), "linked")
+        os.makedirs(linked)
+        write(f"{linked}/four.png", b"z" * 64)
+        os.symlink(linked, f"{out}/link")
+        time.sleep(60)
+        return 0
+    if mode == "exitread":
+        os.makedirs(f"{out}/a")
+        write(f"{out}/a/one.png", b"z" * 64)
+        sleep_settles(2.0, settle_ms)
+        if not os.path.exists(f"{out}/a/one.png"):
+            return 3
+        sys.stdin.buffer.read()
+        return 0
+    if mode == "exitkill":
+        os.makedirs(f"{out}/a")
+        write(f"{out}/a/one.png", b"z" * 32)
+        time.sleep(60)
+        return 0
+    if mode == "exit3":
+        os.makedirs(f"{out}/a")
+        write(f"{out}/a/one.png", b"z" * 64)
+        return 3
+    print(f"fake_artefacts: unknown mode {mode}", file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
