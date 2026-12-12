@@ -1498,3 +1498,53 @@ async fn a_retuned_group_runs_each_members_own_options() {
         "{rec:?}"
     );
 }
+
+// Plan 56, task 8b: a retune runs the sideband the job's record holds.
+
+/// A `job_start` of [`h::SB_MODE`] named for the handler `sideband` names, at the
+/// fixture's band: the program row whose own handler's demodulator is `ssb`.
+fn sb_start(sideband: zeta_core::ops::Sideband) -> Op {
+    serde_json::from_value(serde_json::json!({
+        "op": "job_start", "kind": h::SB_MODE, "source": RADIO,
+        "center_hz": 7_100_000, "bandwidth_hz": 6_000,
+        "deviation_hz": null, "sideband": sideband, "elastic": false,
+        "replace": [], "options": {}, "handler": h::SB_OWN
+    }))
+    .expect("a job_start op")
+}
+
+/// Plan 56, task 8b: a retune re-expands the graph for the new band with the sideband
+/// the start gave: the moved job still runs the `lsb` of its record, not the row's
+/// `usb` default.
+#[tokio::test]
+async fn a_retune_keeps_the_sideband_the_start_gave() {
+    let dir = tempfile::tempdir().unwrap();
+    let (cfg, _modes, _handlers) = h::sideband_cfg(dir.path());
+    let radio = Radio::new(RADIO);
+    let ports: Vec<Arc<dyn Port>> = vec![radio.clone()];
+    let node = Node::open(cfg, h::stages(None), ports).await.unwrap();
+    let id = match node.apply(sb_start(zeta_core::ops::Sideband::Lsb)).await {
+        Ok(OpResult::Job(id)) => id,
+        r => panic!("a job, got {r:?}"),
+    };
+    assert_eq!(
+        h::ssb_params(&record(&node, &id))["sideband"],
+        serde_json::json!("lsb")
+    );
+    let tuned = radio.tunes();
+
+    match retune(&node, &id, 7_102_000, 6_000, &[]).await {
+        Ok(_) => {}
+        other => panic!("a retune, got {other:?}"),
+    }
+    let rec = record(&node, &id);
+    assert_eq!(
+        (
+            rec.tuning.center_hz.0,
+            h::ssb_params(&rec)["sideband"].as_str()
+        ),
+        (7_102_000, Some("lsb")),
+        "{rec:?}"
+    );
+    assert!(radio.tunes() > tuned, "the radio was retuned");
+}

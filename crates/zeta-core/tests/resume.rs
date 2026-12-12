@@ -1654,3 +1654,57 @@ async fn a_choose_and_its_trial_never_resume() {
         node.lease_holders(&SourceId("radio0".into()))
     );
 }
+
+// Plan 56, task 8b: a resume runs the sideband the job's record holds.
+
+/// A `job_start` of [`h::SB_MODE`] named for the handler `sideband` names, at the
+/// fixture's band: the program row whose own handler's demodulator is `ssb`.
+fn sb_start(sideband: zeta_core::ops::Sideband) -> Op {
+    serde_json::from_value(serde_json::json!({
+        "op": "job_start", "kind": h::SB_MODE, "source": h::RADIO,
+        "center_hz": 7_100_000, "bandwidth_hz": 6_000,
+        "deviation_hz": null, "sideband": sideband, "elastic": false,
+        "replace": [], "options": {}, "handler": h::SB_OWN
+    }))
+    .expect("a job_start op")
+}
+
+/// Plan 56, task 8b: a resume runs the sideband the start gave, read from the job's
+/// graph: the node reopens on the records and the resumed job runs the `lsb` of its
+/// record, not the row's `usb` default.
+#[tokio::test]
+async fn a_resume_runs_the_sideband_the_start_gave() {
+    let dir = tempfile::tempdir().unwrap();
+    let (cfg, _modes, _handlers) = h::sideband_cfg(dir.path());
+    let node = Node::open(cfg, h::stages(None), vec![h::Radio::new()])
+        .await
+        .unwrap();
+    let id = match node.apply(sb_start(zeta_core::ops::Sideband::Lsb)).await {
+        Ok(OpResult::Job(id)) => id,
+        r => panic!("a job, got {r:?}"),
+    };
+    assert_eq!(
+        h::ssb_params(&record(&node, &id))["sideband"],
+        serde_json::json!("lsb")
+    );
+    drop(node);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    let (cfg, _modes, _handlers) = h::sideband_cfg(dir.path());
+    let node = Node::open(cfg, h::stages(None), vec![h::Radio::new()])
+        .await
+        .unwrap();
+    until("the job resumes", Duration::from_secs(10), || {
+        matches!(record(&node, &id).state, JobState::Running)
+    })
+    .await;
+    let rec = record(&node, &id);
+    assert_eq!(
+        (
+            rec.handler.as_deref(),
+            h::ssb_params(&rec)["sideband"].as_str()
+        ),
+        (Some(h::SB_OWN), Some("lsb")),
+        "{rec:?}"
+    );
+}

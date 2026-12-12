@@ -5105,3 +5105,35 @@ async fn modes_show_lists_each_handlers_options() {
         .into()
     );
 }
+
+/// Plan 56, task 8b: `modes_show` says, per handler, whether it takes a sideband and
+/// its default: the row's own `ssb` demodulator takes one, defaulting to `usb`, and
+/// the `nbfm` handler file's demodulator takes none.
+#[tokio::test]
+async fn modes_show_says_per_handler_whether_it_takes_a_sideband() {
+    let dir = tempfile::tempdir().unwrap();
+    let (cfg, _modes, _handlers) = hf::sideband_cfg(dir.path());
+    let node = Node::open(cfg, hf::stages(None), vec![]).await.unwrap();
+    let s = shown(&node, hf::SB_MODE).await;
+    let own = s
+        .handlers
+        .iter()
+        .find(|h| h.id == hf::SB_OWN)
+        .expect("the own handler listed");
+    assert_eq!(own.sideband, Some(Sideband::Usb));
+    let nbfm = s
+        .handlers
+        .iter()
+        .find(|h| h.id == hf::NBFM)
+        .expect("the nbfm handler listed");
+    assert_eq!(nbfm.sideband, None);
+
+    // `modes_list`'s narrowed handler rows say the same.
+    let info = listed_one(&node, hf::SB_MODE).await;
+    let own = info
+        .handlers
+        .iter()
+        .find(|h| h.id == hf::SB_OWN)
+        .expect("the own handler listed");
+    assert_eq!(own.sideband, Some(Sideband::Usb));
+}

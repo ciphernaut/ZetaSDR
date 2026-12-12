@@ -4160,9 +4160,10 @@ impl Node {
     /// `kind` at `tuning` with `deviation_hz` and `sideband` would repeat: the
     /// same kind string and tuning, and the same start params once both sides
     /// are read as the kind's defaults (`fm_demod` 5000 Hz, `wfm_demod` 75000 Hz,
-    /// `ssb_demod` usb; other kinds have none). A job another job owns (an
-    /// `identify` or `watch` trial child) is never named. A kind the node does not
-    /// expand has no such job.
+    /// `ssb_demod` usb; a program row's job the sideband its handler's `ssb`
+    /// demodulator runs, the ask's own over the demodulator's; other kinds have
+    /// none). A job another job owns (an `identify` or `watch` trial child) is
+    /// never named. A kind the node does not expand has no such job.
     pub(crate) fn duplicate_of(
         &self,
         source: &SourceId,
@@ -4208,6 +4209,26 @@ impl Node {
             .flatten()
             .map(|m| m.own_handler());
         let runs = |r: &JobRecord| r.handler.clone().or_else(|| own.clone());
+        // A program row's job runs the sideband its handler's demodulator runs: only a
+        // demodulator that is `ssb` takes one, the ask's own over the demodulator's, so
+        // a start naming none asks for its handler's.
+        let ssb_default = match demod {
+            Some(_) => None,
+            None => match k.loaded_mode(&modes).ok().flatten() {
+                Some(m) => {
+                    let own_h = m.own_handler();
+                    let h = handler.or(own.as_deref()).unwrap_or(own_h.as_str());
+                    modes
+                        .program_block(&m.row.id.0, h)
+                        .and_then(|b| b.demod)
+                        .and_then(|d| match d {
+                            crate::modes::Demod::Ssb { sideband, .. } => Some(sideband),
+                            _ => None,
+                        })
+                }
+                None => None,
+            },
+        };
         let norm = |(d, s): (Option<u64>, Option<Sideband>)| match &demod {
             Some((b, _)) if matches!(*b, "fm_demod" | "wfm_demod") && !match_deviation => {
                 (None, None)
@@ -4216,7 +4237,7 @@ impl Node {
                 (Some(d.or(def.deviation_hz).unwrap_or_default()), None)
             }
             Some(("ssb_demod", _)) => (None, Some(s.unwrap_or(Sideband::Usb))),
-            _ => (None, None),
+            _ => (None, s.or(ssb_default)),
         };
         let want = norm((deviation_hz, sideband));
         self.job_list()

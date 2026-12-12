@@ -1889,3 +1889,56 @@ async fn a_heal_relaunches_a_mode_job_with_its_recorded_default() {
     );
     stop_all(&node).await;
 }
+
+// Plan 56, task 8b: a recovery relaunches the job with the sideband its record holds.
+
+/// A `job_start` of [`h::SB_MODE`] named for the handler the start's `sideband` names,
+/// at the fixture's band: the program row whose own handler's demodulator is `ssb`.
+fn sb_start(sideband: zeta_core::ops::Sideband) -> Op {
+    serde_json::from_value(serde_json::json!({
+        "op": "job_start", "kind": h::SB_MODE, "source": "s",
+        "center_hz": TONE_HZ, "bandwidth_hz": 6_000,
+        "deviation_hz": null, "sideband": sideband, "elastic": false,
+        "replace": [], "options": {}, "handler": h::SB_OWN
+    }))
+    .expect("a job_start op")
+}
+
+/// Plan 56, task 8b: a recovery relaunches a failed job with the sideband the start
+/// gave, read from the job's graph: the relaunched job runs the `lsb` of its record,
+/// not the row's `usb` default.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_recovery_relaunches_the_sideband_the_start_gave() {
+    let dir = tempfile::tempdir().unwrap();
+    let (cfg, _modes, _handlers) = h::sideband_cfg(dir.path());
+    let src = tone(dir.path(), "s");
+    let port = FaultablePort::new(src.clone());
+    let ports: Vec<Arc<dyn Port>> = vec![port.clone()];
+    let node = Node::open(cfg, h::stages(None), ports).await.unwrap();
+    src.start();
+    let id = match node.apply(sb_start(zeta_core::ops::Sideband::Lsb)).await {
+        Ok(OpResult::Job(id)) => id,
+        r => panic!("a job, got {r:?}"),
+    };
+    assert_eq!(
+        h::ssb_params(&record_of(&node, &id))["sideband"],
+        serde_json::json!("lsb")
+    );
+
+    fault(&node, &port, &[&id]).await;
+    port.heal();
+    until("the job runs again", Duration::from_secs(10), || {
+        state(&node, &id) == Some(JobState::Running)
+    })
+    .await;
+    let rec = record_of(&node, &id);
+    assert_eq!(
+        (
+            rec.handler.as_deref(),
+            h::ssb_params(&rec)["sideband"].as_str()
+        ),
+        (Some(h::SB_OWN), Some("lsb")),
+        "{rec:?}"
+    );
+    stop_all(&node).await;
+}

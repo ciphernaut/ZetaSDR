@@ -392,6 +392,105 @@ pub mod handlers {
             .clone()
     }
 
+    /// Plan 56, task 8b's row: [`SB_MODE`], a program row whose own handler's `ssb`
+    /// demodulator defaults to `usb` (2_800 Hz of audio, so a job of it runs a band of
+    /// at least 5_600 Hz), with a handler file [`NBFM`] serving the same mode through an
+    /// `nbfm` demodulator — the mixed row the sideband tests start on. Both programs
+    /// are stubs the node's probe finds (nothing runs: the stand-in stage does).
+    pub const SB_MODE: &str = "sb_decode";
+    /// The row's own handler: its program's name.
+    pub const SB_OWN: &str = "zeta-sb-decoder";
+    /// The handler file's id.
+    pub const NBFM: &str = "nbfm";
+    /// The `ssb` handler's audio bandwidth, Hz: the row's own demodulator's.
+    pub const SB_AUDIO_HZ: u64 = 2_800;
+
+    /// [`super::cfg`] (resuming) over [`SB_MODE`]'s row and the [`NBFM`] handler file;
+    /// the modes and handlers directories.
+    pub fn sideband_cfg(dir: &Path) -> (NodeConfig, PathBuf, PathBuf) {
+        let sb_program = dir.join("bin").join("zeta-sb-decoder");
+        let nbfm_program = dir.join("bin").join("zeta-nbfm-decoder");
+        let stub = |p: &Path| {
+            if let Some(d) = p.parent() {
+                std::fs::create_dir_all(d).unwrap();
+            }
+            std::fs::write(p, "#!/bin/sh\nexit 0\n").unwrap();
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        stub(&sb_program);
+        stub(&nbfm_program);
+        let audio = |rate: u64| {
+            serde_json::json!({
+                "stream": "audio", "format": "s16", "rate_hz": rate,
+                "via": "stdin", "container": "wav"
+            })
+        };
+        let row = serde_json::json!({
+            "id": SB_MODE,
+            "name": "Sideband tests row",
+            "family": "general",
+            "band": {"bandwidth_hz": 6_000, "centers_hz": [], "min_hz": null},
+            "modulation": ["ssb"],
+            "label": "SB",
+            "protocol": "none",
+            "decoder": {
+                "kind": "program",
+                "programs": [sb_program.display().to_string()],
+                "args": ["--rate", "$rate_hz"],
+                "demod": {
+                    "kind": "ssb", "sideband": "usb",
+                    "audio_rate_hz": 12_000, "audio_bandwidth_hz": SB_AUDIO_HZ
+                },
+                "input": audio(12_000),
+                "output": {"via": "stdout", "port": null, "parser": "json_lines"},
+                "install": {"url": "https://example.invalid/sb"}
+            },
+            "event": {"schema": {"type": "object", "properties": {}}, "summary": "line"},
+            "identify": {"proof": "event", "min_events": 1, "dwell_ms": 1000,
+                "min_span_ms": 1000, "quick": null},
+            "catalogue": []
+        });
+        let modes = dir.join("modes");
+        std::fs::create_dir_all(&modes).unwrap();
+        std::fs::write(modes.join(format!("{SB_MODE}.json")), row.to_string()).unwrap();
+        let file = serde_json::json!({
+            "id": NBFM,
+            "name": "NBFM",
+            "programs": [nbfm_program.display().to_string()],
+            "install": {"url": "https://example.invalid/nbfm"},
+            "modes": {SB_MODE: {
+                "args": ["--rate", "$rate_hz"],
+                "demod": {"kind": "nbfm", "deviation_hz": 4_000, "audio_rate_hz": 12_000},
+                "input": audio(12_000),
+                "output": {"via": "stdout", "port": null, "parser": "json_lines"}
+            }}
+        });
+        let handlers = dir.join("handlers");
+        std::fs::create_dir_all(&handlers).unwrap();
+        std::fs::write(handlers.join(format!("{NBFM}.json")), file.to_string()).unwrap();
+        (
+            NodeConfig {
+                handlers_dir: Some(handlers.clone()),
+                modes_dir: Some(modes.clone()),
+                ..super::cfg(dir, true)
+            },
+            modes,
+            handlers,
+        )
+    }
+
+    /// The `ssb_demod` node's params of `rec`'s graph, the sideband the job runs.
+    pub fn ssb_params(rec: &JobRecord) -> serde_json::Value {
+        rec.graph
+            .nodes
+            .iter()
+            .find(|n| n.kind == "ssb_demod")
+            .expect("an ssb_demod node")
+            .params
+            .clone()
+    }
+
     /// What probing says of the row's own program when it is not found.
     pub const OWN_MISSING: &str = "dump1090: missing";
 

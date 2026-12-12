@@ -445,7 +445,7 @@ From the operator, 2026-12-05. Monitor these sound-card HF modems as decoder mod
   - XARA: an open Rust modem that offers VARA's TCP ports. Its status is disputed (reported shut down; forks continue). vara-by-ear is an open decoder that only receives VARA HF.
   - BinModem (https://github.com/CasualArclamp/BinModem): a Rust dial-up softmodem. On air you hear only its V.ARC sound-card mode, or voicemodem (digital voice on its signal-processing code).
 - **Spike first.** All three are link modems driven over TCP as one end of a session. Check whether each can decode a session it is not part of, reading audio on stdin and writing frames, before any spec.
-- **Core gap.** A program row demodulates only NBFM today (`Demod` in `zeta-core/src/modes/row.rs`). Add an SSB variant (`sideband`, `audio_rate_hz`) that reuses the `ssb_demod` stage. It serves every sound-card HF mode (ARDOP, FreeDATA, PACTOR monitors), not only these.
+- **Core gap.** Closed (plan 56, tasks 8a and 8b, 2026-12-13): a program row's `Demod` block (`zeta-core/src/modes/row.rs`) is `nbfm` or `ssb`, an `ssb` block running the `ssb_demod` stage under the start's `sideband` (the block's own its default, kept through restart, resume, recovery and retune). It serves every sound-card HF mode (ARDOP, FreeDATA, PACTOR monitors), not only these.
 - **Rows.**
   - `vara_hf_decode`, with XARA and vara-by-ear as two handlers for the one mode (plan 42).
   - `mercury_decode`.

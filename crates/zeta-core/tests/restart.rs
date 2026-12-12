@@ -678,3 +678,65 @@ async fn a_restart_of_a_job_whose_options_are_its_own_refuses_without_its_handle
     assert_eq!(record(&node, &id).state, JobState::Stopped);
     assert!(source(&node).await.holders.is_empty());
 }
+
+// Plan 56, task 8b: a restart runs the sideband the job's record holds.
+
+/// A `job_start` of [`h::SB_MODE`] named for the handler `sideband` names, at the
+/// fixture's band: the program row whose own handler's demodulator is `ssb`.
+fn sb_start(sideband: zeta_core::ops::Sideband) -> Op {
+    serde_json::from_value(serde_json::json!({
+        "op": "job_start", "kind": h::SB_MODE, "source": RADIO,
+        "center_hz": 7_100_000, "bandwidth_hz": 6_000,
+        "deviation_hz": null, "sideband": sideband, "elastic": false,
+        "replace": [], "options": {}, "handler": h::SB_OWN
+    }))
+    .expect("a job_start op")
+}
+
+/// Plan 56, task 8b: a restart of a program row's job runs the sideband the start
+/// gave: the job's record holds it in its graph, and the restart re-reads it from
+/// there, not from the row's `usb` default.
+#[tokio::test]
+async fn a_restart_runs_the_sideband_the_start_gave() {
+    let dir = tempfile::tempdir().unwrap();
+    let (cfg, _modes, _handlers) = h::sideband_cfg(dir.path());
+    let ports: Vec<Arc<dyn Port>> = vec![Radio::new(RADIO)];
+    let node = Node::open(cfg, h::stages(None), ports).await.unwrap();
+    let id = started(&node, sb_start(zeta_core::ops::Sideband::Lsb)).await;
+    let rec = record(&node, &id);
+    assert_eq!(
+        (
+            rec.handler.as_deref(),
+            h::ssb_params(&rec)["sideband"].as_str()
+        ),
+        (Some(h::SB_OWN), Some("lsb")),
+        "{rec:?}"
+    );
+    node.job_stop(&id).await.unwrap();
+    match node
+        .apply(Op::JobRestart {
+            job: id.clone(),
+            replace: vec![],
+        })
+        .await
+    {
+        Ok(OpResult::Job(j)) => assert_eq!(j, id),
+        other => panic!("a restart, got {other:?}"),
+    }
+    until("the job runs again", Duration::from_secs(10), || {
+        matches!(record(&node, &id).state, JobState::Running)
+    })
+    .await;
+    let rec = record(&node, &id);
+    assert_eq!(
+        (
+            rec.handler.as_deref(),
+            h::ssb_params(&rec)["sideband"].as_str(),
+            on_disk(dir.path(), &id).handler.as_deref(),
+            h::ssb_params(&on_disk(dir.path(), &id))["sideband"].as_str(),
+        ),
+        (Some(h::SB_OWN), Some("lsb"), Some(h::SB_OWN), Some("lsb")),
+        "{rec:?}"
+    );
+    let _ = node.job_stop(&id).await;
+}

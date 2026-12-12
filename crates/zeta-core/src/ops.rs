@@ -21,9 +21,9 @@ use crate::knowledge::{Allocation, Signature, nearest_of};
 use crate::lease::{Decision, LeaseError};
 use crate::modes::policy::{HandlerPolicy, Passed};
 use crate::modes::{
-    Access, Band as ModeBand, Content, DEMOD_KINDS, Decoder, DecoderKind, Family, LoadedMode,
-    ModeId, ModeRegistry, ModeRow, ModeState, ProgramOption, Rides, Role, Subject, is_mode_id,
-    template,
+    Access, Band as ModeBand, Content, DEMOD_KINDS, Decoder, DecoderKind, Demod, Family,
+    LoadedMode, ModeId, ModeRegistry, ModeRow, ModeState, ProgramOption, Rides, Role, Subject,
+    is_mode_id, template,
 };
 use crate::node::{AfterGate, Node, NodeError, StartHandler};
 use crate::port::{GainInfo, Input, InputInfo, Port, PortError, PortStats, Tuning, WorkerInfo};
@@ -243,8 +243,14 @@ pub enum Op {
         #[serde(deserialize_with = "nullable_u64")]
         #[schemars(required, schema_with = "nullable_hz_u64")]
         deviation_hz: Option<u64>,
-        /// Sideband for `ssb_demod`: `usb` or `lsb`; `null` is `usb`. Any
-        /// other kind must pass `null`.
+        /// Sideband for `ssb_demod` and for a program row its `ssb` demodulator
+        /// runs: `usb` or `lsb`. `null` is the kind's default (`usb` for
+        /// `ssb_demod`) or, for a program row, the handler chosen for the start
+        /// (its own when it runs one); a start naming one on a handler whose
+        /// demodulator is not `ssb` is refused naming the handler, as any other
+        /// kind is. A program row's job needs a band at least twice its
+        /// handler's `audio_bandwidth_hz` wide (the centre is the suppressed
+        /// carrier, so the band holds both sidebands).
         #[serde(deserialize_with = "nullable_sideband")]
         #[schemars(required, schema_with = "nullable_sideband_schema")]
         sideband: Option<Sideband>,
@@ -3231,6 +3237,14 @@ impl JobKind {
         if let Some(row) = row {
             let (h, block) = mode_handler(modes, row, opts.handler)?;
             template::check_band(row, block.as_ref(), tuning, source_rate_hz.0)?;
+            // The sideband the job runs, by the handler chosen: only a demodulator
+            // that is `ssb` takes one — the start's own over the demodulator's, kept
+            // at a relaunch that re-chose another `ssb` handler — and any other
+            // drops it with the handler that took it.
+            let sideband = match block.as_ref().and_then(|b| b.demod.as_ref()) {
+                Some(Demod::Ssb { sideband: own, .. }) => Some(sideband.unwrap_or(*own)),
+                _ => None,
+            };
             return template::expand(
                 row,
                 &h,
@@ -3239,7 +3253,7 @@ impl JobKind {
                 out,
                 opts.audio_policy.unwrap_or_default(),
                 opts.speech_level,
-                None,
+                sideband,
             );
         }
         Ok(match self {
@@ -4605,6 +4619,12 @@ pub struct ModeHandlerInfo {
     /// them; a node from before options reads the handler without it).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub options: BTreeMap<String, crate::modes::ProgramOption>,
+    /// The sideband a job run by it takes, when its demodulator is `ssb` (`usb` or
+    /// `lsb`); `null` for any other handler, which takes none. Read as `null` from an
+    /// older node.
+    #[serde(default, deserialize_with = "nullable_sideband")]
+    #[schemars(required, schema_with = "nullable_sideband_schema")]
+    pub sideband: Option<Sideband>,
 }
 
 impl ModeHandlerInfo {
@@ -4638,6 +4658,13 @@ impl ModeHandlerInfo {
                         .map(|e| e.extra.keys().cloned().collect())
                         .unwrap_or_default(),
                 },
+                sideband: modes
+                    .program_block(mode, &h.id)
+                    .and_then(|b| b.demod)
+                    .and_then(|d| match d {
+                        crate::modes::Demod::Ssb { sideband, .. } => Some(sideband),
+                        _ => None,
+                    }),
                 options: modes
                     .program_block(mode, &h.id)
                     .map(|b| b.options)
@@ -6045,12 +6072,18 @@ pub(crate) fn check_start_params(
     sideband: Option<Sideband>,
     modes: Option<&ModeRegistry>,
 ) -> Result<Option<Hz>, OpError> {
-    // The demodulator a variant row runs takes what that demodulator takes.
+    // The demodulator a variant row runs takes what that demodulator takes. A
+    // program row's sideband is its handler's to take: a start that names one runs a
+    // handler of a row with no demodulator of its own (a program, frame or graph
+    // row), so `job_start` answers it once the start has resolved its handler
+    // ([`start_sideband`]) — a plan channel, whose registry this is not, keeps the
+    // refusal here, as does every kind with a demodulator of its own above.
     let builtin = match kind {
         JobKind::Mode(_) => modes.and_then(|m| kind.demod(m)).map(|(b, _)| b),
         k => Some(k.name()),
     };
-    if sideband.is_some() && builtin != Some("ssb_demod") {
+    let program_row = builtin.is_none() && matches!(kind, JobKind::Mode(_));
+    if sideband.is_some() && builtin != Some("ssb_demod") && !program_row {
         return Err(other(format!(
             "sideband applies only to kind ssb_demod; pass null (kind is {})",
             kind.name()
@@ -6067,6 +6100,60 @@ pub(crate) fn check_start_params(
             Ok(Some(Hz(d)))
         }
     }
+}
+
+/// The sideband a start of `kind` runs, resolved against the handler the start chose
+/// (a program row's own or a handler file's; a start of a kind with a demodulator of
+/// its own runs the kind's own defaults, as [`check_start_params`] checked them):
+/// `Some` only when that handler's demodulator is `ssb` — the start's own `sideband`
+/// over the demodulator's — and the demodulator's audio needs twice its bandwidth of
+/// band (the job's centre is the suppressed carrier, so the band holds both
+/// sidebands). A `sideband` named for a handler whose demodulator is not `ssb` is
+/// refused naming the handler and the mode; a band narrower than the audio needs is
+/// refused as `bandwidth_hz` out of range, naming both numbers. `job_start` asks this
+/// under the source's gate, before a sibling is started, a holder stopped or anything
+/// tuned.
+pub(crate) fn start_sideband(
+    kind: &JobKind,
+    handler: Option<&str>,
+    sideband: Option<Sideband>,
+    bandwidth_hz: u64,
+    modes: &ModeRegistry,
+) -> Result<Option<Sideband>, OpError> {
+    // A kind with a demodulator of its own (or a variant row of one) runs the kind's
+    // own defaults, and `job_start` checked the sideband against them already.
+    if kind.demod(modes).is_some() {
+        return Ok(sideband);
+    }
+    let Some(row) = kind.mode_row(modes)? else {
+        return Ok(sideband);
+    };
+    let (h, block) = mode_handler(modes, row, handler)?;
+    let Some(Demod::Ssb {
+        sideband: own,
+        audio_bandwidth_hz,
+        ..
+    }) = block.as_ref().and_then(|b| b.demod.as_ref())
+    else {
+        return match sideband {
+            Some(_) => Err(other(format!(
+                "handler {} of {} takes no sideband",
+                h.id, row.id.0
+            ))),
+            None => Ok(None),
+        };
+    };
+    if bandwidth_hz < 2 * audio_bandwidth_hz {
+        return Err(OpError::OutOfRange {
+            field: "bandwidth_hz".into(),
+            value: bandwidth_hz as i64,
+            min: (2 * audio_bandwidth_hz) as i64,
+            max: row.band.bandwidth_hz as i64,
+            suggested: Some(row.band.bandwidth_hz),
+            why: None,
+        });
+    }
+    Ok(Some(sideband.unwrap_or(*own)))
 }
 
 /// `job_start`'s check of `audio_policy`: only a mode whose row `row` names
@@ -7215,6 +7302,24 @@ pub(crate) async fn apply(node: &Node, op: Op, transport: &str) -> Result<OpResu
                 }
                 Some(Ok(s)) => Some(s),
                 None => None,
+            };
+            // The sideband the job runs, by the handler chosen (a program row's own):
+            // only a demodulator that is `ssb` takes one — the start's own over the
+            // handler's — and its audio needs twice its bandwidth of band. Both asked
+            // under the gate, before a holder is stopped or anything tuned, so a
+            // refused start leaves every job and the radio as they were.
+            let sideband = match start_sideband(
+                &kind,
+                resolved.as_deref(),
+                sideband,
+                tuning.bandwidth_hz.0,
+                &modes,
+            ) {
+                Ok(s) => s,
+                Err(e) => {
+                    drop(guard);
+                    return Err(e);
+                }
             };
             // An identical rigid job already runs: refuse, naming it, before anything
             // is stopped or tuned, so a `replace` on a refused start stops nothing. A

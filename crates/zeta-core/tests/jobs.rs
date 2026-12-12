@@ -3681,3 +3681,259 @@ async fn a_plan_s_channels_launch_with_the_modes_its_plan_checked_them_against()
         let _ = node.job_stop(id).await;
     }
 }
+
+// Plan 56, task 8b: a program row's sideband is the job's, by the handler chosen.
+
+/// Plan 56, task 8b's mixed row: the sideband tests' node over it (see
+/// [`h::sideband_cfg`]), on a radio.
+async fn sideband_node(dir: &Path) -> (Node, Arc<h::Radio>) {
+    let (cfg, _modes, _handlers) = h::sideband_cfg(dir);
+    let radio = h::Radio::new();
+    let ports: Vec<Arc<dyn Port>> = vec![radio.clone()];
+    let node = Node::open(cfg, h::stages(None), ports).await.unwrap();
+    (node, radio)
+}
+
+/// A `job_start` of [`h::SB_MODE`] on [`h::RADIO`] at 7.1 MHz: `handler` named when
+/// given, `sideband` when given (`null` leaves the handler's own), `bandwidth_hz` wide,
+/// replacing `replace`.
+fn sb_op(
+    handler: Option<&str>,
+    sideband: Option<zeta_core::ops::Sideband>,
+    bandwidth_hz: u64,
+    replace: Vec<JobId>,
+    beside: Option<JobId>,
+) -> Op {
+    let mut op = serde_json::json!({
+        "op": "job_start", "kind": h::SB_MODE, "source": h::RADIO,
+        "center_hz": 7_100_000, "bandwidth_hz": bandwidth_hz,
+        "deviation_hz": null, "sideband": sideband, "elastic": false,
+        "replace": replace, "options": {}
+    });
+    if let Some(handler) = handler {
+        op["handler"] = handler.into();
+    }
+    if let Some(beside) = beside {
+        op["beside"] = beside.0.into();
+    }
+    serde_json::from_value(op).expect("a job_start op")
+}
+
+/// Plan 56, task 8b: the mixed row's `sideband` is the handler's own when the start
+/// names none, the start's when it names one, and nothing at all on the `nbfm`
+/// handler, whose demodulator is not `ssb`.
+#[tokio::test]
+async fn a_program_rows_sideband_comes_from_the_handler_chosen() {
+    let dir = tempfile::tempdir().unwrap();
+    let (node, _radio) = sideband_node(dir.path()).await;
+
+    let default = started(
+        node.apply(sb_op(Some(h::SB_OWN), None, 6_000, vec![], None))
+            .await,
+    );
+    until_running(&node, &[&default]).await;
+    assert_eq!(
+        listed(&node, &default).handler.as_deref(),
+        Some(h::SB_OWN),
+        "the handler the start named"
+    );
+    assert_eq!(
+        h::ssb_params(&listed(&node, &default))["sideband"],
+        serde_json::json!("usb"),
+        "the handler's own sideband"
+    );
+
+    let lsb = started(
+        node.apply(sb_op(
+            Some(h::SB_OWN),
+            Some(zeta_core::ops::Sideband::Lsb),
+            6_000,
+            vec![],
+            None,
+        ))
+        .await,
+    );
+    until_running(&node, &[&lsb]).await;
+    assert_eq!(
+        h::ssb_params(&listed(&node, &lsb))["sideband"],
+        serde_json::json!("lsb"),
+        "the sideband the start gave"
+    );
+    assert_eq!(
+        h::ssb_params(&on_disk(dir.path(), &lsb))["sideband"],
+        serde_json::json!("lsb"),
+        "the sideband the record keeps"
+    );
+
+    let nbfm = started(
+        node.apply(sb_op(Some(h::NBFM), None, 6_000, vec![], None))
+            .await,
+    );
+    until_running(&node, &[&nbfm]).await;
+    let rec = listed(&node, &nbfm);
+    assert_eq!(rec.handler.as_deref(), Some(h::NBFM), "{rec:?}");
+    assert!(
+        rec.graph.nodes.iter().all(|n| n.kind != "ssb_demod"),
+        "the nbfm handler's graph holds no ssb_demod node: {rec:?}"
+    );
+}
+
+/// Plan 56, task 8b: the sideband given for a handler whose demodulator is not `ssb`
+/// is refused naming the handler and the mode, before `replace` stops the job it names.
+#[tokio::test]
+async fn a_sideband_given_to_an_nbfm_handler_is_refused_before_replace_stops() {
+    let dir = tempfile::tempdir().unwrap();
+    let (node, _radio) = sideband_node(dir.path()).await;
+
+    let holder = started(
+        node.apply(sb_op(Some(h::SB_OWN), None, 6_000, vec![], None))
+            .await,
+    );
+    until_running(&node, &[&holder]).await;
+
+    match node
+        .apply(sb_op(
+            Some(h::NBFM),
+            Some(zeta_core::ops::Sideband::Lsb),
+            3_000,
+            vec![holder.clone()],
+            None,
+        ))
+        .await
+    {
+        Err(OpError::Other { message }) => assert_eq!(
+            message,
+            format!("handler {} of {} takes no sideband", h::NBFM, h::SB_MODE)
+        ),
+        other => panic!("a refusal, got {other:?}"),
+    }
+    until_running(&node, &[&holder]).await;
+    assert_eq!(
+        listed(&node, &holder).state,
+        JobState::Running,
+        "the replace-named job was not stopped"
+    );
+    let _ = node.job_stop(&holder).await;
+}
+
+/// Plan 56, task 8b: the sideband left out and the sideband naming the handler's own
+/// default are one job; the other sideband is another.
+#[tokio::test]
+async fn an_omitted_sideband_and_the_handlers_own_are_one_job() {
+    let dir = tempfile::tempdir().unwrap();
+    let (node, _radio) = sideband_node(dir.path()).await;
+
+    let first = started(
+        node.apply(sb_op(Some(h::SB_OWN), None, 6_000, vec![], None))
+            .await,
+    );
+    until_running(&node, &[&first]).await;
+
+    match node
+        .apply(sb_op(
+            Some(h::SB_OWN),
+            Some(zeta_core::ops::Sideband::Usb),
+            6_000,
+            vec![],
+            None,
+        ))
+        .await
+    {
+        Err(OpError::Duplicate { job, .. }) => assert_eq!(job, first),
+        other => panic!("a duplicate, got {other:?}"),
+    }
+
+    let lsb = started(
+        node.apply(sb_op(
+            Some(h::SB_OWN),
+            Some(zeta_core::ops::Sideband::Lsb),
+            6_000,
+            vec![],
+            None,
+        ))
+        .await,
+    );
+    until_running(&node, &[&lsb]).await;
+    assert_eq!(
+        h::ssb_params(&listed(&node, &lsb))["sideband"],
+        serde_json::json!("lsb")
+    );
+    let _ = node.job_stop(&first).await;
+    let _ = node.job_stop(&lsb).await;
+}
+
+/// Plan 56, task 8b: a start of the row whose band is narrower than twice the ssb
+/// handler's audio bandwidth is refused before anything is stopped or tuned, with the
+/// same refusal as the other narrow bands (what it names: the job's band 3000, the
+/// 5600 the handler needs for its 2800 of audio).
+#[tokio::test]
+async fn a_start_below_its_handlers_audio_bandwidth_is_refused_naming_both_numbers() {
+    let dir = tempfile::tempdir().unwrap();
+    let (node, radio) = sideband_node(dir.path()).await;
+
+    let holder = started(
+        node.apply(sb_op(Some(h::SB_OWN), None, 6_000, vec![], None))
+            .await,
+    );
+    until_running(&node, &[&holder]).await;
+    let tunes = radio.tunes();
+
+    let error = match node
+        .apply(sb_op(
+            Some(h::SB_OWN),
+            None,
+            3_000,
+            vec![holder.clone()],
+            None,
+        ))
+        .await
+    {
+        Err(OpError::OutOfRange {
+            field, value, min, ..
+        }) => {
+            assert_eq!(field, "bandwidth_hz");
+            assert_eq!((value, min), (3_000, 2 * 2_800));
+            format!("bandwidth_hz {value} out of range {min}..=")
+        }
+        other => panic!("a refusal naming both numbers, got {other:?}"),
+    };
+    assert!(error.contains("3000"), "{error}");
+    assert!(error.contains("5600"), "{error}");
+    assert_eq!(radio.tunes(), tunes, "nothing was tuned");
+    until_running(&node, &[&holder]).await;
+    let _ = node.job_stop(&holder).await;
+}
+
+/// Plan 56, task 8b: a `beside` start must still leave `sideband` null (a sibling
+/// takes the group's band, and its sideband is its own handler's): refused with the
+/// existing beside sentence, leaving the job beside still running.
+#[tokio::test]
+async fn beside_still_refuses_a_sideband() {
+    let dir = tempfile::tempdir().unwrap();
+    let (node, _radio) = sideband_node(dir.path()).await;
+
+    let first = started(
+        node.apply(sb_op(Some(h::SB_OWN), None, 6_000, vec![], None))
+            .await,
+    );
+    until_running(&node, &[&first]).await;
+
+    match node
+        .apply(sb_op(
+            Some(h::NBFM),
+            Some(zeta_core::ops::Sideband::Lsb),
+            6_000,
+            vec![],
+            Some(first.clone()),
+        ))
+        .await
+    {
+        Err(OpError::Other { message }) => assert!(
+            message.starts_with(&format!("beside job {}: sideband is lsb", first.0)),
+            "{message}"
+        ),
+        other => panic!("a refusal, got {other:?}"),
+    }
+    until_running(&node, &[&first]).await;
+    let _ = node.job_stop(&first).await;
+}
