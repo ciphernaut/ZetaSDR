@@ -3882,4 +3882,120 @@ mod artefacts {
         assert!(matches!(out, Err(StageError::Failed(_))), "{out:?}");
         assert!(store.list().is_empty());
     }
+
+    /// The output directory itself, swapped for a link by its program, is refused
+    /// as a linked entry is: nothing under it is stored, and the skip is counted
+    /// under the same bucket.
+    #[tokio::test]
+    async fn a_linked_output_directory_is_refused_as_a_link() {
+        let rows = [artefacts_row(
+            "fake_artefacts",
+            &["--out", "$out_dir", "--settle-ms", "400", "rootlink"],
+            json!({"patterns": ["*.png"], "settle_ms": 400}),
+        )];
+        let dir = tempfile::tempdir().unwrap();
+        let store = arf_store(dir.path());
+        let stage = ExternalDecodeStage::new(Arc::new(registry(&rows)))
+            .with_run_dir(dir.path().join("run"));
+        let r = start_artefacts(stage, "fake_artefacts", store.clone());
+        send_job(&r.tx, 1, 480, 48_000);
+        until("the linked root is noted", || {
+            r.context.lock().unwrap()["external"]["artefacts"]["skipped"]["symlink"] == json!(1)
+        })
+        .await;
+        assert!(
+            store.list().is_empty(),
+            "stored a file the program never wrote under its output directory"
+        );
+        r.cancel.cancel();
+        assert!(matches!(
+            result_within(r.handle, 10).await,
+            Err(StageError::Cancelled)
+        ));
+    }
+
+    /// A line naming a file that never appears does not wait for its run to end:
+    /// past the settle time and a grace it publishes itself, with `artefact: null`
+    /// and why, while its program still runs.
+    #[tokio::test]
+    async fn a_line_whose_file_never_appears_publishes_while_its_program_runs() {
+        let rows = [artefacts_row(
+            "fake_artefacts",
+            &["--out", "$out_dir", "--settle-ms", "400", "never"],
+            json!({"patterns": ["*.png"], "settle_ms": 400}),
+        )];
+        let dir = tempfile::tempdir().unwrap();
+        let store = arf_store(dir.path());
+        let stage = ExternalDecodeStage::new(Arc::new(registry(&rows)))
+            .with_run_dir(dir.path().join("run"));
+        let mut r = start_artefacts(stage, "fake_artefacts", store.clone());
+        send_job(&r.tx, 1, 480, 48_000);
+        let ev = next_event(&mut r.rx_out, 10).await.expect("an event");
+        assert_eq!(ev["file"], "missing.png", "{ev}");
+        assert!(ev["artefact"].is_null(), "{ev}");
+        assert!(ev["artefact_error"].is_string(), "{ev}");
+        assert!(
+            !r.handle.is_finished(),
+            "the program ended before its line's deadline"
+        );
+        drop(r.tx);
+        assert!(matches!(result_within(r.handle, 10).await, Ok(())));
+        assert!(store.list().is_empty());
+    }
+
+    /// A cancelled run's last sweep is bounded: past its caller's deadline it stops
+    /// between files, notes in its job's context that it stopped, and the run ends
+    /// with what was stored by then.
+    #[tokio::test]
+    async fn a_cancelled_runs_last_sweep_is_bounded_and_notes_that_it_stopped() {
+        let rows = [artefacts_row(
+            "fake_artefacts",
+            &[
+                "--out",
+                "$out_dir",
+                "--settle-ms",
+                "60000",
+                "--files",
+                "8000",
+                "burst",
+            ],
+            json!({"patterns": ["*.png"], "settle_ms": 60000}),
+        )];
+        let dir = tempfile::tempdir().unwrap();
+        let store = arf_store(dir.path());
+        let stage = ExternalDecodeStage::new(Arc::new(registry(&rows)))
+            .with_run_dir(dir.path().join("run"));
+        let r = start_artefacts(stage, "fake_artefacts", store.clone());
+        send_job(&r.tx, 1, 480, 48_000);
+        let run = dir.path().join("run");
+        until("the program wrote its files", || count_pngs(&run) == 8000).await;
+        r.cancel.cancel();
+        assert!(matches!(
+            result_within(r.handle, 30).await,
+            Err(StageError::Cancelled)
+        ));
+        let noted = r.context.lock().unwrap()["external"]["artefacts"]["deadline"].clone();
+        assert_eq!(noted, json!(true), "the sweep's deadline was not noted");
+        let stored = store.list().len();
+        assert!(
+            stored > 0 && stored < 8000,
+            "the last sweep stored {stored} of 8000 files"
+        );
+    }
+
+    /// How many `.png` files sit under `root`, at any depth.
+    fn count_pngs(root: &Path) -> usize {
+        let Ok(entries) = std::fs::read_dir(root) else {
+            return 0;
+        };
+        let mut n = 0;
+        for e in entries.flatten() {
+            let p = e.path();
+            n += match p.is_dir() {
+                true => count_pngs(&p),
+                false => usize::from(p.extension().is_some_and(|x| x == "png")),
+            };
+        }
+        n
+    }
 }

@@ -9,7 +9,17 @@
 //! it wrote is never raced. Each stored file makes one event with the record's
 //! `artefact` id and the program's `file` label: a file's own event is held
 //! for one settle time, so a line naming the file claims it and the two make
-//! one event, and not two.
+//! one event, and not two. A line naming a file that never appears does not
+//! wait for its run to end: past the settle time and [`PENDING_GRACE`] it
+//! publishes itself with `artefact: null` and why, while its program runs.
+//!
+//! A symbolic link is refused wherever the sweep meets one — as a linked entry
+//! is, or as the output directory's own root, which a program can swap for a
+//! link to files it never wrote. The sweep looks at the link itself
+//! (`symlink_metadata`), never at what it names. The child runs as the node's
+//! own user, so a program that could swap a link in between the sweep's check
+//! and its read could as well write the file it names: that race is out of
+//! scope.
 //!
 //! [`Sweep`] runs as a task of its own, ended by [`Sweep::end`] from
 //! [`run_row`](super::run_row)'s tail, after the program has been reaped and
@@ -17,10 +27,16 @@
 //! interval still stores the file. Lines naming files are handed to the sweep
 //! by [`Publisher::publish`](super::Publisher::publish) instead of being
 //! published there. The sweep also notes what it skipped, and what an "exit"
-//! block's killed program left, in the job's `external.artefacts`.
+//! block's killed program left, in the job's `external.artefacts`. The last
+//! pass moves and stores files off the runtime
+//! ([`tokio::task::spawn_blocking`]) and is bounded by its caller's deadline:
+//! past it the sweep stops between files, notes in its job's context that it
+//! did (`external.artefacts.deadline`), and is abandoned, noted the same way
+//! (`abandoned`), when it then still does not end.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -52,6 +68,12 @@ enum To {
     End { clean: bool },
 }
 
+/// How long a line naming a file waits past its settle time for a file that
+/// never appeared before it publishes itself with `artefact: null`: the sweep's
+/// next look catches one written just after its line, while a line naming a
+/// file no program ever writes does not hold its run's tail for it.
+const PENDING_GRACE: Duration = Duration::from_millis(500);
+
 /// A run's artefact sweep, started by [`run_row`](super::run_row) when the row
 /// declares `decoder.artefacts` and the context carries a store, and ended by
 /// its tail once the program has been reaped.
@@ -59,6 +81,11 @@ enum To {
 pub(super) struct Sweep {
     tx: mpsc::UnboundedSender<To>,
     task: Arc<Mutex<Option<tokio::task::JoinHandle<()>>>>,
+    /// Set by [`Sweep::end`] once its caller stops waiting: the last pass stops
+    /// between files once it sees this, noting that it did.
+    stop: Arc<AtomicBool>,
+    /// The job's notes, where an abandoned sweep says so.
+    notes: Arc<Notes>,
 }
 
 impl Sweep {
@@ -66,30 +93,37 @@ impl Sweep {
     /// the run runs.
     pub(super) fn start(cfg: Cfg) -> Self {
         let (tx, mut rx) = mpsc::unbounded_channel();
-        let mut st = St::new(cfg);
+        let notes = cfg.notes.clone();
+        let stop = Arc::new(AtomicBool::new(false));
+        let mut st = St::new(cfg, stop.clone());
         let every = st.scan_every();
         let task = tokio::spawn(async move {
             let mut tick = tokio::time::interval(every);
             tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-            loop {
+            let clean = loop {
                 tokio::select! {
                     _ = tick.tick() => st.tick(),
                     to = rx.recv() => match to {
                         Some(To::Line { ev, prov, label }) => st.line(ev, prov, &label),
-                        Some(To::End { clean }) => {
-                            st.end(clean);
-                            break;
-                        }
+                        Some(To::End { clean }) => break Some(clean),
                         // The run was dropped before its tail ended the sweep:
                         // nothing waits for a last pass.
-                        None => break,
+                        None => break None,
                     },
                 }
+            };
+            // The last pass moves and stores files, so it runs off the runtime
+            // (see [`St::finish`]): bounded by `stop`, which its caller sets
+            // once it stops waiting (see [`Sweep::end`]).
+            if let Some(clean) = clean {
+                let _ = tokio::task::spawn_blocking(move || st.finish(clean)).await;
             }
         });
         Self {
             tx,
             task: Arc::new(Mutex::new(Some(task))),
+            stop,
+            notes,
         }
     }
 
@@ -102,7 +136,9 @@ impl Sweep {
     /// End the sweep: the program is dead, so take every matching file ("exit"
     /// blocks take only on a clean end), publish what is held, and stop. A
     /// cancelled run's caller is waiting, while one that ended by itself has
-    /// time to move what its program left.
+    /// time to move what its program left. Past the bound the last pass is
+    /// asked to stop between files, then abandoned once it does not: either way
+    /// its job's context says so, for nothing else will.
     pub(super) async fn end(&self, clean: bool, cancelled: bool) {
         let _ = self.tx.send(To::End { clean });
         let Some(mut task) = self.task.lock().unwrap().take() else {
@@ -110,8 +146,18 @@ impl Sweep {
         };
         let bound = Duration::from_secs(if cancelled { 2 } else { 30 });
         if tokio::time::timeout(bound, &mut task).await.is_err() {
-            task.abort();
-            eprintln!("zeta: an artefact sweep did not end in time; abandoned");
+            // The last pass is over its deadline: ask it to stop between files.
+            self.stop.store(true, Ordering::SeqCst);
+            if tokio::time::timeout(Duration::from_secs(5), &mut task)
+                .await
+                .is_err()
+            {
+                task.abort();
+                let mut members = serde_json::Map::new();
+                members.insert("abandoned".into(), json!(true));
+                self.notes.merge("artefacts", members);
+                eprintln!("zeta: an artefact sweep did not end in time; abandoned");
+            }
         }
     }
 }
@@ -207,6 +253,16 @@ struct Held {
     at: Instant,
 }
 
+/// A program line naming a file, held until the line's deadline or the file's
+/// resolution: its event publishes with the artefact's id, or without one and
+/// why.
+struct Line {
+    ev: Value,
+    prov: Provenance,
+    label: String,
+    at: Instant,
+}
+
 /// One walk of the output directory: what it read and what it found.
 #[derive(Default)]
 struct Walk {
@@ -226,6 +282,9 @@ struct St {
     patterns: Vec<Pattern>,
     when_exit: bool,
     settle: Duration,
+    /// Set by [`Sweep::end`] once the sweep's caller stops waiting: the last
+    /// pass stops between files once it sees this (see [`St::finish`]).
+    stop: Arc<AtomicBool>,
     /// Every label seen, and what became of it.
     seen: BTreeMap<String, FileState>,
     /// How many files were skipped, per reason.
@@ -234,15 +293,19 @@ struct St {
     left: usize,
     /// The walk stopped over [`MAX_ENTRIES`] entries, noted once.
     over: bool,
+    /// The output directory's own root was a symbolic link, noted once.
+    linked_root: bool,
+    /// The last pass stopped over its deadline, noted once.
+    deadline: bool,
     /// The lines naming files, held until their file is resolved: each with
-    /// its event and the provenance it was built with.
-    lines: Vec<(Value, Provenance, String)>,
+    /// its event, its provenance and when it arrived.
+    lines: Vec<Line>,
     /// The stored files' own events, held for one settle time.
     held: VecDeque<Held>,
 }
 
 impl St {
-    fn new(cfg: Cfg) -> Self {
+    fn new(cfg: Cfg, stop: Arc<AtomicBool>) -> Self {
         let settle = Duration::from_millis(cfg.art.settle_ms);
         let when_exit = cfg.art.when == "exit";
         let patterns = cfg
@@ -256,10 +319,13 @@ impl St {
             patterns,
             when_exit,
             settle,
+            stop,
             seen: BTreeMap::new(),
             skips: BTreeMap::new(),
             left: 0,
             over: false,
+            linked_root: false,
+            deadline: false,
             lines: Vec::new(),
             held: VecDeque::new(),
         }
@@ -268,7 +334,7 @@ impl St {
     /// One look at the output directory, and at what is held. An "exit" block
     /// takes nothing while its program runs, so it only publishes what is held.
     fn tick(&mut self) {
-        self.publish_expired();
+        self.publish_due();
         if !self.when_exit {
             self.scan(false);
         }
@@ -285,7 +351,7 @@ impl St {
     /// can be late, and a hold that has expired is published before the line
     /// that follows it, not dropped for it.
     fn line(&mut self, ev: Value, prov: Provenance, label: &str) {
-        self.publish_expired();
+        self.publish_due();
         if let Some(f) = self.seen.get(label) {
             if let Some(id) = f.stored.clone() {
                 self.drop_held(label);
@@ -301,16 +367,29 @@ impl St {
                 return;
             }
         }
-        self.lines.push((ev, prov, label.to_string()));
+        self.lines.push(Line {
+            ev,
+            prov,
+            label: label.to_string(),
+            at: Instant::now(),
+        });
     }
 
-    /// The program has ended; `clean` says it exited with status 0. Every
-    /// matching file is taken, whatever its age — the program is dead, so its
-    /// files are as whole as they will be — except on an "exit" run that did
-    /// not end cleanly, where nothing is taken and the files left are counted.
-    fn end(&mut self, clean: bool) {
+    /// The program has ended (`clean` as its own exit status reads) and was
+    /// reaped. Every matching file is taken, whatever its age — the program is
+    /// dead, so its files are as whole as they will be — except on an "exit"
+    /// run whose program did not exit with status 0, where nothing is taken
+    /// and the files left are counted. This, the sweep's last pass, moves and
+    /// stores files, so it runs off the runtime (see [`Sweep::start`]):
+    /// bounded by its caller's deadline, past which it stops between files
+    /// once [`St::stop`] is set, noting that it did. A line held for a file is
+    /// resolved, and every own event still held published.
+    fn finish(&mut self, clean: bool) {
         if self.when_exit && !clean {
             self.left = self.walk().0.len();
+            self.note();
+        } else if self.stop.load(Ordering::SeqCst) {
+            self.deadline = true;
             self.note();
         } else {
             self.scan(true);
@@ -320,15 +399,26 @@ impl St {
     }
 
     /// List the output directory: the labels the patterns name and their
-    /// paths, and the labels skipped on the way (with why).
+    /// paths, and the labels skipped on the way (with why). The directory's
+    /// own root is refused as a linked entry is — what it names was not
+    /// written by this program — and counted under the same bucket.
     fn walk(&mut self) -> (BTreeMap<String, PathBuf>, Vec<(String, &'static str)>) {
         let mut walk = Walk::default();
-        let out_dir = self.cfg.out_dir.clone();
-        self.walk_dir(&out_dir, "", 0, &mut walk);
+        let linked_root =
+            std::fs::symlink_metadata(&self.cfg.out_dir).is_ok_and(|m| m.file_type().is_symlink());
+        if !linked_root {
+            let out_dir = self.cfg.out_dir.clone();
+            self.walk_dir(&out_dir, "", 0, &mut walk);
+        }
         // Noted once: a later sweep over a directory no smaller still stops,
         // so it is the first that says so.
         if walk.over && !self.over {
             self.over = true;
+            self.note();
+        }
+        if linked_root && !self.linked_root {
+            self.linked_root = true;
+            *self.skips.entry("symlink").or_insert(0) += 1;
             self.note();
         }
         (walk.files, walk.skipped)
@@ -384,7 +474,8 @@ impl St {
     /// once, and every file settled for `settle_ms` is stored (`last`: every
     /// file whatever its age, the program having ended). A symbolic link is
     /// skipped without being read; a file over the block's `max_bytes` is
-    /// skipped the same way.
+    /// skipped the same way. The sweep stops between files once its caller
+    /// stops waiting (`St::stop`), noting that it did.
     fn scan(&mut self, last: bool) {
         let state =
             |f: &FileState| f.stored.is_some() || f.skipped.is_some() || f.refused.is_some();
@@ -400,6 +491,11 @@ impl St {
             self.resolve_label(&label);
         }
         for (label, path) in files {
+            if self.stop.load(Ordering::SeqCst) {
+                self.deadline = true;
+                self.note();
+                return;
+            }
             if self.seen.get(&label).is_some_and(&state) {
                 continue;
             }
@@ -429,15 +525,11 @@ impl St {
     /// Hand the file at `path`, labelled `label`, to the store: moved in whole
     /// and named by an id (`ArtefactStore::add`). A line held for it is
     /// published with the id; with none, the file's own event is held for one
-    /// settle time for a line to come.
-    /// Hand the file at `path`, labelled `label`, to the store: moved in whole
-    /// and named by an id (`ArtefactStore::add`). A line held for it is
-    /// published with the id; with none, the file's own event is held for one
     /// settle time for a line to come. The record and the file's own event
     /// carry the provenance of the last input frame, from which the job is
     /// read.
     fn take(&mut self, label: &str, path: &Path) {
-        let had_line = self.lines.iter().any(|(_, _, l)| l == label);
+        let had_line = self.lines.iter().any(|l| l.label == label);
         let prov = provenance(&self.cfg.last_prov, &self.cfg.source);
         let new = NewArtefact {
             job: prov.job.clone().unwrap_or_default(),
@@ -489,9 +581,9 @@ impl St {
     /// stored (with the id), refused, or skipped.
     fn resolve_label(&mut self, label: &str) {
         let lines = std::mem::take(&mut self.lines);
-        for (ev, prov, l) in lines {
-            if l != label {
-                self.lines.push((ev, prov, l));
+        for l in lines {
+            if l.label != label {
+                self.lines.push(l);
                 continue;
             }
             let f = self.seen.get(label);
@@ -504,7 +596,7 @@ impl St {
                 ),
                 None => (None, None),
             };
-            self.publish(ev, prov, id, why);
+            self.publish(l.ev, l.prov, id, why);
         }
     }
 
@@ -513,23 +605,26 @@ impl St {
     /// stored.
     fn resolve_lines(&mut self) {
         let lines = std::mem::take(&mut self.lines);
-        for (ev, prov, label) in lines {
-            let f = self.seen.get(&label);
+        for l in lines {
+            let f = self.seen.get(&l.label);
             let (id, why) = match f {
                 Some(f) => (
                     f.stored.clone(),
                     f.refused
                         .clone()
-                        .or_else(|| f.skipped.map(|k| skipped_reason(k, &label))),
+                        .or_else(|| f.skipped.map(|k| skipped_reason(k, &l.label))),
                 ),
-                None => (None, Some(unknown_reason(&label))),
+                None => (None, Some(unknown_reason(&l.label))),
             };
-            self.publish(ev, prov, id, why);
+            self.publish(l.ev, l.prov, id, why);
         }
     }
 
-    /// Publish the own events that no line claimed within one settle time.
-    fn publish_expired(&mut self) {
+    /// Publish what is due: the own events that no line claimed within one
+    /// settle time, and the lines whose file never appeared within the settle
+    /// and [`PENDING_GRACE`] — a line whose label was seen, however unsettled,
+    /// keeps waiting for it.
+    fn publish_due(&mut self) {
         let now = Instant::now();
         while let Some(front) = self.held.front() {
             if now.duration_since(front.at) < self.settle {
@@ -537,6 +632,17 @@ impl St {
             }
             let h = self.held.pop_front().expect("front held");
             self.cfg.bus.publish(h.frame);
+        }
+        let due = self.settle + PENDING_GRACE;
+        let mut i = 0;
+        while i < self.lines.len() {
+            let l = &self.lines[i];
+            if now.duration_since(l.at) < due || self.seen.contains_key(&l.label) {
+                i += 1;
+                continue;
+            }
+            let l = self.lines.remove(i);
+            self.publish(l.ev, l.prov, None, Some(unknown_reason(&l.label)));
         }
     }
 
@@ -578,8 +684,9 @@ impl St {
 
     /// Note the sweep's counts in the job's `external.artefacts`: how many
     /// files were skipped per reason, how many a killed "exit" program left,
-    /// and whether the walk stopped over [`MAX_ENTRIES`] entries.
-    fn note(&self) {
+    /// whether the walk stopped over [`MAX_ENTRIES`] entries, and whether the
+    /// last pass stopped past its caller's deadline.
+    fn note(&mut self) {
         let mut m = serde_json::Map::new();
         if !self.skips.is_empty() {
             let skipped: serde_json::Map<String, Value> = self
@@ -594,6 +701,9 @@ impl St {
         }
         if self.over {
             m.insert("stopped".into(), json!(true));
+        }
+        if self.deadline {
+            m.insert("deadline".into(), json!(true));
         }
         if !m.is_empty() {
             self.cfg.notes.set("artefacts", Value::Object(m));

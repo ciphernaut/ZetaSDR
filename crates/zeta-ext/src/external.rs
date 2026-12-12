@@ -1149,6 +1149,22 @@ impl Notes {
         self.ctx
             .note(serde_json::json!({ "external": Value::Object(m.clone()) }));
     }
+
+    /// Merge `members` into `external.<key>` (an object), keeping what it held,
+    /// and note the whole `external` object: the sweep's counts and its
+    /// deadline note come from two places, and neither may clobber the other.
+    fn merge(&self, key: &str, members: serde_json::Map<String, Value>) {
+        let mut m = lock(&self.external);
+        let slot = m
+            .entry(key.to_string())
+            .or_insert_with(|| Value::Object(serde_json::Map::new()));
+        if !slot.is_object() {
+            *slot = Value::Object(serde_json::Map::new());
+        }
+        slot.as_object_mut().expect("an object").extend(members);
+        self.ctx
+            .note(serde_json::json!({ "external": Value::Object(m.clone()) }));
+    }
 }
 
 /// The provenance of what a program writes now: the latest input frame's, else the

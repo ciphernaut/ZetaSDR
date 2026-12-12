@@ -19,6 +19,9 @@ does:
              reads its input to its end and exits 0
   exitkill   half of `a/one.png`, then sleeps
   exit3      `a/one.png`, then exits 3
+  rootlink   `picture.png` in a directory beside the output one, then the output
+             directory itself replaced by a link to it
+  burst      `--files N` files `00000.png` …, then sleeps
 
 A line is one JSON object on stdout, as a program row's parser takes. The modes that
 read their input use only its end, as the run's end.
@@ -44,7 +47,7 @@ def sleep_settles(n, settle_ms):
 
 
 def main(argv):
-    out, settle_ms, mode = None, 400, None
+    out, settle_ms, files, mode = None, 400, "3000", None
     i = 0
     while i < len(argv):
         a = argv[i]
@@ -52,6 +55,8 @@ def main(argv):
             out = argv[i + 1]
         elif a == "--settle-ms":
             settle_ms = int(argv[i + 1])
+        elif a == "--files":
+            files = argv[i + 1]
         else:
             mode = a
         i += 2
@@ -135,6 +140,22 @@ def main(argv):
         os.makedirs(f"{out}/a")
         write(f"{out}/a/one.png", b"z" * 64)
         return 3
+    if mode == "rootlink":
+        # A file written beside the output directory, never inside it: following
+        # the swapped root would store a file the program never wrote under `out`.
+        elsewhere = os.path.join(os.path.dirname(out), "elsewhere")
+        os.makedirs(elsewhere)
+        write(f"{elsewhere}/picture.png", b"z" * 64)
+        os.rename(out, f"{out}.old")
+        os.symlink(elsewhere, out)
+        time.sleep(60)
+        return 0
+    if mode == "burst":
+        n = int(files)
+        for i in range(n):
+            write(f"{out}/{i:05}.png", b"b" * 8)
+        time.sleep(60)
+        return 0
     print(f"fake_artefacts: unknown mode {mode}", file=sys.stderr)
     return 2
 
