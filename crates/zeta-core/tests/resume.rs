@@ -1169,6 +1169,159 @@ async fn a_record_with_an_explicit_option_round_trips_the_disk() {
     let _ = node.job_stop(&id).await;
 }
 
+/// Plan 56: a resume runs the job's recorded default, not the row's new one. The row's
+/// own `gain` default changes on disk while the node is down (`low` to `high`), and the
+/// resumed job still runs `low`: the job's options were resolved at the start, so a
+/// later default changes nothing for this job.
+#[tokio::test]
+async fn a_resume_runs_the_recorded_default_not_the_rown_new_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let node = options_handler_node(dir.path(), false, "low", "low").await;
+    let id = h::start(&node, None, &[]).await;
+    let rec = record(&node, &id);
+    assert_eq!(rec.handler.as_deref(), Some(OWN), "{rec:?}");
+    assert_eq!(
+        rec.options.get("gain").and_then(|g| g.as_str()),
+        Some("low"),
+        "{rec:?}"
+    );
+    assert!(!rec.options_given, "{rec:?}");
+    drop(node);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    let node = options_handler_node(dir.path(), false, "high", "high").await;
+    common::until("the job resumed", Duration::from_secs(10), || {
+        matches!(record(&node, &id).state, JobState::Running)
+    })
+    .await;
+    let rec = record(&node, &id);
+    assert_eq!(rec.handler.as_deref(), Some(OWN), "{rec:?}");
+    assert_eq!(
+        rec.options.get("gain").and_then(|g| g.as_str()),
+        Some("low"),
+        "{rec:?}"
+    );
+    assert_eq!(
+        decode_params(&rec)["options"],
+        serde_json::json!({"gain": "low"}),
+        "{rec:?}"
+    );
+    let disk = on_disk(dir.path(), &id);
+    assert_eq!(
+        disk.options.get("gain").and_then(|g| g.as_str()),
+        Some("low"),
+        "{disk:?}"
+    );
+    let _ = node.job_stop(&id).await;
+}
+
+/// Plan 56: a resume runs a given option, not the default the row has since taken: the
+/// row's own `gain` default changes on disk while the node is down (`low` to `high`),
+/// and the resumed job still runs the `mid` the start gave it.
+#[tokio::test]
+async fn a_resume_runs_a_given_option_not_the_rown_new_default() {
+    let dir = tempfile::tempdir().unwrap();
+    let node = options_handler_node(dir.path(), false, "low", "low").await;
+    let start = serde_json::json!({
+        "op": "job_start", "kind": MODE, "source": h::RADIO,
+        "center_hz": 1_090_000_000, "bandwidth_hz": 2_400_000,
+        "deviation_hz": null, "sideband": null, "elastic": false, "replace": [],
+        "options": {"gain": "mid"},
+    });
+    let Ok(OpResult::Job(id)) = node
+        .apply(serde_json::from_value::<Op>(start).expect("a job_start op"))
+        .await
+    else {
+        panic!("a start")
+    };
+    let rec = record(&node, &id);
+    assert_eq!(
+        (rec.handler.as_deref(), rec.options_given),
+        (Some(OWN), true),
+        "{rec:?}"
+    );
+    drop(node);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    let node = options_handler_node(dir.path(), false, "high", "high").await;
+    common::until("the job resumed", Duration::from_secs(10), || {
+        matches!(record(&node, &id).state, JobState::Running)
+    })
+    .await;
+    let rec = record(&node, &id);
+    assert_eq!(rec.handler.as_deref(), Some(OWN), "{rec:?}");
+    assert_eq!(
+        rec.options.get("gain").and_then(|g| g.as_str()),
+        Some("mid"),
+        "{rec:?}"
+    );
+    assert_eq!(
+        decode_params(&rec)["options"],
+        serde_json::json!({"gain": "mid"}),
+        "{rec:?}"
+    );
+    let disk = on_disk(dir.path(), &id);
+    assert_eq!(
+        disk.options.get("gain").and_then(|g| g.as_str()),
+        Some("mid"),
+        "{disk:?}"
+    );
+    let _ = node.job_stop(&id).await;
+}
+
+/// Plan 56: a resume that re-chooses a handler resolves it against the row's current
+/// default. The job ran `alt` at its own default; between the drop and the reopen the
+/// row's own `gain` default changes on disk (`low` to `high`) and `alt` goes missing,
+/// so the relaunch falls back to the row's own handler and runs the default the row
+/// has **now**, recorded as its own.
+#[tokio::test]
+async fn a_resume_rechoosing_a_handler_takes_the_rown_current_default() {
+    let dir = tempfile::tempdir().unwrap();
+    let node = options_handler_node(dir.path(), false, "low", "mid").await;
+    let ranked = node
+        .apply(Op::HandlerPolicySet {
+            mode: Some(zeta_core::modes::ModeId(MODE.into())),
+            order: vec![ALT.into()],
+        })
+        .await;
+    assert!(ranked.is_ok(), "{ranked:?}");
+    let id = h::start(&node, None, &[]).await;
+    let rec = record(&node, &id);
+    assert_eq!(rec.handler.as_deref(), Some(ALT), "{rec:?}");
+    assert_eq!(
+        rec.options.get("gain").and_then(|g| g.as_str()),
+        Some("mid"),
+        "{rec:?}"
+    );
+    drop(node);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    let node = options_handler_node(dir.path(), true, "high", "mid").await;
+    common::until("the job resumed", Duration::from_secs(10), || {
+        matches!(record(&node, &id).state, JobState::Running)
+    })
+    .await;
+    let rec = record(&node, &id);
+    assert_eq!(rec.handler.as_deref(), Some(OWN), "{rec:?}");
+    assert_eq!(
+        rec.options.get("gain").and_then(|g| g.as_str()),
+        Some("high"),
+        "{rec:?}"
+    );
+    assert_eq!(
+        decode_params(&rec)["options"],
+        serde_json::json!({"gain": "high"}),
+        "{rec:?}"
+    );
+    let disk = on_disk(dir.path(), &id);
+    assert_eq!(
+        disk.options.get("gain").and_then(|g| g.as_str()),
+        Some("high"),
+        "{disk:?}"
+    );
+    let _ = node.job_stop(&id).await;
+}
+
 /// [`handler_node`], with the row's own decoder and `alt`'s entry both declaring `gain`
 /// (`own_default` and `alt_default` their defaults), so a job of the mode runs with an
 /// option whichever handler runs.

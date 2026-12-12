@@ -31,6 +31,7 @@ use zeta_core::types::{Hz, JobId, SourceId, StreamId, StreamKind, Timestamp};
 use zeta_source_file::{FileOpts, FileSource, fixtures};
 
 mod common;
+use common::handlers as h;
 use common::{MapStage, audio, cfg, same, until};
 
 /// What a `FaultablePort` reports while the device is away, as a worker port does.
@@ -1822,5 +1823,69 @@ async fn a_record_from_before_speech_level_resumes_on_the_rows_default() {
     let rec = resumed().unwrap();
     assert_eq!(rec.speech_level, None);
     assert_eq!(decode_level(&rec), Some("auto".into()));
+    stop_all(&node).await;
+}
+
+/// Plan 56: a heal relaunches a mode job with its recorded `gain`, not the row's new
+/// default: the row's own `gain` default changes to `high` while the source is away,
+/// and the job the heal relaunches still runs the `low` the start recorded.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_heal_relaunches_a_mode_job_with_its_recorded_default() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = h::options_cfg(dir.path(), "low", "low");
+    let modes = h::registry(&h::stages(None), &cfg, false);
+    let port = FaultablePort::new(h::Radio::new());
+    let ports: Vec<Arc<dyn Port>> = vec![port.clone()];
+    let node = Node::open_with_modes(cfg, h::stages(None), ports, Some(Arc::new(modes)))
+        .await
+        .unwrap();
+    let id = match node.apply(h::start_op(None, &[])).await {
+        Ok(OpResult::Job(id)) => id,
+        r => panic!("job start adsb_decode: {r:?}"),
+    };
+    until("the job runs", Duration::from_secs(10), || {
+        state(&node, &id) == Some(JobState::Running)
+    })
+    .await;
+    let rec = node.job_list().into_iter().find(|r| r.id == id).unwrap();
+    assert_eq!(
+        (
+            rec.handler.as_deref(),
+            rec.options.get("gain").and_then(|g| g.as_str())
+        ),
+        (Some(h::OWN), Some("low")),
+        "{rec:?}"
+    );
+    assert_eq!(
+        h::decode_params(&rec)["options"],
+        serde_json::json!({"gain": "low"}),
+        "{rec:?}"
+    );
+
+    port.set_fault(Some(UNPLUGGED.into()));
+    until(
+        "the job fails with the fault",
+        Duration::from_secs(10),
+        || state(&node, &id) != Some(JobState::Running),
+    )
+    .await;
+    h::row_gain_becomes_on(&node, dir.path(), "high");
+    port.heal();
+    until("the job runs again", Duration::from_secs(10), || {
+        state(&node, &id) == Some(JobState::Running)
+    })
+    .await;
+    let rec = node.job_list().into_iter().find(|r| r.id == id).unwrap();
+    assert_eq!(rec.handler.as_deref(), Some(h::OWN), "{rec:?}");
+    assert_eq!(
+        rec.options.get("gain").and_then(|g| g.as_str()),
+        Some("low"),
+        "{rec:?}"
+    );
+    assert_eq!(
+        h::decode_params(&rec)["options"],
+        serde_json::json!({"gain": "low"}),
+        "{rec:?}"
+    );
     stop_all(&node).await;
 }

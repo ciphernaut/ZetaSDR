@@ -13,6 +13,7 @@ use async_trait::async_trait;
 use tokio::sync::broadcast;
 use tokio_util::sync::CancellationToken;
 
+use common::handlers as h;
 use common::{cfg, until};
 use zeta_core::job::{JobRecord, JobState};
 use zeta_core::node::Node;
@@ -480,4 +481,200 @@ async fn a_replay_a_packet_capture_and_a_choose_are_refused_in_their_own_words()
         assert_eq!(record(&node, &a), before);
         assert!(source(&node).await.holders.is_empty());
     }
+}
+
+// Plan 56: a job's options follow it through a restart.
+
+/// The handlers module's options row over this file's `Radio`: the row's own decoder
+/// and `alt`'s file entry both declare `gain` (`own_default` and `alt_default` their
+/// defaults), so a job of the mode runs with an option whichever handler runs.
+async fn options_node(dir: &Path, own_default: &str, alt_default: &str) -> Node {
+    let cfg = h::options_cfg(dir, own_default, alt_default);
+    let modes = h::registry(&h::stages(None), &cfg, false);
+    let ports: Vec<Arc<dyn Port>> = vec![Radio::new(RADIO)];
+    Node::open_with_modes(cfg, h::stages(None), ports, Some(Arc::new(modes)))
+        .await
+        .unwrap()
+}
+
+/// A `job_start` of the handlers module's row, `handler` named when given, with
+/// `options`, at the ADS-B band.
+fn options_start(handler: Option<&str>, options: serde_json::Value) -> Op {
+    let mut op = serde_json::json!({
+        "op": "job_start", "kind": h::MODE, "source": RADIO,
+        "center_hz": 1_090_000_000, "bandwidth_hz": 2_400_000,
+        "deviation_hz": null, "sideband": null, "elastic": false, "replace": [],
+        "options": options,
+    });
+    if let Some(handler) = handler {
+        op["handler"] = handler.into();
+    }
+    serde_json::from_value(op).expect("a job_start op")
+}
+
+/// What `op` answers, as an id.
+async fn started_op(node: &Node, op: Op) -> JobId {
+    match node.apply(op).await {
+        Ok(OpResult::Job(id)) => id,
+        r => panic!("a job_start: {r:?}"),
+    }
+}
+
+/// Plan 56: a restart runs the job's recorded default, not the row's new one. The row's
+/// own `gain` default changes on disk while the job is stopped (`low` to `high`) and
+/// the node rereads it, and the restarted job still runs `low`: the job's options were
+/// resolved at the start, so a later default changes nothing for this job.
+#[tokio::test]
+async fn a_restart_runs_the_recorded_default_not_the_rown_new_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let node = options_node(dir.path(), "low", "low").await;
+    let id = h::start(&node, None, &[]).await;
+    let rec = record(&node, &id);
+    assert_eq!(
+        (
+            rec.handler.as_deref(),
+            rec.options.get("gain").and_then(|g| g.as_str()),
+            rec.options_given,
+        ),
+        (Some(h::OWN), Some("low"), false),
+        "{rec:?}"
+    );
+    node.job_stop(&id).await.unwrap();
+
+    h::row_gain_becomes_on(&node, dir.path(), "high");
+    match node
+        .apply(Op::JobRestart {
+            job: id.clone(),
+            replace: vec![],
+        })
+        .await
+    {
+        Ok(OpResult::Job(j)) => assert_eq!(j, id),
+        other => panic!("a restart, got {other:?}"),
+    }
+    until("the job runs again", Duration::from_secs(10), || {
+        matches!(record(&node, &id).state, JobState::Running)
+    })
+    .await;
+    let rec = record(&node, &id);
+    assert_eq!(rec.handler.as_deref(), Some(h::OWN), "{rec:?}");
+    assert_eq!(
+        rec.options.get("gain").and_then(|g| g.as_str()),
+        Some("low"),
+        "{rec:?}"
+    );
+    assert_eq!(
+        h::decode_params(&rec)["options"],
+        serde_json::json!({"gain": "low"}),
+        "{rec:?}"
+    );
+    let disk = on_disk(dir.path(), &id);
+    assert_eq!(
+        disk.options.get("gain").and_then(|g| g.as_str()),
+        Some("low"),
+        "{disk:?}"
+    );
+    let _ = node.job_stop(&id).await;
+}
+
+/// Plan 56: a restart runs the option the start gave, not the default the row has
+/// since taken: the row's own `gain` default changes on disk while the job is stopped
+/// (`low` to `high`), and the restarted job still runs the `mid` the start gave it.
+#[tokio::test]
+async fn a_restart_runs_a_given_option_not_the_rown_new_default() {
+    let dir = tempfile::tempdir().unwrap();
+    let node = options_node(dir.path(), "low", "low").await;
+    let id = started_op(
+        &node,
+        options_start(None, serde_json::json!({"gain": "mid"})),
+    )
+    .await;
+    let rec = record(&node, &id);
+    assert_eq!(
+        (
+            rec.handler.as_deref(),
+            rec.options.get("gain").and_then(|g| g.as_str()),
+            rec.options_given,
+        ),
+        (Some(h::OWN), Some("mid"), true),
+        "{rec:?}"
+    );
+    node.job_stop(&id).await.unwrap();
+
+    h::row_gain_becomes_on(&node, dir.path(), "high");
+    match node
+        .apply(Op::JobRestart {
+            job: id.clone(),
+            replace: vec![],
+        })
+        .await
+    {
+        Ok(OpResult::Job(j)) => assert_eq!(j, id),
+        other => panic!("a restart, got {other:?}"),
+    }
+    until("the job runs again", Duration::from_secs(10), || {
+        matches!(record(&node, &id).state, JobState::Running)
+    })
+    .await;
+    let rec = record(&node, &id);
+    assert_eq!(
+        rec.options.get("gain").and_then(|g| g.as_str()),
+        Some("mid"),
+        "{rec:?}"
+    );
+    assert_eq!(
+        h::decode_params(&rec)["options"],
+        serde_json::json!({"gain": "mid"}),
+        "{rec:?}"
+    );
+    let _ = node.job_stop(&id).await;
+}
+
+/// Plan 56: a restart of a job whose options are its own refuses when its handler is
+/// gone: the options were resolved for the handler the policy chose, so another handler
+/// must not run them. The job stays stopped and nothing is started.
+#[tokio::test]
+async fn a_restart_of_a_job_whose_options_are_its_own_refuses_without_its_handler() {
+    let dir = tempfile::tempdir().unwrap();
+    let node = options_node(dir.path(), "low", "high").await;
+    let ranked = node
+        .apply(Op::HandlerPolicySet {
+            mode: Some(zeta_core::modes::ModeId(h::MODE.into())),
+            order: vec![h::ALT.into()],
+        })
+        .await;
+    assert!(ranked.is_ok(), "{ranked:?}");
+    let id = started_op(
+        &node,
+        options_start(None, serde_json::json!({"gain": "mid"})),
+    )
+    .await;
+    let rec = record(&node, &id);
+    assert_eq!(
+        (rec.handler.as_deref(), rec.options_given),
+        (Some(h::ALT), true),
+        "{rec:?}"
+    );
+    node.job_stop(&id).await.unwrap();
+
+    h::alt_goes_missing(&node);
+    match node
+        .apply(Op::JobRestart {
+            job: id.clone(),
+            replace: vec![],
+        })
+        .await
+    {
+        Err(OpError::Other { message }) => assert_eq!(
+            message,
+            format!(
+                "handler {} is unavailable: {}, and the job's options are its own",
+                h::ALT,
+                h::ALT_MISSING
+            )
+        ),
+        other => panic!("a refusal, got {other:?}"),
+    }
+    assert_eq!(record(&node, &id).state, JobState::Stopped);
+    assert!(source(&node).await.holders.is_empty());
 }

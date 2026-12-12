@@ -1368,3 +1368,133 @@ async fn a_member_running_an_operator_graph_refuses_the_group_retune() {
     }
     assert_eq!(radio.tunes(), tunes);
 }
+
+// Plan 56: a job's options follow it through a retune.
+
+/// The handlers module's options row over the local `Radio`: the row's own decoder and
+/// `alt`'s file entry both declare `gain` (`own_default` and `alt_default` their
+/// defaults), so a job of the mode runs with an option whichever handler runs.
+async fn options_node(dir: &Path, own_default: &str, alt_default: &str) -> Node {
+    let cfg = h::options_cfg(dir, own_default, alt_default);
+    let modes = h::registry(&h::stages(None), &cfg, false);
+    let ports: Vec<Arc<dyn Port>> = vec![Radio::new(RADIO)];
+    Node::open_with_modes(cfg, h::stages(None), ports, Some(Arc::new(modes)))
+        .await
+        .unwrap()
+}
+
+/// Plan 56: a retune runs the job's recorded default, not the row's new one. The row's
+/// own `gain` default changes on disk while the job runs (`low` to `high`) and the node
+/// rereads it, and the retuned job still runs `low`: the job's options were resolved
+/// at the start, so a later default changes nothing for this job.
+#[tokio::test]
+async fn a_retune_runs_the_recorded_default_not_the_rown_new_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let node = options_node(dir.path(), "low", "low").await;
+    let id = h::start(&node, None, &[]).await;
+    running_at(&node, &[&id], HERE).await;
+    let rec = record(&node, &id);
+    assert_eq!(rec.handler.as_deref(), Some(h::OWN), "{rec:?}");
+    assert_eq!(
+        rec.options.get("gain").and_then(|g| g.as_str()),
+        Some("low"),
+        "{rec:?}"
+    );
+
+    h::row_gain_becomes_on(&node, dir.path(), "high");
+    assert_eq!(
+        retune_to(&node, &id, THERE, &[]).await,
+        Ok(OpResult::Job(id.clone()))
+    );
+    running_at(&node, &[&id], THERE).await;
+    let rec = record(&node, &id);
+    assert_eq!(rec.handler.as_deref(), Some(h::OWN), "{rec:?}");
+    assert_eq!(
+        rec.options.get("gain").and_then(|g| g.as_str()),
+        Some("low"),
+        "{rec:?}"
+    );
+    assert_eq!(
+        h::decode_params(&rec)["options"],
+        serde_json::json!({"gain": "low"}),
+        "{rec:?}"
+    );
+}
+
+/// Plan 56: a group's retune runs each member with its own options. Two jobs of one
+/// group — one started with the row's default, one beside it on `alt` with an option of
+/// its own — retune together, and each keeps the options it was started with, against
+/// a row whose own `gain` default changed in the meantime.
+#[tokio::test]
+async fn a_retuned_group_runs_each_members_own_options() {
+    let dir = tempfile::tempdir().unwrap();
+    let node = options_node(dir.path(), "low", "high").await;
+    let first = h::start(&node, None, &[]).await;
+    running_at(&node, &[&first], HERE).await;
+    let rec = record(&node, &first);
+    assert_eq!(
+        (
+            rec.handler.as_deref(),
+            rec.options.get("gain").and_then(|g| g.as_str()),
+            rec.options_given,
+        ),
+        (Some(h::OWN), Some("low"), false),
+        "{rec:?}"
+    );
+    let sibling = match node
+        .apply(
+            serde_json::from_value::<Op>(serde_json::json!({
+                "op": "job_start", "kind": h::MODE, "source": RADIO,
+                "center_hz": 1_090_000_000, "bandwidth_hz": 2_400_000,
+                "deviation_hz": null, "sideband": null, "elastic": false, "replace": [],
+                "handler": ALT, "beside": first.0, "options": {"gain": "mid"},
+            }))
+            .expect("a job_start op"),
+        )
+        .await
+    {
+        Ok(OpResult::Job(id)) => id,
+        r => panic!("the sibling beside: {r:?}"),
+    };
+    let rec = record(&node, &sibling);
+    assert_eq!(
+        (
+            rec.handler.as_deref(),
+            rec.options.get("gain").and_then(|g| g.as_str()),
+            rec.options_given,
+        ),
+        (Some(ALT), Some("mid"), true),
+        "{rec:?}"
+    );
+
+    h::row_gain_becomes_on(&node, dir.path(), "high");
+    assert_eq!(
+        retune_to(&node, &first, THERE, &[]).await,
+        Ok(OpResult::Job(first.clone()))
+    );
+    running_at(&node, &[&first, &sibling], THERE).await;
+    let rec = record(&node, &first);
+    assert_eq!(rec.handler.as_deref(), Some(h::OWN), "{rec:?}");
+    assert_eq!(
+        rec.options.get("gain").and_then(|g| g.as_str()),
+        Some("low"),
+        "{rec:?}"
+    );
+    assert_eq!(
+        h::decode_params(&rec)["options"],
+        serde_json::json!({"gain": "low"}),
+        "{rec:?}"
+    );
+    let rec = record(&node, &sibling);
+    assert_eq!(rec.handler.as_deref(), Some(ALT), "{rec:?}");
+    assert_eq!(
+        rec.options.get("gain").and_then(|g| g.as_str()),
+        Some("mid"),
+        "{rec:?}"
+    );
+    assert_eq!(
+        h::decode_params(&rec)["options"],
+        serde_json::json!({"gain": "mid"}),
+        "{rec:?}"
+    );
+}

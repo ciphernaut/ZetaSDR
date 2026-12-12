@@ -129,6 +129,7 @@ pub mod handlers {
     use tokio::sync::broadcast;
     use tokio_util::sync::CancellationToken;
 
+    use zeta_core::job::JobRecord;
     use zeta_core::modes::ModeRegistry;
     use zeta_core::node::{Node, NodeConfig};
     use zeta_core::ops::{JobKind, Op, OpError, OpResult};
@@ -333,6 +334,62 @@ pub mod handlers {
         let mut reg = (*node.modes()).clone();
         reg.set_handler_program(MODE, ALT, None, Some(ALT_MISSING.into()));
         node.modes_handle().set(Arc::new(reg));
+    }
+
+    /// Plan 56's options row of [`cfg`]: the row's own decoder and `alt`'s file entry
+    /// both declare `gain` (`own_default` and `alt_default` their defaults), so a job
+    /// of the mode runs with an option whichever handler runs.
+    pub fn options_cfg(dir: &Path, own_default: &str, alt_default: &str) -> NodeConfig {
+        let cfg = cfg(dir, false);
+        let row_path = cfg.modes_dir.as_ref().unwrap().join(format!("{MODE}.json"));
+        let mut row: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&row_path).unwrap()).unwrap();
+        row["decoder"]["options"] = serde_json::json!({
+            "gain": {"default": own_default, "values": ["low", "mid", "high"]}
+        });
+        std::fs::write(&row_path, row.to_string()).unwrap();
+        let alt_path = cfg
+            .handlers_dir
+            .as_ref()
+            .unwrap()
+            .join(format!("{ALT}.json"));
+        let mut file: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&alt_path).unwrap()).unwrap();
+        file["modes"][MODE]["options"] = serde_json::json!({
+            "gain": {"default": alt_default, "values": ["low", "mid", "high"]}
+        });
+        std::fs::write(&alt_path, file.to_string()).unwrap();
+        cfg
+    }
+
+    /// Rewrite `dir`'s row of [`options_cfg`] on disk, its decoder's `gain` default now
+    /// `default`; then reread the row and the handler files into the running `node`'s
+    /// modes (the same read an open makes, without the probe a `modes_reload` runs), so
+    /// the node's next launch resolves `gain` against the new default.
+    pub fn row_gain_becomes_on(node: &Node, dir: &Path, default: &str) {
+        let row_path = dir.join("modes").join(format!("{MODE}.json"));
+        let mut row: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&row_path).unwrap()).unwrap();
+        row["decoder"]["options"]["gain"]["default"] = serde_json::Value::from(default);
+        std::fs::write(&row_path, row.to_string()).unwrap();
+        let modes = ModeRegistry::load_with(
+            &stages(None),
+            Some(&dir.join("modes")),
+            Some(&dir.join("handlers")),
+        );
+        node.modes_handle().set(Arc::new(modes));
+    }
+
+    /// The params of `rec`'s `external_decode` node, whose `options` are the options the
+    /// job's program sees.
+    pub fn decode_params(rec: &JobRecord) -> serde_json::Value {
+        rec.graph
+            .nodes
+            .iter()
+            .find(|n| n.kind == "external_decode")
+            .expect("an external_decode node")
+            .params
+            .clone()
     }
 
     /// What probing says of the row's own program when it is not found.
