@@ -101,6 +101,8 @@ pub enum ArtefactError {
     ReadOnly,
     #[error("a restricted row stores no artefacts")]
     Restricted,
+    #[error("{0} bytes over the {1}-byte artefact budget")]
+    Budget(u64, u64),
     #[error("{0}")]
     File(String),
 }
@@ -191,8 +193,10 @@ impl ArtefactStore {
     }
 
     /// Move the file `path` (a whole file under a run's output directory) into the
-    /// store as `new`, then expire. A restricted row's file is refused at the store
-    /// too (ruling 7), so a later path cannot store one by mistake.
+    /// store as `new`, then expire. A file over the whole budget is refused whole
+    /// rather than kept over it, and its line says so. A restricted row's file is
+    /// refused at the store too (ruling 7), so a later path cannot store one by
+    /// mistake.
     pub fn add(&self, new: NewArtefact, path: &Path) -> Result<ArtefactRecord, ArtefactError> {
         if self.read_only {
             return Err(ArtefactError::ReadOnly);
@@ -201,6 +205,12 @@ impl ArtefactStore {
             return Err(ArtefactError::Restricted);
         }
         let media_type = check_file(&new.file)?;
+        let bytes = std::fs::metadata(path)
+            .map_err(|e| ArtefactError::Io(e.to_string()))?
+            .len();
+        if bytes > self.policy.keep_bytes {
+            return Err(ArtefactError::Budget(bytes, self.policy.keep_bytes));
+        }
         let id = ulid::Ulid::generate().to_string();
         let stored = self.dir.join(format!("{id}.{}", ext(&new.file)));
         let bytes = move_in(path, &stored).map_err(|e| ArtefactError::Io(e.to_string()))?;
@@ -221,7 +231,11 @@ impl ArtefactStore {
         index.push(record.clone());
         if let Err(e) = self.persist(&index) {
             index.pop();
-            let _ = std::fs::remove_file(&record.path);
+            // The file is not in the index: put it back where it came from, whole.
+            // A failed index write must not destroy a program's product.
+            if std::fs::rename(&record.path, path).is_err() {
+                let _ = std::fs::copy(&record.path, path);
+            }
             return Err(ArtefactError::Io(e.to_string()));
         }
         drop(index);
@@ -247,10 +261,10 @@ impl ArtefactStore {
         Ok(rec)
     }
 
-    /// Apply the policy: the records stored longest ago go until the bytes held fit
-    /// `keep_bytes` (the newest file stays, however big), then every record stored
-    /// longer than `keep_days` ago. Returns the ids removed; a read-only store
-    /// removes none.
+    /// Apply the policy: the records stored longest ago go until the bytes held
+    /// fit `keep_bytes` (the store ends empty before it holds over its budget;
+    /// no record is an exception to it), then every record stored longer than
+    /// `keep_days` ago. Returns the ids removed; a read-only store removes none.
     pub fn expire(&self) -> Vec<String> {
         if self.read_only {
             return Vec::new();
@@ -260,7 +274,7 @@ impl ArtefactStore {
         order.sort_by_key(|&i| (index[i].time.0, index[i].id.clone()));
         let mut total: u64 = index.iter().map(|r| r.bytes).sum();
         let mut gone = vec![false; index.len()];
-        for &i in &order[..order.len().saturating_sub(1)] {
+        for &i in &order {
             if total <= self.policy.keep_bytes {
                 break;
             }
@@ -660,21 +674,69 @@ mod tests {
         // the oldest.
         let left: Vec<String> = s.list().into_iter().map(|r| r.id).collect();
         assert_eq!(left, [ids[1].clone(), ids[2].clone()]);
-        assert!(
-            !state
+        // The total held is at most the budget, with no exception for the newest
+        // record: a budget below what one record holds empties the store.
+        let held: u64 = s.list().iter().map(|r| r.bytes).sum();
+        assert_eq!(held, 20);
+        let tight = store(state.path(), 1);
+        assert_eq!(tight.expire(), [ids[1].clone(), ids[2].clone()]);
+        assert!(tight.list().is_empty(), "one record stayed over the budget");
+        for id in &ids[1..=2] {
+            assert!(
+                !state
+                    .path()
+                    .join(ARTEFACTS_DIR)
+                    .join(format!("{}.png", id))
+                    .exists(),
+                "the evicted record's file is deleted"
+            );
+        }
+    }
+
+    /// A file over the whole budget is refused whole, not moved in and kept over
+    /// it: it stays where it was, and its line says why.
+    #[test]
+    fn a_file_over_the_whole_budget_is_refused() {
+        let state = tempfile::tempdir().unwrap();
+        let s = store(state.path(), 100);
+        let (held, path) = scratch("over.png", 101);
+        let e = s.add(new("over.png"), &path).unwrap_err();
+        assert!(e.to_string().contains("budget"), "{e}");
+        assert!(path.exists(), "the file was moved from where it was");
+        assert!(s.list().is_empty());
+        // One at the budget is kept: the budget is the bound, not the bound less
+        // a byte.
+        let (held2, at) = scratch("fit.png", 100);
+        s.add(new("fit.png"), &at).unwrap();
+        assert_eq!(s.list().len(), 1);
+        drop((held, held2));
+    }
+
+    /// A failed index write does not destroy the file: it is put back where it
+    /// came from, whole.
+    #[test]
+    fn a_failed_index_write_puts_the_file_back() {
+        let state = tempfile::tempdir().unwrap();
+        let s = store(state.path(), ARTEFACTS_KEEP_BYTES);
+        let (held, path) = scratch("back.png", 10);
+        // `index.json.tmp` as a directory: the atomic write fails as it would on
+        // a full disk or a wedged file system.
+        std::fs::create_dir(
+            state
                 .path()
                 .join(ARTEFACTS_DIR)
-                .join(format!("{}.png", ids[0]))
-                .exists()
+                .join(format!("{INDEX_FILE}.tmp")),
+        )
+        .unwrap();
+        let e = s.add(new("back.png"), &path).unwrap_err();
+        assert!(matches!(e, ArtefactError::Io(_)), "{e}");
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            vec![7u8; 10],
+            "the file is whole, back where it was"
         );
-        // A budget that cannot hold a single record still keeps the newest one: one
-        // record is the atom.
-        let tight = store(state.path(), 1);
-        assert_eq!(tight.expire(), [ids[1].clone()]);
-        let left: Vec<String> = tight.list().into_iter().map(|r| r.id).collect();
-        assert_eq!(left, [ids[2].clone()]);
-        assert_eq!(tight.expire(), Vec::<String>::new(), "the last one stays");
-        assert_eq!(tight.list().len(), 1);
+        assert!(s.list().is_empty());
+        drop(held);
     }
 
     /// `keep_days` ages a record however many bytes it holds.
@@ -687,6 +749,14 @@ mod tests {
         age(&s, &r.id, u64::from(BurstPolicy::default().keep_days) + 1);
         assert_eq!(s.expire(), vec![r.id.clone()]);
         assert!(s.list().is_empty());
+        assert!(
+            !state
+                .path()
+                .join(ARTEFACTS_DIR)
+                .join(format!("{}.png", r.id))
+                .exists(),
+            "the aged record's file is deleted"
+        );
         drop(held);
     }
 
