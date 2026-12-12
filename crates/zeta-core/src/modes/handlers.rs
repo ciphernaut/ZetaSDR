@@ -395,6 +395,8 @@ pub fn check_version(
 const READING: u8 = 0;
 const AT_END: u8 = 1;
 const AT_CAP: u8 = 2;
+/// At the cap, then read on to the pipe's end with nothing kept.
+const DRAINED: u8 = 3;
 
 /// Run `program` once with `v.args` (no shell, stdin closed, the cleared environment of
 /// [`crate::child::plugin_env`], its own process group) and read its version: the
@@ -403,7 +405,9 @@ const AT_CAP: u8 = 2;
 /// there and only what was read is matched. `Err` says what happened: it could not be
 /// run, gave no answer within [`VERSION_TIMEOUT`] (it is then killed), exited with a
 /// status other than `v.exit` (0 unless the block names one) or by a signal, printed
-/// nothing, or printed nothing the pattern matches.
+/// nothing, or printed nothing the pattern matches. A block that names `exit` is held
+/// to it whatever the program prints: its output past the cap is read and dropped, so
+/// it can end, and one that does not end in time gave no answer.
 pub fn probe_version(program: &Path, v: &VersionProbe) -> Result<String, String> {
     probe_version_within(program, v, VERSION_TIMEOUT)
 }
@@ -415,13 +419,14 @@ fn probe_version_within(
 ) -> Result<String, String> {
     let re = regex::Regex::new(&v.pattern)
         .map_err(|e| format!("its match is not a regular expression: {e}"))?;
-    let ran = run_capped(program, &v.args, timeout)?;
-    // Stopped at the cap: what it read is all there is, and how it ended says nothing.
-    if !ran.cut {
+    let ran = run_capped(program, &v.args, timeout, v.exit.is_some())?;
+    // Stopped at the cap, with no `exit` named: what it read is all there is, and how it
+    // ended says nothing. With `exit` named it was not stopped there, and must have ended.
+    if !ran.cut || v.exit.is_some() {
         let Some(status) = ran.status else {
             return Err(format!("no answer within {} s", timeout.as_secs_f64()));
         };
-        if status.code() != Some(i32::from(v.exit)) {
+        if status.code() != Some(i32::from(v.exit.unwrap_or(0))) {
             return Err(exit_text(status));
         }
     }
@@ -455,7 +460,7 @@ const VERSION_MAX: usize = 80;
 /// runtime's workers.
 pub fn version_text(program: &Path) -> String {
     for flag in ["--version", "-V"] {
-        let Ok(ran) = run_capped(program, &[flag.to_string()], VERSION_TIMEOUT) else {
+        let Ok(ran) = run_capped(program, &[flag.to_string()], VERSION_TIMEOUT, false) else {
             continue;
         };
         if !ran.cut && !ran.status.is_some_and(|s| s.success()) {
@@ -493,8 +498,15 @@ struct Ran {
 /// Run `program` once with `args` (no shell, stdin closed, the cleared environment of
 /// [`crate::child::plugin_env`], its own process group, killed whole on every way out)
 /// and read what it prints, waiting at most `timeout`. `Err` only when it could not be
-/// run.
-fn run_capped(program: &Path, args: &[String], timeout: Duration) -> Result<Ran, String> {
+/// run. A program that fills a pipe to the cap is stopped there, unless `to_its_end`:
+/// then what it prints past the cap is read and dropped, and the run lasts until the
+/// program has ended and its pipes are closed, or the timeout.
+fn run_capped(
+    program: &Path,
+    args: &[String],
+    timeout: Duration,
+    to_its_end: bool,
+) -> Result<Ran, String> {
     use std::process::{Command, Stdio};
     let mut cmd = Command::new(program);
     cmd.args(args)
@@ -535,8 +547,15 @@ fn run_capped(program: &Path, args: &[String], timeout: Duration) -> Result<Ran,
             state.store(READING, Ordering::Release);
             let (got, state) = (got.clone(), state.clone());
             std::thread::spawn(move || {
-                let end = read_capped(pipe, &got);
+                let mut pipe = pipe;
+                let end = read_capped(&mut pipe, &got);
                 state.store(end, Ordering::Release);
+                if end == AT_CAP && to_its_end {
+                    // Past the cap nothing is kept, but the program is not left
+                    // writing to a full or closed pipe: it must be able to end.
+                    let _ = std::io::copy(&mut pipe, &mut std::io::sink());
+                    state.store(DRAINED, Ordering::Release);
+                }
             });
         }
         (got, state)
@@ -548,14 +567,15 @@ fn run_capped(program: &Path, args: &[String], timeout: Duration) -> Result<Ran,
             status = child.try_wait().ok().flatten();
         }
         let states = readers.each_ref().map(|(_, s)| s.load(Ordering::Acquire));
-        if states.contains(&AT_CAP) {
+        let capped = states.iter().any(|s| *s == AT_CAP || *s == DRAINED);
+        if capped && !to_its_end {
             break true;
         }
-        if status.is_some() && states.iter().all(|s| *s == AT_END) {
-            break false;
+        if status.is_some() && states.iter().all(|s| *s == AT_END || *s == DRAINED) {
+            break capped;
         }
         if Instant::now() >= deadline {
-            break false;
+            break capped;
         }
         std::thread::sleep(Duration::from_millis(5));
     };

@@ -2002,7 +2002,7 @@ fn the_embedded_onair_handler_serves_adsb() {
             args: vec!["--version".into()],
             pattern: "^onair-rx (\\d+(?:\\.\\d+)*)".into(),
             min: "0.5.0".into(),
-            exit: 0,
+            exit: None,
         })
     );
     assert_eq!(handler_ids(&reg, "adsb_decode"), ["dump1090", "onair"]);
@@ -3576,6 +3576,74 @@ fn a_version_block_may_name_the_exit_status_it_expects() {
     }
 }
 
+/// A block that names `exit` must see that exact status. A program that prints a matching
+/// banner, fills its output to the read cap and then hangs is never seen to end: it is
+/// unavailable, where a block without `exit` reads what the cap held. One that prints as
+/// much and then ends with the status named is read: its output past the cap is drained,
+/// not cut, so it ends by itself.
+#[test]
+fn a_capped_probe_with_exit_named_must_still_end_with_that_status() {
+    let dir = tempfile::tempdir().unwrap();
+    let fill = "echo 'alt-rx 0.4.1' >&2; head -c 8192 /dev/zero | tr '\\0' 'x' >&2";
+    let mut named = alt_version("0.4.0");
+    named["exit"] = serde_json::json!(1);
+
+    let hangs = stand_in(dir.path(), "alt-rx", &format!("{fill}; sleep 30"));
+    let (reg, _) = probed_alt(&hangs, Some(named.clone()));
+    let alt = reg.handler("adsb_decode", "alt").unwrap();
+    assert_eq!(alt.state, ModeState::Unavailable, "{alt:?}");
+    let reason = alt.reason.as_deref().unwrap();
+    assert!(
+        reason.contains(": its version could not be read (no answer within 2 s)"),
+        "{reason}"
+    );
+    // Without `exit`, the cap's behaviour is as before: what was read is the answer.
+    let (reg, _) = probed_alt(&hangs, Some(alt_version("0.4.0")));
+    let alt = reg.handler("adsb_decode", "alt").unwrap();
+    assert_eq!(alt.state, ModeState::Ready, "{alt:?}");
+    assert_eq!(alt.version.as_deref(), Some("0.4.1"));
+
+    for (end, state) in [
+        ("exit 1", ModeState::Ready),
+        ("exit 0", ModeState::Unavailable),
+        ("kill -9 $$", ModeState::Unavailable),
+    ] {
+        let program = stand_in(dir.path(), "alt-rx", &format!("{fill}; {end}"));
+        let (reg, _) = probed_alt(&program, Some(named.clone()));
+        let alt = reg.handler("adsb_decode", "alt").unwrap();
+        assert_eq!(alt.state, state, "{end}: {alt:?}");
+    }
+}
+
+/// A version block that names no `exit` is reported without one, so a client written
+/// before the field reads the answer (it refuses a field it does not know), and the
+/// published schema does not demand it. A block that names one reports it.
+#[test]
+fn a_version_block_without_exit_serialises_without_it() {
+    let reg = ModeRegistry::load(&stages(), None);
+    let version = |id: &str| {
+        let file = reg.handler_files().iter().find(|f| f.id == id).unwrap();
+        serde_json::to_value(file.handler.as_ref().unwrap().version.as_ref().unwrap()).unwrap()
+    };
+    let onair = version("onair");
+    assert_eq!(
+        onair.as_object().unwrap().keys().collect::<Vec<_>>(),
+        ["args", "match", "min"],
+        "{onair}"
+    );
+    assert_eq!(version("acarsdec")["exit"], 1);
+    // A program row's block, as `modes_show` reports it.
+    let adsb = serde_json::to_value(&reg.get("adsb_decode").unwrap().row).unwrap();
+    let block = &adsb["decoder"]["version"];
+    assert!(block.is_null() || block.get("exit").is_none(), "{block}");
+    let s = zeta_core::ops::schema();
+    let def = &s["result"]["$defs"]["VersionProbe"];
+    let required = def["required"].as_array().unwrap();
+    assert!(!required.contains(&"exit".into()), "{required:?}");
+    assert!(required.contains(&"min".into()), "{required:?}");
+    assert!(def["properties"].get("exit").is_some(), "{def}");
+}
+
 /// A program that never answers is stopped at the timeout: the probe returns within it
 /// (and a little), the handler unavailable, and the process the program started (which
 /// holds its pipes) is killed with it.
@@ -3786,7 +3854,8 @@ async fn an_unread_version_is_probed_again_on_reload() {
 }
 
 /// A version block's `exit` is an exit status, a whole number from 0 to 255: anything
-/// else breaks its handler file at load, alone. One in range loads.
+/// else breaks its handler file at load, alone. One in range loads; `null` is a block
+/// that names none.
 #[test]
 fn a_version_block_exit_out_of_range_breaks_the_file_alone() {
     let program = Path::new("/nonexistent/alt-rx");
@@ -3804,7 +3873,6 @@ fn a_version_block_exit_out_of_range_breaks_the_file_alone() {
         serde_json::json!(-1),
         serde_json::json!(1.5),
         serde_json::json!("1"),
-        serde_json::json!(null),
     ] {
         let reg = load(bad.clone());
         let file = reg
@@ -3836,7 +3904,7 @@ fn a_version_block_exit_out_of_range_breaks_the_file_alone() {
                 .as_ref()
                 .unwrap()
                 .exit,
-            good
+            Some(good)
         );
     }
 }
@@ -4776,7 +4844,7 @@ fn the_embedded_multimon_handler_serves_pocsag() {
                 .into(),
             pattern: "^multimon-ng (\\d+(?:\\.\\d+)*)".into(),
             min: "1.5.0".into(),
-            exit: 0,
+            exit: None,
         })
     );
     assert_eq!(
@@ -4929,9 +4997,10 @@ fn the_embedded_acarsdec_handler_serves_acars() {
         file.handler.as_ref().unwrap().version,
         Some(zeta_core::modes::VersionProbe {
             args: vec!["-h".into()],
-            pattern: "(?m)^Acarsdec (\\d+(?:\\.\\d+)*)\\S* Copyright [^\\n]*Thibaut VARENE".into(),
+            pattern: "(?m)^Acarsdec v?(\\d+(?:\\.\\d+)*)\\S* Copyright [^\\n]*Thibaut VARENE"
+                .into(),
             min: "4.3".into(),
-            exit: 1,
+            exit: Some(1),
         })
     );
 }
@@ -4954,6 +5023,14 @@ fn the_acarsdec_version_block_admits_the_fork_only() {
     let alt = reg.handler("adsb_decode", "alt").unwrap();
     assert_eq!(alt.state, ModeState::Ready, "{alt:?}");
     assert_eq!(alt.version.as_deref(), Some("4.3.1"));
+    // A build from a tagged checkout names its version as `git describe` does, with a `v`.
+    let tagged = "Acarsdec v4.4.1 Copyright (c) 2007-2022,2025 Thierry Leconte, \
+                  (c) 2024-2025 Thibaut VARENE";
+    let program = stand_in(dir.path(), "acarsdec", &banner(tagged));
+    let (reg, _) = probed_alt(&program, Some(version.clone()));
+    let alt = reg.handler("adsb_decode", "alt").unwrap();
+    assert_eq!(alt.state, ModeState::Ready, "{alt:?}");
+    assert_eq!(alt.version.as_deref(), Some("4.4.1"));
     for (line, what) in [
         (
             "Acarsdec v3.7 Copyright (c) 2022 Thierry Leconte",
@@ -4965,6 +5042,10 @@ fn the_acarsdec_version_block_admits_the_fork_only() {
         ),
         (
             "Acarsdec 4.2 Copyright (c) 2022 Thierry Leconte, (c) 2024 Thibaut VARENE",
+            "4.2 is older than 4.3",
+        ),
+        (
+            "Acarsdec v4.2 Copyright (c) 2022 Thierry Leconte, (c) 2024 Thibaut VARENE",
             "4.2 is older than 4.3",
         ),
     ] {
@@ -5038,7 +5119,7 @@ fn the_embedded_ais_catcher_handler_serves_ais() {
             args: vec!["-h".into()],
             pattern: "AIS-catcher \\(build [^)]*\\) v(\\d+(?:\\.\\d+)*)".into(),
             min: "0.71".into(),
-            exit: 0,
+            exit: None,
         })
     );
     assert_eq!(

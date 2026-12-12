@@ -1041,6 +1041,14 @@ const ACARSDEC_H1: &str = r#"{"timestamp":1797082325.236937,"station_id":"zeta-t
 /// same way.
 const ACARSDEC_SA: &str = r#"{"timestamp":1797082326.2427411,"station_id":"zeta-test","channel":0,"freq":0.000,"level":-10.0,"noise":-91.9,"error":0,"mode":"2","label":"SA","block_id":"2","ack":false,"tail":"VH-ZET","flight":"ZET001","msgno":"S02A","text":"0EV025131V/","assstat":"skipped","libacars":{"media-adv":{"err":false,"version":0,"current_link":{"code":"V","descr":"VHF ACARS","established":true,"time":{"hour":2,"min":51,"sec":31}},"links_avail":[{"code":"V","descr":"VHF ACARS"}]}},"app":{"name":"acarsdec","ver":"4.3.1-1-21-gdfd62e2"}}"#;
 
+/// Its line for a synthesised empty downlink (label Q0, a link test): the text is there,
+/// and empty. Recorded the same way.
+const ACARSDEC_Q0: &str = r#"{"timestamp":1797090424.2470319,"station_id":"zeta-test","channel":0,"freq":0.000,"level":-10.0,"noise":-91.9,"error":0,"mode":"2","label":"Q0","block_id":"2","ack":false,"tail":"VH-ZET","flight":"ZET001","msgno":"S03A","text":"","assstat":"skipped","app":{"name":"acarsdec","ver":"4.3.1-1-21-gdfd62e2"}}"#;
+/// That line with `text` taken out and `flight` and `msgno` emptied by hand: what
+/// acarsdec's source (`output.c`) writes for a downlink block that ends straight after its
+/// block id, with no text part at all. The row's fixture generator makes no such block, so none was recorded.
+const ACARSDEC_Q0_NO_TEXT: &str = r#"{"timestamp":1797090424.2470319,"station_id":"zeta-test","channel":0,"freq":0.000,"level":-10.0,"noise":-91.9,"error":0,"mode":"2","label":"Q0","block_id":"2","ack":false,"tail":"VH-ZET","flight":"","msgno":"","assstat":"skipped","app":{"name":"acarsdec","ver":"4.3.1-1-21-gdfd62e2"}}"#;
+
 /// One recorded line through the shipped `handlers/acarsdec.json`'s `acars_decode` entry,
 /// with the row's own `modes/acars_decode.json`: the entry's input, output, constants and
 /// field map are the files'; only the program and its arguments are the fake's.
@@ -1140,6 +1148,52 @@ async fn the_acarsdec_handler_entry_maps_a_position_report() {
     for unmapped in ["station_id", "app", "tail", "msgno", "timestamp", "assstat"] {
         assert!(v.get(unmapped).is_none(), "{unmapped}: {v}");
     }
+}
+
+/// The entry on acarsdec's lines for an empty downlink. With an empty text the event's
+/// `text` is the empty string, as the row's own decoder gives. With no text part at all
+/// the program leaves `text` out, and so does the event: the row's `text` is a string, so
+/// it is never `null`. Every field the event does carry fits the type the row's schema
+/// declares for it.
+#[tokio::test]
+async fn the_acarsdec_handler_entry_never_gives_a_null_text() {
+    let row: Value =
+        serde_json::from_str(include_str!("../../../modes/acars_decode.json")).unwrap();
+    let props = row["event"]["schema"]["properties"].as_object().unwrap();
+    let fits = |v: &Value| {
+        for (name, schema) in props {
+            let Some(got) = v.get(name) else { continue };
+            let kind = match got {
+                Value::Null => "null",
+                Value::Bool(_) => "boolean",
+                Value::String(_) => "string",
+                Value::Number(n) if n.is_i64() || n.is_u64() => "integer",
+                Value::Number(_) => "number",
+                _ => "other",
+            };
+            let allowed: Vec<&str> = match &schema["type"] {
+                Value::String(t) => vec![t.as_str()],
+                Value::Array(ts) => ts.iter().filter_map(Value::as_str).collect(),
+                _ => vec![],
+            };
+            let ok = allowed.contains(&kind) || (kind == "integer" && allowed.contains(&"number"));
+            assert!(ok, "{name}: {got} is not {allowed:?} in {v}");
+        }
+    };
+    let v = one_acarsdec_line(ACARSDEC_Q0).await;
+    assert_eq!(v.get("label"), Some(&json!("Q0")), "{v}");
+    assert_eq!(v.get("text"), Some(&json!("")), "{v}");
+    assert_eq!(v.get("flight"), Some(&json!("ZET001")), "{v}");
+    fits(&v);
+
+    let v = one_acarsdec_line(ACARSDEC_Q0_NO_TEXT).await;
+    assert_eq!(v.get("reg"), Some(&json!("VH-ZET")), "{v}");
+    assert_eq!(v.get("label"), Some(&json!("Q0")), "{v}");
+    assert!(v.get("text").is_none(), "{v}");
+    assert_eq!(v.get("flight"), Some(&json!("")), "{v}");
+    assert_eq!(v.get("downlink"), Some(&json!(true)), "{v}");
+    assert_eq!(v.get("summary"), Some(&json!("VH-ZET Q0")), "{v}");
+    fits(&v);
 }
 
 /// The entry on acarsdec's line for a message libacars decodes: the decoded fields are

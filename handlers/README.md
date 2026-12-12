@@ -39,10 +39,15 @@ decoder.
   `<program> <version> is older than <min> (<hint>; <url>)`.
 - No version read (no answer within the timeout, a non-zero exit, nothing matched) is also
   `unavailable`: `<program>: its version could not be read (<what happened>)`.
-- `exit` (optional, 0 to 255, default 0): the exit status the probe's run ends with. Name it
-  for a program that prints its version only with its usage text and then ends non-zero:
+- `exit` (optional, 0 to 255): the exit status the probe's run must end with. Name it for a
+  program that prints its version only with its usage text and then ends non-zero:
   `"exit": 1`, as `acarsdec.json` does. Any other status is then no version read, 0 included.
   A value that is not a whole number from 0 to 255 breaks the file at load.
+- With `exit` named, the probe waits for the program to end. What the program prints past
+  4096 bytes is read and dropped. A program that does not end within the timeout gave no
+  answer, whatever it printed.
+- Without `exit`, the status is 0, and a program stopped at 4096 bytes is read as it stands.
+  The node reports a block's `exit` only when the block names it.
 - The startup line names the version read (`found <path> (handler <id>, version <v>)`).
   `zeta modes check` prints that line, and skips a refused handler with its reason.
 - Without the block nothing is run: the program is only looked up.
@@ -153,7 +158,8 @@ only a low port. Without one, ports are picked above the ephemeral range.
 `acarsdec.json` runs acarsdec's f00b4r0 fork for `acars_decode`, on the channel's audio from
 `am` (s16, 48 kHz). It runs it with `-A`, so it gives aircraft messages only.
 
-- Its least version is 4.3. The fork prints its version only before its usage text, on a run
+- Its least version is 4.3, with or without a `v` before the number (a build from a tagged
+  checkout prints `v4.4.1`). The fork prints its version only before its usage text, on a run
   that ends 1 (`-h`), so the file's `version` block names `"exit": 1`. Its `match` needs the
   fork's second author in the banner, so the original acarsdec reads `unavailable`.
 - The handler drops uplinks. The row's own decoder beside it still reports them.
@@ -164,6 +170,8 @@ only a low port. Without one, ports are picked above the ephemeral range.
   bytes with a parity error, or two wrong bits. It does not mark a repaired block.
 - Not mapped, because the program never gives them: `lat`, `lon` and `alt_ft`. The row reads
   them from the text, as for its own decoder.
+- A block with no text part has no `text` in the program's line, and none in the event. The
+  entry does not set `missing: "null"`, as the row's `text` is a string.
 - Not mapped: `ack`. The program writes `false` for no acknowledgement, which the row's `ack`
   (a string or null) cannot hold. Its value is `ack_raw` in `extra`.
 - `extra`: `sublabel`, `mfi`, `level_db`, `noise_db`, `errors` (bytes with a parity error), `ack_raw`,

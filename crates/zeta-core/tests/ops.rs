@@ -603,7 +603,7 @@ fn every_op_variant_denies_unknown_fields_and_requires_all() {
 /// written only on a transient job's record, and `held` only on a held job's, for the
 /// same reason. The host record's pipelines and notes leave out what they have not (a
 /// CPU row's `device`, an `ok` row's `reason`), so the record reads as spec 5.7's.
-const OPTIONAL_MEMBERS: [(&str, &str); 18] = [
+const OPTIONAL_MEMBERS: [(&str, &str); 19] = [
     (".$defs.JobRecord", "replay"),
     (".$defs.JobRecord", "transient"),
     (".$defs.JobRecord", "held"),
@@ -630,6 +630,9 @@ const OPTIONAL_MEMBERS: [(&str, &str); 18] = [
     // A handler reports its `options` name only when it declares some (`options`
     // absent from the answer of a handler that has none).
     (".$defs.ModeHandlerInfo", "options"),
+    // A version block reports its `exit` only when it names one (absent from a block
+    // that takes the default, which a client older than the field can then read).
+    (".$defs.VersionProbe", "exit"),
 ];
 
 /// Every object schema with properties, anywhere under `v` (including `$defs`),

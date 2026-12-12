@@ -216,8 +216,10 @@ which reads raw audio on stdin (`--sndfile`) and prints JSON (`--output json:fil
 node demodulates the channel itself (AM) and feeds acarsdec the audio (s16, 48 kHz).
 
 The least version is 4.3. The fork's own package 4.4.1 reports 4.3.1 and is taken. Build the
-fork [from source](https://github.com/f00b4r0/acarsdec), or install its package. The original
-acarsdec reads `unavailable`: its version line names no second author.
+fork [from source](https://github.com/f00b4r0/acarsdec), or install its package. A source
+build needs `libsndfile` and `libcjson`: without them it has no `--sndfile` input and no JSON
+output, and a job ends at launch. The original acarsdec reads `unavailable`: its version
+line names no second author.
 
 - acarsdec runs with `-A`: it gives aircraft messages only, one event a message. The handler
   drops uplinks, so it lights no transmitter site and counts no uplink. The row's own decoder
@@ -235,8 +237,11 @@ acarsdec reads `unavailable`: its version line names no second author.
 - `text` is the text after acarsdec's own split. A message that begins with a sublabel
   (`#M1B`) has it taken off the text and given as `sublabel` and `mfi`. The row's own decoder
   keeps it in `text`.
-- acarsdec joins the blocks of a long message itself, by its default. The shipped fixture is
-  one block, so no fixture proves a joined message.
+- acarsdec joins the fragments of a long message itself, by its default. A fragmented
+  message gives one event a fragment: the first with its own text, the last with the
+  assembled text. That is read from acarsdec's source. The shipped fixture is one block, so
+  no fixture proves a joined message.
+- An empty message has an empty `text`. A block with no text part at all has no `text`.
 - `sublabel`, `mfi`, `level_db`, `noise_db`, `errors`, `ack_raw` and
   `libacars` arrive in `extra`. `libacars` holds what libacars decoded from the text: a media
   advisory, ADS-C or CPDLC, for the labels it knows.

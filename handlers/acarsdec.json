@@ -5,7 +5,7 @@
   "install": { "url": "https://github.com/f00b4r0/acarsdec" },
   "version": {
     "args": ["-h"],
-    "match": "(?m)^Acarsdec (\\d+(?:\\.\\d+)*)\\S* Copyright [^\\n]*Thibaut VARENE",
+    "match": "(?m)^Acarsdec v?(\\d+(?:\\.\\d+)*)\\S* Copyright [^\\n]*Thibaut VARENE",
     "min": "4.3",
     "exit": 1
   },
@@ -20,7 +20,6 @@
       "output": {
         "via": "stdout",
         "parser": "json_lines",
-        "missing": "null",
         "fields": {
           "mode": "/mode",
           "reg": "/tail",

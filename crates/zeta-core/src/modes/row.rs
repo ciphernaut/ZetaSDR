@@ -1011,7 +1011,7 @@ pub fn file_name_problem(name: &str) -> Option<&'static str> {
 /// `unavailable`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-#[schemars(deny_unknown_fields, transform = require_all)]
+#[schemars(deny_unknown_fields, transform = require_all_but_exit)]
 pub struct VersionProbe {
     /// The arguments that make the program print its version (`["--version"]`).
     pub args: Vec<String>,
@@ -1022,11 +1022,13 @@ pub struct VersionProbe {
     /// The least version, dotted numbers (`0.4.0`); compared number by number, a missing
     /// number read as 0.
     pub min: String,
-    /// The exit status the program ends with when run with `args` (0 to 255): 0 unless
-    /// given. For a program that prints its version only with its usage text and then
-    /// ends non-zero (`1`). Any other status, 0 included, is no version read.
-    #[serde(default)]
-    pub exit: u8,
+    /// The exit status the program must end with when run with `args` (0 to 255), for
+    /// a program that prints its version only with its usage text and then ends non-zero
+    /// (`1`). The probe then waits for the program to end and takes no other status, 0
+    /// included. Left out (`None`), the status is 0, and a program stopped at the read
+    /// cap is not held to it. Reported only when the block names it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit: Option<u8>,
 }
 
 /// Check a version block, its fields named under `at` (`decoder.version`, or `version`
@@ -1401,6 +1403,17 @@ pub(crate) fn require_all(schema: &mut schemars::Schema) {
     }
     let names: Vec<serde_json::Value> = props.keys().map(|k| k.as_str().into()).collect();
     schema.insert("required".into(), names.into());
+}
+
+/// [`require_all`] but for a version block, whose `exit` the node reports only when the
+/// block names it (the wire form of `#[serde(skip_serializing_if = "Option::is_none")]`):
+/// a client written before the field reads a block without it.
+pub(crate) fn require_all_but_exit(schema: &mut schemars::Schema) {
+    require_all(schema);
+    let Some(required) = schema.get_mut("required").and_then(|r| r.as_array_mut()) else {
+        return;
+    };
+    required.retain(|r| r != "exit");
 }
 
 /// [`require_all`] but for a struct whose `options` the node reports only when it holds
