@@ -4789,6 +4789,23 @@ fn a_program_block_declares_artefacts() {
     assert_eq!(artefacts.max_bytes, 64 * 1024 * 1024);
     // It round-trips.
     assert_eq!(parse(&v.to_string()).unwrap(), row);
+    // A row that declares no artefact block reports no `artefacts` member at all,
+    // rather than a null one: `modes show` gains no empty member from it.
+    let bare =
+        serde_json::to_value(parse(&embedded_row("adsb_decode").to_string()).unwrap()).unwrap();
+    assert!(bare["decoder"].get("artefacts").is_none(), "{bare}");
+    // A row that declares one reports it, with its defaults filled.
+    let reported = serde_json::to_value(&row).unwrap();
+    assert_eq!(
+        reported["decoder"]["artefacts"],
+        serde_json::json!({
+            "patterns": ["*.png", "*/MSU-MR/*.png", "a/b/c/*.png"],
+            "when": "settled",
+            "settle_ms": 2000,
+            "max_bytes": 64 * 1024 * 1024,
+        }),
+        "{reported}",
+    );
     // All four keys given.
     adsb_program(|d| {
         d["artefacts"] = serde_json::json!({

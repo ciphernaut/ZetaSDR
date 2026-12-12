@@ -779,7 +779,7 @@ pub enum Proof {
 /// An external decoder program.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-#[schemars(deny_unknown_fields, transform = require_all)]
+#[schemars(deny_unknown_fields, transform = require_all_but_artefacts)]
 pub struct ProgramBlock {
     /// Names tried on `PATH` in order (or an absolute path), the first found used.
     pub programs: Vec<String>,
@@ -814,7 +814,7 @@ pub struct ProgramBlock {
     pub version: Option<VersionProbe>,
     /// The files the program writes under its output directory, which the artefact
     /// store keeps once they settle (see [`ProgramArtefacts`]); `null` for none.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub artefacts: Option<ProgramArtefacts>,
     /// The highest port this block's ports may be, at least 1024. `null` for the default:
     /// zeta picks a port above the kernel's ephemeral range. With a value, every port the
@@ -1455,6 +1455,17 @@ pub(crate) fn require_all_but_exit(schema: &mut schemars::Schema) {
         return;
     };
     required.retain(|r| r != "exit");
+}
+
+/// [`require_all`] but for a struct whose `artefacts` the node reports only when
+/// the row declares some: every other field always is, `artefacts` is left out
+/// when absent (the wire form of `#[serde(skip_serializing_if = "Option::is_none")]`).
+pub(crate) fn require_all_but_artefacts(schema: &mut schemars::Schema) {
+    require_all(schema);
+    let Some(required) = schema.get_mut("required").and_then(|r| r.as_array_mut()) else {
+        return;
+    };
+    required.retain(|r| r != "artefacts");
 }
 
 /// [`require_all`] but for a struct whose `options` the node reports only when it holds
