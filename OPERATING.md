@@ -389,7 +389,7 @@ The job's `job_context` keeps the last `squelch` event under `squelch`, so a cli
 - 5000 Hz for `fm_demod`, right for standard voice FM. Use 2500 for narrow 12.5 kHz channels. A channel plan that carries a `deviation_hz` (`channel_plans`; UHF CB 2500) gives `plan_start`'s `fm_demod` that one when you pass `null`.
 - 75000 Hz for `wfm_demod`, right for broadcast FM.
 
-`sideband` is `usb` or `lsb` for `ssb_demod`; `null` means `usb`. The amateur convention is `lsb` below 10 MHz, and `usb` above. Every other kind takes `null`. On the CLI, omit `--deviation-hz` and `--sideband` for `null`.
+`sideband` is `usb` or `lsb` for `ssb_demod`; `null` means `usb`. A program row whose chosen handler demodulates `ssb` takes one too; `null` means the handler's own. The amateur convention is `lsb` below 10 MHz, and `usb` above. Every other kind takes `null`. On the CLI, omit `--deviation-hz` and `--sideband` for `null`.
 
 #### Decoders
 

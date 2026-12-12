@@ -3865,7 +3865,9 @@ async fn an_omitted_sideband_and_the_handlers_own_are_one_job() {
 /// Plan 56, task 8b: a start of the row whose band is narrower than twice the ssb
 /// handler's audio bandwidth is refused before anything is stopped or tuned, with the
 /// same refusal as the other narrow bands (what it names: the job's band 3000, the
-/// 5600 the handler needs for its 2800 of audio).
+/// 5600 the handler needs for its 2800 of audio). The audio has no widest band of its
+/// own, so the refusal names none: what it names is the least (both numbers) and the
+/// row's own 6000 band as the suggestion.
 #[tokio::test]
 async fn a_start_below_its_handlers_audio_bandwidth_is_refused_naming_both_numbers() {
     let dir = tempfile::tempdir().unwrap();
@@ -3888,17 +3890,17 @@ async fn a_start_below_its_handlers_audio_bandwidth_is_refused_naming_both_numbe
         ))
         .await
     {
-        Err(OpError::OutOfRange {
-            field, value, min, ..
-        }) => {
-            assert_eq!(field, "bandwidth_hz");
-            assert_eq!((value, min), (3_000, 2 * 2_800));
-            format!("bandwidth_hz {value} out of range {min}..=")
-        }
+        Err(e) => e.to_string(),
         other => panic!("a refusal naming both numbers, got {other:?}"),
     };
-    assert!(error.contains("3000"), "{error}");
-    assert!(error.contains("5600"), "{error}");
+    assert_eq!(
+        error,
+        format!(
+            "bandwidth_hz 3000 out of range 5600..={}; did you mean 6000?",
+            i64::MAX
+        ),
+        "the refusal names the least and suggests the row's band, not a false widest"
+    );
     assert_eq!(radio.tunes(), tunes, "nothing was tuned");
     until_running(&node, &[&holder]).await;
     let _ = node.job_stop(&holder).await;
@@ -3936,4 +3938,313 @@ async fn beside_still_refuses_a_sideband() {
     }
     until_running(&node, &[&first]).await;
     let _ = node.job_stop(&first).await;
+}
+
+// Plan 56, tasks 7b and 8b review: the sideband a plan's and a set's channels run.
+
+/// [`sideband_node`]'s node with a sets directory holding `sb_set`: one `job_start`
+/// member, a job of [`h::SB_MODE`] at 7.1 MHz `bandwidth_hz` wide, its `sideband` the
+/// member names none of its own.
+async fn sideband_set_node(dir: &Path, bandwidth_hz: u64) -> (Node, Arc<h::Radio>) {
+    let (mut cfg, _, _) = h::sideband_cfg(dir);
+    let sets = dir.join("sets");
+    std::fs::create_dir_all(&sets).unwrap();
+    let set = serde_json::json!({
+        "id": "sb_set", "name": "Sideband set", "notes": "",
+        "radios": {"r": {"note": "any"}},
+        "members": [{
+            "id": "sb", "radio": "r", "op": "job_start", "kind": h::SB_MODE,
+            "center_hz": 7_100_000, "bandwidth_hz": bandwidth_hz,
+            "deviation_hz": null, "sideband": null, "options": {}
+        }]
+    });
+    std::fs::write(sets.join("sb_set.json"), set.to_string()).unwrap();
+    cfg.sets_dir = Some(sets);
+    let radio = h::Radio::new();
+    let ports: Vec<Arc<dyn Port>> = vec![radio.clone()];
+    (
+        Node::open(cfg, h::stages(None), ports).await.unwrap(),
+        radio,
+    )
+}
+
+/// Plan 56, task 8b review: a set's member of a program row runs the check a
+/// `job_start` runs, before another member starts, the radio tunes or any lease is
+/// taken: a member whose band is too narrow for its handler's audio is refused as the
+/// member's own refusal (one member of the set, one refused member), the radio tunes
+/// nothing.
+#[tokio::test]
+async fn a_set_member_below_its_handlers_audio_bandwidth_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let (node, radio) = sideband_set_node(dir.path(), 3_000).await;
+    let tunes = radio.tunes();
+
+    match node
+        .apply(Op::SetStart {
+            set: "sb_set".into(),
+            radios: [("r".to_string(), Some(SourceId(h::RADIO.into())))]
+                .into_iter()
+                .collect(),
+            members: None,
+            replace: vec![],
+            prefer: vec![],
+        })
+        .await
+    {
+        Ok(OpResult::SetStart {
+            started,
+            existing,
+            refused,
+            ..
+        }) => {
+            assert!(started.is_empty(), "{started:?}");
+            assert!(existing.is_empty(), "{existing:?}");
+            assert_eq!(refused.len(), 1, "{refused:?}");
+            assert_eq!(refused[0].member, "sb", "{refused:?}");
+            assert_eq!(
+                refused[0].error.to_string(),
+                format!(
+                    "bandwidth_hz 3000 out of range 5600..={}; did you mean 6000?",
+                    i64::MAX
+                ),
+                "{refused:?}"
+            );
+        }
+        other => panic!("a set start, got {other:?}"),
+    }
+    assert!(
+        node.job_list().into_iter().all(|r| r.kind != h::SB_MODE),
+        "nothing of the set started"
+    );
+    assert_eq!(radio.tunes(), tunes, "nothing was tuned");
+}
+
+/// Plan 56, task 8b review: a set's member of a program row reaches its sideband: the
+/// handler the check resolved for the member runs the member's graph at the band
+/// resolved, so a set of a program row member at an adequate band starts with the
+/// resolved sideband.
+#[tokio::test]
+async fn a_set_member_of_a_program_row_opens_with_a_sideband() {
+    let dir = tempfile::tempdir().unwrap();
+    let (node, _radio) = sideband_set_node(dir.path(), 6_000).await;
+
+    match node
+        .apply(Op::SetStart {
+            set: "sb_set".into(),
+            radios: [("r".to_string(), Some(SourceId(h::RADIO.into())))]
+                .into_iter()
+                .collect(),
+            members: None,
+            replace: vec![],
+            prefer: vec![],
+        })
+        .await
+    {
+        Ok(OpResult::SetStart {
+            started, refused, ..
+        }) => {
+            assert!(refused.is_empty(), "{refused:?}");
+            let ids: Vec<JobId> = started.iter().map(|s| s.job.clone()).collect();
+            let refs: Vec<&JobId> = ids.iter().collect();
+            until_running(&node, &refs).await;
+            for id in ids {
+                assert_eq!(
+                    h::ssb_params(&listed(&node, &id))["sideband"],
+                    serde_json::json!("usb"),
+                    "{id:?}"
+                );
+            }
+        }
+        other => panic!("a set start, got {other:?}"),
+    }
+}
+
+/// A `plan_start` op of [`h::SB_MODE`] on [`h::RADIO`] at the plan's channel `1`,
+/// `sideband` `sb`, `replace` `replace`: the sideband the plan's channels run.
+fn sb_plan_op(sideband: Option<zeta_core::ops::Sideband>, replace: Vec<JobId>) -> Op {
+    let mut op = serde_json::json!({
+        "op": "plan_start", "plan": "uhf_cb_au", "channels": [1], "kind": h::SB_MODE,
+        "source": h::RADIO, "deviation_hz": null, "sideband": sideband,
+        "speech_level": null, "attach": null, "language": null
+    });
+    op["replace"] = serde_json::to_value(&replace).unwrap_or_default();
+    serde_json::from_value(op).expect("a plan_start op")
+}
+
+/// Plan 56, task 8b review: a plan's channel of a program row runs the check a
+/// `job_start` runs under the source's gate, before a `replace` stops its job, the
+/// radio tunes or any lease is taken: the handler the plan resolved (the handler
+/// policy's choice, here the NBFM file) takes no sideband, so the whole plan is
+/// refused naming it, and the job `replace` names is stopped by nothing.
+#[tokio::test]
+async fn a_plan_start_of_a_program_row_with_a_sideband_is_refused_before_replace_stops() {
+    let dir = tempfile::tempdir().unwrap();
+    let (node, radio) = sideband_node(dir.path()).await;
+    let ranked = node
+        .apply(Op::HandlerPolicySet {
+            mode: Some(zeta_core::modes::ModeId(h::SB_MODE.into())),
+            order: vec![h::NBFM.into()],
+        })
+        .await;
+    assert!(ranked.is_ok(), "{ranked:?}");
+
+    let holder = started(
+        node.apply(sb_op(Some(h::SB_OWN), None, 6_000, vec![], None))
+            .await,
+    );
+    until_running(&node, &[&holder]).await;
+    let tunes = radio.tunes();
+
+    match node
+        .apply(sb_plan_op(
+            Some(zeta_core::ops::Sideband::Lsb),
+            vec![holder.clone()],
+        ))
+        .await
+    {
+        Err(OpError::Other { message }) => assert_eq!(
+            message,
+            format!("handler {} of {} takes no sideband", h::NBFM, h::SB_MODE)
+        ),
+        other => panic!("a refusal, got {other:?}"),
+    }
+    until_running(&node, &[&holder]).await;
+    assert_eq!(
+        listed(&node, &holder).state,
+        JobState::Running,
+        "the replace-named job was not stopped"
+    );
+    assert_eq!(radio.tunes(), tunes, "nothing was tuned");
+    let _ = node.job_stop(&holder).await;
+}
+
+/// Plan 56, task 8b review: a plan of a program row runs the sideband its resolved
+/// handler takes, as `job_start` does, so a plan of the row with the policy's own
+/// handler and a `lsb` opens its channels at `lsb`, and the readback of a channel's
+/// job shows it: the record's `ssb_demod` node holds `lsb`.
+#[tokio::test]
+async fn a_plan_of_a_program_row_runs_the_sideband_the_plan_gave() {
+    let dir = tempfile::tempdir().unwrap();
+    let (node, _radio) = sideband_node(dir.path()).await;
+
+    let OpResult::PlanStart {
+        started, refused, ..
+    } = node
+        .apply(sb_plan_op(Some(zeta_core::ops::Sideband::Lsb), vec![]))
+        .await
+        .expect("the plan")
+    else {
+        panic!("a plan_start")
+    };
+    assert!(refused.is_empty(), "{refused:?}");
+    assert_eq!(started.len(), 1, "{started:?}");
+    let ids: Vec<JobId> = started.iter().map(|s| s.job.clone()).collect();
+    let refs: Vec<&JobId> = ids.iter().collect();
+    until_running(&node, &refs).await;
+    for id in &ids {
+        assert_eq!(
+            h::ssb_params(&listed(&node, id))["sideband"],
+            serde_json::json!("lsb"),
+            "{id:?}"
+        );
+    }
+    let _ = node.job_stop(&ids[0]).await;
+}
+
+// Plan 56, task 8b review: a dedicated decode kind whose row is a program row.
+
+/// [`h::aprs_sideband_cfg`]'s node on a radio: the `aprs_decode` kind's row replaced
+/// by an operator's program row with an `ssb` demodulator, as `--modes-dir` does.
+async fn aprs_sideband_node(dir: &Path) -> Node {
+    let cfg = h::aprs_sideband_cfg(dir);
+    let ports: Vec<Arc<dyn Port>> = vec![h::Radio::new()];
+    Node::open(cfg, h::stages(None), ports).await.unwrap()
+}
+
+/// Plan 56, task 8b review: a dedicated decode kind (`aprs_decode`) whose row is a
+/// program row with an `ssb` demodulator takes a `sideband`, as any program row does:
+/// an explicit `lsb` is accepted, not refused as `ssb_demod`-only, and reaches the
+/// job's graph, the sideband the handler runs.
+#[tokio::test]
+async fn a_dedicated_decode_kind_of_a_program_row_takes_a_sideband() {
+    let dir = tempfile::tempdir().unwrap();
+    let node = aprs_sideband_node(dir.path()).await;
+
+    let start = serde_json::json!({
+        "op": "job_start", "kind": "aprs_decode", "source": h::RADIO,
+        "center_hz": 144_800_000, "bandwidth_hz": 6_000,
+        "deviation_hz": null, "sideband": "lsb", "elastic": false,
+        "replace": [], "options": {}
+    });
+    let id = started(
+        node.apply(serde_json::from_value::<Op>(start).expect("a job_start op"))
+            .await,
+    );
+    until_running(&node, &[&id]).await;
+    let rec = listed(&node, &id);
+    assert_eq!(rec.kind, "aprs_decode", "{rec:?}");
+    assert_eq!(
+        h::ssb_params(&rec)["sideband"],
+        serde_json::json!("lsb"),
+        "{rec:?}"
+    );
+    let _ = node.job_stop(&id).await;
+}
+
+/// Plan 56, task 8b review: the sideband is public. `job_list`'s record and the
+/// `graph_get` of the same job both show the `lsb` the job runs, as a caller over the
+/// CLI, the websocket or MCP reads them.
+#[tokio::test]
+async fn a_program_rows_sideband_is_public_in_the_record_and_the_graph() {
+    let dir = tempfile::tempdir().unwrap();
+    let (node, _radio) = sideband_node(dir.path()).await;
+
+    let id = started(
+        node.apply(sb_op(
+            Some(h::SB_OWN),
+            Some(zeta_core::ops::Sideband::Lsb),
+            6_000,
+            vec![],
+            None,
+        ))
+        .await,
+    );
+    until_running(&node, &[&id]).await;
+
+    // The sideband as a caller over the CLI, the websocket or MCP reads it: the
+    // `ssb_demod` node's params of the serialized record (`job_list`) and of the
+    // serialized graph (`graph_get`).
+    let sideband = |v: &serde_json::Value| {
+        v["nodes"]
+            .as_array()
+            .and_then(|nodes| {
+                nodes
+                    .iter()
+                    .find(|n| n["kind"] == "ssb_demod")
+                    .map(|n| n["params"]["sideband"].clone())
+            })
+            .unwrap_or_default()
+    };
+    let Ok(OpResult::Jobs(records)) = node.apply(Op::JobList { all: false }).await else {
+        panic!("the job list");
+    };
+    let record =
+        serde_json::to_value(records.iter().find(|r| r.id == id).expect("the job listed")).unwrap();
+    assert_eq!(
+        sideband(&record["graph"]),
+        serde_json::json!("lsb"),
+        "job_list's record shows the sideband of the job's demodulator"
+    );
+
+    let graph = match node.apply(Op::GraphGet { job: id.clone() }).await {
+        Ok(OpResult::Graph(graph)) => graph,
+        other => panic!("the graph, got {other:?}"),
+    };
+    let graph = serde_json::to_value(&graph).unwrap();
+    assert_eq!(
+        sideband(&graph),
+        serde_json::json!("lsb"),
+        "graph_get's answer shows the sideband of the job's demodulator"
+    );
+    let _ = node.job_stop(&id).await;
 }

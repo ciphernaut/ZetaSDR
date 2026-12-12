@@ -1263,14 +1263,14 @@ async fn a_member_whose_handler_is_gone_refuses_the_whole_retune() {
     let dir = tempfile::tempdir().unwrap();
     let (node, radio, _) = group_node(dir.path(), false).await;
     let (first, sib) = pair(&node).await;
-    h::alt_goes_missing(&node);
+    h::alt_program_goes_missing(&node, dir.path()).await;
     let tunes = radio.tunes();
     assert_eq!(
         retune_to(&node, &first, THERE, &[]).await,
         Err(other(format!(
             "job {}, a member of the retuned job's group: handler {ALT} is unavailable: {}",
             sib.0,
-            h::ALT_MISSING
+            h::alt_probe_missing(dir.path())
         )))
     );
     for id in [&first, &sib] {
@@ -1421,10 +1421,65 @@ async fn a_retune_runs_the_recorded_default_not_the_rown_new_one() {
     );
 }
 
+/// Plan 56 review: a single retuned job keeps the option its start gave, against a
+/// row whose own `gain` default changed in the meantime: the retuned job still runs
+/// the `mid` the start gave, not the `high` the row has since taken.
+#[tokio::test]
+async fn a_retuned_job_keeps_the_option_the_start_gave() {
+    let dir = tempfile::tempdir().unwrap();
+    let node = options_node(dir.path(), "low", "low").await;
+    let id = match node
+        .apply(
+            serde_json::from_value::<Op>(serde_json::json!({
+                "op": "job_start", "kind": h::MODE, "source": RADIO,
+                "center_hz": 1_090_000_000, "bandwidth_hz": 2_400_000,
+                "deviation_hz": null, "sideband": null, "elastic": false, "replace": [],
+                "options": {"gain": "mid"},
+            }))
+            .expect("a job_start op"),
+        )
+        .await
+    {
+        Ok(OpResult::Job(id)) => id,
+        r => panic!("a job_start, got {r:?}"),
+    };
+    running_at(&node, &[&id], HERE).await;
+    let rec = record(&node, &id);
+    assert_eq!(
+        (
+            rec.handler.as_deref(),
+            rec.options.get("gain").and_then(|g| g.as_str()),
+            rec.options_given,
+        ),
+        (Some(h::OWN), Some("mid"), true),
+        "{rec:?}"
+    );
+
+    h::row_gain_becomes_on(&node, dir.path(), "high");
+    assert_eq!(
+        retune_to(&node, &id, THERE, &[]).await,
+        Ok(OpResult::Job(id.clone()))
+    );
+    running_at(&node, &[&id], THERE).await;
+    let rec = record(&node, &id);
+    assert_eq!(rec.handler.as_deref(), Some(h::OWN), "{rec:?}");
+    assert_eq!(
+        rec.options.get("gain").and_then(|g| g.as_str()),
+        Some("mid"),
+        "{rec:?}"
+    );
+    assert_eq!(
+        h::decode_params(&rec)["options"],
+        serde_json::json!({"gain": "mid"}),
+        "{rec:?}"
+    );
+}
+
 /// Plan 56: a group's retune runs each member with its own options. Two jobs of one
 /// group — one started with the row's default, one beside it on `alt` with an option of
 /// its own — retune together, and each keeps the options it was started with, against
-/// a row whose own `gain` default changed in the meantime.
+/// a row whose own `gain` default and its sibling handler's both changed in the
+/// meantime, so neither kept value can be a default the relaunch read fresh.
 #[tokio::test]
 async fn a_retuned_group_runs_each_members_own_options() {
     let dir = tempfile::tempdir().unwrap();
@@ -1468,6 +1523,9 @@ async fn a_retuned_group_runs_each_members_own_options() {
     );
 
     h::row_gain_becomes_on(&node, dir.path(), "high");
+    // The sibling's handler default moves too, so neither member's kept value can be
+    // the fresh default read at the relaunch: both are values only their starts chose.
+    h::alt_gain_becomes_on(&node, dir.path(), "low");
     assert_eq!(
         retune_to(&node, &first, THERE, &[]).await,
         Ok(OpResult::Job(first.clone()))

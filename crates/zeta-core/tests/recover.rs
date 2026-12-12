@@ -1942,3 +1942,78 @@ async fn a_recovery_relaunches_the_sideband_the_start_gave() {
     );
     stop_all(&node).await;
 }
+
+/// Plan 56 review: a heal relaunches a mode job with the option its start gave, not
+/// the row's new default: the row's own `gain` default changes to `high` while the
+/// source is away, and the job the heal relaunches still runs the `mid` the start
+/// gave it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_heal_relaunches_a_mode_job_with_the_option_the_start_gave() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = h::options_cfg(dir.path(), "low", "low");
+    let modes = h::registry(&h::stages(None), &cfg, false);
+    let port = FaultablePort::new(h::Radio::new());
+    let ports: Vec<Arc<dyn Port>> = vec![port.clone()];
+    let node = Node::open_with_modes(cfg, h::stages(None), ports, Some(Arc::new(modes)))
+        .await
+        .unwrap();
+    let start = serde_json::json!({
+        "op": "job_start", "kind": h::MODE, "source": h::RADIO,
+        "center_hz": 1_090_000_000, "bandwidth_hz": 2_400_000,
+        "deviation_hz": null, "sideband": null, "elastic": false, "replace": [],
+        "options": {"gain": "mid"},
+    });
+    let id = match node
+        .apply(serde_json::from_value::<Op>(start).expect("a job_start op"))
+        .await
+    {
+        Ok(OpResult::Job(id)) => id,
+        r => panic!("job start adsb_decode: {r:?}"),
+    };
+    until("the job runs", Duration::from_secs(10), || {
+        state(&node, &id) == Some(JobState::Running)
+    })
+    .await;
+    let rec = node.job_list().into_iter().find(|r| r.id == id).unwrap();
+    assert_eq!(
+        (
+            rec.handler.as_deref(),
+            rec.options.get("gain").and_then(|g| g.as_str()),
+            rec.options_given,
+        ),
+        (Some(h::OWN), Some("mid"), true),
+        "{rec:?}"
+    );
+    assert_eq!(
+        h::decode_params(&rec)["options"],
+        serde_json::json!({"gain": "mid"}),
+        "{rec:?}"
+    );
+
+    port.set_fault(Some(UNPLUGGED.into()));
+    until(
+        "the job fails with the fault",
+        Duration::from_secs(10),
+        || state(&node, &id) != Some(JobState::Running),
+    )
+    .await;
+    h::row_gain_becomes_on(&node, dir.path(), "high");
+    port.heal();
+    until("the job runs again", Duration::from_secs(10), || {
+        state(&node, &id) == Some(JobState::Running)
+    })
+    .await;
+    let rec = node.job_list().into_iter().find(|r| r.id == id).unwrap();
+    assert_eq!(rec.handler.as_deref(), Some(h::OWN), "{rec:?}");
+    assert_eq!(
+        rec.options.get("gain").and_then(|g| g.as_str()),
+        Some("mid"),
+        "{rec:?}"
+    );
+    assert_eq!(
+        h::decode_params(&rec)["options"],
+        serde_json::json!({"gain": "mid"}),
+        "{rec:?}"
+    );
+    stop_all(&node).await;
+}

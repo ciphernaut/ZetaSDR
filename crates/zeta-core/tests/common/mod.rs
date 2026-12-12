@@ -336,6 +336,57 @@ pub mod handlers {
         node.modes_handle().set(Arc::new(reg));
     }
 
+    /// Make `program` missing on the running `node` for real: the program file is
+    /// moved away (beside it, `-gone`) and the rows are read again as a
+    /// `modes_reload` reads them, every program probed, so the handler that runs
+    /// `program` is refused by its own words. The stub the tests run keeps running;
+    /// only the probe's view changes.
+    pub async fn program_goes_missing(node: &Node, program: &Path) {
+        assert!(program.is_absolute(), "{program:?} is not absolute");
+        let gone = program.with_file_name(format!(
+            "{}-gone",
+            program.file_name().unwrap().to_string_lossy()
+        ));
+        std::fs::rename(program, &gone).expect("the program moves away");
+        match node.apply(Op::ModesReload {}).await {
+            Ok(_) => {}
+            Err(e) => panic!("a modes reload: {e:?}"),
+        }
+    }
+
+    /// Make alt's program missing on the running `node` for real, as a probe finds
+    /// it: [`program_goes_missing`] of `dir`'s `bin/zeta-alt-decoder`.
+    pub async fn alt_program_goes_missing(node: &Node, dir: &Path) {
+        program_goes_missing(node, &dir.join("bin").join("zeta-alt-decoder")).await
+    }
+
+    /// What probing says of alt's program once [`alt_program_goes_missing`] moved it:
+    /// its path, why the handler is not ready, and the modes it serves.
+    pub fn alt_probe_missing(dir: &Path) -> String {
+        format!(
+            "{}: missing (https://example.invalid/alt) — modes: {MODE}",
+            dir.join("bin").join("zeta-alt-decoder").display()
+        )
+    }
+
+    /// Rewrite `dir`'s alt handler file, its mode entry's `gain` default now `default`,
+    /// and reread the rows and the handler files into the running `node` (the same read
+    /// an open makes, without the probe a `modes_reload` runs), so the node's next
+    /// launch of `alt` resolves `gain` against the new default.
+    pub fn alt_gain_becomes_on(node: &Node, dir: &Path, default: &str) {
+        let alt_path = dir.join("handlers").join(format!("{ALT}.json"));
+        let mut file: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&alt_path).unwrap()).unwrap();
+        file["modes"][MODE]["options"]["gain"]["default"] = serde_json::Value::from(default);
+        std::fs::write(&alt_path, file.to_string()).unwrap();
+        let modes = ModeRegistry::load_with(
+            &stages(None),
+            Some(&dir.join("modes")),
+            Some(&dir.join("handlers")),
+        );
+        node.modes_handle().set(Arc::new(modes));
+    }
+
     /// Plan 56's options row of [`cfg`]: the row's own decoder and `alt`'s file entry
     /// both declare `gain` (`own_default` and `alt_default` their defaults), so a job
     /// of the mode runs with an option whichever handler runs.
@@ -404,6 +455,8 @@ pub mod handlers {
     pub const NBFM: &str = "nbfm";
     /// The `ssb` handler's audio bandwidth, Hz: the row's own demodulator's.
     pub const SB_AUDIO_HZ: u64 = 2_800;
+    /// The `aprs_decode` kind's row id, for a program row that replaces it.
+    pub const APRS_MODE: &str = "aprs_decode";
 
     /// [`super::cfg`] (resuming) over [`SB_MODE`]'s row and the [`NBFM`] handler file;
     /// the modes and handlers directories.
@@ -478,6 +531,58 @@ pub mod handlers {
             modes,
             handlers,
         )
+    }
+
+    /// [`super::cfg`] (resuming) over a row of [`APRS_MODE`], the `aprs_decode` kind's
+    /// own id, whose decoder is a program with an `ssb` demodulator (as
+    /// [`sideband_cfg`]'s row is): the operator's `--modes-dir` replacing the kind's
+    /// embedded row, one a start of the dedicated kind expands.
+    pub fn aprs_sideband_cfg(dir: &Path) -> NodeConfig {
+        let aprs_program = dir.join("bin").join("zeta-aprs-sideband-decoder");
+        if let Some(d) = aprs_program.parent() {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        std::fs::write(&aprs_program, "#!/bin/sh\nexit 0\n").unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&aprs_program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let audio = |rate: u64| {
+            serde_json::json!({
+                "stream": "audio", "format": "s16", "rate_hz": rate,
+                "via": "stdin", "container": "wav"
+            })
+        };
+        let row = serde_json::json!({
+            "id": APRS_MODE,
+            "name": "Aprs sideband tests row",
+            "family": "general",
+            "band": {"bandwidth_hz": 6_000, "centers_hz": [], "min_hz": null},
+            "modulation": ["ssb"],
+            "label": "APRS",
+            "protocol": "none",
+            "decoder": {
+                "kind": "program",
+                "programs": [aprs_program.display().to_string()],
+                "args": ["--rate", "$rate_hz"],
+                "demod": {
+                    "kind": "ssb", "sideband": "usb",
+                    "audio_rate_hz": 12_000, "audio_bandwidth_hz": SB_AUDIO_HZ
+                },
+                "input": audio(12_000),
+                "output": {"via": "stdout", "port": null, "parser": "json_lines"},
+                "install": {"url": "https://example.invalid/aprs-sb"}
+            },
+            "event": {"schema": {"type": "object", "properties": {}}, "summary": "line"},
+            "identify": {"proof": "event", "min_events": 1, "dwell_ms": 1000,
+                "min_span_ms": 1000, "quick": null},
+            "catalogue": []
+        });
+        let modes = dir.join("modes");
+        std::fs::create_dir_all(&modes).unwrap();
+        std::fs::write(modes.join(format!("{APRS_MODE}.json")), row.to_string()).unwrap();
+        NodeConfig {
+            modes_dir: Some(modes),
+            ..super::cfg(dir, true)
+        }
     }
 
     /// The `ssb_demod` node's params of `rec`'s graph, the sideband the job runs.

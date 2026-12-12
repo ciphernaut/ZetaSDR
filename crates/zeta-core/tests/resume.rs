@@ -12,7 +12,7 @@ use tokio_util::sync::CancellationToken;
 use zeta_core::graph::{Graph, GraphId, Node as GraphNode, NodeId};
 use zeta_core::job::{JOB_RECORD_FORMAT, JobRecord, JobState};
 use zeta_core::node::{Node, NodeConfig};
-use zeta_core::ops::{AttachTo, JobKind, Op, OpResult};
+use zeta_core::ops::{AttachTo, JobKind, Op, OpError, OpResult};
 use zeta_core::port::{
     IqBlock, IqReceiver, Port, PortError, SWEEP_ROWS_CAPACITY, SweepPlan, SweepRequest, SweepRow,
     SweepRows, SweepState, Tuning,
@@ -1022,7 +1022,7 @@ async fn an_options_giving_job_whose_handler_is_gone_fails_its_resume() {
         rec.state,
         JobState::Failed {
             reason: format!(
-                "handler {ALT} is unavailable: {}, and the job's options are its own",
+                "handler {ALT} is not ready ({}), and the job's options are its own",
                 h::ALT_MISSING
             ),
         }
@@ -1088,8 +1088,15 @@ async fn an_old_record_written_before_options_loads_empty() {
     .await;
     let rec = record(&node, &id);
     assert_eq!(rec.state, JobState::Running, "{:?}", rec.state);
-    assert!(rec.options.is_empty(), "{rec:?}");
     assert!(!rec.options_given, "{rec:?}");
+    // The record was migrated at the resume: the resolved defaults it now runs are
+    // its own from then on (written back to the disk below), so a later default
+    // change on the row changes nothing for this job.
+    assert_eq!(
+        rec.options.get("gain").and_then(|g| g.as_str()),
+        Some("high"),
+        "{rec:?}"
+    );
     // The graph is whole again: the row's own handler's default resolved into the
     // decoder node's params, so the program runs with a gain, not without one.
     assert_eq!(
@@ -1097,6 +1104,13 @@ async fn an_old_record_written_before_options_loads_empty() {
         serde_json::json!({"gain": "high"}),
         "{rec:?}"
     );
+    let disk = on_disk(dir.path(), &id);
+    assert_eq!(
+        disk.options.get("gain").and_then(|g| g.as_str()),
+        Some("high"),
+        "{disk:?}"
+    );
+    assert!(!disk.options_given, "{disk:?}");
     let _ = node.job_stop(&id).await;
 }
 
@@ -1707,4 +1721,147 @@ async fn a_resume_runs_the_sideband_the_start_gave() {
         (Some(h::SB_OWN), Some("lsb")),
         "{rec:?}"
     );
+}
+
+/// Plan 56 review: an old record's migrated options are its own from the resume on:
+/// the row's `gain` default changes on disk after the migration, and the job's
+/// retune still runs the first resolved value, not the row's new default.
+#[tokio::test]
+async fn a_retune_of_a_migrated_old_record_keeps_the_first_resolved_value() {
+    let dir = tempfile::tempdir().unwrap();
+    let node = options_handler_node(dir.path(), false, "low", "high").await;
+    let id = h::start(&node, None, &[]).await;
+    let rec = record(&node, &id);
+    assert_eq!(
+        (
+            rec.handler.as_deref(),
+            rec.options.get("gain").and_then(|g| g.as_str()),
+            rec.options_given,
+        ),
+        (Some(h::OWN), Some("low"), false),
+        "{rec:?}"
+    );
+    drop(node);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    // The same record as a node built before options would have written it.
+    let p = dir
+        .path()
+        .join("state")
+        .join("jobs")
+        .join(format!("{}.json", id.0));
+    let mut json: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
+    let obj = json.as_object_mut().unwrap();
+    obj.remove("options");
+    obj.remove("options_given");
+    if let Some(nodes) = json["graph"]["nodes"].as_array_mut() {
+        for n in nodes {
+            if n["kind"] == "external_decode" {
+                n["params"].as_object_mut().unwrap().remove("options");
+            }
+        }
+    }
+    std::fs::write(&p, serde_json::to_vec(&json).unwrap()).unwrap();
+
+    let node = options_handler_node(dir.path(), false, "low", "high").await;
+    common::until("the job resumed", Duration::from_secs(10), || {
+        matches!(record(&node, &id).state, JobState::Running)
+    })
+    .await;
+    let rec = record(&node, &id);
+    assert_eq!(
+        rec.options.get("gain").and_then(|g| g.as_str()),
+        Some("low"),
+        "the resume migrated the record's options: {rec:?}"
+    );
+
+    // The row's own default moves on; the retuned job keeps the resolved value.
+    h::row_gain_becomes_on(&node, dir.path(), "mid");
+    let retune = Op::JobRetune {
+        job: id.clone(),
+        center_hz: Hz(1_090_500_000),
+        bandwidth_hz: Hz(2_400_000),
+        bin_hz: None,
+        replace: vec![],
+    };
+    match node.apply(retune).await {
+        Ok(OpResult::Job(j)) => assert_eq!(j, id),
+        other => panic!("a retune, got {other:?}"),
+    }
+    common::until(
+        "the job runs at its new centre",
+        Duration::from_secs(10),
+        || matches!(record(&node, &id).state, JobState::Running),
+    )
+    .await;
+    let rec = record(&node, &id);
+    assert_eq!(
+        (
+            rec.tuning.center_hz.0,
+            rec.options.get("gain").and_then(|g| g.as_str())
+        ),
+        (1_090_500_000, Some("low")),
+        "{rec:?}"
+    );
+    assert_eq!(
+        decode_params(&rec)["options"],
+        serde_json::json!({"gain": "low"}),
+        "{rec:?}"
+    );
+    let _ = node.job_stop(&id).await;
+}
+
+/// Plan 56 review: a fresh start of the job a migrated old record runs is that job's
+/// `duplicate`: the migration wrote the resolved options into the record, so the
+/// ordinary identity check sees the two as one, never as two jobs on one band.
+#[tokio::test]
+async fn a_fresh_start_of_a_migrated_old_record_is_a_duplicate() {
+    let dir = tempfile::tempdir().unwrap();
+    let node = options_handler_node(dir.path(), false, "low", "high").await;
+    let id = h::start(&node, None, &[]).await;
+    drop(node);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    // The same record as a node built before options would have written it.
+    let p = dir
+        .path()
+        .join("state")
+        .join("jobs")
+        .join(format!("{}.json", id.0));
+    let mut json: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
+    let obj = json.as_object_mut().unwrap();
+    obj.remove("options");
+    obj.remove("options_given");
+    if let Some(nodes) = json["graph"]["nodes"].as_array_mut() {
+        for n in nodes {
+            if n["kind"] == "external_decode" {
+                n["params"].as_object_mut().unwrap().remove("options");
+            }
+        }
+    }
+    std::fs::write(&p, serde_json::to_vec(&json).unwrap()).unwrap();
+
+    let node = options_handler_node(dir.path(), false, "low", "high").await;
+    common::until("the job resumed", Duration::from_secs(10), || {
+        matches!(record(&node, &id).state, JobState::Running)
+    })
+    .await;
+    let rec = record(&node, &id);
+    assert_eq!(
+        rec.options.get("gain").and_then(|g| g.as_str()),
+        Some("low"),
+        "the resume migrated the record's options: {rec:?}"
+    );
+
+    // The same start again, on the same band: one job, the resumed one.
+    match node.apply(h::start_op(None, &[])).await {
+        Err(OpError::Duplicate { message, .. }) => assert!(
+            message.contains("already runs"),
+            "a duplicate refusal, got {message}"
+        ),
+        other => panic!("a refusal, got {other:?}"),
+    }
+    let _ = node.job_stop(&id).await;
 }

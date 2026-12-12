@@ -6064,26 +6064,26 @@ pub(crate) fn default_options(
     }
 }
 
-/// `job_start`'s checks of `sideband` (only `ssb_demod` takes one) and `deviation_hz`
-/// (only `fm_demod` and `wfm_demod`, within 100..=75000 Hz); the deviation as `Hz`.
+/// `job_start`'s checks of `sideband` (`ssb_demod` and a program row's handler take
+/// one, every other kind takes none) and `deviation_hz` (only `fm_demod` and
+/// `wfm_demod`, within 100..=75000 Hz); the deviation as `Hz`.
 pub(crate) fn check_start_params(
     kind: &JobKind,
     deviation_hz: Option<u64>,
     sideband: Option<Sideband>,
     modes: Option<&ModeRegistry>,
 ) -> Result<Option<Hz>, OpError> {
-    // The demodulator a variant row runs takes what that demodulator takes. A
-    // program row's sideband is its handler's to take: a start that names one runs a
-    // handler of a row with no demodulator of its own (a program, frame or graph
-    // row), so `job_start` answers it once the start has resolved its handler
-    // ([`start_sideband`]) — a plan channel, whose registry this is not, keeps the
-    // refusal here, as does every kind with a demodulator of its own above.
-    let builtin = match kind {
-        JobKind::Mode(_) => modes.and_then(|m| kind.demod(m)).map(|(b, _)| b),
-        k => Some(k.name()),
+    // A kind that expands through a mode row (`Mode`, or a dedicated kind whose row is
+    // the mode's) lets the row's handler answer both: a program row's sideband is its
+    // handler's to take, and a plan channel's check (whose registry this is not) keeps
+    // the refusal here, as does every kind with a demodulator of its own.
+    let mode_row = kind.mode_id().is_some();
+    let builtin = if mode_row {
+        modes.and_then(|m| kind.demod(m)).map(|(b, _)| b)
+    } else {
+        Some(kind.name())
     };
-    let program_row = builtin.is_none() && matches!(kind, JobKind::Mode(_));
-    if sideband.is_some() && builtin != Some("ssb_demod") && !program_row {
+    if sideband.is_some() && builtin != Some("ssb_demod") && !(mode_row && builtin.is_none()) {
         return Err(other(format!(
             "sideband applies only to kind ssb_demod; pass null (kind is {})",
             kind.name()
@@ -6110,9 +6110,10 @@ pub(crate) fn check_start_params(
 /// band (the job's centre is the suppressed carrier, so the band holds both
 /// sidebands). A `sideband` named for a handler whose demodulator is not `ssb` is
 /// refused naming the handler and the mode; a band narrower than the audio needs is
-/// refused as `bandwidth_hz` out of range, naming both numbers. `job_start` asks this
-/// under the source's gate, before a sibling is started, a holder stopped or anything
-/// tuned.
+/// refused as `bandwidth_hz` out of range, naming the least it may be and suggesting
+/// the row's own band (the audio sets no top: a start wider than the row's still
+/// fits). `job_start` asks this under the source's gate, before a sibling is started,
+/// a holder stopped or anything tuned.
 pub(crate) fn start_sideband(
     kind: &JobKind,
     handler: Option<&str>,
@@ -6144,16 +6145,50 @@ pub(crate) fn start_sideband(
         };
     };
     if bandwidth_hz < 2 * audio_bandwidth_hz {
+        // The audio has no widest band of its own: a start wider than the row's own
+        // still fits (the job's band is the start's, not the row's), so the range
+        // names no top.
         return Err(OpError::OutOfRange {
             field: "bandwidth_hz".into(),
             value: bandwidth_hz as i64,
             min: (2 * audio_bandwidth_hz) as i64,
-            max: row.band.bandwidth_hz as i64,
+            max: i64::MAX,
             suggested: Some(row.band.bandwidth_hz),
             why: None,
         });
     }
     Ok(Some(sideband.unwrap_or(*own)))
+}
+
+/// The params a relaunch of `kind`'s job runs, from the graph `stored` and the
+/// handler the relaunch resolved (`handler`; the re-choice a restart or a recovery
+/// made, the record's own otherwise): a kind with a demodulator of its own keeps what
+/// the stored graph holds; a mode row's job runs what its handler's demodulator takes
+/// — an `ssb` one the stored sideband, an `nbfm` one the stored deviation, a handler
+/// whose demodulator takes neither nothing. Reading them this way (not straight from
+/// the stored graph) is what makes a relaunch that re-chooses away from `ssb`
+/// comparable with the job it lands beside: the ordinary duplicate check asks for the
+/// `duplicate` the relaunch would run, not the one it last ran.
+pub(crate) fn relaunch_start_params(
+    kind: &JobKind,
+    handler: Option<&str>,
+    stored: &Graph,
+    modes: &ModeRegistry,
+) -> (Option<u64>, Option<Sideband>) {
+    if kind.demod(modes).is_some() {
+        return kind.start_params(stored);
+    }
+    let Ok(Some(row)) = kind.mode_row(modes) else {
+        return (None, None);
+    };
+    let Ok((_, block)) = mode_handler(modes, row, handler) else {
+        return (None, None);
+    };
+    match block.as_ref().and_then(|b| b.demod.as_ref()) {
+        Some(Demod::Ssb { .. }) => (None, kind.start_params(stored).1),
+        Some(Demod::Nbfm { .. }) => (kind.start_params(stored).0, None),
+        _ => (None, None),
+    }
 }
 
 /// `job_start`'s check of `audio_policy`: only a mode whose row `row` names
@@ -8305,6 +8340,16 @@ fn plan_check_as(
     .map_err(|e| e.error)?;
     // A mode some handler can run, and the one its channels get.
     let handler = node.plain_handler(&kind, &node.modes())?;
+    // The sideband the plan's channels run, resolved as a `job_start` resolves it
+    // (the handler the plan resolved answers it), refused before anything is stopped,
+    // tuned or leased: the plan's own refusal, not one channel's.
+    let sideband = start_sideband(
+        &kind,
+        handler.as_deref(),
+        sideband,
+        plan.bandwidth_hz,
+        &node.modes(),
+    )?;
     // The plan's own deviation when the caller gave none: data on the plan, not a
     // guess from the channel width.
     let deviation_from_plan =
@@ -9317,6 +9362,22 @@ async fn set_start(
                             continue;
                         }
                     };
+                    // The sideband the member runs, resolved as `job_start` resolves
+                    // it and refused as this member's own refusal, before another
+                    // member starts, the radio tunes or any lease is taken.
+                    let sideband = match start_sideband(
+                        kind,
+                        handler.as_deref(),
+                        *sideband,
+                        bandwidth_hz.0,
+                        &modes,
+                    ) {
+                        Ok(s) => s,
+                        Err(error) => {
+                            refused.push(refuse(error));
+                            continue;
+                        }
+                    };
                     SetMemberStart::Job {
                         kind: kind.clone(),
                         tuning: Tuning {
@@ -9324,7 +9385,7 @@ async fn set_start(
                             bandwidth_hz: *bandwidth_hz,
                         },
                         deviation,
-                        sideband: *sideband,
+                        sideband,
                         params: params.clone(),
                         audio_policy: *audio_policy,
                         speech_level: set_speech_level(

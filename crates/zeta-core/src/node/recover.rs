@@ -240,7 +240,9 @@ impl Inner {
             // another handler would run its own defaults. Named or given, the job keeps
             // its handler and fails with the refusal, the options named as its own.
             return Err(match rec.options_given {
-                true => format!("{named_refusal}, and the job's options are its own"),
+                true => {
+                    format!("handler {was} is not ready ({why}), and the job's options are its own")
+                }
                 false => named_refusal,
             });
         }

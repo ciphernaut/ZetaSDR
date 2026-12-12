@@ -2,7 +2,7 @@
 //! Attached jobs launch here too, without the radio; the `scan` job is in
 //! [`super::scan`], the `identify` job's controller in [`super::identify`].
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
@@ -297,6 +297,25 @@ impl Inner {
         if let Err(e) = crate::ops::check_external_options(&mut rec.graph, &modes) {
             self.release_unless_live(&rec.id);
             return Err(NodeError::Expand(e));
+        }
+        // A record written before options (its map empty, nothing given): the resolved
+        // values the graph now carries are the job's own from this launch on, written
+        // into the record so a later relaunch keeps them — and a later default change
+        // on the row changes nothing for this job. `record_running` persists the map.
+        if rec.options.is_empty() && !rec.options_given {
+            let resolved = rec
+                .graph
+                .nodes
+                .iter()
+                .filter(|n| n.kind == "external_decode")
+                .find_map(|n| {
+                    n.params.get("options").and_then(|o| {
+                        serde_json::from_value::<BTreeMap<String, serde_json::Value>>(o.clone())
+                            .ok()
+                    })
+                })
+                .unwrap_or_default();
+            rec.options = resolved;
         }
         let id = rec.id.clone();
         // Weak: a running stage's note never keeps the node alive.

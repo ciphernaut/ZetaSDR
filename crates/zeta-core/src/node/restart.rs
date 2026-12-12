@@ -139,7 +139,15 @@ impl Node {
                         &rec.source,
                         &rec.kind,
                         rec.tuning,
-                        kind.start_params(&rec.graph),
+                        // What the relaunch will run, not what the stored graph last
+                        // ran: a re-choice to another handler takes that handler's
+                        // params, so the job it lands beside is the duplicate.
+                        crate::ops::relaunch_start_params(
+                            &kind,
+                            rec.handler.as_deref(),
+                            &rec.graph,
+                            &self.inner.modes(),
+                        ),
                         rec.handler.as_deref(),
                         &rec.options,
                     )

@@ -657,7 +657,12 @@ async fn a_restart_of_a_job_whose_options_are_its_own_refuses_without_its_handle
     );
     node.job_stop(&id).await.unwrap();
 
-    h::alt_goes_missing(&node);
+    // A row default changed on disk too, so the refusal cannot be confused with the
+    // job taking the new default: the named handler is the one that must answer.
+    h::row_gain_becomes_on(&node, dir.path(), "high");
+    // The handler's program is gone for real, as a probe finds it: the fake program
+    // moved, the rows read again, the handler refused by its own words.
+    h::alt_program_goes_missing(&node, dir.path()).await;
     match node
         .apply(Op::JobRestart {
             job: id.clone(),
@@ -668,14 +673,21 @@ async fn a_restart_of_a_job_whose_options_are_its_own_refuses_without_its_handle
         Err(OpError::Other { message }) => assert_eq!(
             message,
             format!(
-                "handler {} is unavailable: {}, and the job's options are its own",
+                "handler {} is not ready ({}), and the job's options are its own",
                 h::ALT,
-                h::ALT_MISSING
+                h::alt_probe_missing(dir.path())
             )
         ),
         other => panic!("a refusal, got {other:?}"),
     }
-    assert_eq!(record(&node, &id).state, JobState::Stopped);
+    // The job stays stopped, nothing was relaunched on the row's new default.
+    let rec = record(&node, &id);
+    assert_eq!(rec.state, JobState::Stopped, "{rec:?}");
+    assert_eq!(
+        rec.options.get("gain").and_then(|g| g.as_str()),
+        Some("mid"),
+        "{rec:?}"
+    );
     assert!(source(&node).await.holders.is_empty());
 }
 
@@ -689,6 +701,18 @@ fn sb_start(sideband: zeta_core::ops::Sideband) -> Op {
         "center_hz": 7_100_000, "bandwidth_hz": 6_000,
         "deviation_hz": null, "sideband": sideband, "elastic": false,
         "replace": [], "options": {}, "handler": h::SB_OWN
+    }))
+    .expect("a job_start op")
+}
+
+/// [`sb_start`] naming no handler: the policy chooses (the row's own now, another
+/// handler once that one is gone), so a restart of the job falls back as it re-chooses.
+fn sb_choosing_start(sideband: zeta_core::ops::Sideband) -> Op {
+    serde_json::from_value(serde_json::json!({
+        "op": "job_start", "kind": h::SB_MODE, "source": RADIO,
+        "center_hz": 7_100_000, "bandwidth_hz": 6_000,
+        "deviation_hz": null, "sideband": sideband, "elastic": false,
+        "replace": [], "options": {}
     }))
     .expect("a job_start op")
 }
@@ -739,4 +763,76 @@ async fn a_restart_runs_the_sideband_the_start_gave() {
         "{rec:?}"
     );
     let _ = node.job_stop(&id).await;
+}
+
+/// Plan 56, task 8b review: a restart whose handler re-chooses away from `ssb` does
+/// not run a second job beside an identical one. The SSB handler's program goes
+/// missing for real and the rows are read again, so the restart falls back to the
+/// NBFM handler file — and a running NBFM job of the same band is the restart's
+/// `duplicate`, refused as the ordinary check refuses it, leaving one job.
+#[tokio::test]
+async fn a_restart_falling_back_from_ssbs_handler_is_a_duplicate_of_the_nbfm_job() {
+    let dir = tempfile::tempdir().unwrap();
+    let (cfg, _modes, _handlers) = h::sideband_cfg(dir.path());
+    let radio = Radio::new(RADIO);
+    let ports: Vec<Arc<dyn Port>> = vec![radio.clone()];
+    let node = Node::open(cfg, h::stages(None), ports).await.unwrap();
+
+    // The falling-back job: no handler named, so the policy chose the row's own, on
+    // the lsb the start gave.
+    let ssb = started(&node, sb_choosing_start(zeta_core::ops::Sideband::Lsb)).await;
+    until("the ssb job runs", Duration::from_secs(10), || {
+        matches!(record(&node, &ssb).state, JobState::Running)
+    })
+    .await;
+    // The one the fallback lands beside: the NBFM handler file on the same band.
+    let nbfm = started(&node, sb_handler_start(h::NBFM)).await;
+    until("the nbfm job runs", Duration::from_secs(10), || {
+        matches!(record(&node, &nbfm).state, JobState::Running)
+    })
+    .await;
+    node.job_stop(&ssb).await.unwrap();
+    let tuned = radio.current();
+
+    // The SSB handler's program is gone for real, as a probe finds it: the restart
+    // falls back to the NBFM handler, whose job already runs.
+    h::program_goes_missing(&node, &dir.path().join("bin").join("zeta-sb-decoder")).await;
+    match node
+        .apply(Op::JobRestart {
+            job: ssb.clone(),
+            replace: vec![],
+        })
+        .await
+    {
+        Err(OpError::Duplicate { message, .. }) => assert!(
+            message.contains("already runs"),
+            "a duplicate refusal, got {message}"
+        ),
+        other => panic!("a refusal, got {other:?}"),
+    }
+    // The NBFM job is untouched and alone on the radio.
+    assert_eq!(
+        record(&node, &nbfm).state,
+        JobState::Running,
+        "the nbfm job still runs"
+    );
+    assert_eq!(
+        record(&node, &ssb).state,
+        JobState::Stopped,
+        "the restarted job stays stopped"
+    );
+    assert_eq!(radio.current(), tuned, "nothing was tuned");
+    let _ = node.job_stop(&nbfm).await;
+}
+
+/// A `job_start` of [`h::SB_MODE`] named for the handler file `handler` serves, at the
+/// fixture's band: the NBFM handler's job, the one a fallback lands beside.
+fn sb_handler_start(handler: &str) -> Op {
+    serde_json::from_value(serde_json::json!({
+        "op": "job_start", "kind": h::SB_MODE, "source": RADIO,
+        "center_hz": 7_100_000, "bandwidth_hz": 6_000,
+        "deviation_hz": null, "sideband": null, "elastic": false,
+        "replace": [], "options": {}, "handler": handler
+    }))
+    .expect("a job_start op")
 }
