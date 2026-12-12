@@ -616,41 +616,13 @@ pub async fn run_row(
         InputVia::Stdin => (None, Some(feed)),
     };
 
-    let reader: Box<dyn AsyncBufRead + Unpin + Send> = match block.output.via {
-        OutputVia::Stdout => match child.child.stdout.take() {
-            Some(s) => Box::new(BufReader::new(s)),
-            None => {
-                proc::reap(&mut child, id).await;
-                return Err(fail("stdio pipes missing".into()));
-            }
-        },
-        OutputVia::Tcp => match connect(port, &mut child.child, &cancel).await {
-            Ok(s) => Box::new(BufReader::new(s)),
-            Err(cancelled) => {
-                proc::reap(&mut child, id).await;
-                if cancelled {
-                    return Err(StageError::Cancelled);
-                }
-                // The child is gone: let the copier finish its last lines.
-                let _ = tokio::time::timeout(Duration::from_millis(500), stderr_task).await;
-                return Err(fail(format!(
-                    "{name} did not open its {} port: {}",
-                    parser_name(block.output.parser),
-                    proc::tail_text(&tail)
-                )));
-            }
-        },
-    };
-    let mut output = Output {
-        reader,
-        frames: (block.output.parser == Parser::KissFrames).then(kiss_frames::Framer::default),
-    };
     let notes = Arc::new(Notes {
         ctx: ctx.clone(),
         external: Mutex::new(serde_json::Map::new()),
     });
-    // The packet output is read once the events' output is connected; the task ends
-    // with the run (one whose input is done drains it first).
+    // The run's artefact sweep is started before its output is connected, so that
+    // every end of the run — one cancelled while connecting among them — ends it,
+    // with the files its program had written by then swept into the store.
     let sweep = match (
         &ctx.artefacts,
         block.artefacts.as_ref(),
@@ -672,6 +644,42 @@ pub async fn run_row(
         })),
         _ => None,
     };
+
+    let reader: Box<dyn AsyncBufRead + Unpin + Send> = match block.output.via {
+        OutputVia::Stdout => match child.child.stdout.take() {
+            Some(s) => Box::new(BufReader::new(s)),
+            None => {
+                proc::reap(&mut child, id).await;
+                if let Some(sweep) = &sweep {
+                    sweep.end(child_success(&mut child), false).await;
+                }
+                return Err(fail("stdio pipes missing".into()));
+            }
+        },
+        OutputVia::Tcp => match connect(port, &mut child.child, &cancel).await {
+            Ok(s) => Box::new(BufReader::new(s)),
+            Err(cancelled) => {
+                proc::reap(&mut child, id).await;
+                if let Some(sweep) = &sweep {
+                    sweep.end(child_success(&mut child), cancelled).await;
+                }
+                if cancelled {
+                    return Err(StageError::Cancelled);
+                }
+                // The child is gone: let the copier finish its last lines.
+                let _ = tokio::time::timeout(Duration::from_millis(500), stderr_task).await;
+                return Err(fail(format!(
+                    "{name} did not open its {} port: {}",
+                    parser_name(block.output.parser),
+                    proc::tail_text(&tail)
+                )));
+            }
+        },
+    };
+    let mut output = Output {
+        reader,
+        frames: (block.output.parser == Parser::KissFrames).then(kiss_frames::Framer::default),
+    };
     let mut packet_task = match &block.packets {
         None => None,
         Some(p) => {
@@ -681,6 +689,9 @@ pub async fn run_row(
                     Some(s) => PacketSource::Stdout(Box::new(s)),
                     None => {
                         proc::reap(&mut child, id).await;
+                        if let Some(sweep) = &sweep {
+                            sweep.end(child_success(&mut child), false).await;
+                        }
                         return Err(fail("stdio pipes missing".into()));
                     }
                 },
@@ -767,14 +778,33 @@ pub async fn run_row(
     drop(packet_task);
     proc::reap(&mut child, id).await;
     // The sweep takes what the program left behind, so it runs after the reaping
-    // and before the run's directory is dropped.
+    // and before the run's directory is dropped. What it takes is decided by the
+    // program's own exit status — the child has been reaped, so its status reads
+    // from it — and not by the run's own result: a "when: exit" run whose program
+    // was killed after its input closed stores nothing, and one whose program
+    // exited 0 while its input was still open stores what it left.
     if let Some(sweep) = &sweep {
         sweep
-            .end(result.is_ok(), matches!(result, Err(StageError::Cancelled)))
+            .end(
+                child_success(&mut child),
+                matches!(result, Err(StageError::Cancelled)),
+            )
             .await;
     }
     drop(run_guard);
     result
+}
+
+/// Whether `run_row`'s child exited with status 0 (a reaped child having been
+/// waited on, its status reads from it, `false` when it was killed or has not
+/// yet been waited on).
+fn child_success(child: &mut Proc) -> bool {
+    child
+        .child
+        .try_wait()
+        .ok()
+        .flatten()
+        .is_some_and(|status| status.success())
 }
 
 /// What [`pump`] needs to know to end a run.

@@ -3983,6 +3983,94 @@ mod artefacts {
         );
     }
 
+    /// `when: exit` with a program that is killed after its input closed: its
+    /// child's own exit status — killed, not 0 — decides, so nothing is stored
+    /// and the file it had written is counted as left.
+    #[tokio::test]
+    async fn when_exit_a_program_killed_after_its_input_closed_stores_nothing() {
+        let rows = [artefacts_row(
+            "fake_artefacts",
+            &["--out", "$out_dir", "--settle-ms", "400", "exitkill"],
+            json!({"patterns": ["*/*.png"], "settle_ms": 400, "when": "exit"}),
+        )];
+        let dir = tempfile::tempdir().unwrap();
+        let store = arf_store(dir.path());
+        let stage = ExternalDecodeStage::new(Arc::new(registry(&rows)))
+            .with_run_dir(dir.path().join("run"));
+        let r = start_artefacts(stage, "fake_artefacts", store.clone());
+        send_job(&r.tx, 1, 480, 48_000);
+        drop(r.tx);
+        assert!(
+            matches!(result_within(r.handle, 30).await, Ok(())),
+            "the run ended as its runner reads it"
+        );
+        assert!(
+            store.list().is_empty(),
+            "stored the file of a program that was killed"
+        );
+        assert_eq!(
+            r.context.lock().unwrap()["external"]["artefacts"]["left"],
+            1
+        );
+    }
+
+    /// `when: exit` with a program that exits 0 while its input is still open:
+    /// its own exit status decides, so the file it left is stored, the run's
+    /// own error at its unclosed input apart.
+    #[tokio::test]
+    async fn when_exit_a_program_exiting_0_with_its_input_open_stores_its_file() {
+        let rows = [artefacts_row(
+            "fake_artefacts",
+            &["--out", "$out_dir", "--settle-ms", "400", "exitopen"],
+            json!({"patterns": ["*/*.png"], "settle_ms": 400, "when": "exit"}),
+        )];
+        let dir = tempfile::tempdir().unwrap();
+        let store = arf_store(dir.path());
+        let stage = ExternalDecodeStage::new(Arc::new(registry(&rows)))
+            .with_run_dir(dir.path().join("run"));
+        let r = start_artefacts(stage, "fake_artefacts", store.clone());
+        send_job(&r.tx, 1, 480, 48_000);
+        let out = result_within(r.handle, 10).await;
+        assert!(matches!(out, Err(StageError::Failed(_))), "{out:?}");
+        until("the file is stored", || {
+            store.list().iter().any(|rec| rec.file == "a/one.png")
+        })
+        .await;
+    }
+
+    /// A run cancelled while its program has not opened its output port still
+    /// ends its sweep: the file the program had written is stored by it.
+    #[tokio::test]
+    async fn a_run_cancelled_while_connecting_still_sweeps_its_files() {
+        let mut r = artefacts_row(
+            "fake_artefacts",
+            &["--out", "$out_dir", "--settle-ms", "2000", "plain"],
+            json!({"patterns": ["*.png"], "settle_ms": 2000}),
+        );
+        r["decoder"]["output"] = json!({
+            "via": "tcp",
+            "port": "$port",
+            "parser": "json_lines"
+        });
+        let rows = [r];
+        let dir = tempfile::tempdir().unwrap();
+        let store = arf_store(dir.path());
+        let stage = ExternalDecodeStage::new(Arc::new(registry(&rows)))
+            .with_run_dir(dir.path().join("run"));
+        let r = start_artefacts(stage, "fake_artefacts", store.clone());
+        send_job(&r.tx, 1, 480, 48_000);
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        r.cancel.cancel();
+        assert!(matches!(
+            result_within(r.handle, 10).await,
+            Err(StageError::Cancelled)
+        ));
+        until("the file is stored", || {
+            store.list().iter().any(|rec| rec.file == "picture.png")
+        })
+        .await;
+    }
+
     /// How many `.png` files sit under `root`, at any depth.
     fn count_pngs(root: &Path) -> usize {
         let Ok(entries) = std::fs::read_dir(root) else {

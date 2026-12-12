@@ -19,6 +19,7 @@ does:
              reads its input to its end and exits 0
   exitkill   half of `a/one.png`, then sleeps
   exit3      `a/one.png`, then exits 3
+  exitopen   `a/one.png`, then exits 0 without reading its input
   rootlink   `picture.png` in a directory beside the output one, then the output
              directory itself replaced by a link to it
   burst      `--files N` files `00000.png` …, then sleeps
@@ -135,6 +136,12 @@ def main(argv):
         os.makedirs(f"{out}/a")
         write(f"{out}/a/one.png", b"z" * 32)
         time.sleep(60)
+        return 0
+    if mode == "exitopen":
+        # Exits 0 at once, without reading its input: its files are as whole
+        # as they will be, whatever its output's state.
+        os.makedirs(f"{out}/a")
+        write(f"{out}/a/one.png", b"z" * 64)
         return 0
     if mode == "exit3":
         os.makedirs(f"{out}/a")
