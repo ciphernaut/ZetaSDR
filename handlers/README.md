@@ -39,6 +39,10 @@ decoder.
   `<program> <version> is older than <min> (<hint>; <url>)`.
 - No version read (no answer within the timeout, a non-zero exit, nothing matched) is also
   `unavailable`: `<program>: its version could not be read (<what happened>)`.
+- `exit` (optional, 0 to 255, default 0): the exit status the probe's run ends with. Name it
+  for a program that prints its version only with its usage text and then ends non-zero:
+  `"exit": 1`. Any other status is then no version read, 0 included.
+  A value that is not a whole number from 0 to 255 breaks the file at load.
 - The startup line names the version read (`found <path> (handler <id>, version <v>)`).
   `zeta modes check` prints that line, and skips a refused handler with its reason.
 - Without the block nothing is run: the program is only looked up.

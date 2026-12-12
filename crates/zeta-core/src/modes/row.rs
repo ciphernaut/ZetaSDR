@@ -1006,8 +1006,9 @@ pub fn file_name_problem(name: &str) -> Option<&'static str> {
 /// How to ask a program its version, and the least one it must report: the probe runs it
 /// once with `args` (no shell, no input, a 2 s timeout, at most 4096 bytes of its stdout
 /// and of its stderr read) and takes the first group of `match`'s first match, stdout
-/// first, as the version; a program that does not answer, exits non-zero, matches nothing
-/// or reports less than `min` is `unavailable`.
+/// first, as the version; a program that does not answer, exits with another status than
+/// `exit` (0 unless the block names one), matches nothing or reports less than `min` is
+/// `unavailable`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 #[schemars(deny_unknown_fields, transform = require_all)]
@@ -1021,6 +1022,11 @@ pub struct VersionProbe {
     /// The least version, dotted numbers (`0.4.0`); compared number by number, a missing
     /// number read as 0.
     pub min: String,
+    /// The exit status the program ends with when run with `args` (0 to 255): 0 unless
+    /// given. For a program that prints its version only with its usage text and then
+    /// ends non-zero (`1`). Any other status, 0 included, is no version read.
+    #[serde(default)]
+    pub exit: u8,
 }
 
 /// Check a version block, its fields named under `at` (`decoder.version`, or `version`

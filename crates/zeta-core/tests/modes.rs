@@ -2002,6 +2002,7 @@ fn the_embedded_onair_handler_serves_adsb() {
             args: vec!["--version".into()],
             pattern: "^onair-rx (\\d+(?:\\.\\d+)*)".into(),
             min: "0.5.0".into(),
+            exit: 0,
         })
     );
     assert_eq!(handler_ids(&reg, "adsb_decode"), ["dump1090", "onair"]);
@@ -3516,6 +3517,59 @@ fn a_handler_whose_version_cannot_be_read_is_unavailable() {
     }
 }
 
+/// A version block may name the exit status its probe expects (`exit`, 0 unless given),
+/// for a program that prints its version only with its usage text and then ends non-zero.
+/// With `"exit": 1`, a run that ends 1 and matches is a version read. Any other status
+/// is not: 0 (the program now answers some other way) or 2. The banner is the second
+/// line it prints, so the block's `match` is not anchored at the start of the output.
+#[test]
+fn a_version_block_may_name_the_exit_status_it_expects() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut version = alt_version("0.4.0");
+    version["match"] = serde_json::json!("(?m)^alt-rx (\\d+(?:\\.\\d+)*)");
+    version["exit"] = serde_json::json!(1);
+    let program = stand_in(
+        dir.path(),
+        "alt-rx",
+        "echo 'Missing input' >&2; echo 'alt-rx 0.4.1' >&2; exit 1",
+    );
+    let (reg, line) = probed_alt(&program, Some(version.clone()));
+    let alt = reg.handler("adsb_decode", "alt").unwrap();
+    assert_eq!(alt.state, ModeState::Ready, "{alt:?}");
+    assert_eq!(alt.version.as_deref(), Some("0.4.1"));
+    let path = program.display();
+    assert_eq!(
+        line,
+        format!("zeta: handlers: {path}: found {path} (handler alt, version 0.4.1)")
+    );
+    // Under the floor it is refused by its version, as with any block.
+    let mut newer = version.clone();
+    newer["min"] = serde_json::json!("0.5");
+    let (reg, _) = probed_alt(&program, Some(newer));
+    let alt = reg.handler("adsb_decode", "alt").unwrap();
+    assert_eq!(alt.state, ModeState::Unavailable);
+    assert!(
+        alt.reason
+            .as_deref()
+            .unwrap()
+            .contains("0.4.1 is older than 0.5"),
+        "{alt:?}"
+    );
+    for (body, what) in [
+        ("echo 'alt-rx 0.4.1'; exit 0", "it exited with status 0"),
+        ("echo 'alt-rx 0.4.1'; exit 2", "it exited with status 2"),
+    ] {
+        let program = stand_in(dir.path(), "alt-rx", body);
+        let (reg, line) = probed_alt(&program, Some(version.clone()));
+        let alt = reg.handler("adsb_decode", "alt").unwrap();
+        let path = program.display();
+        let reason = format!("{path}: its version could not be read ({what}) — modes: adsb_decode");
+        assert_eq!(alt.state, ModeState::Unavailable, "{body}");
+        assert_eq!(alt.reason.as_deref(), Some(reason.as_str()), "{body}");
+        assert_eq!(line, format!("zeta: handlers: {reason}"), "{body}");
+    }
+}
+
 /// A program that never answers is stopped at the timeout: the probe returns within it
 /// (and a little), the handler unavailable, and the process the program started (which
 /// holds its pipes) is killed with it.
@@ -3723,6 +3777,62 @@ async fn an_unread_version_is_probed_again_on_reload() {
     assert_eq!(times_run(), 2);
     assert_eq!(alt().state, ModeState::Ready, "{:?}", alt());
     assert_eq!(alt().version.as_deref(), Some("0.4.1"));
+}
+
+/// A version block's `exit` is an exit status, a whole number from 0 to 255: anything
+/// else breaks its handler file at load, alone. One in range loads.
+#[test]
+fn a_version_block_exit_out_of_range_breaks_the_file_alone() {
+    let program = Path::new("/nonexistent/alt-rx");
+    let load = |exit: serde_json::Value| {
+        let mut v = alt_version("0.4.0");
+        v["exit"] = exit;
+        let good = adsb_handler_file("other", |_| {});
+        with_handler_files(&[
+            ("alt.json", &versioned_alt(program, Some(v))),
+            ("other.json", &good),
+        ])
+    };
+    for bad in [
+        serde_json::json!(256),
+        serde_json::json!(-1),
+        serde_json::json!(1.5),
+        serde_json::json!("1"),
+        serde_json::json!(null),
+    ] {
+        let reg = load(bad.clone());
+        let file = reg
+            .handler_files()
+            .iter()
+            .find(|f| f.file.ends_with("alt.json"))
+            .unwrap();
+        assert_eq!(file.state, ModeState::Broken, "{bad}");
+        assert!(file.reason.is_some(), "{bad}");
+        assert_eq!(
+            handler_ids(&reg, "adsb_decode"),
+            ["dump1090", "onair", "other"],
+            "{bad}"
+        );
+    }
+    for good in [0, 1, 255] {
+        let reg = load(serde_json::json!(good));
+        let file = reg
+            .handler_files()
+            .iter()
+            .find(|f| f.file.ends_with("alt.json"))
+            .unwrap();
+        assert_ne!(file.state, ModeState::Broken, "{good}: {:?}", file.reason);
+        assert_eq!(
+            file.handler
+                .as_ref()
+                .unwrap()
+                .version
+                .as_ref()
+                .unwrap()
+                .exit,
+            good
+        );
+    }
 }
 
 /// A version block whose `match` is not a regular expression with one group, or whose
@@ -4660,6 +4770,7 @@ fn the_embedded_multimon_handler_serves_pocsag() {
                 .into(),
             pattern: "^multimon-ng (\\d+(?:\\.\\d+)*)".into(),
             min: "1.5.0".into(),
+            exit: 0,
         })
     );
     assert_eq!(
@@ -4808,6 +4919,7 @@ fn the_embedded_ais_catcher_handler_serves_ais() {
             args: vec!["-h".into()],
             pattern: "AIS-catcher \\(build [^)]*\\) v(\\d+(?:\\.\\d+)*)".into(),
             min: "0.71".into(),
+            exit: 0,
         })
     );
     assert_eq!(

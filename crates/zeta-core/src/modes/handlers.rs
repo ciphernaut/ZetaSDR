@@ -401,8 +401,9 @@ const AT_CAP: u8 = 2;
 /// first group of `v.pattern`'s first match in its stdout, else its stderr. At most
 /// [`VERSION_READ_CAP`] bytes of each are read: a program that writes more is stopped
 /// there and only what was read is matched. `Err` says what happened: it could not be
-/// run, gave no answer within [`VERSION_TIMEOUT`] (it is then killed), exited non-zero or
-/// by a signal, printed nothing, or printed nothing the pattern matches.
+/// run, gave no answer within [`VERSION_TIMEOUT`] (it is then killed), exited with a
+/// status other than `v.exit` (0 unless the block names one) or by a signal, printed
+/// nothing, or printed nothing the pattern matches.
 pub fn probe_version(program: &Path, v: &VersionProbe) -> Result<String, String> {
     probe_version_within(program, v, VERSION_TIMEOUT)
 }
@@ -420,7 +421,7 @@ fn probe_version_within(
         let Some(status) = ran.status else {
             return Err(format!("no answer within {} s", timeout.as_secs_f64()));
         };
-        if !status.success() {
+        if status.code() != Some(i32::from(v.exit)) {
             return Err(exit_text(status));
         }
     }
