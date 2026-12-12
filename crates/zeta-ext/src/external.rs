@@ -1343,6 +1343,18 @@ impl Publisher<'_> {
         };
         // The handler's own fields, read from the line before the map keeps only the row's.
         let extra = (!self.extra.is_empty()).then(|| apply_fields(self.extra, &fields));
+        // A line naming a file under the output directory of a row that sweeps
+        // artefacts (see [`artefacts`]) goes to the sweep instead: it holds the
+        // event until the file is stored, then publishes it with the artefact's
+        // id (or `null`, and why, when the file never settles). A `file` that is
+        // not a label (an absolute path, `.` or `..`) names nothing there, so
+        // its event is published as it is. The label is read from the line as
+        // the program wrote it, before the row's own map keeps only the fields
+        // it maps — the map need not keep `file` for its line to keep its link.
+        let label = fields
+            .get("file")
+            .and_then(Value::as_str)
+            .and_then(artefacts::file_label);
         if let Some(map) = self.fields {
             fields = apply_fields(map, &fields);
             // With `missing: "null"` a field the program leaves out of its line reads
@@ -1370,16 +1382,6 @@ impl Publisher<'_> {
             fields,
         );
         zeta_core::modes::summary::mark_replay(&mut ev, self.replay);
-        // A line naming a file under the output directory of a row that sweeps
-        // artefacts (see [`artefacts`]) goes to the sweep instead: it holds the
-        // event until the file is stored, then publishes it with the artefact's
-        // id (or `null`, and why, when the file never settles). A `file` that is
-        // not a label (an absolute path, `.` or `..`) names nothing there, so
-        // its event is published as it is.
-        let label = ev
-            .get("file")
-            .and_then(Value::as_str)
-            .and_then(artefacts::file_label);
         if let (Some(sweep), Some(label)) = (&self.sweep, label) {
             sweep.line(ev, prov, label);
             return;

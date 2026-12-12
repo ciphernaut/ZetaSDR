@@ -4071,6 +4071,43 @@ mod artefacts {
         .await;
     }
 
+    /// A row whose output maps only `text` keeps its line's link to the artefact:
+    /// the label is the line's own `file`, read before the map filters the fields,
+    /// and no constant or extra field can make the link in its place.
+    #[tokio::test]
+    async fn a_line_through_a_fields_map_keeps_its_artefacts_link() {
+        let mut r = artefacts_row(
+            "fake_artefacts",
+            &["--out", "$out_dir", "--settle-ms", "400", "linefirst"],
+            json!({"patterns": ["*.png"], "settle_ms": 400}),
+        );
+        r["decoder"]["output"]["fields"] = json!({"text": "/text"});
+        r["event"]["schema"]["properties"] = json!({"text": {"type": "string"}});
+        r["event"]["summary"] = json!("{text}");
+        let rows = [r];
+        let dir = tempfile::tempdir().unwrap();
+        let store = arf_store(dir.path());
+        let stage = ExternalDecodeStage::new(Arc::new(registry(&rows)))
+            .with_run_dir(dir.path().join("run"));
+        let mut r = start_artefacts(stage, "fake_artefacts", store.clone());
+        send_job(&r.tx, 1, 480, 48_000);
+        let ev = next_event(&mut r.rx_out, 10).await.expect("an event");
+        assert_eq!(ev["text"], "written", "{ev}");
+        assert!(
+            ev.get("file").is_none(),
+            "the map keeps only the fields it names: {ev}"
+        );
+        until("the file is stored", || store.list().len() == 1).await;
+        let list = store.list();
+        assert_eq!(ev["artefact"], list[0].id, "{ev}");
+        assert!(
+            next_event(&mut r.rx_out, 1).await.is_none(),
+            "one event, the line's"
+        );
+        drop(r.tx);
+        assert!(matches!(result_within(r.handle, 10).await, Ok(())));
+    }
+
     /// How many `.png` files sit under `root`, at any depth.
     fn count_pngs(root: &Path) -> usize {
         let Ok(entries) = std::fs::read_dir(root) else {
