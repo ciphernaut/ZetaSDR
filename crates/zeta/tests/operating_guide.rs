@@ -312,6 +312,7 @@ fn artefact_ops_are_in_the_guide() {
         "CLI: `zeta artefacts list",
         "CLI: `zeta artefacts delete --artefact <id>`",
         "\"op\":\"artefacts_delete\"",
+        "GET /artefacts/<id>.<ext>",
         // The row's `decoder.artefacts` names the files the store keeps.
         "decoder.artefacts",
         // A restricted row stores no artefacts.

@@ -1,6 +1,7 @@
 //! WebSocket transport for a ZetaSDR node.
 
 pub mod addr;
+mod artefacts;
 mod ask;
 pub mod auth;
 mod captures;

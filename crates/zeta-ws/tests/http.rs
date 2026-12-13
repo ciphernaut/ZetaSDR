@@ -573,3 +573,108 @@ async fn a_restricted_capture_is_not_served() {
     assert_eq!(body["error"], unknown_body["error"]);
     ts.stop().await;
 }
+
+/// An artefact a program row stored is served with its media type and length; the
+/// bearer is required as for `/captures`; an unknown id, a wrong extension, `..`, an
+/// encoded slash and a bare name are each 404.
+#[tokio::test]
+async fn artefacts_are_served_with_the_bearer_and_404_without_a_record() {
+    use zeta_core::artefacts::NewArtefact;
+    use zeta_core::types::{Hz, JobId};
+    let dir = tempfile::tempdir().unwrap();
+    let png = dir.path().join("picture.png");
+    std::fs::write(&png, [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a]).unwrap();
+    let ts = spawn(dir.path()).await;
+    let rec = ts
+        .node
+        .artefacts()
+        .add(
+            NewArtefact {
+                job: JobId("j".into()),
+                mode: Some("arf_decode".into()),
+                handler: Some("handler".into()),
+                center_hz: Hz(144_800_000),
+                file: "picture.png".into(),
+                access: None,
+            },
+            &png,
+        )
+        .unwrap();
+    let resp = get(&ts, &format!("/artefacts/{}.png", rec.id)).await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(resp.headers()["content-type"], "image/png");
+    assert_eq!(resp.bytes().await.unwrap().len(), 8);
+    // No bearer: 401.
+    let resp = client()
+        .get(format!("{}/artefacts/{}.png", ts.url, rec.id))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+    // An unknown id, a wrong extension, `..`, an encoded slash and a bare name: 404.
+    for name in [
+        "01NOPE000000000000000000000.png".to_string(),
+        format!("{}.json", rec.id),
+        "..%2Findex.json".to_string(),
+        "..%2F..%2Fstate.png".to_string(),
+        rec.id.clone(),
+    ] {
+        let resp = get(&ts, &format!("/artefacts/{name}")).await;
+        assert_eq!(resp.status(), StatusCode::NOT_FOUND, "{name}");
+    }
+    ts.stop().await;
+}
+
+/// The UNIX epoch in nanoseconds now (a fresh record's `time_ns`).
+fn now_ns() -> u128 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos()
+}
+
+/// An artefact of a restricted row, written by hand into the index (the store refuses
+/// to add one), is answered exactly as an unknown id is.
+#[tokio::test]
+async fn a_restricted_artefact_is_not_served() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = dir.path().join("state").join("artefacts");
+    std::fs::create_dir_all(&store).unwrap();
+    let id = "01RESTRICTED0000000000000000";
+    std::fs::write(store.join(format!("{id}.png")), b"secret").unwrap();
+    std::fs::write(
+        store.join("index.json"),
+        serde_json::json!([{
+            "id": id,
+            "job": "j",
+            "mode": "pager_text",
+            "handler": null,
+            "center_hz": 0,
+            "file": "picture.png",
+            "media_type": "image/png",
+            "time_ns": now_ns(),
+            "bytes": 6,
+            "access": "restricted",
+        }])
+        .to_string(),
+    )
+    .unwrap();
+    let ts = spawn(dir.path()).await;
+    assert!(ts.node.artefacts().get(id).is_some());
+    let unknown = "01NOPE000000000000000000000";
+    let resp = get(&ts, &format!("/artefacts/{id}.png")).await;
+    assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+    let body = resp.json::<Value>().await.unwrap();
+    let resp = get(&ts, &format!("/artefacts/{unknown}.png")).await;
+    assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+    let unknown_body = resp.json::<Value>().await.unwrap();
+    assert_eq!(
+        body["message"].as_str().unwrap().replace(id, "<id>"),
+        unknown_body["message"]
+            .as_str()
+            .unwrap()
+            .replace(unknown, "<id>")
+    );
+    assert_eq!(body["error"], unknown_body["error"]);
+    ts.stop().await;
+}

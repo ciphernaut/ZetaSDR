@@ -1,0 +1,50 @@
+//! `GET /artefacts/{file}`: a stored artefact, for a remote caller.
+
+use axum::extract::{Path, State};
+use axum::http::StatusCode;
+use axum::http::header::CONTENT_TYPE;
+use axum::response::{IntoResponse, Response};
+use zeta_core::ops::OpError;
+
+use crate::http::{Shared, error_response};
+
+/// `<id>.<ext>`, the extension of the record's own `file`: the bytes the program wrote,
+/// served with the record's `media_type`. The request names an id, never a path (the
+/// store's record alone says where the bytes are), so `..`, a `/` and a name that is not
+/// a record's are each 404. An artefact of a restricted row is answered exactly as an
+/// unknown id (404, not 403), like `/captures`.
+pub(crate) async fn file(State(st): State<Shared>, Path(file): Path<String>) -> Response {
+    let not_found = || {
+        error_response(
+            StatusCode::NOT_FOUND,
+            OpError::Other {
+                message: format!("no artefact file {file}"),
+            },
+        )
+    };
+    let Some((id, ext)) = file.rsplit_once('.') else {
+        return not_found();
+    };
+    let Some(rec) = st
+        .node
+        .artefacts()
+        .get(id)
+        .filter(|r| r.access != Some(zeta_core::modes::Access::Restricted))
+    else {
+        return not_found();
+    };
+    // The name asked for is the record's own: its id, and its file's extension.
+    let own = rec
+        .file
+        .rsplit('/')
+        .next()
+        .and_then(|name| name.rsplit_once('.'))
+        .map_or("", |(_, e)| e);
+    if ext != own {
+        return not_found();
+    }
+    match tokio::fs::read(&rec.path).await {
+        Ok(bytes) => ([(CONTENT_TYPE, rec.media_type)], bytes).into_response(),
+        Err(_) => not_found(),
+    }
+}

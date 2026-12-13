@@ -233,7 +233,7 @@ fn note(op: &str) -> Option<&'static str> {
             "Deleting is the operator's decision. Through `ask` the run needs `allow.delete_captures` (`zeta ask --allow-delete`; on the page, `allow deletes on`). Else the call is refused as `not_allowed`: report that, do not retry. Never delete a capture the request did not name.",
         ),
         "artefacts_list" => Some(
-            "Each record's `file` is the program's own name for the file (`picture.png`, `MSU-MR/MSU-MR-1.png`), a label only: fetch and delete by the record's `id`. A `needs: [\"artefact\"]` start picks a handler that stores them; its events name the artefact's `id`.\n\nA file over the whole budget is refused rather than kept. The sweep hands a file to the store only once it has settled: unchanged for the row's `decoder.artefacts.settle_ms`.",
+            "Each record's `file` is the program's own name for the file (`picture.png`, `MSU-MR/MSU-MR-1.png`), a label only: fetch and delete by the record's `id`. Fetch one with the bearer at `GET /artefacts/<id>.<ext>` (its record's `media_type`). A `needs: [\"artefact\"]` start picks a handler that stores them; its events name the artefact's `id`.\n\nA file over the whole budget is refused rather than kept. The sweep hands a file to the store only once it has settled: unchanged for the row's `decoder.artefacts.settle_ms`.",
         ),
         "artefacts_delete" => Some(
             "Deleting is the operator's decision. Through `ask` the run needs `allow.delete_captures` (`zeta ask --allow-delete`; on the page, `allow deletes on`). Else the call is refused as `not_allowed`: report that, do not retry. Never delete an artefact the request did not name. On the CLI, `zeta artefacts delete --artefact <id>`.",
