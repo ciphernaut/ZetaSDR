@@ -11,7 +11,9 @@
 //! for one settle time, so a line naming the file claims it and the two make
 //! one event, and not two. A line naming a file that never appears does not
 //! wait for its run to end: past the settle time and [`PENDING_GRACE`] it
-//! publishes itself with `artefact: null` and why, while its program runs.
+//! publishes itself with `artefact: null` and why, while its program runs —
+//! except in a `when: "exit"` run, which holds its lines until its last sweep,
+//! for the file a line names is taken by that sweep and no earlier one.
 //!
 //! A symbolic link is refused wherever the sweep meets one — as a linked entry
 //! is, or as the output directory's own root, which a program can swap for a
@@ -71,7 +73,9 @@ enum To {
 /// How long a line naming a file waits past its settle time for a file that
 /// never appeared before it publishes itself with `artefact: null`: the sweep's
 /// next look catches one written just after its line, while a line naming a
-/// file no program ever writes does not hold its run's tail for it.
+/// file no program ever writes does not hold its run's tail for it. A
+/// `when: "exit"` run's lines are held until its last sweep whatever this,
+/// for nothing is taken while its program runs.
 const PENDING_GRACE: Duration = Duration::from_millis(500);
 
 /// A run's artefact sweep, started by [`run_row`](super::run_row) when the row
@@ -623,7 +627,10 @@ impl St {
     /// Publish what is due: the own events that no line claimed within one
     /// settle time, and the lines whose file never appeared within the settle
     /// and [`PENDING_GRACE`] — a line whose label was seen, however unsettled,
-    /// keeps waiting for it.
+    /// keeps waiting for it. A `when: "exit"` run's lines are held until its
+    /// last sweep, for `seen` stays empty while its program runs (nothing is
+    /// scanned, so no line would find its file there) and the plan holds a
+    /// line of the program's that names a file until that sweep.
     fn publish_due(&mut self) {
         let now = Instant::now();
         while let Some(front) = self.held.front() {
@@ -632,6 +639,9 @@ impl St {
             }
             let h = self.held.pop_front().expect("front held");
             self.cfg.bus.publish(h.frame);
+        }
+        if self.when_exit {
+            return;
         }
         let due = self.settle + PENDING_GRACE;
         let mut i = 0;

@@ -20,6 +20,10 @@ does:
   exitkill   half of `a/one.png`, then sleeps
   exit3      `a/one.png`, then exits 3
   exitopen   `a/one.png`, then exits 0 without reading its input
+  exithold   the line naming `a/one.png`, then the file, then sleeps past the
+             settle and the grace before it exits 0
+  exit3line  the line naming `a/one.png`, then the file, then sleeps past the
+             settle and the grace before it exits 3
   rootlink   `picture.png` in a directory beside the output one, then the output
              directory itself replaced by a link to it
   burst      `--files N` files `00000.png` …, then sleeps
@@ -146,6 +150,21 @@ def main(argv):
     if mode == "exit3":
         os.makedirs(f"{out}/a")
         write(f"{out}/a/one.png", b"z" * 64)
+        return 3
+    if mode == "exithold":
+        # Its line's event must wait for its exit's sweep, not publish itself
+        # with a null artefact while it runs: the sleep is past the settle and
+        # the grace, so an expiring line would.
+        os.makedirs(f"{out}/a")
+        line("a/one.png")
+        write(f"{out}/a/one.png", b"z" * 64)
+        sleep_settles(4.0, settle_ms)
+        return 0
+    if mode == "exit3line":
+        os.makedirs(f"{out}/a")
+        line("a/one.png")
+        write(f"{out}/a/one.png", b"z" * 64)
+        sleep_settles(4.0, settle_ms)
         return 3
     if mode == "rootlink":
         # A file written beside the output directory, never inside it: following

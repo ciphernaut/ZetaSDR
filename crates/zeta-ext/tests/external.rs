@@ -4038,8 +4038,67 @@ mod artefacts {
         .await;
     }
 
-    /// A run cancelled while its program has not opened its output port still
-    /// ends its sweep: the file the program had written is stored by it.
+    /// `when: exit` with a program that prints its line naming `a/one.png`,
+    /// writes the file, then runs on past the settle and the grace before it
+    /// exits 0: the line does not publish itself with a null artefact while
+    /// the program runs — it is held until the last sweep stores the file, and
+    /// the two make one event carrying the artefact's id.
+    #[tokio::test]
+    async fn when_exit_a_line_is_held_until_its_program_exits() {
+        let rows = [artefacts_row(
+            "fake_artefacts",
+            &["--out", "$out_dir", "--settle-ms", "400", "exithold"],
+            json!({"patterns": ["*/*.png"], "settle_ms": 400, "when": "exit"}),
+        )];
+        let dir = tempfile::tempdir().unwrap();
+        let store = arf_store(dir.path());
+        let stage = ExternalDecodeStage::new(Arc::new(registry(&rows)))
+            .with_run_dir(dir.path().join("run"));
+        let mut r = start_artefacts(stage, "fake_artefacts", store.clone());
+        send_job(&r.tx, 1, 480, 48_000);
+        let ev = next_event(&mut r.rx_out, 10).await.expect("an event");
+        assert_eq!(ev["file"], "a/one.png", "{ev}");
+        assert!(
+            ev["artefact"].is_string(),
+            "the line published itself with a null artefact before its exit's sweep: {ev}"
+        );
+        assert!(
+            next_event(&mut r.rx_out, 1).await.is_none(),
+            "one event, the line's, with its artefact's id: {ev}"
+        );
+        let out = result_within(r.handle, 10).await;
+        assert!(matches!(out, Err(StageError::Failed(_))), "{out:?}");
+    }
+
+    /// `when: exit` with a program that prints its line naming `a/one.png`,
+    /// writes the file, then exits 3: nothing is taken, and the line it held
+    /// is published with a null artefact and why.
+    #[tokio::test]
+    async fn when_exit_an_exit_3_publishes_its_held_line_with_a_null_artefact() {
+        let rows = [artefacts_row(
+            "fake_artefacts",
+            &["--out", "$out_dir", "--settle-ms", "400", "exit3line"],
+            json!({"patterns": ["*/*.png"], "settle_ms": 400, "when": "exit"}),
+        )];
+        let dir = tempfile::tempdir().unwrap();
+        let store = arf_store(dir.path());
+        let stage = ExternalDecodeStage::new(Arc::new(registry(&rows)))
+            .with_run_dir(dir.path().join("run"));
+        let mut r = start_artefacts(stage, "fake_artefacts", store.clone());
+        send_job(&r.tx, 1, 480, 48_000);
+        let ev = next_event(&mut r.rx_out, 10).await.expect("an event");
+        assert_eq!(ev["file"], "a/one.png", "{ev}");
+        assert!(ev["artefact"].is_null(), "{ev}");
+        assert!(ev["artefact_error"].is_string(), "{ev}");
+        assert!(
+            next_event(&mut r.rx_out, 1).await.is_none(),
+            "one event, the line's: {ev}"
+        );
+        let out = result_within(r.handle, 10).await;
+        assert!(matches!(out, Err(StageError::Failed(_))), "{out:?}");
+        assert!(store.list().is_empty());
+    }
+
     #[tokio::test]
     async fn a_run_cancelled_while_connecting_still_sweeps_its_files() {
         let mut r = artefacts_row(
