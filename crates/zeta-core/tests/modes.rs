@@ -1989,6 +1989,40 @@ fn the_onair_dvbt_entry_maps_a_status_line() {
     assert!(names.contains(&"ZETA TEST"), "{locked}");
 }
 
+/// A field built by joining several of a program's fields: the joined form
+/// `{"join": [<pointer>, ...], "sep": "<text>"}` round-trips, checks its pointers like
+/// the other forms (a list not empty, every pointer starting with `/`), and leaves the
+/// subject key to the joined text.
+#[test]
+fn a_joined_field_path_round_trips_and_checks_its_pointers() {
+    use zeta_core::modes::FieldPath;
+    let p: FieldPath =
+        serde_json::from_value(serde_json::json!({"join": ["/model", "/id"], "sep": ":"})).unwrap();
+    p.check("key").unwrap();
+    assert_eq!(p.pointers(), ["/model".to_string(), "/id".to_string()]);
+    assert_eq!(
+        serde_json::to_value(&p).unwrap(),
+        serde_json::json!({"join": ["/model", "/id"], "sep": ":"})
+    );
+    let empty: FieldPath =
+        serde_json::from_value(serde_json::json!({"join": [], "sep": ":"})).unwrap();
+    let e = empty.check("key").unwrap_err();
+    assert_eq!(
+        (e.field.as_str(), e.error.as_str()),
+        ("decoder.output.fields.key", "an empty list")
+    );
+    let bare: FieldPath =
+        serde_json::from_value(serde_json::json!({"join": ["model"], "sep": ":"})).unwrap();
+    let e = bare.check("key").unwrap_err();
+    assert_eq!(
+        (e.field.as_str(), e.error.as_str()),
+        (
+            "decoder.output.fields.key",
+            "a JSON pointer starts with \"/\""
+        )
+    );
+}
+
 /// `handlers/onair.json` ships in the node: OnAir is `adsb_decode`'s second handler,
 /// giving events and packets, ready when `onair-rx` is found and otherwise unavailable
 /// with the probe's line; never broken. The row's own handler gives packets too.

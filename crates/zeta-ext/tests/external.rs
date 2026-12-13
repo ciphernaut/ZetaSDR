@@ -2101,6 +2101,33 @@ fn apply_fields_takes_the_first_present_pointer_and_copies_values_as_they_are() 
     assert_eq!(ev["n"], 5);
 }
 
+/// The joined form of `output.fields`: each pointer's value as text (a number without a
+/// trailing `.0`), the parts joined with `sep`. A missing or null part is left out; with
+/// every part missing the field is absent, so the event has no subject.
+#[test]
+fn joined_field_paths_join_their_parts_as_text() {
+    let map = field_map(json!({"key": {"join": ["/model", "/id"], "sep": ":"}}));
+    // A numeric id of 17.0 reads 17, so one model's key is Acme-TH:17.
+    let ev = zeta_ext::apply_fields(&map, &json!({"model": "Acme-TH", "id": 17.0}));
+    assert_eq!(ev["key"], "Acme-TH:17", "{ev}");
+    // Another model sharing the id gives another key: Other-Rain:17.
+    let ev = zeta_ext::apply_fields(&map, &json!({"model": "Other-Rain", "id": 17}));
+    assert_eq!(ev["key"], "Other-Rain:17", "{ev}");
+    // A missing id gives the model alone.
+    let ev = zeta_ext::apply_fields(&map, &json!({"model": "Acme-TH"}));
+    assert_eq!(ev["key"], "Acme-TH", "{ev}");
+    // A null part is left out like a missing one.
+    let ev = zeta_ext::apply_fields(&map, &json!({"model": "Acme-TH", "id": null}));
+    assert_eq!(ev["key"], "Acme-TH", "{ev}");
+    // Both missing: the field is absent, so the event has no subject.
+    let ev = zeta_ext::apply_fields(&map, &json!({"n": 1}));
+    assert!(ev.get("key").is_none(), "{ev}");
+    // A fractional number keeps its decimals, and `sep` is any text.
+    let map = field_map(json!({"key": {"join": ["/id", "/ver"], "sep": "-"}}));
+    let ev = zeta_ext::apply_fields(&map, &json!({"id": 17.5, "ver": "b"}));
+    assert_eq!(ev["key"], "17.5-b", "{ev}");
+}
+
 #[test]
 fn a_mapped_line_without_the_listed_tag_has_no_position() {
     let reg = registry(&[mapped_row("m_xid", "dumpvdl2-xid.json", Some(vdl2_map()))]);

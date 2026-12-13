@@ -1312,11 +1312,12 @@ pub struct ProgramOutput {
     pub missing: Missing,
 }
 
-/// Where in a program's parsed line an event field is read, in one of three forms:
+/// Where in a program's parsed line an event field is read, in one of four forms:
 /// - one JSON pointer;
 /// - a list of pointers tried in order;
 /// - an object `{"pointers": [...], "trim": "."}`: the list, with the characters of `trim`
 ///   stripped from both ends of a string result.
+/// - an object `{"join": [...], "sep": ":"}`: the pointers' values as text, joined.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(untagged)]
 pub enum FieldPath {
@@ -1326,6 +1327,9 @@ pub enum FieldPath {
     First(Vec<String>),
     /// The pointers tried in order, a string result stripped of the `trim` characters.
     Trimmed(TrimmedPaths),
+    /// The pointers' values as text, joined with `sep` (a number without a trailing
+    /// `.0`): a program whose identity is split over fields, such as a model and an id.
+    Joined(JoinedPaths),
 }
 
 /// The object form of [`FieldPath`]: pointers tried in order, and the characters stripped
@@ -1338,6 +1342,17 @@ pub struct TrimmedPaths {
     pub trim: String,
 }
 
+/// The joined form of [`FieldPath`]: the pointers' values as text, joined with `sep`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(deny_unknown_fields)]
+pub struct JoinedPaths {
+    /// The pointers whose values are joined, in order.
+    pub join: Vec<String>,
+    /// The text between the joined values.
+    pub sep: String,
+}
+
 impl FieldPath {
     /// The pointer, or the pointers in the order they are tried.
     pub fn pointers(&self) -> &[String] {
@@ -1345,6 +1360,7 @@ impl FieldPath {
             FieldPath::One(p) => std::slice::from_ref(p),
             FieldPath::First(ps) => ps,
             FieldPath::Trimmed(t) => &t.pointers,
+            FieldPath::Joined(j) => &j.join,
         }
     }
 
