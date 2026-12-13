@@ -128,6 +128,7 @@ pub(crate) fn kind_name(k: StreamKind) -> &'static str {
         StreamKind::Sink => "sink",
         StreamKind::Packet => "packet",
         StreamKind::Ts => "ts",
+        StreamKind::Artefact => "artefact",
     }
 }
 
@@ -515,7 +516,11 @@ async fn read_frame<R: AsyncRead + Unpin>(r: &mut R, protocol: u32) -> Result<Fr
             let n = p.frame;
             (Shape::Video(p), n, 1)
         }
-        k @ (StreamKind::Video | StreamKind::Sink | StreamKind::Packet | StreamKind::Ts) => {
+        k @ (StreamKind::Video
+        | StreamKind::Sink
+        | StreamKind::Packet
+        | StreamKind::Ts
+        | StreamKind::Artefact) => {
             return Err(WireError::KindNotCarried(k));
         }
     };

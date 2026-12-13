@@ -21,7 +21,7 @@ fn rendering_lists_every_op_variant() {
         .clone();
     let v: Value = serde_json::from_slice(&out).unwrap();
     let variants = v["value"]["op"]["oneOf"].as_array().unwrap();
-    assert_eq!(variants.len(), 64);
+    assert_eq!(variants.len(), 66);
     let md = zeta()
         .arg("operating-guide")
         .assert()
@@ -293,6 +293,29 @@ fn packet_capture_ops_are_in_the_guide() {
         "rolls at 256 MiB",
         "downloadable while it is written",
         "packet capture does not resume: attach again",
+    ] {
+        assert!(md.contains(needle), "missing {needle}");
+    }
+}
+
+#[test]
+fn artefact_ops_are_in_the_guide() {
+    let md = zeta()
+        .arg("operating-guide")
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let md = String::from_utf8(md).unwrap();
+    for needle in [
+        "CLI: `zeta artefacts list",
+        "CLI: `zeta artefacts delete --artefact <id>`",
+        "\"op\":\"artefacts_delete\"",
+        // The row's `decoder.artefacts` names the files the store keeps.
+        "decoder.artefacts",
+        // A restricted row stores no artefacts.
+        "A restricted row stores no artefacts",
     ] {
         assert!(md.contains(needle), "missing {needle}");
     }

@@ -3649,8 +3649,8 @@ async fn an_lsb_program_row_mirrors_the_wanted_sideband() {
 
 /// external_decode's program rows may keep the files their programs write (their
 /// `decoder.artefacts`), in the `ArtefactStore` the context carries. The tests below
-/// run the fake `fake_artefacts` and read what ends up in the store, as `artefacts_list`
-/// does not exist yet (task 17).
+/// run the fake `fake_artefacts` and read what ends up in the store (`artefacts_list`
+/// reads the same records through an operation).
 mod artefacts {
     use super::*;
 

@@ -1038,12 +1038,28 @@ fn gate_covers_every_delete_taking_op() {
     assert!(gate(&json!({"op": "packets_delete", "capture": "a"}), allowed).is_none());
     assert!(gate(&json!({"op": "packets_delete", "capture": "a"}), stops).is_some());
     assert!(gate(&json!({"op": "packets_list"}), Allow::default()).is_none());
+    // An artefact is deleted under the same switch, and listed freely.
+    let refused = gate(
+        &json!({"op": "artefacts_delete", "artefact": "a"}),
+        Allow::default(),
+    )
+    .expect("refused");
+    assert_eq!(refused["error"], "not_allowed");
+    assert_eq!(refused["op"], "artefacts_delete");
+    assert!(gate(&json!({"op": "artefacts_delete", "artefact": "a"}), allowed).is_none());
+    assert!(gate(&json!({"op": "artefacts_delete", "artefact": "a"}), stops).is_some());
+    assert!(gate(&json!({"op": "artefacts_list"}), Allow::default()).is_none());
 }
 
 #[test]
 fn the_packet_capture_ops_are_tools() {
     let tools = op_tools(&zeta_core::ops::schema(), "");
-    for name in ["packets_list", "packets_delete"] {
+    for name in [
+        "packets_list",
+        "packets_delete",
+        "artefacts_list",
+        "artefacts_delete",
+    ] {
         assert!(tools.iter().any(|t| t.name == name), "{name}");
     }
 }

@@ -466,6 +466,9 @@ pub enum Command {
     /// The packet captures `packets` jobs wrote (pcapng, for Wireshark)
     #[command(subcommand)]
     Packets(PacketsCmd),
+    /// The files a program row stored (`artefacts`)
+    #[command(subcommand)]
+    Artefacts(ArtefactsCmd),
     /// The learned signatures: proposals waiting for the operator, and accepted ones
     #[command(subcommand)]
     Signature(SignatureCmd),
@@ -731,6 +734,18 @@ pub enum PacketsCmd {
         /// A packet capture id (from `packets list`)
         #[arg(long)]
         capture: String,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ArtefactsCmd {
+    /// List the stored artefacts (the files program rows wrote), oldest first
+    List,
+    /// Delete a stored artefact and its file
+    Delete {
+        /// An artefact id (from `artefacts list`)
+        #[arg(long)]
+        artefact: String,
     },
 }
 
@@ -1145,6 +1160,7 @@ pub enum NeedArg {
     Event,
     Packet,
     Audio,
+    Artefact,
 }
 
 /// `job start --option`: `name=value`, the value a number when it reads as one (a range
@@ -1181,6 +1197,7 @@ impl From<NeedArg> for StreamKind {
             NeedArg::Ts => StreamKind::Ts,
             NeedArg::Packet => StreamKind::Packet,
             NeedArg::Audio => StreamKind::Audio,
+            NeedArg::Artefact => StreamKind::Artefact,
         }
     }
 }
@@ -2191,6 +2208,7 @@ impl Command {
                         | CaptureCmd::Decode { .. }
                 )
                 | Command::Packets(PacketsCmd::Delete { .. })
+                | Command::Artefacts(ArtefactsCmd::Delete { .. })
                 | Command::Signature(
                     SignatureCmd::Propose { .. }
                         | SignatureCmd::Accept { .. }
@@ -2556,6 +2574,10 @@ impl Command {
             },
             Command::Packets(PacketsCmd::List) => Op::PacketsList {},
             Command::Packets(PacketsCmd::Delete { capture }) => Op::PacketsDelete { capture },
+            Command::Artefacts(ArtefactsCmd::List) => Op::ArtefactsList {},
+            Command::Artefacts(ArtefactsCmd::Delete { artefact }) => {
+                Op::ArtefactsDelete { artefact }
+            }
             Command::Signature(SignatureCmd::List { state }) => Op::SignatureList { state },
             Command::Signature(SignatureCmd::Show { id }) => Op::SignatureShow { id },
             Command::Signature(SignatureCmd::Propose {

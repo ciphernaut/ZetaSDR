@@ -49,14 +49,17 @@ pub fn artefact_policy(burst: BurstPolicy) -> BurstPolicy {
 
 /// One stored file: a record in the store's index.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct ArtefactRecord {
     /// A fresh ULID; the file kept is `<dir>/<id>.<ext>`, the extension of `file`.
     pub id: String,
     /// The job whose program wrote the file.
     pub job: JobId,
     /// The row the job ran (`modes_list`'s `modes`); `null` for a job of no row.
+    #[schemars(required, schema_with = "crate::types::nullable::<String>")]
     pub mode: Option<String>,
     /// The handler that ran (`modes_list`'s `handlers`); `null` for a job of no row.
+    #[schemars(required, schema_with = "crate::types::nullable::<String>")]
     pub handler: Option<String>,
     /// The radio's centre the job ran at.
     pub center_hz: Hz,
@@ -68,9 +71,10 @@ pub struct ArtefactRecord {
     /// file's extension.
     pub media_type: String,
     /// When the file was stored.
-    pub time: Timestamp,
+    pub time_ns: Timestamp,
     pub bytes: u64,
     /// The row's access.
+    #[schemars(required, schema_with = "crate::modes::nullable_enum::<Access>")]
     pub access: Option<Access>,
     #[serde(skip)]
     #[schemars(skip)]
@@ -222,7 +226,7 @@ impl ArtefactStore {
             center_hz: new.center_hz,
             file: new.file.clone(),
             media_type: media_type.clone(),
-            time: Timestamp(now_ns()),
+            time_ns: Timestamp(now_ns()),
             bytes,
             access: new.access,
             path: stored,
@@ -271,7 +275,7 @@ impl ArtefactStore {
         }
         let mut index = self.index.lock().unwrap();
         let mut order: Vec<usize> = (0..index.len()).collect();
-        order.sort_by_key(|&i| (index[i].time.0, index[i].id.clone()));
+        order.sort_by_key(|&i| (index[i].time_ns.0, index[i].id.clone()));
         let mut total: u64 = index.iter().map(|r| r.bytes).sum();
         let mut gone = vec![false; index.len()];
         for &i in &order {
@@ -284,7 +288,7 @@ impl ArtefactStore {
         let cutoff =
             now_ns().saturating_sub(u64::from(self.policy.keep_days).saturating_mul(NS_PER_DAY));
         for (i, r) in index.iter().enumerate() {
-            if r.time.0 < cutoff {
+            if r.time_ns.0 < cutoff {
                 gone[i] = true;
             }
         }
@@ -472,13 +476,13 @@ fn now_ns() -> u64 {
         .map_or(0, |d| d.as_nanos() as u64)
 }
 
-/// Set the record `id`'s `time` to `days` ago, so an expiry test can age it.
+/// Set the record `id`'s `time_ns` to `days` ago, so an expiry test can age it.
 #[cfg(test)]
 fn age(store: &ArtefactStore, id: &str, days: u64) {
     let now = now_ns();
     let mut index = store.index.lock().unwrap();
     let r = index.iter_mut().find(|r| r.id == id).unwrap();
-    r.time = Timestamp(now - days * NS_PER_DAY);
+    r.time_ns = Timestamp(now - days * NS_PER_DAY);
 }
 
 #[cfg(test)]

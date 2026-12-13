@@ -385,11 +385,12 @@ pub enum Op {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         handler: Option<String>,
         /// A mode row's kind only: the stream kinds the job must output, among `event`,
-        /// `packet` and `audio`, never a copy of `outputs` (`["packet"]` for a job to
-        /// capture); the policy passes over a handler without them, ahead of its ranking.
-        /// No handler left is `no_handler`, naming each and why it was passed over. `[]`
-        /// (or left out) for none; any other kind is refused one (`<kind> has no
-        /// handlers`).
+        /// `packet`, `audio` and `artefact`, never a copy of `outputs` (`["packet"]` for
+        /// a job to capture; `["artefact"]` for a program row that stores the files it
+        /// writes); the policy passes over a handler without them, ahead of its
+        /// ranking. No handler left is `no_handler`, naming each and why it was passed
+        /// over. `[]` (or left out) for none; any other kind is refused one (`<kind> has
+        /// no handlers`).
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         needs: Vec<StreamKind>,
         /// Options a program row's `decoder.options` declares, set for the start (each
@@ -784,6 +785,25 @@ pub enum Op {
     PacketsDelete {
         /// An id from `packets_list`.
         capture: String,
+    },
+    /// The artefacts the node's jobs stored (`artefacts/`), in the order they were
+    /// stored: the files a program row wrote under its run's output directory, kept
+    /// once they settled (the row's `decoder.artefacts`). Each record has `id`, `job`
+    /// (the decoder job that ran the program), `mode` (the row), `handler` (the
+    /// handler that ran; `null` for a job of no handler), `center_hz`, `file` (the
+    /// program's name for the file, its path under its output directory),
+    /// `media_type`, `time_ns`, `bytes` and `access`.
+    ///
+    /// Delete one with `artefacts_delete`. The store keeps its own byte budget
+    /// (`--artefacts-keep-bytes`, 1 GiB by default) and the burst store's `keep_days`;
+    /// the longest-stored records go first. A restricted row stores no artefacts: its
+    /// files stay in the run directory until it is dropped.
+    ArtefactsList {},
+    /// Delete an artefact and its file. An unknown id is `unknown`, with the ids the
+    /// store holds.
+    ArtefactsDelete {
+        /// An id from `artefacts_list`.
+        artefact: String,
     },
     /// The learned signatures (`state_dir/signatures`), newest first, narrowed to `state`:
     /// `proposed`, `accepted`, `rejected`, `superseded`, or `null` for all. Each record has
@@ -5056,6 +5076,8 @@ pub enum OpResult {
     Captures(Vec<crate::bursts::CaptureRecord>),
     /// `packets_list`: the records, newest first.
     PacketCaptures(Vec<crate::packets::PacketCaptureRecord>),
+    /// `artefacts_list`: the records, in the order they were stored.
+    Artefacts(Vec<crate::artefacts::ArtefactRecord>),
     /// `capture_show`: the record and its `.sigmf-meta` as JSON.
     Capture {
         record: crate::bursts::CaptureRecord,
@@ -5106,6 +5128,8 @@ impl Op {
             Op::CaptureUnpin { .. } => "capture_unpin",
             Op::PacketsList {} => "packets_list",
             Op::PacketsDelete { .. } => "packets_delete",
+            Op::ArtefactsList {} => "artefacts_list",
+            Op::ArtefactsDelete { .. } => "artefacts_delete",
             Op::SignatureList { .. } => "signature_list",
             Op::SignatureShow { .. } => "signature_show",
             Op::SignaturePropose { .. } => "signature_propose",
@@ -5174,6 +5198,7 @@ impl Op {
                 | Op::CaptureList { .. }
                 | Op::CaptureShow { .. }
                 | Op::PacketsList {}
+                | Op::ArtefactsList {}
                 | Op::SignatureList { .. }
                 | Op::SignatureShow { .. }
                 // The band form only: the job form writes the job's context.
@@ -5245,6 +5270,7 @@ impl OpResult {
             OpResult::Station(_) => "station",
             OpResult::Captures(_) => "captures",
             OpResult::PacketCaptures(_) => "packet_captures",
+            OpResult::Artefacts(_) => "artefacts",
             OpResult::Capture { .. } => "capture",
             OpResult::Signatures(_) => "signatures",
             OpResult::Signature(_) => "signature",
@@ -6256,12 +6282,15 @@ fn running_settings(row: &ModeRow, running: Option<&JobRecord>) -> String {
     )
 }
 
-/// The stream kinds `job_start`'s `needs` may hold: what a decoder outputs.
-const NEEDS_KINDS: [StreamKind; 4] = [
+/// The stream kinds `job_start`'s `needs` may hold: what a decoder outputs. An `artefact`
+/// job runs a program row whose `decoder.artefacts` stores the files it writes, or a
+/// handler file's entry with one.
+const NEEDS_KINDS: [StreamKind; 5] = [
     StreamKind::Event,
     StreamKind::Packet,
     StreamKind::Audio,
     StreamKind::Ts,
+    StreamKind::Artefact,
 ];
 
 /// `job_start`'s `handler`, `needs` and `options`, before anything else is looked at:
@@ -7640,6 +7669,8 @@ pub(crate) async fn apply(node: &Node, op: Op, transport: &str) -> Result<OpResu
         }
         Op::PacketsList {} => Ok(OpResult::PacketCaptures(node.packets().list())),
         Op::PacketsDelete { capture } => packets_delete(node, &capture),
+        Op::ArtefactsList {} => Ok(OpResult::Artefacts(node.artefacts().list())),
+        Op::ArtefactsDelete { artefact } => artefacts_delete(node, &artefact),
         Op::SignatureList { state } => Ok(OpResult::Signatures(node.signatures().list(state))),
         Op::SignatureShow { id } => node
             .signatures()
@@ -10547,6 +10578,31 @@ fn packets_delete(node: &Node, capture: &str) -> Result<OpResult, OpError> {
             e @ (crate::packets::PacketStoreError::Io(_)
             | crate::packets::PacketStoreError::ReadOnly),
         ) => Err(other(format!("capture {capture}: {e}"))),
+    }
+}
+
+/// `artefacts_delete`: remove the artefact and its file. An unknown id is `unknown`
+/// (`field: "artefact"`, `known` the store's ids); a store a served node owns answers
+/// `ReadOnly` for a one-shot beside it (`other`, `the artefact store is read-only`).
+fn artefacts_delete(node: &Node, artefact: &str) -> Result<OpResult, OpError> {
+    let store = node.artefacts();
+    match store.delete(artefact) {
+        Ok(_) => Ok(OpResult::Ok),
+        Err(crate::artefacts::ArtefactError::Unknown(_)) => Err(OpError::Unknown {
+            field: "artefact".into(),
+            value: artefact.into(),
+            known: store.list().into_iter().map(|r| r.id).collect(),
+        }),
+        Err(e @ crate::artefacts::ArtefactError::ReadOnly) => {
+            Err(other(format!("artefact {artefact}: {e}")))
+        }
+        Err(
+            e @ (crate::artefacts::ArtefactError::Io(_) | crate::artefacts::ArtefactError::File(_)),
+        ) => Err(other(format!("{artefact}: {e}"))),
+        Err(
+            e @ (crate::artefacts::ArtefactError::Restricted
+            | crate::artefacts::ArtefactError::Budget(_, _)),
+        ) => Err(other(e.to_string())),
     }
 }
 

@@ -1003,6 +1003,9 @@ impl ProgramBlock {
         if self.transport.is_some() {
             outputs.push(StreamKind::Ts);
         }
+        if self.artefacts.is_some() {
+            outputs.push(StreamKind::Artefact);
+        }
         outputs
     }
 

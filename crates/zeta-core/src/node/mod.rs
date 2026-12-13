@@ -2846,6 +2846,11 @@ impl Node {
         self.inner.packets.clone()
     }
 
+    /// The artefact store: the files program jobs wrote, kept once they settled.
+    pub fn artefacts(&self) -> Arc<crate::artefacts::ArtefactStore> {
+        self.inner.artefacts.clone()
+    }
+
     /// The burst store: the windows `capture` jobs wrote.
     pub fn bursts(&self) -> Arc<crate::bursts::BurstStore> {
         self.inner.bursts.clone()

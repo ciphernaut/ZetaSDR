@@ -108,7 +108,7 @@ There are two ways to run:
   - `zeta soapy find` always runs locally. `zeta modes check` and `zeta registers check` are refused (exit 1). `zeta handlers list` lists the serving node's handlers, from its `modes_list`. `--then-tail` is not supported with `--node` yet, a usage error (exit 1): start the job, then `stream list` and `stream tail` against the node.
   - `--max-streams N` (env `ZETA_MAX_STREAMS`, default 64) bounds the stream websockets the node holds open at once. Past that, a stream is refused `too many stream connections`. `zeta-mcp --node URL` offers the same operations as MCP tools, and `zeta ask "REQUEST"` lets a local model call them.
 - `zeta serve --listen PORT --llm-url URL --llm-model NAME` enables `POST /ask`; the other `--llm-*` flags of `zeta ask` apply too. Its body is `{"request": "TEXT", "max_turns": 8, "allow": {"stop_jobs": false, "replace": false, "delete_captures": false, "accept_signatures": false, "handler_policy": false}}`, with `max_turns` 1-32, default 8. The node runs the agent against itself, so every operation it applies appears on the `ops` stream.
-  - `allow` is optional, and all false by default. Without it, the agent's `job_stop` and non-empty `replace` calls are refused as `not_allowed`. So are its `capture_delete`, `packets_delete` and `capture_unpin`, its `signature_accept`, `signature_reject`, `signature_retract` and `signature_delete`, and its `handler_policy_set`.
+  - `allow` is optional, and all false by default. Without it, the agent's `job_stop` and non-empty `replace` calls are refused as `not_allowed`. So are its `capture_delete`, `packets_delete` and `artefacts_delete`, its `capture_unpin`, its `signature_accept`, `signature_reject`, `signature_retract` and `signature_delete`, and its `handler_policy_set`.
   - `page_tools` is optional, false by default. The web page sends `true`, which adds the page-only `view_set` tool. The agent answers that tool itself, and the page applies it, never the node.
   - The answer is the transcript as `zeta ask` prints it: `request`, `answer`, `calls` and `turns`. It adds `allow` as the run had it, and `turn_log`: one entry per model completion, with its reasoning, content and call count. One run goes at a time: 409 while one is in progress, and 503 when serve has no `--llm-url`. A failed run is 502, with the error and the transcript so far; 504 comes after 300 s.
 - `zeta serve --listen PORT --stt-socket PATH` enables `POST /stt?lang=CODE`, with `lang` defaulting to `en`. The env is `ZETA_STT_SOCKET`, and the default is `$XDG_RUNTIME_DIR/voiced.sock` when that file exists. The body is a 16 kHz mono `audio/wav`, at most 4 MiB. The node hands it to the speech daemon at that Unix socket, and answers `{"text": "TRANSCRIPT"}`.
@@ -132,7 +132,7 @@ While `zeta serve` runs, it owns the state directory: it holds `serve.lock` ther
 
 - jobs: `job start`, `job attach`, `job retune`, `job stop`, `jobs stop`, `plan start`, `set start`, `set stop`, `mix start`, `bits start`;
 - graphs, the station and handlers: `graph put`, `graph start`, `station set`, `station clear`, `handlers policy set`;
-- stored captures and signatures: `capture delete`, `packets delete`, `signature propose`, `signature accept`, `signature reject`;
+- stored captures and signatures: `capture delete`, `packets delete`, `artefacts delete`, `signature propose`, `signature accept`, `signature reject`;
 - sources: `source ensure`, `source pin`, `source unpin`, `source measure`, `source gain`;
 - `origin lookup` with `--job`, and `iq read`, which writes a capture into the burst store.
 
@@ -1055,6 +1055,32 @@ JSON: `{"op":"packets_delete","capture":"<id>"}`
 CLI: `zeta packets delete --capture <id>`
 
 Deleting is the operator's decision. Through `ask` the run needs `allow.delete_captures` (`zeta ask --allow-delete`; on the page, `allow deletes on`). Else the call is refused as `not_allowed`: report that, do not retry. Never delete a capture the request did not name.
+
+### artefacts_list
+
+The artefacts the node's jobs stored (`artefacts/`), in the order they were stored: the files a program row wrote under its run's output directory, kept once they settled (the row's `decoder.artefacts`). Each record has `id`, `job` (the decoder job that ran the program), `mode` (the row), `handler` (the handler that ran; `null` for a job of no handler), `center_hz`, `file` (the program's name for the file, its path under its output directory), `media_type`, `time`, `bytes` and `access`.
+
+Delete one with `artefacts_delete`. The store keeps its own byte budget (`--artefacts-keep-bytes`, 1 GiB by default) and the burst store's `keep_days`; the longest-stored records go first. A restricted row stores no artefacts: its files stay in the run directory until it is dropped.
+
+JSON: `{"op":"artefacts_list"}`
+
+CLI: `zeta artefacts list`
+
+Each record's `file` is the program's own name for the file (`picture.png`, `MSU-MR/MSU-MR-1.png`), a label only: fetch and delete by the record's `id`. A `needs: ["artefact"]` start picks a handler that stores them; its events name the artefact's `id`.
+
+A file over the whole budget is refused rather than kept. The sweep hands a file to the store only once it has settled: unchanged for the row's `decoder.artefacts.settle_ms`.
+
+### artefacts_delete
+
+Delete an artefact and its file. An unknown id is `unknown`, with the ids the store holds.
+
+- artefact: string
+
+JSON: `{"op":"artefacts_delete","artefact":"<id>"}`
+
+CLI: `zeta artefacts delete --artefact <id>`
+
+Deleting is the operator's decision. Through `ask` the run needs `allow.delete_captures` (`zeta ask --allow-delete`; on the page, `allow deletes on`). Else the call is refused as `not_allowed`: report that, do not retry. Never delete an artefact the request did not name. On the CLI, `zeta artefacts delete --artefact <id>`.
 
 ### signature_list
 
@@ -2348,7 +2374,7 @@ A graph node's `kind` names one of these. Its `params` must match the listed fie
 
 - inputs: iq, audio, video, text, event, sink, packet
 - outputs: iq, audio, video, text, event, sink, packet
-- params.kind: string (StreamKind: iq|audio|video|text|event|sink|packet|ts)
+- params.kind: string (StreamKind: iq|audio|video|text|event|sink|packet|ts|artefact)
 
 ### pocsag_decode
 
@@ -2410,7 +2436,7 @@ A graph node's `kind` names one of these. Its `params` must match the listed fie
 - inputs: 
 - outputs: audio, packet, iq, ts
 - params.job: string
-- params.kind: string (StreamKind: iq|audio|video|text|event|sink|packet|ts)
+- params.kind: string (StreamKind: iq|audio|video|text|event|sink|packet|ts|artefact)
 - params.stream: string
 
 ### transcribe
