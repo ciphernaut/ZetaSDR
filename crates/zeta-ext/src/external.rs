@@ -22,7 +22,9 @@
 //! frames resampled from the rate each frame carries to `input.rate_hz` and written as
 //! `input.format` (`cu8`, `cs8`, `cs16`, `cf32`, interleaved I/Q, little-endian) to stdin
 //! or the fifo, or for an `input.stream: audio` row the audio frames of its demod mixed
-//! to mono, resampled and written `s16` or `f32`; with `container: wav` one WAV header
+//! to mono, resampled and written `s16` or `f32`; with `input.gain` the samples are
+//! multiplied first ([`Gain`], a fixed gain or an AGC, its clips counted); with
+//! `container: wav` one WAV header
 //! ([`wav_header`]) goes first, once per run; read output lines from stdout or the TCP
 //! port (connecting with retries for [`CONNECT_TIMEOUT`]); parse each with the row's parser ([`crate::parsers`]) and
 //! publish it in the row's envelope (`protocol`, `summary`, `t_ns` the latest input
@@ -69,8 +71,8 @@ use tokio::sync::broadcast;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 use zeta_core::modes::{
-    Container, Decoder, FieldPath, InputStream, InputVia, Missing, ModeRegistry, ModeRow,
-    ModeState, OutputVia, Parser, Piece, ProgramBlock, SampleFormat, file_name_problem,
+    Container, Decoder, FieldPath, InputGain, InputStream, InputVia, Missing, ModeRegistry,
+    ModeRow, ModeState, OutputVia, Parser, Piece, ProgramBlock, SampleFormat, file_name_problem,
     program_pieces,
 };
 use zeta_core::stage::{Backend, Stage, StageContext, StageError, StageSpec};
@@ -593,6 +595,13 @@ pub async fn run_row(
     // Set by the feed before it drops its writer, so a child exiting on that EOF is
     // seen as a clean end even before the writer task's result is.
     let input_done = Arc::new(AtomicBool::new(false));
+    // The run's notes, made before the feed so the feed can note through them: the node
+    // merges a note's top-level keys only, so two notes of `external` of their own would
+    // clobber each other (see [`Notes`]).
+    let notes = Arc::new(Notes {
+        ctx: ctx.clone(),
+        external: Mutex::new(serde_json::Map::new()),
+    });
     let feed = Feed {
         id: id.to_string(),
         rate_hz: block.input.rate_hz,
@@ -607,6 +616,8 @@ pub async fn run_row(
         centre: centre.clone(),
         input_done: input_done.clone(),
         skips: skips.clone(),
+        gain: block.input.gain.as_ref().map(Gain::new),
+        notes: notes.clone(),
     };
     // A fifo is opened by both ends at once: feed it from the start, so a program that
     // opens its input before its output port never waits on us. Stdin is fed once the
@@ -616,10 +627,6 @@ pub async fn run_row(
         InputVia::Stdin => (None, Some(feed)),
     };
 
-    let notes = Arc::new(Notes {
-        ctx: ctx.clone(),
-        external: Mutex::new(serde_json::Map::new()),
-    });
     // The run's artefact sweep is started before its output is connected, so that
     // every end of the run — one cancelled while connecting among them — ends it,
     // with the files its program had written by then swept into the store.
@@ -1762,6 +1769,11 @@ struct Feed {
     input_done: Arc<AtomicBool>,
     /// What the input dropped, counted for the job's context.
     skips: Arc<InputSkips>,
+    /// `input.gain`: the gain block applied before the conversion, its clips counted;
+    /// `None` leaves the samples unchanged, byte for byte.
+    gain: Option<Gain>,
+    /// The run's notes, shared with the rest of the run (see [`Notes`]).
+    notes: Arc<Notes>,
 }
 
 /// The frames the input dropped because the program read too slowly, and when the count
@@ -1887,8 +1899,15 @@ impl Feed {
             let (out_rate, format) = (self.rate_hz, self.format);
             let bytes = match (&frame.payload, self.stream) {
                 (Payload::Iq(b), InputStream::Iq) => {
+                    // `input.gain` multiplies the samples before the conversion: a copy,
+                    // made only when the row declares one, so the samples without it
+                    // reach the conversion as they are.
+                    let gained = self
+                        .gain
+                        .as_mut()
+                        .map(|g| g.iq(&b.samples, b.sample_rate_hz.0));
                     converter(&mut conv, b.sample_rate_hz.0, out_rate, format)
-                        .map(|c| c.convert(&b.samples))
+                        .map(|c| c.convert(gained.as_deref().unwrap_or(&b.samples)))
                 }
                 (
                     Payload::Audio {
@@ -1897,8 +1916,14 @@ impl Feed {
                         samples,
                     },
                     InputStream::Audio,
-                ) => converter(&mut conv, sample_rate_hz.0, out_rate, format)
-                    .map(|c| c.convert_audio(samples, *channels)),
+                ) => {
+                    let gained = self
+                        .gain
+                        .as_mut()
+                        .map(|g| g.audio(samples, sample_rate_hz.0));
+                    converter(&mut conv, sample_rate_hz.0, out_rate, format)
+                        .map(|c| c.convert_audio(gained.as_deref().unwrap_or(samples), *channels))
+                }
                 (_, InputStream::Iq) => Err("expects iq frames".into()),
                 (_, InputStream::Audio) => Err("expects audio frames".into()),
             };
@@ -1906,6 +1931,11 @@ impl Feed {
                 Ok(b) => b,
                 Err(e) => return FeedEnd::Failed(e),
             };
+            // The note is made before the samples are written, so a program that stops
+            // reading still has its gain in its job's context.
+            if let Some(g) = self.gain.as_mut() {
+                g.note(&self.notes);
+            }
             prev_end = Some(frame.provenance.span.end_ns.0);
             self.origin.get_or_init(|| frame.provenance.span.start_ns);
             *lock(&self.last_prov) = Some(frame.provenance.clone());
@@ -2084,6 +2114,159 @@ impl Converter {
             }
         }
         out
+    }
+}
+
+/// The least an AGC's gain in force is held at, in dB (see [`Gain`]).
+const GAIN_MIN_DB: f64 = -20.0;
+
+/// The most an AGC's gain in force is held at, in dB (see [`Gain`]).
+const GAIN_MAX_DB: f64 = 80.0;
+
+/// A level under this, in dBFS, is silence: an AGC's gain is frozen where it is (see
+/// [`Gain`]), so noise is not raised to the target and the first signal after a gap is
+/// not met at the ceiling.
+const GAIN_SILENCE_DBFS: f64 = -120.0;
+
+/// A program's `input.gain` ([`InputGain`], Task 22): a gain applied to the input's
+/// samples before they are converted, IQ or audio. A fixed gain holds its dB; an AGC
+/// moves its gain as a one-pole filter in dB to hold the input's level at its target,
+/// the level read per block as the mean power of its samples in dBFS (0 dBFS a
+/// full-scale sine: a full-scale real or complex exponential reads 0), and frozen on
+/// silence. A sample whose component is over 1.0 after the gain is a clip, counted
+/// for every format alike: full scale is where the conversion clamps, and `cf32`/`f32`
+/// are written unclamped while the count still holds.
+struct Gain {
+    /// The gain in force, in dB.
+    db: f64,
+    /// The AGC's target level in dBFS; `None` for a fixed gain.
+    target_dbfs: Option<f64>,
+    attack_ms: f64,
+    release_ms: f64,
+    /// Samples with a component over 1.0 after the gain, since the run started.
+    clipped: u64,
+    /// The level of the last block, in dBFS: the input's own, before the gain.
+    level_dbfs: f64,
+    /// When the context was last noted, to hold the note to once per [`NOTE_EVERY`].
+    noted: Option<std::time::Instant>,
+}
+
+impl Gain {
+    /// The gain block of `input.gain`: a fixed one starting at its dB, an AGC at 0 dB.
+    fn new(spec: &InputGain) -> Self {
+        match spec {
+            InputGain::Fixed(f) => Self {
+                db: f.db,
+                target_dbfs: None,
+                attack_ms: 0.0,
+                release_ms: 0.0,
+                clipped: 0,
+                level_dbfs: f64::NEG_INFINITY,
+                noted: None,
+            },
+            InputGain::Agc { agc } => Self {
+                db: 0.0,
+                target_dbfs: Some(agc.target_dbfs),
+                attack_ms: agc.attack_ms,
+                release_ms: agc.release_ms,
+                clipped: 0,
+                level_dbfs: f64::NEG_INFINITY,
+                noted: None,
+            },
+        }
+    }
+
+    /// The gain as a factor the samples are multiplied by.
+    fn factor(&self) -> f32 {
+        10.0f32.powf(self.db as f32 / 20.0)
+    }
+
+    /// One IQ block gained: its level measured over the block, an AGC's gain moved,
+    /// the samples multiplied, and a sample with a component over 1.0 counted.
+    fn iq(&mut self, samples: &[Complex<f32>], rate_hz: u64) -> Vec<Complex<f32>> {
+        let power = samples
+            .iter()
+            .map(|s| {
+                let (re, im): (f64, f64) = (s.re.into(), s.im.into());
+                re * re + im * im
+            })
+            .sum::<f64>()
+            / samples.len().max(1) as f64;
+        self.track(10.0 * power.log10(), samples.len() as f64 / rate_hz as f64);
+        let f = self.factor();
+        samples
+            .iter()
+            .map(|s| {
+                let g = Complex::new(s.re * f, s.im * f);
+                if g.re.abs() > 1.0 || g.im.abs() > 1.0 {
+                    self.clipped += 1;
+                }
+                g
+            })
+            .collect()
+    }
+
+    /// One audio block gained, [`Self::iq`]'s rule: a full-scale sine reads 0 dBFS, so
+    /// the level is twice the mean power of its samples.
+    fn audio(&mut self, samples: &[f32], rate_hz: u64) -> Vec<f32> {
+        let power = 2.0 * samples.iter().map(|x| *x as f64 * *x as f64).sum::<f64>()
+            / samples.len().max(1) as f64;
+        self.track(10.0 * power.log10(), samples.len() as f64 / rate_hz as f64);
+        let f = self.factor();
+        samples
+            .iter()
+            .map(|x| {
+                let g = x * f;
+                if g.abs() > 1.0 {
+                    self.clipped += 1;
+                }
+                g
+            })
+            .collect()
+    }
+
+    /// Read a block's level and move an AGC's gain toward the level's target as a
+    /// one-pole filter over the block's span (`block_s`): `attack_ms` the time constant
+    /// when the gain must fall (the level rose), `release_ms` when it must rise, the
+    /// gain held within `GAIN_MIN_DB`..=`GAIN_MAX_DB`. On silence the gain is frozen
+    /// where it is. A fixed gain only reads.
+    fn track(&mut self, level_dbfs: f64, block_s: f64) {
+        self.level_dbfs = level_dbfs;
+        let Some(target_dbfs) = self.target_dbfs else {
+            return;
+        };
+        if level_dbfs < GAIN_SILENCE_DBFS || block_s <= 0.0 {
+            return;
+        }
+        let target = target_dbfs - level_dbfs;
+        let tau_ms = if target < self.db {
+            self.attack_ms
+        } else {
+            self.release_ms
+        };
+        let coef = if tau_ms > 0.0 {
+            1.0 - (-block_s * 1000.0 / tau_ms).exp()
+        } else {
+            1.0
+        };
+        self.db += (target - self.db) * coef;
+        self.db = self.db.clamp(GAIN_MIN_DB, GAIN_MAX_DB);
+    }
+
+    /// Note `external.gain` through the run's notes, at most once per [`NOTE_EVERY`]:
+    /// the gain in force, the samples over full scale after it, and the input's own
+    /// level (`null` on silence, which has none to name).
+    fn note(&mut self, notes: &Notes) {
+        if self.noted.is_some_and(|t| t.elapsed() < NOTE_EVERY) {
+            return;
+        }
+        self.noted = Some(std::time::Instant::now());
+        let members = serde_json::json!({
+            "db": self.db,
+            "clipped": self.clipped,
+            "level_dbfs": self.level_dbfs,
+        });
+        notes.merge("gain", members.as_object().expect("an object").clone());
     }
 }
 
@@ -2350,6 +2533,256 @@ mod tests {
         let n: usize = (0..10).map(|_| c.convert_audio(&[0.1; 480], 1).len()).sum();
         // 4 800 samples at 24 kHz are 9 600 at 48 kHz, 4 bytes each.
         assert!((n / 4).abs_diff(9_600) <= 2, "{n}");
+    }
+
+    /// A gain block of `Spec::gain`, from the JSON a row spells.
+    fn gain(spec: serde_json::Value) -> Gain {
+        Gain::new(&serde_json::from_value(spec).unwrap())
+    }
+
+    /// A fixed gain scales the samples before the conversion, and a sample with a
+    /// component over 1.0 after it is a clip, counted for `cs16` (where the conversion
+    /// clamps) and for `cf32` (which it does not): over 1.0 is over the full scale the
+    /// program was told to expect.
+    #[test]
+    fn a_fixed_gain_scales_and_clips_are_counted() {
+        let mut g = gain(serde_json::json!({"db": 20.0 * (2.0f64).log10()}));
+        let x = [Complex::new(0.3, -0.7), Complex::new(0.6, 0.3)];
+        let y = g.iq(&x, 48_000);
+        for (y, e) in y
+            .iter()
+            .zip([Complex::new(0.6, -1.4), Complex::new(1.2, 0.6)])
+        {
+            assert!((y - e).norm() < 1e-6, "{y:?}");
+        }
+        assert_eq!(g.clipped, 2);
+        // cs16: 0.6 → 19 660, -1.4 clamps to -32 768, 1.2 to 32 767, 0.6 → 19 660.
+        let v: Vec<i16> = Converter::new(48_000, 48_000, SampleFormat::Cs16)
+            .unwrap()
+            .convert(&y)
+            .chunks(2)
+            .map(|p| i16::from_le_bytes([p[0], p[1]]))
+            .collect();
+        assert_eq!(v, [19_660, -32_768, 32_767, 19_660]);
+        let mut g = gain(serde_json::json!({"db": 20.0 * (2.0f64).log10()}));
+        let y = g.iq(&x, 48_000);
+        // cf32 is written unclamped, the clips counted by the same rule.
+        let v: Vec<f32> = Converter::new(48_000, 48_000, SampleFormat::Cf32)
+            .unwrap()
+            .convert(&y)
+            .chunks(4)
+            .map(|p| f32::from_le_bytes([p[0], p[1], p[2], p[3]]))
+            .collect();
+        assert!(
+            (v[0] - 0.6).abs() < 1e-6 && (v[1] + 1.4).abs() < 1e-6,
+            "{v:?}"
+        );
+        assert!(
+            (v[2] - 1.2).abs() < 1e-6 && (v[3] - 0.6).abs() < 1e-6,
+            "{v:?}"
+        );
+        assert_eq!(g.clipped, 2);
+        // audio, s16: the mono mix gained before its conversion, f32 unclamped.
+        let mut g = gain(serde_json::json!({"db": 20.0 * (2.0f64).log10()}));
+        let y = g.audio(&[0.3, -0.7], 48_000);
+        assert!(
+            (y[0] - 0.6).abs() < 1e-6 && (y[1] + 1.4).abs() < 1e-6,
+            "{y:?}"
+        );
+        assert_eq!(g.clipped, 1);
+        let v: Vec<i16> = Converter::new(48_000, 48_000, SampleFormat::S16)
+            .unwrap()
+            .convert_audio(&y, 1)
+            .chunks(2)
+            .map(|p| i16::from_le_bytes([p[0], p[1]]))
+            .collect();
+        assert_eq!(v, [19_660, -32_768]);
+        let mut g = gain(serde_json::json!({"db": 20.0 * (2.0f64).log10()}));
+        let y = g.audio(&[0.3, -0.7], 48_000);
+        let v: Vec<f32> = Converter::new(48_000, 48_000, SampleFormat::F32)
+            .unwrap()
+            .convert_audio(&y, 1)
+            .chunks(4)
+            .map(|p| f32::from_le_bytes([p[0], p[1], p[2], p[3]]))
+            .collect();
+        assert!(
+            (v[0] - 0.6).abs() < 1e-6 && (v[1] + 1.4).abs() < 1e-6,
+            "{v:?}"
+        );
+        assert_eq!(g.clipped, 1);
+    }
+
+    /// With no gain the conversion is today's, byte for byte: a golden test per format.
+    #[test]
+    fn with_no_gain_the_conversion_is_unchanged_in_every_format() {
+        let x = [Complex::new(0.3, -0.7), Complex::new(0.6, 0.3)];
+        let v: Vec<i16> = conv(SampleFormat::Cs16, &x)
+            .chunks(2)
+            .map(|p| i16::from_le_bytes([p[0], p[1]]))
+            .collect();
+        assert_eq!(v, [9_830, -22_937, 19_660, 9_830]);
+        assert_eq!(conv(SampleFormat::Cu8, &x), [166, 38, 204, 166]);
+        let v: Vec<i8> = conv(SampleFormat::Cs8, &x)
+            .iter()
+            .map(|&b| b as i8)
+            .collect();
+        assert_eq!(v, [38, -89, 76, 38]);
+        let v: Vec<f32> = conv(SampleFormat::Cf32, &x)
+            .chunks(4)
+            .map(|p| f32::from_le_bytes([p[0], p[1], p[2], p[3]]))
+            .collect();
+        assert_eq!(v, [0.3, -0.7, 0.6, 0.3]);
+        let v: Vec<i16> = Converter::new(48_000, 48_000, SampleFormat::S16)
+            .unwrap()
+            .convert_audio(&[0.3, -0.7, 0.6, 0.3], 1)
+            .chunks(2)
+            .map(|p| i16::from_le_bytes([p[0], p[1]]))
+            .collect();
+        assert_eq!(v, [9_830, -22_937, 19_660, 9_830]);
+        let v: Vec<f32> = Converter::new(48_000, 48_000, SampleFormat::F32)
+            .unwrap()
+            .convert_audio(&[0.3, -0.7, 0.6, 0.3], 1)
+            .chunks(4)
+            .map(|p| f32::from_le_bytes([p[0], p[1], p[2], p[3]]))
+            .collect();
+        assert_eq!(v, [0.3, -0.7, 0.6, 0.3]);
+    }
+
+    /// An AGC steps its gain as a one-pole in dB: a level step up of 30 dB is within
+    /// 1 dB of the target after five attack times and not before one. A tone at -50
+    /// dBFS first, its gain settled at the +20 dB that holds it at the target; the
+    /// step to -20 dBFS asks for -10 dB, and the gain falls along the attack.
+    #[test]
+    fn an_agc_steps_its_gain_down_30_db_after_five_attack_times() {
+        let mut g = gain(serde_json::json!({
+            "agc": {"target_dbfs": -30.0, "attack_ms": 500.0, "release_ms": 5000.0}
+        }));
+        let quiet = || vec![Complex::new(10.0f64.powf(-2.5) as f32, 0.0); 100];
+        for _ in 0..500 {
+            g.iq(&quiet(), 1_000);
+        }
+        assert!((g.db - 20.0).abs() < 0.1, "settled: {}", g.db);
+        let loud = || vec![Complex::new(0.1, 0.0); 100];
+        for _ in 0..5 {
+            g.iq(&loud(), 1_000);
+        }
+        assert!((g.db + 10.0).abs() > 1.0, "not yet within 1 dB: {}", g.db);
+        for _ in 0..20 {
+            g.iq(&loud(), 1_000);
+        }
+        assert!(
+            (g.db + 10.0).abs() <= 1.0,
+            "within 1 dB after five attack times: {}",
+            g.db
+        );
+        assert_eq!(g.clipped, 0);
+    }
+
+    /// A level step down of 30 dB is within 1 dB of the target after five release
+    /// times and not before one: the release path, not the attack.
+    #[test]
+    fn an_agc_steps_its_gain_up_30_db_after_five_release_times() {
+        let mut g = gain(serde_json::json!({
+            "agc": {"target_dbfs": -30.0, "attack_ms": 5000.0, "release_ms": 500.0}
+        }));
+        let loud = || vec![Complex::new(0.1, 0.0); 100];
+        for _ in 0..500 {
+            g.iq(&loud(), 1_000);
+        }
+        assert!((g.db + 10.0).abs() < 0.1, "settled: {}", g.db);
+        let quiet = || vec![Complex::new(10.0f64.powf(-2.5) as f32, 0.0); 100];
+        for _ in 0..5 {
+            g.iq(&quiet(), 1_000);
+        }
+        assert!((g.db - 20.0).abs() > 1.0, "not yet within 1 dB: {}", g.db);
+        for _ in 0..20 {
+            g.iq(&quiet(), 1_000);
+        }
+        assert!(
+            (g.db - 20.0).abs() <= 1.0,
+            "within 1 dB after five release times: {}",
+            g.db
+        );
+        assert_eq!(g.clipped, 0);
+    }
+
+    /// Ten release times of silence leave the gain where it was, within 0.1 dB: noise
+    /// is not raised to the target, and the first signal after a gap is not met at the
+    /// ceiling.
+    #[test]
+    fn silence_leaves_an_agcs_gain_where_it_was() {
+        let mut g = gain(serde_json::json!({
+            "agc": {"target_dbfs": -30.0, "attack_ms": 500.0, "release_ms": 500.0}
+        }));
+        let tone = || vec![Complex::new(1e-3, 0.0); 100];
+        for _ in 0..25 {
+            g.iq(&tone(), 1_000);
+        }
+        let before = g.db;
+        assert!((before - 30.0).abs() <= 1.0, "{before}");
+        // Silence: 50 blocks, ten release times.
+        for _ in 0..50 {
+            g.iq(&[Complex::new(0.0, 0.0); 100], 1_000);
+        }
+        assert!((g.db - before).abs() <= 0.1, "{}", g.db);
+        assert_eq!(g.clipped, 0);
+    }
+
+    /// The bounds hold: a tone at +10 dBFS drives the gain to -20 dB (not the -40 its
+    /// level asks), and a tone at -150 dBFS — silence — leaves it within the bounds, not
+    /// run to the +80 its level would ask.
+    #[test]
+    fn an_agcs_gain_is_held_within_its_bounds() {
+        let mut g = gain(serde_json::json!({
+            "agc": {"target_dbfs": -30.0, "attack_ms": 500.0, "release_ms": 500.0}
+        }));
+        let loud = || vec![Complex::new(10.0f32.sqrt(), 0.0); 100];
+        for _ in 0..25 {
+            g.iq(&loud(), 1_000);
+        }
+        assert!((g.db + 20.0).abs() <= 0.1, "{}", g.db);
+        let mut g = gain(serde_json::json!({
+            "agc": {"target_dbfs": -30.0, "attack_ms": 500.0, "release_ms": 500.0}
+        }));
+        let quiet = || vec![Complex::new(10.0f64.powf(-7.5) as f32, 0.0); 100];
+        for _ in 0..50 {
+            g.iq(&quiet(), 1_000);
+        }
+        assert!((-20.0..=80.0).contains(&g.db), "{}", g.db);
+        assert!(g.db < 79.0, "run to the ceiling: {}", g.db);
+    }
+
+    /// The gain's context note comes at most once a second, with the whole `external`
+    /// object each time (the node merges a note's top-level keys only).
+    #[test]
+    fn the_gains_context_note_is_merged_at_most_once_a_second() {
+        let captured = Arc::new(Mutex::new(Vec::<Value>::new()));
+        let n = captured.clone();
+        let ctx = StageContext::new(SourceId("s".into()))
+            .with_note(Arc::new(move |v: Value| n.lock().unwrap().push(v)));
+        let notes = Arc::new(Notes {
+            ctx,
+            external: Mutex::new(serde_json::Map::new()),
+        });
+        let mut g = gain(serde_json::json!({"db": 6.0}));
+        g.iq(&[Complex::new(0.5, -0.5); 480], 48_000);
+        g.note(&notes);
+        g.iq(&[Complex::new(0.6, -0.5); 480], 48_000);
+        g.note(&notes);
+        let noted = captured.lock().unwrap().clone();
+        assert_eq!(noted.len(), 1, "the second note held back: {noted:?}");
+        assert_eq!(noted[0]["external"]["gain"]["db"], 6.0);
+        assert_eq!(noted[0]["external"]["gain"]["clipped"], 0);
+        assert_eq!(
+            noted[0]["external"]["gain"]["level_dbfs"],
+            10.0 * 0.5f64.log10()
+        );
+        // Once the second is up, the next note carries both blocks' clips.
+        g.noted = Some(std::time::Instant::now() - NOTE_EVERY);
+        g.note(&notes);
+        let noted = captured.lock().unwrap().clone();
+        assert_eq!(noted.len(), 2, "{noted:?}");
+        assert_eq!(noted[1]["external"]["gain"]["clipped"], 480, "{noted:?}");
     }
 
     #[test]

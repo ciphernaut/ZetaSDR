@@ -608,6 +608,92 @@ async fn cu8_input_is_converted() {
     assert!(matches!(result_within(r.handle, 10).await, Ok(())));
 }
 
+/// `input.gain`: a fixed gain scales the samples before the conversion, whatever the
+/// format: full scale is where the conversion clamps, and a component over it after the
+/// gain is a clip, counted for the job's context. `{head}` prints the first eight input
+/// bytes, so the scaled samples reach the program.
+#[tokio::test]
+async fn a_rows_input_gain_scales_its_programs_samples() {
+    let mut r = json_row("fake_gain", "cs16", "stdin", &[]);
+    // ×2: (0.3, -0.7) and (0.6, 0.3) both have a component over 1 after the gain.
+    r["decoder"]["input"]["gain"] = json!({"db": 20.0 * (2.0f64).log10()});
+    let reg = registry(&[r]);
+    let stage = ExternalDecodeStage::new(Arc::new(reg)).with_env([
+        ("FAKE_LINES", r#"{"text":"{head}","n":1}"#),
+        ("FAKE_AFTER_BYTES", "1"),
+    ]);
+    let mut r = start(stage, "fake_gain");
+    r.tx.send(iq_frame(
+        &[Complex::new(0.3, -0.7), Complex::new(0.6, 0.3)],
+        48_000,
+    ))
+    .unwrap();
+    let v = next_event(&mut r.rx_out, 10).await.expect("an event");
+    // cs16 little-endian: 0.6 → 19 660 (0x4ccc), -1.4 clamps to -32 768, 1.2 clamps
+    // to 32 767.
+    assert_eq!(v["text"], "cc4c0080ff7fcc4c", "{v}");
+    // The job's context gains `external.gain`: the gain in force, the samples over full
+    // scale after it, and the input's own level (before the gain).
+    let expected_level = ([
+        Complex::<f32>::new(0.3, -0.7),
+        Complex::<f32>::new(0.6, 0.3),
+    ])
+    .iter()
+    .map(|s| s.re as f64 * s.re as f64 + s.im as f64 * s.im as f64)
+    .sum::<f64>();
+    let expected_level = 10.0 * (expected_level / 2.0).log10();
+    until("the gain noted", || {
+        r.context
+            .lock()
+            .unwrap()
+            .get("external")
+            .is_some_and(|e| e.get("gain").is_some())
+    })
+    .await;
+    let cx = r.context.lock().unwrap().clone();
+    let g = &cx["external"]["gain"];
+    assert_eq!(g["db"], 20.0 * (2.0f64).log10(), "{cx}");
+    assert_eq!(g["clipped"], 2, "{cx}");
+    assert_eq!(g["level_dbfs"], expected_level, "{cx}");
+    drop(r.tx);
+    assert!(matches!(result_within(r.handle, 10).await, Ok(())));
+}
+
+/// `input.gain`: an AGC holds the input's level at its target, its gain noted beside the
+/// level it measures.
+#[tokio::test]
+async fn a_rows_input_agc_holds_its_level_at_the_target() {
+    let mut r = json_row("fake_agc", "cs16", "stdin", &[]);
+    r["decoder"]["input"]["gain"] =
+        json!({"agc": {"target_dbfs": -20.0, "attack_ms": 1.0, "release_ms": 1.0}});
+    let reg = registry(&[r]);
+    let stage = ExternalDecodeStage::new(Arc::new(reg)).with_env([
+        ("FAKE_LINES", r#"{"text":"up","n":1}"#),
+        ("FAKE_AFTER_BYTES", "1"),
+    ]);
+    let mut r = start(stage, "fake_agc");
+    // The tone sits at -3.01 dBFS, so the gain that holds it at -20 dBFS is -16.99 dB.
+    send(&r.tx, 2, 480, 48_000);
+    assert!(next_event(&mut r.rx_out, 10).await.is_some(), "an event");
+    until("the agc's gain noted", || {
+        r.context
+            .lock()
+            .unwrap()
+            .get("external")
+            .is_some_and(|e| e.get("gain").is_some())
+    })
+    .await;
+    let cx = r.context.lock().unwrap().clone();
+    let g = &cx["external"]["gain"];
+    // The tone is `tone()`'s (0.5, -0.5): its level is -3.01 dBFS, the gain that holds it
+    // at -20 dBFS -16.99 dB (the attack is 1 ms, one tenth of a block).
+    assert!((g["db"].as_f64().unwrap() + 17.0).abs() < 0.5, "{cx}");
+    assert_eq!(g["clipped"], 0, "{cx}");
+    assert_eq!(g["level_dbfs"], 10.0 * 0.5f64.log10(), "{cx}");
+    drop(r.tx);
+    assert!(matches!(result_within(r.handle, 10).await, Ok(())));
+}
+
 /// `via: fifo`: the input goes to a named pipe the program is given as `$fifo`, in a
 /// directory of the run's own under the stage's run directory (made when missing),
 /// removed when the run ends.

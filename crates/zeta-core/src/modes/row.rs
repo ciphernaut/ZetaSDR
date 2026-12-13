@@ -1172,7 +1172,7 @@ pub const DEMOD_SSB_MAX_AUDIO_BANDWIDTH_HZ: u64 = 6_000;
 /// What the program reads.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-#[schemars(deny_unknown_fields, transform = require_all)]
+#[schemars(deny_unknown_fields, transform = require_all_but_gain)]
 pub struct ProgramInput {
     pub stream: InputStream,
     pub format: SampleFormat,
@@ -1182,6 +1182,11 @@ pub struct ProgramInput {
     /// `raw` samples (the default), or `wav`: a header first (PCM formats only).
     #[serde(default)]
     pub container: Container,
+    /// The gain applied to the samples before the conversion (`input.gain`): a fixed
+    /// one in dB, or an AGC holding the level at `target_dbfs` within -20 to +80 dB;
+    /// `null` for none, the samples unchanged byte for byte.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gain: Option<InputGain>,
 }
 
 /// How the samples are framed on the program's input.
@@ -1194,6 +1199,49 @@ pub enum Container {
     Raw,
     /// A WAV header, then the samples.
     Wav,
+}
+
+/// A program's `input.gain`, in one of two forms checked by deserialization: a fixed
+/// gain (`{"db": N}`, see [`GainDb`]), or an AGC (`{"agc": {...}}`, see [`InputAgc`]).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum InputGain {
+    /// A fixed gain in decibels.
+    Fixed(GainDb),
+    /// An automatic gain control.
+    Agc {
+        /// The control's parameters.
+        agc: InputAgc,
+    },
+}
+
+impl Eq for InputGain {}
+
+/// The `{"db": N}` form of [`InputGain`]: a fixed gain, applied to the samples before
+/// the conversion.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(deny_unknown_fields)]
+pub struct GainDb {
+    /// The gain in decibels.
+    pub db: f64,
+}
+
+/// The `{"agc": {...}}` form of [`InputGain`]: the gain moves as a one-pole filter to
+/// hold the input's level at `target_dbfs`, `attack_ms` its time constant when the
+/// gain must fall (the level rose), `release_ms` when it must rise. On silence (a
+/// level under -120 dBFS) the gain is frozen where it is: noise is not raised to the
+/// target, and the first signal after a gap is not met at the ceiling.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(deny_unknown_fields)]
+pub struct InputAgc {
+    /// The level held, in dBFS.
+    pub target_dbfs: f64,
+    /// The gain's time constant in ms when the gain must fall (63% of a step).
+    pub attack_ms: f64,
+    /// The time constant in ms when the gain must rise.
+    pub release_ms: f64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -1477,6 +1525,17 @@ pub(crate) fn require_all_but_options(schema: &mut schemars::Schema) {
         return;
     };
     required.retain(|r| r != "options");
+}
+
+/// [`require_all`] but for a program's input, whose `gain` the node reports only
+/// when the row declares one: every other field always is, `gain` is left out
+/// when absent (the wire form of `#[serde(skip_serializing_if = "Option::is_none")]`).
+pub(crate) fn require_all_but_gain(schema: &mut schemars::Schema) {
+    require_all(schema);
+    let Some(required) = schema.get_mut("required").and_then(|r| r.as_array_mut()) else {
+        return;
+    };
+    required.retain(|r| r != "gain");
 }
 
 /// Schema of `ModeRow.test`: an object (`kind`, the signal's parameters, `expect`,
