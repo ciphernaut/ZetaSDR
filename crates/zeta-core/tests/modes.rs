@@ -4833,6 +4833,11 @@ fn a_program_block_may_ask_its_program_to_finish() {
         d["finish"] = serde_json::json!({"signal": "int", "grace_ms": 1000});
     })
     .unwrap();
+    // The grace's upper bound, taken.
+    adsb_program(|d| {
+        d["finish"] = serde_json::json!({"signal": "int", "grace_ms": 600000});
+    })
+    .unwrap();
 
     // The signal is one of the two named.
     let e = adsb_program(|d| {

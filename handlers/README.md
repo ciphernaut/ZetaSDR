@@ -133,6 +133,17 @@ a program row's own `decoder.demod`:
   The readback reports the sideband the job runs.
 
 
+### An entry's `finish`
+
+- `finish` names the signal that asks the program to finish its work: `"term"` or `"int"`. The
+  node sends it when the entry's input ends. The program then has `grace_ms` (1000 to 600 000)
+  to end by itself, and the node kills it at that deadline.
+- The program must install its handler for the signal as its first act. The input's end can
+  arrive while the program is still starting. A signal that lands before the handler is
+  installed ends the program at once.
+- The signal goes to the program's process group, so it reaches the program's children too.
+- A stop gives the program at most 2 s to finish, inside the node's stop bound.
+
 ### The `kiss_frames` parser
 
 `output.parser` is `kiss_frames` for a program that serves binary KISS frames on a TCP port, as
