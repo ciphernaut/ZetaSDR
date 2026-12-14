@@ -45,8 +45,8 @@ Fonts of the page themes
 External programs
   ZetaSDR runs the programs below as separate processes when the operator has
   installed them; it neither distributes nor links them. Each is its authors'
-  work under its own licence (GPL or LGPL), and a missing one only makes the
-  rows that need it unavailable.
+  work under its own licence, and a missing one only makes the rows that
+  need it unavailable.
 
   OnAir, through onair-rx
              An alternative handler for many of the modes (ADS-B, ACARS, HFDL,
