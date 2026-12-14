@@ -5699,6 +5699,47 @@ mod status {
         );
     }
 
+    /// A poll that fails one way and then another leaves both kinds noted: a timeout
+    /// followed by a 500 keeps the timeout's note beside the 500's, each noted once.
+    #[tokio::test]
+    async fn failures_of_different_kinds_add_up() {
+        let rows = [status_row(
+            "fake_status",
+            &["hold", "http500", "hold"],
+            meteor_fields(),
+            json!(["lock"]),
+            meteor_schema(),
+            "{lock}",
+        )];
+        let r = start_status(&rows);
+        send(&r.tx, 1, 480, 48_000);
+        until("the 500 is noted", || {
+            status_context(&r)["failed"]["http_500"] == json!(true)
+        })
+        .await;
+        let cx = status_context(&r);
+        r.cancel.cancel();
+        assert!(matches!(
+            result_within(r.handle, 10).await,
+            Err(StageError::Cancelled)
+        ));
+        assert_eq!(
+            cx["failed"],
+            json!({"http_500": true, "timeout": true}),
+            "both kinds stay noted"
+        );
+        // One note per kind, however many polls failed.
+        let notes = r.notes.lock().unwrap().clone();
+        assert_eq!(
+            notes
+                .iter()
+                .filter(|n| !n["external"]["status"]["failed"].is_null())
+                .count(),
+            2,
+            "each kind noted once: {notes:?}"
+        );
+    }
+
     /// A server that never binds leaves the job running.
     #[tokio::test]
     async fn a_server_that_never_binds_leaves_the_job_running() {

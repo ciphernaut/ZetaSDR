@@ -91,7 +91,15 @@ impl StatusPoller {
                 _ = exited.cancelled() => break,
                 _ = tick.tick() => {}
             }
-            let mut response = match client.get(&url).send().await {
+            // A poll already in flight when the run is cancelled, or the program
+            // exits, is dropped where it stands: neither the run's own ending
+            // nor the program's going is a failure of the program's status.
+            let mut response = match tokio::select! {
+                biased;
+                _ = cancel.cancelled() => break,
+                _ = exited.cancelled() => break,
+                r = client.get(&url).send() => r,
+            } {
                 Ok(r) => r,
                 Err(e) => {
                     self.note_failure(&e, &mut noted);
@@ -110,7 +118,12 @@ impl StatusPoller {
             let mut body = Vec::new();
             let mut read = false;
             while body.len() <= BODY_MAX {
-                let chunk = match response.chunk().await {
+                let chunk = match tokio::select! {
+                    biased;
+                    _ = cancel.cancelled() => break,
+                    _ = exited.cancelled() => break,
+                    c = response.chunk() => c,
+                } {
                     Ok(Some(c)) => c,
                     Ok(None) => {
                         read = true;
@@ -217,10 +230,15 @@ impl StatusPoller {
             return;
         }
         noted.push(kind.clone());
-        let mut inner = serde_json::Map::new();
-        inner.insert(kind, Value::Bool(true));
+        // Failure kinds add up: the note carries every kind the poll has met,
+        // not the latest alone, so a run that fails one way and then another
+        // keeps both notes.
+        let failed: serde_json::Map<String, Value> = noted
+            .iter()
+            .map(|k| (k.clone(), Value::Bool(true)))
+            .collect();
         let mut members = serde_json::Map::new();
-        members.insert("failed".into(), Value::Object(inner));
+        members.insert("failed".into(), Value::Object(failed));
         self.notes.merge("status", members);
     }
 }
