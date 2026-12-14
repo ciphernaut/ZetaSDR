@@ -2075,10 +2075,9 @@ async fn the_option_check_example_starts_with_its_mark() {
     if std::env::var_os(OPTION_CHECK_WITH).is_none()
         && std::env::var_os(OPTION_CHECK_WITHOUT).is_none()
     {
-        let path = std::env::join_paths(
-            std::iter::once(option_check_dir())
-                .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())),
-        )
+        let path = std::env::join_paths(std::iter::once(option_check_dir()).chain(
+            std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()),
+        ))
         .unwrap();
         for (marker, path) in [
             (OPTION_CHECK_WITH, Some(path)),
@@ -2111,9 +2110,9 @@ async fn the_option_check_example_starts_with_its_mark() {
     let handle = zeta_ext::ModesHandle::default();
     let mut stages = StageRegistry::new();
     zeta_dsp::register_all(&mut stages);
-    stages.register(Arc::new(
-        zeta_ext::ExternalDecodeStage::deferred(handle.clone()),
-    ));
+    stages.register(Arc::new(zeta_ext::ExternalDecodeStage::deferred(
+        handle.clone(),
+    )));
     let cfg = NodeConfig {
         modes_dir: Some(option_check_dir()),
         ..cfg(tmp.path())
