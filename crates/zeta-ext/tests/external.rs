@@ -5815,4 +5815,68 @@ mod status {
             Err(StageError::Cancelled)
         ));
     }
+
+    /// A body read error must discard the response: no partial bytes are parsed, and
+    /// the failure kind is noted. The server here advertises a longer Content-Length
+    /// than it sends: the whole JSON object arrives, then the connection closes before
+    /// the message completes.
+    #[tokio::test]
+    async fn a_body_read_error_discards_the_response() {
+        let rows = [status_row(
+            "fake_status",
+            &["overlong"],
+            meteor_fields(),
+            json!(["lock"]),
+            meteor_schema(),
+            "{lock}",
+        )];
+        let mut r = start_status(&rows);
+        send(&r.tx, 1, 480, 48_000);
+        until("the read error is noted", || {
+            status_context(&r)["failed"]["error"] == json!(true)
+        })
+        .await;
+        // The complete object that arrived before the error is not parsed: no event,
+        // no fields in the context.
+        assert!(
+            next_event(&mut r.rx_out, 1).await.is_none(),
+            "a body read error is not a poll"
+        );
+        assert!(status_context(&r).get("lock").is_none(), "no fields");
+        r.cancel.cancel();
+        assert!(matches!(
+            result_within(r.handle, 10).await,
+            Err(StageError::Cancelled)
+        ));
+    }
+
+    /// A chunked response missing its final chunk is a body read error: the response
+    /// is discarded, the failure kind noted, and no partial body parsed.
+    #[tokio::test]
+    async fn a_chunked_response_missing_its_final_chunk_is_discarded() {
+        let rows = [status_row(
+            "fake_status",
+            &["unchunked"],
+            meteor_fields(),
+            json!(["lock"]),
+            meteor_schema(),
+            "{lock}",
+        )];
+        let mut r = start_status(&rows);
+        send(&r.tx, 1, 480, 48_000);
+        until("the read error is noted", || {
+            status_context(&r)["failed"]["error"] == json!(true)
+        })
+        .await;
+        assert!(
+            next_event(&mut r.rx_out, 1).await.is_none(),
+            "a body read error is not a poll"
+        );
+        assert!(status_context(&r).get("lock").is_none(), "no fields");
+        r.cancel.cancel();
+        assert!(matches!(
+            result_within(r.handle, 10).await,
+            Err(StageError::Cancelled)
+        ));
+    }
 }

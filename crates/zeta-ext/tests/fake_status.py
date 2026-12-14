@@ -29,6 +29,7 @@ import json
 import os
 import sys
 import threading
+import time
 
 DATA = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "status")
 
@@ -108,6 +109,37 @@ def serve(bind, order):
                 self.send_header("Content-Length", str(len(BIG)))
                 self.end_headers()
                 self.wfile.write(BIG)
+                return
+            if m == "overlong":
+                # The whole body arrives (a complete JSON object), but the
+                # Content-Length names more than is sent and the connection
+                # then closes: a body read error, not a failed parse. The
+                # pauses let the poll take each piece as it is sent, so the
+                # body has been read before the close is seen.
+                with open(os.path.join(DATA, BODIES["no-lock"]), "rb") as h:
+                    body = h.read()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Content-Length", str(len(body) + 1024))
+                self.end_headers()
+                time.sleep(0.3)
+                self.wfile.write(body)
+                time.sleep(0.3)
+                self.close_connection = True
+                return
+            if m == "unchunked":
+                # A chunked response that never sends its final chunk: the
+                # body arrives whole, then the connection closes mid-message.
+                with open(os.path.join(DATA, BODIES["locked"]), "rb") as h:
+                    body = h.read()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Transfer-Encoding", "chunked")
+                self.end_headers()
+                time.sleep(0.3)
+                self.wfile.write(b"%x\r\n" % len(body) + body + b"\r\n")
+                time.sleep(0.3)
+                self.close_connection = True
                 return
             with open(os.path.join(DATA, BODIES[m]), "rb") as h:
                 body = h.read()

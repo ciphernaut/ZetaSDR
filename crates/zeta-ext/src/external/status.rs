@@ -10,10 +10,11 @@
 //! `lock: false`).
 //!
 //! Every poll failure — a refused connection (the program never bound its port, or
-//! exited), a timeout, a body that is not a JSON object, a body over the cap and a
-//! non-200 answer — is noted once per kind under `external.status.failed` and retried
-//! at the next interval; it never fails the job. A response in which no declared field
-//! resolves is noted once (`external.status.unmatched`) and polling goes on: a program
+//! exited), a timeout, a body cut short by a read error, a body that is not a JSON
+//! object, a body over the cap and a non-200 answer — is noted once per kind under
+//! `external.status.failed` and retried at the next interval; it never fails the job.
+//! A response in which no declared field resolves is noted once
+//! (`external.status.unmatched`) and polling goes on: a program
 //! may fail to bind its port and say nothing, or a later version may have renamed its
 //! modules, and the note is the only sign of either. The poll cannot tell a stale
 //! value from a steady one, so nothing is inferred from a value that stays the same.
@@ -97,27 +98,33 @@ impl StatusPoller {
                 self.note_kind(format!("http_{}", response.status().as_u16()), &mut noted);
                 continue;
             }
-            // The body is capped: the rest is cut off, with the whole response still
-            // bounded by the client's own timeout.
+            // The body is capped: the remaining budget is checked before each chunk
+            // is appended, and the rest is cut off, with the whole response still
+            // bounded by the client's own timeout. A chunk that will not fit, and a
+            // chunk that cannot be read, both discard the response: whatever bytes
+            // arrived are not parsed as a body, only the failure kind is noted.
             let mut body = Vec::new();
-            let mut cut = false;
+            let mut read = false;
             while body.len() <= BODY_MAX {
-                match response.chunk().await {
-                    Ok(Some(c)) => body.extend_from_slice(&c),
-                    Ok(None) => break,
-                    Err(e) => {
-                        self.note_failure(&e, &mut noted);
-                        cut = true;
+                let chunk = match response.chunk().await {
+                    Ok(Some(c)) => c,
+                    Ok(None) => {
+                        read = true;
                         break;
                     }
+                    Err(e) => {
+                        self.note_failure(&e, &mut noted);
+                        break;
+                    }
+                };
+                if body.len() + chunk.len() <= BODY_MAX {
+                    body.extend_from_slice(&chunk);
+                    continue;
                 }
-                if body.len() > BODY_MAX {
-                    cut = true;
-                    break;
-                }
-            }
-            if cut && body.len() > BODY_MAX {
                 self.note_kind("too_long".into(), &mut noted);
+                break;
+            }
+            if !read {
                 continue;
             }
             let Ok(value) = serde_json::from_slice::<Value>(&body) else {
