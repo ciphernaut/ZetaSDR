@@ -339,6 +339,42 @@ SSB demodulator. Bandwidth: 6 kHz.
 
 The single-sideband demodulator a choice falls back to when no decoder is proved: it turns the signal to audio and proves nothing.
 
+### sstv_decode
+
+SSTV (slow-scan television). Bandwidth: 6 kHz. The mode row has no decoder of its own: a handler file's handler runs it.
+
+| Handler | Runs as | Program it needs | How to get it |
+|---|---|---|---|
+| `intercept` (intercept-rx) | an external program | `intercept-rx` 0.2.2 or later | <https://github.com/ciphernaut/intercept-rx> |
+
+Slow-scan television, the picture modes of amateur radio (ITU-R SM.2210's SSTV). It is decoded by iNTERCEPT's decoder through the intercept-rx handler. The row has no decoder of its own, so only a handler runs it.
+
+One job reads one picture. Start it on the suppressed carrier itself. The handler's entry demodulates the upper sideband, so the audio frequencies are the tones about the carrier. A signal 1500 Hz above the carrier reads as a 1500 Hz tone, from the 1100 Hz VIS bits to the 2300 Hz white. A job centred above or below the carrier shifts every tone. Past about 250 Hz the decoder finds no header.
+
+The event names the picture's mode (`mode`, Robot 36 and its family) and its file (`file`). It gives the picture's `width`, `height` and `bytes` from the artefact store.
+
+Both SSTV rows share this protocol and this event schema, so their subjects and pictures read alike.
+
+Ranges and bands: the 20 m calling frequency 14.230 MHz is listed, but the row is startable on any band. The row's band is 6 kHz, twice the entry demodulator's audio bandwidth, so both sidebands fit.
+
+### sstv_fm_decode
+
+SSTV (slow-scan television) over narrowband FM. Bandwidth: 12.5 kHz. The mode row has no decoder of its own: a handler file's handler runs it.
+
+| Handler | Runs as | Program it needs | How to get it |
+|---|---|---|---|
+| `intercept` (intercept-rx) | an external program | `intercept-rx` 0.2.2 or later | <https://github.com/ciphernaut/intercept-rx> |
+
+Slow-scan television sent over narrowband FM, the 2 m form of the amateur picture modes. It is decoded by iNTERCEPT's decoder through the intercept-rx handler. The row has no decoder of its own, so only a handler runs it.
+
+One job reads one picture. Start it with the FM channel centred on the carrier, the rest frequency the picture's tones swing about. The job's band holds the swing: the 2.3 kHz deviation's Carson bandwidth, 9.2 kHz at least.
+
+The event names the picture's mode (`mode`, Robot 36 and its family) and its file (`file`). It gives the picture's `width`, `height` and `bytes` from the artefact store.
+
+Both SSTV rows share a protocol and an event schema, so their subjects and pictures read alike.
+
+Ranges and bands: 144.5 MHz is the 2 m SSTV frequency. The row's band is 12.5 kHz, the 2 m channel, its least band 9.2 kHz.
+
 ### tetra_decode
 
 TETRA cells. Bandwidth: 2 MHz. The mode row has no decoder of its own: a handler file's handler runs it.
@@ -395,6 +431,22 @@ Analog FM video. Bandwidth: 24 MHz.
 | `builtin` | stages inside the node | none | |
 
 Analog FM video (FPV, reverse cameras, analog HDMI senders): luma only, sync negative. A digital link (OFDM, no line structure) never locks and is reported as not yet decodable.
+
+### wefax_decode
+
+WeFax (weather fax). Bandwidth: 6 kHz. The mode row has no decoder of its own: a handler file's handler runs it.
+
+| Handler | Runs as | Program it needs | How to get it |
+|---|---|---|---|
+| `intercept` (intercept-rx) | an external program | `intercept-rx` 0.2.2 or later | <https://github.com/ciphernaut/intercept-rx> |
+
+HF weather fax, the coordinated broadcast of meteorological offices (the WMO's HF radiofax). It is decoded by iNTERCEPT's decoder through the intercept-rx handler. The row has no decoder of its own, so only a handler runs it.
+
+One job reads one page. Start it on the suppressed carrier itself. The handler's entry demodulates the upper sideband, so the audio frequencies are the tones about the carrier. Black is 1500 Hz and white is 2300 Hz. A signal 1500 Hz above the carrier reads as a 1500 Hz tone. The page starts after three seconds of 300 Hz start tone and ends at a 450 Hz stop tone.
+
+The event names the page's chart (`ioc`, its index of cooperation, and `lpm`, its line rate) and its file (`file`). It gives the page's `width`, `height` and `bytes` from the artefact store.
+
+Ranges and bands: no centre is fixed; fax is heard on many HF frequencies. The row's band is 6 kHz, twice the entry demodulator's audio bandwidth, so both sidebands fit.
 
 ### wfm_demod
 

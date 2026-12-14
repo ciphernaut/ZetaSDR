@@ -1104,7 +1104,7 @@ mod tests {
         let modes = with_rows(&[("rs41_decode", "near_decode", near_decoder)]);
         let choice = choose(&modes, "fm", OFF_PLAN_HZ, 10_000, 25_000);
         assert_eq!(choice.row.as_deref(), Some("fm_demod"), "{choice:?}");
-        assert_eq!(choice.could_prove, ["near_decode"]);
+        assert_eq!(choice.could_prove, ["near_decode", "sstv_fm_decode"]);
         // Both score 1.0: within `runner_up_margin` (0.15).
         let runner_up = choice.runner_up.as_ref().expect("a runner-up");
         assert_eq!(runner_up.row, "near_decode");
@@ -1120,7 +1120,7 @@ mod tests {
         let choice = choose(&modes, "fm", OFF_PLAN_HZ, 10_000, 25_000);
         assert_eq!(choice.row.as_deref(), Some("fm_demod"), "{choice:?}");
         // 0.6 against the demodulator's 1.0: a row that could prove, not the runner-up.
-        assert_eq!(choice.could_prove, ["near_decode"]);
+        assert_eq!(choice.could_prove, ["near_decode", "sstv_fm_decode"]);
         let runner_up = choice.runner_up.as_ref().expect("a runner-up");
         assert_eq!(runner_up.row, "fm_narrow", "{choice:?}");
     }

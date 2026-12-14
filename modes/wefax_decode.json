@@ -1,0 +1,56 @@
+{
+  "id": "wefax_decode",
+  "name": "WeFax (weather fax)",
+  "family": "amateur_voice",
+  "band": {
+    "bandwidth_hz": 6000,
+    "centers_hz": [],
+    "range_hz": null,
+    "min_hz": 6000
+  },
+  "modulation": ["ssb"],
+  "label": "WeFax",
+  "protocol": "wefax",
+  "decoder": null,
+  "event": {
+    "schema": {
+      "type": "object",
+      "properties": {
+        "protocol": {"type": "string"},
+        "ioc": {"type": "integer"},
+        "lpm": {"type": "integer"},
+        "file": {"type": ["string", "null"]},
+        "width": {"type": ["integer", "null"]},
+        "height": {"type": ["integer", "null"]},
+        "bytes": {"type": ["integer", "null"]}
+      }
+    },
+    "summary": "WeFax page {ioc} IOC {lpm} lpm"
+  },
+  "identify": {
+    "proof": "event",
+    "min_events": 1,
+    "dwell_ms": 10000,
+    "min_span_ms": 0,
+    "quick": null,
+    "priority": 0
+  },
+  "catalogue": ["weather-fax"],
+  "content": "network_traffic",
+  "subject": null,
+  "position": null,
+  "access": null,
+  "notes": "HF weather fax, the coordinated broadcast of meteorological offices (the WMO's HF radiofax). It is decoded by iNTERCEPT's decoder through the intercept-rx handler. The row has no decoder of its own, so only a handler runs it.\n\nOne job reads one page. Start it on the suppressed carrier itself. The handler's entry demodulates the upper sideband, so the audio frequencies are the tones about the carrier. Black is 1500 Hz and white is 2300 Hz. A signal 1500 Hz above the carrier reads as a 1500 Hz tone. The page starts after three seconds of 300 Hz start tone and ends at a 450 Hz stop tone.\n\nThe event names the page's chart (`ioc`, its index of cooperation, and `lpm`, its line rate) and its file (`file`). It gives the page's `width`, `height` and `bytes` from the artefact store.\n\nRanges and bands: no centre is fixed; fax is heard on many HF frequencies. The row's band is 6 kHz, twice the entry demodulator's audio bandwidth, so both sidebands fit.",
+  "test": {
+    "kind": "fixture",
+    "path": "fixtures/wefax-usb.sigmf-meta",
+    "expect": {
+      "ioc": 576,
+      "lpm": 120,
+      "width": 1809,
+      "height": 30
+    },
+    "until": {"present": ["artefact", "height"]},
+    "within_ms": 60000
+  }
+}

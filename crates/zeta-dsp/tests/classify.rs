@@ -162,14 +162,18 @@ async fn classify_reports_what_it_tried() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_short_selection_reports_skipped_span_and_a_layer1_label() {
+async fn a_short_selection_reports_skipped_rows_and_a_layer1_label() {
     let dir = tempfile::tempdir().unwrap();
     let iq = aprs_packet_iq("VK3ABC", "APRS", ">hi", 48_000, 0.0);
     let node = node_over(dir.path(), &iq).await;
     let c = classify_span(&node, CENTER, 12_500, 500_000_000).await;
     assert!(!c.tried.is_empty(), "{c:?}");
+    // The rows that fit are skipped: a decoder by spanning less than its minimum,
+    // a program row (SSTV, WeFax) because it has no quick attempt to run.
     assert!(
-        c.tried.iter().all(|t| t.outcome == Outcome::SkippedSpan),
+        c.tried
+            .iter()
+            .all(|t| matches!(t.outcome, Outcome::SkippedSpan | Outcome::SkippedQuick)),
         "{c:?}"
     );
     assert_eq!(c.labels.iter().filter(|l| l.layer == 1).count(), 1, "{c:?}");

@@ -4448,3 +4448,229 @@ async fn a_program_rows_sideband_is_public_in_the_record_and_the_graph() {
     );
     let _ = node.job_stop(&id).await;
 }
+
+/// Plan 56, task 21c: the two SSTV rows and the WeFax row, run by iNTERCEPT's
+/// wrapper through the `intercept` handler file. The shipped file, its program swapped
+/// for `program`: an operator's `intercept.json` in `dir`'s `handlers` directory
+/// replacing the embedded one (same id), so the node reads the shipped entries with
+/// only the program of its own. The version block is kept only when the stand-in
+/// answers it (the floor test's; the fake of the two-jobs test answers none, so its
+/// block is taken out: the probe then only finds the program).
+fn intercept_file(dir: &Path, program: &Path, version: bool) -> PathBuf {
+    let mut file: serde_json::Value =
+        serde_json::from_str(include_str!("../../../handlers/intercept.json"))
+            .expect("the shipped intercept file");
+    file["programs"] = serde_json::json!([program.display().to_string()]);
+    if !version {
+        file.as_object_mut().unwrap().remove("version");
+    }
+    let handlers = dir.join("handlers");
+    std::fs::create_dir_all(&handlers).unwrap();
+    std::fs::write(handlers.join("intercept.json"), file.to_string()).unwrap();
+    handlers
+}
+
+/// A node over the embedded rows with an `intercept.json` overriding the embedded one,
+/// its `program` the test's stand-in (absolute, so the probe finds it whatever the
+/// `PATH`): `fake_artefacts` for the two SSTV rows' decode, or a shell script echoing
+/// `intercept-rx <version>` when one is named. The real `external_decode` stage runs
+/// the rows, its runs under the state directory's `run` (prepared as `serve` does).
+async fn intercept_node(dir: &Path, program: &Path, version: Option<&str>) -> Node {
+    let handlers = intercept_file(dir, program, version.is_some());
+    let run = dir.join("state").join("run");
+    zeta_ext::prepare_run_dir(&run).unwrap();
+    let handle = zeta_ext::ModesHandle::default();
+    let mut stages = StageRegistry::new();
+    zeta_dsp::register_all(&mut stages);
+    stages.register(Arc::new(
+        zeta_ext::ExternalDecodeStage::deferred(handle.clone()).with_run_dir(run),
+    ));
+    let cfg = NodeConfig {
+        handlers_dir: Some(handlers),
+        ..cfg(dir)
+    };
+    let (src, port) = source(dir);
+    let node = Node::open_with_handle(cfg, stages, vec![port], handle)
+        .await
+        .unwrap();
+    src.start();
+    node
+}
+
+/// A `job_start` of `kind` on the tone source at `centre`, its band `bandwidth` wide,
+/// run by the `intercept` handler.
+fn intercept_start(kind: &str, centre: u64, bandwidth: u64) -> Op {
+    serde_json::from_value(serde_json::json!({
+        "op": "job_start", "kind": kind, "source": "file0", "handler": "intercept",
+        "center_hz": centre, "bandwidth_hz": bandwidth, "deviation_hz": null,
+        "sideband": null, "elastic": false, "replace": [],
+    }))
+    .expect("a job_start op")
+}
+
+/// The event each of `jobs` published naming its artefact (`fake_artefacts`'s `sstv`
+/// mode prints one line a job, held for its file then published with the artefact's
+/// id), with the job it belongs to. Every subscription is taken as its stream appears
+/// and before any event is read: a bus broadcast reaches only those already
+/// subscribed, and reading one job's events while the other's program runs would let
+/// the faster program's event pass.
+async fn artefact_events(node: &Node, jobs: &[&JobId]) -> Vec<(JobId, serde_json::Value)> {
+    let mut rxs: Vec<Option<tokio::sync::broadcast::Receiver<zeta_core::stream::Frame>>> =
+        (0..jobs.len()).map(|_| None).collect();
+    let mut events = Vec::new();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while events.len() < jobs.len() {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "no artefact event of {jobs:?}; so far {events:?}"
+        );
+        for (i, job) in jobs.iter().enumerate() {
+            if rxs[i].is_none() {
+                rxs[i] = node
+                    .bus()
+                    .list()
+                    .into_iter()
+                    .find(|s| {
+                        s.kind == StreamKind::Event && s.provenance.job.as_ref() == Some(*job)
+                    })
+                    .and_then(|s| node.bus().subscribe(&s.id));
+            }
+            if let Some(rx) = &mut rxs[i] {
+                while let Ok(f) = rx.try_recv() {
+                    if let zeta_core::stream::Payload::Event(v) = f.payload
+                        && v.get("artefact").is_some()
+                    {
+                        events.push(((*job).clone(), v));
+                    }
+                }
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    events
+}
+
+/// The two SSTV rows run together on one source, one band each: the SSB row's on the
+/// suppressed carrier itself (a tone 1 kHz above it reads as a 1 kHz tone), the FM
+/// row's channel centred on the carrier, the tone the fixture placed there. With
+/// `fake_artefacts` standing in for the wrapper (its `sstv` mode writing a fixed
+/// Robot36 picture and printing the one line naming it), each job's event carries its
+/// own artefact id, and the store holds one record per job, each with its own job,
+/// row and picture.
+#[tokio::test]
+async fn two_sstv_jobs_run_together_each_with_its_own_picture() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Path::new(env!("CARGO_MANIFEST_DIR")).join("../zeta-ext/tests/fake_artefacts");
+    let node = intercept_node(dir.path(), &fake, None).await;
+    let ssb = started(
+        node.apply(intercept_start("sstv_decode", 100_000_000, 6_000))
+            .await,
+    );
+    let fm = started(
+        node.apply(intercept_start("sstv_fm_decode", 100_001_000, 12_500))
+            .await,
+    );
+    until_running(&node, &[&ssb, &fm]).await;
+    let events = artefact_events(&node, &[&ssb, &fm]).await;
+
+    // The store: one record per job, each with its own picture.
+    let records = node.artefacts().list();
+    assert_eq!(records.len(), 2, "{records:?}");
+    let mut by_job = std::collections::BTreeMap::new();
+    for rec in &records {
+        assert_eq!(rec.handler.as_deref(), Some("intercept"), "{rec:?}");
+        assert_eq!(rec.file, "picture.png", "{rec:?}");
+        assert_eq!(rec.media_type, "image/png", "{rec:?}");
+        assert!(rec.bytes > 500, "{rec:?}: a whole 320x240 PNG");
+        assert_eq!(
+            std::fs::metadata(&rec.path).unwrap().len(),
+            rec.bytes,
+            "{rec:?}"
+        );
+        by_job.insert(rec.job.clone(), rec);
+    }
+    let (ssb_rec, fm_rec) = (by_job[&ssb], by_job[&fm]);
+    assert_eq!(ssb_rec.mode.as_deref(), Some("sstv_decode"), "{ssb_rec:?}");
+    assert_eq!(fm_rec.mode.as_deref(), Some("sstv_fm_decode"), "{fm_rec:?}");
+    assert_ne!(ssb_rec.id, fm_rec.id, "each job its own artefact");
+
+    // Each job's own final event: its own record's id, the picture's mode and size.
+    assert_eq!(events.len(), 2, "{events:?}");
+    for (job, ev) in &events {
+        let rec = by_job[job];
+        assert_eq!(ev["artefact"], serde_json::json!(rec.id), "{ev:?}");
+        assert_eq!(ev["mode"], serde_json::json!("Robot36"), "{ev:?}");
+        assert_eq!(ev["file"], serde_json::json!("picture.png"), "{ev:?}");
+        assert_eq!(ev["width"], serde_json::json!(320), "{ev:?}");
+        assert_eq!(ev["height"], serde_json::json!(240), "{ev:?}");
+        assert_eq!(ev["bytes"], serde_json::json!(rec.bytes), "{ev:?}");
+    }
+    let _ = node.job_stop(&ssb).await;
+    let _ = node.job_stop(&fm).await;
+}
+
+/// The intercept file's one version floor: a stand-in `intercept-rx` reporting a
+/// version older than the file's least leaves every row the file serves unavailable,
+/// the reason naming both versions and the install; one reporting the floor's own
+/// version leaves them all ready, their program the stand-in's. The five rows are the
+/// file's whole inventory (the modes tests assert it): DSC and Morse, the two SSTV
+/// rows and WeFax.
+#[tokio::test]
+async fn the_intercept_floor_serves_its_five_rows_only_from_its_own_version() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let stand_in = |version: &str| {
+        let path = dir.path().join(format!("intercept-rx-{version}"));
+        let tmp = dir.path().join(".stand-in.new");
+        std::fs::write(&tmp, format!("#!/bin/sh\necho 'intercept-rx {version}'\n")).unwrap();
+        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::rename(&tmp, &path).unwrap();
+        path
+    };
+    const MODES: [&str; 5] = [
+        "dsc_decode",
+        "morse_decode",
+        "sstv_decode",
+        "sstv_fm_decode",
+        "wefax_decode",
+    ];
+    for (version, older) in [("0.1.0", true), ("0.2.2", false)] {
+        let stand_in = stand_in(version);
+        let node = intercept_node(&dir.path().join(version), &stand_in, Some(version)).await;
+        let reg = node.modes();
+        for mode in MODES {
+            let h = reg
+                .handler(mode, "intercept")
+                .unwrap_or_else(|| panic!("{mode}: the intercept handler"));
+            if older {
+                assert_eq!(
+                    h.state,
+                    zeta_core::modes::ModeState::Unavailable,
+                    "{mode}: {:?}",
+                    h.reason
+                );
+                assert_eq!(h.program, None, "{mode}");
+                let path = stand_in.display().to_string();
+                assert_eq!(
+                    h.reason,
+                    Some(format!(
+                        "{path} 0.1.0 is older than 0.2.2 \
+                         (https://github.com/ciphernaut/intercept-rx) — modes: {}",
+                        MODES.join(", ")
+                    )),
+                    "{mode}"
+                );
+            } else {
+                assert_eq!(
+                    h.state,
+                    zeta_core::modes::ModeState::Ready,
+                    "{mode}: {:?}",
+                    h.version
+                );
+                assert_eq!(h.program, Some(stand_in.clone()), "{mode}");
+                assert_eq!(h.version.as_deref(), Some("0.2.2"), "{mode}");
+                assert_eq!(h.reason, None, "{mode}");
+            }
+        }
+    }
+}

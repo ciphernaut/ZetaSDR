@@ -249,18 +249,19 @@ line names no second author.
 acarsdec is under GPL-2.0 and is one of the external programs of
 [the licence page](../reference/licensing.md).
 
-## intercept-rx (DSC and Morse)
+## intercept-rx (DSC, Morse, SSTV and WeFax)
 
-`handlers/intercept.json` runs `intercept-rx` for two mode rows the node has no decoder of its own
-for: `dsc_decode` and `morse_decode`.
+`handlers/intercept.json` runs `intercept-rx` for five mode rows the node has no decoder of its
+own for: `dsc_decode`, `morse_decode`, `sstv_decode`, `sstv_fm_decode` and `wefax_decode`.
 
 - `intercept-rx` is kept outside this
   [repository](https://github.com/ciphernaut/intercept-rx) under Apache-2.0. It is a program
   the operator installs, run as a separate process, as `onair-rx` is. The node ships only the
   handler file.
-- The DSC row is `restricted`: its events carry `access: "restricted"`. The Morse row is not.
-- [Decode DSC and Morse with intercept-rx](decode-with-intercepts-decoders.md) gives what each mode
-  gives, where to put the job's centre, and the wrapper's measured cost.
+- The DSC row is `restricted`: its events carry `access: "restricted"`. The other four are not.
+- The SSTV and WeFax entries store the picture the wrapper writes as an artefact.
+- [Decode DSC, Morse, SSTV and WeFax with intercept-rx](decode-with-intercepts-decoders.md) gives
+  what each mode gives, where to put the job's centre, and the wrapper's measured cost.
 
 ## The wide input costs CPU
 

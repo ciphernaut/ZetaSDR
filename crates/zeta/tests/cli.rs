@@ -3063,10 +3063,17 @@ fn classify_names_the_wfm_fixture_fm_broadcast_radio() {
     assert_eq!(v["result"], "classification", "{v}");
     assert_eq!(v["value"]["choice"]["job"]["kind"], "wfm_demod", "{v}");
     let labels = v["value"]["labels"].as_array().expect("labels array");
-    // A 0.5 s span is shorter than every row's `min_span_ms`.
+    // A 0.5 s span is shorter than every decoder's `min_span_ms`; a program
+    // row (SSTV, WeFax) has no quick attempt to run.
     let tried = v["value"]["tried"].as_array().expect("tried array");
     assert!(!tried.is_empty(), "{v}");
-    assert!(tried.iter().all(|t| t["outcome"] == "skipped_span"), "{v}");
+    assert!(
+        tried.iter().all(|t| matches!(
+            t["outcome"].as_str(),
+            Some("skipped_span" | "skipped_quick")
+        )),
+        "{v}"
+    );
     assert!(
         labels
             .iter()
@@ -3751,10 +3758,13 @@ fn modes_list_prints_the_embedded_rows() {
             "rds_decode",
             "rs41_decode",
             "ssb_demod",
+            "sstv_decode",
+            "sstv_fm_decode",
             "tetra_decode",
             "thread_decode",
             "vdl2_decode",
             "video_decode",
+            "wefax_decode",
             "wfm_demod",
             "wifi_decode",
             "wisun_decode",
@@ -3762,13 +3772,16 @@ fn modes_list_prints_the_embedded_rows() {
             "zwave_decode"
         ]
     );
-    // The rows with no decoder of their own wait for OnAir's wrapper, pinned missing here.
+    // The rows with no decoder of their own wait for a wrapper, pinned missing here.
     let only_a_handler = [
         "ble_decode",
         "dsc_decode",
         "lorawan_decode",
         "morse_decode",
+        "sstv_decode",
+        "sstv_fm_decode",
         "thread_decode",
+        "wefax_decode",
         "wifi_decode",
         "tetra_decode",
         "gsmr_decode",

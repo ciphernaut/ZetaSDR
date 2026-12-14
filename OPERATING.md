@@ -326,7 +326,7 @@ For the wide view, send `policy: widest`; on the CLI, `--policy widest`.
 
 ### job_start
 
-- kind: string (JobKind: passthrough|spectrum|fm_demod|wfm_demod|am_demod|ssb_demod|aprs_decode|pocsag_decode|rds_decode|acars_decode|adsb_decode|measure|scan|identify|choose|watch|transcribe|mix|capture|packets|service|ais_decode|ble_decode|dfm_decode|dmr_decode|dsc_decode|dvbs_ip_decode|dvbt_decode|flex_decode|gsmr_decode|hfdl_decode|lorawan_decode|lte_decode|m17_decode|m20_decode|morse_decode|p25_decode|rs41_decode|tetra_decode|thread_decode|vdl2_decode|video_decode|wifi_decode|wisun_decode|zigbee_decode|zwave_decode; the built-in kinds and the embedded mode rows, a node's own `schema` adds its operator rows)
+- kind: string (JobKind: passthrough|spectrum|fm_demod|wfm_demod|am_demod|ssb_demod|aprs_decode|pocsag_decode|rds_decode|acars_decode|adsb_decode|measure|scan|identify|choose|watch|transcribe|mix|capture|packets|service|ais_decode|ble_decode|dfm_decode|dmr_decode|dsc_decode|dvbs_ip_decode|dvbt_decode|flex_decode|gsmr_decode|hfdl_decode|lorawan_decode|lte_decode|m17_decode|m20_decode|morse_decode|p25_decode|rs41_decode|sstv_decode|sstv_fm_decode|tetra_decode|thread_decode|vdl2_decode|video_decode|wefax_decode|wifi_decode|wisun_decode|zigbee_decode|zwave_decode; the built-in kinds and the embedded mode rows, a node's own `schema` adds its operator rows)
 - source: string; an id from `source list`
 - center_hz: integer (Hz)
 - bandwidth_hz: integer (Hz)
@@ -764,7 +764,7 @@ A row's handler files (an external program) never ride: started as its own job, 
 
 A relaunch ends the rider `failed`, with the same words, after a retune under the row's `min_hz`. So do a graph put without a root channel, and the row no longer ready. So does a row that no longer rides: `mode <row> no longer rides with a demodulator`, when its `rides` was dropped or its file removed.
 
-- kind: string (JobKind: passthrough|spectrum|fm_demod|wfm_demod|am_demod|ssb_demod|aprs_decode|pocsag_decode|rds_decode|acars_decode|adsb_decode|measure|scan|identify|choose|watch|transcribe|mix|capture|packets|service|ais_decode|ble_decode|dfm_decode|dmr_decode|dsc_decode|dvbs_ip_decode|dvbt_decode|flex_decode|gsmr_decode|hfdl_decode|lorawan_decode|lte_decode|m17_decode|m20_decode|morse_decode|p25_decode|rs41_decode|tetra_decode|thread_decode|vdl2_decode|video_decode|wifi_decode|wisun_decode|zigbee_decode|zwave_decode; the built-in kinds and the embedded mode rows, a node's own `schema` adds its operator rows)
+- kind: string (JobKind: passthrough|spectrum|fm_demod|wfm_demod|am_demod|ssb_demod|aprs_decode|pocsag_decode|rds_decode|acars_decode|adsb_decode|measure|scan|identify|choose|watch|transcribe|mix|capture|packets|service|ais_decode|ble_decode|dfm_decode|dmr_decode|dsc_decode|dvbs_ip_decode|dvbt_decode|flex_decode|gsmr_decode|hfdl_decode|lorawan_decode|lte_decode|m17_decode|m20_decode|morse_decode|p25_decode|rs41_decode|sstv_decode|sstv_fm_decode|tetra_decode|thread_decode|vdl2_decode|video_decode|wefax_decode|wifi_decode|wisun_decode|zigbee_decode|zwave_decode; the built-in kinds and the embedded mode rows, a node's own `schema` adds its operator rows)
 - job: string; an id from `job list`
 - language: string or null
 - stream: string or null; a voice of the job, one of its row's `voices` in `modes_list`; `null` for its main audio stream
@@ -1225,7 +1225,7 @@ The jobs are ordinary jobs. Running the same request twice starts only what is m
 - plan: string; an id from `channel_plans`
 - channels: array or null; channel numbers of the plan (integers), `null` for all (or for `group`'s)
 - group: string or null; a group id of the plan from `channel_plans` (`lower40_voice`), in place of `channels`; `null` for none
-- kind: string (JobKind: passthrough|spectrum|fm_demod|wfm_demod|am_demod|ssb_demod|aprs_decode|pocsag_decode|rds_decode|acars_decode|adsb_decode|measure|scan|identify|choose|watch|transcribe|mix|capture|packets|service|ais_decode|ble_decode|dfm_decode|dmr_decode|dsc_decode|dvbs_ip_decode|dvbt_decode|flex_decode|gsmr_decode|hfdl_decode|lorawan_decode|lte_decode|m17_decode|m20_decode|morse_decode|p25_decode|rs41_decode|tetra_decode|thread_decode|vdl2_decode|video_decode|wifi_decode|wisun_decode|zigbee_decode|zwave_decode; the built-in kinds and the embedded mode rows, a node's own `schema` adds its operator rows)
+- kind: string (JobKind: passthrough|spectrum|fm_demod|wfm_demod|am_demod|ssb_demod|aprs_decode|pocsag_decode|rds_decode|acars_decode|adsb_decode|measure|scan|identify|choose|watch|transcribe|mix|capture|packets|service|ais_decode|ble_decode|dfm_decode|dmr_decode|dsc_decode|dvbs_ip_decode|dvbt_decode|flex_decode|gsmr_decode|hfdl_decode|lorawan_decode|lte_decode|m17_decode|m20_decode|morse_decode|p25_decode|rs41_decode|sstv_decode|sstv_fm_decode|tetra_decode|thread_decode|vdl2_decode|video_decode|wefax_decode|wifi_decode|wisun_decode|zigbee_decode|zwave_decode; the built-in kinds and the embedded mode rows, a node's own `schema` adds its operator rows)
 - source: string; an id from `source list`
 - deviation_hz: integer or null (Hz)
 - sideband: string or null
@@ -2574,6 +2574,24 @@ The built-in decoder rows with notes (`modes_show` has every row in full; an ope
   Its audio is ordinary job audio: listen to it or attach transcribe. The speech needs zeta-mbe, which the operator builds with `bash tools/install-vocoders.sh` from a source checkout. Without it, the calls are still reported with `audio: false` and `silent: no_vocoder`, and `job_context.p25.vocoder` says how to install it. Encrypted calls are reported (`silent: encrypted`), never decoded. The speech is levelled by default: `speech_level` `auto`, or `off` to publish it as the vocoder wrote it, set at the job's start.
 - `rs41_decode`: Vaisala RS41 radiosondes (GFSK, 4800 baud, one frame a second) anywhere in 400.05-406 MHz. The frequency varies by flight, so start the job on the measured centre, not a raster. One job decodes one sonde.
 - `ssb_demod`: The single-sideband demodulator a choice falls back to when no decoder is proved: it turns the signal to audio and proves nothing.
+- `sstv_decode`: Slow-scan television, the picture modes of amateur radio (ITU-R SM.2210's SSTV). It is decoded by iNTERCEPT's decoder through the intercept-rx handler. The row has no decoder of its own, so only a handler runs it.
+
+  One job reads one picture. Start it on the suppressed carrier itself. The handler's entry demodulates the upper sideband, so the audio frequencies are the tones about the carrier. A signal 1500 Hz above the carrier reads as a 1500 Hz tone, from the 1100 Hz VIS bits to the 2300 Hz white. A job centred above or below the carrier shifts every tone. Past about 250 Hz the decoder finds no header.
+
+  The event names the picture's mode (`mode`, Robot 36 and its family) and its file (`file`). It gives the picture's `width`, `height` and `bytes` from the artefact store.
+
+  Both SSTV rows share this protocol and this event schema, so their subjects and pictures read alike.
+
+  Ranges and bands: the 20 m calling frequency 14.230 MHz is listed, but the row is startable on any band. The row's band is 6 kHz, twice the entry demodulator's audio bandwidth, so both sidebands fit.
+- `sstv_fm_decode`: Slow-scan television sent over narrowband FM, the 2 m form of the amateur picture modes. It is decoded by iNTERCEPT's decoder through the intercept-rx handler. The row has no decoder of its own, so only a handler runs it.
+
+  One job reads one picture. Start it with the FM channel centred on the carrier, the rest frequency the picture's tones swing about. The job's band holds the swing: the 2.3 kHz deviation's Carson bandwidth, 9.2 kHz at least.
+
+  The event names the picture's mode (`mode`, Robot 36 and its family) and its file (`file`). It gives the picture's `width`, `height` and `bytes` from the artefact store.
+
+  Both SSTV rows share a protocol and an event schema, so their subjects and pictures read alike.
+
+  Ranges and bands: 144.5 MHz is the 2 m SSTV frequency. The row's band is 12.5 kHz, the 2 m channel, its least band 9.2 kHz.
 - `tetra_decode`: TETRA base stations (ETSI EN 300 392, voice plus data), decoded by OnAir's receiver through the onair-rx handler. The row has no decoder of its own, so only a handler runs it. It reads what each cell broadcasts in the clear on its downlink, not calls. A job takes 2 MHz of IQ, the handler's rate; the receiver reads 200 kHz at the least. It searches the middle 72 percent of the IQ for 25 kHz carriers, each its own cell.
 
   Each event is a cell, first when it is read and again when a member of it changes. A measured value (`snr_db`, `freq_hz` as measured, or the network time's value) changes without a new event. `freq_hz` is the main carrier the cell announces, else the carrier as measured. `mcc` and `mnc` are numbers, so a leading zero is lost; `colour_code` comes from the synchronisation burst. `la` is the location area, and `network_time` is OnAir's text of the network time, when the neighbour broadcast carries one. `neighbours` counts the neighbour cells the cell has broadcast, and the event also has `snr_db`.
@@ -2594,6 +2612,13 @@ The built-in decoder rows with notes (`modes_show` has every row in full; an ope
 
   Neither dumpvdl2 nor dumphfdl is in Debian or Ubuntu. The OpenWebRX+ apt repository packages dumpvdl2, dumphfdl and libacars2, and both build from source (libacars first).
 - `video_decode`: Analog FM video (FPV, reverse cameras, analog HDMI senders): luma only, sync negative. A digital link (OFDM, no line structure) never locks and is reported as not yet decodable.
+- `wefax_decode`: HF weather fax, the coordinated broadcast of meteorological offices (the WMO's HF radiofax). It is decoded by iNTERCEPT's decoder through the intercept-rx handler. The row has no decoder of its own, so only a handler runs it.
+
+  One job reads one page. Start it on the suppressed carrier itself. The handler's entry demodulates the upper sideband, so the audio frequencies are the tones about the carrier. Black is 1500 Hz and white is 2300 Hz. A signal 1500 Hz above the carrier reads as a 1500 Hz tone. The page starts after three seconds of 300 Hz start tone and ends at a 450 Hz stop tone.
+
+  The event names the page's chart (`ioc`, its index of cooperation, and `lpm`, its line rate) and its file (`file`). It gives the page's `width`, `height` and `bytes` from the artefact store.
+
+  Ranges and bands: no centre is fixed; fax is heard on many HF frequencies. The row's band is 6 kHz, twice the entry demodulator's audio bandwidth, so both sidebands fit.
 - `wfm_demod`: The wideband FM demodulator a choice falls back to when no decoder is proved: it turns the signal to audio and proves nothing.
 - `wifi_decode`: Wi-Fi access points (IEEE 802.11), decoded by OnAir's receiver through the onair-rx handler. The row has no decoder of its own, so only a handler runs it. One job reads one 20 MHz channel: start it on a channel's centre with a band of 20 MHz. The handler takes 20 MHz of IQ, the receiver's minimum, and the frequency picks the band.
 

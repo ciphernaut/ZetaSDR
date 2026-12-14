@@ -30,6 +30,61 @@
         "telecommands": "/telecommands"
       }
     },
+    "sstv_decode": {
+      "args": ["--mode", "sstv", "--rate", "$rate_hz", "--out-dir", "$out_dir"],
+      "input": { "stream": "audio", "format": "s16", "rate_hz": 48000, "via": "stdin" },
+      "demod": { "kind": "ssb", "sideband": "usb", "audio_rate_hz": 48000, "audio_bandwidth_hz": 3000 },
+      "output": {
+        "via": "stdout",
+        "parser": "json_lines",
+        "fields": {
+          "mode": "/mode",
+          "file": "/file",
+          "width": "/width",
+          "height": "/height",
+          "bytes": "/bytes"
+        }
+      },
+      "artefacts": { "patterns": ["*.png"] }
+    },
+    "sstv_fm_decode": {
+      "args": ["--mode", "sstv", "--rate", "$rate_hz", "--out-dir", "$out_dir"],
+      "input": { "stream": "audio", "format": "s16", "rate_hz": 48000, "via": "stdin" },
+      "demod": { "kind": "nbfm", "deviation_hz": 2300, "audio_rate_hz": 48000 },
+      "output": {
+        "via": "stdout",
+        "parser": "json_lines",
+        "fields": {
+          "mode": "/mode",
+          "file": "/file",
+          "width": "/width",
+          "height": "/height",
+          "bytes": "/bytes"
+        }
+      },
+      "artefacts": { "patterns": ["*.png"] }
+    },
+    "wefax_decode": {
+      "args": ["--mode", "wefax", "--rate", "$rate_hz", "--out-dir", "$out_dir", "--ioc", "$opt.ioc", "--lpm", "$opt.lpm"],
+      "input": { "stream": "audio", "format": "s16", "rate_hz": 22050, "via": "stdin" },
+      "demod": { "kind": "ssb", "sideband": "usb", "audio_rate_hz": 22050, "audio_bandwidth_hz": 3000 },
+      "output": {
+        "via": "stdout",
+        "parser": "json_lines",
+        "fields": {
+          "file": "/file",
+          "width": "/width",
+          "height": "/height",
+          "bytes": "/bytes"
+        }
+      },
+      "const": { "ioc": 576, "lpm": 120 },
+      "options": {
+        "ioc": { "default": "576", "values": ["576", "288"] },
+        "lpm": { "default": "120", "values": ["120", "60"] }
+      },
+      "artefacts": { "patterns": ["*.png"] }
+    },
     "morse_decode": {
       "args": ["--mode", "morse", "--rate", "$rate_hz"],
       "input": { "stream": "audio", "format": "s16", "rate_hz": 22050, "via": "stdin" },

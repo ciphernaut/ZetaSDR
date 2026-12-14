@@ -176,13 +176,15 @@ directory. `<run>/input` is the fifo (a `via: fifo` input), `<run>/files/<name>`
 `<run>/out` the output directory. [The state directory](../docs/reference/state-directory.md)
 gives where it lives and its lifetime.
 
-A program that writes files under its output directory is run by a row or entry with an
-`artefacts` block, which names the files by path glob and says when they are taken. A line's
+A row or entry with an `artefacts` block takes the files its program writes under its output
+directory. The block names the files by path glob and says when they are taken. A line's
 `file` field names the file the program wrote: its path under `<run>/out`, with `/` between
-parts. A program commonly prints the file's full path instead, and a `file` that is an absolute
-path inside `<run>/out` is read as the part under it (`/…/out/pic/a.png` is `pic/a.png`). Any
+parts. A program commonly prints the file's full path instead. A `file` that is an absolute
+path inside `<run>/out` is read as the part under it: `/…/out/pic/a.png` is `pic/a.png`. Any
 other absolute path, and any `..` part, names no file of the run and is published as the line
-stands. A file is complete when its name matches a pattern: a program writes to a name no
+stands.
+
+A file is complete when its name matches a pattern. A program writes to a name no
 pattern matches (`<name>.part`) and renames it when the file is whole.
 
 > [!WARNING]
@@ -277,15 +279,21 @@ A mode row can have no decoder of its own (`"decoder": null`). Only a handler fi
 
 ## The embedded `intercept.json`
 
-- `intercept.json` runs `intercept-rx` for the two mode rows with no decoder of their own:
-  `dsc_decode` and `morse_decode`.
-- It names 0.2.2 as its least version. An older build reads `unavailable`, with the version it
-  reported. Install it, then run `zeta modes reload`.
-- Its DSC entry demodulates the channel (NBFM, s16 at 48 kHz); its Morse entry demodulates the
-  upper sideband (SSB, s16 at 22.05 kHz). A Morse start names the other sideband.
-- [Decode DSC and Morse with intercept-rx](../docs/how-to/decode-with-intercepts-decoders.md)
-  gives what each mode gives, where to put the job's centre, and what the wrapper was measured
-  to cost.
+- `intercept.json` runs `intercept-rx` for the five mode rows with no decoder of their own:
+  `dsc_decode`, `morse_decode`, `sstv_decode`, `sstv_fm_decode` and `wefax_decode`.
+- It names 0.2.2 as its least version, one floor for the whole file. An older build reads
+  `unavailable`, with the version it reported. Install it, then run `zeta modes reload`.
+- Its DSC entry demodulates the channel (NBFM, s16 at 48 kHz). Its Morse, SSTV and WeFax entries
+  demodulate the upper sideband (SSB); its FM SSTV entry demodulates narrowband FM. A Morse,
+  SSTV or WeFax start names the other sideband.
+- The two SSTV entries and the WeFax entry run the wrapper with `$out_dir` and declare
+  `artefacts: {"patterns": ["*.png"]}`, so the picture the wrapper writes is stored. The wrapper
+  prints the picture's full path, and the node reads a path inside `$out_dir` as the name under
+  it.
+- The WeFax entry declares `ioc` (576 or 288) and `lpm` (120 or 60) as options.
+- [Decode DSC, Morse, SSTV and WeFax with intercept-rx](../docs/how-to/decode-with-intercepts-decoders.md)
+  gives what each mode gives and where to put the job's centre. It also names the recordings the
+  rows' tests use and the wrapper's measured cost.
 
 
 ## The decoder's file (`"kind": "av"`)

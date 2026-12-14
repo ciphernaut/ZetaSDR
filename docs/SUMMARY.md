@@ -66,7 +66,7 @@
 - [Replay a stored capture](how-to/replay-a-stored-capture.md)
 - [Run a second decoder beside a job](how-to/run-a-second-decoder.md)
 - [Decode the modes only OnAir runs](how-to/decode-modes-only-onair-runs.md)
-- [Decode DSC and Morse with intercept-rx](how-to/decode-with-intercepts-decoders.md)
+- [Decode DSC, Morse, SSTV and WeFax with intercept-rx](how-to/decode-with-intercepts-decoders.md)
 - [Decode APRS on 2 m](how-to/decode-aprs-on-2-m.md)
 - [Track vessels with AIS](how-to/track-vessels-with-ais.md)
 - [Sweep a span wider than one capture](how-to/sweep-a-span-with-a-scan.md)

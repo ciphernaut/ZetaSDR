@@ -22,7 +22,7 @@ fn stages() -> StageRegistry {
     r
 }
 
-const EMBEDDED: [&str; 34] = [
+const EMBEDDED: [&str; 37] = [
     "acars_decode",
     "adsb_decode",
     "ais_decode",
@@ -48,10 +48,13 @@ const EMBEDDED: [&str; 34] = [
     "rds_decode",
     "rs41_decode",
     "ssb_demod",
+    "sstv_decode",
+    "sstv_fm_decode",
     "tetra_decode",
     "thread_decode",
     "vdl2_decode",
     "video_decode",
+    "wefax_decode",
     "wfm_demod",
     "wifi_decode",
     "wisun_decode",
@@ -5504,6 +5507,170 @@ fn the_embedded_intercept_handler_serves_dsc_and_morse() {
             exit: None,
         })
     );
+}
+
+/// The embedded `intercept` handler serves the SSTV and WeFax rows too (plan 56,
+/// task 21c). Both SSTV rows share one protocol and one event schema, so their
+/// entries differ only in demodulator: `ssb` at 48 kHz for the SSB row, `nbfm` at
+/// 48 kHz for the NBFM one. WeFax's entry carries the row's `ioc` and `lpm`
+/// options, and each row stores its program's picture (`artefacts`) as a `*.png`.
+#[test]
+fn the_embedded_intercept_handler_serves_sstv_and_wefax() {
+    let reg = ModeRegistry::load(&stages(), None);
+    for (id, handler) in [
+        ("sstv_decode", "intercept"),
+        ("sstv_fm_decode", "intercept"),
+        ("wefax_decode", "intercept"),
+    ] {
+        assert_eq!(handler_ids(&reg, id), ["none", handler], "{id}");
+    }
+
+    // The SSB row: USB demodulated to 48 kHz audio, the picture taken as PNG.
+    let block = reg.program_block("sstv_decode", "intercept").unwrap();
+    assert_eq!(block.programs, ["intercept-rx"]);
+    assert_eq!(block.input.stream, zeta_core::modes::InputStream::Audio);
+    assert_eq!(block.input.rate_hz, 48_000);
+    assert_eq!(block.input.format, zeta_core::modes::SampleFormat::S16);
+    assert_eq!(
+        block.demod,
+        Some(zeta_core::modes::Demod::Ssb {
+            sideband: zeta_core::ops::Sideband::Usb,
+            audio_rate_hz: 48_000,
+            audio_bandwidth_hz: 3_000,
+        })
+    );
+    assert_eq!(
+        block.args,
+        [
+            "--mode",
+            "sstv",
+            "--rate",
+            "$rate_hz",
+            "--out-dir",
+            "$out_dir"
+        ]
+    );
+    let artefacts = block.artefacts.clone().unwrap();
+    assert_eq!(artefacts.patterns, ["*.png"]);
+    assert_eq!(artefacts.when, "settled");
+    assert!(block.options.is_empty());
+    let fields = block.output.fields.as_ref().unwrap();
+    let mut mapped: Vec<&str> = fields.keys().map(String::as_str).collect();
+    mapped.sort_unstable();
+    assert_eq!(mapped, ["bytes", "file", "height", "mode", "width"]);
+
+    // The FM row: the same program and picture, the channel demodulated as NBFM.
+    let block = reg.program_block("sstv_fm_decode", "intercept").unwrap();
+    assert_eq!(block.programs, ["intercept-rx"]);
+    assert_eq!(block.input.stream, zeta_core::modes::InputStream::Audio);
+    assert_eq!(block.input.rate_hz, 48_000);
+    assert_eq!(
+        block.demod,
+        Some(zeta_core::modes::Demod::Nbfm {
+            deviation_hz: 2_300,
+            audio_rate_hz: 48_000,
+        })
+    );
+    assert_eq!(
+        block.args,
+        [
+            "--mode",
+            "sstv",
+            "--rate",
+            "$rate_hz",
+            "--out-dir",
+            "$out_dir"
+        ]
+    );
+    let artefacts = block.artefacts.clone().unwrap();
+    assert_eq!(artefacts.patterns, ["*.png"]);
+    assert!(block.options.is_empty());
+
+    // The WeFax row: USB at 22.05 kHz, `--ioc` and `--lpm` set by row options.
+    let block = reg.program_block("wefax_decode", "intercept").unwrap();
+    assert_eq!(block.programs, ["intercept-rx"]);
+    assert_eq!(block.input.rate_hz, 22_050);
+    assert_eq!(
+        block.demod,
+        Some(zeta_core::modes::Demod::Ssb {
+            sideband: zeta_core::ops::Sideband::Usb,
+            audio_rate_hz: 22_050,
+            audio_bandwidth_hz: 3_000,
+        })
+    );
+    assert_eq!(
+        block.args,
+        [
+            "--mode",
+            "wefax",
+            "--rate",
+            "$rate_hz",
+            "--out-dir",
+            "$out_dir",
+            "--ioc",
+            "$opt.ioc",
+            "--lpm",
+            "$opt.lpm",
+        ]
+    );
+    assert_eq!(
+        reg.handler_consts("wefax_decode", "intercept"),
+        std::collections::BTreeMap::from([
+            ("ioc".to_string(), serde_json::json!(576)),
+            ("lpm".to_string(), serde_json::json!(120)),
+        ])
+    );
+    for (name, default, values) in [
+        ("ioc", "576", vec!["576".to_string(), "288".to_string()]),
+        ("lpm", "120", vec!["120".to_string(), "60".to_string()]),
+    ] {
+        let opt = block.options.get(name).unwrap_or_else(|| panic!("{name}"));
+        assert_eq!(opt.default, serde_json::json!(default), "{name}");
+        assert_eq!(opt.values, Some(values), "{name}");
+        assert_eq!(opt.min, None, "{name}");
+        assert_eq!(opt.max, None, "{name}");
+    }
+    let artefacts = block.artefacts.clone().unwrap();
+    assert_eq!(artefacts.patterns, ["*.png"]);
+
+    // One version floor for the whole file: each entry demands 0.2.2, the
+    // version the wrapper's SSTV and WeFax modes shipped in.
+    for mode in ["sstv_decode", "sstv_fm_decode", "wefax_decode"] {
+        let b = reg.program_block(mode, "intercept").unwrap();
+        assert_eq!(
+            b.version,
+            Some(zeta_core::modes::VersionProbe {
+                args: vec!["--version".into()],
+                pattern: "^intercept-rx (\\d+(?:\\.\\d+)*)".into(),
+                min: "0.2.2".into(),
+                exit: None,
+            }),
+            "{mode}"
+        );
+    }
+}
+
+/// The SSTV and WeFax rows' notes tell the operator where to put the job's centre
+/// with the default handler entries: the SSB rows' on the suppressed carrier (a
+/// signal there reads as its own audio frequency), the FM row's channel centred
+/// on the carrier, so the demodulator reads the audio the fixtures placed about
+/// the capture centre.
+#[test]
+fn the_sstv_and_wefax_rows_notes_name_the_jobs_centre() {
+    let reg = ModeRegistry::load(&stages(), None);
+    for id in ["sstv_decode", "wefax_decode"] {
+        let notes = reg.get(id).expect("{id}: the row").row.notes.as_deref();
+        let notes = notes.unwrap();
+        assert!(notes.contains("on the suppressed carrier"), "{id}: {notes}");
+    }
+    let notes = reg
+        .get("sstv_fm_decode")
+        .expect("the row")
+        .row
+        .notes
+        .as_deref();
+    let notes = notes.unwrap();
+    assert!(notes.contains("centred on the carrier"), "{notes}");
 }
 
 /// The Morse row's notes tell the operator where to put the job's centre with the

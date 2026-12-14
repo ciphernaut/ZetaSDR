@@ -1,8 +1,8 @@
-# Decode DSC and Morse with intercept-rx
+# Decode DSC, Morse, SSTV and WeFax with intercept-rx
 
 Verified: test captures only
 
-`intercept-rx` runs the DSC and Morse decoders of
+`intercept-rx` runs the DSC, Morse, SSTV and WeFax decoders of
 [iNTERCEPT](https://github.com/smittix/intercept) as one program the operator installs. The node
 ships only `handlers/intercept.json`.
 
@@ -11,10 +11,11 @@ ships only `handlers/intercept.json`.
 - Build `intercept-rx` [from its source](https://github.com/ciphernaut/intercept-rx), or name a
   build with `ZETA_HANDLER_INTERCEPT_RX`.
 - `zeta handlers list` reads `intercept` `ready` and the version it found.
-- `zeta modes list` reads `dsc_decode` and `morse_decode` as `ready`.
+- `zeta modes list` reads the five mode rows as `ready`.
 
-`handlers/intercept.json` names `0.2.2` as its least version. An older build reads
-`unavailable`, with the version it reported.
+`handlers/intercept.json` names `0.2.2` as its least version, and one floor covers all five mode
+rows. SSTV and WeFax need 0.2.2 for their modes; DSC and Morse need it because the file's floor
+rose with them. An older build reads `unavailable`, with the version it reported.
 
 ## What each mode gives
 
@@ -22,12 +23,17 @@ ships only `handlers/intercept.json`.
 |---|---|---|
 | `dsc_decode` | one channel, 25 kHz wide, at its centre | a call: format, category, both stations' MMSIs, a distress alert's nature and position |
 | `morse_decode` | one signal, 6 kHz wide | a run of text, its speed and tone |
+| `sstv_decode` | one picture, upper sideband, 6 kHz wide | the picture's mode, size and stored file |
+| `sstv_fm_decode` | one picture, narrowband FM, 12.5 kHz wide | the picture's mode, size and stored file |
+| `wefax_decode` | one weather fax page, upper sideband, 6 kHz wide | the page's `ioc`, `lpm`, size and stored file |
 
 - A DSC event is one call whose check bits passed. Its position goes on the map, its telecommands
   under `extra`.
 - A Morse event is the words between long gaps. Its decoded text and measured speed are named,
   its signal-to-noise ratio under `extra`.
-- The DSC row is `restricted`: its events carry `access: "restricted"`. The Morse row is not.
+- An SSTV or WeFax event names the picture file. The node stores the picture as an artefact, and
+  the final line of the decode carries the artefact's id.
+- The DSC row is `restricted`: its events carry `access: "restricted"`. The other four are not.
 
 ## Where to put the job's centre
 
@@ -35,10 +41,13 @@ ships only `handlers/intercept.json`.
 - Morse: the default entry demodulates the upper sideband. Set the job's centre about 700 Hz
   below the carrier, so the keyed carrier reads as a beat note. A job centred on the carrier
   itself puts the tone at DC, and the decode is garbled.
+- SSTV and WeFax: set the job's centre on the suppressed carrier. The decoder reads the tones
+  above it, so a signal 1500 Hz above the carrier reads as a 1500 Hz tone.
+- SSTV over FM: centre the channel on the carrier, and give the job its 12.5 kHz channel.
 
 ## Steps
 
-1. Ask what the node found for the two rows:
+1. Ask what the node found for the five mode rows:
 
    ```bash
    zeta handlers list
@@ -58,16 +67,51 @@ ships only `handlers/intercept.json`.
    zeta job start --kind morse_decode --source hf --center-hz 7011000 --bandwidth-hz 6000
    ```
 
+4. Start an SSTV job on the calling frequency:
+
+   ```bash
+   zeta job start --kind sstv_decode --source hf --center-hz 14230000 --bandwidth-hz 6000
+   ```
+
+5. Start a WeFax job with its chart's line rate and index:
+
+   ```bash
+   zeta job start --kind wefax_decode --source hf --center-hz 8682000 --bandwidth-hz 6000 \
+     --option ioc=576 --option lpm=120
+   ```
+
 ## Check the result
 
 - A DSC event is one call, read as `format_text` and the two stations' MMSIs.
 - A Morse event is one run of text, read as `text` and `wpm`. Its signal-to-noise ratio
   (`snr_db`) is the one under `extra`.
+- The final SSTV or WeFax event carries `artefact`, `width`, `height` and `bytes`.
+  `zeta artefacts list` shows the record, with the program's name for the file.
+- Fetch the picture at `GET /artefacts/<id>.png` with the bearer. The Explore pane shows a
+  thumbnail, and the job's pane shows its newest picture.
+
+## Check the mode rows against their recordings
+
+Each mode row's test decodes its own recording through the shipped entry:
+
+```bash
+ZETA_FIXTURES_DIR=/path/to/zeta-fixtures zeta modes check sstv_decode --strict
+```
+
+- The small recordings are in `modes/fixtures/`, in this repository.
+- The SSTV and WeFax recordings are larger than 1 MB, so they are not in the repository.
+  Build them with `modes/fixtures/make-sstv-test.py` and `modes/fixtures/make-wefax-test.py`.
+  Both scripts write under `$ZETA_FIXTURES_DIR/fixtures/`.
+- A relative fixture path resolves under `$ZETA_FIXTURES_DIR` alone, with no fallback to
+  `modes/`. Copy `dsc-156525k.sigmf-*` and `morse-7030k.sigmf-*` there too when you set that
+  variable.
+- `--strict` makes a missing program or recording a failure rather than a skip.
+- `modes check` removes its scratch node. Use a served node to keep what a check stored.
 
 ## Options and the sideband
 
-- Neither entry declares an option. A later entry can: the option becomes part of the job's
-  identity, so two starts with different options are two jobs.
+- The WeFax entry declares `ioc` (`576`, `288`) and `lpm` (`120`, `60`). An option is part of the
+  job's identity, so two starts with different options are two jobs.
 - An entry whose demodulator is `ssb` takes the job's `sideband` (`usb` or `lsb`), which overrides
   the entry's own. One whose demodulator is `nbfm` refuses it.
 

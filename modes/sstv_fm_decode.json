@@ -1,0 +1,54 @@
+{
+  "id": "sstv_fm_decode",
+  "name": "SSTV (slow-scan television) over narrowband FM",
+  "family": "amateur_voice",
+  "band": {
+    "bandwidth_hz": 12500,
+    "centers_hz": [144500000],
+    "range_hz": null,
+    "min_hz": 9200
+  },
+  "modulation": ["fm"],
+  "label": "FM SSTV",
+  "protocol": "sstv",
+  "decoder": null,
+  "event": {
+    "schema": {
+      "type": "object",
+      "properties": {
+        "protocol": {"type": "string"},
+        "mode": {"type": ["string", "null"]},
+        "file": {"type": ["string", "null"]},
+        "width": {"type": ["integer", "null"]},
+        "height": {"type": ["integer", "null"]},
+        "bytes": {"type": ["integer", "null"]}
+      }
+    },
+    "summary": "SSTV picture {mode}"
+  },
+  "identify": {
+    "proof": "event",
+    "min_events": 1,
+    "dwell_ms": 8000,
+    "min_span_ms": 0,
+    "quick": null,
+    "priority": 0
+  },
+  "catalogue": ["slow-scan-television"],
+  "content": "network_traffic",
+  "subject": null,
+  "position": null,
+  "access": null,
+  "notes": "Slow-scan television sent over narrowband FM, the 2 m form of the amateur picture modes. It is decoded by iNTERCEPT's decoder through the intercept-rx handler. The row has no decoder of its own, so only a handler runs it.\n\nOne job reads one picture. Start it with the FM channel centred on the carrier, the rest frequency the picture's tones swing about. The job's band holds the swing: the 2.3 kHz deviation's Carson bandwidth, 9.2 kHz at least.\n\nThe event names the picture's mode (`mode`, Robot 36 and its family) and its file (`file`). It gives the picture's `width`, `height` and `bytes` from the artefact store.\n\nBoth SSTV rows share a protocol and an event schema, so their subjects and pictures read alike.\n\nRanges and bands: 144.5 MHz is the 2 m SSTV frequency. The row's band is 12.5 kHz, the 2 m channel, its least band 9.2 kHz.",
+  "test": {
+    "kind": "fixture",
+    "path": "fixtures/sstv-nbfm.sigmf-meta",
+    "expect": {
+      "mode": "Robot36",
+      "width": 320,
+      "height": 240
+    },
+    "until": {"present": ["artefact"]},
+    "within_ms": 90000
+  }
+}

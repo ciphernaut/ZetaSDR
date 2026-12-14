@@ -88,7 +88,8 @@ External programs
   dvbt-rx    DVB-T, a wrapper around SDRangel's modemdvb receiver.
              https://github.com/ciphernaut/dvbt-rx
   intercept-rx
-             DSC and Morse, a wrapper around iNTERCEPT's decoders
+             DSC, Morse, SSTV and WeFax, a wrapper around iNTERCEPT's
+             decoders
              (https://github.com/smittix/intercept). Unlike the others here,
              iNTERCEPT is Apache-2.0, and the wrapper with it: the separation
              is the same reason of running installed programs as separate

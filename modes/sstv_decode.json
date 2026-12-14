@@ -1,0 +1,54 @@
+{
+  "id": "sstv_decode",
+  "name": "SSTV (slow-scan television)",
+  "family": "amateur_voice",
+  "band": {
+    "bandwidth_hz": 6000,
+    "centers_hz": [14230000],
+    "range_hz": null,
+    "min_hz": 6000
+  },
+  "modulation": ["ssb"],
+  "label": "SSTV",
+  "protocol": "sstv",
+  "decoder": null,
+  "event": {
+    "schema": {
+      "type": "object",
+      "properties": {
+        "protocol": {"type": "string"},
+        "mode": {"type": ["string", "null"]},
+        "file": {"type": ["string", "null"]},
+        "width": {"type": ["integer", "null"]},
+        "height": {"type": ["integer", "null"]},
+        "bytes": {"type": ["integer", "null"]}
+      }
+    },
+    "summary": "SSTV picture {mode}"
+  },
+  "identify": {
+    "proof": "event",
+    "min_events": 1,
+    "dwell_ms": 8000,
+    "min_span_ms": 0,
+    "quick": null,
+    "priority": 0
+  },
+  "catalogue": ["slow-scan-television"],
+  "content": "network_traffic",
+  "subject": null,
+  "position": null,
+  "access": null,
+  "notes": "Slow-scan television, the picture modes of amateur radio (ITU-R SM.2210's SSTV). It is decoded by iNTERCEPT's decoder through the intercept-rx handler. The row has no decoder of its own, so only a handler runs it.\n\nOne job reads one picture. Start it on the suppressed carrier itself. The handler's entry demodulates the upper sideband, so the audio frequencies are the tones about the carrier. A signal 1500 Hz above the carrier reads as a 1500 Hz tone, from the 1100 Hz VIS bits to the 2300 Hz white. A job centred above or below the carrier shifts every tone. Past about 250 Hz the decoder finds no header.\n\nThe event names the picture's mode (`mode`, Robot 36 and its family) and its file (`file`). It gives the picture's `width`, `height` and `bytes` from the artefact store.\n\nBoth SSTV rows share this protocol and this event schema, so their subjects and pictures read alike.\n\nRanges and bands: the 20 m calling frequency 14.230 MHz is listed, but the row is startable on any band. The row's band is 6 kHz, twice the entry demodulator's audio bandwidth, so both sidebands fit.",
+  "test": {
+    "kind": "fixture",
+    "path": "fixtures/sstv-usb.sigmf-meta",
+    "expect": {
+      "mode": "Robot36",
+      "width": 320,
+      "height": 240
+    },
+    "until": {"present": ["artefact"]},
+    "within_ms": 90000
+  }
+}

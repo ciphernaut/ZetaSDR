@@ -720,7 +720,7 @@ mod tests {
     #[test]
     fn equal_scores_order_by_family_then_id() {
         let modes = registry();
-        // Nothing matches but the empty centre lists of video, rds, dvbs_ip (no range either), m17, morse, dmr and p25.
+        // Nothing matches but the empty centre lists of video, rds, dvbs_ip (no range either), m17, morse, wefax, dmr and p25.
         let got = ids(&score_rows(
             &Weights::default(),
             &modes,
@@ -732,11 +732,11 @@ mod tests {
         ));
         let order: Vec<&str> = got.iter().map(|g| g.0.as_str()).collect();
         // video, rds, dvbs_ip, m17 and morse at 0.4 (tv, broadcast, satellite, then amateur_voice by id), then dmr and
-        // p25 (two_way, by id) at 0.4 with priority -1; then at 0 rs41 (priority 1),
+        // p25 (two_way, by id) at 0.4 with priority -1; wefax then joins the amateur_voice group at 0.4. Then at 0 rs41 (priority 1),
         // then tv (dvbt, outside its range), aviation (acars, adsb, hfdl, vdl2), maritime (ais, dsc),
         // two_way (tetra), cellular_rail (gsmr, lte),
         // pagers (flex, pocsag), iot (ble, lorawan, thread, wifi, wisun, zigbee, zwave),
-        // weather_science (dfm, m20), amateur_digital.
+        // weather_science (dfm, m20), amateur_digital, then the sstv rows (amateur_voice, their fixed centres not matching).
         assert_eq!(
             order,
             [
@@ -745,6 +745,7 @@ mod tests {
                 "dvbs_ip_decode",
                 "m17_decode",
                 "morse_decode",
+                "wefax_decode",
                 "dmr_decode",
                 "p25_decode",
                 "rs41_decode",
@@ -769,7 +770,9 @@ mod tests {
                 "zwave_decode",
                 "dfm_decode",
                 "m20_decode",
-                "aprs_decode"
+                "aprs_decode",
+                "sstv_decode",
+                "sstv_fm_decode"
             ]
         );
     }
