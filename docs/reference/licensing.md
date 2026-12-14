@@ -81,6 +81,18 @@ and the build are the operator's, kept with the wrapper, and nothing of it is in
 
 The licence of future FPGA gateware, models and datasets is not set yet.
 
+iNTERCEPT is not a GPL program: it is Apache-2.0. Its DSC and Morse decoders run through
+[intercept-rx](https://github.com/ciphernaut/intercept-rx), a wrapper built for the purpose. It is kept
+outside this repository under the same licence as iNTERCEPT.
+
+The separation is for the same reason as the GPL handlers': a program the operator installs and the
+node runs as a separate process. It is not because iNTERCEPT's licence forbids bundling; it does not.
+
+What ships here is [`handlers/intercept.json`](../../handlers/intercept.json), a handler file naming
+the wrapper's arguments, demodulators and output fields. It is written as `handlers/onair.json` is
+for OnAir. iNTERCEPT and the wrapper are never linked or shipped. Without them, the DSC and Morse
+rows are only `unavailable`.
+
 ## Credits
 
 Several decoders are other people's programs, which the node runs when you have installed them
@@ -100,6 +112,7 @@ and never ships:
 | Codec 2's `c2dec` | M17 speech |
 | mbelib-neo, through `zeta-mbe` | P25 and DMR speech |
 | SDRangel's DVB receiver, through `dvbt-rx` | DVB-T |
+| [iNTERCEPT](https://github.com/smittix/intercept) by smittix, through `intercept-rx` | DSC and Morse, through the shipped `handlers/intercept.json` |
 | FFmpeg | The pictures and sound of video rows |
 
 [NOTICE](../../NOTICE) lists each program with its source. It also acknowledges the open decoders

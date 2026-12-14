@@ -1,0 +1,26 @@
+{
+  "annotations": [
+    {
+      "core:freq_lower_edge": 7023000,
+      "core:freq_upper_edge": 7024400,
+      "core:sample_count": 158760,
+      "core:sample_start": 11025,
+      "zeta:expected": {
+        "text": "CQ CQ TEST DE N0CALL K"
+      },
+      "zeta:source": "synthesised"
+    }
+  ],
+  "captures": [
+    {
+      "core:datetime": "2026-12-14T01:14:01Z",
+      "core:frequency": 7023000,
+      "core:sample_start": 0
+    }
+  ],
+  "global": {
+    "core:datatype": "ci8",
+    "core:sample_rate": 7350,
+    "core:version": "1.0.0"
+  }
+}

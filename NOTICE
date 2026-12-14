@@ -87,6 +87,13 @@ External programs
              https://github.com/arancormonk/mbelib-neo
   dvbt-rx    DVB-T, a wrapper around SDRangel's modemdvb receiver.
              https://github.com/ciphernaut/dvbt-rx
+  intercept-rx
+             DSC and Morse, a wrapper around iNTERCEPT's decoders
+             (https://github.com/smittix/intercept). Unlike the others here,
+             iNTERCEPT is Apache-2.0, and the wrapper with it: the separation
+             is the same reason of running installed programs as separate
+             processes, not a licence term.
+             https://github.com/ciphernaut/intercept-rx
   FFmpeg     Pictures and sound of video rows. https://ffmpeg.org
 
 Acknowledgements

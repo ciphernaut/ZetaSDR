@@ -1,0 +1,51 @@
+{
+  "id": "intercept",
+  "name": "intercept-rx",
+  "programs": ["intercept-rx"],
+  "install": { "url": "https://github.com/ciphernaut/intercept-rx" },
+  "version": { "args": ["--version"], "match": "^intercept-rx (\\d+(?:\\.\\d+)*)", "min": "0.1.0" },
+  "modes": {
+    "dsc_decode": {
+      "args": ["--mode", "dsc", "--rate", "$rate_hz"],
+      "input": { "stream": "audio", "format": "s16", "rate_hz": 48000, "via": "stdin" },
+      "demod": { "kind": "nbfm", "deviation_hz": 2500, "audio_rate_hz": 48000 },
+      "output": {
+        "via": "stdout",
+        "parser": "json_lines",
+        "fields": {
+          "format_text": "/format_text",
+          "category": "/category",
+          "source_mmsi": "/source_mmsi",
+          "dest_mmsi": "/dest_mmsi",
+          "nature_text": "/nature_text",
+          "time_utc": "/time_utc",
+          "eos_text": "/eos_text",
+          "lat": "/position/lat",
+          "lon": "/position/lon"
+        }
+      },
+      "extra": {
+        "format": "/format",
+        "nature": "/nature",
+        "telecommands": "/telecommands"
+      }
+    },
+    "morse_decode": {
+      "args": ["--mode", "morse", "--rate", "$rate_hz"],
+      "input": { "stream": "audio", "format": "s16", "rate_hz": 22050, "via": "stdin" },
+      "demod": { "kind": "ssb", "sideband": "usb", "audio_rate_hz": 22050, "audio_bandwidth_hz": 3000 },
+      "output": {
+        "via": "stdout",
+        "parser": "json_lines",
+        "fields": {
+          "text": "/text",
+          "wpm": "/wpm",
+          "tone_hz": "/tone_hz"
+        }
+      },
+      "extra": {
+        "snr_db": "/snr_db"
+      }
+    }
+  }
+}

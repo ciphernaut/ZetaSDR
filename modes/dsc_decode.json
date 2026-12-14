@@ -1,0 +1,71 @@
+{
+  "id": "dsc_decode",
+  "name": "DSC (digital selective calling)",
+  "family": "maritime",
+  "band": {
+    "bandwidth_hz": 25000,
+    "centers_hz": [156525000],
+    "range_hz": [156512500, 156537500],
+    "min_hz": 9600
+  },
+  "modulation": ["fsk", "fm"],
+  "label": "DSC",
+  "protocol": "dsc",
+  "decoder": null,
+  "event": {
+    "schema": {
+      "type": "object",
+      "properties": {
+        "protocol": {"type": "string"},
+        "format_text": {"type": ["string", "null"]},
+        "category": {"type": ["string", "null"]},
+        "source_mmsi": {"type": ["string", "null"]},
+        "dest_mmsi": {"type": ["string", "null"]},
+        "nature_text": {"type": ["string", "null"]},
+        "time_utc": {"type": ["string", "null"]},
+        "eos_text": {"type": ["string", "null"]},
+        "lat": {"type": ["number", "null"]},
+        "lon": {"type": ["number", "null"]}
+      }
+    },
+    "summary": "{format_text} {category} MMSI {source_mmsi}"
+  },
+  "identify": {
+    "proof": "event",
+    "min_events": 1,
+    "dwell_ms": 8000,
+    "min_span_ms": 0,
+    "quick": null,
+    "priority": 0
+  },
+  "catalogue": ["gmdss-digital-selective-calling"],
+  "content": "network_traffic",
+  "subject": {
+    "key": "source_mmsi",
+    "name": "vessels",
+    "waterfall": "summary",
+    "columns": [
+      {"field": "source_mmsi", "label": "MMSI", "unit": null},
+      {"field": "format_text", "label": "Format", "unit": null},
+      {"field": "category", "label": "Category", "unit": null},
+      {"field": "dest_mmsi", "label": "Called", "unit": null}
+    ],
+    "heading": null,
+    "label": "source_mmsi"
+  },
+  "position": {"lat": "lat", "lon": "lon", "alt_m": null, "alt_unit": "m"},
+  "access": "restricted",
+  "notes": "Digital selective calling, the maritime distress and calling protocol of ITU-R M.493. It is decoded by iNTERCEPT's decoder through the intercept-rx handler. The row has no decoder of its own, so only a handler runs it.\n\nOne job reads one channel: start it on the channel's centre with a band of 25 kHz. The demodulator in the handler's entry turns the channel to audio for the decoder. The frequency picks the mode: VHF here, MF and HF on their channels.\n\nEach event is a call whose check bits passed. It has the format (`format_text`, `INDIVIDUAL`, `ALL_SHIPS`, `DISTRESS`, ...) and the category (`category`). It carries the caller's MMSI (`source_mmsi`) and, on a selective call, the called station's (`dest_mmsi`). A distress alert has the nature of distress (`nature_text`) and the time it was sent (`time_utc` in UTC). Its position goes on the map, its telecommands under `extra`, and `eos_text` names the end-of-sequence symbol.\n\nRanges and bands: 156.525 MHz is VHF channel 70, the DSC channel of ITU-R M.493 on VHF. The channel is 25 kHz wide; the row's least band is 9.6 kHz, the 2.5 kHz deviation's Carson bandwidth.",
+  "test": {
+    "kind": "fixture",
+    "path": "fixtures/dsc-156525k.sigmf-meta",
+    "bandwidth_hz": 16000,
+    "expect": {
+      "format_text": "INDIVIDUAL",
+      "category": "ROUTINE",
+      "source_mmsi": "999000002",
+      "dest_mmsi": "999000001"
+    },
+    "within_ms": 10000
+  }
+}

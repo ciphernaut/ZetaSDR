@@ -1,0 +1,47 @@
+{
+  "id": "morse_decode",
+  "name": "Morse code (CW)",
+  "family": "amateur_voice",
+  "band": {
+    "bandwidth_hz": 6000,
+    "centers_hz": [],
+    "range_hz": null,
+    "min_hz": 6000
+  },
+  "modulation": ["ssb", "carrier"],
+  "label": "CW",
+  "protocol": "morse",
+  "decoder": null,
+  "event": {
+    "schema": {
+      "type": "object",
+      "properties": {
+        "protocol": {"type": "string"},
+        "text": {"type": ["string", "null"]},
+        "wpm": {"type": ["number", "null"]},
+        "tone_hz": {"type": ["integer", "null"]}
+      }
+    },
+    "summary": "{text}"
+  },
+  "identify": {
+    "proof": "event",
+    "min_events": 1,
+    "dwell_ms": 10000,
+    "min_span_ms": 0,
+    "quick": null,
+    "when_named": true
+  },
+  "catalogue": ["morse-code-cw"],
+  "content": "network_traffic",
+  "subject": null,
+  "notes": "Morse code, the keyed continuous wave of ITU-R M.1672. It is decoded by iNTERCEPT's decoder through the intercept-rx handler. The row has no decoder of its own, so only a handler runs it.\n\nOne job reads one signal: start it on the signal itself. A carrier for a CW transmission stays where it is; a sideband receiver's dial homes to it. The demodulator in the handler's entry turns the channel to audio for the decoder.\n\nEach event is one run of text, the words between long gaps. It has the text itself, the decoder's measured speed (`wpm` in words a minute) and tone (`tone_hz`). Its signal-to-noise ratio (`snr_db`) is under `extra`, measured after the decoder's own filtering.\n\nRanges and bands: no centre is fixed; Morse is heard on every band, so the row is started wherever a signal is. The row's band is 6 kHz, twice the entry demodulator's audio bandwidth, so both sidebands fit.",
+  "test": {
+    "kind": "fixture",
+    "path": "fixtures/morse-7030k.sigmf-meta",
+    "expect": {
+      "text": "T CQ CQ TEST DE N0CALL K"
+    },
+    "within_ms": 30000
+  }
+}

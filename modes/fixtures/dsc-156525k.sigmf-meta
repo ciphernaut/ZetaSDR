@@ -1,0 +1,36 @@
+{
+  "annotations": [
+    {
+      "core:freq_lower_edge": 156520400,
+      "core:freq_upper_edge": 156529600,
+      "core:sample_count": 6200,
+      "core:sample_start": 8000,
+      "zeta:expected": {
+        "source_mmsi": "999000002"
+      },
+      "zeta:source": "synthesised"
+    },
+    {
+      "core:freq_lower_edge": 156520400,
+      "core:freq_upper_edge": 156529600,
+      "core:sample_count": 4867,
+      "core:sample_start": 30200,
+      "zeta:expected": {
+        "source_mmsi": "999000002"
+      },
+      "zeta:source": "synthesised"
+    }
+  ],
+  "captures": [
+    {
+      "core:datetime": "2026-12-14T00:13:41Z",
+      "core:frequency": 156525000,
+      "core:sample_start": 0
+    }
+  ],
+  "global": {
+    "core:datatype": "cf32_le",
+    "core:sample_rate": 16000,
+    "core:version": "1.0.0"
+  }
+}

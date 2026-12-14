@@ -311,7 +311,7 @@ pub(crate) fn nullable_enum<T: JsonSchema>(g: &mut schemars::SchemaGenerator) ->
 }
 
 /// The embedded rows, one file each under `modes/` in the repo.
-const EMBEDDED: [(&str, &str); 32] = [
+const EMBEDDED: [(&str, &str); 34] = [
     (
         "modes/acars_decode.json",
         include_str!("../../../../modes/acars_decode.json"),
@@ -343,6 +343,10 @@ const EMBEDDED: [(&str, &str); 32] = [
     (
         "modes/dmr_decode.json",
         include_str!("../../../../modes/dmr_decode.json"),
+    ),
+    (
+        "modes/dsc_decode.json",
+        include_str!("../../../../modes/dsc_decode.json"),
     ),
     (
         "modes/dvbs_ip_decode.json",
@@ -383,6 +387,10 @@ const EMBEDDED: [(&str, &str); 32] = [
     (
         "modes/m20_decode.json",
         include_str!("../../../../modes/m20_decode.json"),
+    ),
+    (
+        "modes/morse_decode.json",
+        include_str!("../../../../modes/morse_decode.json"),
     ),
     (
         "modes/p25_decode.json",
@@ -444,7 +452,7 @@ const EMBEDDED: [(&str, &str); 32] = [
 
 /// The embedded handler files, one each under `handlers/` in the repo.
 /// `handlers/ffmpeg.json` is the decoder's `av` file ([`av_file`]).
-const EMBEDDED_HANDLERS: [(&str, &str); 6] = [
+const EMBEDDED_HANDLERS: [(&str, &str); 7] = [
     (
         "handlers/acarsdec.json",
         include_str!("../../../../handlers/acarsdec.json"),
@@ -456,6 +464,10 @@ const EMBEDDED_HANDLERS: [(&str, &str); 6] = [
     (
         "handlers/direwolf.json",
         include_str!("../../../../handlers/direwolf.json"),
+    ),
+    (
+        "handlers/intercept.json",
+        include_str!("../../../../handlers/intercept.json"),
     ),
     (
         "handlers/multimon.json",

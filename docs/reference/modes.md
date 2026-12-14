@@ -105,6 +105,22 @@ An idle or control-only repeater gives one `type: channel` event instead. Both s
 
 Each call event's `stream` names its slot's voice, and `program` says whether it is on the main stream. The speech needs zeta-mbe, which the operator builds with `bash tools/install-vocoders.sh` from a source checkout. Without it, the calls are still reported with `audio: false` and `silent: no_vocoder`, and `job_context.dmr.vocoder` says how to install it. Encrypted calls are reported (`silent: encrypted`), never decoded. The speech is levelled by default: `speech_level` `auto`, or `off` to publish it as the vocoder wrote it, set at the job's start.
 
+### dsc_decode
+
+DSC (digital selective calling). Bandwidth: 25 kHz. The mode row has no decoder of its own: a handler file's handler runs it.
+
+| Handler | Runs as | Program it needs | How to get it |
+|---|---|---|---|
+| `intercept` (intercept-rx) | an external program | `intercept-rx` 0.1.0 or later | <https://github.com/ciphernaut/intercept-rx> |
+
+Digital selective calling, the maritime distress and calling protocol of ITU-R M.493. It is decoded by iNTERCEPT's decoder through the intercept-rx handler. The row has no decoder of its own, so only a handler runs it.
+
+One job reads one channel: start it on the channel's centre with a band of 25 kHz. The demodulator in the handler's entry turns the channel to audio for the decoder. The frequency picks the mode: VHF here, MF and HF on their channels.
+
+Each event is a call whose check bits passed. It has the format (`format_text`, `INDIVIDUAL`, `ALL_SHIPS`, `DISTRESS`, ...) and the category (`category`). It carries the caller's MMSI (`source_mmsi`) and, on a selective call, the called station's (`dest_mmsi`). A distress alert has the nature of distress (`nature_text`) and the time it was sent (`time_utc` in UTC). Its position goes on the map, its telecommands under `extra`, and `eos_text` names the end-of-sequence symbol.
+
+Ranges and bands: 156.525 MHz is VHF channel 70, the DSC channel of ITU-R M.493 on VHF. The channel is 25 kHz wide; the row's least band is 9.6 kHz, the 2.5 kHz deviation's Carson bandwidth.
+
 ### dvbs_ip_decode
 
 DVB-S IP (satellite). Bandwidth: 10 MHz. The mode row has no decoder of its own: a handler file's handler runs it.
@@ -251,6 +267,22 @@ Meteomodem M20 radiosonde. Bandwidth: 12.5 kHz.
 | `onair` (OnAir) | an external program | `onair-rx` 0.5.0 or later | <https://github.com/ciphernaut/onair-rx> |
 
 Meteomodem M20 radiosondes anywhere in 400.05-406 MHz; start the job on the measured centre. One job decodes one sonde. `m20mod` 1.8.1 (sonde-decoders) takes `--json` only. It has no `--ecc` or `--crc`: an unknown option is read as the input file (error: open).
+
+### morse_decode
+
+Morse code (CW). Bandwidth: 6 kHz. The mode row has no decoder of its own: a handler file's handler runs it.
+
+| Handler | Runs as | Program it needs | How to get it |
+|---|---|---|---|
+| `intercept` (intercept-rx) | an external program | `intercept-rx` 0.1.0 or later | <https://github.com/ciphernaut/intercept-rx> |
+
+Morse code, the keyed continuous wave of ITU-R M.1672. It is decoded by iNTERCEPT's decoder through the intercept-rx handler. The row has no decoder of its own, so only a handler runs it.
+
+One job reads one signal: start it on the signal itself. A carrier for a CW transmission stays where it is; a sideband receiver's dial homes to it. The demodulator in the handler's entry turns the channel to audio for the decoder.
+
+Each event is one run of text, the words between long gaps. It has the text itself, the decoder's measured speed (`wpm` in words a minute) and tone (`tone_hz`). Its signal-to-noise ratio (`snr_db`) is under `extra`, measured after the decoder's own filtering.
+
+Ranges and bands: no centre is fixed; Morse is heard on every band, so the row is started wherever a signal is. The row's band is 6 kHz, twice the entry demodulator's audio bandwidth, so both sidebands fit.
 
 ### p25_decode
 

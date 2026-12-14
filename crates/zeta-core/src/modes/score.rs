@@ -711,7 +711,7 @@ mod tests {
         for m in modes
             .all()
             .iter()
-            .filter(|m| m.row.id.0 != "dvbs_ip_decode")
+            .filter(|m| !matches!(m.row.id.0.as_str(), "dvbs_ip_decode" | "morse_decode"))
         {
             assert!(!passed_over(m, None), "{}", m.row.id.0);
         }
@@ -720,7 +720,7 @@ mod tests {
     #[test]
     fn equal_scores_order_by_family_then_id() {
         let modes = registry();
-        // Nothing matches but the empty centre lists of video, rds, dvbs_ip (no range either), m17, dmr and p25.
+        // Nothing matches but the empty centre lists of video, rds, dvbs_ip (no range either), m17, morse, dmr and p25.
         let got = ids(&score_rows(
             &Weights::default(),
             &modes,
@@ -731,9 +731,9 @@ mod tests {
             &|_| 0.0,
         ));
         let order: Vec<&str> = got.iter().map(|g| g.0.as_str()).collect();
-        // video, rds, dvbs_ip and m17 at 0.4 (tv, broadcast, satellite, then amateur_voice), then dmr and p25
-        // (two_way, by id) at 0.4 with priority -1; then at 0 rs41 (priority 1),
-        // then tv (dvbt, outside its range), aviation (acars, adsb, hfdl, vdl2), maritime (ais),
+        // video, rds, dvbs_ip, m17 and morse at 0.4 (tv, broadcast, satellite, then amateur_voice by id), then dmr and
+        // p25 (two_way, by id) at 0.4 with priority -1; then at 0 rs41 (priority 1),
+        // then tv (dvbt, outside its range), aviation (acars, adsb, hfdl, vdl2), maritime (ais, dsc),
         // two_way (tetra), cellular_rail (gsmr, lte),
         // pagers (flex, pocsag), iot (ble, lorawan, thread, wifi, wisun, zigbee, zwave),
         // weather_science (dfm, m20), amateur_digital.
@@ -744,6 +744,7 @@ mod tests {
                 "rds_decode",
                 "dvbs_ip_decode",
                 "m17_decode",
+                "morse_decode",
                 "dmr_decode",
                 "p25_decode",
                 "rs41_decode",
@@ -753,6 +754,7 @@ mod tests {
                 "hfdl_decode",
                 "vdl2_decode",
                 "ais_decode",
+                "dsc_decode",
                 "tetra_decode",
                 "gsmr_decode",
                 "lte_decode",

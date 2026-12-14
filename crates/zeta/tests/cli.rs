@@ -3730,6 +3730,7 @@ fn modes_list_prints_the_embedded_rows() {
             "ble_decode",
             "dfm_decode",
             "dmr_decode",
+            "dsc_decode",
             "dvbs_ip_decode",
             "dvbt_decode",
             "flex_decode",
@@ -3740,6 +3741,7 @@ fn modes_list_prints_the_embedded_rows() {
             "lte_decode",
             "m17_decode",
             "m20_decode",
+            "morse_decode",
             "p25_decode",
             "pocsag_decode",
             "rds_decode",
@@ -3759,7 +3761,9 @@ fn modes_list_prints_the_embedded_rows() {
     // The rows with no decoder of their own wait for OnAir's wrapper, pinned missing here.
     let only_a_handler = [
         "ble_decode",
+        "dsc_decode",
         "lorawan_decode",
+        "morse_decode",
         "thread_decode",
         "wifi_decode",
         "tetra_decode",

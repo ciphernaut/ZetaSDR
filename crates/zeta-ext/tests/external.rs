@@ -4183,3 +4183,107 @@ mod artefacts {
         n
     }
 }
+
+/// intercept-rx 0.2.0's line for the `dsc_decode` row's own synthesised individual call,
+/// recorded from the real wrapper run as the shipped entry runs it (plan 56, task 12):
+/// one line a call, the second call's ground truth beside it in the row's fixture.
+const INTERCEPT_DSC: &str = r#"{"type": "dsc", "format": 120, "format_text": "INDIVIDUAL", "category": "ROUTINE", "source_mmsi": "999000002", "dest_mmsi": "999000001", "telecommands": [{"code": 118, "name": "TEST"}, {"code": 126, "name": "NO_INFORMATION"}], "eos": 127, "eos_text": "NO_ACKNOWLEDGEMENT_REQUIRED"}"#;
+
+/// Its line for the `morse_decode` row's own synthesised CQ call, recorded the same way:
+/// one line a run of text, the tuning stroke before it read as the word `T`, with the
+/// speed and tone it measured.
+const INTERCEPT_MORSE: &str = r#"{"type": "morse", "text": "T CQ CQ TEST DE N0CALL K", "wpm": 13.4, "tone_hz": 700.0, "snr_db": 27.5}"#;
+
+/// One recorded line through the shipped `handlers/intercept.json`'s `dsc_decode` or
+/// `morse_decode` entry, with its row: the entry's input, demodulator, output and field
+/// map are the files'; only the program is the fake's. `iq_rate_hz` is the rate the IQ
+/// frames carry, the fixture's own; the entry's demodulator resamples from it to the
+/// audio rate the program reads.
+async fn one_intercept_line(mode: &str, line: &str) -> Value {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../handlers/intercept.json");
+    let text =
+        std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("handlers/intercept.json: {e}"));
+    let mut file: Value = serde_json::from_str(&text).expect("the file parses");
+    assert_eq!(file["id"], "intercept");
+    let dir = tempfile::tempdir().unwrap();
+    let lines = dir.path().join("intercept-lines");
+    std::fs::write(&lines, format!("{line}\n")).unwrap();
+    file["programs"] = json!([fake("fake_lines").display().to_string()]);
+    file["modes"][mode]["args"] = json!(["--lines-file", lines.display().to_string()]);
+    file.as_object_mut().unwrap().remove("version");
+    let modes = dir.path().join("modes");
+    std::fs::create_dir_all(&modes).unwrap();
+    let row = match mode {
+        "dsc_decode" => include_str!("../../../modes/dsc_decode.json"),
+        "morse_decode" => include_str!("../../../modes/morse_decode.json"),
+        _ => unreachable!("the entry's two modes"),
+    };
+    std::fs::write(modes.join(format!("{mode}.json")), row).unwrap();
+    let handlers = dir.path().join("handlers");
+    std::fs::create_dir_all(&handlers).unwrap();
+    std::fs::write(handlers.join("intercept.json"), file.to_string()).unwrap();
+    let mut stages = StageRegistry::new();
+    zeta_dsp::register_all(&mut stages);
+    stages.register(Arc::new(ExternalDecodeStage::deferred(
+        ModesHandle::default(),
+    )));
+    let reg = ModeRegistry::load_with(&stages, Some(&modes), Some(&handlers));
+    let id = match mode {
+        "dsc_decode" => "dsc",
+        "morse_decode" => "morse",
+        _ => unreachable!("the entry's two modes"),
+    };
+    let h = reg.handler(mode, "intercept").expect("intercept serves it");
+    assert_eq!(h.state, ModeState::Ready, "{:?}", h.reason);
+    // The entry's audio input at the program's own rate takes the frames as they
+    // are sent; the demodulator itself is the row check's to prove.
+    let audio_rate_hz = reg.program_block(mode, "intercept").unwrap().input.rate_hz;
+    let stage = ExternalDecodeStage::new(Arc::new(reg));
+    let mut r = start_params(stage, json!({"mode": mode, "handler": "intercept"}), false);
+    // fake_lines writes its lines after 1024 bytes of audio have arrived.
+    for _ in 0..4 {
+        r.tx.send(audio_frame(480, audio_rate_hz)).unwrap();
+    }
+    let v = next_event(&mut r.rx_out, 10)
+        .await
+        .expect("the line's event");
+    assert_eq!(v["protocol"], id, "{v}");
+    assert_eq!(v["handler"], "intercept", "{v}");
+    drop(r.tx);
+    assert!(matches!(result_within(r.handle, 10).await, Ok(())));
+    v
+}
+
+/// The shipped `handlers/intercept.json` decodes DSC through the row's own demodulator,
+/// NBFM at the deviation of VHF channel 70, and maps the line's fields into the event
+/// (plan 56, task 13). The IQ frames carry the row fixture's 16 kHz rate.
+#[tokio::test]
+async fn the_shipped_intercept_entry_runs_dsc() {
+    let v = one_intercept_line("dsc_decode", INTERCEPT_DSC).await;
+    assert_eq!(v["format_text"], "INDIVIDUAL", "{v}");
+    assert_eq!(v["category"], "ROUTINE", "{v}");
+    assert_eq!(v["source_mmsi"], "999000002", "{v}");
+    assert_eq!(v["dest_mmsi"], "999000001", "{v}");
+    assert_eq!(v["eos_text"], "NO_ACKNOWLEDGEMENT_REQUIRED", "{v}");
+    // The individual call carries no position: the mapped fields stay absent.
+    assert!(v.get("lat").is_none() && v.get("lon").is_none(), "{v}");
+    // Its telecommands are named under `extra`, not the row's schema.
+    assert_eq!(
+        v["telecommands"],
+        json!([{"code": 118, "name": "TEST"}, {"code": 126, "name": "NO_INFORMATION"}]),
+        "{v}"
+    );
+}
+
+/// The shipped `handlers/intercept.json` decodes Morse through the row's own
+/// demodulator, upper-sideband SSB, and maps the line's fields into the event (plan 56,
+/// task 13). The IQ frames carry the row fixture's 7350 Hz rate, a third of the audio's.
+#[tokio::test]
+async fn the_shipped_intercept_entry_runs_morse() {
+    let v = one_intercept_line("morse_decode", INTERCEPT_MORSE).await;
+    assert_eq!(v["text"], "T CQ CQ TEST DE N0CALL K", "{v}");
+    assert_eq!(v["wpm"], 13.4, "{v}");
+    assert_eq!(v["tone_hz"], 700.0, "{v}");
+    // The signal-to-noise ratio it measured is named under `extra`.
+    assert_eq!(v["snr_db"], 27.5, "{v}");
+}
