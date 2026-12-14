@@ -21,7 +21,7 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from bench_profiles import BenchError, NO_DECIDE, route  # noqa: E402
+from bench_profiles import BenchError, NO_DECIDE, route, urlopen  # noqa: E402
 
 INSTRUCTIONS = "Answer each question about the state below; use only what it says."
 SO_MAX_QUESTIONS = 64
@@ -302,13 +302,13 @@ def chat_answers(resp, fields):
 
 def post_json(url, body, key=None, timeout=120):
     """POST `body` as JSON; the parsed JSON answer. Failures are BenchErrors that name
-    the URL, never the key."""
+    the URL, never the key; a redirect to another origin is followed without the key."""
     headers = {"Content-Type": "application/json"}
     if key:
         headers["Authorization"] = "Bearer " + key
     req = urllib.request.Request(url, json.dumps(body).encode(), headers)
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as r:
+        with urlopen(req, timeout) as r:
             raw = r.read()
     except urllib.error.HTTPError as e:
         try:

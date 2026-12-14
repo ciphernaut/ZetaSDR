@@ -22,9 +22,9 @@ The model comes from ZETA_LLM_URL and ZETA_LLM_MODEL (and ZETA_LLM_KEY, if the e
 wants one; it is passed on in the environment and never printed or written). `ask` gets
 `--max-turns 32` by default, as the web page sends it.
 
-Model bench (the helpers are in scripts/agent-check/bench_profiles.py; a run with any of
-these writes a bench results file, `"format": "bench"`, after every cell, and `--compare`
-refuses it):
+Model bench (the helpers are in scripts/agent-check/bench_profiles.py, the run itself in
+bench_run.py, which this file drives with its scratch nodes; a run with any of these writes a
+bench results file, `"format": "bench"`, after every cell, and `--compare` refuses it):
 - `--models FILE`: model profiles (the format is below). Without it the run is the one
   model of ZETA_LLM_MODEL: `--styles`, `--only-styles`, `--kinds` and `--ensure-cmd` work
   on that one model too, and `--only-models` is refused.
@@ -61,6 +61,22 @@ refuses it):
   runs only the agent cases, as before. A bench run refuses a case whose `kind` is not
   `agent` or `decide`.
 - `--runs N` is the runs of an agent cell; a decision case runs once per arm.
+- Before a model and guide's agent cells run, one request goes out with that guide and the
+  tools (`zeta ask --max-turns 1` on a scratch node with the first agent case's sources).
+  If the endpoint refuses it (a context too small, a schema refused, a model missing, a
+  timeout), those cells are n/a with `probe failed: <reason>`, and the run goes on. A probe
+  whose scratch node does not start is a harness fault, not the endpoint's: those cells are
+  n/a with `harness: ...`, and the pair is skipped all the same, since each cell would start
+  the same node. An agent
+  error in the answer counts as taken.
+- After `ENDPOINT_RUNS` (3) runs in a row of one guide fail with the same endpoint error
+  (an `llm` HTTP status, `unreachable`, `not_ready`, `bad_response`, or a harness timeout,
+  which `zeta ask` causes by waiting out a busy server), no further run of that guide is
+  made: the rest of the cells are n/a with `skipped after ...`, and a cell the streak
+  reaches stops with its remaining runs unmade (`cut_short`). A pass, another error or a
+  turn limit ends the streak.
+- An `--ensure-cmd` that fails marks that model's cells n/a as before, but the run exits 1
+  and writes `failed_ensures` instead of `complete`.
 
 Model profile file: a JSON list, one object per model (see
 scripts/agent-check/models.example.json). A key is never in the file.
@@ -75,7 +91,9 @@ scripts/agent-check/models.example.json). A key is never in the file.
   `decide.path`: for `systemone`, the route leaf under `/v1` the request goes to (default
   `systemone`; `systemone-backend` posts to `<url>/v1/systemone-backend`). A leading `/`
   or `/v1/` is dropped, and a URL or whitespace is refused. `decision` always posts to
-  `<url>/v1/decision`.
+  `<url>/v1/decision`. A `url` that ends `/chat/completions` is read as the agent reads
+  it, as the chat route itself: the other routes take its place (`<base>/decision`,
+  `<base>/models`), with no `/v1` added.
 - `skip`: a map from a case kind (`agent` or `decide`) to the reason the model does not run
   it; the report shows `n/a` with the reason.
 
@@ -96,15 +114,18 @@ reads the captures `zeta modes check --keep KEEP_DIR` left, has a scratch node c
 each one's first two seconds, writes one case per capture with a measurement (the
 others are printed as `skipped <mode>: <reason>`) and prints `N cases, M where the
 classifier's answer differs from the mode`. The states leave out absolute frequencies
-(the synthesised signals sit at arbitrary or well-known centres). The tracked
-decide-cases.json is made so. To keep every capture, run `zeta modes check --keep` from
+(the synthesised signals sit at arbitrary or well-known centres). The classify band is the
+capture's whole sample rate, whatever the mode: a band sized from the mode's row would hint
+at it. The tracked decide-cases.json was made before that, with the row's band, so it is
+regenerated on purpose to match. To keep every capture, run `zeta modes check --keep` from
 the repository root, or with ZETA_FIXTURES_DIR=<repo>/modes, so the fixture captures are
 found. A mode whose external program is not installed is not kept, so the case set
 depends on the host that made it.
   python3 -I scripts/agent-check.py --from-capture META --mode ID --cases FILE --zeta BIN
       [--work DIR]
 appends the case of one of the operator's own captures (`decide-local-<stem>`, mode ID)
-to FILE, creating it. It measures the capture's first two seconds at the capture's centre
+to FILE, creating it; ID must be a mode row of the scratch node (its modes are named when
+it is not). It measures the capture's first two seconds at the capture's centre
 frequency, so the signal must be present then and sit at the centre. Its state keeps the
 frequencies: a real signal's is fair evidence. That makes it an observed frequency: FILE
 must stay out of the repository (scripts/agent-check/*.local.json is ignored), and the two
@@ -118,12 +139,16 @@ Bench results file (written to --out after every cell), its keys in order:
    "styles": [{"name", "notes"}], "planned": <cells in the plan>,
    "case_fields": {<decision case id>: <its fields>},
    "cells": [...], "seconds", "complete": true}
+(`failed_ensures` joins the keys when an ensure command failed; `complete` is then absent.)
 An agent cell is {model, style, kind: "agent", case, passes, runs: [{pass, seconds, turns,
-reason, reason_kind}]}. A decision cell is {model (null in the dsp arm), arm, kind:
+reason, reason_kind}]}. A cell the streak
+stopped part-way has `cut_short` (its runs are fewer than `runs`; `--report` lists it). A decision cell is {model (null in the dsp arm), arm, kind:
 "decide", case, correct, fields: {<name>: {value, probability, correct}}, seconds, reason}.
 A cell that did not run is {model, style or arm, kind, case, na: <why>}. `complete` is
-written only when the run ends normally: an interrupted run leaves a valid file of the
-cells finished, which `--report` prints under `interrupted run: <done> of <planned> cells`.
+written only when the run ends normally and no ensure command failed: an interrupted run
+leaves a valid file of the cells finished, which `--report` prints under `interrupted run:
+<done> of <planned> cells`; a run with a failed ensure has `failed_ensures` (a list of
+{model, reason}) and no `complete`.
 The file holds no endpoint URL or key in its own keys, but it holds the operator's model
 ids, and a `reason` may quote an endpoint URL: keep it untracked (scratch/ is ignored).
 
@@ -191,16 +216,17 @@ import bench_profiles as bench  # noqa: E402
 import bench_decide  # noqa: E402
 import bench_gen  # noqa: E402
 import bench_report  # noqa: E402
+import bench_run  # noqa: E402
+from bench_run import (  # noqa: E402
+    DECIDE_CASES, DEFAULT_CASE_FILES, DEFAULT_CASES, KINDS, MAX_TURNS, PROBE_REQUEST,
+    PROBE_TURNS, endpoint_error, load_cases, probe_verdict, reason_kind, run_decide_block,
+    save_results, warn_keys)
 DATA = os.path.join(REPO, "crates", "zeta-dsp", "tests", "data")
-DEFAULT_CASES = os.path.join(REPO, "scripts", "agent-check", "cases.json")
-DECIDE_CASES = os.path.join(REPO, "scripts", "agent-check", "decide-cases.json")
-DEFAULT_CASE_FILES = [DEFAULT_CASES, DECIDE_CASES]
 DEFAULT_WORK = os.path.join(REPO, "scratch", "agent-check")
 SECRET = "agent-check-scratch-secret-0123456789"
 READY_S = 60
 SETTLE_S = 1.0
 STOP_S = 20
-MAX_TURNS = 32  # what the page sends with POST /ask
 GEN_CALL_S = 300  # one generator CLI call: an 8 Msps classify takes ~25 s in a debug build
 
 # Source name -> (recording, tune range or None). `@fx` is the fixtures directory.
@@ -533,13 +559,28 @@ def parse_transcript(text):
         return None
 
 
-def safe_name(text):
-    return re.sub(r"[^A-Za-z0-9._-]", "_", text)
+def run_dir_of(work, case_id, n, profile=None, style=None):
+    """The scratch directory of one run. Runs live under `runs/` and probes under
+    `probes/`, so no run can share a directory with a probe; each name is a scratch_part,
+    so no profile id, style name or case id can name another's directory."""
+    parts = [bench.scratch_part(profile["id"]), bench.scratch_part(style["name"])] if profile else []
+    root = bench.disjoint(os.path.join(work, "runs"), os.path.join(work, "probes"))
+    path = os.path.join(root, *parts, f"{bench.scratch_part(case_id)}-{n}")
+    bench.inside(work, path)  # the tree itself, past any symlinked root
+    return bench.inside(root, path)
+
+
+def probe_dir_of(work, profile, style):
+    """The scratch directory of one probe of a model and guide (see run_dir_of)."""
+    root = bench.disjoint(os.path.join(work, "probes"), os.path.join(work, "runs"))
+    path = os.path.join(root, bench.scratch_part(profile["id"]),
+                        bench.scratch_part(style["name"]))
+    bench.inside(work, path)  # the tree itself, past any symlinked root
+    return bench.inside(root, path)
 
 
 def run_once(zeta, case, work, fx, timeout, max_turns, n, profile=None, style=None):
-    sub = [safe_name(profile["id"]), style["name"]] if profile else []
-    run_dir = os.path.join(work, *sub, f"{case['id']}-{n}")
+    run_dir = run_dir_of(work, case["id"], n, profile, style)
     shutil.rmtree(run_dir, ignore_errors=True)
     os.makedirs(run_dir)
     started = time.time()
@@ -638,256 +679,53 @@ def run_all(args):
         print(f"{cid}: {c['passes']}/{runs}")
     return 0
 
-
-# ---------------------------------------------------------------- the bench
-
-
-AGENT_ERRORS = ("call_cut_off", "no_tool_call", "token_budget", "turn_limit")
-ENSURE_S = 900
-
-
-def reason_kind(record):
-    """Why a run failed, as one word, or None for a pass. The agent's own error tag is in
-    the reason (`agent failed: {"error": "turn_limit", ...}`, the JSON `zeta ask` prints)."""
-    if record.get("pass"):
-        return None
-    reason = record.get("reason") or ""
-    if reason.startswith("timeout after"):
-        return "timeout"
-    if reason.startswith("agent failed:"):
-        m = re.search(r'"error":\s*"(\w+)"', reason)
-        return m.group(1) if m and m.group(1) in AGENT_ERRORS else "other"
-    if reason.startswith("failed:"):
-        return "end_state"
-    return "other"
-
-
-def run_ensure_cmd(argv):
-    """(ok, message): the ensure command's exit, and on failure the last non-empty line
-    of its output, or the error that kept it from running."""
+def probe_pair(zeta, work, fx, case, profile, style, timeout):
+    """One request with the style's guide and the tools, on a scratch node with the
+    case's sources: None when the endpoint takes it, else why not (context too small, a
+    schema refused, a model missing, a timeout)."""
+    run_dir = probe_dir_of(work, profile, style)
+    shutil.rmtree(run_dir, ignore_errors=True)
+    os.makedirs(run_dir)
     try:
-        p = subprocess.run(argv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-                           timeout=ENSURE_S, stdin=subprocess.DEVNULL)
-    except subprocess.TimeoutExpired:
-        return False, f"timeout after {ENSURE_S} s"
-    except OSError as e:
-        return False, f"{argv[0]}: {e.strerror or e}"
-    if p.returncode == 0:
-        return True, ""
-    lines = [ln.strip() for ln in p.stdout.splitlines() if ln.strip()]
-    return False, lines[-1] if lines else f"exit {p.returncode}"
+        node = Node(zeta, run_dir, case["sources"], fx, profile)
+    except (RuntimeError, OSError) as e:
+        return f"harness: the scratch node did not start: {e}"
+    try:
+        _, failure, _ = ask(node, {"request": PROBE_REQUEST, "allow": []}, timeout,
+                            PROBE_TURNS, profile, style)
+    finally:
+        node.stop()
+    return probe_verdict(failure)
 
 
-def save_results(path, out):
-    """Write `out` to `path` through a temp file, so the file is always whole JSON."""
-    tmp = path + ".tmp"
-    with open(tmp, "w") as f:
-        json.dump(out, f, indent=1)
-    os.replace(tmp, path)
+# ---------------------------------------------------------------- the bench run
 
 
-def decide_cell(block, cell, **extra):
-    """A decision cell of the results file: its arm, case and model, then `extra`."""
-    model = block["model"]["id"] if block.get("model") else None
-    return dict({"model": model, "arm": cell["arm"], "kind": "decide", "case": cell["case"]},
-                **extra)
-
-
-def run_decide_block(block, by_id, out, save=lambda: None, run_arm=None):
-    """Run the decision cells of a plan block, one `run_arm(arm, profile, case)` each
-    (the profile is None for the dsp arm), appending each to `out["cells"]` and calling
-    `save` after it. A cell the plan marked `na` is written with its reason, not run."""
-    run_arm = run_arm or bench_decide.run_arm
-    for cell in block["cells"]:
-        if "na" in cell:
-            out["cells"].append(decide_cell(block, cell, na=cell["na"]))
-            save()
-            continue
-        r = run_arm(cell["arm"], block["model"], by_id[cell["case"]])
-        out["cells"].append(decide_cell(block, cell, correct=bool(r["correct"]),
-                                        fields=r["fields"], seconds=round(r["seconds"], 3),
-                                        reason=r["reason"]))
-        who = block["model"]["id"] if block.get("model") else "classifier"
-        print(f"{who} {cell['arm']} {cell['case']}: {'right' if r['correct'] else 'WRONG'} "
-              f"({round(r['seconds'], 1)} s){': ' + str(r['reason']) if r['reason'] else ''}",
-              flush=True)
-        save()
-
-
-def warn_unlisted(profiles, get):
-    """Warn about each profile id its endpoint does not list; never stops the run."""
-    served, seen = {}, set()
-    for p in profiles:
-        key = (p["url"], p["key_env"])
-        if not p["url"]:
-            raise bench.BenchError("no endpoint: set ZETA_LLM_URL or `url` in the profile")
-        if key not in served:
-            try:
-                served[key] = bench.list_models(p["url"], os.environ.get(p["key_env"]), get)
-            except bench.BenchError as e:
-                served[key] = e
-        found = served[key]
-        if isinstance(found, bench.BenchError):
-            if key not in seen:
-                print(f"agent-check: warning: {found}", file=sys.stderr)
-        elif found is None:
-            if key not in seen:
-                print(f"agent-check: {p['url']} has no /v1/models route", file=sys.stderr)
-        elif p["id"] not in found:
-            print(f"agent-check: warning: {p['id']} is not in {p['url']}'s model list",
-                  file=sys.stderr)
-        seen.add(key)
-
-
-def fmt_duration(seconds):
-    h, rest = divmod(int(seconds), 3600)
-    return f"{h} h {rest // 60} min" if h else f"{rest // 60} min"
-
-
-def run_bench(args, run_cell=None, run_ensure=None, get=bench.http_get, run_arm=None):
-    """Run the plan over the profiles, styles and cases, writing the bench results file
-    after every cell. `run_cell(profile, style, case, n)` returns one run's record,
-    `run_ensure(argv)` returns (ok, message) and `run_arm(arm, profile, case)` one
-    decision cell's answer; all three are injected by the self-test."""
-    for need in ("zeta", "out"):
-        if need not in args:
-            sys.exit("agent-check: --zeta BIN and --out RESULTS.json are required")
-    profiles = bench_profiles(args)
-    styles = pick(bench.load_styles(args.get("styles")), args.get("only-styles"), "style")
-    cases = pick_cases(load_cases(args.get("cases") or DEFAULT_CASE_FILES), args.get("only"))
-    kinds = set(args["kinds"].split(",")) if "kinds" in args else KINDS
-    for c in cases:
-        if c.get("kind", "agent") not in KINDS:
-            raise bench.BenchError(f"case {c['id']}: unknown kind {c['kind']!r}")
-    if "decide" in kinds:
-        bench_decide.check_decide_cases(cases, profiles)
-    runs = int(args.get("runs", 3))
-    timeout = int(args.get("timeout", 180))
-    max_turns = int(args.get("max-turns", MAX_TURNS))
+def bench_runners(args, cases):
+    """The harness's runners for a real bench run: (run_cell, probe, prepare). The probe
+    plays the first agent case's sources; `prepare` builds the APRS fixture once."""
     zeta = os.path.abspath(args["zeta"])
     work = os.path.abspath(args.get("work") or DEFAULT_WORK)
     fx = os.path.abspath(args.get("fixtures") or os.path.join(work, "fx"))
-    folder = os.path.dirname(os.path.abspath(args["out"]))
-    if not os.path.isdir(folder) or not os.access(folder, os.W_OK):
-        raise bench.BenchError(f"{folder} does not exist or is not writable")
-    blocks = bench.plan(profiles, styles, cases, runs, kinds)
-    cmd = args.get("ensure-cmd")
-    ids = list(dict.fromkeys(bench.ensure_sequence(blocks)))
-    if cmd is None and len(ids) > 1:
-        raise bench.BenchError(f"this run loads {len(ids)} model ids ({', '.join(ids)}); it "
-                               "needs --ensure-cmd 'CMD {model}', or fewer ids "
-                               "(--only-models, --kinds agent)")
-    count, worst = bench.duration(blocks, timeout)
-    print(f"agent-check: {count} cells to run, worst case {fmt_duration(worst)}", flush=True)
-    warn_unlisted(profiles, get)
-    if cmd and any(b["ensure"] for b in blocks):
-        print("agent-check: the endpoint's model is about to change", flush=True)
-    if run_cell is None:
-        ensure_aprs(fx)
-        run_cell = lambda p, st, c, n: run_once(  # noqa: E731
-            zeta, c, work, fx, timeout, max_turns, n, p, st)
-    run_ensure = run_ensure or run_ensure_cmd
-    by_id = {c["id"]: c for c in cases}
-    listed = lambda flag: args[flag].split(",") if args.get(flag) else None  # noqa: E731
-    out = {"format": "bench", "zeta": zeta, "started": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
-           "runs": runs, "max_turns": max_turns, "timeout_s": timeout,
-           "models": [{"id": p["id"], "llm": dict(p["llm"]),
-                       "decide": {"protocol": p["decide"]["protocol"],
-                                  "model": p["decide"]["model"]} if p["decide"] else None}
-                      for p in profiles],
-           "filters": {"kinds": sorted(kinds), "only": listed("only"),
-                       "only_models": listed("only-models"),
-                       "only_styles": listed("only-styles")},
-           "styles": [{"name": s["name"], "notes": s["notes"]} for s in styles],
-           "planned": sum(len(b["cells"]) for b in blocks),
-           "case_fields": {c["id"]: c["fields"] for c in cases
-                           if "decide" in kinds and c.get("kind") == "decide"},
-           "cells": []}
-    began = time.time()
+    timeout = int(args.get("timeout", 180))
+    max_turns = int(args.get("max-turns", MAX_TURNS))
+    agent = [c for c in cases if c.get("kind", "agent") == "agent"]
 
-    def save():
-        out["seconds"] = round(time.time() - began, 1)
-        save_results(args["out"], out)
+    def run_cell(profile, style, case, n):
+        return run_once(zeta, case, work, fx, timeout, max_turns, n, profile, style)
 
-    last, asked, failed = None, None, {}
-    code = 0
-    try:
-        for block in blocks:
-            want = block["ensure"]
-            if cmd and want is not None and want not in failed and want != last:
-                asked = last = want
-                ok_, why = run_ensure(bench.ensure_argv(cmd, want))
-                if not ok_:
-                    failed[want] = f"ensure failed: {why}"
-                    last = None
-                    print(f"agent-check: {failed[want]} ({want})", file=sys.stderr)
-            if want in failed:
-                for cell in block["cells"]:
-                    cell.setdefault("na", failed[want])
-            if block["kind"] == "decide":
-                run_decide_block(block, by_id, out, save, run_arm)
-                continue
-            for cell in block["cells"]:
-                base = {"model": block["model"]["id"], "style": cell["style"],
-                        "kind": "agent", "case": cell["case"]}
-                if "na" in cell:
-                    out["cells"].append(dict(base, na=cell["na"]))
-                    save()
-                    continue
-                style = next(s for s in styles if s["name"] == cell["style"])
-                records = []
-                for n in range(1, runs + 1):
-                    r = run_cell(block["model"], style, by_id[cell["case"]], n)
-                    records.append({"pass": bool(r["pass"]), "seconds": r.get("seconds"),
-                                    "turns": r.get("turns"), "reason": r.get("reason"),
-                                    "reason_kind": reason_kind(r)})
-                    print(f"{block['model']['id']} {cell['style']} {cell['case']} run {n}: "
-                          f"{'pass' if r['pass'] else 'FAIL'} ({r.get('seconds')} s)"
-                          f"{'' if r['pass'] else ': ' + str(r.get('reason'))}", flush=True)
-                out["cells"].append(dict(base, passes=sum(r["pass"] for r in records),
-                                         runs=records))
-                save()
-        out["complete"] = True
-    except KeyboardInterrupt:
-        print("agent-check: interrupted; the results so far are saved", file=sys.stderr)
-        code = 130
-    save()
-    if asked is not None:
-        print(f"last model asked for: {asked}")
-    return code
+    def probe(profile, style):
+        return probe_pair(zeta, work, fx, agent[0], profile, style, timeout)
+
+    return run_cell, (probe if agent else None), lambda: ensure_aprs(fx)
 
 
-def load_cases(paths):
-    """The cases of the files `paths` (one path or a list), joined in order. A file that
-    cannot be read, is not a list of cases with ids, or repeats an id is a BenchError."""
-    cases, seen = [], {}
-    for path in [paths] if isinstance(paths, str) else paths:
-        try:
-            with open(path) as f:
-                data = json.load(f)
-        except (OSError, ValueError) as e:
-            raise bench.BenchError(f"cases {path}: {e}")
-        if not isinstance(data, list) or not all(
-                isinstance(c, dict) and isinstance(c.get("id"), str) for c in data):
-            raise bench.BenchError(f"cases {path}: not a list of cases with an id each")
-        for c in data:
-            if c["id"] in seen:
-                raise bench.BenchError(f"duplicate case id {c['id']}: in {seen[c['id']]} "
-                                       f"and {path}")
-            seen[c["id"]] = path
-            cases.append(c)
-    return cases
-
-
-def pick_cases(cases, only):
-    """`cases` narrowed to the comma list `only`; an id that matches nothing is an error."""
-    if not only:
-        return cases
-    want = set(only.split(","))
-    unknown = want - {c["id"] for c in cases}
-    if unknown:
-        raise bench.BenchError(f"unknown case: {', '.join(sorted(unknown))}")
-    return [c for c in cases if c["id"] in want]
+def run_bench(args, run_cell=None, run_ensure=None, get=bench.http_get, run_arm=None,
+              probe=None):
+    """`bench_run.run_bench` with this harness's runners; an injected `run_cell` (the
+    self-test's) runs no node."""
+    return bench_run.run_bench(args, run_cell=run_cell, run_ensure=run_ensure, get=get,
+                               run_arm=run_arm, probe=probe, make_runners=bench_runners)
 
 
 # ---------------------------------------------------------------- compare
@@ -1091,6 +929,25 @@ def self_test():
 # ---------------------------------------------------------------- bench self-test
 
 
+def _printed(fn):
+    """What `fn()` prints on stdout and stderr."""
+    import contextlib
+    import io
+    text = io.StringIO()
+    with contextlib.redirect_stdout(text), contextlib.redirect_stderr(text):
+        fn()
+    return text.getvalue()
+
+
+def _refused(fn):
+    """The BenchError `fn` raises, or None."""
+    try:
+        fn()
+    except bench.BenchError as e:
+        return e
+    return None
+
+
 def bench_self_test():
     """The bench run on injected cells and ensure commands; returns the failures."""
     import contextlib
@@ -1196,7 +1053,7 @@ def bench_self_test():
                     "fields": {"mode": {"value": "x", "probability": None,
                                         "correct": arm != "chat"}}}
 
-        def bench_run(only_models="A,B", run_cell=None, run_ensure=None, **extra):
+        def bench_run(only_models="A,B", run_cell=None, run_ensure=None, probe=None, **extra):
             args = {"zeta": "/z", "out": join("out.json"), "cases": join("cases.json"),
                     "work": d, "fixtures": d, "runs": "1", "models": join("models.json"),
                     "styles": join("styles"), "ensure-cmd": "swap {model}",
@@ -1218,7 +1075,7 @@ def bench_self_test():
             with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
                 try:
                     code = run_bench(args, run_cell=cell, run_ensure=ens, get=listed,
-                                     run_arm=fake_arm)
+                                     run_arm=fake_arm, probe=probe)
                 except bench.BenchError as e:
                     code = str(e)
             data = None
@@ -1260,11 +1117,29 @@ def bench_self_test():
             (False, "manager: no such model") if a[-1] == "A" else (True, "")))
         a_cells = [c for c in data["cells"] if c["model"] == "A"]
         b_cells = [c for c in data["cells"] if c["model"] == "B"]
-        ok("bench: a failed ensure marks that model na and goes on", code == 0
+        ok("bench: a failed ensure marks that model na and goes on", code == 1
            and len(a_cells) == 6 and all(c["na"] == "ensure failed: manager: no such model"
                                          for c in a_cells)
            and all("passes" in c for c in b_cells) and len(b_cells) == 6
            and all(m == "B" for m, _, _ in asked), (a_cells[0], len(asked)))
+        ok("bench: a failed ensure exits 1, is not complete, and says why",
+           code == 1 and "complete" not in data and data["failed_ensures"] == [
+               {"model": "A", "reason": "ensure failed: manager: no such model"}],
+           (code, data.get("complete")))
+        def interrupt_b(p, st, c, n):
+            if p["id"] == "B":
+                raise KeyboardInterrupt
+            return {"pass": True, "seconds": 1, "turns": 1, "reason": None}
+
+        code, data, *_ = bench_run(run_cell=interrupt_b, run_ensure=lambda a: (
+            (False, "manager: no such model") if a[-1] == "A" else (True, "")))
+        ok("bench: an ensure failure survives a Ctrl-C after it",
+           code == 130 and data is not None and "complete" not in data
+           and data["failed_ensures"] == [{"model": "A",
+                                           "reason": "ensure failed: manager: no such model"}],
+           (code, data and sorted(data)))
+        ok("bench: a run with no failed ensure is complete",
+           bench_run()[1].get("complete") is True and "failed_ensures" not in bench_run()[1])
 
         code, data, asked, ensured, text = bench_run("S,A")
         s_cells = [c for c in data["cells"] if c["model"] == "S"]
@@ -1307,6 +1182,136 @@ def bench_self_test():
             "pass": False, "seconds": 2, "turns": 7, "reason": "timeout after 180 s"})
         ok("bench: a failed run carries its reason kind", data["cells"][0]["passes"] == 0
            and data["cells"][0]["runs"][0]["reason_kind"] == "timeout")
+
+        # the probe: a pair whose request the endpoint refuses runs no cell; its reason says why
+        refused = "agent failed: {\"error\": \"llm\", \"status\": 400, \"body\": \"ctx\"}"
+        probed = []
+
+        def probe_terse(p, st):
+            probed.append((p["id"], st["name"]))
+            return refused if st["name"] == "terse" else None
+
+        code, data, asked, ensured, text = bench_run("A", probe=probe_terse)
+        terse = [c for c in data["cells"] if c["style"] == "terse"]
+        ok("probe: a refused pair runs no cell and names the reason",
+           code == 0 and probed == [("A", "default"), ("A", "terse")]
+           and len(terse) == 3 and all(c["na"] == "probe failed: " + refused for c in terse)
+           and not any(m == "A" and st == "terse" for m, st, _ in asked)
+           and all("passes" in c for c in data["cells"] if c["style"] == "default")
+           and "probe A terse: FAILED" in text and "probe A default: ok" in text, text)
+        harness = "harness: the scratch node did not start: serve exited 1"
+        code, data, *_ = bench_run("A", probe=lambda p, st: harness if st["name"] == "terse"
+                                   else None)
+        ok("probe: a node that does not start is a harness fault, named as one",
+           [c["na"] for c in data["cells"] if c["style"] == "terse"] == [harness] * 3
+           and not any("probe failed" in (c.get("na") or "") for c in data["cells"]),
+           [c.get("na") for c in data["cells"]])
+        ok("probe: an agent error with spaces or none around the colon is still an answer",
+           probe_verdict('agent failed: {"error":"turn_limit","turns":1}') is None
+           and probe_verdict('agent failed: {"error":   "no_tool_call"}') is None
+           and probe_verdict('agent failed: {"error": "unreachable", "url": "x"}')
+           is not None)
+        ok("probe: an agent error is an answer, so the pair runs",
+           bench_run("A", probe=lambda p, st: None)[0] == 0
+           and probe_verdict(None) is None
+           and probe_verdict('agent failed: {"error": "turn_limit", "turns": 1}') is None
+           and probe_verdict("timeout after 180 s") == "timeout after 180 s"
+           and probe_verdict(refused) == refused)
+        ok("probe: the endpoint error names its status",
+           endpoint_error(refused) == "llm 400"
+           and endpoint_error('agent failed: {"error": "unreachable", "url": "x"}')
+           == "unreachable"
+           and endpoint_error('agent failed: {"error": "turn_limit"}') is None
+           and endpoint_error("timeout after 180 s") == "timeout"
+           and endpoint_error(None) is None)
+
+        # the endpoint streak: three runs in a row with one endpoint error skip the rest
+        with open(join("cases4.json"), "w") as f:
+            json.dump([{"id": f"e{i}", "request": "r"} for i in range(1, 6)], f)
+        streak_runs = []
+
+        def failing(p, st, c, n):
+            streak_runs.append(c["id"])
+            return {"pass": False, "seconds": 1, "turns": None, "reason": refused}
+
+        code, data, asked, ensured, text = bench_run("A", run_cell=failing,
+                                                     cases=join("cases4.json"),
+                                                     **{"only-styles": "default"})
+        cells = data["cells"]
+        ok("streak: three runs in a row skip the rest of the guide's cells",
+           streak_runs == ["e1", "e2", "e3"] and len(cells) == 5
+           and [("na" in c) for c in cells] == [False, False, False, True, True]
+           and cells[3]["na"] == "skipped after 3 runs in a row with the same endpoint error: "
+           + refused[:160], (streak_runs, [c.get("na") for c in cells]))
+        streak_runs.clear()
+        seq = iter(["fail", "fail", "pass", "fail", "fail"])
+
+        def mixed(p, st, c, n):
+            streak_runs.append(c["id"])
+            kind = next(seq)
+            return {"pass": kind == "pass", "seconds": 1, "turns": 1,
+                    "reason": None if kind == "pass" else refused}
+
+        code, data, *_ = bench_run("A", run_cell=mixed, cases=join("cases4.json"),
+                                   **{"only-styles": "default"})
+        ok("streak: a pass ends the run, so two failures after it do not skip",
+           streak_runs == ["e1", "e2", "e3", "e4", "e5"]
+           and all("na" not in c for c in data["cells"]), streak_runs)
+        streak_runs.clear()
+
+        def other(p, st, c, n):
+            streak_runs.append(c["id"])
+            return {"pass": False, "seconds": 1, "turns": 32,
+                    "reason": 'agent failed: {"error": "turn_limit", "turns": 32}'}
+
+        code, data, *_ = bench_run("A", run_cell=other, cases=join("cases4.json"),
+                                   **{"only-styles": "default"})
+        ok("streak: an agent error that is no endpoint error never skips",
+           len(streak_runs) == 5 and all("na" not in c for c in data["cells"]), streak_runs)
+
+        # finding 2: a timeout is an endpoint error; three in a row skip the rest
+        timeouts = []
+
+        def slow(p, st, c, n):
+            timeouts.append(c["id"])
+            return {"pass": False, "seconds": 180, "turns": None,
+                    "reason": "timeout after 180 s"}
+
+        code, data, *_ = bench_run("A", run_cell=slow, cases=join("cases4.json"),
+                                   **{"only-styles": "default"})
+        ok("streak: consecutive timeouts are one repeated error and skip the rest",
+           timeouts == ["e1", "e2", "e3"] and [c.get("na") is not None
+                                              for c in data["cells"]]
+           == [False, False, False, True, True], timeouts)
+        # finding 2, mixed: a timeout then a refusal is two errors, not one streak
+        mixed_seq = iter(["timeout after 180 s", refused, "timeout after 180 s",
+                          "timeout after 9 s", "timeout after 7 s"])
+        timeouts.clear()
+
+        def mixed_errors(p, st, c, n):
+            timeouts.append(c["id"])
+            return {"pass": False, "seconds": 1, "turns": None, "reason": next(mixed_seq)}
+
+        code, data, *_ = bench_run("A", run_cell=mixed_errors, cases=join("cases4.json"),
+                                   **{"only-styles": "default"})
+        ok("streak: a different error in between resets it; a changed timeout counts the same",
+           timeouts == ["e1", "e2", "e3", "e4", "e5"] and all("na" not in c
+                                                             for c in data["cells"]),
+           timeouts)
+        # finding 3: --runs 4, three identical 401s: no fourth request
+        four_runs = []
+
+        def unauthorised(p, st, c, n):
+            four_runs.append(n)
+            return {"pass": False, "seconds": 1, "turns": None,
+                    "reason": 'agent failed: {"error": "llm", "status": 401, "body": "x"}'}
+
+        code, data, *_ = bench_run("A", run_cell=unauthorised, cases=join("cases4.json"),
+                                   runs="4", **{"only-styles": "default"})
+        cell = data["cells"][0]
+        ok("streak: --runs 4 with three identical errors makes no fourth request",
+           four_runs == [1, 2, 3] and cell["cut_short"].startswith("skipped after 3 runs")
+           and len(cell["runs"]) == 3 and cell["passes"] == 0, (four_runs, cell))
 
         dcases = {"cases": join("cases_d.json")}
         del armed[:]
@@ -1378,6 +1383,77 @@ def bench_self_test():
         ok("bench: an unknown case kind names the case",
            bench_run("A", **cases_file("kind.json", [{"id": "v1", "kind": "voice"}]))[0]
            == "case v1: unknown kind 'voice'")
+        for name, body in (("...md", "## Rules\n## Operations\n### a\n"),):
+            with open(join("styles", name), "w") as f:
+                f.write(body)
+        ok("bench: a style named .. is refused before any run",
+           "cannot name a directory" in str(bench_run(**{"styles": join("styles")})[0]),
+           bench_run(**{"styles": join("styles")})[0])
+        os.remove(join("styles", "...md"))
+        with open(join("dotdot.json"), "w") as f:
+            json.dump([{"id": "..", "url": url}], f)
+        ok("bench: a profile id of .. is refused before any run",
+           "cannot name a directory" in str(bench_run(models=join("dotdot.json"))[0]))
+        ok("bench: a run dir outside the scratch tree is refused, never removed",
+           os.path.isdir(d) and "outside the scratch tree" in str(
+               _refused(lambda: bench.inside(join("work"), join("work", "..", "x")))))
+        # finding 2: a probe and a scored run can never share a directory
+        w = join("work")
+        probe_of_default = probe_dir_of(w, {"id": "probe"}, {"name": "default"})
+        run_of_probe = run_dir_of(w, "c1", 1, {"id": "probe"}, {"name": "default"})
+        probe_clash = probe_dir_of(w, {"id": "default"}, {"name": "c1-1"})
+        run_clash = run_dir_of(w, "c1", 1, {"id": "default"}, {"name": "c1-1"})
+        ok("bench: a probe of model default guide c1-1 is not the run dir of model probe",
+           probe_clash != run_of_probe and run_clash != probe_of_default
+           and probe_clash != run_clash, (probe_clash, run_of_probe))
+        ok("bench: a probe is never inside a run dir, nor a run inside a probe",
+           not probe_clash.startswith(os.path.join(w, "runs") + os.sep)
+           and not run_clash.startswith(os.path.join(w, "probes") + os.sep))
+        ok("bench: ids that sanitise alike (org/model, org_model) keep apart",
+           run_dir_of(w, "c1", 1, {"id": "org/model"}, {"name": "d"})
+           != run_dir_of(w, "c1", 1, {"id": "org_model"}, {"name": "d"})
+           and probe_dir_of(w, {"id": "org/model"}, {"name": "d"})
+           != probe_dir_of(w, {"id": "org_model"}, {"name": "d"}))
+        ok("bench: a case id with a separator stays one directory under its run",
+           os.path.relpath(run_dir_of(w, "../c1", 1, {"id": "m"}, {"name": "d"}), w)
+           .split(os.sep)[:1] == ["runs"] and len(os.path.relpath(
+               run_dir_of(w, "../c1", 1, {"id": "m"}, {"name": "d"}), w).split(os.sep)) == 4)
+        # finding 2: probes symlinked onto runs: the probe cleanup must delete nothing
+        sym = join("symwork")
+        os.makedirs(os.path.join(sym, "runs", "A", "terse"))
+        with open(os.path.join(sym, "runs", "A", "terse", "transcript.json"), "w") as f:
+            f.write("scored")
+        os.symlink(os.path.join(sym, "runs"), os.path.join(sym, "probes"))
+        refused = _refused(lambda: probe_dir_of(sym, {"id": "A"}, {"name": "terse"}))
+        ok("bench: probes symlinked onto runs: a probe dir is refused",
+           refused is not None and "another scratch root" in str(refused), refused)
+        ok("bench: probes symlinked onto runs: a run dir is refused too",
+           _refused(lambda: run_dir_of(sym, "c1", 1, {"id": "A"}, {"name": "terse"}))
+           is not None)
+        cases_sym = [{"id": "c1", "request": "r", "sources": []}]
+        with contextlib.redirect_stdout(io.StringIO()):
+            probe_err = _refused(lambda: probe_pair(join("zeta-missing"), sym, join("fx"),
+                                                    cases_sym[0], {"id": "A", "url": "u",
+                                                                   "key_env": "K",
+                                                                   "llm": {}, "decide": None,
+                                                                   "skip": {}},
+                                                    {"name": "terse"}, 5))
+        ok("bench: probe cleanup with probes symlinked onto runs deletes nothing",
+           probe_err is not None and os.path.exists(
+               os.path.join(sym, "runs", "A", "terse", "transcript.json")),
+           probe_err)
+        outside = join("elsewhere")
+        os.makedirs(outside)
+        ext = join("extwork")
+        os.makedirs(os.path.join(ext, "runs"))
+        os.symlink(outside, os.path.join(ext, "probes"))
+        out_err = _refused(lambda: probe_dir_of(ext, {"id": "A"}, {"name": "t"}))
+        ok("bench: a probes root symlinked outside the tree is refused by inside()",
+           out_err is not None and "outside the scratch tree" in str(out_err), out_err)
+        ok("bench: an ordinary probe dir is accepted",
+           _refused(lambda: probe_dir_of(join("plainwork"), {"id": "A"}, {"name": "t"})) is None)
+        ok("bench: a run dir inside the scratch tree is used",
+           bench.inside(join("work"), join("work", "m", "default")) == join("work", "m", "default"))
         ok("bench: a missing results directory is found before anything runs",
            "does not exist" in str(bench_run(out=join("nodir", "o.json"))[0]))
         out, saves = {"cells": []}, []
@@ -1511,6 +1587,52 @@ def bench_self_test():
         text = bench_run("S")[4]
         ok("bench: no cell to run is no swap note",
            "the endpoint's model is about to change" not in text, text)
+        with open(join("models_k.json"), "w") as f:
+            json.dump([{"id": "A", "url": url, "key_env": "K"}], f)
+        os.environ.pop("K", None)
+        text = bench_run("A", models=join("models_k.json"))[4]
+        ok("bench: an unset key_env is warned about at the start",
+           "agent-check: warning: K is not set, so A will be asked without a key" in text
+           and text.index("warning: K is not set") < text.index("A default c1"), text)
+        os.environ["K"] = "a-key"
+        try:
+            text = bench_run("A", models=join("models_k.json"))[4]
+        finally:
+            os.environ.pop("K")
+        ok("bench: a set key_env is no warning", "K is not set" not in text, text)
+        ok("warn_keys: the default key variable unset is silent (a local endpoint)",
+           _printed(lambda: warn_keys([dict(prof(), key_env="ZETA_LLM_KEY",
+                                            key_explicit=False)], env={})) == "")
+        ok("warn_keys: an explicit ZETA_LLM_KEY unset is warned about", (
+            "warning: ZETA_LLM_KEY is not set" in _printed(lambda: warn_keys(
+                [dict(prof(), key_env="ZETA_LLM_KEY", key_explicit=True)], env={}))))
+        ok("warn_keys: a set key variable is not", _printed(lambda: warn_keys(
+            [dict(prof(), key_env="K")], env={"K": "k"})) == "")
+        ok("warn_keys: an unset named variable is warned about once, with each model",
+           _printed(lambda: warn_keys([dict(prof(), id="a", key_env="K", key_explicit=True),
+                                       dict(prof(), id="b", key_env="K", key_explicit=True)],
+                                      env={}))
+           == "agent-check: warning: K is not set, so a, b will be asked without a key\n")
+
+        made = []
+        saved_aprs = globals()["ensure_aprs"]
+        globals()["ensure_aprs"] = made.append
+        try:
+            for kinds in ("decide", "agent"):
+                with contextlib.redirect_stdout(io.StringIO()), \
+                        contextlib.redirect_stderr(io.StringIO()):
+                    try:
+                        run_bench({"zeta": "/z", "out": join("out.json"), "work": d,
+                                   "fixtures": d, "runs": "1", "kinds": kinds,
+                                   "models": join("models.json"), "only-models": "D",
+                                   "ensure-cmd": "swap {model}", "cases": join("cases_d.json"),
+                                   "only": "d1"},
+                                  run_ensure=lambda a: (True, ""), get=listed, run_arm=fake_arm)
+                    except bench.BenchError as e:
+                        made.append(str(e))
+        finally:
+            globals()["ensure_aprs"] = saved_aprs
+        ok("bench: a run with no agent cell to run makes no APRS fixture", made == [], made)
 
     # a run without --models keeps today's file shape
     saved = {k: globals()[k] for k in ("run_once", "ensure_aprs")}
@@ -1546,7 +1668,214 @@ def bench_self_test():
     code, lines = compare_data(bench_file, bench_file)
     ok("compare refuses bench results files",
        code == 1 and "bench results" in "\n".join(lines), lines)
-    return fails + endpoint_self_test()
+    return fails + endpoint_self_test() + real_path_self_test() + guard_self_test()
+
+
+def guard_self_test():
+    """The loopback guard refuses a GET and a decision POST to another host, loudly
+    (OffLoopback, not a cell's reason), and records each; and a loopback request never
+    goes to a proxy named in the environment. Returns the failures."""
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    fails = 0
+
+    def ok(name, cond, shown=""):
+        nonlocal fails
+        fails += not cond
+        print(f"{'ok  ' if cond else 'FAIL'} {name}{'' if cond or not shown else ': ' + str(shown)}")
+
+    hits = {"proxy": [], "endpoint": []}
+
+    def recording(kind):
+        class H(BaseHTTPRequestHandler):
+            def do_GET(self):
+                hits[kind].append(self.path)
+                body = json.dumps({"data": [{"id": "A"}]}).encode()
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *a):
+                pass
+        srv = HTTPServer(("127.0.0.1", 0), H)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        return srv, f"http://127.0.0.1:{srv.server_address[1]}"
+
+    proxy, proxy_url = recording("proxy")
+    endpoint, endpoint_url = recording("endpoint")
+    # no no_proxy: a loopback host named there is bypassed without any help from the bench
+    env = {k: os.environ.get(k) for k in ("http_proxy", "HTTP_PROXY", "no_proxy", "NO_PROXY")}
+    try:
+        os.environ.pop("no_proxy", None)
+        os.environ.pop("NO_PROXY", None)
+        os.environ["http_proxy"] = os.environ["HTTP_PROXY"] = proxy_url
+        with bench.loopback_only() as tries:
+            status, _ = bench.http_get(endpoint_url + "/v1/models", "k")
+            ok("guard: a loopback request under a proxy variable reaches the endpoint",
+               status == 200 and hits["endpoint"] == ["/v1/models"], hits)
+            ok("guard: a loopback request under a proxy variable never reaches the proxy",
+               hits["proxy"] == [], hits["proxy"])
+        status, _ = bench.http_get(endpoint_url + "/v1/models", "k")
+        ok("a loopback request outside self-test mode is direct too",
+           hits["proxy"] == [] and status == 200, hits["proxy"])
+    finally:
+        for k, v in env.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+        proxy.shutdown()
+        proxy.server_close()
+        endpoint.shutdown()
+        endpoint.server_close()
+
+    with bench.loopback_only() as tries:
+        try:
+            bench.http_get("http://llm-host:8080/v1/models", "k")
+            ok("guard: a GET to another host is refused", False)
+        except bench.OffLoopback:
+            ok("guard: a GET to another host is refused", True)
+        try:
+            bench_decide.post_json("http://llm-host:8080/v1/decision", {}, "k")
+            ok("guard: a decision POST to another host is refused", False)
+        except bench.OffLoopback:
+            ok("guard: a decision POST to another host is refused", True)
+        ok("guard: both attempts are recorded", tries == [
+            "http://llm-host:8080/v1/models", "http://llm-host:8080/v1/decision"], tries)
+    return fails
+
+
+def real_path_self_test():
+    """The real-run path (`bench_runners`, `probe_pair`, the APRS build) with only
+    `run_once`, `ensure_aprs` and the request `ask` mocked. The scratch node is a stub
+    `zeta` script: it answers `job list` and stays up on `serve`, so `Node` runs for real
+    without a model. Returns the failures."""
+    import contextlib
+    import io
+    import stat
+
+    fails = 0
+
+    def ok(name, cond, shown=""):
+        nonlocal fails
+        fails += not cond
+        print(f"{'ok  ' if cond else 'FAIL'} {name}{'' if cond or not shown else ': ' + str(shown)}")
+
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    class Endpoint(BaseHTTPRequestHandler):  # a loopback stand-in: only the model list
+        def do_GET(self):
+            body = json.dumps({"data": [{"id": "A"}]}).encode()
+            self.send_response(200 if self.path == "/v1/models" else 404)
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_POST(self):
+            self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            self.send_response(404)
+            self.end_headers()
+
+        def log_message(self, *a):
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), Endpoint)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    endpoint = f"http://127.0.0.1:{server.server_address[1]}"
+    saved = {k: globals()[k] for k in ("run_once", "ensure_aprs", "ask")}
+    with tempfile.TemporaryDirectory() as d:
+        join = lambda *p: os.path.join(d, *p)  # noqa: E731
+        stub = join("zeta")
+        with open(stub, "w") as f:
+            f.write("#!/usr/bin/env python3\n"
+                    "import sys, time\n"
+                    "if 'serve' in sys.argv:\n"
+                    "    time.sleep(600)\n"
+                    "print('{\"result\": \"jobs\", \"value\": []}')\n")
+        os.chmod(stub, os.stat(stub).st_mode | stat.S_IEXEC)
+        with open(join("cases.json"), "w") as f:
+            json.dump([{"id": "c1", "request": "r", "sources": ["remote"]}], f)
+        with open(join("models.json"), "w") as f:
+            json.dump([{"id": "A", "url": endpoint}], f)
+        with open(join("cases_d.json"), "w") as f:
+            json.dump([{"id": "c1", "request": "r", "sources": ["remote"]},
+                        {"id": "d1", "kind": "decide",
+                        "state": "s", "fields": {"mode": {"type": "enum", "choices": ["x"],
+                                                          "description": "q"}},
+                        "expect": {"mode": "x"}}], f)
+        os.makedirs(join("styles"))
+        with open(join("styles", "terse.md"), "w") as f:
+            f.write("## Rules\n## Operations\n### a\n")
+        calls = {"aprs": [], "run": [], "ask": []}
+        globals()["ensure_aprs"] = lambda fx: calls["aprs"].append(fx)
+        globals()["run_once"] = lambda zeta, case, work, fx, timeout, max_turns, n, p, st: (
+            calls["run"].append((p["id"], st["name"])) or
+            {"pass": True, "seconds": 1, "turns": 2, "reason": None, "run": n})
+        answer = {"value": (None, None, 0)}
+        globals()["ask"] = lambda *a, **k: (calls["ask"].append(a[1]["request"]) or answer["value"])
+
+        def run(kinds=None, cases="cases.json"):
+            args = {"zeta": stub, "out": join("out.json"), "cases": join(cases), "work": d,
+                    "fixtures": join("fx"), "runs": "1", "models": join("models.json"),
+                    "styles": join("styles"), "ensure-cmd": "true {model}",
+                    "only-models": "A"}
+            if kinds:
+                args["kinds"] = kinds
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                return main(["--zeta", stub, "--out", join("out.json")] + sum(
+                    ([f"--{k}", v] for k, v in args.items() if k not in ("zeta", "out")), []))
+
+        try:
+            calls.update(aprs=[], run=[], ask=[])
+            code = run(kinds="agent")
+            ok("real path: an agent cell builds the APRS fixture, once", code == 0
+               and calls["aprs"] == [join("fx")]
+               and len(calls["aprs"]) == 1, (code, calls["aprs"]))
+            ok("real path: the probe asks once per style, then each cell runs",
+               calls["ask"] == [PROBE_REQUEST] * 2
+               and calls["run"] == [("A", "default"), ("A", "terse")], calls)
+            with open(join("out.json")) as f:
+                data = json.load(f)
+            ok("real path: a complete file of the agent cells", data.get("complete") is True
+               and [c["style"] for c in data["cells"]] == ["default", "terse"], sorted(data))
+
+            calls.update(aprs=[], run=[], ask=[])
+            code = run(kinds="decide", cases="cases_d.json")
+            ok("real path: a decide-only run builds no APRS fixture and runs no agent cell",
+               calls["aprs"] == [] and calls["run"] == [], calls)
+
+            # bench_runners: a refused probe names the endpoint, a missing stub is a harness fault
+            args = {"zeta": stub, "work": d, "fixtures": join("fx"), "timeout": "5"}
+            cases = load_cases(join("cases.json"))
+            run_cell, probe, prepare = bench_runners(args, cases)
+            prof = {"id": "A", "url": endpoint, "key_env": "K",
+                    "llm": {"thinking": False, "max_tokens": None}, "decide": None,
+                    "skip": {}}
+            style = {"name": "terse", "path": join("styles", "terse.md")}
+            answer["value"] = (None, 'agent failed: {"error": "llm", "status": 400}', 1)
+            calls["ask"] = []
+            ok("real path: a refused probe is the endpoint's, named",
+               probe(prof, style) == 'agent failed: {"error": "llm", "status": 400}'
+               and calls["ask"] == [PROBE_REQUEST], probe(prof, style))
+            answer["value"] = (None, None, 0)
+            ok("real path: an accepted probe passes", probe(prof, style) is None)
+            ok("real path: the probe's scratch node sits under the work dir",
+               os.path.isdir(probe_dir_of(join(), {"id": "A"}, {"name": "terse"})))
+            ok("real path: the runner and the prepare hook are the harness's",
+               callable(run_cell) and callable(prepare))
+            prepare()
+            ok("real path: prepare builds the fixture", calls["aprs"][-1] == join("fx"))
+            bad = bench_runners({"zeta": join("no-such-zeta"), "work": d, "fixtures": join("fx")},
+                                cases)[1]
+            why = bad(prof, style)
+            ok("real path: a node that does not start is a harness fault",
+               why is not None and why.startswith("harness: the scratch node did not start"),
+               why)
+        finally:
+            globals().update(saved)
+            server.shutdown()
+            server.server_close()
+    return fails
 
 
 def endpoint_self_test():
@@ -1696,34 +2025,6 @@ def parse_args(argv):
     return args
 
 
-KINDS = {"agent", "decide"}
-
-
-def pick(items, only, what):
-    """`items` (dicts with an id or name) narrowed to the comma list `only`."""
-    if not only:
-        return items
-    want = set(only.split(","))
-    key = "id" if what == "model" else "name"
-    unknown = want - {i[key] for i in items}
-    if unknown:
-        raise bench.BenchError(f"unknown {what}: {', '.join(sorted(unknown))}")
-    return [i for i in items if i[key] in want]
-
-
-def bench_profiles(args):
-    """The profiles of this run, narrowed by --only-models. Whether the run needs
-    --ensure-cmd is decided on its plan (`run_bench`)."""
-    if "models" in args:
-        profiles = pick(bench.load_profiles(args["models"]), args.get("only-models"), "model")
-    elif "only-models" in args:
-        raise bench.BenchError("--only-models needs --models FILE")
-    else:
-        profiles = bench.single_profile()
-    if "ensure-cmd" in args:
-        bench.ensure_argv(args["ensure-cmd"], "model")  # fail early on a bad command
-    return profiles
-
 
 def print_report(path):
     try:
@@ -1784,6 +2085,8 @@ def from_capture(args):
     if len(cases_arg) != 1:
         raise bench.BenchError("--from-capture appends to one --cases FILE")
     path, mode = cases_arg[0], args.get("mode")
+    if mode is not None:  # checked before the work dir, or any path, is built from it
+        bench.scratch_name("--mode", mode)
     tracked = {os.path.realpath(p) for p in DEFAULT_CASE_FILES}
     if os.path.realpath(path) in tracked:
         raise bench.BenchError(f"{path} is a tracked case file; a real capture's case "
@@ -1848,7 +2151,12 @@ def run(args):
 def main(argv):
     args = parse_args(argv)
     if args.get("self_test"):
-        return self_test()
+        with bench.loopback_only() as tries:  # no self-test request leaves loopback
+            code = self_test()
+        if tries:
+            print(f"self-test FAIL: {len(tries)} non-loopback request(s): {tries}")
+            return 1
+        return code
     if "compare" in args:
         if len(args["compare"]) != 2:
             sys.exit("agent-check: --compare OLD.json NEW.json")

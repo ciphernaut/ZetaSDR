@@ -6,12 +6,16 @@ here: a profile names the environment variable (`key_env`) and the key is read f
 only to send in a request header.
 """
 
+import contextlib
+import hashlib
 import json
 import os
+import re
 import shlex
 import sys
 import threading
 import urllib.error
+import urllib.parse
 import urllib.request
 
 SECRET_KEYS = ("key", "api_key", "token")
@@ -29,6 +33,46 @@ class BenchError(Exception):
 
 
 # ---------------------------------------------------------------- profiles
+
+
+def scratch_name(what, name):
+    """A name used as one directory of the scratch tree: never empty, `.` or `..`, so it
+    cannot climb out of the tree it names a part of. A path separator is refused for a
+    style name, which is a file name; a profile id may hold one (`org/model`), since the
+    run's directory names are made with `safe_name`, which maps it to `_`."""
+    if not name or name in (".", ".."):
+        raise BenchError(f"{what} {name!r} cannot name a directory")
+    return name
+
+
+def scratch_part(name):
+    """One directory component of the scratch tree for `name`: its characters outside
+    [A-Za-z0-9._-] become `_`, and a hash of the raw name follows, so names that sanitise
+    alike (`org/model`, `org_model`) keep apart. `.` and `..` are refused (scratch_name)."""
+    scratch_name("scratch name", name)
+    safe = re.sub(r"[^A-Za-z0-9._-]", "_", name)
+    return f"{safe}-{hashlib.sha1(name.encode('utf-8')).hexdigest()[:8]}"
+
+
+def disjoint(root, other):
+    """BenchError when the realpaths of `root` and `other` are the same or nested, as when
+    a symlink makes one scratch root a view of another: a cleanup of one would then remove
+    the other's files, though each path is inside the tree."""
+    a, b = os.path.realpath(root), os.path.realpath(other)
+    if a == b or a.startswith(b + os.sep) or b.startswith(a + os.sep):
+        raise BenchError(f"refusing to use {root}: it resolves onto {other}, another scratch "
+                         "root, so a cleanup would remove that root's files")
+    return root
+
+
+def inside(root, path):
+    """`path` when it resolves to a place inside `root` (never `root` itself), else a
+    BenchError: a scratch directory is removed before it is made, so it must be checked."""
+    real_root = os.path.realpath(root)
+    real = os.path.realpath(path)
+    if not real.startswith(real_root + os.sep):
+        raise BenchError(f"refusing to use {path}: it is outside the scratch tree {root}")
+    return path
 
 
 def _check_keys(where, obj, allowed):
@@ -71,6 +115,7 @@ def parse_profiles(data, env=None):
         pid = entry.get("id")
         if not isinstance(pid, str) or not pid:
             raise BenchError(f"profile {i + 1} has no id")
+        scratch_name(f"profile {i + 1} id", pid)
         if pid in seen:
             raise BenchError(f"duplicate id {pid}")
         seen.add(pid)
@@ -115,6 +160,9 @@ def parse_profiles(data, env=None):
         out.append({"id": pid,
                     "url": entry.get("url") or env.get("ZETA_LLM_URL"),
                     "key_env": entry.get("key_env") or "ZETA_LLM_KEY",
+                    # whether the profile names its key variable (a local endpoint that
+                    # needs no key leaves it to the default)
+                    "key_explicit": bool(entry.get("key_env")),
                     "llm": {"thinking": thinking, "max_tokens": max_tokens},
                     "decide": decide,
                     "skip": dict(skip)})
@@ -189,12 +237,22 @@ def load_styles(directory):
         if name == "default.md":
             raise BenchError("a style file may not be named default.md: "
                              "`default` is the node's own guide")
+        stem = name[:-3]
+        if "/" in stem or "\\" in stem or os.sep in stem:
+            raise BenchError(f"style file {name}: its name may not hold a path separator")
+        scratch_name(f"style file {name}: style name", stem)
         path = os.path.join(directory, name)
-        with open(path) as f:
-            try:
-                notes = check_style(f.read())
-            except BenchError as e:
-                raise BenchError(f"{path}: {e}")
+        try:
+            with open(path, encoding="utf-8") as f:
+                text = f.read()
+        except OSError as e:
+            raise BenchError(f"cannot read style {path}: {e.strerror or e}")
+        except UnicodeDecodeError as e:
+            raise BenchError(f"style {path} is not UTF-8 text: {e.reason} at byte {e.start}")
+        try:
+            notes = check_style(text)
+        except BenchError as e:
+            raise BenchError(f"{path}: {e}")
         styles.append({"name": name[:-3], "path": path, "notes": notes})
     return styles
 
@@ -218,25 +276,92 @@ def ensure_argv(cmd, model):
 
 
 def route(url, leaf):
-    """`url` resolved to `<base>/v1/<leaf>`, as `LlmConfig::endpoint` in
-    crates/zeta-agent/src/llm.rs resolves the chat route."""
-    base = url
-    if base.endswith("/chat/completions"):
-        base = base[:-len("/chat/completions")]
-    base = base.rstrip("/")
+    """`url` resolved to the route `leaf`, by the rule `LlmConfig::endpoint` in
+    crates/zeta-agent/src/llm.rs applies to the chat route: a URL that ends
+    `/chat/completions` is that route itself, so `leaf` takes its place (no `/v1` is
+    added); any other URL is a base, and the route is `<base>/v1/<leaf>`."""
+    if url.endswith("/chat/completions"):
+        return f"{url[:-len('/chat/completions')]}/{leaf}"
+    base = url.rstrip("/")
     if not base.endswith("/v1"):
         base += "/v1"
     return f"{base}/{leaf}"
 
 
+def _origin(url):
+    parts = urllib.parse.urlsplit(url)
+    return (parts.scheme.lower(), (parts.hostname or "").lower(), parts.port)
+
+
+LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "::1")
+_GUARD = {"on": False, "tries": []}
+
+
+class OffLoopback(Exception):
+    """A self-test tried to reach a host that is not loopback. Not a BenchError, so no
+    handler of the bench turns it into a cell's reason: the self-test fails loudly."""
+
+
+def guard_network(url):
+    """Under `loopback_only`, refuse (and record) a request to any host but loopback."""
+    if _GUARD["on"] and urllib.parse.urlsplit(url).hostname not in LOOPBACK_HOSTS:
+        _GUARD["tries"].append(url)
+        raise OffLoopback(f"self-test: a request to {url} is not loopback")
+
+
+@contextlib.contextmanager
+def loopback_only():
+    """Self-test mode: every request this module makes must go to loopback. Yields the list
+    of refused URLs, which the caller checks is empty."""
+    prev = _GUARD["on"]
+    _GUARD["on"] = True
+    _GUARD["tries"] = []
+    try:
+        yield _GUARD["tries"]
+    finally:
+        _GUARD["on"] = prev
+
+
+class KeepKeyOnOrigin(urllib.request.HTTPRedirectHandler):
+    """Follows a redirect as urllib does, but drops `Authorization` when it leads to
+    another origin (scheme, host or port): the key is for the endpoint named, not for
+    wherever it sends the request on."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        guard_network(newurl)
+        new = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if new is not None and _origin(new.full_url) != _origin(req.full_url):
+            new.remove_header("Authorization")
+        return new
+
+
+def _opener(direct):
+    """An opener built now, so it reads the proxy environment as it is now. `direct` means
+    no proxy at all (an empty ProxyHandler): a loopback endpoint, and every request in
+    self-test mode, must never be handed to a proxy that carries the key."""
+    handlers = [KeepKeyOnOrigin]
+    if direct:
+        handlers.insert(0, urllib.request.ProxyHandler({}))
+    return urllib.request.build_opener(*handlers)
+
+
+def urlopen(req, timeout):
+    """`urllib.request.urlopen`, with the key kept off a redirect to another origin, and
+    no proxy for a loopback host or in self-test mode."""
+    guard_network(req.full_url)
+    host = urllib.parse.urlsplit(req.full_url).hostname
+    direct = _GUARD["on"] or host in LOOPBACK_HOSTS
+    return _opener(direct).open(req, timeout=timeout)
+
+
 def http_get(url, key=None, timeout=30):
     """(status, parsed JSON body or None). A refused or unreachable endpoint is a
-    BenchError; the key is only ever sent as a header."""
+    BenchError; the key is only ever sent as a header, and only to `url`'s origin."""
     req = urllib.request.Request(url)
     if key:
         req.add_header("Authorization", f"Bearer {key}")
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as r:
+        with urlopen(req, timeout) as r:
             status, raw = r.status, r.read()
     except urllib.error.HTTPError as e:
         status, raw = e.code, e.read()
@@ -424,6 +549,12 @@ def self_test():
     bad("skip reason empty", {"skip": {"decide": ""}}, "a: skip.decide")
     bad("skip not an object", {"skip": ["agent"]}, "a: skip")
     raises("profiles: id not a string", load, [{"id": 4}], "profile 1 has no id")
+    raises("profiles: a profile id of .. names no directory", load, [{"id": ".."}],
+           "cannot name a directory")
+    raises("profiles: a profile id of . names no directory", load, [{"id": "."}],
+           "cannot name a directory")
+    ok("profiles: a model id with a slash is allowed (safe_name maps it)",
+       load([{"id": "org/model"}])[0]["id"] == "org/model")
     ok("profiles: null optional fields", load([{"id": "a", "llm": {"max_tokens": None},
        "decide": {"protocol": "decision", "path": None}, "skip": None}])[0]["llm"]
        ["max_tokens"] is None)
@@ -449,6 +580,26 @@ def self_test():
         with open(os.path.join(d, "default.md"), "w") as f:
             f.write("x")
         raises("styles: default.md refused", load_styles, d, "default.md")
+        with open(os.path.join(d, "...md"), "w") as f:
+            f.write("## Rules\n## Operations\n### a\n")
+        raises("styles: a file named ...md (style name ..) is refused", load_styles, d,
+               "cannot name a directory")
+        os.remove(os.path.join(d, "...md"))
+        with open(os.path.join(d, ".md"), "w") as f:
+            f.write("## Rules\n## Operations\n### a\n")
+        raises("styles: a file named .md (no style name) is refused", load_styles, d,
+               "cannot name a directory")
+        os.remove(os.path.join(d, ".md"))
+        os.remove(os.path.join(d, "default.md"))
+        with open(os.path.join(d, "binary.md"), "wb") as f:
+            f.write(b"## Rules\n\xff\xfe\n")
+        raises("styles: a file that is not UTF-8 names it", load_styles, d,
+               "binary.md is not UTF-8 text")
+        os.remove(os.path.join(d, "binary.md"))
+        os.mkdir(os.path.join(d, "dir.md"))
+        raises("styles: a style that cannot be read names it", load_styles, d,
+               "cannot read style " + os.path.join(d, "dir.md"))
+        os.rmdir(os.path.join(d, "dir.md"))
         path = os.path.join(d, "profiles.json")
         make_profiles(path, ["example-12b"])
         ok("make_profiles: writes starter profiles",
@@ -456,6 +607,17 @@ def self_test():
         raises("make_profiles: never over a file", lambda p: make_profiles(p, []), path,
                "exists")
     ok("styles: no directory", load_styles(None)[0]["name"] == "default")
+    with tempfile.TemporaryDirectory() as d:
+        os.makedirs(os.path.join(d, "work", "m"))
+        ok("inside: a path under the root", inside(os.path.join(d, "work"),
+           os.path.join(d, "work", "m", "x")) == os.path.join(d, "work", "m", "x"))
+        for bad in (os.path.join(d, "work", ".."), os.path.join(d, "work"),
+                    os.path.join(d, "work", "m", "..", "..", "etc")):
+            try:
+                inside(os.path.join(d, "work"), bad)
+                ok(f"inside: {bad} refused", False)
+            except BenchError as e:
+                ok(f"inside: {bad} refused", "outside the scratch tree" in str(e), e)
     # ensure
     ok("ensure: the id is one argument",
        ensure_argv("swap --to {model}", "a b;rm") == ["swap", "--to", "a b;rm"])
@@ -469,6 +631,14 @@ def self_test():
     ok("route: v1", route("http://h:1/v1", "models") == "http://h:1/v1/models")
     ok("route: chat route", route("http://h:1/v1/chat/completions", "decision")
        == "http://h:1/v1/decision")
+    ok("route: a chat route without /v1 gets none",
+       route("http://h:1/chat/completions", "models") == "http://h:1/models")
+    ok("route: the chat leaf is the agent's endpoint",
+       [route(u, "chat/completions") for u in ("http://h:1", "http://h:1/v1/",
+                                               "http://h:1/chat/completions",
+                                               "http://h:1/api/v1/chat/completions")]
+       == ["http://h:1/v1/chat/completions", "http://h:1/v1/chat/completions",
+           "http://h:1/chat/completions", "http://h:1/api/v1/chat/completions"])
 
     # listing against a local server
     seen = []
@@ -499,6 +669,38 @@ def self_test():
        listing(prof) == [f"{base} * example-12b", f"{base}   other-7b"])
     ok("listing: no route", listing(parse_profiles([{"id": "x", "url": base + "/nowhere"}],
                                                    env)) == [f"no /v1/models route at {base}/nowhere"])
+
+    # a redirect to another origin loses the key; one on the same origin keeps it
+    class Redirect(BaseHTTPRequestHandler):
+        def do_GET(self):
+            seen.append((self.path, self.headers.get("Authorization")))
+            if self.path == "/v1/models":  # the target answers; the redirects do not loop
+                body = json.dumps({"data": [{"id": "example-12b"}]}).encode()
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            self.send_response(302)
+            self.send_header("Location", base + "/v1/models" if self.path == "/away"
+                             else "/v1/models")
+            self.end_headers()
+
+        def log_message(self, *a):
+            pass
+
+    hop = HTTPServer(("127.0.0.1", 0), Redirect)
+    threading.Thread(target=hop.serve_forever, daemon=True).start()
+    hop_url = f"http://127.0.0.1:{hop.server_address[1]}"
+    del seen[:]
+    status, _ = http_get(hop_url + "/away", "k2")
+    ok("redirect: another origin gets no key", status == 200 and seen
+       == [("/away", "Bearer k2"), ("/v1/models", None)], seen)
+    del seen[:]
+    status, _ = http_get(hop_url + "/here", "k3")
+    ok("redirect: the same origin keeps the key",
+       status == 200 and seen == [("/here", "Bearer k3"), ("/v1/models", "Bearer k3")], seen)
+    hop.shutdown()
+    hop.server_close()
     server.shutdown()
     server.server_close()
     try:
@@ -541,4 +743,8 @@ def self_test():
 
 
 if __name__ == "__main__":
-    sys.exit(1 if self_test() else 0)
+    with loopback_only() as tries:
+        failed = self_test()
+    if tries:
+        print(f"self-test FAIL: {len(tries)} non-loopback request(s): {tries}")
+    sys.exit(1 if failed or tries else 0)

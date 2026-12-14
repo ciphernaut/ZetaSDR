@@ -20,6 +20,7 @@ import sys
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import bench_profiles as bench  # noqa: E402
 from bench_profiles import BenchError  # noqa: E402
 
 QUESTION = "Which decoder mode fits this signal best?"
@@ -134,16 +135,14 @@ def _error(value, stderr):
     return (stderr or "no answer").strip()[-300:]
 
 
-def row_width(node, mode):
-    """The band width of the node's mode row `mode`, or None when it has no such row."""
-    rc, value, _ = node.call(["modes", "list"])
+def mode_ids(node):
+    """The ids of the node's mode rows; a GenError carrying the `modes list` failure when
+    the node cannot answer it."""
+    rc, value, stderr = node.call(["modes", "list"])
     if rc != 0 or not isinstance(value, dict):
-        return None
+        raise GenError(f"modes list: {_error(value, stderr)}")
     rows = (value.get("value") or {}).get("modes") or []
-    for row in rows:
-        if row.get("id") == mode:
-            return (row.get("band") or {}).get("bandwidth_hz")
-    return None
+    return sorted(row["id"] for row in rows if isinstance(row.get("id"), str))
 
 
 def classify_span(node, center_hz, width_hz, start_ns, clock, sleep):
@@ -174,16 +173,22 @@ def classify_span(node, center_hz, width_hz, start_ns, clock, sleep):
     return value["value"]
 
 
-def measure(zeta, meta_path, mode, work, start_node, clock=None, sleep=None):
+def measure(zeta, meta_path, mode, work, start_node, clock=None, sleep=None,
+            known_modes=False):
     """(features, classification) of one capture, played by a scratch node with the
     capture as its file source; the span is the capture's first SECONDS (see
-    `classify_span`). The band is the capture's centre and the narrower of
-    its sample rate and the mode row's band width (the whole capture when the node has
-    no row `mode`)."""
+    `classify_span`). The band is the capture's centre and its whole sample rate: it is
+    not sized from the mode's row, since a band fitted to the expected mode hints the
+    classifier at the answer (the mode is not read for the band). With `known_modes`, a
+    `mode` that is no row of the node is a GenError naming the node's modes, before
+    anything is classified."""
     clock, sleep = clock or time.monotonic, sleep or time.sleep
     center_hz, rate, start_ns = read_meta(meta_path)
-    run_dir = os.path.join(work, "".join(c if c.isalnum() or c in "._-" else "_"
-                                         for c in mode))
+    # the mode is checked before any path is built from it; the run dir is then checked to
+    # sit inside `work` before it is removed
+    if not isinstance(mode, str) or mode in ("", ".", "..") or "/" in mode or "\\" in mode:
+        raise GenError(f"mode {mode!r} names no scratch directory")
+    run_dir = bench.inside(work, os.path.join(work, bench.scratch_part(mode)))
     shutil.rmtree(run_dir, ignore_errors=True)
     os.makedirs(run_dir)
     try:
@@ -191,9 +196,12 @@ def measure(zeta, meta_path, mode, work, start_node, clock=None, sleep=None):
     except (RuntimeError, OSError) as e:
         raise GenError(f"the node did not start: {e}")
     try:
-        width = row_width(node, mode)
-        width = min(rate, width) if isinstance(width, int) and width > 0 else rate
-        classification = classify_span(node, center_hz, width, start_ns, clock, sleep)
+        if known_modes:
+            ids = mode_ids(node)  # its failure is reported as such
+            if mode not in ids:
+                raise GenError(f"the node has no mode {mode}; its modes are "
+                               + ", ".join(ids))
+        classification = classify_span(node, center_hz, rate, start_ns, clock, sleep)
     except (RuntimeError, OSError) as e:  # a CLI call that could not run, or timed out
         raise GenError(str(e))
     finally:
@@ -250,7 +258,8 @@ def case_from_capture(zeta, meta_path, mode, modes, work, start_node, **clock):
     frequency is fair evidence. A capture that gives no measurement is a GenError."""
     stem = os.path.basename(meta_path)
     stem = stem[:-len(".sigmf-meta")] if stem.endswith(".sigmf-meta") else stem
-    features, classification = measure(zeta, meta_path, mode, work, start_node, **clock)
+    features, classification = measure(zeta, meta_path, mode, work, start_node,
+                                       known_modes=True, **clock)
     return make_case(f"decide-local-{stem}", features, classification, mode, modes)
 
 
@@ -434,6 +443,7 @@ class _FakeNode:
                  rows=(("aprs_decode", 12500),), earliest=0):
         self.log, self.ring, self.classify, self.rows = log, list(ring), classify, rows
         self.earliest, self.stopped, self.timeouts = earliest, False, []
+        self.modes_error = None  # set: `modes list` fails with this detail
 
     def call(self, args, timeout=None):
         self.log.append(args)
@@ -443,6 +453,8 @@ class _FakeNode:
             return 0, {"result": "sources", "value": [
                 {"id": SOURCE, "fault": None, "ring": {"seconds": 10.0, "held_s": run_s,
                                                        "run_s": run_s, "gaps": 0}}]}, ""
+        if args[:2] == ["modes", "list"] and self.modes_error:
+            return 2, {"error": "unreachable", "detail": self.modes_error}, ""
         if args[:2] == ["modes", "list"]:
             return 0, {"result": "modes", "value": {"modes": [
                 {"id": i, "band": {"bandwidth_hz": w}} for i, w in self.rows]}}, ""
@@ -498,11 +510,11 @@ def _generator_self_test():
         rider = dict(CLASSIFICATION_WITH_A_RIDER, features={"bandwidth_hz": 136641})
 
         def start(zeta, run_dir, meta):
-            mode = os.path.basename(run_dir)
+            mode = os.path.basename(run_dir).rsplit("-", 1)[0]  # minus scratch_part's hash
             if mode == "dead_decode":
                 raise RuntimeError("serve exited 1; see serve.log")
             calls[mode] = []
-            canned = {"dmr_decode": {"classify": no_features},
+            canned = {"dmr_decode": {"classify": no_features, "rows": (("dmr_decode", 48000),)},
                       "pocsag_decode": {"classify": "the band is outside the ring"},
                       "rds_decode": {"classify": rider, "rows": ()},
                       "slow_decode": {"ring": (0.5,)},
@@ -538,11 +550,11 @@ def _generator_self_test():
         span = last_classify("aprs_decode")
         ok(span == ["classify", "--source", SOURCE, "--start-ns", "0",
                     "--end-ns", "2000000000", "--center-hz", "144800000",
-                    "--bandwidth-hz", "12500"],
-           f"make_cases: the ring's first two seconds, the row's width {span}")
+                    "--bandwidth-hz", "48000"],
+           f"make_cases: the ring's first two seconds, the capture's whole rate {span}")
         span = last_classify("rds_decode")
         ok(span[4:7] == ["1500000000", "--end-ns", "3500000000"] and span[-1] == "240000",
-           f"make_cases: the capture's own start; no row, the capture's width {span}")
+           f"make_cases: the capture's own start, its whole rate {span}")
         ok(sum(a[:2] == ["source", "list"] for a in calls["aprs_decode"]) == 2,
            "make_cases: polls the ring until it holds the span")
         polls = {t for a, t in nodes["aprs_decode"].timeouts if a == "source"}
@@ -554,6 +566,18 @@ def _generator_self_test():
            "summary: a wrong classifier counts")
 
         meta = os.path.join(keep, "aprs_decode.sigmf-meta")
+        narrow = {}
+
+        def narrow_row(zeta, run_dir, meta_path):
+            node = start(zeta, run_dir, meta_path)
+            node.rows = (("aprs_decode", 3000),)
+            narrow["node"] = node
+            return node
+
+        c = case_from_capture("/z", meta, "aprs_decode", ["aprs_decode", "fm_demod"], work,
+                              narrow_row, **clock)
+        span = [a for a in narrow["node"].log if a[0] == "classify"][-1]
+        ok(span[-1] == "48000", f"measure: a narrow mode row does not size the band {span}")
         c = case_from_capture("/z", meta, "aprs_decode", ["aprs_decode", "fm_demod"], work,
                               start, **clock)
         ok(c["id"] == "decide-local-aprs_decode" and c["expect"] == {"mode": "aprs_decode"}
@@ -578,6 +602,29 @@ def _generator_self_test():
         except GenError as e:
             ok("no measurement" in str(e), f"case_from_capture: {e}")
         try:
+            case_from_capture("/z", os.path.join(keep, "aprs_decode.sigmf-meta"),
+                              "aprs_decod", ["aprs_decod"], work, start, **clock)
+            bad.append("case_from_capture: a mode the node lacks is not an error")
+        except GenError as e:
+            ok(str(e) == "the node has no mode aprs_decod; its modes are aprs_decode",
+               f"case_from_capture: an unknown mode {e}")
+        def broken_modes(zeta, run_dir, meta):
+            n = start(zeta, run_dir, meta)
+            n.modes_error = "node busy"
+            return n
+
+        try:
+            case_from_capture("/z", os.path.join(keep, "aprs_decode.sigmf-meta"),
+                              "aprs_decode", ["aprs_decode"], work, broken_modes, **clock)
+            bad.append("case_from_capture: a failed modes list is not an error")
+        except GenError as e:
+            ok(str(e).startswith("modes list: ") and "node busy" in str(e)
+               and "no mode" not in str(e),
+               f"case_from_capture: a failed modes list is reported as such {e}")
+        ok(case_from_capture("/z", os.path.join(keep, "aprs_decode.sigmf-meta"),
+                             "aprs_decode", ["aprs_decode"], work, start, **clock)["expect"]
+           == {"mode": "aprs_decode"}, "case_from_capture: a known mode is measured")
+        try:
             read_meta(os.path.join(keep, "kept.json"))
             bad.append("read_meta: a file that is not SigMF")
         except GenError as e:
@@ -596,6 +643,34 @@ def _generator_self_test():
             bad.append("read_meta: an offset datetime is not an error")
         except GenError as e:
             ok("core:datetime" in str(e), f"read_meta: offset datetime {e}")
+    with tempfile.TemporaryDirectory() as d:
+        # a mode of `..` would remove the parent of the work dir: refused, nothing removed
+        work, meta = os.path.join(d, "gen"), os.path.join(d, "cap.sigmf-meta")
+        os.makedirs(work)
+        for keep_file in (os.path.join(d, "outside.txt"), os.path.join(work, "inside.txt")):
+            open(keep_file, "w").close()
+        with open(meta, "w") as f:
+            json.dump({"global": {"core:sample_rate": 48000}, "captures": [
+                {"core:frequency": 1000}]}, f)
+        for bad_mode in ("..", ".", "", "a/..", "a\\b"):
+            try:
+                measure("/z", meta, bad_mode, work, lambda *a: None)
+                bad.append(f"measure: mode {bad_mode!r} is not refused")
+            except GenError as e:
+                ok("names no scratch directory" in str(e),
+                   f"measure: mode {bad_mode!r} refused as such: {e}")
+        ok(os.path.exists(os.path.join(d, "outside.txt"))
+           and os.path.exists(os.path.join(work, "inside.txt")),
+           "measure: a refused mode removes nothing above the work dir")
+        try:
+            measure("/z", meta, "..", work, lambda *a: None)
+        except GenError:
+            pass
+        ok(os.path.exists(os.path.join(d, "outside.txt")),
+           "measure: `..` never reaches the parent of the work dir")
+        ok(bench.scratch_part("org/model") != bench.scratch_part("org_model")
+           and bench.scratch_part("a") != bench.scratch_part("a")[:-1],
+           "scratch_part: names that sanitise alike stay apart")
     return bad
 
 
