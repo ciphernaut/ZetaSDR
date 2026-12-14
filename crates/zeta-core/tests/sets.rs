@@ -2083,6 +2083,101 @@ async fn a_member_of_a_kind_this_node_does_not_know_is_refused_and_the_rest_star
     }
 }
 
+/// A set member whose mode has no ready handler is refused with that reason, as
+/// `job_start` is refused: one member naming an option, one naming none, each with
+/// its mode's own reason — the program row's missing program, the handler file's —
+/// and each before its radio is tuned, not `<kind> runs no program that declares
+/// options`, and not left to pass its checks and fail at its launch.
+#[tokio::test]
+async fn a_set_member_whose_mode_has_no_ready_handler_is_refused_with_that_reason() {
+    let dir = tempfile::tempdir().unwrap();
+    let modes_dir = dir.path().join("modes");
+    std::fs::create_dir_all(&modes_dir).unwrap();
+    std::fs::write(
+        modes_dir.join("option_check.json"),
+        include_str!("../../../docs/examples/option-check/option_check.json"),
+    )
+    .unwrap();
+    let sets = set_files(dir.path());
+    write_set(
+        &sets,
+        "unready.json",
+        r#"{"id": "unready", "name": "unready", "notes": "", "radios": {"r": {"note": "any"}},
+            "members": [
+              {"id": "m", "radio": "r", "op": "job_start", "kind": "measure",
+               "center_hz": 300000000, "bandwidth_hz": 20000, "deviation_hz": null,
+               "sideband": null},
+              {"id": "o", "radio": "r", "op": "job_start", "kind": "option_check",
+               "center_hz": 137100000, "bandwidth_hz": 12500, "deviation_hz": null,
+               "sideband": null, "options": {"mark": "b"}},
+              {"id": "d", "radio": "r", "op": "job_start", "kind": "dsc_decode",
+               "center_hz": 156525000, "bandwidth_hz": 25000, "deviation_hz": null,
+               "sideband": null}]}"#,
+    );
+    // Both probes' answers, forced where the real probes would give them (a forced
+    // row or handler is never re-probed), so the refusals are the same whatever host
+    // runs the test: the example's program is missing, and so is the handler file's.
+    let mut modes = ModeRegistry::load(&registry(), Some(&modes_dir));
+    modes.set_program(
+        "option_check",
+        None,
+        Some("option-check.py: missing (https://example.invalid/option-check)".into()),
+    );
+    modes.set_handler_program(
+        "dsc_decode",
+        "intercept",
+        None,
+        Some(
+            "intercept-rx: missing (https://github.com/ciphernaut/intercept-rx) \
+             — modes: dsc_decode, morse_decode"
+                .into(),
+        ),
+    );
+    let a = Radio::new("a");
+    let ports: Vec<Arc<dyn Port>> = vec![a.clone()];
+    let node = Node::open_with_modes(
+        cfg(dir.path(), Some(&sets)),
+        registry(),
+        ports,
+        Some(Arc::new(modes)),
+    )
+    .await
+    .unwrap();
+    let r = started_set(&node, set_op("unready", &[("r", Some("a"))], None, &[])).await;
+    assert_eq!(r.started_members(), [("m", None)], "{:?}", r.refused);
+    assert_eq!(r.refused.len(), 2, "{:?}", r.refused);
+    assert_eq!(r.refused[0].member, "o");
+    match &r.refused[0].error {
+        OpError::Other { message } => assert_eq!(
+            message,
+            "unavailable: option-check.py: missing (https://example.invalid/option-check)"
+        ),
+        e => panic!("expected other, got {e:?}"),
+    }
+    assert_eq!(r.refused[1].member, "d");
+    match &r.refused[1].error {
+        OpError::Other { message } => assert_eq!(
+            message,
+            "unavailable: no decoder of its own, and no handler for it is ready; \
+             intercept: intercept-rx: missing (https://github.com/ciphernaut/intercept-rx) \
+             — modes: dsc_decode, morse_decode"
+        ),
+        e => panic!("expected other, got {e:?}"),
+    }
+    // The refused members' radio is never tuned for them: only the started member
+    // tunes it once.
+    assert_eq!(a.tunes(), 1);
+    assert_eq!(
+        running_of(&node, "unready")
+            .await
+            .expect("an instance")
+            .radios
+            .keys()
+            .collect::<Vec<_>>(),
+        ["r"]
+    );
+}
+
 /// A watch member whose `modes` names a row this node lacks is refused in the checks,
 /// before any gate: its radio, which has no other member, is never tuned.
 #[tokio::test]
