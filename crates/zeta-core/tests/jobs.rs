@@ -4675,7 +4675,7 @@ async fn the_intercept_floor_serves_its_five_rows_only_from_its_own_version() {
         "sstv_fm_decode",
         "wefax_decode",
     ];
-    for (version, older) in [("0.1.0", true), ("0.2.2", false)] {
+    for (version, older) in [("0.1.0", true), ("0.2.3", false)] {
         let stand_in = stand_in(version);
         let node = intercept_node(&dir.path().join(version), &stand_in, Some(version)).await;
         let reg = node.modes();
@@ -4695,7 +4695,7 @@ async fn the_intercept_floor_serves_its_five_rows_only_from_its_own_version() {
                 assert_eq!(
                     h.reason,
                     Some(format!(
-                        "{path} 0.1.0 is older than 0.2.2 \
+                        "{path} 0.1.0 is older than 0.2.3 \
                          (https://github.com/ciphernaut/intercept-rx) — modes: {}",
                         MODES.join(", ")
                     )),
@@ -4709,7 +4709,7 @@ async fn the_intercept_floor_serves_its_five_rows_only_from_its_own_version() {
                     h.version
                 );
                 assert_eq!(h.program, Some(stand_in.clone()), "{mode}");
-                assert_eq!(h.version.as_deref(), Some("0.2.2"), "{mode}");
+                assert_eq!(h.version.as_deref(), Some("0.2.3"), "{mode}");
                 assert_eq!(h.reason, None, "{mode}");
             }
         }

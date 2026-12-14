@@ -5497,13 +5497,13 @@ fn the_embedded_intercept_handler_serves_dsc_and_morse() {
     mapped.sort_unstable();
     assert_eq!(mapped, ["text", "tone_hz", "wpm"]);
     assert_eq!(reg.handler_extra("morse_decode", "intercept").len(), 1);
-    // The wrapper answers `--version` with `intercept-rx 0.2.2` on stdout, exiting 0.
+    // The wrapper answers `--version` with `intercept-rx 0.2.3` on stdout, exiting 0.
     assert_eq!(
         file.handler.as_ref().unwrap().version,
         Some(zeta_core::modes::VersionProbe {
             args: vec!["--version".into()],
             pattern: "^intercept-rx (\\d+(?:\\.\\d+)*)".into(),
-            min: "0.2.2".into(),
+            min: "0.2.3".into(),
             exit: None,
         })
     );
@@ -5638,8 +5638,8 @@ fn the_embedded_intercept_handler_serves_sstv_and_wefax() {
     let artefacts = block.artefacts.clone().unwrap();
     assert_eq!(artefacts.patterns, ["*.png"]);
 
-    // One version floor for the whole file: each entry demands 0.2.2, the
-    // version the wrapper's SSTV and WeFax modes shipped in.
+    // One version floor for the whole file: each entry demands 0.2.3, the
+    // version whose WeFax monitor keeps listening after a page.
     for mode in ["sstv_decode", "sstv_fm_decode", "wefax_decode"] {
         let b = reg.program_block(mode, "intercept").unwrap();
         assert_eq!(
@@ -5647,7 +5647,7 @@ fn the_embedded_intercept_handler_serves_sstv_and_wefax() {
             Some(zeta_core::modes::VersionProbe {
                 args: vec!["--version".into()],
                 pattern: "^intercept-rx (\\d+(?:\\.\\d+)*)".into(),
-                min: "0.2.2".into(),
+                min: "0.2.3".into(),
                 exit: None,
             }),
             "{mode}"

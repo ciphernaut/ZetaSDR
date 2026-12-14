@@ -11,20 +11,23 @@
   49152) listens on every interface while its job runs; a node job configures no transmit
   (TX) device.
 - Five mode rows have no decoder of their own and run through `handlers/intercept.json`
-  (`intercept-rx` 0.2.2 or later, which the operator installs): `dsc_decode` (DSC, VHF
+  (`intercept-rx` 0.2.3 or later, which the operator installs): `dsc_decode` (DSC, VHF
   channel 70 only, `access: restricted`), `morse_decode` (Morse code, its band at least twice
   the entry demodulator's audio bandwidth), `sstv_decode` and `sstv_fm_decode` (slow-scan
   television, SSB and narrowband FM) and `wefax_decode` (HF weather fax, with `ioc` and `lpm`
   options). The SSTV and WeFax entries store the picture the wrapper writes as an artefact;
-  the row's test waits for the event carrying it and reads the stored file. One version floor
-  covers the file, so DSC and Morse need 0.2.2 too. The wrapper is Apache-2.0 and lives
-  outside this repository; the node ships only the handler file.
+  the row's test waits for the event carrying it and reads the stored file. A WeFax job is a
+  monitor: after a page's stop tone it keeps listening for the next one until its input ends,
+  and its events carry the `ioc` and `lpm` the start chose. One version floor covers the file,
+  so DSC and Morse need 0.2.3 too. The wrapper is Apache-2.0 and lives outside this
+  repository; the node ships only the handler file.
   `docs/how-to/decode-with-intercepts-decoders.md` gives what each mode gives, where to put the
   job's centre for each, the recordings the rows' tests use, and the wrapper's measured cost.
 - An artefact line's `file` can be the full path of the file the program wrote, inside the
   run's output directory. The node reads it as the name under that directory, so the line is
   held and joined to the stored file. A path outside the directory, or one with a `..` part, is
-  published as the line stands.
+  published as the line stands. When several held lines name one file and the sweep stores
+  it, only the latest claims the artefact id; the earlier ones are published without one.
 - A program block (a mode row's or a handler entry's) declares `options`: what a
   `job_start` may set for it, either a closed list of values or a number range. An option
   is named in the block's `args` or a file's body as `$opt.<name>` and nowhere else. The

@@ -287,7 +287,7 @@ A mode row can have no decoder of its own (`"decoder": null`). Only a handler fi
 
 - `intercept.json` runs `intercept-rx` for the five mode rows with no decoder of their own:
   `dsc_decode`, `morse_decode`, `sstv_decode`, `sstv_fm_decode` and `wefax_decode`.
-- It names 0.2.2 as its least version, one floor for the whole file. An older build reads
+- It names 0.2.3 as its least version, one floor for the whole file. An older build reads
   `unavailable`, with the version it reported. Install it, then run `zeta modes reload`.
 - Its DSC entry demodulates the channel (NBFM, s16 at 48 kHz). Its Morse, SSTV and WeFax entries
   demodulate the upper sideband (SSB); its FM SSTV entry demodulates narrowband FM. A Morse,
