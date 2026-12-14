@@ -5558,6 +5558,40 @@ mod status {
         );
     }
 
+    /// `"freq": null` at the mapped pointer is a match with a `null` value: a pointer
+    /// that resolves is not an unmatched one, and a body that answers only in nulls
+    /// is a body that answered.
+    #[tokio::test]
+    async fn a_null_at_the_mapped_pointer_is_matched() {
+        let rows = [status_row(
+            "fake_status",
+            &["wrong-type"],
+            json!({"freq": "/psk_demod/freq"}),
+            json!([]),
+            meteor_schema(),
+            "{freq}",
+        )];
+        let mut r = start_status(&rows);
+        send(&r.tx, 1, 480, 48_000);
+        until("the polled field is read", || {
+            status_context(&r).get("freq").is_some()
+        })
+        .await;
+        let cx = status_context(&r);
+        assert_eq!(cx["freq"], Value::Null, "{cx}");
+        assert!(cx.get("unmatched").is_none(), "noted unmatched: {cx}");
+        assert!(cx.get("failed").is_none(), "noted a failure: {cx}");
+        assert!(
+            next_event(&mut r.rx_out, 1).await.is_none(),
+            "no field is named as an event"
+        );
+        r.cancel.cancel();
+        assert!(matches!(
+            result_within(r.handle, 10).await,
+            Err(StageError::Cancelled)
+        ));
+    }
+
     /// The APT body through a block that maps only `unsynced_lines` and names no
     /// event: the context shows the number, and no event is made.
     #[tokio::test]

@@ -13,10 +13,11 @@
 //! exited), a timeout, a body cut short by a read error, a body that is not a JSON
 //! object, a body over the cap and a non-200 answer — is noted once per kind under
 //! `external.status.failed` and retried at the next interval; it never fails the job.
-//! A response in which no declared field resolves is noted once
-//! (`external.status.unmatched`) and polling goes on: a program
-//! may fail to bind its port and say nothing, or a later version may have renamed its
-//! modules, and the note is the only sign of either. The poll cannot tell a stale
+//! A response in which no mapped pointer resolves is noted once
+//! (`external.status.unmatched`) and polling goes on: a program may fail to bind its
+//! port and say nothing, or a later version may have renamed its modules, and the
+//! note is the only sign of either. A pointer that resolves is a match whatever it
+//! holds: a body that answers only in `null`s answered. The poll cannot tell a stale
 //! value from a steady one, so nothing is inferred from a value that stays the same.
 
 use super::*;
@@ -152,8 +153,8 @@ impl StatusPoller {
                 self.note_kind("not_json".into(), &mut noted);
                 continue;
             }
-            let fields = self.map_fields(&value);
-            if fields.values().all(Value::is_null) && !unmatched {
+            let (fields, any_resolved) = self.map_fields(&value);
+            if !any_resolved && !unmatched {
                 unmatched = true;
                 let mut members = serde_json::Map::new();
                 members.insert("unmatched".into(), Value::Bool(true));
@@ -188,16 +189,25 @@ impl StatusPoller {
     /// JSON pointer that resolves to a non-null value wins, cloned (a string result
     /// stripped of the path's `trim` characters at both ends, as the program's own
     /// output is read); a field no pointer resolves to maps to `null`, which is not a
-    /// failure.
-    fn map_fields(&self, body: &Value) -> serde_json::Map<String, Value> {
-        self.fields
+    /// failure. The second return says whether any pointer resolved at all: a pointer
+    /// that resolves to `null` is a match with a `null` value, and only a body in
+    /// which no pointer of any field resolves is an unmatched one.
+    fn map_fields(&self, body: &Value) -> (serde_json::Map<String, Value>, bool) {
+        let mut any_resolved = false;
+        let fields = self
+            .fields
             .iter()
             .map(|(key, path)| {
-                let found = path
-                    .pointers()
-                    .iter()
-                    .filter_map(|p| body.pointer(p))
-                    .find(|v| !v.is_null());
+                let mut found = None;
+                for pointer in path.pointers() {
+                    if let Some(v) = body.pointer(pointer) {
+                        any_resolved = true;
+                        if !v.is_null() {
+                            found = Some(v);
+                            break;
+                        }
+                    }
+                }
                 let v = match found {
                     Some(Value::String(s)) if path.trim().is_some() => {
                         let t = path.trim().expect("the trim");
@@ -208,7 +218,8 @@ impl StatusPoller {
                 };
                 (key.clone(), v)
             })
-            .collect()
+            .collect();
+        (fields, any_resolved)
     }
 
     /// Note a failed poll once per kind of failure, and retry at the next interval: it
