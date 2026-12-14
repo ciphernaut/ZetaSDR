@@ -2123,7 +2123,13 @@ pub fn validate(row: &ModeRow, stages: &StageRegistry) -> Result<(), RowError> {
             path.check(key)?;
         }
         if let Some(name) = first_unfilled(properties, row, |n| {
-            fields.contains_key(n) || status.as_ref().is_some_and(|st| st.fields.contains_key(n))
+            fields.contains_key(n)
+                // A status field covers the schema only while its `events` name
+                // fields: with none named, the poll maps into the job's context
+                // alone, and its reading of a property fills no event.
+                || status
+                    .as_ref()
+                    .is_some_and(|st| !st.events.is_empty() && st.fields.contains_key(n))
         }) {
             return Err(RowError::new(
                 format!("event.schema.properties.{name}"),
@@ -2131,26 +2137,32 @@ pub fn validate(row: &ModeRow, stages: &StageRegistry) -> Result<(), RowError> {
             ));
         }
     }
-    // A status poll's events are the row's own, so every status field is a schema
-    // property the poll fills.
+    // A status poll's events are the row's own, so while its `events` name fields,
+    // every status field is a schema property the poll fills. With none named, the
+    // poll maps its fields into the job's context alone: a field may hold a name
+    // the schema lacks, and lack one the row's own output maps.
     if let Some(Decoder::Program(ProgramBlock {
         status: Some(st), ..
     })) = &row.decoder
     {
         for (key, path) in &st.fields {
-            if !properties.contains_key(key) {
-                return Err(RowError::new(
-                    format!("decoder.status.fields.{key}"),
-                    "not in event.schema.properties",
-                ));
-            }
             path.check_at("decoder.status.fields", key)?;
         }
-        if let Some(name) = first_unfilled(properties, row, |n| st.fields.contains_key(n)) {
-            return Err(RowError::new(
-                format!("event.schema.properties.{name}"),
-                "not mapped by decoder.output.fields or decoder.status.fields",
-            ));
+        if !st.events.is_empty() {
+            for key in st.fields.keys() {
+                if !properties.contains_key(key) {
+                    return Err(RowError::new(
+                        format!("decoder.status.fields.{key}"),
+                        "not in event.schema.properties",
+                    ));
+                }
+            }
+            if let Some(name) = first_unfilled(properties, row, |n| st.fields.contains_key(n)) {
+                return Err(RowError::new(
+                    format!("event.schema.properties.{name}"),
+                    "not mapped by decoder.output.fields or decoder.status.fields",
+                ));
+            }
         }
     }
     let id = &row.identify;
@@ -3871,6 +3883,98 @@ mod tests {
             panic!("a program row");
         };
         p
+    }
+
+    /// `ADSB` with a `decoder.output.fields` map over its schema (as [`with_fields`],
+    /// with `fields` applied to the map) and a `decoder.status` poll of `$status_port`
+    /// (with `status` its JSON, which names its own `fields` and `events`).
+    fn with_status(
+        fields: impl FnOnce(&mut serde_json::Map<String, serde_json::Value>),
+        status: serde_json::Value,
+    ) -> String {
+        let text = with_fields(fields);
+        edited(&text, |v| {
+            v["decoder"]["status"] = status;
+            v["decoder"]["args"]
+                .as_array_mut()
+                .unwrap()
+                .extend(["--status-port".into(), "$status_port".into()]);
+        })
+    }
+
+    /// A status poll with no `events` maps its fields into the job's context alone:
+    /// a field may hold a name the event schema lacks, and lack fields the row's own
+    /// output maps.
+    #[test]
+    fn a_status_with_no_named_events_maps_context_fields_alone() {
+        let text = with_status(
+            |_| {},
+            serde_json::json!({
+                "via": "http",
+                "port": "$status_port",
+                "path": "/api",
+                "interval_ms": 500,
+                "fields": { "demod_state": "/satdump/state" }
+            }),
+        );
+        let row = parse(&text).unwrap();
+        validate(&row, &no_stages()).unwrap();
+    }
+
+    /// The same, with `events` written empty: the shorthand of leaving it out.
+    #[test]
+    fn a_status_with_empty_events_maps_context_fields_alone() {
+        let text = with_status(
+            |_| {},
+            serde_json::json!({
+                "via": "http",
+                "port": "$status_port",
+                "path": "/api",
+                "interval_ms": 500,
+                "fields": { "demod_state": "/satdump/state" },
+                "events": []
+            }),
+        );
+        validate(&parse(&text).unwrap(), &no_stages()).unwrap();
+    }
+
+    /// A status poll with no named events does not cover the schema: a property the
+    /// row's own output left unmapped is an unfilled one, wherever else it is read.
+    #[test]
+    fn a_status_with_no_named_events_does_not_cover_the_schema() {
+        let text = with_status(
+            |m| {
+                m.remove("lat");
+            },
+            serde_json::json!({
+                "via": "http",
+                "port": "$status_port",
+                "path": "/api",
+                "interval_ms": 500,
+                "fields": { "lat": "/satdump/lat" }
+            }),
+        );
+        let e = validate(&parse(&text).unwrap(), &no_stages()).unwrap_err();
+        assert_eq!(e.field, "event.schema.properties.lat", "{e}");
+    }
+
+    /// A status poll with named events is the row's own event source: every schema
+    /// property is one of its fields.
+    #[test]
+    fn a_status_with_named_events_covers_the_schema() {
+        let text = with_status(
+            |_| {},
+            serde_json::json!({
+                "via": "http",
+                "port": "$status_port",
+                "path": "/api",
+                "interval_ms": 500,
+                "fields": { "lat": "/satdump/lat", "lon": "/satdump/lon" },
+                "events": ["lat"]
+            }),
+        );
+        let e = validate(&parse(&text).unwrap(), &no_stages()).unwrap_err();
+        assert_eq!(e.field, "event.schema.properties.altitude_ft", "{e}");
     }
 
     #[test]
