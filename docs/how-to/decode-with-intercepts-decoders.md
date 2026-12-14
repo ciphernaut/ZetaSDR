@@ -26,7 +26,7 @@ older build reads `unavailable`, with the version it reported.
 | `morse_decode` | one signal, 6 kHz wide | a run of text, its speed and tone |
 | `sstv_decode` | one picture, upper sideband, 6 kHz wide | the picture's mode, size and stored file |
 | `sstv_fm_decode` | one picture, narrowband FM, 12.5 kHz wide | the picture's mode, size and stored file |
-| `wefax_decode` | one weather fax page, upper sideband, 6 kHz wide | the page's `ioc`, `lpm`, size and stored file |
+| `wefax_decode` | every weather fax page it hears, upper sideband, 6 kHz wide | each page's `ioc`, `lpm`, size and stored file |
 
 - A DSC event is one call whose check bits passed. Its position goes on the map, its telecommands
   under `extra`.

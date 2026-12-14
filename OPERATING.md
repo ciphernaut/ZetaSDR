@@ -2614,7 +2614,7 @@ The built-in decoder rows with notes (`modes_show` has every row in full; an ope
 - `video_decode`: Analog FM video (FPV, reverse cameras, analog HDMI senders): luma only, sync negative. A digital link (OFDM, no line structure) never locks and is reported as not yet decodable.
 - `wefax_decode`: HF weather fax, the coordinated broadcast of meteorological offices (the WMO's HF radiofax). It is decoded by iNTERCEPT's decoder through the intercept-rx handler. The row has no decoder of its own, so only a handler runs it.
 
-  One job reads one page. Start it on the suppressed carrier itself. The handler's entry demodulates the upper sideband, so the audio frequencies are the tones about the carrier. Black is 1500 Hz and white is 2300 Hz. A signal 1500 Hz above the carrier reads as a 1500 Hz tone. The page starts after three seconds of 300 Hz start tone and ends at a 450 Hz stop tone.
+  The job keeps listening and stores each page it receives. Start it on the suppressed carrier itself. The handler's entry demodulates the upper sideband, so the audio frequencies are the tones about the carrier. Black is 1500 Hz and white is 2300 Hz. A signal 1500 Hz above the carrier reads as a 1500 Hz tone. The page starts after three seconds of 300 Hz start tone and ends at a 450 Hz stop tone.
 
   The event names the page's chart (`ioc`, its index of cooperation, and `lpm`, its line rate) and its file (`file`). It gives the page's `width`, `height` and `bytes` from the artefact store.
 
