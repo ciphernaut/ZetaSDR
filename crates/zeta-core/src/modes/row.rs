@@ -949,6 +949,17 @@ impl ProgramOption {
                     .then_some(serde_json::Value::String(whole))
             }
             None => {
+                // A range takes a number, and the text of one: the CLI sends the text
+                // it wrote when the number does not print it back (`1e3` prints
+                // `1000.0`), and a string that parses as a number resolves here too.
+                let parsed;
+                let v = match v.as_str() {
+                    Some(text) => {
+                        parsed = serde_json::from_str::<serde_json::Value>(text).ok()?;
+                        &parsed
+                    }
+                    None => v,
+                };
                 let n = exact_i128(v)?;
                 let within = (n >= self.min.map(|m| m as i128).unwrap_or(i128::MIN))
                     && (n <= self.max.map(|m| m as i128).unwrap_or(i128::MAX));
@@ -3072,6 +3083,46 @@ mod tests {
     /// a graph row's earlier checks fail before its graph is reached).
     fn no_stages() -> StageRegistry {
         StageRegistry::new()
+    }
+
+    /// A number range takes the text of a number as well as a JSON number: a CLI
+    /// sends `1e3` as the string it wrote (the number it parses to prints `1000.0`),
+    /// and the range resolves it to the integer `1000`. A fraction is still no whole
+    /// number and a value outside the range is still refused. A list of words keeps
+    /// comparing text, never numbers.
+    #[test]
+    fn a_range_option_takes_a_number_written_as_text() {
+        let range = ProgramOption {
+            default: serde_json::json!(1),
+            values: None,
+            min: Some(1.0),
+            max: Some(2000.0),
+        };
+        for (given, wanted) in [
+            (serde_json::json!("1e3"), serde_json::json!(1000)),
+            (serde_json::json!("1200"), serde_json::json!(1200)),
+            (serde_json::json!("2e0"), serde_json::json!(2)),
+        ] {
+            assert_eq!(range.canonical(&given), Some(wanted), "{given}");
+        }
+        for refused in [
+            serde_json::json!("1.5"),
+            serde_json::json!("2001"),
+            serde_json::json!("fast"),
+        ] {
+            assert_eq!(range.canonical(&refused), None, "{refused}");
+        }
+        let words = ProgramOption {
+            default: serde_json::json!("1.0"),
+            values: Some(vec!["1.0".into(), "1.50".into(), "1e3".into()]),
+            min: None,
+            max: None,
+        };
+        assert_eq!(
+            words.canonical(&serde_json::json!("1e3")),
+            Some(serde_json::json!("1e3"))
+        );
+        assert_eq!(words.canonical(&serde_json::json!(1000)), None);
     }
 
     /// Every embedded row parses, and the program row validates with no stages at all.

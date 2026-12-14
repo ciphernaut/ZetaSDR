@@ -2498,6 +2498,30 @@ async fn a_whole_number_given_as_a_fraction_is_read_as_the_integer() {
     }
 }
 
+/// A range option takes the text of a number too: the CLI sends `--option rate=1e3`
+/// as the string it wrote (the number it parses to prints `1000.0`), and the range
+/// resolves it to the integer it is, as it did when the CLI sent a number.
+#[tokio::test]
+async fn a_range_option_takes_a_number_written_as_text() {
+    let dir = tempfile::tempdir().unwrap();
+    let node = options_node(dir.path(), options_row("mid", 5)).await;
+    let r = node
+        .apply(options_op(serde_json::json!({"limit": "1e1"})))
+        .await;
+    let Ok(OpResult::Job(id)) = r else {
+        panic!("{r:?}")
+    };
+    let event = options_event(&node, &id, Duration::from_secs(10)).await;
+    assert_eq!(event, "--gain mid --limit 10");
+    let rec = listed(&node, &id);
+    assert_eq!(
+        rec.options.get("limit"),
+        Some(&serde_json::json!(10)),
+        "{rec:?}"
+    );
+    let _ = node.job_stop(&id).await;
+}
+
 /// An option of words takes the number whose decimal form is one of them (a CLI's
 /// `--option baud=1200` sends the number it parses), and stores the word; a number
 /// whose form is none of them is refused naming what it takes.

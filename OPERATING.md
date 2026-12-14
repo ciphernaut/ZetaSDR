@@ -659,6 +659,8 @@ A program row, or a handler file's entry, declares what a start of it can set. E
 
 A start of a kind whose chosen handler declares none is refused an option, naming it. So is an unknown name, or a value the option does not take, before any lease is held. The job's record keeps the resolved `options`, and they are part of its identity: equal ones are one job, a `duplicate`. Naming an option's default value is naming nothing. Another value is a second job, and the lease decides whether both fit. On the CLI, `--option name=value`, repeatable; a value that is a number reads as one.
 
+Over HTTP or MCP, send word values that read as numbers (`1.50`) as strings: a JSON number is the number, not the text.
+
 #### Beside
 
 `beside` names a running job of a mode, and starts a sibling on the same band by another handler. Use it to compare two decoders on one signal. Or use it to capture packets from a handler that gives them, when the running one gives none. The start must match the named job:
