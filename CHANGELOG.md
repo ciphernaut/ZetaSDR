@@ -11,7 +11,7 @@
   49152) listens on every interface while its job runs; a node job configures no transmit
   (TX) device.
 - Two mode rows have no decoder of their own and run through `handlers/intercept.json`
-  (`intercept-rx` 0.2.1 or later, which the operator installs):
+  (`intercept-rx` 0.2.2 or later, which the operator installs):
   `dsc_decode` (DSC, VHF channel 70 only, `access: restricted`) and
   `morse_decode` (Morse code, its band at least twice the entry demodulator's audio
   bandwidth). The wrapper is Apache-2.0 and lives outside this repository; the node ships

@@ -3,7 +3,7 @@
   "name": "intercept-rx",
   "programs": ["intercept-rx"],
   "install": { "url": "https://github.com/ciphernaut/intercept-rx" },
-  "version": { "args": ["--version"], "match": "^intercept-rx (\\d+(?:\\.\\d+)*)", "min": "0.2.1" },
+  "version": { "args": ["--version"], "match": "^intercept-rx (\\d+(?:\\.\\d+)*)", "min": "0.2.2" },
   "modes": {
     "dsc_decode": {
       "args": ["--mode", "dsc", "--rate", "$rate_hz"],

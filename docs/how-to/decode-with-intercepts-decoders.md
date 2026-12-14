@@ -13,7 +13,7 @@ ships only `handlers/intercept.json`.
 - `zeta handlers list` reads `intercept` `ready` and the version it found.
 - `zeta modes list` reads `dsc_decode` and `morse_decode` as `ready`.
 
-`handlers/intercept.json` names `0.2.1` as its least version. An older build reads
+`handlers/intercept.json` names `0.2.2` as its least version. An older build reads
 `unavailable`, with the version it reported.
 
 ## What each mode gives
@@ -44,7 +44,7 @@ ships only `handlers/intercept.json`.
    zeta handlers list
    ```
 
-   `intercept` reads `ready`, with `intercept-rx 0.2.1` or later as its version.
+   `intercept` reads `ready`, with `intercept-rx 0.2.2` or later as its version.
 
 2. Start a DSC job on VHF channel 70:
 
@@ -61,7 +61,8 @@ ships only `handlers/intercept.json`.
 ## Check the result
 
 - A DSC event is one call, read as `format_text` and the two stations' MMSIs.
-- A Morse event is one run of text, read as `text` and `wpm` in `extra`.
+- A Morse event is one run of text, read as `text` and `wpm`. Its signal-to-noise ratio
+  (`snr_db`) is the one under `extra`.
 
 ## Options and the sideband
 
@@ -72,7 +73,7 @@ ships only `handlers/intercept.json`.
 
 ## The wrapper's cost
 
-These figures come from `intercept-rx` 0.2.1 on the build host, which has 12 cores and ran
+These figures come from `intercept-rx` 0.2.2 on the build host, which has 12 cores and ran
 other work while they were measured. The wrapper was fed each row's own test recording in a
 loop for five minutes, faster than real time, under `/usr/bin/time`. The table divides the
 CPU the loop read by the seconds of audio it held.
@@ -82,9 +83,11 @@ CPU the loop read by the seconds of audio it held.
 | DSC (48 kHz) | about 0.01 s |
 | Morse (22.05 kHz) | about 0.007 s |
 
-Start-up is about 1.5 s: the interpreter and its imports, timed by running
-`intercept-rx --version` in a loop and taking the mean. A stop or a restart pays it again at
-the next launch. The live figure is for the acceptance checks to write down.
+`--version` answers in about 0.04 s, timed by running it in a loop and taking the mean.
+From 0.2.2 the wrapper answers it before the decoders load, well inside the node's 2 s
+version probe (`VERSION_TIMEOUT`), where an older build imported them first and read
+`unavailable` on a busy host. A decode still loads its decoders at launch, and a stop or a
+restart pays that again. The live figure is for the acceptance checks to write down.
 
 ## Related
 

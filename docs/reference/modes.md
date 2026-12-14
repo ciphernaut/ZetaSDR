@@ -111,7 +111,7 @@ DSC (digital selective calling). Bandwidth: 25 kHz. The mode row has no decoder 
 
 | Handler | Runs as | Program it needs | How to get it |
 |---|---|---|---|
-| `intercept` (intercept-rx) | an external program | `intercept-rx` 0.2.1 or later | <https://github.com/ciphernaut/intercept-rx> |
+| `intercept` (intercept-rx) | an external program | `intercept-rx` 0.2.2 or later | <https://github.com/ciphernaut/intercept-rx> |
 
 Digital selective calling, the maritime distress and calling protocol of ITU-R M.493. It is decoded by iNTERCEPT's decoder through the intercept-rx handler. The row has no decoder of its own, so only a handler runs it.
 
@@ -274,7 +274,7 @@ Morse code (CW). Bandwidth: 6 kHz. The mode row has no decoder of its own: a han
 
 | Handler | Runs as | Program it needs | How to get it |
 |---|---|---|---|
-| `intercept` (intercept-rx) | an external program | `intercept-rx` 0.2.1 or later | <https://github.com/ciphernaut/intercept-rx> |
+| `intercept` (intercept-rx) | an external program | `intercept-rx` 0.2.2 or later | <https://github.com/ciphernaut/intercept-rx> |
 
 Morse code, the keyed continuous wave of ITU-R M.1672. It is decoded by iNTERCEPT's decoder through the intercept-rx handler. The row has no decoder of its own, so only a handler runs it.
 
