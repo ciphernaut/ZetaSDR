@@ -56,13 +56,13 @@ pub(super) struct StatusPoller {
 }
 
 impl StatusPoller {
-    /// Poll until the run ends. One request at a time: a poll still running when the
-    /// next is due is not doubled.
-    pub(super) async fn run(self, cancel: CancellationToken) {
+    /// Poll until the run ends or the program exits, whichever comes first. One
+    /// request at a time: a poll still running when the next is due is not doubled.
+    pub(super) async fn run(self, cancel: CancellationToken, exited: CancellationToken) {
         let Ok(client) = reqwest::Client::builder()
             // No redirect is followed: the answer is the program's own.
             .redirect(reqwest::redirect::Policy::none())
-            // No proxy is taken, not even one the environment names: the poll
+            // No proxy is taken: not even one the environment names. The poll
             // stays on the loopback it was pointed at.
             .no_proxy()
             .connect_timeout(CONNECT_BOUND)
@@ -85,6 +85,10 @@ impl StatusPoller {
         loop {
             tokio::select! {
                 _ = cancel.cancelled() => break,
+                // The program's exit ends the poll with it: a run still draining and
+                // sweeping the program's files must not go on to meet the port the
+                // program left behind and note it a failure in a clean run.
+                _ = exited.cancelled() => break,
                 _ = tick.tick() => {}
             }
             let mut response = match client.get(&url).send().await {

@@ -700,6 +700,10 @@ pub async fn run_row(
         ctx: ctx.clone(),
         external: Mutex::new(serde_json::Map::new()),
     });
+    // Cancelled the moment the program's exit is observed, before the run's output is
+    // drained and its artefacts swept: the status poll stops with the program, so a
+    // clean exit meets no port it left behind.
+    let child_exited = CancellationToken::new();
     // The status poll, when the block declares one: the program's own view of itself,
     // noted in the job's context and watched for a change, ended with the run.
     let _status_task = block.status.as_ref().map(|st| {
@@ -718,7 +722,9 @@ pub async fn run_row(
             notes: notes.clone(),
             replay: ctx.replay.clone(),
         };
-        AbortOnDrop(tokio::spawn(poller.run(cancel.clone())))
+        AbortOnDrop(tokio::spawn(
+            poller.run(cancel.clone(), child_exited.clone()),
+        ))
     });
     // The run's artefact sweep is started before its output is connected, so that
     // every end of the run — one cancelled while connecting among them — ends it,
@@ -913,6 +919,7 @@ pub async fn run_row(
     };
     let ends = Ends {
         cancel: &cancel,
+        child_exited: &child_exited,
         input_done: &input_done,
         gone: rtl.as_ref().map(|s| s.gone()),
         name: &name,
@@ -988,6 +995,10 @@ fn child_success(child: &mut Proc) -> bool {
 /// What [`pump`] needs to know to end a run.
 struct Ends<'a> {
     cancel: &'a CancellationToken,
+    /// Cancelled the moment the child's exit is observed: what watches the child —
+    /// the status poll — stops with it, before the run drains its output and sweeps
+    /// its artefacts.
+    child_exited: &'a CancellationToken,
     input_done: &'a AtomicBool,
     /// The rtl_tcp client's disconnect signal: a `via: rtl_tcp` run ends when its one
     /// client disconnects, as a program exit ends it — the child given [`EXIT_GRACE`],
@@ -1076,6 +1087,11 @@ async fn pump(
                 }
             }
             status = child.child.wait() => {
+                // The status poll stops here, with the program: anything later —
+                // the drain and sweep among them — is the run's own ending, not
+                // the program's, and a clean exit leaves nothing meeting the port
+                // the program left behind.
+                e.child_exited.cancel();
                 if output_open {
                     drain(output, &mut line, publisher).await;
                 }

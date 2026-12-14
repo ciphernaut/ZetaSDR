@@ -5879,4 +5879,43 @@ mod status {
             Err(StageError::Cancelled)
         ));
     }
+
+    /// A program that finishes, exits cleanly, and goes away: no poll after its exit
+    /// may note the port it left behind as a failure. The row's packet output is a
+    /// TCP port the program never opens, so the run reads it for a second after the
+    /// exit — past the next poll — before it ends.
+    #[tokio::test]
+    async fn a_clean_exit_notes_no_failed_poll() {
+        let mut row = status_row(
+            "fake_status",
+            &["no-lock"],
+            meteor_fields(),
+            json!(["lock"]),
+            meteor_schema(),
+            "{lock}",
+        );
+        row["decoder"]["args"] = json!([
+            "--http_server",
+            "127.0.0.1:$status_port",
+            "--pcap-port",
+            "$packet_port",
+            "no-lock"
+        ]);
+        row["decoder"]["packets"] = json!({"via": "tcp", "port": "$packet_port", "parser": "pcap"});
+        let stage = ExternalDecodeStage::new(Arc::new(registry(&[row])));
+        let r = start_with(stage, "fake_status", true);
+        send(&r.tx, 1, 480, 48_000);
+        // The first poll is answered while the program runs.
+        until("the first poll is answered", || {
+            status_context(&r)["lock"] == json!(false)
+        })
+        .await;
+        // The feed closes, the program finishes and exits 0: a clean end.
+        drop(r.tx);
+        let ended = result_within(r.handle, 10).await;
+        assert!(matches!(ended, Ok(())), "the run ended by itself");
+        let cx = r.context.lock().unwrap()["external"]["status"].clone();
+        assert!(cx.get("failed").is_none(), "a noted failure: {cx}");
+        assert_eq!(cx["lock"], false, "{cx}");
+    }
 }

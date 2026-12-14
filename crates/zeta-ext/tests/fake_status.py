@@ -56,6 +56,11 @@ def parse(argv):
             bind = (host or "127.0.0.1", int(port))
             i += 2
             continue
+        if a == "--pcap-port":
+            # A port the row hands its program that this fake never opens: the
+            # run then reads it past the program's exit.
+            i += 2
+            continue
         order.append(a)
         i += 1
     return bind, order
@@ -158,8 +163,18 @@ def main(argv):
         # Binds nothing: the node's poll meets a refused connection.
         threading.Event().wait()
         return 0
+    # A program reads its input to the end, then finishes: the feed closing is its
+    # exit, the status server going with it.
+    threading.Thread(target=finish, daemon=True).start()
     serve(bind, order)
     return 0
+
+
+def finish():
+    # Reads until the feed's end, then exits cleanly.
+    while len(sys.stdin.buffer.read(65536)):
+        pass
+    os._exit(0)
 
 
 if __name__ == "__main__":
