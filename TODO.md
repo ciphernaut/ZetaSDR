@@ -11,7 +11,7 @@ Each row and handler file is proved at three levels (the plan's "Three levels of
 | 56.1 | `multimon.json` (POCSAG), `direwolf.json` (APRS) | landed: multimon-ng 1.5.0 and direwolf 1.7, each a shipped fixture through the shipped file, strict check `ok`. The node writes direwolf's config itself into the run's directory and reads its KISS TCP port in binary (`kiss_frames`); a `files` port below 49152 binds on every interface (`port_max`), which the how-to warns of |
 | 56.1 | `ais_catcher.json` (AIS) | landed: AIS-catcher 0.71, one channel a job through its `-c X` mode, its decoded JSON lines (so a two-sentence report is one event), strict check `ok`. Its events carry no `channel`: the program cannot know which channel the job is on |
 | 56.2 | `acarsdec.json` (ACARS) | landed: acarsdec, the fork's own package 4.4.1 (its banner reads `4.3.1-1-21-gdfd62e2`), a shipped fixture through the shipped file, strict check `ok`. The trial run found the system-wide acarsdec is the fork; the field step asks the node's account again |
-| 56.2 | `dsc_decode`, `morse_decode` (`intercept-rx` 0.2.2) | landed: `intercept-rx` 0.2.1 on the build host, each row's own synthesised fixture through the shipped handler, strict checks `ok`. The option check example (`docs/examples/option-check/`) ships with its README, tests and launch test |
+| 56.2 | `dsc_decode`, `morse_decode` (`intercept-rx` 0.2.2) | landed: `intercept-rx` 0.2.2 on the build host, each row's own synthesised fixture through the shipped handler, strict checks `ok`. The option check example (`docs/examples/option-check/`) ships with its README, tests and launch test |
 | 56.3 | `sstv_decode` (SSB), `sstv_fm_decode` (FM), `wefax_decode` (`intercept-rx` 0.2.2) | not built; all three open, so their pictures are stored |
 | 56.4 | `ism_decode` (rtl_433) | not built |
 | 56.4 | `meters_decode` (rtlamr) | not built; deferred unless rtlamr decodes a generated fixture through the bridge; a loopback port is accepted on a host with one account |
@@ -44,6 +44,18 @@ Each row and handler file is proved at three levels (the plan's "Three levels of
   input and makes its pictures only after its timeout or a SIGTERM; and it opens every radio on the host at each start. The plan's
   answers, each general: a path form for `artefacts.patterns` and `artefacts.when: exit`, a `finish` signal with a grace, and a
   launcher a block carries. "Feature: SatDump as an external decoder" below has the findings in full.
+- **Option maps across a `modes reload` (open, from the phase 56.2 review).** A job record's
+  single `options_given` flag cannot say which keys the operator set. Two cases came of it: a
+  defaults-only job whose row later drops an option fails to relaunch (`unknown options.<name>`)
+  on restart or recover; and after a reload adds an option, a running record lacks the key, so a
+  fresh default start is not found a `duplicate`. Three fixes were tried — normalising the
+  defaults on relaunch, recording the launched map, marking a `graph put`'s options as given —
+  and each opened new cases: duplicate launches through restart, resume and recover; an
+  unchanged `graph put` marking defaults as given; a newly recorded default making an explicit
+  job fail. The direction: record per key whether the operator set it (or keep the operator's
+  map and the resolved map apart), normalise only defaults, and check duplicates on the map each
+  relaunch path will run (restart, startup resume, recover). The work is on branch
+  `p56-r2-options` for reference.
 - **Not planned, noted while planning:**
   - `handlers list` prints no program version (UAT reads it from the program); a version in `handlers list` or `modes_show` would save that step.
   - A `job_attach` member of a set, so one set starts a parent and its packet rider; sets take `job_start` and `plan_start` only.
@@ -436,7 +448,7 @@ From the operator, 2026-12-05. Monitor these sound-card HF modems as decoder mod
   - XARA: an open Rust modem that offers VARA's TCP ports. Its status is disputed (reported shut down; forks continue). vara-by-ear is an open decoder that only receives VARA HF.
   - BinModem (https://github.com/CasualArclamp/BinModem): a Rust dial-up softmodem. On air you hear only its V.ARC sound-card mode, or voicemodem (digital voice on its signal-processing code).
 - **Spike first.** All three are link modems driven over TCP as one end of a session. Check whether each can decode a session it is not part of, reading audio on stdin and writing frames, before any spec.
-- **Core gap.** Closed (plan 56, tasks 8a and 8b, 2026-12-13): a program row's `Demod` block (`zeta-core/src/modes/row.rs`) is `nbfm` or `ssb`, an `ssb` block running the `ssb_demod` stage under the start's `sideband` (the block's own its default, kept through restart, resume, recovery and retune). It serves every sound-card HF mode (ARDOP, FreeDATA, PACTOR monitors), not only these.
+- **Core gap.** Closed (plan 56, tasks 8a and 8b, 2026-12-13): a program row's `Demod` block (`zeta-core/src/modes/row.rs`) is `nbfm`, `am` or `ssb`, an `ssb` block running the `ssb_demod` stage under the start's `sideband` (the block's own its default, kept through restart, resume, recovery and retune). It serves every sound-card HF mode (ARDOP, FreeDATA, PACTOR monitors), not only these.
 - **Rows.**
   - `vara_hf_decode`, with XARA and vara-by-ear as two handlers for the one mode (plan 42).
   - `mercury_decode`.
