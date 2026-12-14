@@ -1058,7 +1058,7 @@ Deleting is the operator's decision. Through `ask` the run needs `allow.delete_c
 
 ### artefacts_list
 
-The artefacts the node's jobs stored (`artefacts/`), in the order they were stored: the files a program row wrote under its run's output directory, kept once they settled (the row's `decoder.artefacts`). Each record has `id`, `job` (the decoder job that ran the program), `mode` (the row), `handler` (the handler that ran; `null` for a job of no handler), `center_hz`, `file` (the program's name for the file, its path under its output directory), `media_type`, `time_ns`, `bytes` and `access`.
+The artefacts the node's jobs stored (`artefacts/`), in the order they were stored. Each is a file a program row wrote under its run's output directory, kept once it settled (the row's `decoder.artefacts`). Each record has `id`, `job` (the decoder job), `mode` (the row) and `handler` (the handler that ran). It also has `center_hz` and `file`, the program's own name for the file (`picture.png`, `MSU-MR/MSU-MR-1.png`). And `media_type`, `time_ns`, `bytes` and `access`.
 
 Delete one with `artefacts_delete`. The store keeps its own byte budget (`--artefacts-keep-bytes`, 1 GiB by default) and the burst store's `keep_days`; the longest-stored records go first. A restricted row stores no artefacts: its files stay in the run directory until it is dropped.
 
