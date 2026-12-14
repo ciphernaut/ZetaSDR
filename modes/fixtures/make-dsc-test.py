@@ -154,27 +154,27 @@ EPS = 1e-3  # guards the time cursor's accumulated float drift at boundaries
 
 def _main():
     """Emit the modulated capture, then write the SigMF pair."""
-    marks = []  # the (first, last) IQ sample of each call, for the meta
-    mark = None  # the first IQ sample of the call under emission
+    marks = []  # the (first, last, call) of each call, for its annotation
+    mark = None  # the (first IQ sample, call) of the call under emission
     out = array("f")
     phase = 0.0  # the carrier's phase, radians, continuous across bits
     audio_phase = 0.0  # the audio tone's phase, radians
     pos = 0.0  # the time cursor, in IQ samples
 
     def spans():
-        """The whole capture as (audio frequency or None, seconds)."""
-        yield None, LEAD_S
+        """The whole capture as (audio frequency or None, seconds, call or None)."""
+        yield None, LEAD_S, None
         for index, call in enumerate(CALLS):
             if index:
-                yield None, GAP_S
+                yield None, GAP_S, None
             for bit in _call_bits(call):
-                yield (MARK_HZ if bit == 0 else SPACE_HZ), BIT_S
-        yield None, TAIL_S
+                yield (MARK_HZ if bit == 0 else SPACE_HZ), BIT_S, call
+        yield None, TAIL_S, None
 
-    for freq, span in spans():
+    for freq, span, call in spans():
         end = pos + span * RATE
         if freq is not None and mark is None:
-            mark = math.ceil(pos - EPS)
+            mark = (math.ceil(pos - EPS), call)
         for _ in range(math.ceil(pos - EPS), math.ceil(end - EPS)):
             if freq is None:
                 out.append(0.0)
@@ -185,10 +185,11 @@ def _main():
                 out.append(AMPLITUDE * math.cos(phase))
                 out.append(AMPLITUDE * math.sin(phase))
         if freq is None and mark is not None:
-            marks.append((mark, math.ceil(pos - EPS)))
+            first, call = mark
+            marks.append((first, call, math.ceil(pos - EPS)))
             mark = None
         pos = end
-    assert not marks or marks[-1][1] - marks[-1][0] > 0, marks
+    assert not marks or marks[-1][2] - marks[-1][0] > 0, marks
     assert mark is None and len(marks) == len(CALLS), marks
 
     if sys.byteorder != "little":
@@ -209,10 +210,11 @@ def _main():
                 "core:freq_upper_edge": CENTER + CARSON_HZ,
                 "core:sample_count": last - first,
                 "core:sample_start": first,
-                "zeta:expected": {"source_mmsi": "999000002"},
+                # The caller's MMSI: the first 9 of the call's 10 identity digits.
+                "zeta:expected": {"source_mmsi": call["self_digits"][:9]},
                 "zeta:source": "synthesised",
             }
-            for first, last in marks
+            for first, call, last in marks
         ],
         "captures": [
             {

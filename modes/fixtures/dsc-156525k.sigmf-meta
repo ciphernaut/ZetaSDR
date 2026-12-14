@@ -16,14 +16,14 @@
       "core:sample_count": 4867,
       "core:sample_start": 30200,
       "zeta:expected": {
-        "source_mmsi": "999000002"
+        "source_mmsi": "999000003"
       },
       "zeta:source": "synthesised"
     }
   ],
   "captures": [
     {
-      "core:datetime": "2026-12-14T00:13:41Z",
+      "core:datetime": "2026-12-14T03:54:37Z",
       "core:frequency": 156525000,
       "core:sample_start": 0
     }
