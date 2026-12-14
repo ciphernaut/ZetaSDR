@@ -154,13 +154,28 @@ impl ArtefactStore {
     pub fn open(state_dir: &Path, policy: BurstPolicy) -> std::io::Result<Arc<Self>> {
         let dir = state_dir.join(ARTEFACTS_DIR);
         std::fs::create_dir_all(&dir)?;
-        let kept = read_index(&dir)
-            .into_iter()
-            .filter_map(|mut r| {
-                r.path = stored_path(&dir, &r.id, &r.file)?;
-                r.path.is_file().then_some(r)
-            })
-            .collect();
+        let read = read_index(&dir);
+        // The trash of a delete that did not finish — its record gone from the
+        // index, its unlink failed — goes now. One whose record is still
+        // listed stays: its delete is being undone.
+        let listed: std::collections::HashSet<&str> = read.iter().map(|r| r.id.as_str()).collect();
+        for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+            if let Some(id) = trash_id(&entry.file_name().to_string_lossy())
+                && !listed.contains(id)
+            {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
+        let mut kept = Vec::new();
+        for mut r in read {
+            let Some(path) = stored_path(&dir, &r.id, &r.file) else {
+                continue;
+            };
+            r.path = path;
+            if r.path.is_file() {
+                kept.push(r);
+            }
+        }
         Ok(Arc::new(Self {
             dir,
             policy,
@@ -262,9 +277,12 @@ impl ArtefactStore {
         Ok(record)
     }
 
-    /// Remove the artefact `id` and its file. The file goes first, under the
-    /// index write: an unlink that fails — but by the file being gone — reports
-    /// the error and keeps the record, so a retry can still find it.
+    /// Remove the artefact `id` and its file. The delete is atomic in effect:
+    /// the stored file is renamed to a hidden trash name (a leading `.`) beside
+    /// itself first, the index is written without the record, and only then is
+    /// the trash unlinked. An index write that fails renames the file back and
+    /// keeps the record, so a listed record always has its file; a trash file
+    /// an unlink left is swept at the next open.
     pub fn delete(&self, id: &str) -> Result<ArtefactRecord, ArtefactError> {
         if self.read_only {
             return Err(ArtefactError::ReadOnly);
@@ -273,15 +291,29 @@ impl ArtefactStore {
         let Some(i) = index.iter().position(|r| r.id == id) else {
             return Err(ArtefactError::Unknown(id.into()));
         };
-        if let Err(e) = std::fs::remove_file(&index[i].path)
-            && e.kind() != std::io::ErrorKind::NotFound
-        {
-            return Err(ArtefactError::Io(e.to_string()));
+        let rec = index[i].clone();
+        let trash = trash_path(&rec.path);
+        match std::fs::rename(&rec.path, &trash) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(ArtefactError::Io(e.to_string())),
         }
-        let rec = index.remove(i);
+        index.remove(i);
         if let Err(e) = self.persist(&index) {
             index.insert(i, rec.clone());
+            // The file goes back beside the record: a listed record always has
+            // its file.
+            if let Err(e) = std::fs::rename(&trash, &rec.path) {
+                eprintln!("zeta: artefacts: {id}: file not put back ({e})");
+            }
             return Err(ArtefactError::Io(e.to_string()));
+        }
+        // The record is gone from the index: the trash goes too. An unlink
+        // that fails is only noted; the next open sweeps what is left.
+        if let Err(e) = std::fs::remove_file(&trash)
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            eprintln!("zeta: artefacts: {id}: trash not removed ({e}); swept at the next open");
         }
         Ok(rec)
     }
@@ -387,6 +419,22 @@ fn stored_path(dir: &Path, id: &str, file: &str) -> Option<PathBuf> {
         return None;
     }
     Some(dir.join(format!("{id}.{e}")))
+}
+
+/// The trash name of a stored file: the same directory, hidden (a leading
+/// `.`), the stored name with `.deleting` after it.
+fn trash_path(path: &Path) -> PathBuf {
+    let name = path
+        .file_name()
+        .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+    path.with_file_name(format!(".{name}.deleting"))
+}
+
+/// The id a trash file's name (`.<id>.<ext>.deleting`) holds, or `None` when
+/// the name is not one.
+fn trash_id(name: &str) -> Option<&str> {
+    let rest = name.strip_prefix('.')?.strip_suffix(".deleting")?;
+    Some(rest.split_once('.').map_or(rest, |(id, _)| id))
 }
 
 /// Check `file` as the program's label for what it wrote, and give its media type:
@@ -949,10 +997,11 @@ mod tests {
     }
 
     /// An unlink failure that is not the file being gone — here the stored file
-    /// replaced by a directory, `EISDIR` — is reported and the record kept, not
-    /// swallowed with the record already gone from the index.
+    /// replaced by a directory — no longer blocks the delete: the rename moves
+    /// the directory aside, and the unlink after the index write is only
+    /// noted, its trash swept at the next open.
     #[test]
-    fn an_unlink_failure_that_is_not_a_missing_file_is_reported() {
+    fn a_directory_in_place_of_a_stored_file_does_not_block_its_delete() {
         let state = tempfile::tempdir().unwrap();
         let s = store(state.path(), ARTEFACTS_KEEP_BYTES);
         let (held, path) = scratch("kept.png", 10);
@@ -960,11 +1009,80 @@ mod tests {
         drop(held);
         std::fs::remove_file(&r.path).unwrap();
         std::fs::create_dir(&r.path).unwrap();
-        let e = s.delete(&r.id).unwrap_err();
+        assert_eq!(s.delete(&r.id).unwrap(), r);
+        assert!(s.list().is_empty(), "the record is gone");
+        std::fs::remove_dir_all(trash_path(&r.path)).unwrap();
+    }
+
+    /// A trash file left by a delete that did not finish — its record gone
+    /// from the index, its unlink failed — is swept at the next open; one
+    /// whose record is still listed stays, its delete being undone.
+    #[test]
+    fn leftover_trash_is_swept_at_open_only_when_its_record_is_gone() {
+        let state = tempfile::tempdir().unwrap();
+        let s = store(state.path(), ARTEFACTS_KEEP_BYTES);
+        let mut rs = Vec::new();
+        for i in 0..2 {
+            let (held, path) = scratch("x.png", 10);
+            rs.push(s.add(new(&format!("{i}.png")), &path).unwrap());
+            drop(held);
+        }
+        drop(s);
+        // The delete of `rs[0]` wrote its index but not its unlink; the delete
+        // of `rs[1]` was undone only halfway, its record kept.
+        std::fs::rename(&rs[0].path, trash_path(&rs[0].path)).unwrap();
+        std::fs::rename(&rs[1].path, trash_path(&rs[1].path)).unwrap();
+        let index = state.path().join(ARTEFACTS_DIR).join(INDEX_FILE);
+        let mut v: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&index).unwrap()).unwrap();
+        v.as_array_mut()
+            .unwrap()
+            .retain(|r| r["id"] != serde_json::json!(rs[0].id));
+        std::fs::write(&index, serde_json::to_vec(&v).unwrap()).unwrap();
+        let s = store(state.path(), ARTEFACTS_KEEP_BYTES);
+        assert!(
+            !trash_path(&rs[0].path).exists(),
+            "its record gone from the index"
+        );
+        assert!(
+            trash_path(&rs[1].path).exists(),
+            "its record is still listed"
+        );
+    }
+
+    /// A delete whose index write fails (`index.json.tmp` as a directory: the
+    /// atomic write fails as on a full disk) keeps the record and its file,
+    /// whole, so a retry can still find both.
+    #[test]
+    fn a_delete_whose_index_write_fails_keeps_the_file() {
+        let state = tempfile::tempdir().unwrap();
+        let s = store(state.path(), ARTEFACTS_KEEP_BYTES);
+        let (held, path) = scratch("kept.png", 10);
+        let r = s.add(new("kept.png"), &path).unwrap();
+        drop(held);
+        std::fs::create_dir(
+            state
+                .path()
+                .join(ARTEFACTS_DIR)
+                .join(format!("{INDEX_FILE}.tmp")),
+        )
+        .unwrap();
+        let e = s.delete(&r.id);
+        std::fs::remove_dir(
+            state
+                .path()
+                .join(ARTEFACTS_DIR)
+                .join(format!("{INDEX_FILE}.tmp")),
+        )
+        .unwrap();
+        let e = e.unwrap_err();
         assert!(matches!(e, ArtefactError::Io(_)), "{e}");
         assert_eq!(s.get(&r.id), Some(r.clone()), "kept for a retry");
-        assert_eq!(s.list(), vec![r.clone()]);
-        std::fs::remove_dir(&r.path).unwrap();
+        assert_eq!(
+            std::fs::read(&r.path).unwrap(),
+            vec![7u8; 10],
+            "the file is whole, where it was"
+        );
         assert_eq!(s.delete(&r.id).unwrap(), r, "the retry works");
         assert!(!r.path.exists());
     }
