@@ -3,8 +3,8 @@
 // mountExplorePane(el, api, view, transcript, {panes, ov, wf, onBits, onOrigins, menu})
 //   -> {render(), eligible(), destroy()}
 //   Polls `capture_list` once at load, then every EXPLORE_POLL_MS while the pane is shown, has
-//   been shown once this load, any job runs (fed by noteJobs(jobs) from each job_list, so a
-//   running job's artefacts and pictures appear; one more poll when the last one ends) or a
+//   been shown once this load, a `capture` or `packets` job runs (fed by noteJobs(jobs) from
+//   each job_list; one more poll when the last one ends) or a
 //   bracket is drawn (so a deleted capture's goes;
 //   brackets scroll off with the columns), and never otherwise: a page that never opens
 //   Explore, runs no capture job and has no capture on screen costs one op per load. Lists the captures newest first (time, band, size, the feature summary,
@@ -28,16 +28,23 @@
 //   144.8000 MHz`), the size, `<n> packets`, `recording` while `writing`, and under `td.actions` an
 //   `a.packets-download` (href `/captures/<id>.pcapng`, `download`; a click fetches it with the
 //   bearer and saves a Blob, the secret never in a URL) and Delete (`packets_delete`, armed like
-//   the others, disabled while `writing`). Any running job keeps the pane polling (noteJobs),
-//   so the rows' counts refresh.
-//   Stored artefacts (`artefacts_list`, polled with the rest) are `tr.artefact[data-id]` rows
+//   the others, disabled while `writing`). A running `packets` job counts as a capture job
+//   (noteJobs), so the rows' counts refresh.
+//   Stored artefacts (`artefacts_list`, polled on its own condition: once at load with
+//   the rest, then while the pane is shown or has been shown once this load, or a job
+//   that can store artefacts runs — noteJobs: any job but the page's own elastic
+//   spectrum job, which stores none — so the job pane's picture appears without the
+//   Explore pane being opened) are `tr.artefact[data-id]` rows
 //   after the packet ones, in the order they were stored: the time, the row's label and the
 //   frequency, the record's `file` whole (`MSU-MR/MSU-MR-1.png`), the size, `td.thumb` (an
 //   `img.picture` thumbnail for an image record, fetched with the bearer into a Blob URL that
-//   a record leaving the list revokes; other media types show none) and under `td.actions` an
+//   a record leaving the list revokes; a download that lands after its record left is
+//   dropped, never cached; other media types show none) and under `td.actions` an
 //   `a.artefact-download` (a click fetches `/artefacts/<id>.<ext>` with the bearer, saved as a
 //   Blob named after the `file`'s last part) and Delete (`artefacts_delete`, armed like the
-//   others). jobPicture(job) gives a job's newest image artefact to the job pane's rows.
+//   others). The thumbnails are fetched without awaiting (readPictures), so a stalled
+//   picture never holds up the pane's refresh. jobPicture(job) gives a job's newest image
+//   artefact to the job pane's rows.
 //   Draws the cached region (ov.span, tagged with the id's last 6 characters) of each capture
 //   still on the waterfall's columns (one that ended before the oldest column is skipped).
 //   Each poll also lists `signature_list {state: null}`; under the captures a
@@ -139,7 +146,9 @@ class ExplorePane {
     this.baseline = null; // the ids the first poll listed (null before it answers)
     this.selected = false; // the auto-select happened (once per load)
     this.everShown = false; // the pane was shown this load
-    this.working = false; // a job runs (noteJobs)
+    this.capturing = false; // a capture or packets job runs (noteJobs)
+    this.storing = false; // a job that can store artefacts runs (noteJobs)
+    this.polled = false; // the load's first poll, which lists every list, is done
     this.timer = null;
     this.destroyed = false;
     this.armed = new Map(); // capture id -> timer of the pending delete confirmation
@@ -187,37 +196,58 @@ class ExplorePane {
 
   // Whether the 2 s poll runs (see the header).
   polling() {
-    return this.shown() || this.everShown || this.working || this.spans.size > 0;
+    return this.shown() || this.everShown || this.capturing || this.spans.size > 0;
   }
 
-  // From each job_list: whether any job runs (its artefacts may be stored while it
-  // does, and the jobs pane asks for their pictures); the last one's end gets one
-  // more poll.
+  // Whether the artefact list is polled (see the header): the pane's condition, or a
+  // job that can store artefacts runs (the jobs pane asks for their pictures).
+  artefactsPolling() {
+    return this.shown() || this.everShown || this.storing;
+  }
+
+  // From each job_list: whether a capture or packets job runs (its end gets one
+  // more poll), and whether a job that can store artefacts runs (its end gets one
+  // more poll of the artefact list, for the exit sweep's files).
   noteJobs(jobs) {
-    const was = this.working;
-    this.working = (jobs || []).some(
-      (j) => j && (j.state?.status ?? j.status) === "running",
-    );
-    if (this.working && !was) this.schedule();
-    else if (was && !this.working && !this.polling()) this.poll();
+    const list = jobs || [];
+    const runs = (j) => j && (j.state?.status ?? j.status) === "running";
+    const was = this.capturing;
+    const wasStoring = this.storing;
+    this.capturing = list.some((j) => runs(j) && (j.kind === "capture" || j.kind === "packets"));
+    // A job that can store artefacts: any running job but the page's own elastic
+    // spectrum job, which stores none and is the one job that runs in every tab
+    // however idle. One artefacts_list every 2 s per tab is too high a price.
+    this.storing = list.some((j) => runs(j) && !(j.elastic && j.kind === "spectrum"));
+    if ((this.capturing && !was) || (this.storing && !wasStoring)) this.schedule();
+    if ((was && !this.capturing && !this.polling()) || (wasStoring && !this.storing && !this.artefactsPolling())) {
+      // One more poll for the lists the ended jobs kept refreshed.
+      this.poll({ lists: was && !this.capturing, artefacts: wasStoring && !this.storing });
+    }
   }
 
   schedule() {
-    if (this.destroyed || this.timer !== null || !this.polling()) return;
+    if (this.destroyed || this.timer !== null) return;
+    if (!this.polling() && !this.artefactsPolling()) return;
     this.timer = setTimeout(() => {
       this.timer = null;
       this.poll();
     }, EXPLORE_POLL_MS);
   }
 
-  async poll() {
+  // What this poll lists (see the header): `only` names the lists the end of a job
+  // still wants; otherwise every list once at load, then the pane's own lists and
+  // the artefact list each under its own condition.
+  async poll(only = null) {
     if (this.destroyed) return;
     let listed = false;
-    const [caps, sigs, pkts, arts] = await Promise.allSettled([
-      this.api.op({ op: "capture_list", signal: null }),
-      this.api.op({ op: "signature_list", state: null }),
-      this.api.op({ op: "packets_list" }),
-      this.api.op({ op: "artefacts_list" }),
+    const lists = only?.lists ?? (this.polling() || !this.polled);
+    const arts = only?.artefacts ?? (this.artefactsPolling() || !this.polled);
+    this.polled = true;
+    const [caps, sigs, pkts, jp] = await Promise.allSettled([
+      lists ? this.api.op({ op: "capture_list", signal: null }) : null,
+      lists ? this.api.op({ op: "signature_list", state: null }) : null,
+      lists ? this.api.op({ op: "packets_list" }) : null,
+      arts ? this.api.op({ op: "artefacts_list" }) : null,
     ]);
     if (this.destroyed) return;
     // A failed list keeps the last one; the next poll tries again.
@@ -231,7 +261,7 @@ class ExplorePane {
       this.packetCaptures = p.value;
       await this.readRowNames();
     }
-    const a = arts.status === "fulfilled" ? arts.value : null;
+    const a = jp.status === "fulfilled" ? jp.value : null;
     if (a && a.result === "artefacts" && Array.isArray(a.value)) {
       this.artefacts = a.value;
       await this.readRowNames();
@@ -254,7 +284,6 @@ class ExplorePane {
     if (this.destroyed) return;
     this.render();
     this.syncSpans();
-    await this.readPictures();
     const ids = this.captures.map((c) => c.id);
     if (!listed) {
       // Nothing new is known: no baseline, no auto-select.
@@ -265,6 +294,9 @@ class ExplorePane {
     }
     this.panes?.render();
     this.schedule();
+    // The thumbnails are fetched without awaiting, after the pane and the next poll
+    // are on their way: a stalled picture must not hold up the pane's refresh.
+    this.readPictures();
   }
 
   // The cached region: a bracket (ov.span) over each capture of the selected source whose end
@@ -496,7 +528,8 @@ class ExplorePane {
   // The pictures the rows and the job pane show, fetched with the bearer into Blob URLs:
   // every image record while the pane has been shown (its own rows), and beside those the
   // newest image record of each job when it has not (the job pane's rows). Each is fetched
-  // once and filled into the row that waits for it.
+  // once and filled into the row that waits for it. The poll never awaits these fetches,
+  // so a stalled thumbnail body cannot hold the pane's refresh up.
   async readPictures() {
     if (this.destroyed) return;
     const images = this.artefacts.filter(
@@ -516,19 +549,25 @@ class ExplorePane {
       });
       if (this.destroyed) return;
       if (!resp.ok) return;
-      const url = URL.createObjectURL(await resp.blob());
-      if (this.destroyed) {
-        URL.revokeObjectURL(url);
-        return;
-      }
+      const blob = await resp.blob();
+      // The record may have left the list while its bytes were read (a delete's
+      // refresh had nothing to revoke): recheck it is still listed, or drop the
+      // blob rather than cache a URL no row will revoke.
+      if (this.destroyed || !this.recordListed(a.id)) return;
+      const url = URL.createObjectURL(blob);
       this.pictures.set(a.id, url);
-      const img = this.el.querySelector(`tr.artefact[data-id="${a.id}"] img.picture`);
+      const img = this.el.querySelector(`tr.artefact[data-id="${a.id}"] td.thumb img.picture`);
       if (img) img.src = url;
     } catch {
       // The next poll tries the picture again.
     } finally {
       this.fetching.delete(a.id);
     }
+  }
+
+  // Whether `id` is still in the artefact list.
+  recordListed(id) {
+    return this.artefacts.some((x) => x.id === id);
   }
 
   // A job's newest image artefact, for the job pane's row: its Blob URL and the record's

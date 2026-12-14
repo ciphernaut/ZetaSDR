@@ -536,10 +536,11 @@ fn fake_pos_row() -> serde_json::Value {
 
 /// The `fake_pictures` mode row: a `json_lines` program row run by zeta-ext's
 /// `fake_artefacts` (pinned with `ZETA_HANDLER_FAKE_ARTEFACTS`) in its `page` mode,
-/// which writes two whole PNGs under its run's output directory for the artefact
-/// sweep to store (`decoder.artefacts`). Shaped like [`fake_pos_row`] so no
-/// automatic sweep tries it; the page's scenarios start it at its own 40 kHz width
-/// on `tone`.
+/// which writes two whole PNGs under a subdirectory of its run's output directory
+/// for the artefact sweep to store (`decoder.artefacts`), so the page's rows meet a
+/// record whose `file` keeps its directory prefix. Shaped like [`fake_pos_row`] so
+/// no automatic sweep tries it; the page's scenarios start it at its own 40 kHz
+/// width on `tone`.
 fn fake_pictures_row() -> serde_json::Value {
     serde_json::json!({
         "id": "fake_pictures",
@@ -556,7 +557,7 @@ fn fake_pictures_row() -> serde_json::Value {
             "input": {"stream": "iq", "format": "cs16", "rate_hz": 48000, "via": "stdin",
                       "container": "raw"},
             "output": {"via": "stdout", "port": null, "parser": "json_lines"},
-            "artefacts": {"patterns": ["*.png"], "settle_ms": 300},
+            "artefacts": {"patterns": ["*/*.png"], "settle_ms": 300},
             "install": {"url": "https://example.invalid/fake", "debian": null,
                         "fedora": null, "brew": null}
         },

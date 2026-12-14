@@ -12644,11 +12644,13 @@ def open_explore(page):
 
 
 def scenario_artefacts_are_listed_and_downloaded(page, url, secret):
-    # The `fake_pictures` row's program writes whole PNGs under its run's output
-    # directory, which the artefact sweep stores (ui.rs `fake_pictures`): Explore lists
-    # each with a thumbnail, the row shows the record's `file` whole, the link downloads
-    # its bytes under the file's own last part, and Delete removes it. Self-seeding on
-    # the `tone` source, so it passes alone.
+    # The `fake_pictures` row's program writes whole PNGs under a subdirectory of
+    # its run's output directory, which the artefact sweep stores (ui.rs
+    # `fake_pictures`): Explore lists each with a thumbnail, the row shows the
+    # record's `file` whole (its directory prefix with it), the link downloads its
+    # bytes under the file's own last part, and Delete removes it. The pane opens
+    # while the job runs, then the job stops before the fake writes its second
+    # picture. Self-seeding on the `tone` source, so it passes alone.
     stop_fake_pictures_jobs(url, secret)
     clean_artefacts(url, secret)
     select_source(page, url, secret, "tone")
@@ -12657,17 +12659,22 @@ def scenario_artefacts_are_listed_and_downloaded(page, url, secret):
         wait_until(lambda: len(artefacts_ops(url, secret, "artefacts_list")) == 1,
                    30, "one stored artefact")
         rec = artefacts_ops(url, secret, "artefacts_list")[0]
-        assert rec["file"] == "one.png", rec
+        assert rec["file"] == "pic/one.png", rec
         assert rec["mode"] == "fake_pictures", rec
         assert rec["media_type"] == "image/png", rec
         assert rec["bytes"] == len(fake_png(2, 2, (255, 255, 255))), rec
-        # The one picture this scenario needs is stored: stop the job before the fake
-        # writes its second, so the row count below stays one however long the pane takes.
-        stop_job(url, secret, job)
+        # The tab appears while the job runs: a job that can store artefacts keeps
+        # the pane polling the artefact list, so Explore opens without anything
+        # else running (not the page's own spectrum job, which stores none).
         open_explore(page)
+        # The one picture this scenario needs is stored: stop the job before the fake
+        # writes its second (fifteen seconds after its first), so the row count below
+        # stays one however long the pane takes.
+        stop_job(url, secret, job)
         row = "#explore tr.artefact"
         expect(page.locator(row)).to_have_count(1, timeout=30_000)
-        expect(page.locator(row)).to_contain_text("one.png")
+        # The whole path, its directory prefix with it, not just the last part.
+        expect(page.locator(row)).to_contain_text("pic/one.png")
         expect(page.locator(row)).to_contain_text("PIC 100.0000 MHz")
         # The thumbnail: the picture fetched with the bearer into a Blob URL the browser decodes.
         page.wait_for_function(
@@ -12698,8 +12705,9 @@ def scenario_a_jobs_pane_shows_its_newest_picture(page, url, secret):
     # A job that stores artefacts shows its newest picture in its Jobs pane row, drawn
     # from a Blob URL fetched with the bearer. The `fake_pictures` program writes a
     # second picture fifteen seconds after the first (ui.rs `fake_pictures`), so the
-    # pane's picture changes when the second is stored. Self-seeding on the `tone`
-    # source, so it passes alone.
+    # pane's picture changes when the second is stored. Explore is never opened: the
+    # job itself keeps the artefact list polled. Self-seeding on the `tone` source, so
+    # it passes alone.
     stop_fake_pictures_jobs(url, secret)
     clean_artefacts(url, secret)
     select_source(page, url, secret, "tone")
@@ -12707,7 +12715,6 @@ def scenario_a_jobs_pane_shows_its_newest_picture(page, url, secret):
     try:
         wait_until(lambda: len(artefacts_ops(url, secret, "artefacts_list")) == 1,
                    30, "one stored artefact")
-        open_explore(page)  # once shown, the pane keeps polling the artefact list
         page.wait_for_function(
             """(id) => {
                   const i = document.querySelector(`#jobs .job[data-id="${id}"] img.picture`);
@@ -12715,14 +12722,14 @@ def scenario_a_jobs_pane_shows_its_newest_picture(page, url, secret):
                 }""", arg=job, timeout=30_000)
         img = page.locator(f'#jobs .job[data-id="{job}"] img.picture')
         expect(img).to_be_visible()
-        expect(img).to_have_attribute("title", "one.png")
+        expect(img).to_have_attribute("title", "pic/one.png")
         # The second picture stored: the row now shows it.
         page.wait_for_function(
             """(id) => {
                   const i = document.querySelector(`#jobs .job[data-id="${id}"] img.picture`);
                   return !!i && i.complete && i.naturalWidth === 4;
                 }""", arg=job, timeout=40_000)
-        expect(img).to_have_attribute("title", "two.png")
+        expect(img).to_have_attribute("title", "pic/two.png")
     finally:
         stop_job(url, secret, job)
         stop_fake_pictures_jobs(url, secret)

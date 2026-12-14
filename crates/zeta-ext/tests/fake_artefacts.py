@@ -34,9 +34,11 @@ does:
   rootlink   `picture.png` in a directory beside the output one, then the output
              directory itself replaced by a link to it
   burst      `--files N` files `00000.png` …, then sleeps
-  page       `one.png`, a whole 2x2 PNG, then `two.png` (4x2) fifteen seconds
-             later, then reads its input to its end and exits 0: the web page's
-             rows, thumbnails and per-job newest picture
+  page       `pic/one.png`, a whole 2x2 PNG, then `pic/two.png` (4x2) fifteen
+             seconds later, then reads its input to its end and exits 0: the web page's
+             rows, thumbnails and per-job newest picture. A subdirectory, so the
+             records' `file` keeps its prefix (the row shows the path whole; the
+             download takes its last part)
 
 A line is one JSON object on stdout, as a program row's parser takes. The modes that
 read their input use only its end, as the run's end.
@@ -243,10 +245,12 @@ def main(argv):
     if mode == "page":
         # Two whole pictures far enough apart that a slow poll still sees the
         # first on its own: the row's newest picture changes when the second is
-        # stored, and each file downloads as the bytes written here.
-        write(f"{out}/one.png", png_bytes(2, 2, (255, 255, 255)))
+        # stored, and each file downloads as the bytes written here. They sit in
+        # a subdirectory, so their records' `file` keeps the prefix.
+        os.makedirs(f"{out}/pic")
+        write(f"{out}/pic/one.png", png_bytes(2, 2, (255, 255, 255)))
         time.sleep(15.0)
-        write(f"{out}/two.png", png_bytes(4, 2, (17, 34, 51)))
+        write(f"{out}/pic/two.png", png_bytes(4, 2, (17, 34, 51)))
         sys.stdin.buffer.read()
         return 0
     print(f"fake_artefacts: unknown mode {mode}", file=sys.stderr)
