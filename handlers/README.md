@@ -268,7 +268,7 @@ A mode row can have no decoder of its own (`"decoder": null`). Only a handler fi
 
 - `intercept.json` runs `intercept-rx` for the two mode rows with no decoder of their own:
   `dsc_decode` and `morse_decode`.
-- It names 0.1.0 as its least version. An older build reads `unavailable`, with the version it
+- It names 0.2.1 as its least version. An older build reads `unavailable`, with the version it
   reported. Install it, then run `zeta modes reload`.
 - Its DSC entry demodulates the channel (NBFM, s16 at 48 kHz); its Morse entry demodulates the
   upper sideband (SSB, s16 at 22.05 kHz). A Morse start names the other sideband.

@@ -13,7 +13,7 @@ ships only `handlers/intercept.json`.
 - `zeta handlers list` reads `intercept` `ready` and the version it found.
 - `zeta modes list` reads `dsc_decode` and `morse_decode` as `ready`.
 
-`handlers/intercept.json` names `0.1.0` as its least version. An older build reads
+`handlers/intercept.json` names `0.2.1` as its least version. An older build reads
 `unavailable`, with the version it reported.
 
 ## What each mode gives
@@ -27,7 +27,7 @@ ships only `handlers/intercept.json`.
   under `extra`.
 - A Morse event is the words between long gaps. Its decoded text and measured speed are named,
   its signal-to-noise ratio under `extra`.
-- Both rows are `restricted`: their events carry `access: "restricted"`.
+- The DSC row is `restricted`: its events carry `access: "restricted"`. The Morse row is not.
 
 ## Where to put the job's centre
 
@@ -35,6 +35,33 @@ ships only `handlers/intercept.json`.
 - Morse: the default entry demodulates the upper sideband. Set the job's centre about 700 Hz
   below the carrier, so the keyed carrier reads as a beat note. A job centred on the carrier
   itself puts the tone at DC, and the decode is garbled.
+
+## Steps
+
+1. Ask what the node found for the two rows:
+
+   ```bash
+   zeta handlers list
+   ```
+
+   `intercept` reads `ready`, with `intercept-rx 0.2.1` or later as its version.
+
+2. Start a DSC job on VHF channel 70:
+
+   ```bash
+   zeta job start --kind dsc_decode --source vhf --center-hz 156525000 --bandwidth-hz 25000
+   ```
+
+3. Start a Morse job on a signal of its own:
+
+   ```bash
+   zeta job start --kind morse_decode --source hf --center-hz 7011000 --bandwidth-hz 6000
+   ```
+
+## Check the result
+
+- A DSC event is one call, read as `format_text` and the two stations' MMSIs.
+- A Morse event is one run of text, read as `text` and `wpm` in `extra`.
 
 ## Options and the sideband
 
@@ -45,17 +72,19 @@ ships only `handlers/intercept.json`.
 
 ## The wrapper's cost
 
-These figures come from the build host, which has 12 cores and ran other work while they were
-measured. The wrapper was fed each row's own test recording, faster than real time.
+These figures come from `intercept-rx` 0.2.1 on the build host, which has 12 cores and ran
+other work while they were measured. The wrapper was fed each row's own test recording in a
+loop for five minutes, faster than real time, under `/usr/bin/time`. The table divides the
+CPU the loop read by the seconds of audio it held.
 
 | Mode | `intercept-rx` CPU a second of audio |
 |---|---|
 | DSC (48 kHz) | about 0.01 s |
 | Morse (22.05 kHz) | about 0.007 s |
 
-Start-up is about 1.5 s: the interpreter and its imports, measured with `--version`. A stop or a
-restart pays it again at the next launch. The live figure is for the acceptance checks to write
-down.
+Start-up is about 1.5 s: the interpreter and its imports, timed by running
+`intercept-rx --version` in a loop and taking the mean. A stop or a restart pays it again at
+the next launch. The live figure is for the acceptance checks to write down.
 
 ## Related
 
