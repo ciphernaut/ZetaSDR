@@ -5621,10 +5621,7 @@ fn the_embedded_intercept_handler_serves_sstv_and_wefax() {
     let fields = block.output.fields.as_ref().unwrap();
     let mut mapped: Vec<&str> = fields.keys().map(String::as_str).collect();
     mapped.sort_unstable();
-    assert_eq!(
-        mapped,
-        ["bytes", "file", "height", "ioc", "lpm", "width"]
-    );
+    assert_eq!(mapped, ["bytes", "file", "height", "ioc", "lpm", "width"]);
     for (name, default, values) in [
         ("ioc", "576", vec!["576".to_string(), "288".to_string()]),
         ("lpm", "120", vec!["120".to_string(), "60".to_string()]),
