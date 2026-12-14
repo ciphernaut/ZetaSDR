@@ -343,7 +343,7 @@ For the wide view, send `policy: widest`; on the CLI, `--policy widest`.
 - elastic: boolean
 - replace: array; ids from `job list` (strings), `[]` for none
 - handler: string or null; a mode row's kind only: a handler id of the mode (`modes list`'s `handlers[].id`); `null` for the handler policy's choice
-- needs: array; a mode row's kind only: the stream kinds the job must output, among `event`, `packet` and `audio`. `[]` unless the request asks for packets or audio; `["packet"]` for a job to capture
+- needs: array; a mode row's kind only: the stream kinds the job must output, among `event`, `packet`, `audio` and `artefact`. `[]` unless the request asks for packets, audio or artefacts. `["packet"]` for a job to capture. A caller who wants the pictures or files a program row stores asks for `["artefact"]`
 - options: object or null; a program row's kind only: the row's or chosen handler's `options`, each with its default; `{}` leaves each at its default
 - beside: string or null; a running job of a mode row (`job_list`), to start a sibling on its band by another `handler` (required). `kind`, `source`, `center_hz` and `bandwidth_hz` must equal that job's; `null` for an ordinary start
 - choose: object or null; `choose` only: `{up_to, surface, start, transient}`; `null` for any other kind, and for a `choose` asking its surface's default

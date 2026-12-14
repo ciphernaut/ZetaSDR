@@ -378,7 +378,7 @@ fn hint(op: &str, field: &str) -> Option<&'static str> {
             "a running job of a mode row (`job_list`), to start a sibling on its band by another `handler` (required). `kind`, `source`, `center_hz` and `bandwidth_hz` must equal that job's; `null` for an ordinary start",
         ),
         "needs" if op == "job_start" => Some(
-            "a mode row's kind only: the stream kinds the job must output, among `event`, `packet` and `audio`. `[]` unless the request asks for packets or audio; `[\"packet\"]` for a job to capture",
+            "a mode row's kind only: the stream kinds the job must output, among `event`, `packet`, `audio` and `artefact`. `[]` unless the request asks for packets, audio or artefacts. `[\"packet\"]` for a job to capture. A caller who wants the pictures or files a program row stores asks for `[\"artefact\"]`",
         ),
         "options" if op == "job_start" => Some(
             "a program row's kind only: the row's or chosen handler's `options`, each with its default; `{}` leaves each at its default",
