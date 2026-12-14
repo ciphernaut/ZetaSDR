@@ -64,6 +64,7 @@ use num_complex::Complex;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::process::ExitStatus;
 use tokio::io::{AsyncBufRead, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
 use tokio::process::{Child, ChildStdin};
@@ -100,6 +101,10 @@ pub const PACKET_LOST_GRACE: Duration = Duration::from_secs(1);
 /// How long output lines still unread are published after the child exits, and how long
 /// a run whose input is done still reads the packet output until the program closes it.
 const DRAIN: Duration = Duration::from_secs(1);
+/// How often a run whose ask has been answered polls its program's group, once its
+/// leader is gone and its other processes still hold its output open: far enough
+/// not to busy the loop, near enough that the run ends with them.
+const GROUP_POLL: Duration = Duration::from_millis(100);
 /// How often the job's `external.unparsed` count is noted at most.
 const NOTE_EVERY: Duration = Duration::from_secs(1);
 /// How often opening the fifo is retried while the child has not opened it to read.
@@ -1069,6 +1074,14 @@ async fn pump(
     // The grace the `finish` ask gave, when it was sent: what the deadline's message
     // and note name, and what a deadline without an ask does not.
     let mut finish_grace: Option<Duration> = None;
+    // The leader's exit status, once observed. An ask sent before it asks the group,
+    // not the leader alone, so what the leader leaves behind — the other processes of
+    // its group, sharing its stdout, finishing its work — is still the run's to read.
+    let mut leader_exit: Option<io::Result<ExitStatus>> = None;
+    // When the group is polled next, once its leader has exited under an ask: gone
+    // (no process left) is the run's own end, but a straggler still writing must not
+    // starve the poll, so it is held a [`GROUP_POLL`] away, never beside the output.
+    let mut group_poll: Option<Instant> = None;
     let name = e.name;
     let result = loop {
         tokio::select! {
@@ -1123,29 +1136,49 @@ async fn pump(
                     Err(err) => break Err((e.fail)(format!("input task: {err}"))),
                 }
             }
-            status = child.child.wait() => {
+            status = child.child.wait(), if leader_exit.is_none() => {
                 // The status poll stops here, with the program: anything later —
                 // the drain and sweep among them — is the run's own ending, not
                 // the program's, and a clean exit leaves nothing meeting the port
                 // the program left behind.
                 e.child_exited.cancel();
-                if output_open {
-                    drain(output, &mut line, publisher).await;
+                leader_exit = Some(status);
+                // An ask already sent keeps the run reading while the group the
+                // program leaves still holds its stdout open (the child of a
+                // `child` mode shares it, and finishes the program's work after
+                // the program's own exit): the run ends when the whole group is
+                // gone — or at the ask's deadline, whichever comes first. Without
+                // an ask the run ends with its program, as it always has.
+                if finish_grace.is_some() {
+                    group_poll = Some(Instant::now() + GROUP_POLL);
+                } else {
+                    break program_ended(
+                        output,
+                        &mut line,
+                        publisher,
+                        &e,
+                        output_open,
+                        leader_exit.take().expect("just set"),
+                        input_closed,
+                    )
+                    .await;
                 }
-                let input_closed = input_closed || e.input_done.load(Ordering::SeqCst);
-                break match status {
-                    Ok(s) if input_closed && s.success() => Ok(()),
-                    Ok(s) => {
-                        // Let the copier take the child's last stderr lines.
-                        tokio::time::sleep(Duration::from_millis(50)).await;
-                        Err((e.fail)(format!(
-                            "{name} exited with {} ({})",
-                            proc::status_text(s),
-                            proc::tail_text(e.tail)
-                        )))
-                    }
-                    Err(err) => Err((e.fail)(format!("waiting for {name}: {err}"))),
-                };
+            }
+            _ = sleep_until(group_poll), if group_poll.is_some() => {
+                if !child.group.gone() {
+                    group_poll = Some(Instant::now() + GROUP_POLL);
+                } else {
+                    break program_ended(
+                        output,
+                        &mut line,
+                        publisher,
+                        &e,
+                        output_open,
+                        leader_exit.take().expect("the ask outran the leader"),
+                        input_closed,
+                    )
+                    .await;
+                }
             }
             _ = sleep_until(exit_deadline), if exit_deadline.is_some() => {
                 let grace = finish_grace.unwrap_or(EXIT_GRACE);
@@ -1194,6 +1227,38 @@ async fn pump(
         let _ = tokio::time::timeout(bound, child.child.wait()).await;
     }
     result
+}
+
+/// The run's result from its program's recorded exit `status`, at the run's own end:
+/// its output drained one last time (while it was still open), a clean end needing
+/// the input closed as well, and anything else named with the program's own stderr.
+async fn program_ended(
+    output: &mut Output,
+    line: &mut Vec<u8>,
+    publisher: &Publisher<'_>,
+    e: &Ends<'_>,
+    output_open: bool,
+    status: io::Result<ExitStatus>,
+    input_closed: bool,
+) -> Result<(), StageError> {
+    if output_open {
+        drain(output, line, publisher).await;
+    }
+    let name = e.name;
+    let input_closed = input_closed || e.input_done.load(Ordering::SeqCst);
+    match status {
+        Ok(s) if input_closed && s.success() => Ok(()),
+        Ok(s) => {
+            // Let the copier take the child's last stderr lines.
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            Err((e.fail)(format!(
+                "{name} exited with {} ({})",
+                proc::status_text(s),
+                proc::tail_text(e.tail)
+            )))
+        }
+        Err(err) => Err((e.fail)(format!("waiting for {name}: {err}"))),
+    }
 }
 
 /// Where a run's program files are: each file's name and path, and the output directory,
@@ -2343,15 +2408,42 @@ impl Feed {
                 *lock(&self.centre) = Some(b.center_hz.0);
             }
             if let Some(h) = self.header.take()
-                && w.write_all(&h).await.is_err()
+                && write_input(&mut w, &h, &self.rx).await.is_err()
             {
                 return FeedEnd::WriterClosed;
             }
-            if w.write_all(&bytes).await.is_err() {
+            if write_input(&mut w, &bytes, &self.rx).await.is_err() {
                 return FeedEnd::WriterClosed;
             }
         }
     }
+}
+
+/// Write `b` to a run's input while that input is still open, and what is left of it
+/// once it has closed. A finisher of task 25b never reads its input: a write reaches
+/// a full pipe and blocks there, and an input that ends behind it — its sender
+/// dropped, its stream unregistered — must still be ended, its ask still sent. The
+/// input's channel is asked of the receiver itself ([`broadcast::Receiver::is_closed`])
+/// while the write waits on it, a fresh write each round with its offset kept, so no
+/// round repeats bytes already written.
+async fn write_input(
+    w: &mut (dyn AsyncWrite + Unpin + Send),
+    mut b: &[u8],
+    rx: &broadcast::Receiver<Frame>,
+) -> io::Result<()> {
+    /// How long a blocked write waits before asking whether its input is still open.
+    const POLL: Duration = Duration::from_millis(100);
+    while !b.is_empty() && !rx.is_closed() {
+        let n = tokio::select! {
+            r = w.write(b) => r?,
+            _ = tokio::time::sleep(POLL) => continue,
+        };
+        if n == 0 {
+            return Err(io::ErrorKind::WriteZero.into());
+        }
+        b = &b[n..];
+    }
+    Ok(())
 }
 
 /// The converter for frames at `in_rate_hz`: `conv` when it already converts that rate,
