@@ -1,0 +1,44 @@
+{
+  "id": "finish_check",
+  "name": "Finish check",
+  "family": "general",
+  "band": {
+    "bandwidth_hz": 12500,
+    "centers_hz": [],
+    "range_hz": null,
+    "min_hz": null
+  },
+  "modulation": [],
+  "label": "FIN",
+  "protocol": "finish",
+  "decoder": {
+    "kind": "program",
+    "programs": ["finish-check.py"],
+    "install": {"url": "https://example.invalid/finish-check"},
+    "version": {
+      "args": ["--version"],
+      "match": "^finish-check (\\d+(?:\\.\\d+)*)",
+      "min": "1.0"
+    },
+    "args": [],
+    "input": {"stream": "iq", "format": "cs16", "rate_hz": 48000, "via": "stdin"},
+    "output": {"via": "stdout", "port": null, "parser": "json_lines"},
+    "finish": {"signal": "term", "grace_ms": 5000}
+  },
+  "event": {
+    "schema": {
+      "type": "object",
+      "properties": {"state": {"type": "string"}}
+    },
+    "summary": "state {state}"
+  },
+  "identify": {
+    "proof": "event",
+    "min_events": 1,
+    "dwell_ms": 1000,
+    "min_span_ms": 1000,
+    "quick": null,
+    "when_named": true
+  },
+  "catalogue": []
+}

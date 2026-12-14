@@ -3,6 +3,10 @@
 An example mode row for `--modes-dir`: it checks a job start's `options` on a live node. The
 mode row carries one option, `mark`, and its events name the value its start gave it.
 
+A second mode row, `finish_check`, checks the `decoder.finish` block the same way. Its
+program runs until the node asks it to finish, so a job's stop is answered by the
+program's own clean exit.
+
 ## Before you start
 
 - A built `zeta` binary, and `python3` on `PATH`.
@@ -64,6 +68,8 @@ instead: `ZETA_HANDLER_OPTION_CHECK_PY="$PWD/docs/examples/option-check/option-c
 |---|---|
 | `option_check.json` | The mode row, one of a kind an operator gives `--modes-dir`. |
 | `option-check.py` | The program the mode row runs, started as its README says. |
+| `finish_check.json` | The finish check's mode row, run the same way. |
+| `finish-check.py` | Its program, ended by an ask, not by its input's end. |
 
 ## Related
 

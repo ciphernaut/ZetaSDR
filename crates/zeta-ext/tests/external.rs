@@ -5359,6 +5359,345 @@ async fn the_shipped_intercept_entry_runs_morse() {
     assert_eq!(v["snr_db"], 27.5, "{v}");
 }
 
+/// Plan 56, task 25b: a program asked to finish by a signal, as its row's `finish`
+/// block asks. The fake (`fake_finish`, zeta-ext's) ignores the end of its input and
+/// finishes only when signalled: `--finish-ms` is how long its finishing takes, within
+/// its row's grace or not. Its sweep is `when: exit`, so a program that exits 0 is the
+/// run's clean end, killed or not.
+mod finish {
+    use super::*;
+
+    /// A program row `id` running `fake_finish`, which needs `finish_ms` to finish
+    /// once signalled, asked to finish by its row's `finish` block given whole.
+    fn finish_row(finish: Value, finish_ms: u64) -> Value {
+        row_with_args(
+            &["--out", "$out_dir", "--finish-ms", &finish_ms.to_string()],
+            finish,
+        )
+    }
+
+    /// [`finish_row`] over the mode `ignore`, a program that ignores its ask.
+    fn finish_row_ignoring(finish: Value) -> Value {
+        row_with_args(
+            &["--out", "$out_dir", "--finish-ms", "10000", "ignore"],
+            finish,
+        )
+    }
+
+    /// [`finish_row`] over the mode `child`, a program whose child holds the output
+    /// directory open and finishes beside it.
+    fn finish_row_with_child(finish: Value) -> Value {
+        row_with_args(
+            &["--out", "$out_dir", "--finish-ms", "300", "child"],
+            finish,
+        )
+    }
+
+    /// A program row running `fake_finish` with `args`, its `decoder.finish` block
+    /// `finish` and an exit sweep of `a/*.png`.
+    fn row_with_args(args: &[&str], finish: Value) -> Value {
+        let mut r = row(
+            "fake_finish",
+            &fake("fake_finish"),
+            args,
+            "cs16",
+            48_000,
+            "stdin",
+            "stdout",
+            "json_lines",
+            "{text} #{n}",
+            json!({"text": {"type": "string"}, "n": {"type": "integer"}}),
+        );
+        r["decoder"]["finish"] = finish;
+        r["decoder"]["artefacts"] = json!({"patterns": ["a/*.png"], "when": "exit"});
+        r
+    }
+
+    /// The store the sweep keeps artefacts in, beside the run's directory.
+    fn arf_store(dir: &Path) -> Arc<ArtefactStore> {
+        ArtefactStore::open(dir, BurstPolicy::default()).unwrap()
+    }
+
+    /// A run of a finish row: like [`start`], with the artefact store `store` in the
+    /// context (what the sweep writes) and the job's own id, so records name the job.
+    fn start_finish(stage: ExternalDecodeStage, mode: &str, store: Arc<ArtefactStore>) -> Running {
+        let bus = Arc::new(StreamBus::new(64));
+        let out = bus.register(StreamKind::Event, prov());
+        let rx_out = bus.subscribe(&out).unwrap();
+        let (tx, rx_in) = broadcast::channel(64);
+        let context = Arc::new(Mutex::new(json!({})));
+        let notes = Arc::new(Mutex::new(Vec::new()));
+        let (c, n) = (context.clone(), notes.clone());
+        let cancel = CancellationToken::new();
+        let run_cancel = cancel.clone();
+        let mode = mode.to_string();
+        let ctx = StageContext::new(SourceId("s".into()))
+            .with_note(Arc::new(move |v: Value| {
+                let mut cx = c.lock().unwrap();
+                for (k, x) in v.as_object().unwrap() {
+                    cx[k] = x.clone();
+                }
+                n.lock().unwrap().push(v);
+            }))
+            .with_artefacts(store.clone());
+        let b = bus.clone();
+        let handle = tokio::spawn(async move {
+            stage
+                .run(
+                    json!({ "mode": mode }),
+                    vec![rx_in],
+                    vec![out],
+                    b,
+                    run_cancel,
+                    ctx,
+                )
+                .await
+        });
+        Running {
+            tx,
+            rx_out,
+            context,
+            notes,
+            bus,
+            packets: None,
+            cancel,
+            handle,
+        }
+    }
+
+    /// Whether the process `pid` is still running, as `/proc` says: killed outright it
+    /// is gone, a reaped finisher leaves only a zombie, and both count as gone.
+    fn alive(pid: u64) -> bool {
+        let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
+            return false;
+        };
+        // The comm field may hold spaces and parens; the state follows the last ')'.
+        stat.rsplit_once(')')
+            .is_some_and(|(_, rest)| !rest.starts_with(" Z"))
+    }
+
+    /// The input ends, and a program that needs 7 s of its 20 s grace finishes on the
+    /// signal: the run ends `Ok` about 7 s in (well within its grace), and its picture
+    /// is stored.
+    #[tokio::test]
+    async fn a_program_asked_to_finish_takes_its_grace_and_stores_its_picture() {
+        let rows = [finish_row(
+            json!({"signal": "term", "grace_ms": 20000}),
+            7000,
+        )];
+        let dir = tempfile::tempdir().unwrap();
+        let store = arf_store(dir.path());
+        let stage = ExternalDecodeStage::new(Arc::new(registry(&rows)))
+            .with_run_dir(dir.path().join("run"));
+        let mut r = start_finish(stage, "fake_finish", store.clone());
+        send(&r.tx, 1, 480, 48_000);
+        // The program's first line says its signal handlers are in place: an ask that
+        // lands before them is a plain kill, as any signal is to a program not yet
+        // ready to take one.
+        next_event(&mut r.rx_out, 10).await.expect("the pid line");
+        drop(r.tx);
+        let t = std::time::Instant::now();
+        let out = result_within(r.handle, 30).await;
+        assert!(matches!(out, Ok(())), "{out:?}");
+        assert!(
+            t.elapsed() >= Duration::from_secs(6),
+            "the run ended at {:?}, before the program finished",
+            t.elapsed()
+        );
+        assert!(
+            t.elapsed() < Duration::from_secs(12),
+            "the run ended at {:?}, past the program's 7 s",
+            t.elapsed()
+        );
+        until("the picture is stored", || {
+            store.list().iter().any(|rec| rec.file == "a/done.png")
+        })
+        .await;
+    }
+
+    /// The same program, its picture 7 s away, without a `finish` ask: killed at
+    /// today's 5 s grace, the picture unwritten and the store empty, as today.
+    #[tokio::test]
+    async fn a_program_without_an_ask_is_killed_at_todays_grace() {
+        let rows = [row_with_args(
+            &["--out", "$out_dir", "--finish-ms", "7000"],
+            Value::Null,
+        )];
+        let dir = tempfile::tempdir().unwrap();
+        let store = arf_store(dir.path());
+        let stage = ExternalDecodeStage::new(Arc::new(registry(&rows)))
+            .with_run_dir(dir.path().join("run"));
+        let r = start_finish(stage, "fake_finish", store.clone());
+        send(&r.tx, 1, 480, 48_000);
+        drop(r.tx);
+        let t = std::time::Instant::now();
+        let out = result_within(r.handle, 20).await;
+        assert!(matches!(out, Ok(())), "{out:?}");
+        assert!(
+            t.elapsed() >= Duration::from_secs(4),
+            "the run ended at {:?}, before today's grace",
+            t.elapsed()
+        );
+        assert!(
+            store.list().is_empty(),
+            "stored the picture of a program that never wrote one"
+        );
+    }
+
+    /// A program that needs 7 s of a 2 s grace: killed at its grace, and the job's
+    /// context says so.
+    #[tokio::test]
+    async fn a_program_asked_to_finish_is_killed_at_its_short_grace() {
+        let rows = [finish_row(
+            json!({"signal": "term", "grace_ms": 2000}),
+            7000,
+        )];
+        let dir = tempfile::tempdir().unwrap();
+        let store = arf_store(dir.path());
+        let stage = ExternalDecodeStage::new(Arc::new(registry(&rows)))
+            .with_run_dir(dir.path().join("run"));
+        let mut r = start_finish(stage, "fake_finish", store.clone());
+        send(&r.tx, 1, 480, 48_000);
+        next_event(&mut r.rx_out, 10).await.expect("the pid line");
+        drop(r.tx);
+        let t = std::time::Instant::now();
+        let out = result_within(r.handle, 20).await;
+        assert!(matches!(out, Ok(())), "{out:?}");
+        assert!(
+            t.elapsed() < Duration::from_secs(4),
+            "the run ended at {:?}, past the program's 2 s grace",
+            t.elapsed()
+        );
+        assert_eq!(
+            r.context.lock().unwrap()["external"]["finish"],
+            "killed after 2 s",
+            "the job's context"
+        );
+        assert!(
+            store.list().is_empty(),
+            "stored the picture of a killed program"
+        );
+    }
+
+    /// A stopped run asks its program to finish: the run is `Cancelled` (a stop is a
+    /// stop), and the program's own exit 0 is its clean end, so its picture is stored.
+    #[tokio::test]
+    async fn a_stopped_program_asked_to_finish_stores_its_picture() {
+        let rows = [finish_row(json!({"signal": "int", "grace_ms": 20000}), 300)];
+        let dir = tempfile::tempdir().unwrap();
+        let store = arf_store(dir.path());
+        let stage = ExternalDecodeStage::new(Arc::new(registry(&rows)))
+            .with_run_dir(dir.path().join("run"));
+        let mut r = start_finish(stage, "fake_finish", store.clone());
+        send(&r.tx, 1, 480, 48_000);
+        next_event(&mut r.rx_out, 10).await.expect("the pid line");
+        r.cancel.cancel();
+        assert!(matches!(
+            result_within(r.handle, 10).await,
+            Err(StageError::Cancelled)
+        ));
+        until("the picture is stored", || {
+            store.list().iter().any(|rec| rec.file == "a/done.png")
+        })
+        .await;
+    }
+
+    /// A stopped run whose program needs longer than the stop's own grace: the run
+    /// ends within the stop bound, the program is killed, and the store is empty.
+    #[tokio::test]
+    async fn a_stopped_program_past_the_stop_grace_is_killed_within_the_bound() {
+        let rows = [finish_row(
+            json!({"signal": "term", "grace_ms": 20000}),
+            10000,
+        )];
+        let dir = tempfile::tempdir().unwrap();
+        let store = arf_store(dir.path());
+        let stage = ExternalDecodeStage::new(Arc::new(registry(&rows)))
+            .with_run_dir(dir.path().join("run"));
+        let mut r = start_finish(stage, "fake_finish", store.clone());
+        send(&r.tx, 1, 480, 48_000);
+        let ev = next_event(&mut r.rx_out, 10).await.expect("the pid line");
+        let pid = ev["n"].as_u64().expect("the pid");
+        r.cancel.cancel();
+        assert!(matches!(
+            result_within(r.handle, 5).await,
+            Err(StageError::Cancelled)
+        ));
+        until("the program is gone", || !alive(pid)).await;
+        assert!(
+            store.list().is_empty(),
+            "stored the picture of a killed program"
+        );
+    }
+
+    /// The same with a program that ignores its ask altogether: the run ends within
+    /// the stop bound, and no process of the group is left.
+    #[tokio::test]
+    async fn a_stopped_program_ignoring_its_ask_is_killed_within_the_bound() {
+        let rows = [finish_row_ignoring(
+            json!({"signal": "term", "grace_ms": 20000}),
+        )];
+        let dir = tempfile::tempdir().unwrap();
+        let store = arf_store(dir.path());
+        let stage = ExternalDecodeStage::new(Arc::new(registry(&rows)))
+            .with_run_dir(dir.path().join("run"));
+        let mut r = start_finish(stage, "fake_finish", store.clone());
+        send(&r.tx, 1, 480, 48_000);
+        let ev = next_event(&mut r.rx_out, 10).await.expect("the pid line");
+        let pid = ev["n"].as_u64().expect("the pid");
+        r.cancel.cancel();
+        assert!(matches!(
+            result_within(r.handle, 5).await,
+            Err(StageError::Cancelled)
+        ));
+        until("the program is gone", || !alive(pid)).await;
+        assert!(
+            store.list().is_empty(),
+            "stored the picture of a killed program"
+        );
+    }
+
+    /// A child of the program's own, holding the output directory open: the signal
+    /// reaches both (the child writes its own picture), and no process of the group is
+    /// left after the stop.
+    #[tokio::test]
+    async fn a_child_of_the_program_is_reached_by_the_ask_too() {
+        let rows = [finish_row_with_child(
+            json!({"signal": "term", "grace_ms": 20000}),
+        )];
+        let dir = tempfile::tempdir().unwrap();
+        let store = arf_store(dir.path());
+        let stage = ExternalDecodeStage::new(Arc::new(registry(&rows)))
+            .with_run_dir(dir.path().join("run"));
+        let mut r = start_finish(stage, "fake_finish", store.clone());
+        send(&r.tx, 1, 480, 48_000);
+        let first = next_event(&mut r.rx_out, 10).await.expect("a pid line");
+        let second = next_event(&mut r.rx_out, 10)
+            .await
+            .expect("the other pid line");
+        let pids = (
+            first["n"].as_u64().expect("the pid"),
+            second["n"].as_u64().expect("the pid"),
+        );
+        r.cancel.cancel();
+        assert!(matches!(
+            result_within(r.handle, 10).await,
+            Err(StageError::Cancelled)
+        ));
+        until("the parent is gone", || !alive(pids.0)).await;
+        until("the child is gone", || !alive(pids.1)).await;
+        until("both pictures are stored", || {
+            store
+                .list()
+                .iter()
+                .filter(|rec| rec.file == "a/done.png" || rec.file == "a/child.png")
+                .count()
+                == 2
+        })
+        .await;
+    }
+}
+
 /// A program row's status, polled over HTTP while it runs (see `decoder.status`): the
 /// tests below run `fake_status`, which serves the bodies Task 27 saved from SatDump
 /// 1.2.2 in the order its arguments give, on the port zeta picks (`$status_port`).

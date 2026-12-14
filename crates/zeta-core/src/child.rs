@@ -45,18 +45,64 @@ pub fn plugin_env(
 /// probe that spawned it. `None` if the program had exited before its id was read.
 pub struct Group(pub Option<u32>);
 
+/// The signal a program is asked to finish with (`term` or `int`): SIGTERM or SIGINT,
+/// the two a program that finalises its files takes (see [`Group::signal`]).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Signal {
+    /// SIGTERM: the usual ask.
+    Term,
+    /// SIGINT: a program that takes Ctrl-C's signal instead.
+    Int,
+}
+
+impl Signal {
+    /// The signal's name in a row's `finish` block: `term` or `int`.
+    pub fn parse(name: &str) -> Option<Signal> {
+        match name {
+            "term" => Some(Signal::Term),
+            "int" => Some(Signal::Int),
+            _ => None,
+        }
+    }
+}
+
 #[cfg(unix)]
 mod sys {
+    use super::Signal;
+
     // `killpg(2)`, declared here rather than taking a `libc` dependency for one call.
     unsafe extern "C" {
         fn killpg(pgrp: i32, sig: i32) -> i32;
     }
-    /// `SIGKILL` is 9 on every Unix.
-    const SIGKILL: i32 = 9;
 
-    /// `SIGKILL` every process in group `pgrp`; a group already gone is not an error.
+    /// `SIGKILL` is 9 on every Unix.
+    pub(super) const SIGKILL: i32 = 9;
+
+    /// The number `sig` is on Unix: SIGTERM or SIGINT.
+    fn num(sig: Signal) -> i32 {
+        match sig {
+            Signal::Term => 15,
+            Signal::Int => 2,
+        }
+    }
+
+    /// Ask every process in group `pgrp` to finish with `sig`; a group already gone
+    /// is not an error. A pid fits i32; 0 or less would mean "my own group" or
+    /// "everything".
+    pub(super) fn signal(pgrp: u32, sig: Signal) {
+        if let Ok(g) = i32::try_from(pgrp)
+            && g > 1
+        {
+            // SAFETY: killpg takes two integers and touches no memory of ours.
+            unsafe {
+                killpg(g, num(sig));
+            }
+        }
+    }
+
+    /// `SIGKILL` every process in group `pgrp`; a group already gone is not an
+    /// error. A pid fits i32; 0 or less would mean "my own group" or "everything".
     pub(super) fn kill_group(pgrp: u32) {
-        // A pid fits i32; 0 or less would mean "my own group" or "everything".
         if let Ok(g) = i32::try_from(pgrp)
             && g > 1
         {
@@ -74,6 +120,16 @@ impl Group {
         #[cfg(unix)]
         if let Some(g) = self.0 {
             sys::kill_group(g);
+        }
+    }
+
+    /// Ask the whole group to finish with `sig` (nothing when its id was never read):
+    /// the group is signalled, not just the leader, so a program started through a
+    /// launcher, or one with children, is reached whichever process is the leader.
+    pub fn signal(&self, sig: Signal) {
+        #[cfg(unix)]
+        if let Some(g) = self.0 {
+            sys::signal(g, sig);
         }
     }
 }

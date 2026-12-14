@@ -820,6 +820,11 @@ pub struct ProgramBlock {
     /// [`ProgramStatus`]); `null` for no poll.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status: Option<ProgramStatus>,
+    /// How a program that does not treat the end of its input as the end of its work
+    /// is asked to finish (see [`ProgramFinish`]); `null` for today's behaviour: the
+    /// input closed and 5 s given, or a kill on a stop.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finish: Option<ProgramFinish>,
     /// The highest port this block's ports may be, at least 1024. `null` for the default:
     /// zeta picks a port above the kernel's ephemeral range. With a value, every port the
     /// block takes (`$port`, `$packet_port`, `$ts_port`) is picked from `1024..=port_max`
@@ -904,6 +909,24 @@ pub enum StatusVia {
     /// Over HTTP.
     #[default]
     Http,
+}
+
+/// A program block's `finish`: how a program that does not treat the end of its input
+/// as the end of its work (it replays its last buffer, or writes its files only once
+/// signalled) is asked to finish. The signal is sent to the program's process group at
+/// the end of its input, and the program has `grace_ms` to exit before it is killed.
+/// On a stop it is given the shorter of that and the stop's own bound (2 s), so no
+/// stop is made longer by the field.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(deny_unknown_fields)]
+pub struct ProgramFinish {
+    /// The signal sent to the program's process group: `term` (SIGTERM) or `int`
+    /// (SIGINT).
+    pub signal: String,
+    /// How long the program is given to exit after the signal, in milliseconds,
+    /// before it is killed: 1000..=600000.
+    pub grace_ms: u64,
 }
 
 /// A raw transport stream served by a handler on loopback.
@@ -2776,6 +2799,23 @@ pub(crate) fn validate_program(p: &ProgramBlock, access: Option<&Access>) -> Res
         Some(packets) => validate_packets(packets, p.output.via, p.uses("$packet_port")),
         None => Ok(()),
     }?;
+    if let Some(f) = &p.finish {
+        if !matches!(f.signal.as_str(), "term" | "int") {
+            return Err(RowError::new(
+                "decoder.finish.signal",
+                format!("{:?} is not one of term, int", f.signal),
+            ));
+        }
+        if !(1000..=600_000).contains(&f.grace_ms) {
+            return Err(RowError::new(
+                "decoder.finish.grace_ms",
+                format!(
+                    "{} is outside 1000..=600000: the least and most grace a program may be given",
+                    f.grace_ms
+                ),
+            ));
+        }
+    }
     validate_artefacts(p, access)
 }
 

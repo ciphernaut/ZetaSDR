@@ -45,7 +45,7 @@ pub use row::{
     FieldPath, FrameBlock, FrameDemod, Handler, HandlerBlock, IDENTITY_REGISTERS, IDENTITY_STRIPS,
     Identify, Identity, InputGain, InputStream, InputVia, Install, JoinedPaths, Missing, ModeId,
     ModeRow, OutputVia, PacketParserKind, Parser, Piece, PositionMap, ProgramArtefacts,
-    ProgramBlock, ProgramInput, ProgramOption, ProgramOutput, ProgramPackets, Proof,
+    ProgramBlock, ProgramFinish, ProgramInput, ProgramOption, ProgramOutput, ProgramPackets, Proof,
     QUICK_ATTEMPTS, Ranges, RideStream, Rides, Role, RowError, RowTest, SampleFormat, Station,
     Subject, SubjectColumn, SubjectUnit, SubjectWaterfall, TestSpec, Until, VersionProbe,
     WidthRule, center_khz_text, file_name_problem, is_mode_id, is_program_file_name, parse,

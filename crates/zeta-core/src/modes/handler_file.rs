@@ -14,9 +14,9 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::row::{
-    Demod, FieldPath, Install, ModeRow, ProgramArtefacts, ProgramBlock, ProgramFile, ProgramInput,
-    ProgramOption, ProgramOutput, ProgramPackets, ProgramTransport, RowError, VersionProbe,
-    check_opt_beside_block, validate_program, validate_version,
+    Demod, FieldPath, Install, ModeRow, ProgramArtefacts, ProgramBlock, ProgramFile, ProgramFinish,
+    ProgramInput, ProgramOption, ProgramOutput, ProgramPackets, ProgramTransport, RowError,
+    VersionProbe, check_opt_beside_block, validate_program, validate_version,
 };
 
 /// The id a graph or frame row's own decoder goes by; never a handler file's.
@@ -100,7 +100,10 @@ struct EntryFields {
     /// for the default.
     #[serde(default)]
     port_max: Option<u16>,
-
+    /// How the program is asked to finish, as a program row's `finish`; `null` for
+    /// today's behaviour.
+    #[serde(default)]
+    finish: Option<ProgramFinish>,
     /// The options a `job_start` may set, as a program row's `options` are; `[]` for
     /// none.
     #[serde(default)]
@@ -121,6 +124,7 @@ impl From<EntryFields> for HandlerEntry {
                 options: e.options,
                 artefacts: e.artefacts,
                 port_max: e.port_max,
+                finish: e.finish,
             },
             extra: e.extra,
             consts: e.consts,
@@ -158,6 +162,10 @@ pub struct HandlerBlockSpec {
     /// for the default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub port_max: Option<u16>,
+    /// How the program is asked to finish, as a program row's `finish`; `null` for
+    /// today's behaviour.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finish: Option<ProgramFinish>,
 }
 
 impl HandlerEntry {
@@ -181,6 +189,7 @@ impl HandlerEntry {
             status: None,
             version: file.version.clone(),
             port_max: b.port_max,
+            finish: b.finish.clone(),
         }
     }
 }
@@ -593,6 +602,7 @@ mod tests {
                 "demod",
                 "extra",
                 "files",
+                "finish",
                 "input",
                 "options",
                 "output",

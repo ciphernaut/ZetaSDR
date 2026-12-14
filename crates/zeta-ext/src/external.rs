@@ -72,8 +72,8 @@ use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 use zeta_core::modes::{
     Container, Decoder, FieldPath, InputGain, InputStream, InputVia, Missing, ModeRegistry,
-    ModeRow, ModeState, OutputVia, Parser, Piece, ProgramBlock, SampleFormat, file_name_problem,
-    program_pieces,
+    ModeRow, ModeState, OutputVia, Parser, Piece, ProgramBlock, ProgramFinish, SampleFormat,
+    file_name_problem, program_pieces,
 };
 use zeta_core::stage::{Backend, Stage, StageContext, StageError, StageSpec};
 use zeta_core::stream::{Frame, Payload, StreamBus};
@@ -82,7 +82,7 @@ use zeta_dsp::resample::Resampler;
 
 use crate::packet_parsers::{PacketParser, Parsed};
 use crate::parsers::kiss_frames;
-use crate::proc::{self, AbortOnDrop, EXIT_GRACE, LINE_MAX, Pipes, Proc, lock};
+use crate::proc::{self, AbortOnDrop, EXIT_GRACE, LINE_MAX, Pipes, Proc, STOP_GRACE, Signal, lock};
 
 mod artefacts;
 mod rtl_tcp;
@@ -925,6 +925,7 @@ pub async fn run_row(
         name: &name,
         tail: &tail,
         fail: &fail,
+        finish: block.finish.as_ref(),
     };
     let result = pump(&mut output, &mut writer, &mut child, &publisher, ends).await;
     publisher.note_unparsed(true);
@@ -1007,6 +1008,11 @@ struct Ends<'a> {
     name: &'a str,
     tail: &'a proc::Tail,
     fail: &'a (dyn Fn(String) -> StageError + Sync),
+    /// The run's `finish` ask (the row's `decoder.finish`): how a program that does
+    /// not treat the end of its input as the end of its work is asked to finish.
+    /// `None` for today's behaviour: the input closed and [`EXIT_GRACE`] given, or a
+    /// kill on a stop.
+    finish: Option<&'a ProgramFinish>,
 }
 
 /// Wait for the rtl_tcp client's disconnect signal, when the run has one.
@@ -1050,11 +1056,32 @@ async fn pump(
     let mut input_closed = false;
     let mut client_gone = false;
     let mut exit_deadline: Option<Instant> = None;
+    // The run's `finish` ask, parsed once — its signal was validated with its row —
+    // and the bound a stop gives it: the shorter of its grace and [`STOP_GRACE`], so
+    // no stop is made longer by the field.
+    let finish = e.finish.map(|f| {
+        (
+            Signal::parse(&f.signal).expect("validated with the row"),
+            Duration::from_millis(f.grace_ms),
+        )
+    });
+    let stop_wait = finish.map(|(_, g)| g.min(STOP_GRACE));
+    // The grace the `finish` ask gave, when it was sent: what the deadline's message
+    // and note name, and what a deadline without an ask does not.
+    let mut finish_grace: Option<Duration> = None;
     let name = e.name;
-    loop {
+    let result = loop {
         tokio::select! {
             biased;
-            _ = e.cancel.cancelled() => break Err(StageError::Cancelled),
+            _ = e.cancel.cancelled() => {
+                // A stop asks the run's program to finish, as an ended input does, so
+                // its files are taken when it exits in time; the wait itself is held
+                // to the stop's own bound, below.
+                if let Some((sig, _)) = finish {
+                    child.group.signal(sig);
+                }
+                break Err(StageError::Cancelled);
+            }
             _ = wait_gone(e.gone.as_ref()), if !client_gone => {
                 client_gone = true;
                 // The bridge had its one client and lost it: the child will read no
@@ -1078,7 +1105,17 @@ async fn pump(
                 match end {
                     Ok(FeedEnd::InputClosed) => {
                         input_closed = true;
-                        exit_deadline = Some(Instant::now() + EXIT_GRACE);
+                        // The row's ask, when it has one, replaces the fixed grace:
+                        // the program is signalled, and given its row's own time to
+                        // finish its work.
+                        match finish {
+                            Some((sig, grace)) => {
+                                child.group.signal(sig);
+                                finish_grace = Some(grace);
+                                exit_deadline = Some(Instant::now() + grace);
+                            }
+                            None => exit_deadline = Some(Instant::now() + EXIT_GRACE),
+                        }
                     }
                     // The child stopped reading: its exit follows.
                     Ok(FeedEnd::WriterClosed) => {}
@@ -1111,11 +1148,19 @@ async fn pump(
                 };
             }
             _ = sleep_until(exit_deadline), if exit_deadline.is_some() => {
+                let grace = finish_grace.unwrap_or(EXIT_GRACE);
                 eprintln!(
                     "[{}] {name} still running {} s after its input closed; killing it",
                     publisher.row.id.0,
-                    EXIT_GRACE.as_secs()
+                    grace.as_secs_f64()
                 );
+                // A program killed past its row's ask is named in the job's context:
+                // its files were never finished, so none are taken.
+                if finish_grace.is_some() {
+                    publisher
+                        .notes
+                        .set("finish", format!("killed after {} s", grace.as_secs_f64()));
+                }
                 // The status poll stops here too, before the drain, the reap and
                 // the sweep this arm runs through: they are the run's own ending,
                 // held against a program already given up on, and a poll sent on
@@ -1128,7 +1173,17 @@ async fn pump(
                 break Ok(());
             }
         }
+    };
+    // A stop that asked its program to finish gives it the stop's own bound to exit,
+    // so its exit is observed (an exit 0's files are taken by the sweep) and anything
+    // later is killed by the reaping that follows.
+    if matches!(result, Err(StageError::Cancelled))
+        && let Some(bound) = stop_wait
+    {
+        e.child_exited.cancel();
+        let _ = tokio::time::timeout(bound, child.child.wait()).await;
     }
+    result
 }
 
 /// Where a run's program files are: each file's name and path, and the output directory,
@@ -3264,7 +3319,7 @@ mod tests {
         assert_eq!(
             substitute(
                 &block,
-                (30_005, 30_006, 30_007, 30_008),
+                (30_005, 30_006, 30_007, 30_008, 30_009),
                 (1_090_000_000, 0),
                 Some(Path::new("/run/x/input")),
                 &Paths::default(),
@@ -3306,7 +3361,7 @@ mod tests {
         assert_eq!(
             substitute(
                 &block,
-                (0, 0, 0, 0),
+                (0, 0, 0, 0, 0),
                 (8_942_500, 0),
                 None,
                 &Paths::default(),
