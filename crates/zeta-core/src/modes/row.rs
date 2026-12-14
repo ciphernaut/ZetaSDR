@@ -1648,7 +1648,7 @@ pub const QUICK_ATTEMPTS: [&str; 6] = ["aprs", "pocsag", "acars", "rds", "frame"
 pub const FRAME_PARSERS: &[&str] = &["opaque", "modbus_rtu", "dnp3", "iec101", "iec104"];
 /// The stage a frame row's framing is checked by and runs in.
 pub(crate) const FRAME_DECODE_STAGE: &str = "frame_decode";
-/// Name suffixes of fields that hold an integer in their unit.
+/// Name suffixes of fields that hold a number in their unit.
 const UNIT_SUFFIXES: [&str; 4] = ["_hz", "_ms", "_ns", "_baud"];
 
 /// Parse one row file. A serde failure names the unknown or missing field when serde
@@ -1839,10 +1839,10 @@ pub fn validate(row: &ModeRow, stages: &StageRegistry) -> Result<(), RowError> {
         .as_object()
         .ok_or_else(|| RowError::new("event.schema", "must be an object with `properties`"))?;
     for (name, prop) in properties {
-        if has_unit_suffix(name) && !declares_integer(prop) {
+        if has_unit_suffix(name) && !declares_number(prop) {
             return Err(RowError::new(
                 format!("event.schema.properties.{name}"),
-                "a field named for its unit must be an integer",
+                "a field named for its unit must be a number",
             ));
         }
     }
@@ -2314,13 +2314,13 @@ fn has_unit_suffix(name: &str) -> bool {
     UNIT_SUFFIXES.iter().any(|s| name.ends_with(s))
 }
 
-/// Whether a JSON Schema's `type` is `integer`, or `integer` and `null`.
-fn declares_integer(schema: &serde_json::Value) -> bool {
+/// Whether a JSON Schema's `type` is `number` or `integer` (with `null`): a field
+/// named for its unit holds either, a decoder's measured tone a fraction.
+fn declares_number(schema: &serde_json::Value) -> bool {
     match &schema["type"] {
-        serde_json::Value::String(t) => t == "integer",
-        serde_json::Value::Array(a) => {
-            a.contains(&"integer".into()) && a.iter().all(|t| t == "integer" || t == "null")
-        }
+        serde_json::Value::String(t) => t == "number" || t == "integer",
+        serde_json::Value::Array(a) => a.iter().any(|t| t == "number" || t == "integer")
+            && a.iter().all(|t| t == "number" || t == "integer" || t == "null"),
         _ => false,
     }
 }
