@@ -5211,7 +5211,7 @@ fn artefacts_keep_bytes_expires_only_the_artefact_store() {
         drop(store);
         let index = state.join("artefacts").join("index.json");
         let mut v: Value = serde_json::from_slice(&std::fs::read(&index).unwrap()).unwrap();
-        v[0]["time"] = (std::time::SystemTime::now()
+        v[0]["time_ns"] = (std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos() as u64
