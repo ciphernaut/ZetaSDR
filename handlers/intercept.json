@@ -72,13 +72,14 @@
         "via": "stdout",
         "parser": "json_lines",
         "fields": {
+          "ioc": "/ioc",
+          "lpm": "/lpm",
           "file": "/file",
           "width": "/width",
           "height": "/height",
           "bytes": "/bytes"
         }
       },
-      "const": { "ioc": 576, "lpm": 120 },
       "options": {
         "ioc": { "default": "576", "values": ["576", "288"] },
         "lpm": { "default": "120", "values": ["120", "60"] }

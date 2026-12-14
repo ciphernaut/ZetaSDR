@@ -296,7 +296,10 @@ A mode row can have no decoder of its own (`"decoder": null`). Only a handler fi
   `artefacts: {"patterns": ["*.png"]}`, so the picture the wrapper writes is stored. The wrapper
   prints the picture's full path, and the node reads a path inside `$out_dir` as the name under
   it.
-- The WeFax entry declares `ioc` (576 or 288) and `lpm` (120 or 60) as options.
+- The WeFax entry declares `ioc` (576 or 288) and `lpm` (120 or 60) as options, passes them to
+  the wrapper, and maps the shape the wrapper echoes back, so its events carry the chosen pair.
+  A WeFax job keeps listening after a page, so the row's test finishes on the event that
+  carries the picture while the job still runs.
 - [Decode DSC, Morse, SSTV and WeFax with intercept-rx](../docs/how-to/decode-with-intercepts-decoders.md)
   gives what each mode gives and where to put the job's centre. It also names the recordings the
   rows' tests use and the wrapper's measured cost.

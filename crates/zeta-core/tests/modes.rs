@@ -5512,8 +5512,9 @@ fn the_embedded_intercept_handler_serves_dsc_and_morse() {
 /// The embedded `intercept` handler serves the SSTV and WeFax rows too (plan 56,
 /// task 21c). Both SSTV rows share one protocol and one event schema, so their
 /// entries differ only in demodulator: `ssb` at 48 kHz for the SSB row, `nbfm` at
-/// 48 kHz for the NBFM one. WeFax's entry carries the row's `ioc` and `lpm`
-/// options, and each row stores its program's picture (`artefacts`) as a `*.png`.
+/// 48 kHz for the NBFM one. WeFax's entry takes the row's `ioc` and `lpm` options
+/// as arguments and maps the shape its program echoes back, and each row stores its
+/// program's picture (`artefacts`) as a `*.png`.
 #[test]
 fn the_embedded_intercept_handler_serves_sstv_and_wefax() {
     let reg = ModeRegistry::load(&stages(), None);
@@ -5613,12 +5614,16 @@ fn the_embedded_intercept_handler_serves_sstv_and_wefax() {
             "$opt.lpm",
         ]
     );
+    assert!(
+        reg.handler_consts("wefax_decode", "intercept").is_empty(),
+        "the page's shape is the line's, not a fixed pair"
+    );
+    let fields = block.output.fields.as_ref().unwrap();
+    let mut mapped: Vec<&str> = fields.keys().map(String::as_str).collect();
+    mapped.sort_unstable();
     assert_eq!(
-        reg.handler_consts("wefax_decode", "intercept"),
-        std::collections::BTreeMap::from([
-            ("ioc".to_string(), serde_json::json!(576)),
-            ("lpm".to_string(), serde_json::json!(120)),
-        ])
+        mapped,
+        ["bytes", "file", "height", "ioc", "lpm", "width"]
     );
     for (name, default, values) in [
         ("ioc", "576", vec!["576".to_string(), "288".to_string()]),

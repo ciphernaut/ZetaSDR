@@ -4609,6 +4609,47 @@ async fn two_sstv_jobs_run_together_each_with_its_own_picture() {
     let _ = node.job_stop(&fm).await;
 }
 
+/// A `job_start` of `kind` with the two WeFax options `ioc` and `lpm`.
+fn wefax_start(kind: &str, centre: u64, bandwidth: u64, ioc: u64, lpm: u64) -> Op {
+    serde_json::from_value(serde_json::json!({
+        "op": "job_start", "kind": kind, "source": "file0", "handler": "intercept",
+        "center_hz": centre, "bandwidth_hz": bandwidth, "deviation_hz": null,
+        "sideband": null, "elastic": false, "replace": [],
+        "options": {"ioc": ioc, "lpm": lpm},
+    }))
+    .expect("a job_start op")
+}
+
+/// A WeFax start's chosen options reach its events: the entry passes them to the
+/// wrapper, whose line names the page's shape, and the node maps that line's `ioc`
+/// and `lpm` instead of stamping a fixed pair. The fake prints a start line and a
+/// final one naming the same picture and then reads its input to its end, as the
+/// wrapper does: the job is still running after its picture, not failed.
+#[tokio::test]
+async fn a_wefax_jobs_event_carries_its_chosen_ioc_and_lpm_and_the_job_runs_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Path::new(env!("CARGO_MANIFEST_DIR")).join("../zeta-ext/tests/fake_artefacts");
+    let node = intercept_node(dir.path(), &fake, None).await;
+    let job = started(
+        node.apply(wefax_start("wefax_decode", 100_000_000, 6_000, 288, 60))
+            .await,
+    );
+    until_running(&node, &[&job]).await;
+    let events = artefact_events(&node, &[&job]).await;
+    assert_eq!(events.len(), 1, "{events:?}");
+    let ev = &events[0].1;
+    assert_eq!(ev["ioc"], serde_json::json!(288), "{ev:?}");
+    assert_eq!(ev["lpm"], serde_json::json!(60), "{ev:?}");
+    assert_eq!(ev["width"], serde_json::json!(16), "{ev:?}");
+    assert_eq!(ev["height"], serde_json::json!(4), "{ev:?}");
+    assert_eq!(
+        listed(&node, &job).state,
+        JobState::Running,
+        "the monitor keeps listening after its page"
+    );
+    let _ = node.job_stop(&job).await;
+}
+
 /// The intercept file's one version floor: a stand-in `intercept-rx` reporting a
 /// version older than the file's least leaves every row the file serves unavailable,
 /// the reason naming both versions and the install; one reporting the floor's own
