@@ -801,11 +801,22 @@ pub async fn run_row(
                         // own stop does, before the reaping takes it: a clean exit's
                         // files are swept.
                         if cancelled {
-                            ask_to_finish(&mut child, block.finish.as_ref(), &child_exited).await;
+                            ask_to_finish(
+                                &mut child,
+                                block.finish.as_ref(),
+                                &child_exited,
+                                &killed,
+                            )
+                            .await;
                         }
                         proc::reap(&mut child, id).await;
                         if let Some(sweep) = &sweep {
-                            sweep.end(child_success(&mut child), cancelled).await;
+                            sweep
+                                .end(
+                                    child_success(&mut child) && !killed.load(Ordering::SeqCst),
+                                    cancelled,
+                                )
+                                .await;
                         }
                         if cancelled {
                             return Err(StageError::Cancelled);
@@ -855,11 +866,22 @@ pub async fn run_row(
                         // own stop does, before the reaping takes it: a clean exit's
                         // files are swept.
                         if cancelled {
-                            ask_to_finish(&mut child, block.finish.as_ref(), &child_exited).await;
+                            ask_to_finish(
+                                &mut child,
+                                block.finish.as_ref(),
+                                &child_exited,
+                                &killed,
+                            )
+                            .await;
                         }
                         proc::reap(&mut child, id).await;
                         if let Some(sweep) = &sweep {
-                            sweep.end(child_success(&mut child), cancelled).await;
+                            sweep
+                                .end(
+                                    child_success(&mut child) && !killed.load(Ordering::SeqCst),
+                                    cancelled,
+                                )
+                                .await;
                         }
                         if cancelled {
                             return Err(StageError::Cancelled);
@@ -1116,24 +1138,34 @@ async fn stop_input(early: &mut Option<AbortOnDrop<FeedEnd>>, rtl: &Option<Arc<r
 
 /// A stop that caught the run before its output connected asks its program to finish,
 /// as the pump's own stop does: the run's program is signalled, the status poll stops
-/// with it, and the wait is held to the stop's own bound, so an exit in time is reaped
-/// with its status — its files taken by the sweep — and anything later is killed by the
-/// reaping that follows.
+/// with it, and the wait is held to the stop's own bound. The ask is the program's
+/// whole group's — a child left finishing the program's work among it — so an exit in
+/// time is reaped with its status and its files taken by the sweep, while a group
+/// still holding on past the bound is killed by the reaping that follows, marked
+/// killed so nothing it leaves half-done is taken.
 async fn ask_to_finish(
     child: &mut Proc,
     finish: Option<&ProgramFinish>,
     child_exited: &CancellationToken,
+    killed: &AtomicBool,
 ) {
     if let Some(f) = finish {
         child_exited.cancel();
         child
             .group
             .signal(Signal::parse(&f.signal).expect("validated with the row"));
-        let _ = tokio::time::timeout(
-            Duration::from_millis(f.grace_ms).min(STOP_GRACE),
-            child.child.wait(),
-        )
-        .await;
+        let wait = async {
+            let _ = child.child.wait().await;
+            while !child.group.gone() {
+                tokio::time::sleep(GROUP_POLL).await;
+            }
+        };
+        if tokio::time::timeout(Duration::from_millis(f.grace_ms).min(STOP_GRACE), wait)
+            .await
+            .is_err()
+        {
+            killed.store(true, Ordering::SeqCst);
+        }
     }
 }
 

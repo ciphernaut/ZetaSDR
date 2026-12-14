@@ -5983,6 +5983,54 @@ mod finish {
         .await;
     }
 
+    /// The same stop, before the output connected, asks a program whose group holds
+    /// more than its leader — the `child` mode's child, finishing the program's work
+    /// long after the leader has exited. The ask waited the leader alone and
+    /// returned with the group mid-work: the reaping that followed killed the child
+    /// between its writes, and the sweep took the leader's picture as finished work.
+    /// The ask now waits the whole group to the stop's own bound, so a group still
+    /// holding on past it is killed — and nothing it leaves half-done is taken.
+    #[tokio::test]
+    async fn a_stop_before_the_output_connected_asks_the_whole_group_to_finish() {
+        let mut rows = [row_with_args(
+            &[
+                "--out",
+                "$out_dir",
+                "--finish-ms",
+                "300",
+                "--child-ms",
+                "5000",
+                "child",
+            ],
+            json!({"signal": "term", "grace_ms": 20000}),
+        )];
+        // The output connects over TCP, a port the program never opens: the run waits
+        // on its connect, and the stop catches it there.
+        rows[0]["decoder"]["output"] = json!({
+            "via": "tcp", "port": "$port", "parser": "json_lines"
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let store = arf_store(dir.path());
+        let stage = ExternalDecodeStage::new(Arc::new(registry(&rows)))
+            .with_run_dir(dir.path().join("run"));
+        let r = start_finish(stage, "fake_finish", store.clone());
+        send(&r.tx, 1, 480, 48_000);
+        // The program's handlers are in place once it has started: the output port it
+        // never opens gives nothing to wait on, so it is given a start's own time
+        // before the stop, still well within the run's 5 s connect window.
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        r.cancel.cancel();
+        assert!(matches!(
+            result_within(r.handle, 10).await,
+            Err(StageError::Cancelled)
+        ));
+        assert!(
+            store.list().is_empty(),
+            "stored what a group asked mid-work left: {:?}",
+            store.list()
+        );
+    }
+
     /// A program without an ask of its own — its row's `finish` block is `Null` — is
     /// not killed at the deadline its ended input gives it but left for the run's own
     /// reaping, as it has always been: a line it prints just past the deadline, within
