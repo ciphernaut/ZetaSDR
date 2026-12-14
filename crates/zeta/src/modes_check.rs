@@ -606,18 +606,22 @@ async fn run_test(
     let _ = node.apply(Op::JobStop { job }).await;
     match outcome {
         Ok(event) => match compare(&test.expect, &event) {
-            Outcome::Ok if until_artefact(&event) => check_artefact(&node, &event).await,
+            Outcome::Ok if until_artefact(test.until.as_ref(), &event) => {
+                check_artefact(&node, &event).await
+            }
             other => other,
         },
         Err(why) => Outcome::Fail(why),
     }
 }
 
-/// The completing event names a stored artefact (with `until` naming the
-/// `artefact` field), whose file the checker reads from its scratch node
-/// before the scratch goes (see [`run_in_scratch`]).
-fn until_artefact(event: &Value) -> bool {
-    event.get("artefact").is_some_and(|a| !a.is_null())
+/// Whether the checker verifies the completing event's named artefact: only
+/// a test whose `until.present` names the `artefact` field asks for it, and
+/// the event must carry a non-null one. A row whose test does not wait for
+/// an artefact takes its event's `artefact` field as any other value.
+fn until_artefact(until: Option<&Until>, event: &Value) -> bool {
+    until.is_some_and(|u| u.present.iter().any(|f| f.as_str() == "artefact"))
+        && event.get("artefact").is_some_and(|a| !a.is_null())
 }
 
 /// The stored artefact the completing event named: its record is in
@@ -726,7 +730,9 @@ fn capture(m: &LoadedMode, test: &RowTest, scratch: &Path) -> Result<(PathBuf, u
 /// the first, or with `until` the first that presents every field it names
 /// non-null; or why there is none: the job failed, the stream closed, or the
 /// time passed — with `until` and an event seen, naming the last and the
-/// fields it lacked.
+/// fields it lacked. The wait's span is `within_ms` clamped to its cap
+/// (`wait_ms` below), which a busy stream does not stretch: the deadline,
+/// not the stream's pace, ends the wait.
 async fn first_event(
     node: &zeta_core::node::Node,
     job: &zeta_core::types::JobId,
@@ -755,21 +761,31 @@ async fn first_event(
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
     };
-    let none = || failure(node, job).unwrap_or_else(|| format!("no event within {within_ms} ms"));
-    let Some(mut rx) = node.bus().subscribe(&stream) else {
-        return Err(none());
-    };
+    // The wait as it is served: `within_ms`, kept to at least 1 ms and, with
+    // `until`, [`UNTIL_MAX_MS`] (without, [`TAIL_MAX_MS`]). The failure names
+    // this span, not the row's configured one.
     let cap = if until.is_some() {
         UNTIL_MAX_MS
     } else {
         TAIL_MAX_MS
     };
-    let until_at = tokio::time::Instant::now() + Duration::from_millis(within_ms.clamp(1, cap));
+    let wait_ms = within_ms.clamp(1, cap);
+    let none = || failure(node, job).unwrap_or_else(|| format!("no event within {wait_ms} ms"));
+    let Some(mut rx) = node.bus().subscribe(&stream) else {
+        return Err(none());
+    };
+    // One deadline for the whole wait. A busy stream keeps a receive ready,
+    // so the timeout is never polled while events await: each received
+    // frame is checked against the deadline before it is accepted.
+    let deadline = tokio::time::Instant::now() + Duration::from_millis(wait_ms);
     // The last event of the row's protocol seen, for a timeout to name.
     let mut last: Option<Value> = None;
     loop {
-        match tokio::time::timeout_at(until_at, rx.recv()).await {
+        match tokio::time::timeout_at(deadline, rx.recv()).await {
             Ok(Ok(f)) => {
+                if tokio::time::Instant::now() >= deadline {
+                    return Err(waited_out(until, last.as_ref(), wait_ms).unwrap_or_else(none));
+                }
                 if let Payload::Event(v) = f.payload
                     && v["protocol"] == protocol
                 {
@@ -781,7 +797,7 @@ async fn first_event(
             }
             Ok(Err(broadcast::error::RecvError::Lagged(_))) => continue,
             Ok(Err(broadcast::error::RecvError::Closed)) | Err(_) => {
-                return Err(waited_out(until, last.as_ref(), within_ms).unwrap_or_else(none));
+                return Err(waited_out(until, last.as_ref(), wait_ms).unwrap_or_else(none));
             }
         }
     }
@@ -799,12 +815,13 @@ fn lacking(until: &Until, event: &Value) -> Vec<String> {
 }
 
 /// Why a wait for a completing event ended without one: the last event seen
-/// and the fields it lacked. `None` when no event of the row's protocol was
+/// and the fields it lacked, in the wait as it was served (`wait_ms`, the
+/// clamped `within_ms`). `None` when no event of the row's protocol was
 /// seen, for the caller's own reason (a failed job, or none in time).
-fn waited_out(until: Option<&Until>, last: Option<&Value>, within_ms: u64) -> Option<String> {
+fn waited_out(until: Option<&Until>, last: Option<&Value>, wait_ms: u64) -> Option<String> {
     let (u, v) = (until?, last?);
     Some(format!(
-        "no event presenting {} within {within_ms} ms; the last event seen was {v}, it lacked {}",
+        "no event presenting {} within {wait_ms} ms; the last event seen was {v}, it lacked {}",
         u.present.join(", "),
         lacking(u, v).join(", ")
     ))
@@ -838,8 +855,7 @@ fn compare(expect: &Value, event: &Value) -> Outcome {
         .filter_map(|(k, v)| {
             let got = event.get(k.as_str());
             let ok = match presence(v) {
-                Some(Err(why)) => return Some(format!("{k}: {why}")),
-                Some(Ok(())) => got.is_some_and(|g| !g.is_null()),
+                Some(()) => got.is_some_and(|g| !g.is_null()),
                 None => match tolerance(v) {
                     Some(Ok((near, within))) => got
                         .and_then(Value::as_f64)
@@ -862,16 +878,14 @@ fn compare(expect: &Value, event: &Value) -> Outcome {
     }
 }
 
-/// `want` as `expect`'s presence test: `{"present": true}` matches a field
-/// that is non-null (an artefact id a test cannot know). The complaint names
-/// a malformed one; `None` for any other shape.
-fn presence(want: &Value) -> Option<Result<(), &'static str>> {
+/// `want` as `expect`'s presence test: `{"present": true}` (exactly that
+/// object — one key, the boolean `true`) matches a field that is non-null
+/// (an artefact id a test cannot know). Any other value, an object
+/// containing `present` or not, compares literally: `None` for any other
+/// shape.
+fn presence(want: &Value) -> Option<()> {
     let o = want.as_object()?;
-    match (o.len(), o.get("present")) {
-        (1, Some(Value::Bool(true))) => Some(Ok(())),
-        (1, Some(_)) => Some(Err("expect.present must be true")),
-        _ => None,
-    }
+    (o.len() == 1 && o.get("present") == Some(&Value::Bool(true))).then_some(())
 }
 
 /// `want` as a tolerance, `(near, within)`: `None` when it is not an object of exactly the
@@ -894,7 +908,7 @@ fn tolerance(want: &Value) -> Option<Result<(f64, f64), &'static str>> {
 /// An expected value as the diff shows it: `within 0.0001 of -27.3842` for a tolerance,
 /// `present` for a presence test, the compact JSON otherwise.
 fn expected_text(want: &Value) -> String {
-    if matches!(presence(want), Some(Ok(()))) {
+    if presence(want).is_some() {
         "present".into()
     } else if let Some(Ok(_)) = tolerance(want) {
         format!("within {} of {}", want["within"], want["near"])
@@ -1140,9 +1154,76 @@ mod tests {
         );
     }
 
+    /// A legacy row: no `until`, an event carrying an `artefact` field of its
+    /// own (the fake's line names one no store holds). The field is taken as
+    /// any other value, not verified against the store — only a test whose
+    /// `until.present` names `artefact` asks for that.
+    #[tokio::test]
+    async fn a_row_test_without_until_takes_its_event_s_artefact_as_a_value() {
+        let dir = tempfile::tempdir().unwrap();
+        arf_row(
+            dir.path(),
+            "staged_legacy",
+            "legacy",
+            json!({"text": "ready"}),
+            5000,
+            None,
+        );
+        assert_eq!(row_outcome(dir.path(), "staged_legacy").await, Outcome::Ok);
+    }
+
+    /// A busy stream does not stretch the wait past its deadline. The fake's
+    /// `flood` mode bursts progress lines for two seconds — past the row's
+    /// small `within_ms` — then writes the picture and the line naming it:
+    /// the row fails on time, the deadline, not the stream's pace, ending
+    /// the wait.
+    #[tokio::test]
+    async fn a_row_test_on_a_busy_stream_keeps_its_deadline() {
+        let dir = tempfile::tempdir().unwrap();
+        arf_row(
+            dir.path(),
+            "staged_flood",
+            "flood",
+            json!({"text": "written", "file": "picture.png"}),
+            500,
+            Some(json!({"present": ["artefact"]})),
+        );
+        match row_outcome(dir.path(), "staged_flood").await {
+            Outcome::Fail(why) => {
+                assert!(
+                    why.contains("no event presenting artefact within 500 ms"),
+                    "{why}"
+                );
+                assert!(why.ends_with("it lacked artefact"), "{why}");
+            }
+            other => panic!("expected a failure, got {other:?}"),
+        }
+    }
+
+    /// The failure names the wait it served, not the one the row named: a
+    /// `within_ms` below 1 ms serves 1 ms (a 0 would be no wait at all).
+    #[tokio::test]
+    async fn a_row_test_names_the_wait_it_served() {
+        let dir = tempfile::tempdir().unwrap();
+        arf_row(
+            dir.path(),
+            "staged_wait0",
+            "progressnever",
+            json!({"text": "written", "file": "missing.png"}),
+            0,
+            Some(json!({"present": ["artefact"]})),
+        );
+        match row_outcome(dir.path(), "staged_wait0").await {
+            Outcome::Fail(why) => assert!(why.contains("within 1 ms"), "{why}"),
+            other => panic!("expected a failure, got {other:?}"),
+        }
+    }
+
     /// `expect`'s presence test beside `near`: `{"present": true}` matches any
     /// non-null value, an id the test cannot know, and fails on `null` and on
-    /// a missing field.
+    /// a missing field. A `present` that is not the matcher — `{"present":
+    /// false}`, `{"present": "yes"}` — is a literal expectation: only the
+    /// exact object `{"present": true}` (one key, the boolean `true`) matches.
     #[test]
     fn compare_takes_a_present_matcher_beside_near() {
         let want = json!({"artefact": {"present": true}, "file": "picture.png"});
@@ -1160,12 +1241,19 @@ mod tests {
             fail("artefact: expected present, got missing")
         );
         assert_eq!(
+            compare(
+                &json!({"a": {"present": false}}),
+                &json!({"a": {"present": false}})
+            ),
+            Outcome::Ok
+        );
+        assert_eq!(
             compare(&json!({"a": {"present": false}}), &json!({"a": 1})),
-            fail("a: expect.present must be true")
+            fail("a: expected {\"present\":false}, got 1")
         );
         assert_eq!(
             compare(&json!({"a": {"present": "yes"}}), &json!({"a": 1})),
-            fail("a: expect.present must be true")
+            fail("a: expected {\"present\":\"yes\"}, got 1")
         );
     }
 

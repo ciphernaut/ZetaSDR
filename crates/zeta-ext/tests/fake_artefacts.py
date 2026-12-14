@@ -14,6 +14,9 @@ does:
              naming it
   progressnever  the same start and progress lines, then a line naming a
              `missing.png` that is never written
+  legacy     a line whose own `artefact` field names an id no store holds
+  flood      bursts of progress lines for two seconds, then `picture.png` and
+              the line naming it
   holdline   `picture.png`, then the line naming it three settles after writing it
   killed     `picture.png` and `picture.png.part`, then sleeps
   plain      `picture.png`, then sleeps
@@ -113,6 +116,24 @@ def main(argv):
         for i in (1, 2, 3):
             print(json.dumps({"text": f"progress {i}"}), flush=True)
         line("missing.png")
+        sys.stdin.buffer.read()
+        return 0
+    if mode == "legacy":
+        # A line carrying an `artefact` field of its own: a row whose test
+        # does not wait for one takes the field as any other value.
+        print(json.dumps({"text": "ready", "artefact": "decoder-local"}), flush=True)
+        sys.stdin.buffer.read()
+        return 0
+    if mode == "flood":
+        # A busy stream: bursts of progress lines for two seconds (past a
+        # row's small `within_ms`), then the picture and the line naming it.
+        end = time.monotonic() + 2.0
+        while time.monotonic() < end:
+            for _ in range(100):
+                print(json.dumps({"text": "progress"}), flush=True)
+            time.sleep(0.02)
+        write(f"{out}/picture.png", b"p" * 64)
+        line("picture.png")
         sys.stdin.buffer.read()
         return 0
     if mode == "holdline":
