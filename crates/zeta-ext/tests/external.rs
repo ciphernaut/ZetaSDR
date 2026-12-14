@@ -1515,6 +1515,47 @@ async fn rtl_tcp_a_child_that_exits_right_after_its_report_still_has_it_publishe
     );
 }
 
+/// A child whose output port opens 700 ms after its command socket's write side
+/// closed — across the short grace the output connect used to keep — still has its
+/// report published: the connect keeps polling the one connector it began, the
+/// connection the child accepts and writes on, rather than abandoning it for a second
+/// socket. The run ends `Ok`.
+#[tokio::test]
+async fn rtl_tcp_a_report_that_opens_across_the_grace_still_reaches_its_connection() {
+    let mut rr = rtl_row(
+        "fake_rtl_report_late",
+        &[
+            "--port",
+            "$iq_port",
+            "--read-to-eof",
+            "--half-close-before-answer",
+            "--answer-delay",
+            "700",
+            "--answer-on",
+            "$port",
+        ],
+    );
+    rr["decoder"]["output"] = json!({"via": "tcp", "port": "$port", "parser": "json_lines"});
+    let reg = registry(&[rr]);
+    let stage = ExternalDecodeStage::new(Arc::new(reg));
+    let mut r = start(stage, "fake_rtl_report_late");
+    send_ramp(&r.tx, 5, 480, 48_000);
+    drop(r.tx);
+    let port = next_event(&mut r.rx_out, 10).await.expect("the port line");
+    next_event(&mut r.rx_out, 10)
+        .await
+        .expect("the greeting line");
+    let v = next_event(&mut r.rx_out, 10)
+        .await
+        .expect("the final report line, after the late output opened");
+    assert_eq!(v["port"], port["port"], "{v}");
+    assert_eq!(v["bytes"], 4800, "{v}");
+    assert!(
+        matches!(result_within(r.handle, 10).await, Ok(())),
+        "the run ends normally",
+    );
+}
+
 /// A child that closes its IQ socket before opening its TCP output ends the run by
 /// the disconnect — the run gives the child its exit grace, kills and reaps it —
 /// and not by the output port's error, within the stop bound.

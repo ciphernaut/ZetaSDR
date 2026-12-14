@@ -734,7 +734,7 @@ pub async fn run_row(
             // An IQ failure always wins over the output error, including one that
             // landed before the output connect subscribed.
             let reader: Box<dyn AsyncBufRead + Unpin + Send> = if let Some(session) = rtl.as_ref() {
-                match rtl_tcp::output_connect(session, || connect_open(port, &cancel)).await {
+                match rtl_tcp::output_connect(session, connect_open(port, &cancel)).await {
                     rtl_tcp::OutputWait::Connected(Ok(s)) => Box::new(BufReader::new(s)),
                     rtl_tcp::OutputWait::Connected(Err(cancelled)) => {
                         stop_input(&mut early, &rtl).await;

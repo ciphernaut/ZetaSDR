@@ -19,7 +19,8 @@ exit), or sends its lines — the port and the process id, the greeting, then
 IQ was read, and the program then waits for its IQ to close before it exits) or
 on stdout, and exits with `--exit`'s status (default 0), holding its command
 socket open for `--hold-after-answer` seconds first; `--half-close-before-answer`
-closes its write side before it opens that output. Each command is sent
+closes its write side before it opens that output, and `--answer-delay MS` waits
+that long before opening it. Each command is sent
 `--pace-ms N` milliseconds after the last (default 0), and the socket is made
 with `--recv-buffer N` bytes before connecting when given (a small window, so
 the bridge's writes press back sooner).
@@ -152,6 +153,7 @@ def main() -> int:
             time.sleep(600)
         if answer_on is not None:
             # A TCP output row: its port opens only here, after the IQ was read.
+            time.sleep(float(opt(args, "--answer-delay", "0")) / 1000.0)
             with socket.create_server(("127.0.0.1", int(answer_on))) as srv:
                 conn, _ = srv.accept()
                 conn.sendall(("\n".join(lines) + "\n").encode())
