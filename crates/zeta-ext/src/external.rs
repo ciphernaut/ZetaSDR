@@ -1075,6 +1075,10 @@ async fn wait_closed(rx: &mut Option<oneshot::Receiver<()>>) {
     if let Some(r) = rx
         && r.await.is_err()
     {
+        // The failed feed's end left the receiver answered: it must not be
+        // asked again, for a second poll of it is a panic. Asking nothing of
+        // it — dropping it here — keeps the arm's each-fresh poll a wait.
+        *rx = None;
         std::future::pending::<()>().await;
     } else if rx.is_none() {
         std::future::pending::<()>().await;

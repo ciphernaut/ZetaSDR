@@ -25,6 +25,9 @@ and a mode that picks what it does:
   eof        reads its stdin to the end and sleeps `--finish-ms` past it, then
              prints one last line ("late") and writes its picture: the shape of
              a program without an ask, whose work outlives its input's grace
+  close0     closes its stdin before its first line and runs as the default mode
+             does: a program that stops reading what it has while it goes on
+             running, so a write to its input fails while the run feeds it
   twice      takes a second signal past a first as none should come: writes a
              half-written picture and exits 0 at once, the shape of what a
              re-sent ask makes of a finisher
@@ -105,6 +108,11 @@ def main(argv):
             signal.signal(sig, signal.SIG_IGN)
         else:
             signal.signal(sig, finish)
+    if mode == "close0":
+        # Closed before its first line, so it is already shut by the time the
+        # run reads that line: its next write to the input fails while it goes
+        # on running.
+        os.close(0)
     if mode == "child":
         if not out:
             print("fake_finish: child needs --out", file=sys.stderr)

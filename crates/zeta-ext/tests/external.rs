@@ -6128,6 +6128,50 @@ mod finish {
             store.list()
         );
     }
+
+    /// A program may close its input while it goes on running — a muxer done with
+    /// its stdin — and the feed's next write into the closed pipe fails. Such a run
+    /// never learns of a close behind a blocked write, whose notice the failed feed
+    /// drops unsend: the wait on it holds, and the run's own ends — a stop among
+    /// them — carry it. Asking the answer the notice's receiver already gave is a
+    /// panic, not a wait.
+    #[tokio::test]
+    async fn a_program_closing_its_input_while_it_runs_is_still_asked_to_finish() {
+        let rows = [row_with_args(
+            &["--out", "$out_dir", "--finish-ms", "300", "close0"],
+            json!({"signal": "term", "grace_ms": 20000}),
+        )];
+        let dir = tempfile::tempdir().unwrap();
+        let store = arf_store(dir.path());
+        let stage = ExternalDecodeStage::new(Arc::new(registry(&rows)))
+            .with_run_dir(dir.path().join("run"));
+        let mut r = start_finish(stage, "fake_finish", store.clone());
+        // The pid line comes after the close, so the pipes to the program are
+        // already broken by the time the run feeds it: the feed's write of the
+        // one frame fails, and its notice of the close is never sent.
+        next_event(&mut r.rx_out, 10).await.expect("the pid line");
+        send(&r.tx, 1, 480, 48_000);
+        // A poll past the failed write before the stop: the run's ask waits on
+        // the input's own end, and the poll that asks it nothing must not ask
+        // again of the end the failed feed left behind.
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        // The program runs on past the failed write, so only the run's own ends
+        // can carry it: stopped, it is asked to finish, takes its 300 ms, and
+        // its group ends within the stop's bound.
+        r.cancel.cancel();
+        let t = std::time::Instant::now();
+        let out = result_within(r.handle, 30).await;
+        assert!(matches!(out, Err(StageError::Cancelled)), "the run: {out:?}");
+        assert!(
+            t.elapsed() >= Duration::from_millis(300),
+            "the run ended at {:?}, before the program finished asked",
+            t.elapsed()
+        );
+        until("the picture is stored", || {
+            store.list().iter().any(|rec| rec.file == "a/done.png")
+        })
+        .await;
+    }
 }
 
 /// A program row's status, polled over HTTP while it runs (see `decoder.status`): the
