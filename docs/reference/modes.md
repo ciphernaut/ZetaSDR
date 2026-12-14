@@ -115,7 +115,7 @@ DSC (digital selective calling). Bandwidth: 25 kHz. The mode row has no decoder 
 
 Digital selective calling, the maritime distress and calling protocol of ITU-R M.493. It is decoded by iNTERCEPT's decoder through the intercept-rx handler. The row has no decoder of its own, so only a handler runs it.
 
-One job reads one channel: start it on the channel's centre with a band of 25 kHz. The demodulator in the handler's entry turns the channel to audio for the decoder. The frequency picks the mode: VHF here, MF and HF on their channels.
+One job reads one channel: start it on the channel's centre with a band of 25 kHz. The demodulator in the handler's entry turns the channel to audio for the decoder. The row covers VHF channel 70 only; MF and HF channels are not covered.
 
 Each event is a call whose check bits passed. It has the format (`format_text`, `INDIVIDUAL`, `ALL_SHIPS`, `DISTRESS`, ...) and the category (`category`). It carries the caller's MMSI (`source_mmsi`) and, on a selective call, the called station's (`dest_mmsi`). A distress alert has the nature of distress (`nature_text`) and the time it was sent (`time_utc` in UTC). Its position goes on the map, its telecommands under `extra`, and `eos_text` names the end-of-sequence symbol.
 

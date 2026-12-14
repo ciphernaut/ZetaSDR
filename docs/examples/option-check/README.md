@@ -36,7 +36,15 @@ mode row carries one option, `mark`, and its events name the value its start gav
 
    ```bash
    zeta job start --kind option_check --source tone \
-     --center-hz 100000000 --bandwidth-hz 12500 --option mark=b --then-tail 3,5000
+     --center-hz 100000000 --bandwidth-hz 12500 --option mark=b
+   ```
+
+5. Read the events back from the node. `zeta stream list` names the source's feed, the
+   `event` stream whose `source` is `tone`; `zeta stream tail` collects its next frames
+   (`--then-tail` is not supported with `--node`):
+
+   ```bash
+   zeta stream tail --stream <the feed's ID> --max-frames 3 --timeout-ms 5000
    ```
 
 On a host where `PATH` cannot be changed, name the program with the override variable
