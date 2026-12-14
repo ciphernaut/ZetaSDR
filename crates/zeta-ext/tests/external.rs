@@ -6183,7 +6183,10 @@ mod finish {
     /// grace beside the first. What it leaves unfinished is not taken.
     #[tokio::test]
     async fn a_stopped_run_past_its_asks_deadline_is_killed_at_once() {
-        let rows = [finish_row(json!({"signal": "term", "grace_ms": 2000}), 2500)];
+        let rows = [finish_row(
+            json!({"signal": "term", "grace_ms": 2000}),
+            2500,
+        )];
         let dir = tempfile::tempdir().unwrap();
         let store = arf_store(dir.path());
         let stage = ExternalDecodeStage::new(Arc::new(registry(&rows)))
@@ -6250,7 +6253,10 @@ mod finish {
         r.cancel.cancel();
         let t = std::time::Instant::now();
         let out = result_within(r.handle, 30).await;
-        assert!(matches!(out, Err(StageError::Cancelled)), "the run: {out:?}");
+        assert!(
+            matches!(out, Err(StageError::Cancelled)),
+            "the run: {out:?}"
+        );
         assert!(
             t.elapsed() >= Duration::from_millis(300),
             "the run ended at {:?}, before the program finished asked",
@@ -6281,7 +6287,10 @@ mod finish {
         tokio::time::sleep(Duration::from_millis(200)).await;
         r.cancel.cancel();
         let out = result_within(r.handle, 10).await;
-        assert!(matches!(out, Err(StageError::Cancelled)), "the run: {out:?}");
+        assert!(
+            matches!(out, Err(StageError::Cancelled)),
+            "the run: {out:?}"
+        );
         assert!(
             r.context.lock().unwrap()["input"]["skipped_frames"].is_null(),
             "a run without an ask counted its own ending's unread: {:?}",
