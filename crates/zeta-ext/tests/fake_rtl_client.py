@@ -9,13 +9,18 @@ is one request — and `--alternate A B N` alternates set-rate between `A` and
 given (the bridge serves one client, so the attempt is refused), sleeps 600 s
 after the greeting when `--sleep-after-greet` is given (a client that has
 stopped reading), reads exactly N bytes of the IQ stream after `--read N`
-(default 0), then either closes its socket and keeps running (`--hold-open`:
-a program that stopped reading and does not exit), or sends its lines — the
-port and the process id, the greeting, then {"bytes": B, "head_hex": ...,
-"second_refused": true/false/null} — over `--answer-on PORT` (a TCP output
-row: the port is opened only there, after the IQ was read, and the program
-then waits for its IQ to close before it exits) or on stdout, and exits with
-`--exit`'s status (default 0).
+(default 0), to its EOF after `--read-to-eof`, or a slow `--read-slowly CHUNK MS`
+(a reader that only sips, so the socket stays full), then either closes its socket
+and keeps running (`--hold-open`: a program that stopped reading and does not
+exit), or sends its lines — the port and the process id, the greeting, then
+{"bytes": B, "head_hex": ..., "second_refused": true/false/null} — over
+`--answer-on PORT` (a TCP output row: the port is opened only there, after the
+IQ was read, and the program then waits for its IQ to close before it exits) or
+on stdout, and exits with `--exit`'s status (default 0), holding its command
+socket open for `--hold-after-answer` seconds first. Each command is sent
+`--pace-ms N` milliseconds after the last (default 0), and the socket is made
+with `--recv-buffer N` bytes before connecting when given (a small window, so
+the bridge's writes press back sooner).
 """
 
 import json
@@ -53,12 +58,19 @@ def main() -> int:
     say(json.dumps({"port": port, "pid": os.getpid()}))
     if "--connect-after" in args:
         time.sleep(float(opt(args, "--connect-after")))
-    with socket.create_connection(("127.0.0.1", port)) as s:
+    s = socket.socket()
+    if "--recv-buffer" in args:
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, int(opt(args, "--recv-buffer")))
+    s.connect(("127.0.0.1", port))
+    with s:
         s.settimeout(60)
         greeting = recv_exact(s, 12)
         say(json.dumps({"greeting_hex": greeting.hex()}))
+        pace = float(opt(args, "--pace-ms", "0")) / 1000.0
 
         def cmd(code, value):
+            if pace:
+                time.sleep(pace)
             s.sendall(bytes([code]) + int(value).to_bytes(4, "big"))
 
         if "--retune" in args:
@@ -85,7 +97,26 @@ def main() -> int:
                 refused = True
         if "--sleep-after-greet" in args:
             time.sleep(600)
-        data = recv_exact(s, int(opt(args, "--read", "0")))
+        if "--read-slowly" in args:
+            # A reader that only sips: CHUNK bytes every MS milliseconds, discarding
+            # them, until the bridge closes. The socket fills and stays full between
+            # sips, so the bridge's writes press back the way a slow program's do.
+            i = args.index("--read-slowly")
+            chunk, wait = int(args[i + 1]), float(args[i + 2]) / 1000.0
+            data = b""
+            while True:
+                time.sleep(wait)
+                if not s.recv(chunk):
+                    break
+        elif "--read-to-eof" in args:
+            data = b""
+            while True:
+                chunk = s.recv(65536)
+                if not chunk:
+                    break
+                data += chunk
+        else:
+            data = recv_exact(s, int(opt(args, "--read", "0")))
         peek = int(opt(args, "--peek", "0"))
         say(
             json.dumps(
@@ -113,6 +144,10 @@ def main() -> int:
             # A well-behaved program ends when its input does: await the IQ's close.
             while s.recv(4096):
                 pass
+            # A child whose input has already closed keeps its command socket open
+            # while the node takes its last lines, as a program that ends after its
+            # report does, then exits.
+            time.sleep(float(opt(args, "--hold-after-answer", "0")))
             return int(opt(args, "--exit", "0"))
     return int(opt(args, "--exit", "0"))
 

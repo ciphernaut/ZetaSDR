@@ -96,14 +96,15 @@ impl TransportReader {
             aligned: true,
             ..State::default()
         };
-        let mut socket = match connect_until(port, std::future::pending(), CONNECT_TIMEOUT).await {
-            Ok(s) => Some(s),
-            Err(_) => {
-                self.notes
-                    .set("transport", "handler did not open its transport port");
-                None
-            }
-        };
+        let mut socket =
+            match connect_until(port, std::future::pending(), Some(CONNECT_TIMEOUT)).await {
+                Ok(s) => Some(s),
+                Err(_) => {
+                    self.notes
+                        .set("transport", "handler did not open its transport port");
+                    None
+                }
+            };
         let mut noted: Option<String> = None;
         let mut retry = RECONNECT_FIRST;
         let reconnect = tokio::time::sleep(retry);

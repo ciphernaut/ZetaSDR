@@ -601,7 +601,7 @@ pub async fn run_row(
             return Err(fail(format!("unresolved option token {t}")));
         }
     }
-    let mut child = proc::spawn(
+    let mut child = match proc::spawn(
         program,
         &args,
         env,
@@ -609,10 +609,23 @@ pub async fn run_row(
             stdin: block.input.via == InputVia::Stdin,
             stdout: block.output.via == OutputVia::Stdout || packets_via == Some(OutputVia::Stdout),
         },
-    )
-    .map_err(|e| fail(format!("cannot run {name}: {e}")))?;
+    ) {
+        Ok(c) => c,
+        Err(e) => {
+            // A setup error after the bridge's listener is bound: end its session
+            // (and await its reader, if the client already connected) before the
+            // stage returns, so no note follows it.
+            if let Some(s) = &rtl {
+                s.end().await;
+            }
+            return Err(fail(format!("cannot run {name}: {e}")));
+        }
+    };
     let Some(stderr) = child.child.stderr.take() else {
         proc::reap(&mut child, id).await;
+        if let Some(s) = &rtl {
+            s.end().await;
+        }
         return Err(fail("stdio pipes missing".into()));
     };
     let tail = proc::Tail::default();
@@ -669,6 +682,11 @@ pub async fn run_row(
         InputVia::Fifo | InputVia::RtlTcp => (Some(AbortOnDrop(tokio::spawn(feed.run()))), None),
         InputVia::Stdin => (None, Some(feed)),
     };
+    // The session owns the accept that waits in the feed: a run dropped mid-flight
+    // aborts it with the session, so no accept outlives the run.
+    if let (Some(s), Some(e)) = (&rtl, &early) {
+        s.own_feed(e.0.abort_handle());
+    }
 
     // The run's artefact sweep is started before its output is connected, so that
     // every end of the run — one cancelled while connecting among them — ends it,
@@ -713,18 +731,36 @@ pub async fn run_row(
             // its reason), then the client's disconnect (the run ends as a
             // program exit does), then the connect itself, and only then the
             // output's own deadline — the IQ deadline plus the output's window.
-            // An IQ failure always wins over the output error.
+            // An IQ failure always wins over the output error, including one that
+            // landed before the output connect subscribed.
             let reader: Box<dyn AsyncBufRead + Unpin + Send> = if let Some(session) = rtl.as_ref() {
-                let mut iq = session.iq_watched();
-                let window = (session.iq_deadline() + CONNECT_TIMEOUT)
-                    .saturating_duration_since(Instant::now());
-                let gone = session.gone();
-                tokio::select! {
-                    _ = iq.changed() => {
-                        let reason = iq
-                            .borrow()
-                            .clone()
-                            .unwrap_or_else(|| "its IQ input failed".to_string());
+                match rtl_tcp::output_connect(session, connect(port, &mut child.child, &cancel))
+                    .await
+                {
+                    rtl_tcp::OutputWait::Connected(Ok(s)) => Box::new(BufReader::new(s)),
+                    rtl_tcp::OutputWait::Connected(Err(cancelled)) => {
+                        stop_input(&mut early, &rtl).await;
+                        proc::reap(&mut child, id).await;
+                        if let Some(sweep) = &sweep {
+                            sweep.end(child_success(&mut child), cancelled).await;
+                        }
+                        if cancelled {
+                            return Err(StageError::Cancelled);
+                        }
+                        // The child is gone: let the copier finish its last lines.
+                        let _ = tokio::time::timeout(Duration::from_millis(500), stderr_task).await;
+                        return Err(fail(format!(
+                            "{name} did not open its {} port: {}",
+                            parser_name(block.output.parser),
+                            proc::tail_text(&tail)
+                        )));
+                    }
+                    // The client is gone and the child has not opened its output
+                    // port: the run ends as a program exit does (its pump gives
+                    // the child its exit grace then kills it), an empty output
+                    // standing in for the port the child never opens.
+                    rtl_tcp::OutputWait::ClientGone => Box::new(BufReader::new(tokio::io::empty())),
+                    rtl_tcp::OutputWait::IqFailed(reason) => {
                         stop_input(&mut early, &rtl).await;
                         proc::reap(&mut child, id).await;
                         if let Some(sweep) = &sweep {
@@ -732,40 +768,23 @@ pub async fn run_row(
                         }
                         return Err(fail(reason));
                     }
-                    // The client is gone and the child has not opened its output
-                    // port: the run ends as a program exit does (its pump gives
-                    // the child its exit grace then kills it), an empty output
-                    // standing in for the port the child never opens.
-                    _ = gone.cancelled() => {
-                        Box::new(BufReader::new(tokio::io::empty()))
-                    }
-                    r = connect(port, &mut child.child, &cancel, window) => match r {
-                        Ok(s) => Box::new(BufReader::new(s)),
-                        Err(cancelled) => {
-                            stop_input(&mut early, &rtl).await;
-                            proc::reap(&mut child, id).await;
-                            if let Some(sweep) = &sweep {
-                                sweep.end(child_success(&mut child), cancelled).await;
-                            }
-                            if cancelled {
-                                return Err(StageError::Cancelled);
-                            }
-                            // The child is gone: let the copier finish its last lines.
-                            let _ = tokio::time::timeout(
-                                Duration::from_millis(500),
-                                stderr_task,
-                            )
-                            .await;
-                            return Err(fail(format!(
-                                "{name} did not open its {} port: {}",
-                                parser_name(block.output.parser),
-                                proc::tail_text(&tail)
-                            )));
+                    rtl_tcp::OutputWait::TimedOut => {
+                        stop_input(&mut early, &rtl).await;
+                        proc::reap(&mut child, id).await;
+                        if let Some(sweep) = &sweep {
+                            sweep.end(child_success(&mut child), false).await;
                         }
-                    },
+                        // The child is gone: let the copier finish its last lines.
+                        let _ = tokio::time::timeout(Duration::from_millis(500), stderr_task).await;
+                        return Err(fail(format!(
+                            "{name} did not open its {} port: {}",
+                            parser_name(block.output.parser),
+                            proc::tail_text(&tail)
+                        )));
+                    }
                 }
             } else {
-                match connect(port, &mut child.child, &cancel, CONNECT_TIMEOUT).await {
+                match connect_for(port, &mut child.child, &cancel, CONNECT_TIMEOUT).await {
                     Ok(s) => Box::new(BufReader::new(s)),
                     Err(cancelled) => {
                         stop_input(&mut early, &rtl).await;
@@ -801,6 +820,7 @@ pub async fn run_row(
                 OutputVia::Stdout => match child.child.stdout.take() {
                     Some(s) => PacketSource::Stdout(Box::new(s)),
                     None => {
+                        stop_input(&mut early, &rtl).await;
                         proc::reap(&mut child, id).await;
                         if let Some(sweep) = &sweep {
                             sweep.end(child_success(&mut child), false).await;
@@ -1470,7 +1490,7 @@ impl PacketReader {
         let mut r: Box<dyn AsyncRead + Unpin + Send> = match source {
             PacketSource::Stdout(s) => s,
             PacketSource::Tcp(port) => {
-                match connect_until(port, std::future::pending(), CONNECT_TIMEOUT).await {
+                match connect_until(port, std::future::pending(), Some(CONNECT_TIMEOUT)).await {
                     Ok(s) => Box::new(s),
                     Err(_) => {
                         let why = format!("{} did not open its packet port", self.name);
@@ -1831,14 +1851,14 @@ fn below_ephemeral(max: u16) -> Option<(u16, u16)> {
     Some((1024, max.min(low.saturating_sub(1))))
 }
 
-/// Connect to the child's output port, retrying every [`CONNECT_RETRY`] for
-/// [`CONNECT_TIMEOUT`]. `Err(true)` when cancelled, `Err(false)` when the time ran out
-/// or the child exited.
+/// Connect to the child's output port, retrying every [`CONNECT_RETRY`] until it
+/// answers or the run ends. `Err(true)` when cancelled, `Err(false)` when the child
+/// exited. The caller owns the deadline: the rtl_tcp rows select it beside the IQ
+/// outcome and the client's disconnect.
 async fn connect(
     port: u16,
     child: &mut Child,
     cancel: &CancellationToken,
-    window: Duration,
 ) -> Result<TcpStream, bool> {
     let ended = async {
         tokio::select! {
@@ -1847,18 +1867,32 @@ async fn connect(
             _ = child.wait() => false,
         }
     };
-    connect_until(port, ended, window).await
+    connect_until(port, ended, None).await
 }
 
-/// Connect to loopback `port`, retrying every [`CONNECT_RETRY`] for `window` or until
-/// `ended` answers. `Err` of what `ended` answered, `Err(false)` when the time ran out.
+/// [`connect`] bound to `window`: `Err(false)` when the time ran out too.
+async fn connect_for(
+    port: u16,
+    child: &mut Child,
+    cancel: &CancellationToken,
+    window: Duration,
+) -> Result<TcpStream, bool> {
+    match tokio::time::timeout(window, connect(port, child, cancel)).await {
+        Ok(r) => r,
+        Err(_) => Err(false),
+    }
+}
+
+/// Connect to loopback `port`, retrying every [`CONNECT_RETRY`] until `ended` answers
+/// (or, with `window`, for that long). `Err` of what `ended` answered, `Err(false)`
+/// when the time ran out.
 async fn connect_until(
     port: u16,
     ended: impl std::future::Future<Output = bool>,
-    window: Duration,
+    window: Option<Duration>,
 ) -> Result<TcpStream, bool> {
     tokio::pin!(ended);
-    let deadline = Instant::now() + window;
+    let deadline = window.map(|w| Instant::now() + w);
     loop {
         tokio::select! {
             biased;
@@ -1869,7 +1903,7 @@ async fn connect_until(
                 }
             }
         }
-        if Instant::now() >= deadline {
+        if deadline.is_some_and(|d| Instant::now() >= d) {
             return Err(false);
         }
         tokio::select! {

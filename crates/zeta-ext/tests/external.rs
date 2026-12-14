@@ -12,7 +12,7 @@ use tokio::sync::broadcast;
 use tokio_util::sync::CancellationToken;
 use zeta_core::artefacts::ArtefactStore;
 use zeta_core::bursts::BurstPolicy;
-use zeta_core::modes::{ModeRegistry, ModeState, SampleFormat, template};
+use zeta_core::modes::{ModeRegistry, ModeState, template};
 use zeta_core::ops::AudioPolicy;
 use zeta_core::port::{IqBlock, Tuning};
 use zeta_core::stage::{Stage, StageContext, StageError, StageRegistry};
@@ -21,7 +21,6 @@ use zeta_core::types::{Hz, JobId, Provenance, SourceId, Span, StreamId, StreamKi
 use zeta_dsp::synth;
 use zeta_ext::ExternalDecodeStage;
 use zeta_ext::ModesHandle;
-use zeta_ext::external::Converter;
 
 fn fake(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -996,7 +995,8 @@ async fn rtl_tcp_serves_the_bands_iq_and_ignores_the_clients_commands() {
     assert_eq!(v["second_refused"], true, "{v}");
     // The IQ after its requests, far past the first 4800 bytes, is still the
     // resampled 48 kHz ramp: a bypassed resample would serve another stream.
-    assert_eq!(v["peek_hex"], resampled_head(7200, 4800), "{v}");
+    // Bytes 4800..4816 of the served stream, a fixed slice of the resampled ramp.
+    assert_eq!(v["peek_hex"], "c1c1c3c3c5c5c7c7c9c9cccccccccfcf", "{v}");
     drop(r.tx);
     assert!(matches!(result_within(r.handle, 10).await, Ok(())));
     let cx = r.context.lock().unwrap().clone();
@@ -1011,22 +1011,6 @@ async fn rtl_tcp_serves_the_bands_iq_and_ignores_the_clients_commands() {
         }),
         "{cx}"
     );
-}
-
-/// The ramp the bridge serves, resampled the way the feed resamples it: `frames`
-/// frames of `ramp(480)` at 96 kHz through the row's own converter, their `cu8`
-/// bytes concatenated. The head at `peek` is what the row's client reads there.
-fn resampled_head(frames: usize, peek: usize) -> String {
-    let mut conv = Converter::new(96_000, 48_000, SampleFormat::Cu8).unwrap();
-    let mut all = Vec::new();
-    let iq = ramp(480);
-    for _ in 0..frames {
-        all.extend_from_slice(&conv.convert(&iq));
-    }
-    all[peek..peek + 16]
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
 }
 
 /// A request that names what is already delivered (the client's own frequency, the
@@ -1283,37 +1267,83 @@ async fn rtl_tcp_a_stop_before_the_client_connects_ends_the_run_and_closes_the_p
     );
 }
 
-/// A stop while the client is connected and has stopped reading (it sleeps after the
-/// greeting) ends the run within the stop bound: the input it lost under the
-/// back-pressure is counted, and the port is closed. All of it in one timed
-/// assertion with no extra allowance for the port check.
+/// A stop while the client is connected and only sips at its IQ (it reads a little
+/// after the greeting) ends the run within the stop bound. Frames go only after the
+/// greeting, in paced batches: the client's small receive window fills, the bridge's
+/// writes then press back, and the skips the input loses under that back-pressure rise
+/// across two samples taken after the greeting. The port is closed inside the same
+/// timed assertion.
 #[tokio::test]
 async fn rtl_tcp_a_stop_while_the_client_sleeps_ends_the_run_and_closes_the_port() {
     let reg = registry(&[rtl_row(
         "fake_rtl_zz",
-        &["--port", "$iq_port", "--sleep-after-greet"],
+        &[
+            "--port",
+            "$iq_port",
+            "--read-slowly",
+            "65536",
+            "50",
+            "--recv-buffer",
+            "4096",
+        ],
     )]);
     let stage = ExternalDecodeStage::new(Arc::new(reg));
     let mut r = start(stage, "fake_rtl_zz");
-    send_ramp(&r.tx, 5000, 480, 48_000);
+    // One frame carries the greeting; the fake reads only the greeting, then sips.
+    send_ramp(&r.tx, 1, 480, 48_000);
     let v = next_event(&mut r.rx_out, 10).await.expect("the port line");
     let port = v["port"].as_u64().unwrap() as u16;
     next_event(&mut r.rx_out, 10)
         .await
         .expect("the greeting line: the client is connected and greeted");
-    // The client sleeps: the feed's write to it presses back-pressure, and the
-    // input the run loses under it is counted.
+    let skipped = || r.context.lock().unwrap()["input"]["skipped_frames"].as_u64();
+    assert_eq!(
+        skipped(),
+        None,
+        "nothing is lost before the greeting: no burst overflows the queue",
+    );
+    // Frames only now, in paced batches: the feed writes them to the client until its
+    // socket is full, and only then does the input drop behind the back-pressure.
+    let iq = ramp(4800);
+    let send_batch = |r: &Running| {
+        for _ in 0..16 {
+            r.tx.send(iq_frame(&iq, 48_000)).unwrap();
+        }
+    };
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    while skipped().is_none_or(|n| n == 0) {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the socket never filled: {:?}",
+            r.context.lock().unwrap()
+        );
+        send_batch(&r);
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let first = skipped().unwrap();
+    // A second sample after the greeting: the count rises while the client sips on.
+    while skipped().unwrap_or(0) <= first {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the skips did not rise past {first}: {:?}",
+            r.context.lock().unwrap()
+        );
+        send_batch(&r);
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let second = skipped().unwrap();
+    assert!(
+        second > first,
+        "skips rise across the samples: {first} -> {second}"
+    );
     let at = tokio::time::Instant::now();
     r.cancel.cancel();
     let ended = result_within(r.handle, 5).await;
-    let cx = r.context.lock().unwrap().clone();
-    let skipped = cx["input"]["skipped_frames"].as_u64().unwrap_or(0);
     assert!(
         matches!(ended, Err(StageError::Cancelled))
-            && skipped > 0
             && std::net::TcpStream::connect(("127.0.0.1", port)).is_err()
             && at.elapsed() < Duration::from_secs(5),
-        "cancelled: {ended:?}, skipped: {skipped}, at {:?}",
+        "cancelled: {ended:?}, skipped: {second}, at {:?}",
         at.elapsed(),
     );
 }
@@ -1378,24 +1408,71 @@ async fn rtl_tcp_a_forced_abort_of_the_stage_leaves_no_reader_or_socket() {
     held.read_exact(&mut greeting).await.unwrap();
     assert_eq!(greeting, greeting_bytes(), "the greeting");
     r.handle.abort();
-    let _ = r.handle.await;
-    // Whatever the abort left buffered is drained, then its EOF read: no reader or
-    // socket survives the abort.
+    // The forced abort is the stage's own cancellation, not a completed run.
+    let joined = r.handle.await.expect_err("the join reports the abort");
+    assert!(
+        joined.is_cancelled(),
+        "the join reports cancellation: {joined}"
+    );
+    // Whatever the abort left buffered is drained, then its EOF read cleanly: the
+    // session's Drop aborted the reader and the accept, and closed the socket, so
+    // the held client reads `Ok(0)` and no error.
     let mut buf = [0u8; 4096];
-    until("the held client reads its EOF", || {
+    let eof = tokio::time::timeout(Duration::from_secs(5), async {
         loop {
-            match held.try_read(&mut buf) {
-                Ok(0) => return true,
+            match held.read(&mut buf).await {
+                Ok(0) => return,
                 Ok(_) => {}
-                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => return false,
-                Err(_) => return true,
+                Err(e) => panic!("the held client's read errored: {e}"),
             }
         }
     })
     .await;
+    assert!(eof.is_ok(), "the held client reads its EOF");
     assert!(
         std::net::TcpStream::connect(("127.0.0.1", port)).is_err(),
         "the port is closed",
+    );
+}
+
+/// A child that reads its IQ to EOF and only then opens its TCP output port sends its
+/// final report: the run's own end of input is not the client going, so the output is
+/// not replaced by an empty reader and the last line is published before the run ends
+/// normally.
+#[tokio::test]
+async fn rtl_tcp_a_child_that_reads_its_iq_to_eof_then_opens_its_output_sends_its_report() {
+    let mut rr = rtl_row(
+        "fake_rtl_report",
+        &[
+            "--port",
+            "$iq_port",
+            "--read-to-eof",
+            "--answer-on",
+            "$port",
+            "--hold-after-answer",
+            "1",
+        ],
+    );
+    rr["decoder"]["output"] = json!({"via": "tcp", "port": "$port", "parser": "json_lines"});
+    let reg = registry(&[rr]);
+    let stage = ExternalDecodeStage::new(Arc::new(reg));
+    let mut r = start(stage, "fake_rtl_report");
+    send_ramp(&r.tx, 5, 480, 48_000);
+    drop(r.tx);
+    // The port and the greeting arrive only on the TCP output, opened after the child
+    // has read the IQ to its EOF; the report follows them.
+    let port = next_event(&mut r.rx_out, 10).await.expect("the port line");
+    next_event(&mut r.rx_out, 10)
+        .await
+        .expect("the greeting line");
+    let v = next_event(&mut r.rx_out, 10)
+        .await
+        .expect("the final report line, after the IQ's EOF");
+    assert_eq!(v["port"], port["port"], "{v}");
+    assert_eq!(v["bytes"], 4800, "{v}");
+    assert!(
+        matches!(result_within(r.handle, 10).await, Ok(())),
+        "the run ends normally",
     );
 }
 
@@ -1421,9 +1498,23 @@ async fn rtl_tcp_a_child_that_closes_its_iq_before_its_tcp_output_ends_the_run()
     assert!(at.elapsed() < Duration::from_secs(7), "the stop bound");
 }
 
-/// A rapid A/B/A of set-rate commands, then a stop: the state the run persisted is
-/// the last one — A, not the B an intermediate write could have left — and nothing
-/// is written after the stage returns.
+/// The rtl_tcp notes in a run's history, in order.
+fn rtl_notes(notes: &Arc<Mutex<Vec<Value>>>) -> Vec<Value> {
+    notes
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|n| {
+            let v = &n["external"]["rtl_tcp"];
+            (!v.is_null()).then(|| v.clone())
+        })
+        .collect()
+}
+
+/// A paced A/B/A of set-rate commands, then a stop: the notes come from the one
+/// reader, in order, each at most a second apart; the last note is the last value,
+/// A, not the B an out-of-order note could have left, and nothing is noted after
+/// the stage returns on its normal stop.
 #[tokio::test]
 async fn rtl_tcp_a_rapid_aba_then_a_stop_persists_the_last_and_writes_nothing_after() {
     let reg = registry(&[rtl_row(
@@ -1437,6 +1528,8 @@ async fn rtl_tcp_a_rapid_aba_then_a_stop_persists_the_last_and_writes_nothing_af
             "49",
             "--end-rate",
             "2400000",
+            "--pace-ms",
+            "20",
             "--read",
             "960",
             "--hold-open",
@@ -1454,11 +1547,60 @@ async fn rtl_tcp_a_rapid_aba_then_a_stop_persists_the_last_and_writes_nothing_af
         Err(StageError::Cancelled)
     ));
     let cx = r.context.lock().unwrap().clone();
+    let last = &cx["external"]["rtl_tcp"];
     assert_eq!(
-        cx["external"]["rtl_tcp"]["requested_hz"], 2_400_000,
-        "the persisted state is the last: {cx}",
+        last["requested_hz"], 2_400_000,
+        "the last note is the last value: {cx}",
     );
+    // The full history: one reader's notes, each a whole record with the one
+    // ignored kind, and the last one is exactly the context's state.
+    let history = rtl_notes(&r.notes);
+    assert!(!history.is_empty(), "{cx}");
+    assert_eq!(
+        history.last().unwrap(),
+        last,
+        "the last note is the context"
+    );
+    assert_eq!(
+        history[0],
+        json!({
+            "leased_hz": 0,
+            "delivered_hz": 48000,
+            "requested_hz": null,
+            "requested_center_hz": null,
+            "ignored": [],
+        }),
+        "the bridge's rates before the first command: {history:?}"
+    );
+    for v in &history[1..] {
+        assert_eq!(
+            v,
+            &json!({
+                "leased_hz": 0,
+                "delivered_hz": 48000,
+                "requested_hz": v["requested_hz"],
+                "requested_center_hz": null,
+                "ignored": ["rate"],
+            }),
+            "a whole record: {v}"
+        );
+        assert!(
+            matches!(v["requested_hz"].as_u64(), Some(2_400_000 | 2_500_000)),
+            "a value the client sent: {v}"
+        );
+    }
+    assert!(
+        history.len() <= 6,
+        "{} notes for 100 commands, one per second at most: {history:?}",
+        history.len()
+    );
+    let noted = r.notes.lock().unwrap().len();
     tokio::time::sleep(Duration::from_millis(700)).await;
+    assert_eq!(
+        r.notes.lock().unwrap().len(),
+        noted,
+        "no note after the stage returns",
+    );
     assert_eq!(
         *r.context.lock().unwrap(),
         cx,
