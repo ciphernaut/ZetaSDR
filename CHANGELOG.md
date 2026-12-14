@@ -26,9 +26,9 @@
 - A program's line that names a file being written under its `<name>.part` name (the
   handler README's in-progress contract) is published as it stands: no `artefact` field,
   no error, and in print order. Before, such a line was held for the settle time and the
-  grace, then published ahead of nothing with an `artefact_error` naming a file that was
-  still being written. Only a line whose file is neither stored nor being written at its
-  deadline carries the missing-file error.
+  grace, then published with an `artefact_error` naming a file that was still being
+  written. Only a line whose file is neither stored nor being written at its deadline
+  carries the missing-file error.
 - An artefact line's `file` can be the full path of the file the program wrote, inside the
   run's output directory. The node reads it as the name under that directory, so the line is
   held and joined to the stored file. A path outside the directory, or one with a `..` part, is
