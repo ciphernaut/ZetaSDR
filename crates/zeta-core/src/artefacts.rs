@@ -168,10 +168,13 @@ impl ArtefactStore {
         }
         let mut kept = Vec::new();
         for mut r in read {
-            let Some(path) = stored_path(&dir, &r.id, &r.file) else {
-                continue;
-            };
-            r.path = path;
+            match stored_path(&dir, &r.id, &r.file) {
+                Ok(path) => r.path = path,
+                Err(e) => {
+                    eprintln!("zeta: artefacts: {e}");
+                    continue;
+                }
+            }
             if r.path.is_file() {
                 kept.push(r);
             }
@@ -190,13 +193,17 @@ impl ArtefactStore {
     /// unreadable index reads as empty. `add`, `delete` and `expire` change nothing.
     pub fn open_read_only(state_dir: &Path, policy: BurstPolicy) -> Arc<Self> {
         let dir = state_dir.join(ARTEFACTS_DIR);
-        let index = read_index(&dir)
-            .into_iter()
-            .filter_map(|mut r| {
-                r.path = stored_path(&dir, &r.id, &r.file)?;
-                Some(r)
-            })
-            .collect();
+        let mut index = Vec::new();
+        for mut r in read_index(&dir) {
+            match stored_path(&dir, &r.id, &r.file) {
+                Ok(path) => r.path = path,
+                Err(e) => {
+                    eprintln!("zeta: artefacts: {e}");
+                    continue;
+                }
+            }
+            index.push(r);
+        }
         Arc::new(Self {
             dir,
             policy,
@@ -245,8 +252,7 @@ impl ArtefactStore {
             return Err(ArtefactError::Budget(bytes, self.policy.keep_bytes));
         }
         let id = ulid::Ulid::generate().to_string();
-        let stored = stored_path(&self.dir, &id, &new.file)
-            .ok_or_else(|| ArtefactError::File(new.file.clone()))?;
+        let stored = stored_path(&self.dir, &id, &new.file)?;
         let bytes = move_in(path, &stored).map_err(|e| ArtefactError::Io(e.to_string()))?;
         let record = ArtefactRecord {
             id: id.clone(),
@@ -409,16 +415,23 @@ fn is_ulid(id: &str) -> bool {
 }
 
 /// The stored file of the record `id` with the label `file`:
-/// `<dir>/<id>.<extension of file>`, or `None` when that names no file of the
+/// `<dir>/<id>.<extension of file>`, or the reason that names no file of the
 /// store's own — a record whose id is not a ULID, or whose label's extension
 /// the store does not keep, names nothing the store may open, delete or serve.
 /// The one place a path is built from a record, so no path leaves the directory.
-fn stored_path(dir: &Path, id: &str, file: &str) -> Option<PathBuf> {
-    let e = ext(file);
-    if !is_ulid(id) || !matches!(e.as_str(), "png" | "jpg" | "jpeg" | "json" | "cbor") {
-        return None;
+fn stored_path(dir: &Path, id: &str, file: &str) -> Result<PathBuf, ArtefactError> {
+    if !is_ulid(id) {
+        return Err(ArtefactError::File(format!(
+            "record {id}: its id is not a ULID"
+        )));
     }
-    Some(dir.join(format!("{id}.{e}")))
+    let e = ext(file);
+    if !matches!(e.as_str(), "png" | "jpg" | "jpeg" | "json" | "cbor") {
+        return Err(ArtefactError::File(format!(
+            "record {id}: .{e} is not a stored extension"
+        )));
+    }
+    Ok(dir.join(format!("{id}.{e}")))
 }
 
 /// The trash name of a stored file: the same directory, hidden (a leading
@@ -929,13 +942,15 @@ mod tests {
         let (held, path) = scratch("x.png", 10);
         let good = s.add(new("picture.png"), &path).unwrap();
         drop((s, held));
-        // Two files a record's id or extension could reach: one beside the store
-        // (`../secret.png` from inside it), one in it under an id no ULID is.
+        // Two files a record's id or extension could reach: one beside the
+        // store (`../secret.png` from inside it), one in it under an id no
+        // record has. Both records are skipped, each its own failing check:
+        // the first's id is not a ULID, the second's label ends `.txt`.
         std::fs::write(state.path().join("secret.png"), b"first secret").unwrap();
         let bad_id = state
             .path()
             .join(ARTEFACTS_DIR)
-            .join("01NOPE0NOPE0NOPE0NOPE0NOPE0.txt");
+            .join("01BADAB1E0000000000000000.txt");
         std::fs::write(&bad_id, b"second secret").unwrap();
         let index = state.path().join(ARTEFACTS_DIR).join(INDEX_FILE);
         let mut v =
@@ -953,7 +968,7 @@ mod tests {
             "access": null,
         }));
         v.as_array_mut().unwrap().push(serde_json::json!({
-            "id": "01NOPE0NOPE0NOPE0NOPE0NOPE0",
+            "id": "01BADAB1E0000000000000000",
             "job": "j",
             "mode": null,
             "handler": null,
