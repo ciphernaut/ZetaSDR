@@ -5367,7 +5367,8 @@ mod status {
 
     /// A program row `id` running `fake_status`, its `decoder.status` block polling
     /// `fields` (its event fields `events`) every 500 ms, asking the fake for `order`'s
-    /// bodies (each request takes the next, the last repeating).
+    /// bodies (each request takes the next, the last repeating). Its ports come from
+    /// `1024` up to [`ROW_PORT_MAX`], the row's `port_max`.
     fn status_row(
         id: &str,
         order: &[&str],
@@ -5390,6 +5391,7 @@ mod status {
             summary,
             schema,
         );
+        r["decoder"]["port_max"] = json!(ROW_PORT_MAX);
         r["decoder"]["status"] = json!({
             "via": "http",
             "port": "$status_port",
@@ -5400,6 +5402,10 @@ mod status {
         });
         r
     }
+
+    /// The `port_max` every status row names: its run picks the ports it hands out
+    /// from `1024` up to this, below the ephemeral range.
+    const ROW_PORT_MAX: u16 = 2048;
 
     /// The status fields the two Meteor pipelines need (decision 23): the list form
     /// reads one field from whichever module the pipeline reports it under.
@@ -6032,5 +6038,48 @@ mod status {
         let cx = r.context.lock().unwrap()["external"]["status"].clone();
         assert!(cx.get("failed").is_none(), "a noted failure: {cx}");
         assert_eq!(cx["lock"], false, "{cx}");
+    }
+
+    /// The port the run hands the program for `$status_port` comes from `1024` up
+    /// to the row's `port_max`: the run never names a port the row's own bound
+    /// excludes.
+    #[tokio::test]
+    async fn the_port_stays_within_the_row_s_port_max() {
+        let path = std::env::temp_dir().join("zeta-ext-status-port.txt");
+        let _ = std::fs::remove_file(&path);
+        let mut row = status_row(
+            "fake_status",
+            &["no-lock"],
+            meteor_fields(),
+            json!(["lock"]),
+            meteor_schema(),
+            "{lock}",
+        );
+        row["decoder"]["args"]
+            .as_array_mut()
+            .unwrap()
+            .extend(["--port-file".into(), path.to_str().unwrap().into()]);
+        let rows = [row];
+        let r = start_status(&rows);
+        send(&r.tx, 1, 480, 48_000);
+        until("the first poll is answered", || {
+            status_context(&r)["lock"] == json!(false)
+        })
+        .await;
+        r.cancel.cancel();
+        let port: u16 = std::fs::read_to_string(&path)
+            .expect("the port was written")
+            .trim()
+            .parse()
+            .expect("a port");
+        let _ = std::fs::remove_file(&path);
+        assert!(
+            (1024..=ROW_PORT_MAX).contains(&port),
+            "{port} is not in 1024..={ROW_PORT_MAX}"
+        );
+        assert!(matches!(
+            result_within(r.handle, 10).await,
+            Err(StageError::Cancelled)
+        ));
     }
 }

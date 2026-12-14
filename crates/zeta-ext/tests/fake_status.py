@@ -21,7 +21,8 @@ Beside the bodies, these say what the server does instead:
   nobind      never binds (the program's own port may have been taken)
 
 `GET` is served only at `/api`, the path every row's `decoder.status` block
-polls: any other is answered 404.
+polls: any other is answered 404. `--port-file` names a file the bound port is
+written to, where a test reads it.
 
 The bodies are SatDump 1.2.2's own answers from the Task 27 trial, copied under
 `data/status/`. Standard library only; run under `python3 -I`.
@@ -52,7 +53,7 @@ PATH = "/api"
 
 
 def parse(argv):
-    bind, order = ("127.0.0.1", 0), []
+    bind, order, portfile = ("127.0.0.1", 0), [], None
     i = 0
     while i < len(argv):
         a = argv[i]
@@ -66,9 +67,15 @@ def parse(argv):
             # run then reads it past the program's exit.
             i += 2
             continue
+        if a == "--port-file":
+            # The port the row's placeholder was replaced with, written where
+            # the test reads it.
+            portfile = argv[i + 1]
+            i += 2
+            continue
         order.append(a)
         i += 1
-    return bind, order
+    return bind, order, portfile
 
 
 class State:
@@ -84,7 +91,7 @@ class State:
             return self.order[i]
 
 
-def serve(bind, order):
+def serve(bind, order, portfile):
     state = State(order)
     mode = order[-1] if order else "no-lock"
 
@@ -97,6 +104,10 @@ def serve(bind, order):
     listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     listener.bind(bind)
     listener.listen(16)
+    if portfile:
+        # The port handed to the program, noted where the test reads it.
+        with open(portfile, "w") as h:
+            h.write(str(listener.getsockname()[1]))
     import http.server
 
     class Handler(http.server.BaseHTTPRequestHandler):
@@ -189,7 +200,7 @@ def serve(bind, order):
 
 
 def main(argv):
-    bind, order = parse(argv)
+    bind, order, portfile = parse(argv)
     if "nobind" in order:
         # Binds nothing: the node's poll meets a refused connection.
         threading.Event().wait()
@@ -197,7 +208,7 @@ def main(argv):
     # A program reads its input to the end, then finishes: the feed closing is its
     # exit, the status server going with it.
     threading.Thread(target=finish, daemon=True).start()
-    serve(bind, order)
+    serve(bind, order, portfile)
     return 0
 
 
