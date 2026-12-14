@@ -50,7 +50,7 @@ pub struct BurstPolicy {
     /// The artefact store's own byte budget ([`crate::artefacts`]), reached only
     /// through [`crate::artefacts::artefact_policy`]: the burst store's fields above
     /// never read it.
-    #[serde(default)]
+    #[serde(default = "default_artefacts_keep_bytes")]
     pub artefacts_keep_bytes: u64,
     /// Whether the artefact store expires at open, set by the artefact flag alone
     /// (`--artefacts-keep-bytes`): each store's open-time expiry is switched on only
@@ -164,6 +164,12 @@ impl CaptureRecord {
 
 fn yes() -> bool {
     true
+}
+
+/// The artefact store's byte budget ([`crate::artefacts::ARTEFACTS_KEEP_BYTES`])
+/// when a policy's JSON leaves it out: the field's own default, not zero.
+fn default_artefacts_keep_bytes() -> u64 {
+    crate::artefacts::ARTEFACTS_KEEP_BYTES
 }
 
 fn empty_array() -> Value {
@@ -1324,6 +1330,25 @@ fn now_ns() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A policy deserialised from a partial JSON takes the artefact store's real
+    /// budget (1 GiB), not the field's zero default: a config naming one burst
+    /// field must not empty the artefact store at its next open.
+    #[test]
+    fn a_partial_policy_deserialises_the_artefact_budget() {
+        let p: BurstPolicy = serde_json::from_str("{\"keep_bytes\": 32768}").unwrap();
+        assert_eq!(p.keep_bytes, 32768);
+        assert_eq!(
+            p.artefacts_keep_bytes,
+            crate::artefacts::ARTEFACTS_KEEP_BYTES
+        );
+        let p: BurstPolicy = serde_json::from_str("{}").unwrap();
+        assert_eq!(
+            p.artefacts_keep_bytes,
+            crate::artefacts::ARTEFACTS_KEEP_BYTES
+        );
+        assert_eq!(p, BurstPolicy::default());
+    }
 
     thread_local! {
         /// Run on this thread once a capture's files are written (a slow write).
