@@ -112,6 +112,25 @@ mod sys {
             }
         }
     }
+
+    /// ESRCH: the group has no member left. The number is the same on every Unix.
+    const ESRCH: i32 = 3;
+
+    /// Whether any process is left in group `pgrp`: `killpg(pgrp, 0)` probes (the
+    /// null signal asks only after the group). A group that has members but is not
+    /// ours (`EPERM`) still counts as having them.
+    pub(super) fn group_alive(pgrp: u32) -> bool {
+        if let Ok(g) = i32::try_from(pgrp)
+            && g > 1
+        {
+            // SAFETY: killpg takes two integers and touches no memory of ours.
+            let gone = unsafe { killpg(g, 0) } == -1
+                && std::io::Error::last_os_error().raw_os_error() == Some(ESRCH);
+            !gone
+        } else {
+            true
+        }
+    }
 }
 
 impl Group {
@@ -132,6 +151,23 @@ impl Group {
             sys::signal(g, sig);
         }
     }
+
+    /// Whether no process of the group is left, as `killpg(2)` probing says: a
+    /// group whose id was never read answers with the only answer it has. When the
+    /// group is gone the id is dropped too, so the later kills and the drop signal
+    /// nothing — a group left otherwise (a leader reaped while its straggler ran,
+    /// say) can have its id given to another run's program, and a kill sent to it
+    /// then would reach the wrong one.
+    pub fn gone(&mut self) -> bool {
+        #[cfg(unix)]
+        if let Some(g) = self.0
+            && sys::group_alive(g)
+        {
+            return false;
+        }
+        self.0 = None;
+        true
+    }
 }
 
 impl Drop for Group {
@@ -143,6 +179,28 @@ impl Drop for Group {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A group is gone once its process is dead and reaped, and gone drops the id:
+    /// a freed group id can be another run's, so nothing may be sent to it.
+    #[test]
+    #[cfg(unix)]
+    fn a_dead_group_is_gone_and_no_longer_signalled() {
+        use std::os::unix::process::CommandExt;
+        let mut child = std::process::Command::new("sleep")
+            .arg("30")
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let mut group = Group(Some(child.id()));
+        assert!(!group.gone(), "the group of a running program");
+        child.kill().unwrap();
+        let _ = child.wait().unwrap();
+        assert!(group.gone(), "the group of a dead one");
+        assert_eq!(group.0, None, "the id is dropped");
+        // The later kills signal nothing.
+        group.kill();
+        group.signal(Signal::Term);
+    }
 
     /// Only the listed names, the `ZETA_PLUGIN_ENV_` ones renamed, and
     /// `PYTHONUNBUFFERED`: never a credential.

@@ -99,6 +99,11 @@ impl<T> Drop for AbortOnDrop<T> {
 /// Kill the child's group and the child if it is still running, and wait for it, at
 /// most [`REAP`]. `name` prefixes the complaint when it is not reaped.
 pub async fn reap(p: &mut Proc, name: &str) {
+    // The group id is only sent to while the group itself is there: probing first
+    // drops the id of a group already gone (a leader long reaped among them), so
+    // the kills below and the drop reach nothing — an id freed can be another
+    // run's, and a kill sent to it then would reach the wrong one.
+    p.group.gone();
     p.group.kill();
     let _ = p.child.start_kill();
     if tokio::time::timeout(REAP, p.child.wait()).await.is_err() {

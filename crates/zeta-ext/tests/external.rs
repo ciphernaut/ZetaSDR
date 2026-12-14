@@ -5630,6 +5630,46 @@ mod finish {
         );
     }
 
+    /// A program that finishes just past its grace — inside the second the old
+    /// path took from the deadline to its kill — is killed at its deadline,
+    /// before its picture is written, not after it: a program given up on is
+    /// gone by its grace, not by the reaping a second later.
+    #[tokio::test]
+    async fn a_program_finishing_just_past_its_grace_is_killed_at_it() {
+        let rows = [finish_row(json!({"signal": "term", "grace_ms": 2000}), 2600)];
+        let dir = tempfile::tempdir().unwrap();
+        let store = arf_store(dir.path());
+        let stage = ExternalDecodeStage::new(Arc::new(registry(&rows)))
+            .with_run_dir(dir.path().join("run"));
+        let mut r = start_finish(stage, "fake_finish", store.clone());
+        send(&r.tx, 1, 480, 48_000);
+        let ev = next_event(&mut r.rx_out, 10).await.expect("the pid line");
+        let pid = ev["n"].as_u64().expect("the pid");
+        drop(r.tx);
+        let t = std::time::Instant::now();
+        assert!(matches!(result_within(r.handle, 10).await, Ok(())), "the run");
+        assert!(
+            t.elapsed() >= Duration::from_secs(2),
+            "the run ended at {:?}, before the program's grace",
+            t.elapsed()
+        );
+        until("the program is gone", || !alive(pid)).await;
+        assert!(
+            t.elapsed() < Duration::from_millis(2400),
+            "the run ended at {:?}, past the deadline's kill",
+            t.elapsed()
+        );
+        assert_eq!(
+            r.context.lock().unwrap()["external"]["finish"],
+            "killed after 2 s",
+            "the job's context"
+        );
+        assert!(
+            store.list().is_empty(),
+            "stored the picture of a program killed at its grace"
+        );
+    }
+
     /// The same with a program that ignores its ask altogether: the run ends within
     /// the stop bound, and no process of the group is left.
     #[tokio::test]

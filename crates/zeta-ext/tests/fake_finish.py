@@ -6,6 +6,8 @@ never reads stdin, runs until it is signalled, and finishes then. Takes
   --out DIR         its run's output directory (`$out_dir`), where it writes its
                     picture `a/done.png` once it has finished
   --finish-ms N     how long its finishing takes, once signalled
+  --child-ms N      how long the child of `--mode child` takes to finish, once
+                    signalled (the parent's `--finish-ms` by default)
 
 and a mode that picks what it does:
 
@@ -13,7 +15,10 @@ and a mode that picks what it does:
              exits 0
   ignore     both signals ignored: only a kill ends it
   child      the same, beside a child of its own (holding the output directory
-             open) that writes `a/child.png` on the signal and exits 0
+             open) that writes `a/child.png` on the signal after `--child-ms`
+             and exits 0
+  busy       keeps a line a second on stdout while it finishes, so its output
+             is still being published when its grace runs out
 
 Its pid, and its child's, is each one line on stdout, as a program row's parser
 takes (`{"text": "pid", "n": <pid>}`).
@@ -28,8 +33,9 @@ import time
 
 CHILD = """
 import json, os, signal, sys, time
-out = sys.argv[1]
-def finish(signum, frame):
+out, ms = sys.argv[1], float(sys.argv[2]) / 1000.0
+def finish(_signum, _frame):
+    time.sleep(ms)
     path = os.path.join(out, "a", "child.png")
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "wb") as h:
@@ -44,7 +50,7 @@ while True:
 
 
 def main(argv):
-    out, ms, mode = None, 20000, None
+    out, ms, mode, child_ms = None, 20000, None, None
     i = 0
     while i < len(argv):
         a = argv[i]
@@ -52,18 +58,16 @@ def main(argv):
             out = argv[i + 1]
         elif a == "--finish-ms":
             ms = int(argv[i + 1])
+        elif a == "--child-ms":
+            child_ms = int(argv[i + 1])
         else:
             mode = a
         i += 2
 
-    def finish(signum, frame):
-        time.sleep(ms / 1000.0)
-        if out:
-            path = os.path.join(out, "a", "done.png")
-            os.makedirs(os.path.dirname(path), exist_ok=True)
-            with open(path, "wb") as h:
-                h.write(b"d" * 64)
-        sys.exit(0)
+    state = {"asked": False, "child_ms": child_ms if child_ms is not None else ms}
+
+    def finish(signum, _frame):
+        state["asked"] = True
 
     for sig in (signal.SIGTERM, signal.SIGINT):
         if mode == "ignore":
@@ -74,10 +78,26 @@ def main(argv):
         if not out:
             print("fake_finish: child needs --out", file=sys.stderr)
             return 2
-        subprocess.Popen([sys.executable, "-c", CHILD, out])
+        subprocess.Popen([sys.executable, "-c", CHILD, out, str(state["child_ms"])])
     print(json.dumps({"text": "pid", "n": os.getpid()}), flush=True)
+    end = None
     while True:
-        time.sleep(60)
+        if state["asked"]:
+            if end is None:
+                end = time.time() + ms / 1000.0
+            if time.time() >= end:
+                break
+        if mode == "busy":
+            print(json.dumps({"text": "busy", "n": 1}), flush=True)
+            time.sleep(0.05)
+        else:
+            time.sleep(0.1)
+    if out:
+        path = os.path.join(out, "a", "done.png")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "wb") as h:
+            h.write(b"d" * 64)
+    sys.exit(0)
 
 
 if __name__ == "__main__":

@@ -1149,6 +1149,16 @@ async fn pump(
             }
             _ = sleep_until(exit_deadline), if exit_deadline.is_some() => {
                 let grace = finish_grace.unwrap_or(EXIT_GRACE);
+                // Kill the group at once, before the complaint and the drain: a
+                // program given up on dies by its deadline, not merely by the
+                // reaping a second later — a program still finishing past it (its
+                // files half-written, its exit any moment) is killed before either,
+                // so its unfinished files stay unwritten and its later exit 0 is
+                // reaped as what it is, a kill. The probe first finds an empty
+                // group (a leader reaped while a straggler ran) and drops its id,
+                // so the kill signals nothing then.
+                child.group.gone();
+                child.group.kill();
                 eprintln!(
                     "[{}] {name} still running {} s after its input closed; killing it",
                     publisher.row.id.0,
