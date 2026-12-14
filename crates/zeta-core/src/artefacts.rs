@@ -136,7 +136,7 @@ impl ArtefactStore {
         let kept = read
             .into_iter()
             .filter_map(|mut r| {
-                r.path = dir.join(format!("{}.{}", r.id, ext(&r.file)));
+                r.path = stored_path(&dir, &r.id, &r.file)?;
                 r.path.is_file().then_some(r)
             })
             .collect();
@@ -163,9 +163,9 @@ impl ArtefactStore {
         };
         let index = index
             .into_iter()
-            .map(|mut r| {
-                r.path = dir.join(format!("{}.{}", r.id, ext(&r.file)));
-                r
+            .filter_map(|mut r| {
+                r.path = stored_path(&dir, &r.id, &r.file)?;
+                Some(r)
             })
             .collect();
         Arc::new(Self {
@@ -216,7 +216,8 @@ impl ArtefactStore {
             return Err(ArtefactError::Budget(bytes, self.policy.keep_bytes));
         }
         let id = ulid::Ulid::generate().to_string();
-        let stored = self.dir.join(format!("{id}.{}", ext(&new.file)));
+        let stored = stored_path(&self.dir, &id, &new.file)
+            .ok_or_else(|| ArtefactError::File(new.file.clone()))?;
         let bytes = move_in(path, &stored).map_err(|e| ArtefactError::Io(e.to_string()))?;
         let record = ArtefactRecord {
             id: id.clone(),
@@ -332,6 +333,40 @@ fn ext(file: &str) -> String {
         .next()
         .and_then(|name| name.rsplit_once('.'))
         .map_or_else(String::new, |(_, e)| e.to_string())
+}
+
+/// A ULID: 26 Crockford base32 characters (the digits and the letters minus `I`,
+/// `L`, `O` and `U`). The store names what it keeps by one, so an index written
+/// by hand cannot name a file outside the store's directory through a record's
+/// id.
+fn is_ulid(id: &str) -> bool {
+    id.len() == 26
+        && id.bytes().all(|b| {
+            matches!(
+                b,
+                b'0'..=b'9'
+                    | b'A'..=b'H'
+                    | b'J'
+                    | b'K'
+                    | b'M'
+                    | b'N'
+                    | b'P'..=b'T'
+                    | b'V'..=b'Z'
+            )
+        })
+}
+
+/// The stored file of the record `id` with the label `file`:
+/// `<dir>/<id>.<extension of file>`, or `None` when that names no file of the
+/// store's own — a record whose id is not a ULID, or whose label's extension
+/// the store does not keep, names nothing the store may open, delete or serve.
+/// The one place a path is built from a record, so no path leaves the directory.
+fn stored_path(dir: &Path, id: &str, file: &str) -> Option<PathBuf> {
+    let e = ext(file);
+    if !is_ulid(id) || !matches!(e.as_str(), "png" | "jpg" | "jpeg" | "json" | "cbor") {
+        return None;
+    }
+    Some(dir.join(format!("{id}.{e}")))
 }
 
 /// Check `file` as the program's label for what it wrote, and give its media type:
@@ -813,6 +848,61 @@ mod tests {
         let s = store(state.path(), ARTEFACTS_KEEP_BYTES);
         let left: Vec<String> = s.list().into_iter().map(|r| r.id).collect();
         assert_eq!(left, [ids[0].clone()]);
+    }
+
+    /// A hand-written index cannot name a file outside the store's directory: a
+    /// record whose id is not a ULID (26 Crockford base32 characters), or whose
+    /// label's extension the store does not keep, names no file of the store's own
+    /// and is skipped at open, the good record kept.
+    #[test]
+    fn a_hand_written_index_naming_a_file_outside_the_store_is_skipped() {
+        let state = tempfile::tempdir().unwrap();
+        let s = store(state.path(), ARTEFACTS_KEEP_BYTES);
+        let (held, path) = scratch("x.png", 10);
+        let good = s.add(new("picture.png"), &path).unwrap();
+        drop((s, held));
+        // Two files a record's id or extension could reach: one beside the store
+        // (`../secret.png` from inside it), one in it under an id no ULID is.
+        std::fs::write(state.path().join("secret.png"), b"first secret").unwrap();
+        let bad_id = state
+            .path()
+            .join(ARTEFACTS_DIR)
+            .join("01NOPE0NOPE0NOPE0NOPE0NOPE0.txt");
+        std::fs::write(&bad_id, b"second secret").unwrap();
+        let index = state.path().join(ARTEFACTS_DIR).join(INDEX_FILE);
+        let mut v =
+            serde_json::from_slice::<serde_json::Value>(&std::fs::read(&index).unwrap()).unwrap();
+        v.as_array_mut().unwrap().push(serde_json::json!({
+            "id": "../secret",
+            "job": "j",
+            "mode": null,
+            "handler": null,
+            "center_hz": 0,
+            "file": "picture.png",
+            "media_type": "image/png",
+            "time_ns": 1,
+            "bytes": 12,
+            "access": null,
+        }));
+        v.as_array_mut().unwrap().push(serde_json::json!({
+            "id": "01NOPE0NOPE0NOPE0NOPE0NOPE0",
+            "job": "j",
+            "mode": null,
+            "handler": null,
+            "center_hz": 0,
+            "file": "picture.txt",
+            "media_type": "text/plain",
+            "time_ns": 1,
+            "bytes": 13,
+            "access": null,
+        }));
+        std::fs::write(&index, serde_json::to_vec(&v).unwrap()).unwrap();
+        let s = store(state.path(), ARTEFACTS_KEEP_BYTES);
+        assert_eq!(
+            s.list(),
+            vec![good],
+            "a hand-written record naming a file outside the store is skipped"
+        );
     }
 
     /// A pattern is a path of one to four parts, each a glob over one name.

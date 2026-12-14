@@ -625,6 +625,46 @@ async fn artefacts_are_served_with_the_bearer_and_404_without_a_record() {
     ts.stop().await;
 }
 
+/// A stored `.png` replaced by a symlink to a file outside the store is not
+/// served: the open follows no symlink, so the link's target is not read.
+#[tokio::test]
+async fn a_symlinked_artefact_is_not_served() {
+    use zeta_core::artefacts::NewArtefact;
+    use zeta_core::types::{Hz, JobId};
+    let dir = tempfile::tempdir().unwrap();
+    let png = dir.path().join("picture.png");
+    std::fs::write(&png, [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a]).unwrap();
+    let ts = spawn(dir.path()).await;
+    let rec = ts
+        .node
+        .artefacts()
+        .add(
+            NewArtefact {
+                job: JobId("j".into()),
+                mode: Some("arf_decode".into()),
+                handler: Some("handler".into()),
+                center_hz: Hz(144_800_000),
+                file: "picture.png".into(),
+                access: None,
+            },
+            &png,
+        )
+        .unwrap();
+    // The stored file, replaced by a symlink to a file outside the store.
+    let outside = dir.path().join("outside-secret.txt");
+    std::fs::write(&outside, "the op log is not ours to serve").unwrap();
+    std::fs::remove_file(&rec.path).unwrap();
+    std::os::unix::fs::symlink(&outside, &rec.path).unwrap();
+    let resp = get(&ts, &format!("/artefacts/{}.png", rec.id)).await;
+    assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+    let body = resp.text().await.unwrap();
+    assert!(
+        !body.contains("op"),
+        "the link's target is not read: {body}"
+    );
+    ts.stop().await;
+}
+
 /// The UNIX epoch in nanoseconds now (a fresh record's `time_ns`).
 fn now_ns() -> u128 {
     std::time::SystemTime::now()
@@ -640,7 +680,8 @@ async fn a_restricted_artefact_is_not_served() {
     let dir = tempfile::tempdir().unwrap();
     let store = dir.path().join("state").join("artefacts");
     std::fs::create_dir_all(&store).unwrap();
-    let id = "01RESTRICTED0000000000000000";
+    // A ULID (26 Crockford base32 characters: no `I`, `L`, `O` or `U`).
+    let id = "01ARRESTED0000000000000000";
     std::fs::write(store.join(format!("{id}.png")), b"secret").unwrap();
     std::fs::write(
         store.join("index.json"),

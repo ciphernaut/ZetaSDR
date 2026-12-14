@@ -1,5 +1,7 @@
 //! `GET /artefacts/{file}`: a stored artefact, for a remote caller.
 
+use std::os::unix::fs::OpenOptionsExt;
+
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::http::header::CONTENT_TYPE;
@@ -43,8 +45,25 @@ pub(crate) async fn file(State(st): State<Shared>, Path(file): Path<String>) -> 
     if ext != own {
         return not_found();
     }
-    match tokio::fs::read(&rec.path).await {
+    match open_own(&rec.path) {
         Ok(bytes) => ([(CONTENT_TYPE, rec.media_type)], bytes).into_response(),
         Err(_) => not_found(),
     }
+}
+
+/// The bytes of the record's own file, and no other: the open never follows a
+/// symlink, so a stored file replaced by one is not served, whatever outside
+/// file it points at.
+fn open_own(path: &std::path::Path) -> std::io::Result<Vec<u8>> {
+    let bytes = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(path)
+        .and_then(|mut f| {
+            use std::io::Read;
+            let mut bytes = Vec::new();
+            f.read_to_end(&mut bytes)?;
+            Ok(bytes)
+        })?;
+    Ok(bytes)
 }
