@@ -150,7 +150,8 @@ pub struct ArtefactStore {
 
 impl ArtefactStore {
     /// Open (making it if missing) `state_dir/artefacts`, reading `index.json`. A
-    /// record whose file is gone is dropped; nothing is expired here.
+    /// record whose file is gone is dropped; a store file no record names (a crash
+    /// between the move in and the index write) is removed; nothing is expired here.
     pub fn open(state_dir: &Path, policy: BurstPolicy) -> std::io::Result<Arc<Self>> {
         let dir = state_dir.join(ARTEFACTS_DIR);
         std::fs::create_dir_all(&dir)?;
@@ -187,6 +188,28 @@ impl ArtefactStore {
             if r.path.is_file() {
                 kept.push(r);
             }
+        }
+        // The file of a move in whose index write never came — the crash between
+        // them — is no record's: it is removed now, or it would be kept, expired
+        // and listed by nothing. Only the store's own naming is touched.
+        let named: std::collections::HashSet<&str> = kept
+            .iter()
+            .filter_map(|r| r.path.file_name().and_then(|n| n.to_str()))
+            .collect();
+        let mut orphans = 0;
+        for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else { continue };
+            if stored_id(name).is_some()
+                && !named.contains(name)
+                && entry.file_type().is_ok_and(|k| k.is_file())
+                && std::fs::remove_file(entry.path()).is_ok()
+            {
+                orphans += 1;
+            }
+        }
+        if orphans > 0 {
+            eprintln!("zeta: artefacts: {orphans} file(s) no record names; removed");
         }
         Ok(Arc::new(Self {
             dir,
@@ -457,6 +480,13 @@ fn trash_path(path: &Path) -> PathBuf {
 fn trash_id(name: &str) -> Option<&str> {
     let rest = name.strip_prefix('.')?.strip_suffix(".deleting")?;
     Some(rest.split_once('.').map_or(rest, |(id, _)| id))
+}
+
+/// The id a stored file's name (`<ulid>.<ext>`) holds, or `None` when the name
+/// is not one the store writes: a ULID and an extension the store keeps.
+fn stored_id(name: &str) -> Option<&str> {
+    let (id, e) = name.split_once('.')?;
+    (is_ulid(id) && matches!(e, "png" | "jpg" | "jpeg" | "json" | "cbor")).then_some(id)
 }
 
 /// Check `file` as the program's label for what it wrote, and give its media type:
@@ -917,8 +947,7 @@ mod tests {
         drop(held2);
     }
 
-    /// A record whose file is gone is dropped at open; a file the index does not know
-    /// is left alone.
+    /// A record whose file is gone is dropped at open.
     #[test]
     fn an_entry_whose_file_is_gone_is_dropped_at_open() {
         let state = tempfile::tempdir().unwrap();
@@ -938,6 +967,39 @@ mod tests {
         let s = store(state.path(), ARTEFACTS_KEEP_BYTES);
         let left: Vec<String> = s.list().into_iter().map(|r| r.id).collect();
         assert_eq!(left, [ids[0].clone()]);
+    }
+
+    /// A store file no record names — a crash between the move in and the index
+    /// write — is removed at the next open. Only the store's own naming is
+    /// touched: a name with another extension, a name that is not a ULID, a file
+    /// beside the store and the index stay.
+    #[test]
+    fn an_orphaned_stored_file_is_removed_at_open() {
+        let state = tempfile::tempdir().unwrap();
+        let s = store(state.path(), ARTEFACTS_KEEP_BYTES);
+        let (held, path) = scratch("x.png", 10);
+        let r = s.add(new("x.png"), &path).unwrap();
+        drop((s, held));
+        let dir = state.path().join(ARTEFACTS_DIR);
+        let orphan = dir.join("01ARZ3NDEKTSV4RRFFQ69G5FAV.png");
+        std::fs::write(&orphan, b"orphan").unwrap();
+        let not_stored_ext = dir.join("01ARZ3NDEKTSV4RRFFQ69G5FAW.txt");
+        std::fs::write(&not_stored_ext, b"text").unwrap();
+        let not_ulid = dir.join("not-a-ulid.png");
+        std::fs::write(&not_ulid, b"other").unwrap();
+        let beside = state.path().join("beside.png");
+        std::fs::write(&beside, b"beside").unwrap();
+        let s = store(state.path(), ARTEFACTS_KEEP_BYTES);
+        assert_eq!(s.list(), vec![r.clone()], "the named record is kept");
+        assert!(!orphan.exists(), "the orphan is removed");
+        assert!(not_stored_ext.exists(), "not the store's extension");
+        assert!(not_ulid.exists(), "not a ULID");
+        assert!(beside.exists(), "not in the store's directory");
+        assert_eq!(
+            s.list()[0].bytes,
+            10,
+            "the orphan's bytes are not the record's"
+        );
     }
 
     /// A hand-written index cannot name a file outside the store's directory: a
