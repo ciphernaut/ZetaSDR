@@ -5494,13 +5494,13 @@ fn the_embedded_intercept_handler_serves_dsc_and_morse() {
     mapped.sort_unstable();
     assert_eq!(mapped, ["text", "tone_hz", "wpm"]);
     assert_eq!(reg.handler_extra("morse_decode", "intercept").len(), 1);
-    // The wrapper answers `--version` with `intercept-rx 0.2.1` on stdout, exiting 0.
+    // The wrapper answers `--version` with `intercept-rx 0.2.2` on stdout, exiting 0.
     assert_eq!(
         file.handler.as_ref().unwrap().version,
         Some(zeta_core::modes::VersionProbe {
             args: vec!["--version".into()],
             pattern: "^intercept-rx (\\d+(?:\\.\\d+)*)".into(),
-            min: "0.2.1".into(),
+            min: "0.2.2".into(),
             exit: None,
         })
     );
