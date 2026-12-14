@@ -5358,3 +5358,413 @@ async fn the_shipped_intercept_entry_runs_morse() {
     // The signal-to-noise ratio it measured is named under `extra`.
     assert_eq!(v["snr_db"], 27.5, "{v}");
 }
+
+/// A program row's status, polled over HTTP while it runs (see `decoder.status`): the
+/// tests below run `fake_status`, which serves the bodies Task 27 saved from SatDump
+/// 1.2.2 in the order its arguments give, on the port zeta picks (`$status_port`).
+mod status {
+    use super::*;
+
+    /// A program row `id` running `fake_status`, its `decoder.status` block polling
+    /// `fields` (its event fields `events`) every 500 ms, asking the fake for `order`'s
+    /// bodies (each request takes the next, the last repeating).
+    fn status_row(
+        id: &str,
+        order: &[&str],
+        fields: Value,
+        events: Value,
+        schema: Value,
+        summary: &str,
+    ) -> Value {
+        let mut args = vec!["--http_server", "127.0.0.1:$status_port"];
+        args.extend(order);
+        let mut r = row(
+            id,
+            &fake("fake_status"),
+            &args,
+            "cs16",
+            48_000,
+            "stdin",
+            "stdout",
+            "json_lines",
+            summary,
+            schema,
+        );
+        r["decoder"]["status"] = json!({
+            "via": "http",
+            "port": "$status_port",
+            "path": "/api",
+            "interval_ms": 500,
+            "fields": fields,
+            "events": events
+        });
+        r
+    }
+
+    /// The status fields the two Meteor pipelines need (decision 23): the list form
+    /// reads one field from whichever module the pipeline reports it under.
+    fn meteor_fields() -> Value {
+        json!({
+            "lock": [
+                "/ccsds_conv_concat_decoder/deframer_lock",
+                "/meteor_lrpt_decoder/deframer_lock"
+            ],
+            "ber": [
+                "/ccsds_conv_concat_decoder/viterbi_ber",
+                "/meteor_lrpt_decoder/viterbi_ber"
+            ],
+            "snr_db": "/psk_demod/snr",
+            "peak_snr_db": "/psk_demod/peak_snr",
+            "freq": "/psk_demod/freq"
+        })
+    }
+
+    /// The event schema of a row polling the Meteor fields.
+    fn meteor_schema() -> Value {
+        json!({
+            "lock": {"type": "boolean"},
+            "ber": {"type": "number"},
+            "snr_db": {"type": "number"},
+            "peak_snr_db": {"type": "number"},
+            "freq": {"type": "number"}
+        })
+    }
+
+    /// `v` is `n` within a rounding step: a 17-digit decimal in a JSON body and the
+    /// same digits in the test can be one unit in the last place apart, as the two are
+    /// parsed by different readers.
+    fn assert_near(v: Option<f64>, n: f64, at: &str) {
+        let v = v.unwrap_or_else(|| panic!("not a number: {at}"));
+        assert!((v - n).abs() < 1e-9, "{v} is not {n}: {at}");
+    }
+
+    /// One run of a status row: like [`start`], with a [`Running`] whose event output
+    /// the poll's events reach.
+    fn start_status(rows: &[Value]) -> Running {
+        let stage = ExternalDecodeStage::new(Arc::new(registry(rows)));
+        let id = rows[0]["id"].as_str().unwrap().to_string();
+        start(stage, &id)
+    }
+
+    /// The job's `external.status` context, as the poll noted it.
+    fn status_context(r: &Running) -> Value {
+        r.context.lock().unwrap()["external"]["status"].clone()
+    }
+
+    /// The 72k bodies, no lock then locked: two events (`lock` false, then `lock`
+    /// true), the first value counting as a change (decision 24).
+    #[tokio::test]
+    async fn the_72k_bodies_no_lock_then_locked_make_two_events() {
+        let rows = [status_row(
+            "fake_status",
+            &["no-lock", "locked"],
+            meteor_fields(),
+            json!(["lock"]),
+            meteor_schema(),
+            "{lock}",
+        )];
+        let mut r = start_status(&rows);
+        send(&r.tx, 1, 480, 48_000);
+        let first = next_event(&mut r.rx_out, 5).await.expect("a first event");
+        assert_eq!(first["protocol"], "fake_status", "{first}");
+        assert_eq!(first["handler"], "fake_status", "{first}");
+        assert_eq!(first["lock"], false, "{first}");
+        assert_eq!(first["ber"], 0.306396484375, "{first}");
+        assert_near(first["snr_db"].as_f64(), 24.313066482543945, "{first}");
+        assert_near(first["peak_snr_db"].as_f64(), 24.72117042541504, "{first}");
+        assert_near(first["freq"].as_f64(), 0.6629500389099121, "{first}");
+        assert!(
+            first["summary"].as_str().unwrap().contains("false"),
+            "{first}"
+        );
+        let second = next_event(&mut r.rx_out, 5).await.expect("a second event");
+        assert_eq!(second["lock"], true, "{second}");
+        assert_eq!(second["ber"], 0.009765625, "{second}");
+        assert_near(second["snr_db"].as_f64(), 24.160188674926758, "{second}");
+        assert_near(second["freq"].as_f64(), -1.1670303344726563, "{second}");
+        // The steady body makes no third event.
+        assert!(
+            next_event(&mut r.rx_out, 2).await.is_none(),
+            "a steady value makes no event"
+        );
+        r.cancel.cancel();
+        let cx = status_context(&r);
+        assert!(matches!(
+            result_within(r.handle, 10).await,
+            Err(StageError::Cancelled)
+        ));
+        assert_eq!(cx["lock"], true, "{cx}");
+        assert!(cx["at"].is_u64(), "the last poll's time: {cx}");
+        assert!(cx.get("unmatched").is_none(), "a failure note: {cx}");
+    }
+
+    /// The 80k body through the same block: the second pointer is read (decision 23),
+    /// `lock` is false and `ber` the 80k value.
+    #[tokio::test]
+    async fn the_80k_body_is_read_through_the_second_pointer() {
+        let rows = [status_row(
+            "fake_status",
+            &["80k"],
+            meteor_fields(),
+            json!(["lock"]),
+            meteor_schema(),
+            "{lock}",
+        )];
+        let mut r = start_status(&rows);
+        send(&r.tx, 1, 480, 48_000);
+        let ev = next_event(&mut r.rx_out, 5).await.expect("an event");
+        assert_eq!(ev["lock"], false, "{ev}");
+        assert_eq!(ev["ber"], 0.538330078125, "{ev}");
+        assert_eq!(ev["snr_db"], 0.0, "{ev}");
+        assert_near(ev["freq"].as_f64(), 140.613525390625, "{ev}");
+        r.cancel.cancel();
+        let cx = status_context(&r);
+        assert!(matches!(
+            result_within(r.handle, 10).await,
+            Err(StageError::Cancelled)
+        ));
+        assert_eq!(cx["lock"], false, "{cx}");
+        assert!(cx.get("unmatched").is_none(), "{cx}");
+    }
+
+    /// The wrong-type body: `freq` maps to null, nothing is noted as a failure, and
+    /// `lock` reads false although the body's `viterbi_lock` is 1.
+    #[tokio::test]
+    async fn the_wrong_type_body_maps_freq_to_null() {
+        let rows = [status_row(
+            "fake_status",
+            &["wrong-type"],
+            meteor_fields(),
+            json!(["lock"]),
+            meteor_schema(),
+            "{lock}",
+        )];
+        let mut r = start_status(&rows);
+        send(&r.tx, 1, 480, 48_000);
+        let ev = next_event(&mut r.rx_out, 5).await.expect("an event");
+        assert_eq!(ev["lock"], false, "{ev}");
+        assert_eq!(ev["freq"], Value::Null, "{ev}");
+        assert_eq!(ev["ber"], 0.999755859375, "{ev}");
+        r.cancel.cancel();
+        let cx = status_context(&r);
+        assert!(matches!(
+            result_within(r.handle, 10).await,
+            Err(StageError::Cancelled)
+        ));
+        assert_eq!(cx["freq"], Value::Null, "{cx}");
+        assert!(
+            cx.get("unmatched").is_none() && cx.get("failed").is_none(),
+            "nothing is noted as a failure: {cx}"
+        );
+    }
+
+    /// The APT body through a block that maps only `unsynced_lines` and names no
+    /// event: the context shows the number, and no event is made.
+    #[tokio::test]
+    async fn the_apt_body_names_no_event() {
+        let rows = [status_row(
+            "fake_apt_status",
+            &["apt"],
+            json!({"unsynced_lines": "/noaa_apt_decoder/unsynced_lines"}),
+            json!([]),
+            json!({"unsynced_lines": {"type": "integer"}}),
+            "{unsynced_lines}",
+        )];
+        let mut r = start_status(&rows);
+        send(&r.tx, 1, 480, 48_000);
+        until("the unsynced lines are noted", || {
+            status_context(&r)["unsynced_lines"] == json!(52)
+        })
+        .await;
+        assert!(
+            next_event(&mut r.rx_out, 2).await.is_none(),
+            "no event is made"
+        );
+        r.cancel.cancel();
+        let cx = status_context(&r);
+        assert!(matches!(
+            result_within(r.handle, 10).await,
+            Err(StageError::Cancelled)
+        ));
+        assert_eq!(cx["unsynced_lines"], 52, "{cx}");
+        assert!(cx.get("unmatched").is_none(), "{cx}");
+    }
+
+    /// The APT body through the Meteor block: `external.status.unmatched` is noted
+    /// once, and polling goes on.
+    #[tokio::test]
+    async fn the_apt_body_through_the_meteor_block_is_noted_unmatched() {
+        let rows = [status_row(
+            "fake_status",
+            &["apt"],
+            meteor_fields(),
+            json!(["lock"]),
+            meteor_schema(),
+            "{lock}",
+        )];
+        let mut r = start_status(&rows);
+        send(&r.tx, 1, 480, 48_000);
+        until("the unmatched note", || {
+            status_context(&r)["unmatched"] == json!(true)
+        })
+        .await;
+        assert!(next_event(&mut r.rx_out, 1).await.is_none());
+        r.cancel.cancel();
+        assert!(matches!(
+            result_within(r.handle, 10).await,
+            Err(StageError::Cancelled)
+        ));
+    }
+
+    /// A 500 answer is noted once.
+    #[tokio::test]
+    async fn a_500_answer_is_noted_once() {
+        let rows = [status_row(
+            "fake_status",
+            &["http500"],
+            meteor_fields(),
+            json!(["lock"]),
+            meteor_schema(),
+            "{lock}",
+        )];
+        let mut r = start_status(&rows);
+        send(&r.tx, 1, 480, 48_000);
+        until("the poll's failure is noted", || {
+            status_context(&r)["failed"]["http_500"] == json!(true)
+        })
+        .await;
+        assert!(next_event(&mut r.rx_out, 1).await.is_none());
+        r.cancel.cancel();
+        assert!(matches!(
+            result_within(r.handle, 10).await,
+            Err(StageError::Cancelled)
+        ));
+        // One note, however many polls failed: only the first is the note.
+        let notes = r.notes.lock().unwrap().clone();
+        assert_eq!(
+            notes
+                .iter()
+                .filter(|n| !n["external"]["status"]["failed"]["http_500"].is_null())
+                .count(),
+            1,
+            "noted once: {notes:?}"
+        );
+    }
+
+    /// A server that never binds leaves the job running.
+    #[tokio::test]
+    async fn a_server_that_never_binds_leaves_the_job_running() {
+        let rows = [status_row(
+            "fake_status",
+            &["nobind"],
+            meteor_fields(),
+            json!(["lock"]),
+            meteor_schema(),
+            "{lock}",
+        )];
+        let r = start_status(&rows);
+        send(&r.tx, 1, 480, 48_000);
+        until("the refused poll is noted", || {
+            status_context(&r)["failed"]["refused"] == json!(true)
+        })
+        .await;
+        assert!(!r.handle.is_finished(), "the job ended by itself");
+        r.cancel.cancel();
+        assert!(matches!(
+            result_within(r.handle, 10).await,
+            Err(StageError::Cancelled)
+        ));
+    }
+
+    /// A server that accepts the connection and never answers: the poll times out in
+    /// 2 s, is noted once, the job runs on, and a stop ends within the stop bound.
+    #[tokio::test]
+    async fn a_server_that_accepts_and_never_answers_times_out() {
+        let rows = [status_row(
+            "fake_status",
+            &["hold"],
+            meteor_fields(),
+            json!(["lock"]),
+            meteor_schema(),
+            "{lock}",
+        )];
+        let r = start_status(&rows);
+        send(&r.tx, 1, 480, 48_000);
+        let started = std::time::Instant::now();
+        until("the poll timeout is noted", || {
+            status_context(&r)["failed"]["timeout"] == json!(true)
+        })
+        .await;
+        let waited = started.elapsed();
+        assert!(
+            waited >= Duration::from_secs(2),
+            "the poll gave up before its 2 s bound: {waited:?}"
+        );
+        assert!(!r.handle.is_finished(), "the job ended by itself");
+        r.cancel.cancel();
+        assert!(matches!(
+            result_within(r.handle, 10).await,
+            Err(StageError::Cancelled)
+        ));
+        // One note, however many polls timed out.
+        let notes = r.notes.lock().unwrap().clone();
+        assert_eq!(
+            notes
+                .iter()
+                .filter(|n| !n["external"]["status"]["failed"]["timeout"].is_null())
+                .count(),
+            1,
+            "noted once: {notes:?}"
+        );
+    }
+
+    /// A body that is not JSON is noted once, and the job runs on.
+    #[tokio::test]
+    async fn a_body_that_is_not_json_is_noted_once() {
+        let rows = [status_row(
+            "fake_status",
+            &["notjson"],
+            meteor_fields(),
+            json!(["lock"]),
+            meteor_schema(),
+            "{lock}",
+        )];
+        let mut r = start_status(&rows);
+        send(&r.tx, 1, 480, 48_000);
+        until("the unparsable body is noted", || {
+            status_context(&r)["failed"]["not_json"] == json!(true)
+        })
+        .await;
+        assert!(next_event(&mut r.rx_out, 1).await.is_none());
+        r.cancel.cancel();
+        assert!(matches!(
+            result_within(r.handle, 10).await,
+            Err(StageError::Cancelled)
+        ));
+    }
+
+    /// A 1 MB body is cut off and noted.
+    #[tokio::test]
+    async fn a_1mb_body_is_cut_off_and_noted() {
+        let rows = [status_row(
+            "fake_status",
+            &["big"],
+            meteor_fields(),
+            json!(["lock"]),
+            meteor_schema(),
+            "{lock}",
+        )];
+        let mut r = start_status(&rows);
+        send(&r.tx, 1, 480, 48_000);
+        until("the oversized body is noted", || {
+            status_context(&r)["failed"]["too_long"] == json!(true)
+        })
+        .await;
+        assert!(next_event(&mut r.rx_out, 1).await.is_none());
+        r.cancel.cancel();
+        assert!(matches!(
+            result_within(r.handle, 10).await,
+            Err(StageError::Cancelled)
+        ));
+    }
+}

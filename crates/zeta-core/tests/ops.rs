@@ -629,6 +629,9 @@ const OPTIONAL_MEMBERS: [(&str, &str); 24] = [
     (".$defs.ProgramArtefacts", "when"),
     (".$defs.ProgramArtefacts", "settle_ms"),
     (".$defs.ProgramArtefacts", "max_bytes"),
+    // A row's `status` block names no event field when only the job's context is
+    // polled, so `events` is left to its default.
+    (".$defs.ProgramStatus", "events"),
     (".$defs.PipelineRecord", "device"),
     (".$defs.PipelineRecord", "reason"),
     (".$defs.PipelineRecord", "output"),

@@ -1,0 +1,14 @@
+{
+    "meteor_lrpt_decoder": {
+        "deframer_lock": false,
+        "rs_avg": 0,
+        "viterbi_ber": 0.538330078125,
+        "viterbi_lock": 0
+    },
+    "psk_demod": {
+        "freq": 140.613525390625,
+        "peak_snr": 0.0,
+        "snr": 0.0
+    },
+    "timeout_left": 3
+}

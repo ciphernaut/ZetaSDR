@@ -1,0 +1,134 @@
+"""Test stand-in for a program that answers a status poll over HTTP (SatDump-shaped).
+
+Takes `--http_server host:port` (the address its row's `$status_port` was substituted
+into), binds it, and serves GET requests with the bodies its other arguments name, in
+order, each body served at the next request until the list runs out, when the last is
+served again:
+
+  no-lock     the 72k body with `deframer_lock` false (carrier, no frames)
+  locked      the 72k body with `deframer_lock` true
+  finishing   the body answered while the pictures were being written
+  wrong-type  the body with `freq` null (input read in the wrong sample format)
+  80k         the 80k body, whose parent key is `meteor_lrpt_decoder`
+  apt         the noaa_apt body, `unsynced_lines` only
+
+Beside the bodies, these say what the server does instead:
+
+  hold        accepts the connection and never answers
+  http500     answers 500
+  notjson     a body that is not JSON
+  big         a JSON object over 1 MB
+  nobind      never binds (the program's own port may have been taken)
+
+The bodies are SatDump 1.2.2's own answers from the Task 27 trial, copied under
+`data/status/`. Standard library only; run under `python3 -I`.
+"""
+
+import http.server
+import json
+import os
+import sys
+import threading
+
+DATA = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "status")
+
+BODIES = {
+    "no-lock": "satdump-1.2.2-status-lrpt-no-lock.json",
+    "locked": "satdump-1.2.2-status-lrpt-locked.json",
+    "finishing": "satdump-1.2.2-status-lrpt-finishing-after-timeout.json",
+    "wrong-type": "satdump-1.2.2-status-lrpt-wrong-format-null-freq.json",
+    "80k": "satdump-1.2.2-status-lrpt-80k-no-signal.json",
+    "apt": "satdump-1.2.2-status-noaa_apt-running.json",
+}
+
+BIG = b'{"padding": "' + b"x" * (1024 * 1024) + b'"}'
+NOTJSON = b"not json at all"
+
+
+def parse(argv):
+    bind, order = ("127.0.0.1", 0), []
+    i = 0
+    while i < len(argv):
+        a = argv[i]
+        if a == "--http_server":
+            host, _, port = argv[i + 1].rpartition(":")
+            bind = (host or "127.0.0.1", int(port))
+            i += 2
+            continue
+        order.append(a)
+        i += 1
+    return bind, order
+
+
+class State:
+    def __init__(self, order):
+        self.i = 0
+        self.lock = threading.Lock()
+        self.order = order
+
+    def next(self):
+        with self.lock:
+            i = min(self.i, len(self.order) - 1)
+            self.i += 1
+            return self.order[i]
+
+
+def serve(bind, order):
+    state = State(order)
+    mode = order[-1] if order else "no-lock"
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, *a):
+            pass
+
+        def do_GET(self):
+            m = state.next()
+            if m == "hold":
+                # Accepts the connection and never answers: the poll's own
+                # deadline is the only way out.
+                threading.Event().wait()
+                return
+            if m == "http500":
+                self.send_response(500)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            if m == "notjson":
+                self.send_response(200)
+                self.send_header("Content-Type", "text/plain")
+                self.send_header("Content-Length", str(len(NOTJSON)))
+                self.end_headers()
+                self.wfile.write(NOTJSON)
+                return
+            if m == "big":
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(BIG)))
+                self.end_headers()
+                self.wfile.write(BIG)
+                return
+            with open(os.path.join(DATA, BODIES[m]), "rb") as h:
+                body = h.read()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    http.server.ThreadingHTTPServer(bind, Handler).serve_forever()
+
+
+def main(argv):
+    bind, order = parse(argv)
+    if "nobind" in order:
+        # Binds nothing: the node's poll meets a refused connection.
+        threading.Event().wait()
+        return 0
+    serve(bind, order)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

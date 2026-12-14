@@ -178,6 +178,7 @@ impl HandlerEntry {
             files: b.files.clone(),
             options: b.options.clone(),
             artefacts: b.artefacts.clone(),
+            status: None,
             version: file.version.clone(),
             port_max: b.port_max,
         }

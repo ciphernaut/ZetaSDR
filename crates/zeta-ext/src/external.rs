@@ -86,6 +86,7 @@ use crate::proc::{self, AbortOnDrop, EXIT_GRACE, LINE_MAX, Pipes, Proc, lock};
 
 mod artefacts;
 mod rtl_tcp;
+mod status;
 mod transport;
 
 /// The stage kind.
@@ -500,6 +501,13 @@ pub async fn run_row(
     } else {
         0
     };
+    // The block's status port, picked under its `port_max` as its other ports are,
+    // beside them: the program's argument takes it as `$status_port`.
+    let status_port = match block.status.as_ref() {
+        Some(_) => alloc_port(block.port_max, &[port, packet_port, ts_port])
+            .map_err(|e| fail(format!("no free status port: {e}")))?,
+        None => 0,
+    };
     // The run's directory lives as long as the run. It holds a fifo's pipe (`input`), the
     // program's files (`files/`) and its output directory (`out/`), so none of them can
     // meet another.
@@ -572,7 +580,7 @@ pub async fn run_row(
         let body = fill(
             block,
             &f.body,
-            (port, packet_port, ts_port, iq_port),
+            (port, packet_port, ts_port, iq_port, status_port),
             (center_hz, p.bandwidth_hz),
             fifo.as_deref(),
             &paths,
@@ -588,7 +596,7 @@ pub async fn run_row(
     }
     let args = substitute(
         block,
-        (port, packet_port, ts_port, iq_port),
+        (port, packet_port, ts_port, iq_port, status_port),
         (center_hz, p.bandwidth_hz),
         fifo.as_deref(),
         &paths,
@@ -688,6 +696,30 @@ pub async fn run_row(
         s.own_feed(e.0.abort_handle());
     }
 
+    let notes = Arc::new(Notes {
+        ctx: ctx.clone(),
+        external: Mutex::new(serde_json::Map::new()),
+    });
+    // The status poll, when the block declares one: the program's own view of itself,
+    // noted in the job's context and watched for a change, ended with the run.
+    let _status_task = block.status.as_ref().map(|st| {
+        let poller = status::StatusPoller {
+            row: p.row.clone(),
+            handler: p.handler.to_string(),
+            port: status_port,
+            path: st.path.clone(),
+            every: Duration::from_millis(st.interval_ms),
+            fields: st.fields.clone(),
+            events: st.events.clone(),
+            out: out.clone(),
+            bus: bus.clone(),
+            source: ctx.source.clone(),
+            last_prov: last_prov.clone(),
+            notes: notes.clone(),
+            replay: ctx.replay.clone(),
+        };
+        AbortOnDrop(tokio::spawn(poller.run(cancel.clone())))
+    });
     // The run's artefact sweep is started before its output is connected, so that
     // every end of the run — one cancelled while connecting among them — ends it,
     // with the files its program had written by then swept into the store.
@@ -1088,7 +1120,7 @@ struct Paths {
 /// The row's args with the placeholders filled (see [`fill`]).
 fn substitute(
     block: &ProgramBlock,
-    ports: (u16, u16, u16, u16),
+    ports: (u16, u16, u16, u16, u16),
     centre: (u64, u64),
     fifo: Option<&Path>,
     paths: &Paths,
@@ -1122,7 +1154,7 @@ fn unresolved_opt(s: &str) -> Option<String> {
 fn fill(
     block: &ProgramBlock,
     text: &str,
-    (port, packet_port, ts_port, iq_port): (u16, u16, u16, u16),
+    (port, packet_port, ts_port, iq_port, status_port): (u16, u16, u16, u16, u16),
     (center_hz, bandwidth_hz): (u64, u64),
     fifo: Option<&Path>,
     paths: &Paths,
@@ -1137,6 +1169,7 @@ fn fill(
                 let value = match token {
                     "$packet_port" => packet_port.to_string(),
                     "$ts_port" => ts_port.to_string(),
+                    "$status_port" => status_port.to_string(),
                     "$width_hz" | "$bandwidth_hz" => bandwidth_hz.to_string(),
                     "$port" => port.to_string(),
                     "$iq_port" => iq_port.to_string(),

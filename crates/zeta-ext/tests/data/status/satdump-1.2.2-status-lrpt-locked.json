@@ -1,0 +1,14 @@
+{
+    "ccsds_conv_concat_decoder": {
+        "deframer_lock": true,
+        "rs_avg": 0,
+        "viterbi_ber": 0.009765625,
+        "viterbi_lock": 1
+    },
+    "psk_demod": {
+        "freq": -1.1670303344726563,
+        "peak_snr": 24.862228393554688,
+        "snr": 24.160188674926758
+    },
+    "timeout_left": 11
+}
