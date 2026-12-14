@@ -39,6 +39,33 @@ pub const DRAIN_TIMEOUT_MS: u64 = 2000;
 /// grace and its events' drain, so its decoder finishes the recording.
 pub const REPLAY_DRAIN_TIMEOUT_MS: u64 = 8000;
 
+/// The drain bound a graph's own finish asks set: the largest grace a program of the
+/// graph may be given to finish within — the `finish` block's `grace_ms` of every
+/// `external_decode` node's program (the row's own handler when the node names none) —
+/// plus the drain of what it writes past its exit ([`DRAIN_TIMEOUT_MS`]). `None` when
+/// no decoder of the graph asks. A draining job's supervisor cancels what is still
+/// running at its drain's bound, so a grace the bound fell inside would cut the ask it
+/// was given — its program killed mid-finish rather than waited out — the bound takes
+/// the larger of the two.
+fn finish_drain_ms(graph: &Graph, modes: &ModeRegistry) -> Option<u64> {
+    graph
+        .nodes
+        .iter()
+        .filter(|n| n.kind == "external_decode")
+        .filter_map(|n| {
+            let mode = n.params.get("mode")?.as_str()?;
+            let own = modes.get(mode)?.own_handler();
+            let handler = n
+                .params
+                .get("handler")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or(&own);
+            let finish = modes.program_block(mode, handler)?.finish?;
+            Some(finish.grace_ms + DRAIN_TIMEOUT_MS)
+        })
+        .max()
+}
+
 /// A draining job's stage tasks with the streams each outputs to.
 pub(super) type Drain = HashMap<tokio::task::Id, Vec<StreamId>>;
 
@@ -391,7 +418,8 @@ impl Inner {
         let drain_ms = match rec.replay {
             Some(_) => REPLAY_DRAIN_TIMEOUT_MS,
             None => DRAIN_TIMEOUT_MS,
-        };
+        }
+        .max(finish_drain_ms(&rec.graph, &modes).unwrap_or(0));
         // A replay counts what it decodes, for the note it ends with; a job attached to
         // one (a replay by its input's mark) replays nothing itself and notes nothing.
         let mut tally = (rec.replay.is_some() && !attached).then(ReplayTally::default);
