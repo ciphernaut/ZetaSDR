@@ -349,9 +349,9 @@ SSTV (slow-scan television). Bandwidth: 6 kHz. The mode row has no decoder of it
 
 Slow-scan television, the picture modes of amateur radio (ITU-R SM.2210's SSTV). It is decoded by iNTERCEPT's decoder through the intercept-rx handler. The row has no decoder of its own, so only a handler runs it.
 
-One job reads one picture. Start it on the suppressed carrier itself. The handler's entry demodulates the upper sideband, so the audio frequencies are the tones about the carrier. A signal 1500 Hz above the carrier reads as a 1500 Hz tone, from the 1100 Hz VIS bits to the 2300 Hz white. A job centred above or below the carrier shifts every tone. Past about 250 Hz the decoder finds no header.
+One job stores each picture it hears. Start it on the suppressed carrier itself. The handler's entry demodulates the upper sideband, so the audio frequencies are the tones about the carrier. A signal 1500 Hz above the carrier reads as a 1500 Hz tone, from the 1100 Hz VIS bits to the 2300 Hz white. A job centred above or below the carrier shifts every tone. Past about 250 Hz the decoder finds no header.
 
-The event names the picture's mode (`mode`, Robot 36 and its family) and its file (`file`). It gives the picture's `width`, `height` and `bytes` from the artefact store.
+The event names the picture's mode (`mode`, Robot 36 and its family) and its file (`file`). It gives the picture's `width`, `height` and `bytes` from the wrapper's line, not from the artefact store.
 
 Both SSTV rows share this protocol and this event schema, so their subjects and pictures read alike.
 
@@ -367,9 +367,9 @@ SSTV (slow-scan television) over narrowband FM. Bandwidth: 12.5 kHz. The mode ro
 
 Slow-scan television sent over narrowband FM, the 2 m form of the amateur picture modes. It is decoded by iNTERCEPT's decoder through the intercept-rx handler. The row has no decoder of its own, so only a handler runs it.
 
-One job reads one picture. Start it with the FM channel centred on the carrier, the rest frequency the picture's tones swing about. The job's band holds the swing: the 2.3 kHz deviation's Carson bandwidth, 9.2 kHz at least.
+One job stores each picture it hears. Start it with the FM channel centred on the carrier, the rest frequency the picture's tones swing about. The job's band holds the swing: the 2.3 kHz deviation's Carson bandwidth, 9.2 kHz at least.
 
-The event names the picture's mode (`mode`, Robot 36 and its family) and its file (`file`). It gives the picture's `width`, `height` and `bytes` from the artefact store.
+The event names the picture's mode (`mode`, Robot 36 and its family) and its file (`file`). It gives the picture's `width`, `height` and `bytes` from the wrapper's line, not from the artefact store.
 
 Both SSTV rows share a protocol and an event schema, so their subjects and pictures read alike.
 

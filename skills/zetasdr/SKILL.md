@@ -1669,7 +1669,7 @@ Each row has these fields:
 | `role` | `decoder`, or `demodulator` for a built-in `fm_demod`, `wfm_demod`, `am_demod` or `ssb_demod` row. A demodulator row carries no decoder, and a `width_rule`. |
 | `state`, `reason` | `state` is ready, broken or unavailable; `reason` is `null` when ready. A broken row's `reason` names the field (`<field>: <error>`); an unavailable one names the program it lacks. |
 | `missing` | On a ready row: the optional programs it runs without, each `<program>: missing (<hint>; <url>) — <what is lost>` (`voice silent` for a vocoder). `[]` when it lacks none. |
-| `outputs` | The stream kinds a job of the row emits: `event`, `audio`, `packet`. Empty for a broken row. |
+| `outputs` | The stream kinds a job of the row emits: `event`, `audio`, `packet`, `artefact`. Empty for a broken row. |
 | `handlers` | Every handler of the mode (below). |
 | `handler` | The handler the policy would pick now; `null` when none is ready. |
 | `voices` | The voices a job of the row has beside its main audio stream, each on an audio stream of its own (a DMR row's `slot1` and `slot2`). `[]` for a row with one voice. |
@@ -1677,7 +1677,7 @@ Each row has these fields:
 | `rides` | `{with, stream}` on a decoder row that can ride with a demodulator, `null` on the rest (below). |
 | `content` | `'network_traffic'` on a row that carries data-network traffic, `null` on the rest (below). |
 
-A row listing `audio` in `outputs` gets play and Transcribe on the page, and `job_attach` can attach `transcribe` to its job. A row listing `packet` publishes each frame it decodes as a packet, beside its event. That is an AX.25 frame for `aprs_decode`, and the frame's bytes for a frame row. Those are the frames a `job_attach` of `packets` captures. A graph row's outputs are its terminal stages'. A program row's are `event`, and a frame row's `event` and `packet`.
+A row listing `audio` in `outputs` gets play and Transcribe on the page, and `job_attach` can attach `transcribe` to its job. A row listing `packet` publishes each frame it decodes as a packet, beside its event. That is an AX.25 frame for `aprs_decode`, and the frame's bytes for a frame row. Those are the frames a `job_attach` of `packets` captures. A graph row's outputs are its terminal stages'. A program row's are `event`, plus `artefact` when its block keeps files, and a frame row's `event` and `packet`.
 
 `handlers` lists the row's own handler first. That is `builtin` for a graph or frame row, named `built-in`. For a program row it is its first program's file name, such as `dump1090`. A row with no decoder of its own has no own handler. Then come each handler file's handlers (`--handlers-dir`), by id. Each handler has:
 - `id`: what `job_start`'s `handler` and `handler_policy_set` take;
@@ -2581,18 +2581,18 @@ The built-in decoder rows with notes (`modes_show` has every row in full; an ope
 - `ssb_demod`: The single-sideband demodulator a choice falls back to when no decoder is proved: it turns the signal to audio and proves nothing.
 - `sstv_decode`: Slow-scan television, the picture modes of amateur radio (ITU-R SM.2210's SSTV). It is decoded by iNTERCEPT's decoder through the intercept-rx handler. The row has no decoder of its own, so only a handler runs it.
 
-  One job reads one picture. Start it on the suppressed carrier itself. The handler's entry demodulates the upper sideband, so the audio frequencies are the tones about the carrier. A signal 1500 Hz above the carrier reads as a 1500 Hz tone, from the 1100 Hz VIS bits to the 2300 Hz white. A job centred above or below the carrier shifts every tone. Past about 250 Hz the decoder finds no header.
+  One job stores each picture it hears. Start it on the suppressed carrier itself. The handler's entry demodulates the upper sideband, so the audio frequencies are the tones about the carrier. A signal 1500 Hz above the carrier reads as a 1500 Hz tone, from the 1100 Hz VIS bits to the 2300 Hz white. A job centred above or below the carrier shifts every tone. Past about 250 Hz the decoder finds no header.
 
-  The event names the picture's mode (`mode`, Robot 36 and its family) and its file (`file`). It gives the picture's `width`, `height` and `bytes` from the artefact store.
+  The event names the picture's mode (`mode`, Robot 36 and its family) and its file (`file`). It gives the picture's `width`, `height` and `bytes` from the wrapper's line, not from the artefact store.
 
   Both SSTV rows share this protocol and this event schema, so their subjects and pictures read alike.
 
   Ranges and bands: the 20 m calling frequency 14.230 MHz is listed, but the row is startable on any band. The row's band is 6 kHz, twice the entry demodulator's audio bandwidth, so both sidebands fit.
 - `sstv_fm_decode`: Slow-scan television sent over narrowband FM, the 2 m form of the amateur picture modes. It is decoded by iNTERCEPT's decoder through the intercept-rx handler. The row has no decoder of its own, so only a handler runs it.
 
-  One job reads one picture. Start it with the FM channel centred on the carrier, the rest frequency the picture's tones swing about. The job's band holds the swing: the 2.3 kHz deviation's Carson bandwidth, 9.2 kHz at least.
+  One job stores each picture it hears. Start it with the FM channel centred on the carrier, the rest frequency the picture's tones swing about. The job's band holds the swing: the 2.3 kHz deviation's Carson bandwidth, 9.2 kHz at least.
 
-  The event names the picture's mode (`mode`, Robot 36 and its family) and its file (`file`). It gives the picture's `width`, `height` and `bytes` from the artefact store.
+  The event names the picture's mode (`mode`, Robot 36 and its family) and its file (`file`). It gives the picture's `width`, `height` and `bytes` from the wrapper's line, not from the artefact store.
 
   Both SSTV rows share a protocol and an event schema, so their subjects and pictures read alike.
 
