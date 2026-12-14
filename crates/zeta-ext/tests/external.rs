@@ -5733,6 +5733,46 @@ mod status {
         );
     }
 
+    /// A 404 answer is noted: the poll asks for the path its row named, and a
+    /// program answering anything else there is a wrong turn it takes once.
+    #[tokio::test]
+    async fn a_404_answer_for_a_wrong_path_is_noted_once() {
+        let mut row = status_row(
+            "fake_status",
+            &["no-lock"],
+            meteor_fields(),
+            json!(["lock"]),
+            meteor_schema(),
+            "{lock}",
+        );
+        row["decoder"]["status"]["path"] = json!("/nope");
+        let rows = [row];
+        let mut r = start_status(&rows);
+        send(&r.tx, 1, 480, 48_000);
+        until("the poll's failure is noted", || {
+            status_context(&r)["failed"]["http_404"] == json!(true)
+        })
+        .await;
+        let cx = status_context(&r);
+        assert!(cx.get("lock").is_none(), "no body answered: {cx}");
+        assert!(next_event(&mut r.rx_out, 1).await.is_none());
+        r.cancel.cancel();
+        assert!(matches!(
+            result_within(r.handle, 10).await,
+            Err(StageError::Cancelled)
+        ));
+        // One note, however many polls were answered 404.
+        let notes = r.notes.lock().unwrap().clone();
+        assert_eq!(
+            notes
+                .iter()
+                .filter(|n| !n["external"]["status"]["failed"]["http_404"].is_null())
+                .count(),
+            1,
+            "noted once: {notes:?}"
+        );
+    }
+
     /// A poll that fails one way and then another leaves both kinds noted: a timeout
     /// followed by a 500 keeps the timeout's note beside the 500's, each noted once.
     #[tokio::test]

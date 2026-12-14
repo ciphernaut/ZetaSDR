@@ -20,6 +20,9 @@ Beside the bodies, these say what the server does instead:
   big         a JSON object over 1 MB
   nobind      never binds (the program's own port may have been taken)
 
+`GET` is served only at `/api`, the path every row's `decoder.status` block
+polls: any other is answered 404.
+
 The bodies are SatDump 1.2.2's own answers from the Task 27 trial, copied under
 `data/status/`. Standard library only; run under `python3 -I`.
 """
@@ -44,6 +47,8 @@ BODIES = {
 
 BIG = b'{"padding": "' + b"x" * (1024 * 1024) + b'"}'
 NOTJSON = b"not json at all"
+# The path every row's `decoder.status` block polls.
+PATH = "/api"
 
 
 def parse(argv):
@@ -101,6 +106,14 @@ def serve(bind, order):
             pass
 
         def do_GET(self):
+            # The poll asks for the path its row named: any other is a wrong
+            # turn, answered 404 rather than a body that would confuse the
+            # test reading it.
+            if self.path != PATH:
+                self.send_response(404)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
             m = state.next()
             if m == "hold":
                 # Accepts the connection and never answers: the poll's own
