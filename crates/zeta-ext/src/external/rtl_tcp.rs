@@ -625,6 +625,37 @@ mod tests {
         }
     }
 
+    /// The output connect's grace keeps polling the one connector it began: a
+    /// connection that becomes ready 700 ms after `gone` — across the 500 ms boundary
+    /// the old code gave the first connector — is still taken from that connector,
+    /// with its report. Time is paused, so the boundary is exact rather than a socket
+    /// scheduling race. (The old code, after 500 ms, started a second connector that
+    /// stayed pending and never polled the first again, so it returned `ClientGone`
+    /// while this connector's report waited unnoticed.)
+    #[tokio::test(start_paused = true)]
+    async fn the_grace_keeps_polling_the_connector_it_began() {
+        let session = session(Instant::now());
+        let (tx, rx) = tokio::sync::oneshot::channel::<&'static str>();
+        let connect = async move { rx.await.expect("the report's connection") };
+        let output = output_connect(&session, connect);
+        let driver = async {
+            // The first connector is polled once before the client goes.
+            tokio::task::yield_now().await;
+            session.gone.cancel();
+            // The report's connection is the one already in flight, ready 700 ms
+            // after `gone`; a replacement connector would be another, untouched
+            // future and would receive nothing.
+            tokio::time::sleep(Duration::from_millis(700)).await;
+            tx.send("the report")
+                .expect("the first connector is still polled");
+        };
+        let (outcome, ()) = tokio::join!(output, driver);
+        match outcome {
+            OutputWait::Connected(report) => assert_eq!(report, "the report"),
+            _ => panic!("the first connector's report is used"),
+        }
+    }
+
     /// With no IQ failure, a connect still pending after both deadlines ends the wait
     /// by the deadline, not before it.
     #[tokio::test]
