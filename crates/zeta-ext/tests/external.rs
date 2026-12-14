@@ -5533,6 +5533,44 @@ mod status {
         assert!(cx.get("unmatched").is_none(), "{cx}");
     }
 
+    /// A row whose fake goes on serving past the end of its input: the run ends
+    /// its input, gives the fake its exit grace, then kills it at its deadline.
+    /// The status poll stops with the kill — before the drain, the reaping and
+    /// the sweep the ending runs through — so a run that ends clean notes no
+    /// failure against the port of a program already dead.
+    #[tokio::test]
+    async fn a_program_killed_at_its_deadline_notes_no_status_failure() {
+        let mut row = status_row(
+            "fake_status",
+            &["no-lock"],
+            meteor_fields(),
+            json!(["lock"]),
+            meteor_schema(),
+            "{lock}",
+        );
+        row["decoder"]["args"] = json!([
+            "--http_server",
+            "127.0.0.1:$status_port",
+            "--ignore-eof",
+            "no-lock"
+        ]);
+        let rows = [row];
+        let mut r = start_status(&rows);
+        send(&r.tx, 1, 480, 48_000);
+        let first = next_event(&mut r.rx_out, 5).await.expect("a first event");
+        assert_eq!(first["lock"], false, "{first}");
+        drop(r.tx);
+        assert!(
+            matches!(result_within(r.handle, 30).await, Ok(())),
+            "the run ended as its runner reads it"
+        );
+        let cx = r.context.lock().unwrap()["external"]["status"].clone();
+        assert!(
+            cx.get("failed").is_none(),
+            "noted a failure of a program killed at its deadline: {cx}"
+        );
+    }
+
     /// The wrong-type body: `freq` maps to null, nothing is noted as a failure, and
     /// `lock` reads false although the body's `viterbi_lock` is 1.
     #[tokio::test]
@@ -5656,23 +5694,48 @@ mod status {
         ));
     }
 
+    /// Set in the re-run of this test whose process carries the proxy environment.
+    const PROXY_CHILD: &str = "ZETA_EXTERNAL_PROXY_CHILD";
+
     /// A proxy the environment names does not take the loopback poll: the client asks
     /// the port it was pointed at, not the proxy (`HTTP_PROXY` here names a dead one).
     #[tokio::test]
     async fn a_proxy_environment_does_not_take_the_loopback_poll() {
-        // Set in the test's own process: the poll runs there, in the node itself.
-        // `NO_PROXY` is cleared as well: naming the loopback there would exempt the
-        // poll from the proxy, and with it set the test would pass without the fix.
-        let no_proxy = (
-            std::env::var("NO_PROXY").ok(),
-            std::env::var("no_proxy").ok(),
-        );
-        unsafe {
-            std::env::set_var("HTTP_PROXY", "http://127.0.0.1:9");
-            std::env::set_var("http_proxy", "http://127.0.0.1:9");
-            std::env::remove_var("NO_PROXY");
-            std::env::remove_var("no_proxy");
+        // The proxy is put in this test's own environment by re-running it in a
+        // child process that carries it (no `set_var` in a threaded test binary).
+        // `NO_PROXY` is left out of the child: naming the loopback there would
+        // exempt the poll from the proxy, and with it set the test would pass
+        // without the fix.
+        if std::env::var_os(PROXY_CHILD).is_none() {
+            let exe = std::env::current_exe().unwrap();
+            let mut cmd = std::process::Command::new(exe);
+            cmd.args([
+                "--exact",
+                "status::a_proxy_environment_does_not_take_the_loopback_poll",
+                "--test-threads=1",
+                "--nocapture",
+            ])
+            .env(PROXY_CHILD, "1")
+            .env_remove("NO_PROXY")
+            .env_remove("no_proxy");
+            for k in ["HTTP_PROXY", "http_proxy"] {
+                cmd.env(k, "http://127.0.0.1:9");
+            }
+            let out = cmd.output().unwrap();
+            let text = String::from_utf8_lossy(&out.stdout);
+            assert!(
+                out.status.success(),
+                "{text}\n{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            assert!(text.contains("1 passed"), "{text}");
+            return;
         }
+        assert_eq!(
+            std::env::var("HTTP_PROXY").as_deref(),
+            Ok("http://127.0.0.1:9"),
+            "the child re-run carries the proxy"
+        );
         let rows = [status_row(
             "fake_status",
             &["no-lock"],
@@ -5683,21 +5746,11 @@ mod status {
         )];
         let mut r = start_status(&rows);
         send(&r.tx, 1, 480, 48_000);
-        let first = next_event(&mut r.rx_out, 5).await;
-        r.cancel.cancel();
-        unsafe {
-            std::env::remove_var("HTTP_PROXY");
-            std::env::remove_var("http_proxy");
-            let (upper, lower) = no_proxy;
-            if let Some(v) = upper {
-                std::env::set_var("NO_PROXY", v);
-            }
-            if let Some(v) = lower {
-                std::env::set_var("no_proxy", v);
-            }
-        }
-        let first = first.expect("the poll reached the fake");
+        let first = next_event(&mut r.rx_out, 5)
+            .await
+            .expect("the poll reached the fake");
         assert_eq!(first["lock"], false, "{first}");
+        r.cancel.cancel();
         assert!(matches!(
             result_within(r.handle, 10).await,
             Err(StageError::Cancelled)

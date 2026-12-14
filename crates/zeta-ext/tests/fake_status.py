@@ -73,6 +73,12 @@ def parse(argv):
             portfile = argv[i + 1]
             i += 2
             continue
+        if a == "--ignore-eof":
+            # A program that goes on serving past the end of its input: the run
+            # gives it its exit grace, then kills it at its deadline. Its feed's
+            # end is not its own end.
+            i += 1
+            continue
         order.append(a)
         i += 1
     return bind, order, portfile
@@ -205,9 +211,10 @@ def main(argv):
         # Binds nothing: the node's poll meets a refused connection.
         threading.Event().wait()
         return 0
-    # A program reads its input to the end, then finishes: the feed closing is its
-    # exit, the status server going with it.
-    threading.Thread(target=finish, daemon=True).start()
+    if "--ignore-eof" not in argv:
+        # A program reads its input to the end, then finishes: the feed closing is its
+        # exit, the status server going with it.
+        threading.Thread(target=finish, daemon=True).start()
     serve(bind, order, portfile)
     return 0
 

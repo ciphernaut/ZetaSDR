@@ -1116,6 +1116,12 @@ async fn pump(
                     publisher.row.id.0,
                     EXIT_GRACE.as_secs()
                 );
+                // The status poll stops here too, before the drain, the reap and
+                // the sweep this arm runs through: they are the run's own ending,
+                // held against a program already given up on, and a poll sent on
+                // through them would meet the port of a dead program and note it
+                // a failure in a run that ends clean.
+                e.child_exited.cancel();
                 if output_open {
                     drain(output, &mut line, publisher).await;
                 }
