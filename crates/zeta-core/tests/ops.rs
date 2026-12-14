@@ -603,7 +603,7 @@ fn every_op_variant_denies_unknown_fields_and_requires_all() {
 /// written only on a transient job's record, and `held` only on a held job's, for the
 /// same reason. The host record's pipelines and notes leave out what they have not (a
 /// CPU row's `device`, an `ok` row's `reason`), so the record reads as spec 5.7's.
-const OPTIONAL_MEMBERS: [(&str, &str); 23] = [
+const OPTIONAL_MEMBERS: [(&str, &str); 24] = [
     (".$defs.JobRecord", "replay"),
     (".$defs.JobRecord", "transient"),
     (".$defs.JobRecord", "held"),
@@ -617,6 +617,9 @@ const OPTIONAL_MEMBERS: [(&str, &str); 23] = [
     (".$defs.ProgramOption", "values"),
     (".$defs.ProgramOption", "min"),
     (".$defs.ProgramOption", "max"),
+    // A program's input names its `gain` only when the row declares one, so a build
+    // before it reads the input's other fields.
+    (".$defs.ProgramInput", "gain"),
     // A program block's `artefacts` is written only by a row whose program writes
     // files to keep, so the schema leaves it out when the row declares none (the
     // schema's second `ModeDecoder` variant is the program block).

@@ -23,8 +23,8 @@
 //! `input.format` (`cu8`, `cs8`, `cs16`, `cf32`, interleaved I/Q, little-endian) to stdin
 //! or the fifo, or for an `input.stream: audio` row the audio frames of its demod mixed
 //! to mono, resampled and written `s16` or `f32`; with `input.gain` the samples are
-//! multiplied first ([`Gain`], a fixed gain or an AGC, its clips counted); with
-//! `container: wav` one WAV header
+//! multiplied first ([`Gain`], a fixed gain or an AGC, its clips counted on the
+//! samples the program receives); with `container: wav` one WAV header
 //! ([`wav_header`]) goes first, once per run; read output lines from stdout or the TCP
 //! port (connecting with retries for [`CONNECT_TIMEOUT`]); parse each with the row's parser ([`crate::parsers`]) and
 //! publish it in the row's envelope (`protocol`, `summary`, `t_ns` the latest input
@@ -1959,7 +1959,7 @@ impl Feed {
                     let gained = self
                         .gain
                         .as_mut()
-                        .map(|g| g.audio(samples, sample_rate_hz.0));
+                        .map(|g| g.audio(samples, *channels, sample_rate_hz.0));
                     converter(&mut conv, sample_rate_hz.0, out_rate, format)
                         .map(|c| c.convert_audio(gained.as_deref().unwrap_or(samples), *channels))
                 }
@@ -1970,6 +1970,11 @@ impl Feed {
                 Ok(b) => b,
                 Err(e) => return FeedEnd::Failed(e),
             };
+            // The gain notes the clips of what the program received — after the gain,
+            // the downmix and the resample — taken from the converter.
+            if let (Some(g), Some(c)) = (self.gain.as_mut(), conv.as_mut()) {
+                g.add_clips(c.take_clips());
+            }
             // The note is made before the samples are written, so a program that stops
             // reading still has its gain in its job's context.
             if let Some(g) = self.gain.as_mut() {
@@ -2086,10 +2091,14 @@ pub fn wav_header(rate_hz: u32, format: SampleFormat) -> [u8; WAV_HEADER_LEN] {
 
 /// Per-rate conversion to the program's rate and sample format: one resampler per
 /// channel written (I and Q for an IQ format, one for audio), none when the rates match.
+/// The samples over full scale among the ones it writes are counted in `clips`, taken
+/// by the caller per frame: full scale is where the conversion clamps, and `cf32`/`f32`
+/// are written unclamped while the count still holds.
 pub struct Converter {
     in_rate_hz: u64,
     format: SampleFormat,
     resample: Vec<Resampler>,
+    clips: u64,
 }
 
 impl Converter {
@@ -2109,22 +2118,30 @@ impl Converter {
             in_rate_hz,
             format,
             resample,
+            clips: 0,
         })
     }
 
     /// `samples` resampled and written interleaved I/Q, little-endian: `cu8` as
     /// `(x + 1) * 127.5`, `cs8` as `x * 127`, `cs16` as `x * 32 767` (each rounded and
-    /// clamped), `cf32` as is.
+    /// clamped), `cf32` as is. The samples with a component over 1.0 are counted
+    /// (a complex sample once).
     pub fn convert(&mut self, samples: &[Complex<f32>]) -> Vec<u8> {
         let (mut re, mut im): (Vec<f32>, Vec<f32>) = samples.iter().map(|s| (s.re, s.im)).unzip();
         if let [ri, rq] = self.resample.as_mut_slice() {
             (re, im) = (ri.process(&re), rq.process(&im));
         }
+        self.clips += re
+            .iter()
+            .zip(&im)
+            .filter(|(i, q)| i.abs() > 1.0 || q.abs() > 1.0)
+            .count() as u64;
         self.write(re.iter().zip(&im).flat_map(|(&i, &q)| [i, q]))
     }
 
     /// Interleaved audio of `channels` channels mixed to mono (their mean), resampled
     /// and written as `s16` (`x * 32 767`, rounded and clamped) or `f32`, little-endian.
+    /// The mono samples over 1.0 are counted.
     pub fn convert_audio(&mut self, samples: &[f32], channels: u16) -> Vec<u8> {
         let n = usize::from(channels.max(1));
         let mut mono: Vec<f32> = match n {
@@ -2137,7 +2154,13 @@ impl Converter {
         if let [r] = self.resample.as_mut_slice() {
             mono = r.process(&mono);
         }
+        self.clips += mono.iter().filter(|x| x.abs() > 1.0).count() as u64;
         self.write(mono)
+    }
+
+    /// Take the count of samples over full scale written since the last take.
+    pub fn take_clips(&mut self) -> u64 {
+        std::mem::take(&mut self.clips)
     }
 
     fn write(&self, values: impl IntoIterator<Item = f32>) -> Vec<u8> {
@@ -2172,9 +2195,9 @@ const GAIN_SILENCE_DBFS: f64 = -120.0;
 /// moves its gain as a one-pole filter in dB to hold the input's level at its target,
 /// the level read per block as the mean power of its samples in dBFS (0 dBFS a
 /// full-scale sine: a full-scale real or complex exponential reads 0), and frozen on
-/// silence. A sample whose component is over 1.0 after the gain is a clip, counted
-/// for every format alike: full scale is where the conversion clamps, and `cf32`/`f32`
-/// are written unclamped while the count still holds.
+/// silence. The clips — samples over full scale among those the program receives,
+/// after the downmix and the resample, counted by the [`Converter`] — are totalled
+/// here for the note.
 struct Gain {
     /// The gain in force, in dB.
     db: f64,
@@ -2182,7 +2205,7 @@ struct Gain {
     target_dbfs: Option<f64>,
     attack_ms: f64,
     release_ms: f64,
-    /// Samples with a component over 1.0 after the gain, since the run started.
+    /// Samples over full scale among those the program received, since the run started.
     clipped: u64,
     /// The level of the last block, in dBFS: the input's own, before the gain.
     level_dbfs: f64,
@@ -2206,8 +2229,8 @@ impl Gain {
             InputGain::Agc { agc } => Self {
                 db: 0.0,
                 target_dbfs: Some(agc.target_dbfs),
-                attack_ms: agc.attack_ms,
-                release_ms: agc.release_ms,
+                attack_ms: agc.attack_ms as f64,
+                release_ms: agc.release_ms as f64,
                 clipped: 0,
                 level_dbfs: f64::NEG_INFINITY,
                 noted: None,
@@ -2220,8 +2243,13 @@ impl Gain {
         10.0f32.powf(self.db as f32 / 20.0)
     }
 
+    /// Add the clips the converter counted in one frame's output to the run's total.
+    fn add_clips(&mut self, clips: u64) {
+        self.clipped += clips;
+    }
+
     /// One IQ block gained: its level measured over the block, an AGC's gain moved,
-    /// the samples multiplied, and a sample with a component over 1.0 counted.
+    /// then the samples multiplied by the gain in force.
     fn iq(&mut self, samples: &[Complex<f32>], rate_hz: u64) -> Vec<Complex<f32>> {
         let power = samples
             .iter()
@@ -2235,33 +2263,21 @@ impl Gain {
         let f = self.factor();
         samples
             .iter()
-            .map(|s| {
-                let g = Complex::new(s.re * f, s.im * f);
-                if g.re.abs() > 1.0 || g.im.abs() > 1.0 {
-                    self.clipped += 1;
-                }
-                g
-            })
+            .map(|s| Complex::new(s.re * f, s.im * f))
             .collect()
     }
 
-    /// One audio block gained, [`Self::iq`]'s rule: a full-scale sine reads 0 dBFS, so
-    /// the level is twice the mean power of its samples.
-    fn audio(&mut self, samples: &[f32], rate_hz: u64) -> Vec<f32> {
+    /// One audio block gained, [`Self::iq`]'s rule over the block's frames: a full-scale
+    /// sine reads 0 dBFS, so the level is twice the mean power of its samples, and a
+    /// block's span is its frames — its values over its `channels`, not its values (a
+    /// stereo block of 4 800 frames at 48 kHz is 100 ms, not 200).
+    fn audio(&mut self, samples: &[f32], channels: u16, rate_hz: u64) -> Vec<f32> {
         let power = 2.0 * samples.iter().map(|x| *x as f64 * *x as f64).sum::<f64>()
             / samples.len().max(1) as f64;
-        self.track(10.0 * power.log10(), samples.len() as f64 / rate_hz as f64);
+        let frames = samples.len() / usize::from(channels.max(1));
+        self.track(10.0 * power.log10(), frames as f64 / rate_hz as f64);
         let f = self.factor();
-        samples
-            .iter()
-            .map(|x| {
-                let g = x * f;
-                if g.abs() > 1.0 {
-                    self.clipped += 1;
-                }
-                g
-            })
-            .collect()
+        samples.iter().map(|x| x * f).collect()
     }
 
     /// Read a block's level and move an AGC's gain toward the level's target as a
@@ -2579,10 +2595,10 @@ mod tests {
         Gain::new(&serde_json::from_value(spec).unwrap())
     }
 
-    /// A fixed gain scales the samples before the conversion, and a sample with a
-    /// component over 1.0 after it is a clip, counted for `cs16` (where the conversion
-    /// clamps) and for `cf32` (which it does not): over 1.0 is over the full scale the
-    /// program was told to expect.
+    /// A fixed gain scales the samples before the conversion, and the samples over
+    /// full scale in what the program receives — after the gain — are clips, counted
+    /// for `cs16` (where the conversion clamps) and for `cf32` (which it does not):
+    /// over 1.0 is over the full scale the program was told to expect.
     #[test]
     fn a_fixed_gain_scales_and_clips_are_counted() {
         let mut g = gain(serde_json::json!({"db": 20.0 * (2.0f64).log10()}));
@@ -2594,20 +2610,18 @@ mod tests {
         {
             assert!((y - e).norm() < 1e-6, "{y:?}");
         }
-        assert_eq!(g.clipped, 2);
         // cs16: 0.6 → 19 660, -1.4 clamps to -32 768, 1.2 to 32 767, 0.6 → 19 660.
-        let v: Vec<i16> = Converter::new(48_000, 48_000, SampleFormat::Cs16)
-            .unwrap()
+        let mut c = Converter::new(48_000, 48_000, SampleFormat::Cs16).unwrap();
+        let v: Vec<i16> = c
             .convert(&y)
             .chunks(2)
             .map(|p| i16::from_le_bytes([p[0], p[1]]))
             .collect();
         assert_eq!(v, [19_660, -32_768, 32_767, 19_660]);
-        let mut g = gain(serde_json::json!({"db": 20.0 * (2.0f64).log10()}));
-        let y = g.iq(&x, 48_000);
+        assert_eq!(c.take_clips(), 2);
         // cf32 is written unclamped, the clips counted by the same rule.
-        let v: Vec<f32> = Converter::new(48_000, 48_000, SampleFormat::Cf32)
-            .unwrap()
+        let mut c = Converter::new(48_000, 48_000, SampleFormat::Cf32).unwrap();
+        let v: Vec<f32> = c
             .convert(&y)
             .chunks(4)
             .map(|p| f32::from_le_bytes([p[0], p[1], p[2], p[3]]))
@@ -2620,26 +2634,24 @@ mod tests {
             (v[2] - 1.2).abs() < 1e-6 && (v[3] - 0.6).abs() < 1e-6,
             "{v:?}"
         );
-        assert_eq!(g.clipped, 2);
+        assert_eq!(c.take_clips(), 2);
         // audio, s16: the mono mix gained before its conversion, f32 unclamped.
         let mut g = gain(serde_json::json!({"db": 20.0 * (2.0f64).log10()}));
-        let y = g.audio(&[0.3, -0.7], 48_000);
+        let y = g.audio(&[0.3, -0.7], 1, 48_000);
         assert!(
             (y[0] - 0.6).abs() < 1e-6 && (y[1] + 1.4).abs() < 1e-6,
             "{y:?}"
         );
-        assert_eq!(g.clipped, 1);
-        let v: Vec<i16> = Converter::new(48_000, 48_000, SampleFormat::S16)
-            .unwrap()
+        let mut c = Converter::new(48_000, 48_000, SampleFormat::S16).unwrap();
+        let v: Vec<i16> = c
             .convert_audio(&y, 1)
             .chunks(2)
             .map(|p| i16::from_le_bytes([p[0], p[1]]))
             .collect();
         assert_eq!(v, [19_660, -32_768]);
-        let mut g = gain(serde_json::json!({"db": 20.0 * (2.0f64).log10()}));
-        let y = g.audio(&[0.3, -0.7], 48_000);
-        let v: Vec<f32> = Converter::new(48_000, 48_000, SampleFormat::F32)
-            .unwrap()
+        assert_eq!(c.take_clips(), 1);
+        let mut c = Converter::new(48_000, 48_000, SampleFormat::F32).unwrap();
+        let v: Vec<f32> = c
             .convert_audio(&y, 1)
             .chunks(4)
             .map(|p| f32::from_le_bytes([p[0], p[1], p[2], p[3]]))
@@ -2648,7 +2660,7 @@ mod tests {
             (v[0] - 0.6).abs() < 1e-6 && (v[1] + 1.4).abs() < 1e-6,
             "{v:?}"
         );
-        assert_eq!(g.clipped, 1);
+        assert_eq!(c.take_clips(), 1);
     }
 
     /// With no gain the conversion is today's, byte for byte: a golden test per format.
@@ -2694,7 +2706,7 @@ mod tests {
     #[test]
     fn an_agc_steps_its_gain_down_30_db_after_five_attack_times() {
         let mut g = gain(serde_json::json!({
-            "agc": {"target_dbfs": -30.0, "attack_ms": 500.0, "release_ms": 5000.0}
+            "agc": {"target_dbfs": -30.0, "attack_ms": 500, "release_ms": 5000}
         }));
         let quiet = || vec![Complex::new(10.0f64.powf(-2.5) as f32, 0.0); 100];
         for _ in 0..500 {
@@ -2722,7 +2734,7 @@ mod tests {
     #[test]
     fn an_agc_steps_its_gain_up_30_db_after_five_release_times() {
         let mut g = gain(serde_json::json!({
-            "agc": {"target_dbfs": -30.0, "attack_ms": 5000.0, "release_ms": 500.0}
+            "agc": {"target_dbfs": -30.0, "attack_ms": 5000, "release_ms": 500}
         }));
         let loud = || vec![Complex::new(0.1, 0.0); 100];
         for _ in 0..500 {
@@ -2751,7 +2763,7 @@ mod tests {
     #[test]
     fn silence_leaves_an_agcs_gain_where_it_was() {
         let mut g = gain(serde_json::json!({
-            "agc": {"target_dbfs": -30.0, "attack_ms": 500.0, "release_ms": 500.0}
+            "agc": {"target_dbfs": -30.0, "attack_ms": 500, "release_ms": 500}
         }));
         let tone = || vec![Complex::new(1e-3, 0.0); 100];
         for _ in 0..25 {
@@ -2773,7 +2785,7 @@ mod tests {
     #[test]
     fn an_agcs_gain_is_held_within_its_bounds() {
         let mut g = gain(serde_json::json!({
-            "agc": {"target_dbfs": -30.0, "attack_ms": 500.0, "release_ms": 500.0}
+            "agc": {"target_dbfs": -30.0, "attack_ms": 500, "release_ms": 500}
         }));
         let loud = || vec![Complex::new(10.0f32.sqrt(), 0.0); 100];
         for _ in 0..25 {
@@ -2781,7 +2793,7 @@ mod tests {
         }
         assert!((g.db + 20.0).abs() <= 0.1, "{}", g.db);
         let mut g = gain(serde_json::json!({
-            "agc": {"target_dbfs": -30.0, "attack_ms": 500.0, "release_ms": 500.0}
+            "agc": {"target_dbfs": -30.0, "attack_ms": 500, "release_ms": 500}
         }));
         let quiet = || vec![Complex::new(10.0f64.powf(-7.5) as f32, 0.0); 100];
         for _ in 0..50 {
@@ -2789,6 +2801,69 @@ mod tests {
         }
         assert!((-20.0..=80.0).contains(&g.db), "{}", g.db);
         assert!(g.db < 79.0, "run to the ceiling: {}", g.db);
+    }
+
+    /// A stereo block's span is its frames, not its interleaved values: one stereo
+    /// block of 4 800 frames at 48 kHz is 100 ms, so a 100 ms attack moves 63.2% of
+    /// the way in it, not the 86.5% of a block read as 200 ms.
+    #[test]
+    fn an_agc_tracks_a_stereo_block_by_its_frames_not_its_values() {
+        let mut g = gain(serde_json::json!({
+            "agc": {"target_dbfs": -10.0, "attack_ms": 100, "release_ms": 100}
+        }));
+        g.audio(&vec![0.5f32; 9_600], 2, 48_000);
+        let target = -10.0 - 10.0 * (0.5f64).log10();
+        assert!(
+            (g.db / target - (1.0 - (-1.0f64).exp())).abs() < 0.02,
+            "63.2% of the way: {}",
+            g.db
+        );
+    }
+
+    /// One time constant of a step moves the gain 63.2% of the way, attack and release
+    /// alike: a one-pole filter in dB is the spec.
+    #[test]
+    fn an_agc_moves_63_percent_of_a_step_in_one_time_constant() {
+        let mut g = gain(serde_json::json!({
+            "agc": {"target_dbfs": -30.0, "attack_ms": 500, "release_ms": 500}
+        }));
+        let quiet = || vec![Complex::new(10.0f64.powf(-2.5) as f32, 0.0); 500];
+        let loud = || vec![Complex::new(0.1, 0.0); 500];
+        for _ in 0..20 {
+            g.iq(&quiet(), 1_000);
+        }
+        assert!((g.db - 20.0).abs() < 1e-3, "settled: {}", g.db);
+        g.iq(&loud(), 1_000);
+        assert!(
+            (20.0 - g.db - 30.0 * (1.0 - (-1.0f64).exp())).abs() < 0.01,
+            "one attack time: {}",
+            g.db
+        );
+        for _ in 0..20 {
+            g.iq(&loud(), 1_000);
+        }
+        assert!((g.db + 10.0).abs() < 1e-3, "settled: {}", g.db);
+        g.iq(&quiet(), 1_000);
+        assert!(
+            (g.db + 10.0 - 30.0 * (1.0 - (-1.0f64).exp())).abs() < 0.01,
+            "one release time: {}",
+            g.db
+        );
+    }
+
+    /// The +80 dB ceiling holds on a tone that is quiet but not silent: -115 dBFS is
+    /// over the -120 silence floor, so the AGC answers it — its -30 dBFS target asks
+    /// for +85 dB — and the gain is held at +80.
+    #[test]
+    fn an_agc_holds_its_ceiling_on_a_quiet_but_not_silent_tone() {
+        let mut g = gain(serde_json::json!({
+            "agc": {"target_dbfs": -30.0, "attack_ms": 500, "release_ms": 500}
+        }));
+        let quiet = || vec![Complex::new(10.0f64.powf(-115.0 / 20.0) as f32, 0.0); 100];
+        for _ in 0..50 {
+            g.iq(&quiet(), 1_000);
+        }
+        assert_eq!(g.db, 80.0, "held at the ceiling");
     }
 
     /// The gain's context note comes at most once a second, with the whole `external`
@@ -2816,8 +2891,10 @@ mod tests {
             noted[0]["external"]["gain"]["level_dbfs"],
             10.0 * 0.5f64.log10()
         );
-        // Once the second is up, the next note carries both blocks' clips.
+        // Once the second is up, the next note carries the clips the converter counted
+        // in the meantime (`add_clips`, one frame's worth here).
         g.noted = Some(std::time::Instant::now() - NOTE_EVERY);
+        g.add_clips(480);
         g.note(&notes);
         let noted = captured.lock().unwrap().clone();
         assert_eq!(noted.len(), 2, "{noted:?}");

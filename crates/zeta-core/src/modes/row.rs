@@ -1205,6 +1205,7 @@ pub enum Container {
 /// gain (`{"db": N}`, see [`GainDb`]), or an AGC (`{"agc": {...}}`, see [`InputAgc`]).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(untagged)]
+#[schemars(deny_unknown_fields)]
 pub enum InputGain {
     /// A fixed gain in decibels.
     Fixed(GainDb),
@@ -1238,10 +1239,10 @@ pub struct GainDb {
 pub struct InputAgc {
     /// The level held, in dBFS.
     pub target_dbfs: f64,
-    /// The gain's time constant in ms when the gain must fall (63% of a step).
-    pub attack_ms: f64,
-    /// The time constant in ms when the gain must rise.
-    pub release_ms: f64,
+    /// The gain's time constant in whole ms when the gain must fall (63% of a step).
+    pub attack_ms: u64,
+    /// The time constant in whole ms when the gain must rise.
+    pub release_ms: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

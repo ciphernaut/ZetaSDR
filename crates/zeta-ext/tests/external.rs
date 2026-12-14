@@ -665,7 +665,7 @@ async fn a_rows_input_gain_scales_its_programs_samples() {
 async fn a_rows_input_agc_holds_its_level_at_the_target() {
     let mut r = json_row("fake_agc", "cs16", "stdin", &[]);
     r["decoder"]["input"]["gain"] =
-        json!({"agc": {"target_dbfs": -20.0, "attack_ms": 1.0, "release_ms": 1.0}});
+        json!({"agc": {"target_dbfs": -20.0, "attack_ms": 1, "release_ms": 1}});
     let reg = registry(&[r]);
     let stage = ExternalDecodeStage::new(Arc::new(reg)).with_env([
         ("FAKE_LINES", r#"{"text":"up","n":1}"#),
@@ -690,6 +690,100 @@ async fn a_rows_input_agc_holds_its_level_at_the_target() {
     assert!((g["db"].as_f64().unwrap() + 17.0).abs() < 0.5, "{cx}");
     assert_eq!(g["clipped"], 0, "{cx}");
     assert_eq!(g["level_dbfs"], 10.0 * 0.5f64.log10(), "{cx}");
+    drop(r.tx);
+    assert!(matches!(result_within(r.handle, 10).await, Ok(())));
+}
+
+/// `input.gain`'s clips are counted on the samples the program receives — after the
+/// gain, the downmix and the resample — not on the input's: a stereo frame whose
+/// channels cancel in the mono mix clips nothing, however loud they are.
+#[tokio::test]
+async fn a_rows_input_gain_clips_what_the_program_receives_not_the_input() {
+    let mut r = json_row("fake_clip", "s16", "stdin", &[]);
+    r["decoder"]["input"] = json!({
+        "stream": "audio", "format": "s16", "rate_hz": 48_000, "via": "stdin",
+        "gain": {"db": 20.0 * (2.0f64).log10()}
+    });
+    r["decoder"]["demod"] = json!({"kind": "nbfm", "deviation_hz": 5000, "audio_rate_hz": 48_000});
+    let reg = registry(&[r]);
+    let stage = ExternalDecodeStage::new(Arc::new(reg)).with_env([
+        ("FAKE_LINES", r#"{"text":"up","n":1}"#),
+        ("FAKE_AFTER_BYTES", "1"),
+    ]);
+    let mut r = start(stage, "fake_clip");
+    // A stereo pair (0.75, -0.75) gained ×2 is (1.5, -1.5), its mono mix 0.0: the
+    // program receives silence, so nothing clips.
+    r.tx.send(Frame::new(
+        StreamId::new(),
+        prov(),
+        Payload::Audio {
+            sample_rate_hz: Hz(48_000),
+            channels: 2,
+            samples: vec![0.75, -0.75].into(),
+        },
+    ))
+    .unwrap();
+    assert!(next_event(&mut r.rx_out, 10).await.is_some(), "an event");
+    until("the gain noted", || {
+        r.context
+            .lock()
+            .unwrap()
+            .get("external")
+            .is_some_and(|e| e.get("gain").is_some())
+    })
+    .await;
+    let cx = r.context.lock().unwrap().clone();
+    assert_eq!(cx["external"]["gain"]["clipped"], 0, "{cx}");
+    drop(r.tx);
+    assert!(matches!(result_within(r.handle, 10).await, Ok(())));
+}
+
+/// [`a_rows_input_gain_clips_what_the_program_receives_not_the_input`]'s other half: a
+/// block resampled down to the program's rate clips only the samples that come out of
+/// the resampler, not the input's count.
+#[tokio::test]
+async fn a_rows_input_gain_clips_the_resampled_samples_the_program_receives() {
+    let mut r = json_row("fake_rs", "s16", "stdin", &[]);
+    r["decoder"]["input"] = json!({
+        "stream": "audio", "format": "s16", "rate_hz": 24_000, "via": "stdin",
+        "gain": {"db": 20.0 * (2.0f64).log10()}
+    });
+    r["decoder"]["demod"] = json!({"kind": "nbfm", "deviation_hz": 5000, "audio_rate_hz": 48_000});
+    let reg = registry(&[r]);
+    let stage = ExternalDecodeStage::new(Arc::new(reg)).with_env([
+        ("FAKE_LINES", r#"{"text":"up","n":1}"#),
+        ("FAKE_AFTER_BYTES", "1"),
+    ]);
+    let mut r = start(stage, "fake_rs");
+    // 4 800 mono samples at 48 kHz, all over full scale after the ×2 gain: resampled
+    // to the program's 24 kHz they are some 2 400, and it is those that are counted.
+    r.tx.send(Frame::new(
+        StreamId::new(),
+        prov(),
+        Payload::Audio {
+            sample_rate_hz: Hz(48_000),
+            channels: 1,
+            samples: vec![0.6f32; 4_800].into(),
+        },
+    ))
+    .unwrap();
+    assert!(next_event(&mut r.rx_out, 10).await.is_some(), "an event");
+    until("the gain noted", || {
+        r.context
+            .lock()
+            .unwrap()
+            .get("external")
+            .is_some_and(|e| e.get("gain").is_some())
+    })
+    .await;
+    let cx = r.context.lock().unwrap().clone();
+    let clipped = cx["external"]["gain"]["clipped"]
+        .as_u64()
+        .unwrap_or_default();
+    assert!(
+        (2_300..=2_400).contains(&clipped),
+        "the output samples, not the input's 4 800: {cx}"
+    );
     drop(r.tx);
     assert!(matches!(result_within(r.handle, 10).await, Ok(())));
 }
