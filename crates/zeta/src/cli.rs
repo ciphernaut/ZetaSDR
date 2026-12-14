@@ -1181,12 +1181,40 @@ impl std::str::FromStr for OptionArg {
         Ok(OptionArg {
             name: name.to_string(),
             // A number for a range option, a string otherwise: validation refuses what
-            // the row's own option does not take.
+            // the row's own option does not take. A number only when its own print is
+            // the text written (`1.0` and `1200` are; `1e3` prints `1000.0` and `1.50`
+            // prints `1.5`), so a word a list declares keeps the text the operator
+            // wrote instead of one the node would have to reconstruct.
             value: match serde_json::from_str::<serde_json::Value>(value) {
-                Ok(v @ serde_json::Value::Number(_)) => v,
+                Ok(v @ serde_json::Value::Number(_)) if v.to_string().as_str() == value => v,
                 _ => serde_json::Value::String(value.to_string()),
             },
         })
+    }
+}
+
+#[cfg(test)]
+mod option_arg_tests {
+    use super::*;
+
+    /// A value's text is kept for a word that only looks like a number: `1e3` and
+    /// `1.50` are not what the number they parse to prints, so they go as the strings
+    /// the row's `values` declares; `1.0` and `1200` print as they were written and may
+    /// go as numbers.
+    #[test]
+    fn an_option_value_is_a_number_only_when_its_text_prints_back_unchanged() {
+        for (text, wanted) in [
+            ("1.0", serde_json::json!(1.0)),
+            ("1200", serde_json::json!(1200)),
+            ("-5", serde_json::json!(-5)),
+            ("1e3", serde_json::json!("1e3")),
+            ("1.50", serde_json::json!("1.50")),
+            ("mid", serde_json::json!("mid")),
+        ] {
+            let arg: OptionArg = format!("rate={text}").parse().unwrap();
+            assert_eq!(arg.name, "rate");
+            assert_eq!(arg.value, wanted, "{text}");
+        }
     }
 }
 

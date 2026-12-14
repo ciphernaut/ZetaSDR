@@ -2531,6 +2531,46 @@ async fn a_word_option_takes_the_number_whose_word_it_is() {
     let _ = node.job_stop(&id).await;
 }
 
+/// A word option whose words look like numbers keeps the text it was written with: a
+/// JSON number compares by the text it prints (`1.0` is `"1.0"`, never a whole number
+/// `1`), and a word the number would not print (`1.50`, `1e3`) arrives as the string a
+/// CLI sends, so the row takes it.
+#[tokio::test]
+async fn a_number_option_word_keeps_the_text_it_was_written_with() {
+    let dir = tempfile::tempdir().unwrap();
+    let node = options_node(
+        dir.path(),
+        options_row_of(
+            serde_json::json!(["--rate", "$opt.rate"]),
+            serde_json::json!({
+                "rate": {"default": "1.0", "values": ["1.0", "1.50", "1e3"]}
+            }),
+        ),
+    )
+    .await;
+    for (given, word) in [
+        (serde_json::json!(1.0), "1.0"),
+        (serde_json::json!("1.50"), "1.50"),
+        (serde_json::json!("1e3"), "1e3"),
+    ] {
+        let r = node
+            .apply(options_op(serde_json::json!({"rate": given})))
+            .await;
+        let Ok(OpResult::Job(id)) = r else {
+            panic!("{r:?}")
+        };
+        let event = options_event(&node, &id, Duration::from_secs(10)).await;
+        assert_eq!(event, format!("--rate {word}"));
+        let rec = listed(&node, &id);
+        assert_eq!(
+            rec.options.get("rate"),
+            Some(&serde_json::json!(word)),
+            "{rec:?}"
+        );
+        let _ = node.job_stop(&id).await;
+    }
+}
+
 /// A graph started whole (`graph_start`, `graph_put`) names the row on its
 /// `external_decode` node, and its resolved `options`: the stage reads them unchecked
 /// by any `job_start`, so they are checked against the row's declaration before the

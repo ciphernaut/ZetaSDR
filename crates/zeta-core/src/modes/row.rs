@@ -934,16 +934,19 @@ impl ProgramOption {
                 if !v.is_number() {
                     return None;
                 }
-                // A number whose decimal form is one of the values (a CLI's
-                // `--option baud=1200` sends the number it parses, `1.5` spells
-                // `"1.5"`): stored as the string.
-                let printed = match exact_i128(v) {
-                    Some(n) => n.to_string(),
-                    None => v.to_string(),
-                };
+                // A number whose own print is one of the values is stored as that
+                // string (`1.0` is `"1.0"`, the text the CLI sent as a number), then
+                // one whose whole value prints as one (`1200` spells `"1200"`). The
+                // text a number from the wire cannot carry (`1e3` arrives as `1000.0`)
+                // is the CLI's to keep instead: it sends such a word as a string.
+                let printed = v.to_string();
+                if values.contains(&printed) {
+                    return Some(serde_json::Value::String(printed));
+                }
+                let whole = exact_i128(v).map(|n| n.to_string())?;
                 values
-                    .contains(&printed)
-                    .then_some(serde_json::Value::String(printed))
+                    .contains(&whole)
+                    .then_some(serde_json::Value::String(whole))
             }
             None => {
                 let n = exact_i128(v)?;
