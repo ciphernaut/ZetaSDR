@@ -4905,6 +4905,61 @@ mod artefacts {
         assert!(store.list().is_empty());
     }
 
+    /// A wrapper's start line names the file while only its `.part` exists, and the
+    /// part outlasts the settle and the grace: every line arrives at once, in print
+    /// order, without an `artefact` or an error; the done line, after the rename,
+    /// carries the id.
+    #[tokio::test]
+    async fn lines_naming_a_file_whose_part_is_in_progress_arrive_in_order() {
+        let rows = [artefacts_row(
+            "fake_artefacts",
+            &["--out", "$out_dir", "--settle-ms", "400", "slowpart"],
+            json!({"patterns": ["*.png"], "settle_ms": 400}),
+        )];
+        let dir = tempfile::tempdir().unwrap();
+        let store = arf_store(dir.path());
+        let stage = ExternalDecodeStage::new(Arc::new(registry(&rows)))
+            .with_run_dir(dir.path().join("run"));
+        let mut r = start_artefacts(stage, "fake_artefacts", store.clone());
+        send_job(&r.tx, 1, 480, 48_000);
+        let started = std::time::Instant::now();
+        let mut events = Vec::new();
+        for n in 0..3 {
+            let ev = next_event(&mut r.rx_out, 12).await.expect("a line's event");
+            events.push(ev);
+            if n == 0 {
+                assert!(
+                    started.elapsed() < Duration::from_secs(2),
+                    "the start line was held past the part: {:?}",
+                    started.elapsed()
+                );
+            }
+        }
+        let texts: Vec<&str> = events.iter().filter_map(|e| e["event"].as_str()).collect();
+        assert_eq!(texts, ["start", "progress", "done"], "{events:?}");
+        for ev in &events[..2] {
+            assert!(ev.get("artefact").is_none(), "published as it stands: {ev}");
+            assert!(ev.get("artefact_error").is_none(), "{ev}");
+        }
+        until("the file is stored", || store.list().len() == 1).await;
+        let rec = &store.list()[0];
+        assert_eq!(events[2]["artefact"], rec.id, "{}", events[2]);
+        assert_eq!(
+            events
+                .iter()
+                .filter(|e| e["artefact"].as_str() == Some(rec.id.as_str()))
+                .count(),
+            1,
+            "one line claims the id: {events:?}"
+        );
+        assert!(
+            next_event(&mut r.rx_out, 1).await.is_none(),
+            "one event a line"
+        );
+        drop(r.tx);
+        assert!(matches!(result_within(r.handle, 10).await, Ok(())));
+    }
+
     /// A killed program's settled file is stored, and a `picture.png.part` beside it
     /// is not.
     #[tokio::test]

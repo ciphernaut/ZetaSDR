@@ -187,6 +187,12 @@ stands.
 A file is complete when its name matches a pattern. A program writes to a name no
 pattern matches (`<name>.part`) and renames it when the file is whole.
 
+A line that names a file whose `<name>.part` exists is published as it stands: no
+`artefact` field and no error. A picture's start and progress lines arrive while it is
+still being written, so they come at once and in print order. A line held before its
+part appeared is published the same way. Only a line whose file is neither stored nor
+being written when its hold ends carries `artefact_error`.
+
 Several lines commonly name one file: a wrapper's start, progress and final lines all
 name the picture it is writing. When a sweep stores that file, only the latest of the
 lines held for it claims it. That event carries `artefact` and is joined to the record.

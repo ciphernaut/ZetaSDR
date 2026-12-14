@@ -22,6 +22,15 @@
 //! except in a `when: "exit"` run, which holds its lines until its last sweep,
 //! for the file a line names is taken by that sweep and no earlier one.
 //!
+//! A file being written is under its in-progress name, `<label>.part`, as
+//! `handlers/README.md` says a program writes it, so a line naming the file
+//! while only its part exists is published as it stands: no `artefact` field
+//! and no error, for the wrapper's start and progress lines come seconds or
+//! minutes before the rename. A line held when its part appears is published
+//! the same way, in print order, and the line that comes after the rename
+//! still claims the stored file. Only a label with neither the file nor its
+//! part at the deadline is published with the missing-file error.
+//!
 //! A symbolic link is refused wherever the sweep meets one — as a linked entry
 //! is, or as the output directory's own root, which a program can swap for a
 //! link to files it never wrote. The sweep looks at the link itself
@@ -385,6 +394,35 @@ impl St {
             label: label.to_string(),
             at: Instant::now(),
         });
+        // The file is being written under its `.part` name: publish the line as
+        // it stands, with any earlier line of the same picture, so the wrapper's
+        // start and progress lines go out when they are printed.
+        if !self.when_exit && self.part_exists(label) {
+            self.publish_held_for(label);
+        }
+    }
+
+    /// Whether the file the line names is being written under its in-progress
+    /// name, `<label>.part`, as the README's contract has a program write a
+    /// picture before it is whole.
+    fn part_exists(&self, label: &str) -> bool {
+        std::fs::symlink_metadata(self.cfg.out_dir.join(format!("{label}.part")))
+            .is_ok_and(|m| m.is_file())
+    }
+
+    /// Publish every line held for `label` as it stands, in print order: its
+    /// file is in progress under `<label>.part`, so its start and progress lines
+    /// carry no `artefact` field, and the latest line once the file is stored
+    /// still claims it.
+    fn publish_held_for(&mut self, label: &str) {
+        let lines = std::mem::take(&mut self.lines);
+        for l in lines {
+            if l.label == label {
+                self.publish_as_it_stands(l.ev, l.prov);
+            } else {
+                self.lines.push(l);
+            }
+        }
     }
 
     /// The program has ended (`clean` as its own exit status reads) and was
@@ -640,12 +678,15 @@ impl St {
     }
 
     /// Publish what is due: the own events that no line claimed within one
-    /// settle time, and the lines whose file never appeared within the settle
-    /// and [`PENDING_GRACE`] — a line whose label was seen, however unsettled,
-    /// keeps waiting for it. A `when: "exit"` run's lines are held until its
-    /// last sweep, for `seen` stays empty while its program runs (nothing is
-    /// scanned, so no line would find its file there) and the plan holds a
-    /// line of the program's that names a file until that sweep.
+    /// settle time, and the lines whose file is in progress under `<label>.part`
+    /// — published as they stand, without an `artefact` field — or whose file
+    /// neither appeared nor is being written within the settle and
+    /// [`PENDING_GRACE`], published with the reason. A line whose label was
+    /// seen, however unsettled, keeps waiting for it. A `when: "exit"` run's
+    /// lines are held until its last sweep, for `seen` stays empty while its
+    /// program runs (nothing is scanned, so no line would find its file there)
+    /// and the plan holds a line of the program's that names a file until that
+    /// sweep.
     fn publish_due(&mut self) {
         let now = Instant::now();
         while let Some(front) = self.held.front() {
@@ -661,6 +702,11 @@ impl St {
         let due = self.settle + PENDING_GRACE;
         let mut i = 0;
         while i < self.lines.len() {
+            if self.part_exists(&self.lines[i].label) {
+                let label = self.lines[i].label.clone();
+                self.publish_held_for(&label);
+                continue;
+            }
             let l = &self.lines[i];
             if now.duration_since(l.at) < due || self.seen.contains_key(&l.label) {
                 i += 1;

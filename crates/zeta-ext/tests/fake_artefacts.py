@@ -17,6 +17,10 @@ does:
   absroot    the line naming the output directory itself: no file under it
   named      three lines naming `page.png` — a start, a progress and the final line —
              then the file, as the SSTV and WeFax wrappers print it
+  slowpart   the start line naming `picture.png` while only its `picture.png.part`
+             exists, the part written for longer than the settle and the grace,
+             a progress line naming it, then the rename and the done line, as a
+             wrapper prints a picture it is receiving
   wefax      two lines naming one `page.png`, with the `--ioc` and `--lpm` the call
              gave, then the file, then its input to its end
   absparent  the line naming `<out>/../x.png`: a `..` inside the output's path
@@ -199,6 +203,26 @@ def main(argv):
         write(f"{out}/{name}", pic)
         print(json.dumps({"event": "done", **start, "height": 4,
                           "bytes": len(pic)}), flush=True)
+        sys.stdin.buffer.read()
+        return 0
+    if mode == "slowpart":
+        # A wrapper's picture: the start line names the file while only its
+        # `.part` exists, and the part is written for longer than one settle and
+        # the grace before the whole file is renamed into place.
+        name = "picture.png"
+        with open(f"{out}/{name}.part", "ab") as h:
+            h.write(b"p" * 8)
+            h.flush()
+            print(json.dumps({"event": "start", "file": name}), flush=True)
+            for i in range(8):
+                h.write(b"p" * 8)
+                h.flush()
+                time.sleep(0.6)
+                if i == 3:
+                    print(json.dumps({"event": "progress", "file": name}),
+                          flush=True)
+        os.rename(f"{out}/{name}.part", f"{out}/{name}")
+        print(json.dumps({"event": "done", "file": name}), flush=True)
         sys.stdin.buffer.read()
         return 0
     if mode == "absparent":
