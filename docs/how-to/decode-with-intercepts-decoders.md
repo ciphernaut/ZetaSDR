@@ -14,9 +14,9 @@ ships only `handlers/intercept.json`.
 - `zeta modes list` reads the five mode rows as `ready`.
 
 `handlers/intercept.json` names `0.2.3` as its least version, and one floor covers all five mode
-rows. SSTV and WeFax need 0.2.3 for their modes and for a WeFax job that keeps listening after a
-page; DSC and Morse need it because the file's floor rose with them. An older build reads
-`unavailable`, with the version it reported.
+rows. SSTV and WeFax need 0.2.3 for their modes. A WeFax job also needs 0.2.3 to keep
+listening after a page. DSC and Morse need it because the file's floor rose with them. An
+older build reads `unavailable`, with the version it reported.
 
 ## What each mode gives
 
