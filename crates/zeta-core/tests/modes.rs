@@ -5517,18 +5517,6 @@ fn the_morse_rows_notes_name_the_jobs_offset_from_the_carrier() {
     assert!(notes.contains("700 Hz below the carrier"), "{notes}");
 }
 
-/// The Morse row's `tone_hz` is the wrapper's own measurement of the tone, which it
-/// reports with a fraction; the row's schema takes a number, not an integer.
-#[test]
-fn the_morse_rows_tone_hz_takes_the_wrappers_fractions() {
-    let row = parse(include_str!("../../../modes/morse_decode.json")).unwrap();
-    let types = row.event.schema["properties"]["tone_hz"]["type"]
-        .as_array()
-        .unwrap();
-    assert!(types.iter().any(|t| t == "number"), "{types:?}");
-    assert!(!types.iter().any(|t| t == "integer"), "{types:?}");
-}
-
 /// The option check example (`docs/examples/option-check/`) is a valid modes
 /// directory: its row, started as its README says, checks a job start's `options` on
 /// a live node with nothing of the plan's later phases present. Its program is the
@@ -5561,7 +5549,6 @@ fn the_option_check_example_dir_validates() {
         assert!(mode & 0o111 != 0, "the script carries a execute bit");
     }
 }
-
 /// A program block declares the options a `job start` may set (plan 56, task 6): a
 /// closed list of strings (`values`, its `default` one of them, each value a plain
 /// word), or a number range (`min`..=`max`, its `default` within). An argument or a

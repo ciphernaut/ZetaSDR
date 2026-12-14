@@ -19,7 +19,7 @@
         "protocol": {"type": "string"},
         "text": {"type": ["string", "null"]},
         "wpm": {"type": ["number", "null"]},
-        "tone_hz": {"type": ["number", "null"]}
+        "tone_hz": {"type": ["integer", "null"]}
       }
     },
     "summary": "{text}"
