@@ -2213,13 +2213,27 @@ fn joined_field_paths_join_their_parts_as_text() {
     // A null part is left out like a missing one.
     let ev = zeta_ext::apply_fields(&map, &json!({"model": "Acme-TH", "id": null}));
     assert_eq!(ev["key"], "Acme-TH", "{ev}");
-    // Both missing: the field is absent, so the event has no subject.
+    // Both missing: the field is there as null, so the event has no subject.
     let ev = zeta_ext::apply_fields(&map, &json!({"n": 1}));
-    assert!(ev.get("key").is_none(), "{ev}");
+    assert_eq!(
+        ev.get("key"),
+        Some(&serde_json::Value::Null),
+        "a null field, not an absent one: {ev}"
+    );
     // A fractional number keeps its decimals, and `sep` is any text.
     let map = field_map(json!({"key": {"join": ["/id", "/ver"], "sep": "-"}}));
     let ev = zeta_ext::apply_fields(&map, &json!({"id": 17.5, "ver": "b"}));
     assert_eq!(ev["key"], "17.5-b", "{ev}");
+    // A whole float loses its `.0` wherever whole floats begin to skip (2^53), so it
+    // matches the integer spelling however JSON wrote it.
+    let map = field_map(json!({"key": {"join": ["/id"], "sep": "-"}}));
+    let ev = zeta_ext::apply_fields(&map, &json!({"id": 9007199254740992.0}));
+    assert_eq!(ev["key"], "9007199254740992", "{ev}");
+    let ev = zeta_ext::apply_fields(&map, &json!({"id": 9223372036854775808.0}));
+    assert_eq!(ev["key"], "9223372036854775808", "{ev}");
+    // An integer JSON holds as one keeps its own spelling, whatever its size.
+    let ev = zeta_ext::apply_fields(&map, &json!({"id": 9223372036854775809u64}));
+    assert_eq!(ev["key"], "9223372036854775809", "{ev}");
 }
 
 #[test]

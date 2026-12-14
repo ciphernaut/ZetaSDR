@@ -1111,8 +1111,9 @@ fn write_private_file(path: &Path, body: &str) -> io::Result<()> {
 
 /// The event's fields read out of a parsed `line`: for each key of `map` the first pointer
 /// that resolves to a non-null value, cloned (a string stripped of the path's `trim`
-/// characters at both ends); the joined form's pointers read as text and join with `sep`
-/// (a missing or null part left out); a key with none is absent.
+/// characters at both ends); the joined form's pointers read as text and joined with
+/// `sep` (a missing or null part left out), and with every part missing the field is
+/// `null`, so the event has no subject; a key with none is absent.
 pub fn apply_fields(map: &BTreeMap<String, FieldPath>, line: &Value) -> Value {
     let mut out = serde_json::Map::new();
     for (key, path) in map {
@@ -1126,9 +1127,10 @@ pub fn apply_fields(map: &BTreeMap<String, FieldPath>, line: &Value) -> Value {
                     .map(joined_part)
                     .collect();
                 if parts.is_empty() {
-                    continue;
+                    Value::Null
+                } else {
+                    Value::from(parts.join(&j.sep))
                 }
-                Value::from(parts.join(&j.sep))
             }
             _ => {
                 let found = path
@@ -1148,23 +1150,36 @@ pub fn apply_fields(map: &BTreeMap<String, FieldPath>, line: &Value) -> Value {
     Value::Object(out)
 }
 
-/// One part of a joined field, as text: a string as it is, a number without a trailing
-/// `.0`, anything else its JSON text.
+/// One part of a joined field, as text: a string as it is, a number as the integer it
+/// is when it is whole (`17.0` reads `17`, and so does `9007199254740992.0`, wherever
+/// whole floats begin to skip), anything else its JSON text.
 fn joined_part(v: &Value) -> String {
     match v {
         Value::String(s) => s.clone(),
-        Value::Number(n) => match (n.as_i64(), n.as_u64()) {
-            (Some(i), _) => i.to_string(),
-            (None, Some(u)) => u.to_string(),
-            _ => match n.as_f64() {
-                // A whole float reads as the integer it is (`17.0` reads `17`); one
-                // beyond an `i64` keeps its own text.
-                Some(f) if f.fract() == 0.0 && f.abs() < 9.007_199_254_740_992e15 => {
-                    (f as i64).to_string()
+        Value::Number(n) => {
+            // An integer JSON holds as one keeps its own spelling.
+            if let Some(i) = n.as_i64() {
+                return i.to_string();
+            }
+            if let Some(u) = n.as_u64() {
+                return u.to_string();
+            }
+            // A whole float reads as the integer it is, however JSON wrote it: within
+            // an `i64`, or a `u64`, the cast is exact (the bounds are where it stops
+            // being); beyond both it keeps its own text.
+            if let Some(f) = n.as_f64() {
+                if f.fract() != 0.0 {
+                    return n.to_string();
                 }
-                _ => n.to_string(),
-            },
-        },
+                if (-9223372036854775808.0..9223372036854775808.0).contains(&f) {
+                    return (f as i64).to_string();
+                }
+                if (9223372036854775808.0..18446744073709551616.0).contains(&f) {
+                    return (f as u64).to_string();
+                }
+            }
+            n.to_string()
+        }
         _ => v.to_string(),
     }
 }
