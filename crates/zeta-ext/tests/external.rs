@@ -4410,6 +4410,11 @@ mod artefacts {
 /// one line a call, the second call's ground truth beside it in the row's fixture.
 const INTERCEPT_DSC: &str = r#"{"type": "dsc", "format": 120, "format_text": "INDIVIDUAL", "category": "ROUTINE", "source_mmsi": "999000002", "dest_mmsi": "999000001", "telecommands": [{"code": 118, "name": "TEST"}, {"code": 126, "name": "NO_INFORMATION"}], "eos": 127, "eos_text": "NO_ACKNOWLEDGEMENT_REQUIRED"}"#;
 
+/// Its line for the row fixture's second call, the distress alert with its position at
+/// the demo station, recorded the same way: the position maps the right way round, the
+/// southern latitude negative and the eastern longitude positive.
+const INTERCEPT_DSC_DISTRESS: &str = r#"{"type": "dsc", "format": 112, "format_text": "DISTRESS", "category": "DISTRESS", "source_mmsi": "999000003", "nature": 107, "nature_text": "UNDESIGNATED", "position": {"lat": -27.383333, "lon": 153.116667, "lat_text": "27°23'S", "lon_text": "153°07'E", "position_uncertain": false, "position_issue": null}, "time_utc": "03:42", "telecommands": [], "eos": 127, "eos_text": "NO_ACKNOWLEDGEMENT_REQUIRED"}"#;
+
 /// Its line for the `morse_decode` row's own synthesised CQ call, recorded the same way:
 /// one line a run of text, the tuning stroke before it read as the word `T`, with the
 /// speed and tone it measured.
@@ -4494,6 +4499,26 @@ async fn the_shipped_intercept_entry_runs_dsc() {
         json!([{"code": 118, "name": "TEST"}, {"code": 126, "name": "NO_INFORMATION"}]),
         "{v}"
     );
+}
+
+/// The shipped `handlers/intercept.json` maps a distress alert's position the right way
+/// round: the southern latitude reads negative, the eastern longitude positive, and each
+/// holds its own magnitude, the fixture's demo-station position (plan 56, task 13).
+#[tokio::test]
+async fn the_shipped_intercept_entry_maps_a_distress_position() {
+    let v = one_intercept_line("dsc_decode", INTERCEPT_DSC_DISTRESS).await;
+    assert_eq!(v["format_text"], "DISTRESS", "{v}");
+    assert_eq!(v["nature_text"], "UNDESIGNATED", "{v}");
+    assert_eq!(v["source_mmsi"], "999000003", "{v}");
+    // The right way round: south is negative, east positive, and neither holds the
+    // other's value.
+    let (lat, lon) = (
+        v["lat"].as_f64().expect("lat"),
+        v["lon"].as_f64().expect("lon"),
+    );
+    assert!((lat + 27.383_333).abs() < 1e-4, "{v}");
+    assert!((lon - 153.116_667).abs() < 1e-4, "{v}");
+    assert!(lat < 0.0 && lon > 0.0, "{v}");
 }
 
 /// The shipped `handlers/intercept.json` decodes Morse through the row's own
