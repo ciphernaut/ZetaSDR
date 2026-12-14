@@ -157,7 +157,7 @@ impl ArtefactStore {
         let read = read_index(&dir);
         // The trash of a delete that did not finish — its record gone from the
         // index, its unlink failed — goes now. One whose record is still
-        // listed stays: its delete is being undone.
+        // listed is recovered below.
         let listed: std::collections::HashSet<&str> = read.iter().map(|r| r.id.as_str()).collect();
         for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
             if let Some(id) = trash_id(&entry.file_name().to_string_lossy())
@@ -174,6 +174,15 @@ impl ArtefactStore {
                     eprintln!("zeta: artefacts: {e}");
                     continue;
                 }
+            }
+            // A crash between the trash rename and the index write: the record
+            // is still listed, its file at its trash name, so the delete never
+            // committed. The file goes back to its stored name.
+            if !r.path.is_file() && std::fs::rename(trash_path(&r.path), &r.path).is_ok() {
+                eprintln!(
+                    "zeta: artefacts: record {}: its delete never committed; the file is put back",
+                    r.id
+                );
             }
             if r.path.is_file() {
                 kept.push(r);
@@ -950,7 +959,7 @@ mod tests {
         let bad_id = state
             .path()
             .join(ARTEFACTS_DIR)
-            .join("01BADAB1E0000000000000000.txt");
+            .join("01BADAB1ED0000000000000000.txt");
         std::fs::write(&bad_id, b"second secret").unwrap();
         let index = state.path().join(ARTEFACTS_DIR).join(INDEX_FILE);
         let mut v =
@@ -968,7 +977,7 @@ mod tests {
             "access": null,
         }));
         v.as_array_mut().unwrap().push(serde_json::json!({
-            "id": "01BADAB1E0000000000000000",
+            "id": "01BADAB1ED0000000000000000",
             "job": "j",
             "mode": null,
             "handler": null,
@@ -980,6 +989,12 @@ mod tests {
             "access": null,
         }));
         std::fs::write(&index, serde_json::to_vec(&v).unwrap()).unwrap();
+        // The second record's id is a valid ULID, so the reason it is skipped
+        // is its label's extension, and the note says so.
+        assert!(matches!(
+            stored_path(&state.path().join(ARTEFACTS_DIR), "01BADAB1ED0000000000000000", "picture.txt"),
+            Err(ArtefactError::File(why)) if why.contains("txt")
+        ));
         let s = store(state.path(), ARTEFACTS_KEEP_BYTES);
         assert_eq!(
             s.list(),
@@ -1030,10 +1045,12 @@ mod tests {
     }
 
     /// A trash file left by a delete that did not finish — its record gone
-    /// from the index, its unlink failed — is swept at the next open; one
-    /// whose record is still listed stays, its delete being undone.
+    /// from the index, its unlink failed — is swept at the next open. One
+    /// whose record is still listed is recovered: a crash between the trash
+    /// rename and the index write, so the delete never committed — the file
+    /// is renamed back to its stored name and the record kept.
     #[test]
-    fn leftover_trash_is_swept_at_open_only_when_its_record_is_gone() {
+    fn leftover_trash_is_swept_or_recovered_at_open() {
         let state = tempfile::tempdir().unwrap();
         let s = store(state.path(), ARTEFACTS_KEEP_BYTES);
         let mut rs = Vec::new();
@@ -1044,7 +1061,8 @@ mod tests {
         }
         drop(s);
         // The delete of `rs[0]` wrote its index but not its unlink; the delete
-        // of `rs[1]` was undone only halfway, its record kept.
+        // of `rs[1]` crashed between the trash rename and the index write, its
+        // record kept.
         std::fs::rename(&rs[0].path, trash_path(&rs[0].path)).unwrap();
         std::fs::rename(&rs[1].path, trash_path(&rs[1].path)).unwrap();
         let index = state.path().join(ARTEFACTS_DIR).join(INDEX_FILE);
@@ -1059,9 +1077,16 @@ mod tests {
             !trash_path(&rs[0].path).exists(),
             "its record gone from the index"
         );
-        assert!(
-            trash_path(&rs[1].path).exists(),
-            "its record is still listed"
+        assert!(!rs[0].path.exists(), "its delete finished");
+        // The crash is recovered: the record is listed, and the file is back
+        // at its stored path.
+        assert_eq!(s.get(&rs[1].id), Some(rs[1].clone()), "the record is kept");
+        assert_eq!(s.list(), vec![rs[1].clone()]);
+        assert!(!trash_path(&rs[1].path).exists(), "the trash is gone");
+        assert_eq!(
+            std::fs::read(&rs[1].path).unwrap(),
+            vec![7u8; 10],
+            "the file is whole, at its stored path"
         );
     }
 
