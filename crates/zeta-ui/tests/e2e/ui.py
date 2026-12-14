@@ -12636,13 +12636,6 @@ def fake_png(width, height, rgb):
             + chunk(b"IDAT", zlib.compress(scan, 9)) + chunk(b"IEND", b""))
 
 
-def open_explore(page):
-    tab = page.locator('#panes .pane-tab[data-pane="explore"]')
-    expect(tab).to_be_visible(timeout=30_000)
-    tab.click()
-    expect(page.locator("#explore")).to_be_visible()
-
-
 def scenario_artefacts_are_listed_and_downloaded(page, url, secret):
     # The `fake_pictures` row's program writes whole PNGs under a subdirectory of
     # its run's output directory, which the artefact sweep stores (ui.rs

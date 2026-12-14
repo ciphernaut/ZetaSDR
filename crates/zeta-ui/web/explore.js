@@ -33,7 +33,7 @@
 //   Stored artefacts (`artefacts_list`, polled on its own condition: once at load with
 //   the rest, then while the pane is shown or has been shown once this load, or a job
 //   that can store artefacts runs — noteJobs: any job but the page's own elastic
-//   spectrum job, which stores none — so the job pane's picture appears without the
+//   spectrum job or coarse-layer scan — so the job pane's picture appears without the
 //   Explore pane being opened) are `tr.artefact[data-id]` rows
 //   after the packet ones, in the order they were stored: the time, the row's label and the
 //   frequency, the record's `file` whole (`MSU-MR/MSU-MR-1.png`), the size, `td.thumb` (an
@@ -214,10 +214,13 @@ class ExplorePane {
     const was = this.capturing;
     const wasStoring = this.storing;
     this.capturing = list.some((j) => runs(j) && (j.kind === "capture" || j.kind === "packets"));
-    // A job that can store artefacts: any running job but the page's own elastic
-    // spectrum job, which stores none and is the one job that runs in every tab
-    // however idle. One artefacts_list every 2 s per tab is too high a price.
-    this.storing = list.some((j) => runs(j) && !(j.elastic && j.kind === "spectrum"));
+    // A job that can store artefacts: any running job but the page's own jobs, the
+    // elastic spectrum job and the coarse layer's scan (the waterfall's ownsScan
+    // names it), which store none and are the jobs that run in every tab however
+    // idle. One artefacts_list every 2 s per tab is too high a price.
+    this.storing = list.some(
+      (j) => runs(j) && !(j.elastic && j.kind === "spectrum") && !this.wf()?.ownsScan(j.id),
+    );
     if ((this.capturing && !was) || (this.storing && !wasStoring)) this.schedule();
     if ((was && !this.capturing && !this.polling()) || (wasStoring && !this.storing && !this.artefactsPolling())) {
       // One more poll for the lists the ended jobs kept refreshed.
