@@ -111,7 +111,7 @@ DSC (digital selective calling). Bandwidth: 25 kHz. The mode row has no decoder 
 
 | Handler | Runs as | Program it needs | How to get it |
 |---|---|---|---|
-| `intercept` (intercept-rx) | an external program | `intercept-rx` 0.1.0 or later | <https://github.com/ciphernaut/intercept-rx> |
+| `intercept` (intercept-rx) | an external program | `intercept-rx` 0.2.1 or later | <https://github.com/ciphernaut/intercept-rx> |
 
 Digital selective calling, the maritime distress and calling protocol of ITU-R M.493. It is decoded by iNTERCEPT's decoder through the intercept-rx handler. The row has no decoder of its own, so only a handler runs it.
 
@@ -274,13 +274,13 @@ Morse code (CW). Bandwidth: 6 kHz. The mode row has no decoder of its own: a han
 
 | Handler | Runs as | Program it needs | How to get it |
 |---|---|---|---|
-| `intercept` (intercept-rx) | an external program | `intercept-rx` 0.1.0 or later | <https://github.com/ciphernaut/intercept-rx> |
+| `intercept` (intercept-rx) | an external program | `intercept-rx` 0.2.1 or later | <https://github.com/ciphernaut/intercept-rx> |
 
 Morse code, the keyed continuous wave of ITU-R M.1672. It is decoded by iNTERCEPT's decoder through the intercept-rx handler. The row has no decoder of its own, so only a handler runs it.
 
 One job reads one signal. The default handler entry demodulates the upper sideband, so set the job's centre about 700 Hz below the carrier. The keyed carrier then reads as a 700 Hz beat note. A job centred on the carrier itself puts the tone at DC, and the decode is garbled. The demodulator in the handler's entry turns the channel to audio for the decoder.
 
-Each event is one run of text, the words between long gaps. It has the text itself, the decoder's measured speed (`wpm` in words a minute) and tone (`tone_hz`). Its signal-to-noise ratio (`snr_db`) is under `extra`, measured after the decoder's own filtering.
+Each event is one run of text, the words between long gaps. It has the text itself, the decoder's measured speed (`wpm` in words a minute) and tone (`tone_hz`), a whole number of hertz. A wrapper older than 0.2.1 reports the tone with a decimal. Its signal-to-noise ratio (`snr_db`) is under `extra`, measured after the decoder's own filtering.
 
 Ranges and bands: no centre is fixed; Morse is heard on every band, so the row is started wherever a signal is. The row's band is 6 kHz, twice the entry demodulator's audio bandwidth, so both sidebands fit.
 

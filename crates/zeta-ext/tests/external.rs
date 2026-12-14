@@ -4417,8 +4417,8 @@ const INTERCEPT_DSC_DISTRESS: &str = r#"{"type": "dsc", "format": 112, "format_t
 
 /// Its line for the `morse_decode` row's own synthesised CQ call, recorded the same way:
 /// one line a run of text, the tuning stroke before it read as the word `T`, with the
-/// speed and tone it measured.
-const INTERCEPT_MORSE: &str = r#"{"type": "morse", "text": "T CQ CQ TEST DE N0CALL K", "wpm": 13.4, "tone_hz": 700.0, "snr_db": 27.5}"#;
+/// speed and tone it measured. The tone is a whole number of hertz: 0.2.1 rounds it.
+const INTERCEPT_MORSE: &str = r#"{"type": "morse", "text": "T CQ CQ TEST DE N0CALL K", "wpm": 13.4, "tone_hz": 700, "snr_db": 27.5}"#;
 
 /// One recorded line through the shipped `handlers/intercept.json`'s `dsc_decode` or
 /// `morse_decode` entry, with its row: the entry's input, demodulator, output and field
@@ -4529,7 +4529,7 @@ async fn the_shipped_intercept_entry_runs_morse() {
     let v = one_intercept_line("morse_decode", INTERCEPT_MORSE).await;
     assert_eq!(v["text"], "T CQ CQ TEST DE N0CALL K", "{v}");
     assert_eq!(v["wpm"], 13.4, "{v}");
-    assert_eq!(v["tone_hz"], 700.0, "{v}");
+    assert_eq!(v["tone_hz"], 700, "{v}");
     // The signal-to-noise ratio it measured is named under `extra`.
     assert_eq!(v["snr_db"], 27.5, "{v}");
 }
