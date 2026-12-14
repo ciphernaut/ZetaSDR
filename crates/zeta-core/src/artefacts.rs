@@ -262,7 +262,9 @@ impl ArtefactStore {
         Ok(record)
     }
 
-    /// Remove the artefact `id` and its file.
+    /// Remove the artefact `id` and its file. The file goes first, under the
+    /// index write: an unlink that fails — but by the file being gone — reports
+    /// the error and keeps the record, so a retry can still find it.
     pub fn delete(&self, id: &str) -> Result<ArtefactRecord, ArtefactError> {
         if self.read_only {
             return Err(ArtefactError::ReadOnly);
@@ -271,12 +273,16 @@ impl ArtefactStore {
         let Some(i) = index.iter().position(|r| r.id == id) else {
             return Err(ArtefactError::Unknown(id.into()));
         };
+        if let Err(e) = std::fs::remove_file(&index[i].path) {
+            if e.kind() != std::io::ErrorKind::NotFound {
+                return Err(ArtefactError::Io(e.to_string()));
+            }
+        }
         let rec = index.remove(i);
         if let Err(e) = self.persist(&index) {
             index.insert(i, rec.clone());
             return Err(ArtefactError::Io(e.to_string()));
         }
-        let _ = std::fs::remove_file(&rec.path);
         Ok(rec)
     }
 
@@ -917,6 +923,50 @@ mod tests {
             vec![good],
             "a hand-written record naming a file outside the store is skipped"
         );
+    }
+
+    /// A delete whose unlink fails (here: the store's directory is read-only)
+    /// reports the error and keeps the record, so a retry can still find it.
+    #[test]
+    fn a_delete_whose_unlink_fails_keeps_the_record() {
+        use std::os::unix::fs::PermissionsExt;
+        let state = tempfile::tempdir().unwrap();
+        let s = store(state.path(), ARTEFACTS_KEEP_BYTES);
+        let (held, path) = scratch("kept.png", 10);
+        let r = s.add(new("kept.png"), &path).unwrap();
+        drop(held);
+        let dir = state.path().join(ARTEFACTS_DIR);
+        let mode = std::fs::metadata(&dir).unwrap().permissions().mode();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let e = s.delete(&r.id);
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(mode)).unwrap();
+        let e = e.unwrap_err();
+        assert!(matches!(e, ArtefactError::Io(_)), "{e}");
+        assert_eq!(s.get(&r.id), Some(r.clone()), "kept for a retry");
+        assert!(r.path.is_file(), "the file stays with the record");
+        assert_eq!(s.delete(&r.id).unwrap(), r, "the retry works");
+        assert!(!r.path.exists());
+    }
+
+    /// An unlink failure that is not the file being gone — here the stored file
+    /// replaced by a directory, `EISDIR` — is reported and the record kept, not
+    /// swallowed with the record already gone from the index.
+    #[test]
+    fn an_unlink_failure_that_is_not_a_missing_file_is_reported() {
+        let state = tempfile::tempdir().unwrap();
+        let s = store(state.path(), ARTEFACTS_KEEP_BYTES);
+        let (held, path) = scratch("kept.png", 10);
+        let r = s.add(new("kept.png"), &path).unwrap();
+        drop(held);
+        std::fs::remove_file(&r.path).unwrap();
+        std::fs::create_dir(&r.path).unwrap();
+        let e = s.delete(&r.id).unwrap_err();
+        assert!(matches!(e, ArtefactError::Io(_)), "{e}");
+        assert_eq!(s.get(&r.id), Some(r.clone()), "kept for a retry");
+        assert_eq!(s.list(), vec![r.clone()]);
+        std::fs::remove_dir(&r.path).unwrap();
+        assert_eq!(s.delete(&r.id).unwrap(), r, "the retry works");
+        assert!(!r.path.exists());
     }
 
     /// An index written before the field's rename (`time` for `time_ns`) still
