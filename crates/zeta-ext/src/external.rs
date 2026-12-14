@@ -1028,6 +1028,16 @@ fn child_success(child: &mut Proc) -> bool {
         .is_some_and(|status| status.success())
 }
 
+/// The ask's deadline, met: whether it kills. A group still holding on past the
+/// grace its row gave it is killed — marked so, and named so in the job's
+/// context, for the sweep takes nothing of a killed program. A group already
+/// gone is left to the exit its program earned: what its exit left behind is its
+/// own finished work, taken by the sweep that follows. Without an ask there is
+/// no deadline, and nothing of the program is killed here.
+fn deadline_kills_the_group(finish_grace: Option<Duration>, group_gone: bool) -> bool {
+    finish_grace.is_some() && !group_gone
+}
+
 /// What [`pump`] needs to know to end a run.
 struct Ends<'a> {
     cancel: &'a CancellationToken,
@@ -1202,8 +1212,12 @@ async fn pump(
                 // unfinished files stay unwritten and its later exit 0 is reaped as
                 // what it is, a kill. Without an ask the program is not killed here
                 // but left, as it always has been, for the reaping that follows.
-                if finish_grace.is_some() {
-                    child.group.gone();
+                // A program that made it — its whole group gone before the deadline
+                // came, the ask answered within its grace — is not killed at the
+                // deadline anyway: what its exit left behind is its own finished
+                // work, taken by the sweep that follows. The probe that drops the
+                // group's id once it has nothing left answers this first.
+                if deadline_kills_the_group(finish_grace, child.group.gone()) {
                     child.group.kill();
                     // The run's own kill, named below for the record and marked
                     // here for the sweep: a group the run killed mid-work leaves no
@@ -3099,6 +3113,22 @@ mod tests {
         if let Some((lo, hi)) = above_ephemeral() {
             assert!(ports.iter().all(|p| (lo..=hi).contains(p)), "{ports:?}");
         }
+    }
+
+    /// The ask's deadline, met: only a group still holding on is killed. A group
+    /// already gone — its whole group finished before its deadline came — earned
+    /// the exit it took, and is not killed at the deadline anyway.
+    #[test]
+    fn an_ask_deadline_met_on_a_gone_group_kills_nothing() {
+        let two_s = Duration::from_secs(2);
+        // A group still holding on past its grace: killed, marked and named.
+        assert!(deadline_kills_the_group(Some(two_s), false));
+        // The group gone before the deadline came: its exit is its own, taken by
+        // the sweep that follows, not by a kill that reaches nothing.
+        assert!(!deadline_kills_the_group(Some(two_s), true));
+        // Without an ask there is no deadline to meet: the program is left, as
+        // it always has been, for the reaping that follows.
+        assert!(!deadline_kills_the_group(None, false));
     }
 
     #[test]
