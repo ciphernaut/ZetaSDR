@@ -29,7 +29,9 @@
 //! minutes before the rename. A line held when its part appears is published
 //! the same way, in print order, and the line that comes after the rename
 //! still claims the stored file. Only a label with neither the file nor its
-//! part at the deadline is published with the missing-file error.
+//! part at the deadline is published with the missing-file error. A
+//! `<label>.part` is in progress by contract, so it is not counted among the
+//! files skipped for a name no pattern reaches.
 //!
 //! A symbolic link is refused wherever the sweep meets one — as a linked entry
 //! is, or as the output directory's own root, which a program can swap for a
@@ -514,7 +516,9 @@ impl St {
                 walk.files.insert(label, path);
             } else if kind.is_symlink() {
                 walk.skipped.push((label, "symlink"));
-            } else {
+            } else if !label.ends_with(".part") {
+                // A `<name>.part` is a file in progress, not one skipped for its
+                // name: the program is still writing it.
                 walk.skipped.push((label, "name"));
             }
         }

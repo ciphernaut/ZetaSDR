@@ -4979,6 +4979,13 @@ mod artefacts {
         let rec = &store.list()[0];
         assert_eq!(rec.file, "picture.png");
         assert_eq!(rec.bytes, 64);
+        // A `.part` is in progress by contract, not a file skipped for its name.
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let skipped = r.context.lock().unwrap()["external"]["artefacts"]["skipped"].clone();
+        assert!(
+            skipped.get("name").is_none(),
+            "a part file is not a skip: {skipped}"
+        );
         r.cancel.cancel();
         assert!(matches!(
             result_within(r.handle, 10).await,
