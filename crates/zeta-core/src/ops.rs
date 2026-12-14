@@ -10693,9 +10693,10 @@ async fn job_retune(
         bandwidth_hz,
     };
     let port = checked_port(node, &rec.source, &want)?;
-    // The row's own width rule (a program row's `min_hz`), before the gate: the
-    // expansion would refuse it only after the lease moved and the radio tuned. The
-    // program is the job's handler's, and each group member's handler's.
+    // The row's own width rules (a program row's `min_hz`, and an `ssb` demodulator's
+    // twice-its-audio band), before the gate: the expansion would refuse them only
+    // after the lease moved and the radio tuned. The program is the job's handler's,
+    // and each group member's handler's.
     let modes = node.modes();
     if let Some(row) = kind.mode_row(&modes)? {
         let max = port.capabilities().max_bandwidth_hz.value().0;
@@ -10706,6 +10707,7 @@ async fn job_retune(
                 .as_deref()
                 .and_then(|h| modes.program_block(&row.id.0, h));
             template::check_band(row, block.as_ref(), want, max)?;
+            template::check_sideband_band(row, block.as_ref(), want.bandwidth_hz.0)?;
         }
     }
     match node.job_retune(&job, &kind, want, &replace).await {

@@ -456,6 +456,42 @@ pub fn check_band(
     })
 }
 
+/// The `ssb` half of a band's width: an `ssb` demodulator (the row's own, or the
+/// handler's that runs it — `block` names it as [`check_band`]'s does) needs a band at
+/// least twice its audio bandwidth, for the job's centre is the suppressed carrier and
+/// the band holds both sidebands; narrower than that the channel filter cuts the audio
+/// in half with no error. Any other demodulator takes any band its channel can cut.
+/// `bandwidth_hz` is the band the job would run (a start's or a retune's): the audio
+/// sets no top (a band wider than the row's own still fits, the job's band being the
+/// job's, not the row's), so the range names none, `band.bandwidth_hz` the suggestion.
+pub fn check_sideband_band(
+    row: &ModeRow,
+    block: Option<&ProgramBlock>,
+    bandwidth_hz: u64,
+) -> Result<(), OpError> {
+    let demod = match (block, &row.decoder) {
+        (Some(b), _) | (None, Some(Decoder::Program(b))) => b.demod.as_ref(),
+        (None, _) => None,
+    };
+    let Some(Demod::Ssb {
+        audio_bandwidth_hz, ..
+    }) = demod
+    else {
+        return Ok(());
+    };
+    if bandwidth_hz >= 2 * audio_bandwidth_hz {
+        return Ok(());
+    }
+    Err(OpError::OutOfRange {
+        field: "bandwidth_hz".into(),
+        value: bandwidth_hz as i64,
+        min: (2 * audio_bandwidth_hz) as i64,
+        max: i64::MAX,
+        suggested: Some(row.band.bandwidth_hz),
+        why: None,
+    })
+}
+
 /// Replace every string in `v` that is one of `values`' placeholders by its value.
 fn fill(v: &mut serde_json::Value, values: &[(&str, serde_json::Value)]) {
     use serde_json::Value;

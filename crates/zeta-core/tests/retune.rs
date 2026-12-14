@@ -1606,3 +1606,39 @@ async fn a_retune_keeps_the_sideband_the_start_gave() {
     );
     assert!(radio.tunes() > tuned, "the radio was retuned");
 }
+
+/// An ssb program job's band holds twice its demodulator's audio bandwidth (the job's
+/// centre is the suppressed carrier, so the band holds both sidebands), as a start is
+/// refused narrower. A retune is too, before anything moves: the relaunch would
+/// re-expand the channel filter at the new band and cut the audio in half with no
+/// error, silencing the job's beat note.
+#[tokio::test]
+async fn a_retune_under_twice_the_audio_bandwidth_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let (cfg, _modes, _handlers) = h::sideband_cfg(dir.path());
+    let radio = Radio::new(RADIO);
+    let ports: Vec<Arc<dyn Port>> = vec![radio.clone()];
+    let node = Node::open(cfg, h::stages(None), ports).await.unwrap();
+    // The start's own band, 6 kHz, holds the 2_800 Hz of audio twice over.
+    let id = match node.apply(sb_start(zeta_core::ops::Sideband::Lsb)).await {
+        Ok(OpResult::Job(id)) => id,
+        r => panic!("a job, got {r:?}"),
+    };
+    let before = record(&node, &id);
+    let tuned = radio.tunes();
+
+    match retune(&node, &id, 7_102_000, 1_000, &[]).await {
+        Err(OpError::OutOfRange {
+            field, value, min, ..
+        }) => {
+            assert_eq!(field, "bandwidth_hz");
+            assert_eq!((value, min), (1_000, (2 * h::SB_AUDIO_HZ) as i64));
+        }
+        r => panic!("expected out_of_range, got {r:?}"),
+    }
+    let rec = record(&node, &id);
+    assert_eq!(rec.state, JobState::Running);
+    assert_eq!(rec.tuning, before.tuning);
+    assert_eq!(rec.graph, before.graph);
+    assert_eq!(radio.tunes(), tuned, "nothing moved");
+}
