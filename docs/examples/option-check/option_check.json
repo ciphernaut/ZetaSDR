@@ -37,7 +37,8 @@
     "min_events": 1,
     "dwell_ms": 1000,
     "min_span_ms": 1000,
-    "quick": null
+    "quick": null,
+    "when_named": true
   },
   "catalogue": []
 }
