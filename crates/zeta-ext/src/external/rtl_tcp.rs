@@ -15,70 +15,63 @@
 //! client that stops reading presses the same back-pressure that path already has and
 //! counts in the context whatever it counts. The bridge adds no queue of its own.
 //!
-//! A client that disconnects ends the run as a program exit does: the run waits on the
-//! session's `gone` signal (`pump`), giving the child its exit grace, then killing it.
-//! A run that stops while its client is still connected closes the port with it: the
-//! accept and the command reader select on the run's stop, and the run awaits them
-//! before it returns.
+//! One owner holds everything a run spawns: the [`Session`], an `Arc` shared by the
+//! bridge's feed and the run itself. The accept (the feed), the command reader and the
+//! record writer all select on the session's single stop, and dropping the session —
+//! whatever drops it, a returned run through [`Session::end`] or a run aborted mid-flight
+//! through its own `Drop` — cancels that stop, so no task the session owns outlives it
+//! and no port outlives the job.
 //!
-//! The client's commands are read and dropped: rtl_tcp's protocol is one byte of command
-//! and four of big-endian value. A set-frequency or set-rate command is recorded as the
-//! client's last request; one that differs from what the bridge delivers is logged once
-//! per kind and listed under `ignored`, the stream unchanged (the job's centre and rate
-//! are the lease's, not the client's). The requests are kept in memory as they change
-//! and written to the job's record at most once each [`PERSIST_EVERY`] window — off the
-//! runtime, as every note is — so a client that alternates its requests does not rewrite
-//! the record per command; the last state is written when the run ends.
+//! One disconnect signal, `gone`, covers the three ways a client goes: its command
+//! socket closes (EOF), its read errors, or its IQ write fails (the writing side of its
+//! socket is the feed's `WriterClosed`). The run selects on `gone` and ends as a program
+//! exit does: the child is given its exit grace, then killed — a client that closed its
+//! IQ before the child opened its output ends the run there, and not by the output
+//! port's own error.
+//!
+//! The run's deadlines share one `start`, taken before the child is spawned: the IQ
+//! deadline is `start + CLIENT_TIMEOUT`, and the output connect's own deadline is the
+//! IQ deadline plus its window. The output connect selects `biased`, its first arm the
+//! IQ outcome (its failure ends the run with its reason), the second `gone`, the third
+//! the connect itself — and so an IQ failure always wins over the output error.
+//!
+//! One writer owns the job's record, [`persist`]: it reads the client's latest state
+//! from a `watch` channel (its requests, the kinds whose differing requests were
+//! ignored — each logged once — and a generation that grows with each command), waits
+//! out the `PERSIST_EVERY` rate limit (whatever changes while it waits is in the one
+//! write), writes the state off the runtime through `spawn_blocking` and awaits it.
+//! On the stop it writes the latest state one last time and exits; the stage awaits it
+//! before it returns, so no write lands after the run returns and none can overwrite a
+//! newer state. The stream itself never changes on a request: the job's centre and rate
+//! are the lease's, not the client's.
 
 use std::io;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::pin::Pin;
 use std::sync::{Arc, Mutex};
+use std::task::{Context as TaskContext, Poll};
 use std::time::Duration;
 
 use serde_json::json;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncReadExt, AsyncWrite};
 use tokio::net::TcpListener;
-use tokio::sync::Notify;
-use tokio::task::JoinHandle;
+use tokio::sync::watch;
+use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 use super::Notes;
+use crate::proc::{self, AbortOnDrop};
 
 /// How long the program has to connect to its IQ port: after it the run fails with
 /// `the program never connected to its IQ port`.
 pub const CLIENT_TIMEOUT: Duration = Duration::from_secs(10);
-/// How long the run, at its end, gives the command reader to note the client's last
-/// requests before it is stopped.
-pub const COMMAND_GRACE: Duration = Duration::from_millis(250);
-/// How often the client's requests are written to the job's record: one write in
-/// flight at a time, whatever changes while it waits in it (see [`State::persist_soon`]).
-pub const PERSIST_EVERY: Duration = Duration::from_millis(500);
-/// How long the run, at its end, waits for the last write of the client's requests:
-/// the write is synchronous under the jobs lock, so it is bounded.
-pub const END_NOTE_BOUND: Duration = Duration::from_secs(3);
+/// How often the client's requests are written to the job's record: one write each
+/// window, whatever changes while it waits is in it (see [`persist`]).
+pub const PERSIST_EVERY: Duration = Duration::from_millis(600);
+/// How long the run, at its end, gives the session's tasks to finish: the command
+/// reader stops at once, the record writer's last write is awaited inside it.
+pub const END_BOUND: Duration = Duration::from_secs(3);
 /// The greeting's length: `RTL0`, a tuner type, a gain count — 12 bytes.
 pub const GREETING_LEN: usize = 12;
-/// The tuner the bridge names: an R820T, the common one.
-const TUNER: u32 = 5;
-/// The gain count the bridge names.
-const GAINS: u32 = 29;
-/// rtl_tcp's set-frequency command.
-const SET_FREQUENCY: u8 = 0x01;
-/// rtl_tcp's set-sample-rate command.
-const SET_RATE: u8 = 0x02;
-/// One command's length: a byte of kind, four of big-endian value.
-const COMMAND_LEN: usize = 5;
-
-/// The 12-byte greeting: `RTL0`, then a tuner type and a gain count, each a big-endian
-/// word — the order `htonl` writes, and a client reading little-endian words would
-/// name a tuner of 83886080.
-pub fn greeting() -> [u8; GREETING_LEN] {
-    let mut g = [0u8; GREETING_LEN];
-    g[..4].copy_from_slice(b"RTL0");
-    g[4..8].copy_from_slice(&TUNER.to_be_bytes());
-    g[8..12].copy_from_slice(&GAINS.to_be_bytes());
-    g
-}
 
 /// The bridge's rates: the band the lease gave the job, the rate the bridge writes (the
 /// row's `input.rate_hz`) and the centre it delivers (the first IQ frame's centre).
@@ -89,244 +82,152 @@ pub(crate) struct Rates {
     pub center_hz: u64,
 }
 
-/// One run's rtl_tcp session: the states the client's commands move, the task that
-/// reads them, and the signals the run and the session end each other with. The run
-/// holds this from the bridge's start until its own end; [`State::end`] stops and
-/// awaits the session's parts, so a run that returns leaves no command reader or
-/// socket behind.
-pub(crate) struct State {
+/// The client's state as the run keeps it: its last requests, the kinds whose
+/// differing requests were ignored (each logged once), and a generation that grows
+/// with each command, so the record writer knows which state it has written.
+#[derive(Clone, Default)]
+struct Record {
+    generation: u64,
+    requested_hz: Option<u64>,
+    requested_center_hz: Option<u64>,
+    ignored: Vec<&'static str>,
+}
+
+/// One run's rtl_tcp session: the single owner of everything the bridge holds for the
+/// run — its stop, the client's disconnect, the client's state and the tasks that
+/// read and persist it. The run holds it until it ends ([`Session::end`], which stops
+/// and awaits the tasks, bounding the last record write inside the run's return), and
+/// a run aborted mid-flight drops it, which stops the same tasks through `Drop`: no
+/// task the session owns outlives it.
+pub(crate) struct Session {
     notes: Arc<Notes>,
     id: String,
     rates: Rates,
-    /// The client's last set-rate command, `None` until sent.
-    requested_hz: Mutex<Option<u64>>,
-    /// The client's last set-frequency command, `None` until sent.
-    requested_center_hz: Mutex<Option<u64>>,
-    /// The kinds whose differing requests have been ignored, each logged once.
-    ignored: Mutex<Vec<&'static str>>,
-    /// Whether a request has changed since the job's record was last written.
-    dirty: AtomicBool,
-    /// Whether a write of the client's requests is already waiting out its
-    /// [`PERSIST_EVERY`] window: one in flight at a time.
-    persisting: AtomicBool,
-    /// Set when the run ends: no note follows the last one.
-    finished: AtomicBool,
-    /// The feed's failure, when the bridge's IQ accept failed: the reason ends the run
-    /// even while its output connect still waits, so a program that never connects for
-    /// its IQ fails with that reason and not the port's. `None` until the feed fails.
-    failed: Mutex<Option<String>>,
-    /// Woken when `failed` is set: the permit is kept for a waiter that comes late.
-    failed_notified: Notify,
-    /// The run's command reader, joined by [`State::end`].
-    reader: Mutex<Option<JoinHandle<()>>>,
-    /// The run's stop: the accept and the command reader select on it, so a run that
-    /// ends while its client is still connected closes them without waiting for the
-    /// client's own end.
+    /// The run's single start: its IQ deadline runs out `CLIENT_TIMEOUT` after it.
+    start: Instant,
     stop: CancellationToken,
-    /// Cancelled when the client disconnects: the run then ends as a program exit
-    /// does (see [`super::pump`]).
+    /// The disconnect signal ([`gone`]): a client that goes ends the run as a program
+    /// exit does, and its output connect stops waiting for the port the child never
+    /// opens.
     gone: CancellationToken,
+    /// The client's latest state, with the generation it reached.
+    record: watch::Sender<Record>,
+    /// The IQ accept's outcome, `None` until the accept fails: the failure's reason
+    /// ends the run even while its output connect still waits.
+    iq: watch::Sender<Option<String>>,
+    /// The session's tasks: the record writer spawned at the session's start, the
+    /// command reader at its client's. Stopped and awaited by [`Session::end`].
+    tasks: Mutex<Vec<AbortOnDrop<()>>>,
 }
 
-impl State {
-    fn new(notes: Arc<Notes>, id: String, rates: Rates) -> Self {
+impl Drop for Session {
+    fn drop(&mut self) {
+        // A run dropped mid-flight leaves the session without an owner: its tasks
+        // select on the stop, so they end with the session and not after it.
+        self.stop.cancel();
+    }
+}
+
+impl Session {
+    fn new(notes: Arc<Notes>, id: String, rates: Rates, start: Instant) -> Self {
+        let (record, _) = watch::channel(Record::default());
+        let (iq, _) = watch::channel(None);
         Self {
             notes,
             id,
             rates,
-            requested_hz: Mutex::new(None),
-            requested_center_hz: Mutex::new(None),
-            ignored: Mutex::new(Vec::new()),
-            dirty: AtomicBool::new(false),
-            persisting: AtomicBool::new(false),
-            finished: AtomicBool::new(false),
-            failed: Mutex::new(None),
-            failed_notified: Notify::new(),
-            reader: Mutex::new(None),
+            start,
             stop: CancellationToken::new(),
             gone: CancellationToken::new(),
+            record,
+            iq,
+            tasks: Mutex::new(Vec::new()),
         }
     }
 
-    /// The disconnect signal the run's pump waits on.
+    /// The IQ deadline, from the run's single `start`.
+    pub(crate) fn iq_deadline(&self) -> Instant {
+        self.start + CLIENT_TIMEOUT
+    }
+
+    /// The disconnect signal ([`gone`]): the run's pump and output connect wait on it.
     pub(crate) fn gone(&self) -> CancellationToken {
         self.gone.clone()
     }
 
-    /// The client disconnected: the run ends as a program exit does.
-    fn client_gone(&self) {
-        self.gone.cancel();
+    /// Tell the run the IQ accept failed, with the reason that ends it.
+    fn set_iq(&self, m: String) {
+        let _ = self.iq.send(Some(m));
     }
 
-    /// Tell the run the bridge's IQ accept failed: the reason ends the run even while
-    /// its output connect still waits, so a program that never connects for its IQ
-    /// fails with that reason and not the port's.
-    fn set_failed(&self, m: String) {
-        *crate::proc::lock(&self.failed) = Some(m);
-        self.failed_notified.notify_one();
+    /// Wait for the IQ accept's outcome: `changed` fires on its failure (a `None`
+    /// outcome after one means the accept never failed).
+    pub(crate) fn iq_watched(&self) -> watch::Receiver<Option<String>> {
+        self.iq.subscribe()
     }
 
-    /// The failure [`State::set_failed`] noted, when there was one.
-    pub(crate) fn take_failed(&self) -> Option<String> {
-        crate::proc::lock(&self.failed).take()
+    /// The run's record writer, one for the session: it is awaited (bounded, by
+    /// [`Session::end`]) before the run returns, so its last write lands inside the
+    /// run and nothing writes after it.
+    fn spawn_persist(self: &Arc<Self>) {
+        let rx = self.record.subscribe();
+        let (notes, rates, stop) = (self.notes.clone(), self.rates.clone(), self.stop.clone());
+        let task = tokio::spawn(persist(rx, notes, rates, stop));
+        proc::lock(&self.tasks).push(AbortOnDrop(task));
     }
 
-    /// The feed's failure signal: woken by [`State::set_failed`], the permit kept for
-    /// a waiter that comes after. The output connect races it.
-    pub(crate) fn failed_at(&self) -> &Notify {
-        &self.failed_notified
+    /// The client's command reader, spawned when the client is taken.
+    fn spawn_reader(self: &Arc<Self>, r: tokio::net::tcp::OwnedReadHalf) {
+        let (stop, gone) = (self.stop.clone(), self.gone.clone());
+        let (rates, record, id) = (self.rates.clone(), self.record.clone(), self.id.clone());
+        let task = tokio::spawn(read_commands(r, stop, gone, rates, record, id));
+        proc::lock(&self.tasks).push(AbortOnDrop(task));
     }
 
-    /// Note one whole command, recording the client's request and ignoring a differing
-    /// one. Returns whether the client's state moved.
-    fn apply(&self, record: &[u8; COMMAND_LEN]) -> bool {
-        let value = u64::from(u32::from_be_bytes([
-            record[1], record[2], record[3], record[4],
-        ]));
-        let mut moved = false;
-        match record[0] {
-            SET_FREQUENCY => {
-                let mut hz = crate::proc::lock(&self.requested_center_hz);
-                if *hz != Some(value) {
-                    *hz = Some(value);
-                    moved = true;
-                }
-                drop(hz);
-                let mut ignored = crate::proc::lock(&self.ignored);
-                if value != self.rates.center_hz && !ignored.contains(&"frequency") {
-                    ignored.push("frequency");
-                    moved = true;
-                    eprintln!(
-                        "[{}] rtl_tcp: ignoring set-frequency {value} Hz: the job serves {} Hz",
-                        self.id, self.rates.center_hz
-                    );
-                }
+    /// End the session with the run: its stop is cancelled and its tasks awaited
+    /// (bounded), so a run that returns holds neither a reader nor a socket, and the
+    /// client's last state is in the job's record by the time it does.
+    pub(crate) async fn end(&self) {
+        self.stop.cancel();
+        let tasks = std::mem::take(&mut *proc::lock(&self.tasks));
+        for mut task in tasks {
+            if !task.0.is_finished() {
+                let _ = tokio::time::timeout(END_BOUND, &mut task.0).await;
             }
-            SET_RATE => {
-                let mut hz = crate::proc::lock(&self.requested_hz);
-                if *hz != Some(value) {
-                    *hz = Some(value);
-                    moved = true;
-                }
-                drop(hz);
-                let mut ignored = crate::proc::lock(&self.ignored);
-                if value != self.rates.delivered_hz && !ignored.contains(&"rate") {
-                    ignored.push("rate");
-                    moved = true;
-                    eprintln!(
-                        "[{}] rtl_tcp: ignoring set-rate {value} Hz: the job serves {} Hz",
-                        self.id, self.rates.delivered_hz
-                    );
-                }
-            }
-            // Every other command is read and dropped.
-            _ => return moved,
-        }
-        moved
-    }
-
-    /// Write the client's state to the job's record (`external.rtl_tcp`), clearing
-    /// `dirty`. Off the runtime only: the write is synchronous under the jobs lock.
-    fn note(&self) {
-        let requested_hz = *crate::proc::lock(&self.requested_hz);
-        let requested_center_hz = *crate::proc::lock(&self.requested_center_hz);
-        let ignored = crate::proc::lock(&self.ignored).clone();
-        self.notes.merge(
-            "rtl_tcp",
-            json!({
-                "leased_hz": self.rates.leased_hz,
-                "delivered_hz": self.rates.delivered_hz,
-                "requested_hz": requested_hz,
-                "requested_center_hz": requested_center_hz,
-                "ignored": ignored,
-            })
-            .as_object()
-            .expect("an object")
-            .clone(),
-        );
-        self.dirty.store(false, Ordering::SeqCst);
-    }
-
-    /// Write the client's requests to the job's record at most once each
-    /// [`PERSIST_EVERY`] window, off the runtime: the write is synchronous under the
-    /// jobs lock, so it never runs on a runtime thread. One write is in flight at a
-    /// time; whatever changes while it waits is in it.
-    fn persist_soon(self: &Arc<Self>) {
-        if self.finished.load(Ordering::SeqCst) || self.persisting.swap(true, Ordering::SeqCst) {
-            return;
-        }
-        let state = self.clone();
-        tokio::spawn(async move {
-            tokio::time::sleep(PERSIST_EVERY).await;
-            if state.finished.load(Ordering::SeqCst) {
-                state.persisting.store(false, Ordering::SeqCst);
-                return;
-            }
-            // The note writes the job's record synchronously under its lock, so it
-            // never runs on the runtime.
-            let noted = state.clone();
-            let _ = tokio::task::spawn_blocking(move || noted.note()).await;
-            state.persisting.store(false, Ordering::SeqCst);
-        });
-    }
-
-    /// End the session with the run: the command reader is given [`COMMAND_GRACE`] to
-    /// note the client's last requests, then stopped (it selects on the run's stop),
-    /// and the requests are written to the job's record one last time when any changed
-    /// since the last write. Whatever the run held — its command reader, its socket —
-    /// is closed by the time this returns.
-    pub(crate) async fn end(self: &Arc<Self>) {
-        // The run is over: no note follows the last one.
-        self.finished.store(true, Ordering::SeqCst);
-        let reader = crate::proc::lock(&self.reader).take();
-        if let Some(mut reader) = reader
-            && tokio::time::timeout(COMMAND_GRACE, &mut reader)
-                .await
-                .is_err()
-        {
-            self.stop.cancel();
-            let _ = (&mut reader).await;
-        }
-        if self.dirty.swap(false, Ordering::SeqCst) {
-            let state = self.clone();
-            let _ = tokio::time::timeout(
-                END_NOTE_BOUND,
-                tokio::task::spawn_blocking(move || state.note()),
-            )
-            .await;
         }
     }
 }
 
 /// The bridge for one run: the listener bound before the program starts, and the
-/// session state the run holds until it ends.
+/// session the run holds until it ends.
 pub(crate) struct Bridge {
     listener: TcpListener,
     port: u16,
-    state: Arc<State>,
+    session: Arc<Session>,
 }
 
 impl Bridge {
-    /// Bind a free loopback port — the run's `$iq_port` — and note the bridge's rates
-    /// in the job's context (the client's requests `null` until it sends a command).
-    /// Returns the bridge and the state the run holds until it ends (its command
-    /// reader stopped and its requests written by [`State::end`]).
+    /// Bind a free loopback port — the run's `$iq_port` — ready before the program
+    /// starts so the port is there for it to find, and start the run's session: its
+    /// record writer notes the bridge's rates in its job's context (the client's
+    /// requests `null` until it sends a command).
     pub async fn start(
         notes: Arc<Notes>,
         id: &str,
         rates: Rates,
-    ) -> io::Result<(Self, Arc<State>)> {
+        start: Instant,
+    ) -> io::Result<(Self, Arc<Session>)> {
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let port = listener.local_addr()?.port();
-        let state = Arc::new(State::new(notes, id.to_string(), rates));
-        state.note();
+        let session = Arc::new(Session::new(notes, id.to_string(), rates, start));
+        session.spawn_persist();
         Ok((
             Self {
                 listener,
                 port,
-                state: state.clone(),
+                session: session.clone(),
             },
-            state,
+            session,
         ))
     }
 
@@ -335,84 +236,281 @@ impl Bridge {
         self.port
     }
 
-    /// Take the first client to connect within [`CLIENT_TIMEOUT`] — or until the run
-    /// stops, closing an accept in progress with it — greet it, and give the run the
-    /// socket's writing end the feed writes the samples to. The client's commands are
-    /// read by the task the run joins at its end.
-    pub async fn accept(self) -> Result<tokio::net::tcp::OwnedWriteHalf, String> {
+    /// Take the first client to connect within the session's IQ deadline (or until
+    /// the run stops, closing an accept in progress with it), and give the run the
+    /// socket's writing end the feed writes the samples to. The client's commands
+    /// are read by the task the run joins at its end.
+    pub async fn accept(self) -> Result<Client, String> {
+        let session = self.session;
         let (stream, _) = tokio::select! {
             biased;
-            _ = self.state.stop.cancelled() => {
-                // A stop: no reason is set, so the run's own cancel (or stop) is what
-                // its awaiters see, and not a failure.
+            _ = session.stop.cancelled() => {
                 return Err("the run stopped before its IQ client connected".to_string());
             }
-            r = tokio::time::timeout(CLIENT_TIMEOUT, self.listener.accept()) => match r {
+            a = tokio::time::timeout_at(session.iq_deadline(), self.listener.accept()) => match a {
                 Ok(Ok(a)) => a,
                 Ok(Err(e)) => {
-                    self.state
-                        .set_failed(format!("cannot take the program's IQ connection: {e}"));
-                    return Err("cannot take the program's IQ connection".to_string());
+                    let m = format!("cannot take the program's IQ connection: {e}");
+                    session.set_iq(m.clone());
+                    return Err(m);
                 }
                 Err(_) => {
-                    self.state
-                        .set_failed("the program never connected to its IQ port".to_string());
-                    return Err("the program never connected to its IQ port".to_string());
+                    let m = "the program never connected to its IQ port".to_string();
+                    session.set_iq(m.clone());
+                    return Err(m);
                 }
             },
         };
-        // The listener closes with the first client — dropped before the greeting is
-        // written, so a client that has been greeted knows the port is closed and a
-        // second is refused.
+        // One client, the first: the listener closes with it, dropped before the
+        // greeting is written, so a second client is refused.
         drop(self.listener);
         let _ = stream.set_nodelay(true);
-        let (r, mut w) = stream.into_split();
-        w.write_all(&greeting())
-            .await
-            .map_err(|e| format!("cannot greet the program's IQ client: {e}"))?;
-        *crate::proc::lock(&self.state.reader) =
-            Some(tokio::spawn(read_commands(r, self.state.clone())));
-        Ok(w)
+        let (r, w) = stream.into_split();
+        session.spawn_reader(r);
+        Ok(Client::new(w, session.gone.clone()))
     }
 }
+
+/// The client's socket as the feed's writer: the greeting — `RTL0`, a tuner type and
+/// a gain count, each a big-endian word the way `htonl` writes them — is the stream's
+/// head, written before the first sample byte; a write that fails (the client has
+/// gone) cancels the disconnect before the error surfaces, so the run ends by the
+/// disconnect and not by a stalled write.
+pub(crate) struct Client {
+    w: tokio::net::tcp::OwnedWriteHalf,
+    gone: CancellationToken,
+    greeting: Vec<u8>,
+    greeted: usize,
+}
+
+impl Client {
+    fn new(w: tokio::net::tcp::OwnedWriteHalf, gone: CancellationToken) -> Self {
+        Self {
+            w,
+            gone,
+            greeting: greeting().to_vec(),
+            greeted: 0,
+        }
+    }
+}
+
+impl AsyncWrite for Client {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        cx: &mut TaskContext<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        let this = self.get_mut();
+        // The greeting is the stream's head: written before any sample byte, its own
+        // partial writes included.
+        while this.greeted < this.greeting.len() {
+            let head = &this.greeting[this.greeted..];
+            match Pin::new(&mut this.w).poll_write(cx, head) {
+                Poll::Ready(Ok(n)) => this.greeted += n,
+                Poll::Ready(Err(e)) => {
+                    this.gone.cancel();
+                    return Poll::Ready(Err(e));
+                }
+                Poll::Pending => return Poll::Pending,
+            }
+        }
+        Pin::new(&mut this.w).poll_write(cx, buf)
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.get_mut().w).poll_flush(cx)
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.get_mut().w).poll_shutdown(cx)
+    }
+}
+
+impl Drop for Client {
+    /// The writer's end is the client's for this run: the disconnect is cancelled
+    /// whether the client went or the run did, so the run never waits on a dead one.
+    fn drop(&mut self) {
+        self.gone.cancel();
+    }
+}
+
+/// The 12-byte greeting: `RTL0`, then a tuner type and a gain count, each a big-endian
+/// word — the order `htonl` writes, and a client reading little-endian words would
+/// name a tuner of 83886080.
+pub fn greeting() -> [u8; GREETING_LEN] {
+    let mut g = [0u8; GREETING_LEN];
+    g[..4].copy_from_slice(b"RTL0");
+    g[4..8].copy_from_slice(&5u32.to_be_bytes());
+    g[8..12].copy_from_slice(&29u32.to_be_bytes());
+    g
+}
+
+/// rtl_tcp's set-frequency command.
+const SET_FREQUENCY: u8 = 0x01;
+/// rtl_tcp's set-sample-rate command.
+const SET_RATE: u8 = 0x02;
+/// One command's length: a byte of kind, four of big-endian value.
+const COMMAND_LEN: usize = 5;
 
 /// Read the client's commands until it disconnects (or the run stops it at its end),
 /// dropping each. A set-frequency or set-rate command is recorded as the client's
 /// last request; one that differs from what the bridge delivers is logged once per
 /// kind and listed under `ignored`, the stream unchanged. Every other command is
 /// read and dropped.
-async fn read_commands(r: tokio::net::tcp::OwnedReadHalf, state: Arc<State>) {
-    let mut r = r;
+async fn read_commands(
+    mut r: tokio::net::tcp::OwnedReadHalf,
+    stop: CancellationToken,
+    gone: CancellationToken,
+    rates: Rates,
+    record: watch::Sender<Record>,
+    id: String,
+) {
+    let mut state = Record::default();
     let mut scratch = [0u8; 1024];
-    let mut record = [0u8; COMMAND_LEN];
+    let mut command = [0u8; COMMAND_LEN];
     let mut filled = 0usize;
     loop {
         let read = tokio::select! {
             biased;
-            _ = state.stop.cancelled() => return,
+            _ = stop.cancelled() => return,
             read = r.read(&mut scratch) => read,
         };
         let n = match read {
             Ok(0) | Err(_) => {
                 // The client is gone: the run ends as a program exit does.
-                state.client_gone();
+                gone.cancel();
                 return;
             }
             Ok(n) => n,
         };
         let mut moved = false;
         for b in &scratch[..n] {
-            record[filled] = *b;
+            command[filled] = *b;
             filled += 1;
             if filled == COMMAND_LEN {
                 filled = 0;
-                moved |= state.apply(&record);
+                moved |= apply(&mut state, &command, &rates, &id);
             }
         }
         if moved {
-            state.dirty.store(true, Ordering::SeqCst);
-            state.persist_soon();
+            state.generation += 1;
+            let _ = record.send(state.clone());
         }
+    }
+}
+
+/// Note one whole command, recording the client's request and ignoring a differing
+/// one. Returns whether the client's state moved.
+fn apply(state: &mut Record, command: &[u8; COMMAND_LEN], rates: &Rates, id: &str) -> bool {
+    let value = u64::from(u32::from_be_bytes([
+        command[1], command[2], command[3], command[4],
+    ]));
+    let mut moved = false;
+    match command[0] {
+        SET_FREQUENCY => {
+            if state.requested_center_hz != Some(value) {
+                state.requested_center_hz = Some(value);
+                moved = true;
+            }
+            if value != rates.center_hz && !state.ignored.contains(&"frequency") {
+                state.ignored.push("frequency");
+                moved = true;
+                eprintln!(
+                    "[{id}] rtl_tcp: ignoring set-frequency {value} Hz: the job serves {} Hz",
+                    rates.center_hz
+                );
+            }
+        }
+        SET_RATE => {
+            if state.requested_hz != Some(value) {
+                state.requested_hz = Some(value);
+                moved = true;
+            }
+            if value != rates.delivered_hz && !state.ignored.contains(&"rate") {
+                state.ignored.push("rate");
+                moved = true;
+                eprintln!(
+                    "[{id}] rtl_tcp: ignoring set-rate {value} Hz: the job serves {} Hz",
+                    rates.delivered_hz
+                );
+            }
+        }
+        // Every other command is read and dropped.
+        _ => return moved,
+    }
+    moved
+}
+
+/// The run's single writer of the client's state: it waits for a change, waits out
+/// the [`PERSIST_EVERY`] rate limit (whatever changes while it waits is in the one
+/// write), reads the latest record, writes it off the runtime through
+/// `spawn_blocking` and awaits it, and on stop writes the latest one last time and
+/// exits. The session owns this task and its end awaits it, so no write lands after
+/// the run returns and none can overwrite a newer state: the ordering alone
+/// guarantees it.
+async fn persist(
+    mut rx: watch::Receiver<Record>,
+    notes: Arc<Notes>,
+    rates: Rates,
+    stop: CancellationToken,
+) {
+    // The generation of the record last written: `None` until the first write — the
+    // record's initials, the bridge's rates and the client's `null` requests.
+    let mut written: Option<u64> = None;
+    loop {
+        write_latest(&mut rx, &notes, &rates, &mut written).await;
+        let stopped = tokio::select! {
+            _ = rx.changed() => false,
+            _ = stop.cancelled() => true,
+        };
+        if stopped {
+            // One final write of the latest state, then exit — the run's return
+            // awaits this task.
+            write_latest(&mut rx, &notes, &rates, &mut written).await;
+            return;
+        }
+        // The rate limit: whatever changes while it waits is in the next write.
+        let until = Instant::now() + PERSIST_EVERY;
+        tokio::select! {
+            _ = stop.cancelled() => {
+                write_latest(&mut rx, &notes, &rates, &mut written).await;
+                return;
+            }
+            _ = tokio::time::sleep_until(until) => {}
+        }
+    }
+}
+
+/// Write `rx`'s latest record, when it moved since the last write: the write runs
+/// off the runtime (it is synchronous, holding the record's job lock) and is
+/// awaited, so nothing later follows it unseen.
+async fn write_latest(
+    rx: &mut watch::Receiver<Record>,
+    notes: &Arc<Notes>,
+    rates: &Rates,
+    written: &mut Option<u64>,
+) {
+    let record = rx.borrow_and_update().clone();
+    if written.is_none_or(|w| record.generation > w) {
+        let (notes, rates) = (notes.clone(), rates.clone());
+        let _ = tokio::task::spawn_blocking(move || {
+            let ignored = record.ignored.clone();
+            notes.merge(
+                "rtl_tcp",
+                json!({
+                    "leased_hz": rates.leased_hz,
+                    "delivered_hz": rates.delivered_hz,
+                    "requested_hz": record.requested_hz,
+                    "requested_center_hz": record.requested_center_hz,
+                    "ignored": ignored,
+                })
+                .as_object()
+                .expect("an object")
+                .clone(),
+            );
+        })
+        .await;
+        *written = Some(record.generation);
     }
 }
 

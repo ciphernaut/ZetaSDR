@@ -462,13 +462,18 @@ pub async fn run_row(
         ctx: ctx.clone(),
         external: Mutex::new(serde_json::Map::new()),
     });
+    // The run's own deadlines, both from a single `start` taken before the child is
+    // spawned: the rtl_tcp bridge's IQ deadline — the client's chance to connect —
+    // then the output connect's window after it, so an IQ failure always precedes
+    // the output's (the first arm of the connect's own select).
+    let start = Instant::now();
     // The rtl_tcp bridge's listener, bound before the program starts so the port is
-    // there for it to find (its rates noted in the job's context), and the state the
-    // run holds until it ends: its command reader stopped, and its socket closed, by
-    // `State::end`.
+    // there for it to find (its rates noted in its job's context), and the session
+    // the run holds until it ends: its command reader stopped, and its socket
+    // closed, by `Session::end`.
     let (bridge, rtl) = match rtl_rates {
         Some(rates) => {
-            let (b, s) = rtl_tcp::Bridge::start(notes.clone(), id, rates)
+            let (b, s) = rtl_tcp::Bridge::start(notes.clone(), id, rates, start)
                 .await
                 .map_err(|e| fail(format!("no IQ port for the program: {e}")))?;
             (Some(b), Some(s))
@@ -703,56 +708,85 @@ pub async fn run_row(
             }
         },
         OutputVia::Tcp => {
-            // A `via: rtl_tcp` program can open its output port only after its IQ
-            // client connected (it reads its IQ there), so its output connect waits
-            // out the IQ window; a feed that fails first ends the run with its own
-            // reason: a program that never connects for its IQ fails with that, and
-            // not with the port's.
-            let window = match block.input.via {
-                InputVia::RtlTcp => rtl_tcp::CLIENT_TIMEOUT + CONNECT_RETRY,
-                _ => CONNECT_TIMEOUT,
-            };
-            let connected = if block.input.via == InputVia::RtlTcp {
-                let state = rtl.as_ref().expect("the rtl_tcp session");
-                let failed = state.failed_at().notified();
-                tokio::pin!(failed);
+            // The rtl_tcp rows' own deadline order, both deadlines from the run's
+            // single start: the IQ outcome first (its failure ends the run with
+            // its reason), then the client's disconnect (the run ends as a
+            // program exit does), then the connect itself, and only then the
+            // output's own deadline — the IQ deadline plus the output's window.
+            // An IQ failure always wins over the output error.
+            let reader: Box<dyn AsyncBufRead + Unpin + Send> = if let Some(session) = rtl.as_ref() {
+                let mut iq = session.iq_watched();
+                let window = (session.iq_deadline() + CONNECT_TIMEOUT)
+                    .saturating_duration_since(Instant::now());
+                let gone = session.gone();
                 tokio::select! {
-                    r = connect(port, &mut child.child, &cancel, window) => r,
-                    _ = &mut failed => {
+                    _ = iq.changed() => {
+                        let reason = iq
+                            .borrow()
+                            .clone()
+                            .unwrap_or_else(|| "its IQ input failed".to_string());
                         stop_input(&mut early, &rtl).await;
                         proc::reap(&mut child, id).await;
                         if let Some(sweep) = &sweep {
                             sweep.end(child_success(&mut child), false).await;
                         }
-                        let why = state
-                            .take_failed()
-                            .unwrap_or_else(|| "its IQ input failed".to_string());
-                        return Err(fail(why));
+                        return Err(fail(reason));
                     }
+                    // The client is gone and the child has not opened its output
+                    // port: the run ends as a program exit does (its pump gives
+                    // the child its exit grace then kills it), an empty output
+                    // standing in for the port the child never opens.
+                    _ = gone.cancelled() => {
+                        Box::new(BufReader::new(tokio::io::empty()))
+                    }
+                    r = connect(port, &mut child.child, &cancel, window) => match r {
+                        Ok(s) => Box::new(BufReader::new(s)),
+                        Err(cancelled) => {
+                            stop_input(&mut early, &rtl).await;
+                            proc::reap(&mut child, id).await;
+                            if let Some(sweep) = &sweep {
+                                sweep.end(child_success(&mut child), cancelled).await;
+                            }
+                            if cancelled {
+                                return Err(StageError::Cancelled);
+                            }
+                            // The child is gone: let the copier finish its last lines.
+                            let _ = tokio::time::timeout(
+                                Duration::from_millis(500),
+                                stderr_task,
+                            )
+                            .await;
+                            return Err(fail(format!(
+                                "{name} did not open its {} port: {}",
+                                parser_name(block.output.parser),
+                                proc::tail_text(&tail)
+                            )));
+                        }
+                    },
                 }
             } else {
-                connect(port, &mut child.child, &cancel, window).await
-            };
-            match connected {
-                Ok(s) => Box::new(BufReader::new(s)),
-                Err(cancelled) => {
-                    stop_input(&mut early, &rtl).await;
-                    proc::reap(&mut child, id).await;
-                    if let Some(sweep) = &sweep {
-                        sweep.end(child_success(&mut child), cancelled).await;
+                match connect(port, &mut child.child, &cancel, CONNECT_TIMEOUT).await {
+                    Ok(s) => Box::new(BufReader::new(s)),
+                    Err(cancelled) => {
+                        stop_input(&mut early, &rtl).await;
+                        proc::reap(&mut child, id).await;
+                        if let Some(sweep) = &sweep {
+                            sweep.end(child_success(&mut child), cancelled).await;
+                        }
+                        if cancelled {
+                            return Err(StageError::Cancelled);
+                        }
+                        // The child is gone: let the copier finish its last lines.
+                        let _ = tokio::time::timeout(Duration::from_millis(500), stderr_task).await;
+                        return Err(fail(format!(
+                            "{name} did not open its {} port: {}",
+                            parser_name(block.output.parser),
+                            proc::tail_text(&tail)
+                        )));
                     }
-                    if cancelled {
-                        return Err(StageError::Cancelled);
-                    }
-                    // The child is gone: let the copier finish its last lines.
-                    let _ = tokio::time::timeout(Duration::from_millis(500), stderr_task).await;
-                    return Err(fail(format!(
-                        "{name} did not open its {} port: {}",
-                        parser_name(block.output.parser),
-                        proc::tail_text(&tail)
-                    )));
                 }
-            }
+            };
+            reader
         }
     };
     let mut output = Output {
@@ -926,7 +960,7 @@ async fn wait_gone(gone: Option<&CancellationToken>) {
 /// ends early — its output never connected, its program gone before it opened its
 /// port — leaves no feed, command reader, socket or listener behind: the run's ports
 /// are closed by the time it returns.
-async fn stop_input(early: &mut Option<AbortOnDrop<FeedEnd>>, rtl: &Option<Arc<rtl_tcp::State>>) {
+async fn stop_input(early: &mut Option<AbortOnDrop<FeedEnd>>, rtl: &Option<Arc<rtl_tcp::Session>>) {
     if let Some(e) = early {
         e.0.abort();
         // A poll of a finished JoinHandle panics; an unfinished one is awaited so its

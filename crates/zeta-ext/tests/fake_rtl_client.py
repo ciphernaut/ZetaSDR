@@ -73,6 +73,9 @@ def main() -> int:
             for _ in range(times):
                 cmd(0x02, lo)
                 cmd(0x02, hi)
+        if "--end-rate" in args:
+            cmd(0x02, opt(args, "--end-rate"))
+            cmd(0x02, opt(args, "--end-rate"))
         refused = None
         if "--second" in args:
             try:
@@ -83,6 +86,7 @@ def main() -> int:
         if "--sleep-after-greet" in args:
             time.sleep(600)
         data = recv_exact(s, int(opt(args, "--read", "0")))
+        peek = int(opt(args, "--peek", "0"))
         say(
             json.dumps(
                 {
@@ -91,6 +95,7 @@ def main() -> int:
                     "greeting_hex": greeting.hex(),
                     "bytes": len(data),
                     "head_hex": data[:16].hex(),
+                    "peek_hex": data[peek : peek + 16].hex(),
                     "second_refused": refused,
                 }
             )
