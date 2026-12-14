@@ -5504,6 +5504,17 @@ fn the_embedded_intercept_handler_serves_dsc_and_morse() {
     );
 }
 
+/// The Morse row's notes tell the operator where to put the job's centre with the
+/// default USB handler entry: about 700 Hz below the carrier, the beat note the
+/// decoder reads, as the row's own fixture places its centre. A job centred on the
+/// carrier itself puts the keyed tone at DC, and the decode is garbled.
+#[test]
+fn the_morse_rows_notes_name_the_jobs_offset_from_the_carrier() {
+    let row = parse(include_str!("../../../modes/morse_decode.json")).unwrap();
+    let notes = row.notes.as_deref().unwrap();
+    assert!(notes.contains("700 Hz below the carrier"), "{notes}");
+}
+
 /// A program block declares the options a `job start` may set (plan 56, task 6): a
 /// closed list of strings (`values`, its `default` one of them, each value a plain
 /// word), or a number range (`min`..=`max`, its `default` within). An argument or a
