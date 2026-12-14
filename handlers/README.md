@@ -187,6 +187,12 @@ stands.
 A file is complete when its name matches a pattern. A program writes to a name no
 pattern matches (`<name>.part`) and renames it when the file is whole.
 
+Several lines commonly name one file: a wrapper's start, progress and final lines all
+name the picture it is writing. When a sweep stores that file, only the latest of the
+lines held for it claims it: that event carries `artefact` and is joined to the record.
+The earlier ones are published as they stand, without an `artefact` field, so one stored
+file makes one event carrying its id rather than one per line.
+
 > [!WARNING]
 > A run's paths are written into a program file's body as plain text, with no escaping by
 > format. A newline breaks a line-based config; a quote breaks JSON. A run directory whose

@@ -168,14 +168,22 @@ async fn a_short_selection_reports_skipped_rows_and_a_layer1_label() {
     let node = node_over(dir.path(), &iq).await;
     let c = classify_span(&node, CENTER, 12_500, 500_000_000).await;
     assert!(!c.tried.is_empty(), "{c:?}");
-    // The rows that fit are skipped: a decoder by spanning less than its minimum,
-    // a program row (SSTV, WeFax) because it has no quick attempt to run.
-    assert!(
-        c.tried
-            .iter()
-            .all(|t| matches!(t.outcome, Outcome::SkippedSpan | Outcome::SkippedQuick)),
-        "{c:?}"
-    );
+    // Every row that fits is skipped: a decoder by spanning less than its minimum,
+    // and the three intercept program rows (SSTV, WeFax) because they have no quick
+    // attempt to run. The other rows keep their coverage: only these may be skipped
+    // quick, not every program row.
+    for t in &c.tried {
+        let intercept_pictures = matches!(
+            t.mode.as_str(),
+            "sstv_decode" | "sstv_fm_decode" | "wefax_decode"
+        );
+        let skipped = if intercept_pictures {
+            matches!(t.outcome, Outcome::SkippedSpan | Outcome::SkippedQuick)
+        } else {
+            matches!(t.outcome, Outcome::SkippedSpan)
+        };
+        assert!(skipped, "{t:?} in {c:?}");
+    }
     assert_eq!(c.labels.iter().filter(|l| l.layer == 1).count(), 1, "{c:?}");
     assert!(
         !c.labels.iter().any(|l| l.evidence.starts_with("decode ")),

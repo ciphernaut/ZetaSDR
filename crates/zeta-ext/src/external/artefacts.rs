@@ -9,7 +9,11 @@
 //! it wrote is never raced. Each stored file makes one event with the record's
 //! `artefact` id and the program's `file` label: a file's own event is held
 //! for one settle time, so a line naming the file claims it and the two make
-//! one event, and not two. A program that names the file by its full path
+//! one event, and not two. Several lines commonly name one file (a wrapper's
+//! start, progress and final lines): only the latest of them claims it, and
+//! the earlier ones are published as they stand, without an `artefact`
+//! field, so one stored file makes one event carrying its id. A program that
+//! names the file by its full path
 //! under the output directory is read as the label it lies at, so a line that
 //! prints `/…/out/picture.png` and a file the sweep lists as `picture.png` are
 //! still one event. A line naming a file that never appears does not
@@ -586,25 +590,32 @@ impl St {
     }
 
     /// Publish the lines held for `label`, now that its file was resolved:
-    /// stored (with the id), refused, or skipped.
+    /// stored (with the id), refused, or skipped. Several lines commonly name
+    /// one file — a wrapper's start, progress and final lines all do — and
+    /// only the latest of them claims it: the others are published as they
+    /// stand, without an `artefact` field, so one stored file makes one event
+    /// carrying its id rather than one per line.
     fn resolve_label(&mut self, label: &str) {
         let lines = std::mem::take(&mut self.lines);
-        for l in lines {
+        let f = self.seen.get(label);
+        let (id, why) = match f {
+            Some(f) => (
+                f.stored.clone(),
+                f.refused
+                    .clone()
+                    .or_else(|| f.skipped.map(|k| skipped_reason(k, label))),
+            ),
+            None => (None, None),
+        };
+        let last = lines.iter().rposition(|l| l.label == label);
+        for (i, l) in lines.into_iter().enumerate() {
             if l.label != label {
                 self.lines.push(l);
-                continue;
+            } else if id.is_some() && Some(i) != last {
+                self.publish_as_it_stands(l.ev, l.prov);
+            } else {
+                self.publish(l.ev, l.prov, id.clone(), why.clone());
             }
-            let f = self.seen.get(label);
-            let (id, why) = match f {
-                Some(f) => (
-                    f.stored.clone(),
-                    f.refused
-                        .clone()
-                        .or_else(|| f.skipped.map(|k| skipped_reason(k, label))),
-                ),
-                None => (None, None),
-            };
-            self.publish(l.ev, l.prov, id, why);
         }
     }
 
@@ -671,6 +682,14 @@ impl St {
     /// Drop the own event held for `label`, its line having come to claim it.
     fn drop_held(&mut self, label: &str) {
         self.held.retain(|h| h.label != label);
+    }
+
+    /// Publish the line's event `ev` as it stands, with no `artefact` field:
+    /// another, later line naming the same file is the one that claims it.
+    fn publish_as_it_stands(&self, ev: Value, prov: Provenance) {
+        self.cfg
+            .bus
+            .publish(Frame::new(self.cfg.out.clone(), prov, Payload::Event(ev)));
     }
 
     /// Publish the line's event `ev` with the artefact `id`, or `artefact:

@@ -11,6 +11,14 @@ does:
   filefirst  `picture.png`, then the line naming it a second after it settles
   absolute   `picture.png`, then the line naming its full path under `out`, as the
              wrapper prints it
+  abstrailing  the same, the line's path written with a trailing slash on the output
+             directory (`<out>/picture.png` with `out` + `/`)
+  absdot     the same, the line's path with a `.` part (`<out>/./picture.png`)
+  absroot    the line naming the output directory itself: no file under it
+  named      three lines naming `page.png` — a start, a progress and the final line —
+             then the file, as the SSTV and WeFax wrappers print it
+  wefax      two lines naming one `page.png`, with the `--ioc` and `--lpm` the call
+             gave, then the file, then its input to its end
   absparent  the line naming `<out>/../x.png`: a `..` inside the output's path
   abssibling the line naming `out` + `2/picture.png`: a sibling directory whose name
              shares the output directory's prefix
@@ -92,6 +100,7 @@ def png_bytes(width, height, rgb):
 
 def main(argv):
     out, settle_ms, files, mode = None, 400, "3000", None
+    ioc, lpm = "576", "120"
     i = 0
     while i < len(argv):
         a = argv[i]
@@ -107,9 +116,17 @@ def main(argv):
         elif a == "--mode":
             mode = argv[i + 1]
             i += 2
-        elif a in ("--rate", "--ioc", "--lpm"):
-            # The wrapper's numeric args, taken and ignored: the stand-in decodes
+        elif a == "--rate":
+            # The wrapper's numeric arg, taken and ignored: the stand-in decodes
             # whatever audio it is given the same way.
+            i += 2
+        elif a in ("--ioc", "--lpm"):
+            # The page's shape, echoed in the `wefax` mode's lines as the wrapper
+            # echoes it.
+            if a == "--ioc":
+                ioc = argv[i + 1]
+            else:
+                lpm = argv[i + 1]
             i += 2
         else:
             mode = a
@@ -147,6 +164,41 @@ def main(argv):
         write(f"{out}/picture.png", b"y" * 64)
         print(json.dumps({"text": "written", "n": 7,
                           "file": os.path.join(out, "picture.png")}), flush=True)
+        sys.stdin.buffer.read()
+        return 0
+    if mode in ("abstrailing", "absdot"):
+        # The same file, its path written with a trailing slash on the output
+        # directory or a `.` part: both are the label `picture.png`.
+        write(f"{out}/picture.png", b"y" * 64)
+        path = out + "/picture.png" if mode == "abstrailing" else out + "/./picture.png"
+        print(json.dumps({"text": "written", "file": path}), flush=True)
+        sys.stdin.buffer.read()
+        return 0
+    if mode == "absroot":
+        # The output directory itself is no file under it.
+        print(json.dumps({"text": "written", "file": out}), flush=True)
+        sys.stdin.buffer.read()
+        return 0
+    if mode == "named":
+        # Three lines naming one file before it settles, as the wrappers print a
+        # picture's start, progress and final lines.
+        for text in ("start", "progress"):
+            print(json.dumps({"text": text, "file": "page.png"}), flush=True)
+        sleep_settles(0.5, settle_ms)
+        write(f"{out}/page.png", b"p" * 64)
+        print(json.dumps({"text": "done", "file": "page.png"}), flush=True)
+        sys.stdin.buffer.read()
+        return 0
+    if mode == "wefax":
+        # The wrapper's WeFax lines: the page's shape from the call's options, a
+        # start line and the final line naming the same picture.
+        pic = png_bytes(16, 4, (200, 210, 220))
+        name = "page.png"
+        start = {"ioc": int(ioc), "lpm": int(lpm), "file": name, "width": 16}
+        print(json.dumps({"event": "start", **start}), flush=True)
+        write(f"{out}/{name}", pic)
+        print(json.dumps({"event": "done", **start, "height": 4,
+                          "bytes": len(pic)}), flush=True)
         sys.stdin.buffer.read()
         return 0
     if mode == "absparent":

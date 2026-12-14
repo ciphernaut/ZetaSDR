@@ -4717,6 +4717,108 @@ mod artefacts {
         assert!(matches!(result_within(r.handle, 10).await, Ok(())));
     }
 
+    /// A line's full path with a trailing slash on the output directory, or a `.`
+    /// part inside it, is the same file as the plain path: held and joined to it.
+    #[tokio::test]
+    async fn an_absolute_path_with_a_trailing_slash_or_dot_is_joined() {
+        for mode in ["abstrailing", "absdot"] {
+            let rows = [artefacts_row(
+                "fake_artefacts",
+                &["--out", "$out_dir", "--settle-ms", "400", mode],
+                json!({"patterns": ["*.png"], "settle_ms": 400}),
+            )];
+            let dir = tempfile::tempdir().unwrap();
+            let store = arf_store(dir.path());
+            let stage = ExternalDecodeStage::new(Arc::new(registry(&rows)))
+                .with_run_dir(dir.path().join("run"));
+            let mut r = start_artefacts(stage, "fake_artefacts", store.clone());
+            send_job(&r.tx, 1, 480, 48_000);
+            let ev = next_event(&mut r.rx_out, 10).await.expect("an event");
+            assert_eq!(ev["text"], "written", "{mode}");
+            until("the file is stored", || store.list().len() == 1).await;
+            let rec = &store.list()[0];
+            assert_eq!(rec.file, "picture.png", "{mode}");
+            assert_eq!(ev["artefact"], rec.id, "{mode}: {ev}");
+            drop(r.tx);
+            assert!(matches!(result_within(r.handle, 10).await, Ok(())));
+        }
+    }
+
+    /// The output directory itself names no file under it: published as the line
+    /// stands, unheld.
+    #[tokio::test]
+    async fn an_absolute_path_equal_to_the_output_root_is_published_unheld() {
+        let rows = [artefacts_row(
+            "fake_artefacts",
+            &["--out", "$out_dir", "--settle-ms", "400", "absroot"],
+            json!({"patterns": ["*.png"], "settle_ms": 400}),
+        )];
+        let dir = tempfile::tempdir().unwrap();
+        let store = arf_store(dir.path());
+        let stage = ExternalDecodeStage::new(Arc::new(registry(&rows)))
+            .with_run_dir(dir.path().join("run"));
+        let mut r = start_artefacts(stage, "fake_artefacts", store.clone());
+        send_job(&r.tx, 1, 480, 48_000);
+        let ev = next_event(&mut r.rx_out, 10).await.expect("an event");
+        assert_eq!(ev["text"], "written", "{ev}");
+        assert!(
+            ev["file"].as_str().is_some_and(|f| f.starts_with('/')),
+            "the output directory's own path: {ev}"
+        );
+        assert!(ev.get("artefact").is_none(), "{ev}");
+        assert!(ev.get("artefact_error").is_none(), "{ev}");
+        assert!(store.list().is_empty());
+        drop(r.tx);
+        assert!(matches!(result_within(r.handle, 10).await, Ok(())));
+    }
+
+    /// Three lines naming one file before it is stored: only the latest claims it.
+    /// The earlier two are published as they stand, without an `artefact` field, so
+    /// one stored file makes one event carrying its id, not three.
+    #[tokio::test]
+    async fn three_lines_naming_one_file_make_one_event_with_the_artefact_id() {
+        let rows = [artefacts_row(
+            "fake_artefacts",
+            &["--out", "$out_dir", "--settle-ms", "400", "named"],
+            json!({"patterns": ["*.png"], "settle_ms": 400}),
+        )];
+        let dir = tempfile::tempdir().unwrap();
+        let store = arf_store(dir.path());
+        let stage = ExternalDecodeStage::new(Arc::new(registry(&rows)))
+            .with_run_dir(dir.path().join("run"));
+        let mut r = start_artefacts(stage, "fake_artefacts", store.clone());
+        send_job(&r.tx, 1, 480, 48_000);
+        let mut events = Vec::new();
+        for _ in 0..3 {
+            events.push(next_event(&mut r.rx_out, 10).await.expect("a line's event"));
+        }
+        until("the file is stored", || store.list().len() == 1).await;
+        let rec = &store.list()[0];
+        assert_eq!(rec.file, "page.png");
+        let claimed: Vec<&Value> = events
+            .iter()
+            .filter(|ev| ev["artefact"].as_str() == Some(rec.id.as_str()))
+            .collect();
+        assert_eq!(claimed.len(), 1, "one line claims the file: {events:?}");
+        assert_eq!(claimed[0]["text"], "done", "the latest line: {events:?}");
+        for ev in &events[..2] {
+            assert_eq!(ev["file"], "page.png", "{ev}");
+            assert!(
+                ev.get("artefact").is_none(),
+                "published as it stands: {ev}"
+            );
+            assert!(ev.get("artefact_error").is_none(), "{ev}");
+        }
+        assert_eq!(events[0]["text"], "start", "{events:?}");
+        assert_eq!(events[1]["text"], "progress", "{events:?}");
+        assert!(
+            next_event(&mut r.rx_out, 1).await.is_none(),
+            "one event a line"
+        );
+        drop(r.tx);
+        assert!(matches!(result_within(r.handle, 10).await, Ok(())));
+    }
+
     /// An absolute path that is not under the run's own output directory is published
     /// as the line stands, unheld: a `..` inside it, a path elsewhere, and a sibling
     /// directory whose name shares the output's prefix are each still not the run's

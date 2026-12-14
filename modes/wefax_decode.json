@@ -50,7 +50,7 @@
       "width": 1809,
       "height": 30
     },
-    "until": {"present": ["artefact", "height"]},
+    "until": {"present": ["artefact"]},
     "within_ms": 60000
   }
 }
