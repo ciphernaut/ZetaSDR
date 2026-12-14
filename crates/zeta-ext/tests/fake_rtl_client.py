@@ -3,18 +3,23 @@
 Connects to 127.0.0.1 at the port after `--port` (waiting `--connect-after`
 seconds first), reads the 12-byte rtl_tcp greeting (`RTL0`, a tuner type, a
 gain count), sends the rtl_tcp commands `--retune HZ` (set frequency) and
-`--rate HZ` (set sample rate) when given, tries a second connection to the
-same port when `--second` is given (the bridge serves one client, so the
-attempt is refused), reads exactly N bytes of the IQ stream after `--read N`
-(default 0), sleeps 600 s after the greeting when `--sleep-after-greet` is
-given (a client that has stopped reading), then prints one JSON line
-{"port": P, "greeting_hex": ..., "bytes": B, "head_hex": ...,
-"second_refused": true/false/null} and exits with `--exit`'s status (default
-0). One line naming the port goes out before anything else, and one naming
-the greeting once it has been read.
+`--rate HZ` (set sample rate) when given — each twice, so a repeated command
+is one request — and `--alternate A B N` alternates set-rate between `A` and
+`B` `N` times, tries a second connection to the same port when `--second` is
+given (the bridge serves one client, so the attempt is refused), sleeps 600 s
+after the greeting when `--sleep-after-greet` is given (a client that has
+stopped reading), reads exactly N bytes of the IQ stream after `--read N`
+(default 0), then either closes its socket and keeps running (`--hold-open`:
+a program that stopped reading and does not exit), or sends its lines — the
+port and the process id, the greeting, then {"bytes": B, "head_hex": ...,
+"second_refused": true/false/null} — over `--answer-on PORT` (a TCP output
+row: the port is opened only there, after the IQ was read, and the program
+then waits for its IQ to close before it exits) or on stdout, and exits with
+`--exit`'s status (default 0).
 """
 
 import json
+import os
 import socket
 import sys
 import time
@@ -36,22 +41,38 @@ def recv_exact(conn, n):
 
 def main() -> int:
     args = sys.argv[1:]
+    answer_on = opt(args, "--answer-on")
     port = int(opt(args, "--port"))
-    print(json.dumps({"port": port}), flush=True)
+    lines = []
+
+    def say(line):
+        lines.append(line)
+        if answer_on is None:
+            print(line, flush=True)
+
+    say(json.dumps({"port": port, "pid": os.getpid()}))
     if "--connect-after" in args:
         time.sleep(float(opt(args, "--connect-after")))
     with socket.create_connection(("127.0.0.1", port)) as s:
         s.settimeout(60)
         greeting = recv_exact(s, 12)
-        print(json.dumps({"greeting_hex": greeting.hex()}), flush=True)
+        say(json.dumps({"greeting_hex": greeting.hex()}))
 
         def cmd(code, value):
             s.sendall(bytes([code]) + int(value).to_bytes(4, "big"))
 
         if "--retune" in args:
             cmd(0x01, opt(args, "--retune"))
+            cmd(0x01, opt(args, "--retune"))
         if "--rate" in args:
             cmd(0x02, opt(args, "--rate"))
+            cmd(0x02, opt(args, "--rate"))
+        if "--alternate" in args:
+            i = args.index("--alternate")
+            lo, hi, times = int(args[i + 1]), int(args[i + 2]), int(args[i + 3])
+            for _ in range(times):
+                cmd(0x02, lo)
+                cmd(0x02, hi)
         refused = None
         if "--second" in args:
             try:
@@ -62,18 +83,32 @@ def main() -> int:
         if "--sleep-after-greet" in args:
             time.sleep(600)
         data = recv_exact(s, int(opt(args, "--read", "0")))
-        print(
+        say(
             json.dumps(
                 {
                     "port": port,
+                    "pid": os.getpid(),
                     "greeting_hex": greeting.hex(),
                     "bytes": len(data),
                     "head_hex": data[:16].hex(),
                     "second_refused": refused,
                 }
-            ),
-            flush=True,
+            )
         )
+        if "--hold-open" in args:
+            # A program that stopped reading and does not exit: its socket closed.
+            s.close()
+            time.sleep(600)
+        if answer_on is not None:
+            # A TCP output row: its port opens only here, after the IQ was read.
+            with socket.create_server(("127.0.0.1", int(answer_on))) as srv:
+                conn, _ = srv.accept()
+                conn.sendall(("\n".join(lines) + "\n").encode())
+                conn.close()
+            # A well-behaved program ends when its input does: await the IQ's close.
+            while s.recv(4096):
+                pass
+            return int(opt(args, "--exit", "0"))
     return int(opt(args, "--exit", "0"))
 
 

@@ -96,7 +96,7 @@ impl TransportReader {
             aligned: true,
             ..State::default()
         };
-        let mut socket = match connect_until(port, std::future::pending()).await {
+        let mut socket = match connect_until(port, std::future::pending(), CONNECT_TIMEOUT).await {
             Ok(s) => Some(s),
             Err(_) => {
                 self.notes

@@ -2549,7 +2549,9 @@ pub(crate) fn validate_program(p: &ProgramBlock, access: Option<&Access>) -> Res
             "an iq input takes cu8, cs8, cs16 or cf32",
         ));
     }
-    if p.input.via != InputVia::RtlTcp && p.uses("$iq_port") {
+    if p.input.via != InputVia::RtlTcp
+        && p.args.iter().any(|a| placeholders(a).contains(&"$iq_port"))
+    {
         return Err(RowError::new(
             "decoder.args",
             "\"$iq_port\" needs input.via: rtl_tcp",
@@ -3356,6 +3358,19 @@ mod tests {
         assert_eq!(
             e,
             RowError::new("decoder.args", "\"$iq_port\" needs input.via: rtl_tcp"),
+            "{e}"
+        );
+        // A file body naming it is refused against that file's own field.
+        let text = edited(ADSB, |v| {
+            v["decoder"]["files"] = serde_json::json!([{"name": "x.conf", "body": "iq=$iq_port"}]);
+        });
+        let e = validate(&parse(&text).unwrap(), &no_stages()).unwrap_err();
+        assert_eq!(
+            e,
+            RowError::new(
+                "decoder.files[0].body",
+                "\"$iq_port\" needs input.via: rtl_tcp"
+            ),
             "{e}"
         );
     }

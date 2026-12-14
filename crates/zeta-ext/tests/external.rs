@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use num_complex::Complex;
 use serde_json::{Value, json};
+use tokio::io::AsyncReadExt;
 use tokio::sync::broadcast;
 use tokio_util::sync::CancellationToken;
 use zeta_core::artefacts::ArtefactStore;
@@ -876,6 +877,16 @@ async fn an_unavailable_row_fails_naming_the_handler_and_suggestion() {
     }
 }
 
+/// The greeting's bytes: `RTL0`, then an R820T tuner and 29 gains, each a big-endian
+/// word the way `htonl` writes it (another order would name a tuner of 83886080).
+fn greeting_bytes() -> [u8; 12] {
+    let mut g = [0u8; 12];
+    g[..4].copy_from_slice(b"RTL0");
+    g[4..8].copy_from_slice(&5u32.to_be_bytes());
+    g[8..12].copy_from_slice(&29u32.to_be_bytes());
+    g
+}
+
 /// A `via: rtl_tcp` row: the node listens on a free loopback port before the program
 /// starts, sends the 12-byte rtl_tcp greeting (`RTL0`, a tuner type, a gain count),
 /// then the band's IQ as `cu8` at the row's rate. One client, the first to connect.
@@ -889,9 +900,10 @@ fn rtl_row(id: &str, args: &[&str]) -> Value {
         "rtl_tcp",
         "stdout",
         "json_lines",
-        "{port}",
+        "{port} #{bytes}",
         json!({
             "port": {"type": "integer"},
+            "pid": {"type": "integer"},
             "greeting_hex": {"type": "string"},
             "bytes": {"type": "integer"},
             "head_hex": {"type": "string"},
@@ -911,9 +923,9 @@ fn ramp(n: usize) -> Vec<Complex<f32>> {
         .collect()
 }
 
-/// Send `frames` frames of `ramp(samples)` at 48 kHz, and return the ramp's first 16
-/// `cu8` bytes as hex, the head the fake reports.
-fn send_ramp(tx: &broadcast::Sender<Frame>, frames: usize, samples: usize) -> String {
+/// Send `frames` frames of `ramp(samples)` at `rate_hz`: a rate the row's own resampler
+/// turns into the rate the client is served. Return the ramp's head for the row's head.
+fn send_ramp(tx: &broadcast::Sender<Frame>, frames: usize, samples: usize, rate_hz: u64) -> String {
     let iq = ramp(samples);
     let head: Vec<u8> = iq
         .iter()
@@ -926,14 +938,16 @@ fn send_ramp(tx: &broadcast::Sender<Frame>, frames: usize, samples: usize) -> St
         })
         .collect();
     for _ in 0..frames {
-        tx.send(iq_frame(&iq, 48_000)).unwrap();
+        tx.send(iq_frame(&iq, rate_hz)).unwrap();
     }
     head.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// A `via: rtl_tcp` row's client sees the greeting (`RTL0`, an R820T tuner, 29 gains)
-/// and the band's IQ as `cu8` at the row's rate. Its set-frequency and set-rate
-/// commands are ignored, each noted once, and the context shows all three rates: the
+/// A `via: rtl_tcp` row's client sees the greeting (`RTL0`, an R820T tuner, 29 gains,
+/// each word big-endian the way `htonl` writes it) and the band's IQ as `cu8` at the
+/// row's rate: an input at another rate is resampled to it, so its IQ after the
+/// requests is still at `delivered_hz`. Its set-frequency and set-rate commands are
+/// sent twice and ignored, each noted once, and the context shows all three rates: the
 /// band the lease gave the job, the rate the bridge writes and the rate the client
 /// asked for, with both requests under `ignored`. One client, the first to connect: a
 /// second is refused.
@@ -959,20 +973,20 @@ async fn rtl_tcp_serves_the_bands_iq_and_ignores_the_clients_commands() {
         json!({"mode": "fake_rtl", "bandwidth_hz": 12500}),
         false,
     );
-    let head = send_ramp(&r.tx, 5, 480);
-    // The greeting: `RTL0`, an R820T tuner, 29 gains.
+    // Ten frames of 480 samples at 96 kHz, resampled to the row's 48 kHz: 240 samples
+    // a frame, 480 bytes each, 4800 bytes in all after its two requests.
+    send_ramp(&r.tx, 10, 480, 96_000);
     let v = next_event(&mut r.rx_out, 10).await.expect("the port line");
     let port = v["port"].as_u64().unwrap();
     let v = next_event(&mut r.rx_out, 10)
         .await
         .expect("the greeting line");
-    assert_eq!(v["greeting_hex"], "52544c30050000001d000000", "{v}");
+    assert_eq!(v["greeting_hex"], "52544c30000000050000001d", "{v}");
     let v = next_event(&mut r.rx_out, 10)
         .await
         .expect("the report line");
     assert_eq!(v["port"], port, "{v}");
     assert_eq!(v["bytes"], 4800, "{v}");
-    assert_eq!(v["head_hex"], head, "{v}");
     assert_eq!(v["second_refused"], true, "{v}");
     drop(r.tx);
     assert!(matches!(result_within(r.handle, 10).await, Ok(())));
@@ -1007,10 +1021,17 @@ async fn rtl_tcp_notes_a_matching_request_without_ignoring_it() {
     )]);
     let stage = ExternalDecodeStage::new(Arc::new(reg));
     let mut r = start(stage, "fake_rtl_same");
-    send_ramp(&r.tx, 1, 480);
+    let head = send_ramp(&r.tx, 1, 480, 48_000);
+    let v = next_event(&mut r.rx_out, 10).await.expect("the port line");
+    let port = v["port"].as_u64().unwrap();
     next_event(&mut r.rx_out, 10)
         .await
-        .expect("the fake's report");
+        .expect("the greeting line");
+    let v = next_event(&mut r.rx_out, 10)
+        .await
+        .expect("the report line");
+    assert_eq!(v["port"], port, "{v}");
+    assert_eq!(v["head_hex"], head, "{v}");
     drop(r.tx);
     assert!(matches!(result_within(r.handle, 10).await, Ok(())));
     let cx = r.context.lock().unwrap().clone();
@@ -1036,12 +1057,76 @@ async fn rtl_tcp_needs_a_client_within_ten_seconds() {
     )]);
     let stage = ExternalDecodeStage::new(Arc::new(reg));
     let r = start(stage, "fake_rtl_never");
-    send_ramp(&r.tx, 1, 480);
+    send_ramp(&r.tx, 1, 480, 48_000);
     match result_within(r.handle, 15).await {
         Err(StageError::Failed(m)) => {
             assert_eq!(
                 m,
                 "fake_rtl_never: the program never connected to its IQ port"
+            )
+        }
+        other => panic!("expected Failed, got {other:?}"),
+    }
+}
+
+/// A child late to its IQ opens its output port only after it has read some, and the
+/// run waits: the output connect gives the IQ window its full 10 s, so a child that
+/// connects for its IQ at 7 s and answers once it has read it succeeds.
+#[tokio::test]
+async fn rtl_tcp_a_child_late_to_its_iq_opens_its_output_port_after_it() {
+    let mut rr = rtl_row(
+        "fake_rtl_late_out",
+        &[
+            "--port",
+            "$iq_port",
+            "--connect-after",
+            "7",
+            "--read",
+            "4800",
+            "--answer-on",
+            "$port",
+        ],
+    );
+    rr["decoder"]["output"] = json!({"via": "tcp", "port": "$port", "parser": "json_lines"});
+    let reg = registry(&[rr]);
+    let stage = ExternalDecodeStage::new(Arc::new(reg));
+    let mut r = start(stage, "fake_rtl_late_out");
+    send_ramp(&r.tx, 10, 480, 48_000);
+    let mut report = None;
+    for what in ["the port line", "the greeting line", "the report line"] {
+        report = Some(next_event(&mut r.rx_out, 15).await.expect(what));
+    }
+    let v = report.unwrap();
+    assert_eq!(v["bytes"], 4800, "{v}");
+    drop(r.tx);
+    assert!(matches!(result_within(r.handle, 10).await, Ok(())));
+}
+
+/// A child that never connects for its IQ fails the run with that reason and not with
+/// the output port's.
+#[tokio::test]
+async fn rtl_tcp_a_child_that_never_connects_for_its_iq_fails_with_the_iq_reason() {
+    let mut rr = rtl_row(
+        "fake_rtl_dead",
+        &[
+            "--port",
+            "$iq_port",
+            "--connect-after",
+            "600",
+            "--answer-on",
+            "$port",
+        ],
+    );
+    rr["decoder"]["output"] = json!({"via": "tcp", "port": "$port", "parser": "json_lines"});
+    let reg = registry(&[rr]);
+    let stage = ExternalDecodeStage::new(Arc::new(reg));
+    let r = start(stage, "fake_rtl_dead");
+    send_ramp(&r.tx, 1, 480, 48_000);
+    match result_within(r.handle, 15).await {
+        Err(StageError::Failed(m)) => {
+            assert_eq!(
+                m,
+                "fake_rtl_dead: the program never connected to its IQ port"
             )
         }
         other => panic!("expected Failed, got {other:?}"),
@@ -1057,7 +1142,7 @@ async fn rtl_tcp_a_client_that_disconnects_ends_the_job_as_a_program_exit() {
     )]);
     let stage = ExternalDecodeStage::new(Arc::new(reg));
     let r = start(stage, "fake_rtl_bye");
-    send_ramp(&r.tx, 5, 480);
+    send_ramp(&r.tx, 5, 480, 48_000);
     match result_within(r.handle, 10).await {
         Err(StageError::Failed(m)) => {
             assert!(m.starts_with("fake_rtl_bye: "), "{m}");
@@ -1065,6 +1150,86 @@ async fn rtl_tcp_a_client_that_disconnects_ends_the_job_as_a_program_exit() {
         }
         other => panic!("expected Failed, got {other:?}"),
     }
+}
+
+/// A client that closes its socket and keeps running ends the job as a program exit
+/// does: the run gives the child its exit grace, kills it and reaps it, and returns
+/// within the stop bound.
+#[tokio::test]
+async fn rtl_tcp_a_client_that_closes_and_holds_ends_the_job_and_reaps_the_child() {
+    let reg = registry(&[rtl_row(
+        "fake_rtl_hold",
+        &["--port", "$iq_port", "--read", "960", "--hold-open"],
+    )]);
+    let stage = ExternalDecodeStage::new(Arc::new(reg));
+    let mut r = start(stage, "fake_rtl_hold");
+    send_ramp(&r.tx, 5, 480, 48_000);
+    let v = next_event(&mut r.rx_out, 10).await.expect("the port line");
+    let pid = v["pid"].as_u64().unwrap();
+    let at = tokio::time::Instant::now();
+    assert!(
+        matches!(result_within(r.handle, 8).await, Ok(())),
+        "the run ends as a program exit does",
+    );
+    assert!(at.elapsed() < Duration::from_secs(7), "the stop bound");
+    assert!(
+        !Path::new(&format!("/proc/{pid}")).exists(),
+        "the child is reaped"
+    );
+}
+
+/// A client that alternates its rate does not rewrite the job's record per command:
+/// its requests are kept in memory and written to the record at most once each
+/// [`NOTE_EVERY`] window, the last state written when the run ends.
+#[tokio::test]
+async fn rtl_tcp_a_client_alternating_its_rate_does_not_rewrite_the_record_per_command() {
+    let reg = registry(&[rtl_row(
+        "fake_rtl_alt",
+        &[
+            "--port",
+            "$iq_port",
+            "--alternate",
+            "2500000",
+            "2400000",
+            "50",
+            "--read",
+            "960",
+        ],
+    )]);
+    let stage = ExternalDecodeStage::new(Arc::new(reg));
+    let mut r = start(stage, "fake_rtl_alt");
+    send_ramp(&r.tx, 1, 480, 48_000);
+    for what in ["the port line", "the greeting line", "the report line"] {
+        next_event(&mut r.rx_out, 10).await.expect(what);
+    }
+    drop(r.tx);
+    assert!(matches!(result_within(r.handle, 10).await, Ok(())));
+    let cx = r.context.lock().unwrap().clone();
+    assert_eq!(
+        cx["external"]["rtl_tcp"],
+        json!({
+            "leased_hz": 0,
+            "delivered_hz": 48000,
+            "requested_hz": 2400000,
+            "requested_center_hz": null,
+            "ignored": ["rate"],
+        }),
+        "{cx}"
+    );
+    let mut changes = 0;
+    let mut last = None;
+    for v in r.notes.lock().unwrap().iter() {
+        let rtl = v["external"]["rtl_tcp"].clone();
+        if !rtl.is_null() && last.as_ref() != Some(&rtl) {
+            changes += 1;
+            last = Some(rtl);
+        }
+    }
+    assert!(
+        changes <= 6,
+        "{changes} rtl_tcp notes, one per command expected few: {:?}",
+        r.notes.lock().unwrap()
+    );
 }
 
 /// A stop before the client connects ends the job within the stop bound and closes
@@ -1077,7 +1242,7 @@ async fn rtl_tcp_a_stop_before_the_client_connects_ends_the_run_and_closes_the_p
     )]);
     let stage = ExternalDecodeStage::new(Arc::new(reg));
     let mut r = start(stage, "fake_rtl_late");
-    send_ramp(&r.tx, 1, 480);
+    send_ramp(&r.tx, 1, 480, 48_000);
     let v = next_event(&mut r.rx_out, 10).await.expect("the port line");
     let port = v["port"].as_u64().unwrap() as u16;
     let at = tokio::time::Instant::now();
@@ -1087,15 +1252,15 @@ async fn rtl_tcp_a_stop_before_the_client_connects_ends_the_run_and_closes_the_p
         Err(StageError::Cancelled)
     ));
     assert!(at.elapsed() < Duration::from_secs(5), "the stop bound");
-    until("the port is closed", || {
-        std::net::TcpStream::connect(("127.0.0.1", port)).is_err()
-    })
-    .await;
-    drop(r.tx);
+    assert!(
+        std::net::TcpStream::connect(("127.0.0.1", port)).is_err(),
+        "the port is closed",
+    );
 }
 
 /// A stop while the client is connected (it sleeps after the greeting, having stopped
-/// reading) does the same: the run ends within the stop bound, the port closed.
+/// reading) does the same: the run ends within the stop bound, the port closed with
+/// no extra allowance for the port check.
 #[tokio::test]
 async fn rtl_tcp_a_stop_while_the_client_sleeps_ends_the_run_and_closes_the_port() {
     let reg = registry(&[rtl_row(
@@ -1104,9 +1269,13 @@ async fn rtl_tcp_a_stop_while_the_client_sleeps_ends_the_run_and_closes_the_port
     )]);
     let stage = ExternalDecodeStage::new(Arc::new(reg));
     let mut r = start(stage, "fake_rtl_zz");
-    send_ramp(&r.tx, 5, 480);
+    send_ramp(&r.tx, 5000, 480, 48_000);
     let v = next_event(&mut r.rx_out, 10).await.expect("the port line");
     let port = v["port"].as_u64().unwrap() as u16;
+    next_event(&mut r.rx_out, 10)
+        .await
+        .expect("the greeting line: the client is connected and greeted");
+    // The feed's write to the sleeping client has pressed back-pressure by now.
     let at = tokio::time::Instant::now();
     r.cancel.cancel();
     assert!(matches!(
@@ -1114,11 +1283,47 @@ async fn rtl_tcp_a_stop_while_the_client_sleeps_ends_the_run_and_closes_the_port
         Err(StageError::Cancelled)
     ));
     assert!(at.elapsed() < Duration::from_secs(5), "the stop bound");
-    until("the port is closed", || {
-        std::net::TcpStream::connect(("127.0.0.1", port)).is_err()
-    })
-    .await;
-    drop(r.tx);
+    assert!(
+        std::net::TcpStream::connect(("127.0.0.1", port)).is_err(),
+        "the port is closed",
+    );
+}
+
+/// A separate loopback client holding its socket open (an operator's own connection
+/// to the port, or a program's) is closed when the job ends: the run stops and awaits
+/// its feed and its command reader, so the socket is closed by the time it returns.
+#[tokio::test]
+async fn rtl_tcp_a_loopback_client_holding_its_socket_is_closed_when_the_job_ends() {
+    let reg = registry(&[rtl_row(
+        "fake_rtl_holds",
+        &["--port", "$iq_port", "--connect-after", "600"],
+    )]);
+    let stage = ExternalDecodeStage::new(Arc::new(reg));
+    let mut r = start(stage, "fake_rtl_holds");
+    send_ramp(&r.tx, 5, 480, 48_000);
+    let v = next_event(&mut r.rx_out, 10).await.expect("the port line");
+    let port = v["port"].as_u64().unwrap() as u16;
+    let mut held = tokio::net::TcpStream::connect(("127.0.0.1", port))
+        .await
+        .expect("the held connection");
+    let mut greeting = [0u8; 12];
+    held.read_exact(&mut greeting).await.unwrap();
+    assert_eq!(greeting, greeting_bytes(), "the greeting");
+    send_ramp(&r.tx, 5, 480, 48_000);
+    let at = tokio::time::Instant::now();
+    r.cancel.cancel();
+    assert!(matches!(
+        result_within(r.handle, 5).await,
+        Err(StageError::Cancelled)
+    ));
+    assert!(at.elapsed() < Duration::from_secs(5), "the stop bound");
+    let mut left = Vec::new();
+    assert!(
+        tokio::time::timeout(Duration::from_secs(2), held.read_to_end(&mut left))
+            .await
+            .is_ok(),
+        "the held socket is closed",
+    );
 }
 
 /// An audio row hears 48 kHz audio frames under one WAV header: the fake reads the
