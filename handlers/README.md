@@ -101,9 +101,10 @@ An entry's block, as a program row's, can declare the options a `job_start` take
 "options": {"gain": {"default": "mid", "values": ["low", "mid", "high"]}}
 ```
 
-- An option's name matches `^[a-z][a-z0-9_]*$`. Its value is one of a closed list
-  (`values`, its `default` one of them, each a plain word). It is a number within a range
-  (`min`..=`max`, its `default` within).
+- An option's name matches `^[a-z][a-z0-9_]*$`. Its value takes one of two forms, and a
+  declaration names one form only. A closed list is `values`, its `default` one of them, each a
+  plain word. A number range is `min`..=`max`, its `default` within. A block that names both
+  is refused.
 - The block's `args` and its files' bodies name one as `$opt.<name>`. Nowhere else takes one.
 - A start's options are resolved against the entry the handler policy picks for it, or the one
   the start names, with defaults filled in. An unknown option, a value outside its list or
@@ -126,8 +127,9 @@ a program row's own `decoder.demod`:
 
 - An `ssb` job's centre is the suppressed carrier. The job's band holds the sideband whole: at
   least twice the entry's `audio_bandwidth_hz`.
-- A start of an entry whose demodulator is `ssb` names `sideband` (`usb` or `lsb`), which
-  replaces the entry's own. A start naming `sideband` for an entry of another kind is refused.
+- A start of an entry whose demodulator is `ssb` can name `sideband` (`usb` or `lsb`), which
+  replaces the entry's own. A start that names none keeps the entry's own: a Morse start
+  without one uses `usb`. A start naming `sideband` for an entry of another kind is refused.
   The readback reports the sideband the job runs.
 
 
