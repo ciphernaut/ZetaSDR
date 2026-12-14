@@ -62,12 +62,21 @@ pub(crate) async fn file(State(st): State<Shared>, Path(file): Path<String>) -> 
 
 /// The record's own file, and no other: the open never follows a symlink, so a
 /// stored file replaced by one is not served, whatever outside file it points
-/// at. Its length, for the answer's `Content-Length`.
+/// at, and what it opens must be a regular file — a directory in place of the
+/// stored file is a 404, not an answer whose body fails to read. Its length,
+/// for the answer's `Content-Length`.
+///
+/// A symlink in the artefacts directory, or in a parent of it, is out of
+/// scope: only the node's own user can place one there, and an operator may
+/// legitimately symlink a state directory onto another disk.
 fn open_own(path: &std::path::Path) -> std::io::Result<(tokio::fs::File, u64)> {
     let file = std::fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW)
         .open(path)?;
-    let len = file.metadata()?.len();
-    Ok((tokio::fs::File::from(file), len))
+    let meta = file.metadata()?;
+    if !meta.is_file() {
+        return Err(std::io::Error::other("not a regular file"));
+    }
+    Ok((tokio::fs::File::from(file), meta.len()))
 }

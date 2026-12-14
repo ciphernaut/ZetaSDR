@@ -724,6 +724,38 @@ async fn a_delete_whose_index_write_fails_keeps_the_file_served() {
     ts.stop().await;
 }
 
+/// The stored file replaced by a directory is a 404, not a 200 whose body
+/// fails to read: what the route serves is a regular file.
+#[tokio::test]
+async fn a_directory_in_place_of_a_stored_artefact_is_not_served() {
+    use zeta_core::artefacts::NewArtefact;
+    use zeta_core::types::{Hz, JobId};
+    let dir = tempfile::tempdir().unwrap();
+    let png = dir.path().join("picture.png");
+    std::fs::write(&png, [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a]).unwrap();
+    let ts = spawn(dir.path()).await;
+    let rec = ts
+        .node
+        .artefacts()
+        .add(
+            NewArtefact {
+                job: JobId("j".into()),
+                mode: Some("arf_decode".into()),
+                handler: Some("handler".into()),
+                center_hz: Hz(144_800_000),
+                file: "picture.png".into(),
+                access: None,
+            },
+            &png,
+        )
+        .unwrap();
+    std::fs::remove_file(&rec.path).unwrap();
+    std::fs::create_dir(&rec.path).unwrap();
+    let resp = get(&ts, &format!("/artefacts/{}.png", rec.id)).await;
+    assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+    ts.stop().await;
+}
+
 /// The UNIX epoch in nanoseconds now (a fresh record's `time_ns`).
 fn now_ns() -> u128 {
     std::time::SystemTime::now()
