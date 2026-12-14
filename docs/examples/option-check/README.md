@@ -1,7 +1,7 @@
 # Run the option check example
 
-An example mode row for `--modes-dir`. It checks a job start's `options` on a live node. The row
-carries one option, `mark`, and its events name the value its start gave it.
+An example mode row for `--modes-dir`: it checks a job start's `options` on a live node. The
+mode row carries one option, `mark`, and its events name the value its start gave it.
 
 ## Before you start
 
@@ -9,26 +9,34 @@ carries one option, `mark`, and its events name the value its start gave it.
 
 ## Steps
 
-1. Start the node with this directory as its modes directory, and on `PATH` so the
-   row's program is found:
+1. Make a test recording to serve as the source:
 
    ```bash
-   PATH="$PWD/docs/examples/option-check:$PATH" \
-     zeta serve --modes-dir docs/examples/option-check
+   cargo run -q -p zeta-source-file --features test-fixtures --example gen_tone -- scratch/fx
    ```
 
-2. Check that the row is listed and ready:
+2. Start the node with this directory as its modes directory, and on `PATH` so the
+   mode row's program is found:
 
    ```bash
+   PATH="$PWD/docs/examples/option-check:$PATH" ZETA_SECRET=correct-horse-battery \
+     zeta --state-dir scratch/opt --source-file tone=scratch/fx/tone.sigmf-meta \
+       --modes-dir docs/examples/option-check serve --listen 7979
+   ```
+
+3. From a second shell, reach that node and check that the mode row is listed and ready:
+
+   ```bash
+   export ZETA_NODE=http://127.0.0.1:7979 ZETA_SECRET=correct-horse-battery
    zeta modes list
    zeta modes show option_check
    ```
 
-3. Start it with `option_check` and an option:
+4. Start the mode row with an option:
 
-   ```json
-   {"op": "job_start", "kind": "option_check", "source": "<source>",
-    "center_hz": 100000000, "bandwidth_hz": 12500, "options": {"mark": "b"}}
+   ```bash
+   zeta job start --kind option_check --source tone \
+     --center-hz 100000000 --bandwidth-hz 12500 --option mark=b --then-tail 3,5000
    ```
 
 On a host where `PATH` cannot be changed, name the program with the override variable
@@ -38,7 +46,7 @@ instead: `ZETA_HANDLER_OPTION_CHECK_PY="$PWD/docs/examples/option-check/option-c
 
 - `zeta modes list` shows `option_check` as `ready`; `unavailable` means the script
   was not found.
-- The job's events read `mark` `b`.
+- The job's events read `mark` `b`, one a second.
 - A second start with the same options is refused as a duplicate. A start with
   `mark: c` runs as a second job.
 
@@ -47,7 +55,7 @@ instead: `ZETA_HANDLER_OPTION_CHECK_PY="$PWD/docs/examples/option-check/option-c
 | File | What it is |
 |---|---|
 | `option_check.json` | The mode row, one of a kind an operator gives `--modes-dir`. |
-| `option-check.py` | The program the row runs, started as its README says. |
+| `option-check.py` | The program the mode row runs, started as its README says. |
 
 ## Related
 

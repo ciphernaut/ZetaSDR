@@ -7,6 +7,7 @@ be checked on a live node. Stdin is drained while the lines are printed.
 """
 import argparse
 import json
+import os
 import select
 import sys
 import time
@@ -19,18 +20,16 @@ parser.add_argument("--mark", choices=MARKS, required=True)
 parser.add_argument("--version", action="version", version="option-check 1.0")
 args = parser.parse_args()
 
-stdin = sys.stdin.buffer
+fd = sys.stdin.fileno()
 next_line = time.monotonic()
 while True:
     # Wait for the next line's time, waking on stdin's coming bytes to drain them.
+    # `os.read` returns what is there, so a quiet stdin never holds the line back.
     wait = max(0.0, next_line - time.monotonic())
-    ready, _, _ = select.select([stdin], [], [], wait)
-    if not ready and wait > 0.0:
-        continue
-    chunk = stdin.read(65536)
-    if not chunk:
-        break
+    ready, _, _ = select.select([fd], [], [], wait)
     now = time.monotonic()
     if now >= next_line:
         print(json.dumps({"mark": args.mark}), flush=True)
         next_line = now + LINE_S
+    if ready and not os.read(fd, 65536):
+        break

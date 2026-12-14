@@ -2075,13 +2075,19 @@ async fn the_option_check_example_starts_with_its_mark() {
     if std::env::var_os(OPTION_CHECK_WITH).is_none()
         && std::env::var_os(OPTION_CHECK_WITHOUT).is_none()
     {
-        let path = std::env::join_paths(std::iter::once(option_check_dir()).chain(
-            std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()),
-        ))
-        .unwrap();
+        // The lookup reads the process's environment, so each case re-runs this test in a
+        // child with its own `PATH`: the same as the parent's, with the example's directory
+        // added for one child and held back from the other (python3's own directory stays
+        // on both, so the child that lacks the script still runs as the README's host does).
+        let dir = option_check_dir();
+        let base: Vec<PathBuf> = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+            .filter(|p| p != &dir)
+            .collect();
+        let with = std::env::join_paths(std::iter::once(dir).chain(base.iter().cloned())).unwrap();
+        let without = std::env::join_paths(base).unwrap();
         for (marker, path) in [
-            (OPTION_CHECK_WITH, Some(path)),
-            (OPTION_CHECK_WITHOUT, None),
+            (OPTION_CHECK_WITH, with),
+            (OPTION_CHECK_WITHOUT, without),
         ] {
             let out = std::process::Command::new(std::env::current_exe().unwrap())
                 .args([
@@ -2092,8 +2098,7 @@ async fn the_option_check_example_starts_with_its_mark() {
                 ])
                 .env(marker, "1")
                 .env_remove("ZETA_HANDLER_OPTION_CHECK_PY")
-                .env_remove("PATH")
-                .env("PATH", path.unwrap_or_else(|| "".into()))
+                .env("PATH", path)
                 .output()
                 .unwrap();
             let text = String::from_utf8_lossy(&out.stdout);
@@ -2122,7 +2127,9 @@ async fn the_option_check_example_starts_with_its_mark() {
         .unwrap();
     src.start();
     if std::env::var_os(OPTION_CHECK_WITHOUT).is_some() {
-        // Without the directory on `PATH` the row reads `unavailable`, its program named.
+        // Without the directory on `PATH` the row reads `unavailable`, and its reason is
+        // the missing-program diagnostic itself: the program's name, and that it is
+        // missing, with where to install it from.
         let modes = node.modes();
         let m = modes.get("option_check").expect("the row");
         assert_eq!(
@@ -2132,7 +2139,10 @@ async fn the_option_check_example_starts_with_its_mark() {
             m.reason
         );
         let reason = m.reason.as_deref().unwrap_or_default().to_string();
-        assert!(reason.contains("option-check.py"), "{reason}");
+        assert!(
+            reason.contains("option-check.py: missing (https://example.invalid/option-check)"),
+            "{reason}"
+        );
         return;
     }
     let r = node
