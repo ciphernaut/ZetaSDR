@@ -72,6 +72,8 @@ Each row and handler file is proved at three levels (the plan's "Three levels of
   - A version ceiling for a block. `version` has a floor only, and SatDump 2.0 moved the live command line.
   - A frame count for the Meteor row. SatDump's status has none; it is the `.cadu`'s size over 1024.
   - The channel filter's skirt does not scale with its cutoff: `taps_for` (`crates/zeta-dsp/src/channel.rs`) sizes the filter from the decimation alone — a fixed `clamp(8·decim + 1, 63, 1025)` taps — so a narrow band's skirt is as wide, in hertz, as a wide one's at the same rate. Measured through an SSB row (the sideband's top, 2600 Hz, against 700 Hz on a 5600 Hz band): about 0.8 dB at a 12 kHz source, 2.1 dB at 20 kHz, 4.05 dB at 48 kHz (the worst), 2.9 dB at 192 kHz and about 0.9 dB at 384 kHz and above; the SSB tests' 48 kHz run pins it (`crates/zeta-ext/tests/external.rs`). The fix is to size the filter's taps from a transition width relative to the cutoff, as `ssb_demod` does (`SSB_TRANSITION_HZ`, `crates/zeta-dsp/src/am.rs`). It touches every channelised job, so it needs its own task.
+  - The Explore page downloads every stored picture at full size once shown (`crates/zeta-ui/web/explore.js`): it should fetch only the newest or the visible pictures, and cache a failed fetch so a record whose download is 404 is not asked again on every poll.
+  - `artefacts_list` has no job or mode filter and no limit: about 10,000 records in one tool result is near the agent's budget. A filter and a newest-first limit would make it usable.
 
 ## Models: a bench across models, guide wordings and decision modes (plan 55)
 
