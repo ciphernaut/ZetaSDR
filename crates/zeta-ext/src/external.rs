@@ -1358,9 +1358,16 @@ async fn pump(
         && let Some(stop_bound) = stop_wait
     {
         e.child_exited.cancel();
-        let bound = exit_deadline
-            .and_then(|d| d.checked_duration_since(Instant::now()))
-            .map_or(stop_bound, |left| left.min(stop_bound));
+        // A deadline already past — the run was held away from its pump while it
+        // went by — is not the stop's to give again: the ask gave up on the
+        // program by it, so the stop owes the program nothing, and what is left
+        // of it is killed at once, its unfinished files left unwritten.
+        let bound = match exit_deadline {
+            None => stop_bound,
+            Some(d) => d
+                .checked_duration_since(Instant::now())
+                .map_or(Duration::ZERO, |left| left.min(stop_bound)),
+        };
         let wait = async {
             // The leader first: its exit decides the sweep. A leader already
             // waited — its status was taken by the loop's poll — answers at

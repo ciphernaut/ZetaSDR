@@ -6129,6 +6129,47 @@ mod finish {
         );
     }
 
+    /// A stop that finds the ask's deadline already past — the run held away from
+    /// its pump while the deadline went by — kills the program at once: the
+    /// deadline gave up on the program already, so the stop owes it no second
+    /// grace beside the first. What it leaves unfinished is not taken.
+    #[tokio::test]
+    async fn a_stopped_run_past_its_asks_deadline_is_killed_at_once() {
+        let rows = [finish_row(json!({"signal": "term", "grace_ms": 2000}), 2500)];
+        let dir = tempfile::tempdir().unwrap();
+        let store = arf_store(dir.path());
+        let stage = ExternalDecodeStage::new(Arc::new(registry(&rows)))
+            .with_run_dir(dir.path().join("run"));
+        let mut r = start_finish(stage, "fake_finish", store.clone());
+        send(&r.tx, 1, 480, 48_000);
+        let _ = next_event(&mut r.rx_out, 10).await.expect("the pid line");
+        // The input ends, so the row's ask goes out: the program is signalled,
+        // given 2 s by the row, its own finish to take 2.5.
+        drop(r.tx);
+        // The test holds the runtime's one worker from just before the deadline,
+        // so the pump is not there to meet it, and the deadline goes by unpolled...
+        tokio::time::sleep(Duration::from_millis(1950)).await;
+        let spin = std::time::Instant::now();
+        while spin.elapsed() < Duration::from_millis(200) {}
+        // ...and the stop, come after it, finds the run past its deadline.
+        r.cancel.cancel();
+        let t = std::time::Instant::now();
+        assert!(matches!(
+            result_within(r.handle, 10).await,
+            Err(StageError::Cancelled)
+        ));
+        assert!(
+            t.elapsed() < Duration::from_secs(1),
+            "the run ended at {:?}, on a stop past its deadline owing no wait",
+            t.elapsed()
+        );
+        assert!(
+            store.list().is_empty(),
+            "stored what a program killed at its passed deadline left: {:?}",
+            store.list()
+        );
+    }
+
     /// A program may close its input while it goes on running — a muxer done with
     /// its stdin — and the feed's next write into the closed pipe fails. Such a run
     /// never learns of a close behind a blocked write, whose notice the failed feed
