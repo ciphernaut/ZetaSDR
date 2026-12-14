@@ -70,7 +70,9 @@ pub struct ArtefactRecord {
     /// `image/png`, `image/jpeg`, `application/json` or `application/cbor`, from the
     /// file's extension.
     pub media_type: String,
-    /// When the file was stored.
+    /// When the file was stored. An index written before the field's rename
+    /// (`time`) reads the same.
+    #[serde(alias = "time")]
     pub time_ns: Timestamp,
     pub bytes: u64,
     /// The row's access.
@@ -111,6 +113,32 @@ pub enum ArtefactError {
     File(String),
 }
 
+/// The records of `index.json` under `dir`, each parsed alone: one that fails
+/// to parse is skipped with a note, not the whole index read as empty. A
+/// missing index reads as empty.
+fn read_index(dir: &Path) -> Vec<ArtefactRecord> {
+    let raw = match std::fs::read(dir.join(INDEX_FILE)) {
+        Err(_) => return Vec::new(),
+        Ok(b) => b,
+    };
+    let rows: Vec<serde_json::Value> = match serde_json::from_slice(&raw) {
+        Ok(rows) => rows,
+        Err(e) => {
+            eprintln!("zeta: artefacts: index unreadable ({e}); listed as empty");
+            return Vec::new();
+        }
+    };
+    rows.into_iter()
+        .filter_map(|row| match serde_json::from_value(row) {
+            Ok(r) => Some(r),
+            Err(e) => {
+                eprintln!("zeta: artefacts: a record unreadable, skipped ({e})");
+                None
+            }
+        })
+        .collect()
+}
+
 /// The store: the directory and its index, every change written through.
 pub struct ArtefactStore {
     dir: PathBuf,
@@ -126,14 +154,7 @@ impl ArtefactStore {
     pub fn open(state_dir: &Path, policy: BurstPolicy) -> std::io::Result<Arc<Self>> {
         let dir = state_dir.join(ARTEFACTS_DIR);
         std::fs::create_dir_all(&dir)?;
-        let read: Vec<ArtefactRecord> = match std::fs::read(dir.join(INDEX_FILE)) {
-            Err(_) => Vec::new(),
-            Ok(b) => serde_json::from_slice(&b).unwrap_or_else(|e| {
-                eprintln!("zeta: artefacts: index unreadable ({e}); listed as empty");
-                Vec::new()
-            }),
-        };
-        let kept = read
+        let kept = read_index(&dir)
             .into_iter()
             .filter_map(|mut r| {
                 r.path = stored_path(&dir, &r.id, &r.file)?;
@@ -154,14 +175,7 @@ impl ArtefactStore {
     /// unreadable index reads as empty. `add`, `delete` and `expire` change nothing.
     pub fn open_read_only(state_dir: &Path, policy: BurstPolicy) -> Arc<Self> {
         let dir = state_dir.join(ARTEFACTS_DIR);
-        let index: Vec<ArtefactRecord> = match std::fs::read(dir.join(INDEX_FILE)) {
-            Err(_) => Vec::new(),
-            Ok(b) => serde_json::from_slice(&b).unwrap_or_else(|e| {
-                eprintln!("zeta: artefacts: index unreadable ({e}); listed as empty");
-                Vec::new()
-            }),
-        };
-        let index = index
+        let index = read_index(&dir)
             .into_iter()
             .filter_map(|mut r| {
                 r.path = stored_path(&dir, &r.id, &r.file)?;
@@ -903,6 +917,62 @@ mod tests {
             vec![good],
             "a hand-written record naming a file outside the store is skipped"
         );
+    }
+
+    /// An index written before the field's rename (`time` for `time_ns`) still
+    /// loads: the old name reads as the new one.
+    #[test]
+    fn an_index_written_with_the_old_time_name_loads() {
+        let state = tempfile::tempdir().unwrap();
+        let s = store(state.path(), ARTEFACTS_KEEP_BYTES);
+        let (held, path) = scratch("old.png", 10);
+        let r = s.add(new("old.png"), &path).unwrap();
+        drop((s, held));
+        let index = state.path().join(ARTEFACTS_DIR).join(INDEX_FILE);
+        let mut v: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&index).unwrap()).unwrap();
+        let mut old = v.as_array_mut().unwrap().pop().unwrap();
+        let time = old.get("time_ns").cloned().unwrap();
+        old.as_object_mut().unwrap().remove("time_ns");
+        old.as_object_mut().unwrap().insert("time".into(), time);
+        v.as_array_mut().unwrap().push(old);
+        std::fs::write(&index, serde_json::to_vec(&v).unwrap()).unwrap();
+        let s = store(state.path(), ARTEFACTS_KEEP_BYTES);
+        assert_eq!(s.list(), vec![r], "the old name reads as the new one");
+    }
+
+    /// One record that fails to parse among good ones is skipped, not the whole
+    /// index: the good ones stay listed.
+    #[test]
+    fn a_record_that_fails_to_parse_is_skipped_and_the_rest_kept() {
+        let state = tempfile::tempdir().unwrap();
+        let s = store(state.path(), ARTEFACTS_KEEP_BYTES);
+        let mut rs = Vec::new();
+        for i in 0..2 {
+            let (held, path) = scratch("x.png", 10);
+            rs.push(s.add(new(&format!("{i}.png")), &path).unwrap());
+            drop(held);
+        }
+        drop(s);
+        let index = state.path().join(ARTEFACTS_DIR).join(INDEX_FILE);
+        let mut v: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&index).unwrap()).unwrap();
+        // Its `bytes` is a word, not a number.
+        v.as_array_mut().unwrap().push(serde_json::json!({
+            "id": "01BADF00D0000000000000000",
+            "job": "j",
+            "mode": null,
+            "handler": null,
+            "center_hz": 0,
+            "file": "x.png",
+            "media_type": "image/png",
+            "time_ns": 1,
+            "bytes": "many",
+            "access": null,
+        }));
+        std::fs::write(&index, serde_json::to_vec(&v).unwrap()).unwrap();
+        let s = store(state.path(), ARTEFACTS_KEEP_BYTES);
+        assert_eq!(s.list(), rs, "the good ones stay listed");
     }
 
     /// A pattern is a path of one to four parts, each a glob over one name.
