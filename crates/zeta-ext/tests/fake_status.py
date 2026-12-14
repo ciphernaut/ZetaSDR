@@ -24,9 +24,9 @@ The bodies are SatDump 1.2.2's own answers from the Task 27 trial, copied under
 `data/status/`. Standard library only; run under `python3 -I`.
 """
 
-import http.server
 import json
 import os
+import socket
 import sys
 import threading
 import time
@@ -82,6 +82,17 @@ class State:
 def serve(bind, order):
     state = State(order)
     mode = order[-1] if order else "no-lock"
+
+    # The listening socket is bound before `http.server` is imported — the
+    # import takes longer than the bind does, several times over — so a poll
+    # that arrives while the interpreter is still starting waits in the
+    # listen queue rather than meeting a refused connection it would note
+    # as a failure of the program it polls.
+    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    listener.bind(bind)
+    listener.listen(16)
+    import http.server
 
     class Handler(http.server.BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -154,7 +165,14 @@ def serve(bind, order):
             self.end_headers()
             self.wfile.write(body)
 
-    http.server.ThreadingHTTPServer(bind, Handler).serve_forever()
+    # The socket bound above is the one served: the server's own, never
+    # bound, is closed.
+    server = http.server.ThreadingHTTPServer(bind, Handler, bind_and_activate=False)
+    server.socket.close()
+    server.server_name = bind[0]
+    server.server_port = listener.getsockname()[1]
+    server.socket = listener
+    server.serve_forever()
 
 
 def main(argv):
