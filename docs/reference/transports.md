@@ -28,6 +28,7 @@ Every request, `/health` included, must carry `Authorization: Bearer <secret>`, 
 | `GET /operating-guide` | The node's agent guide |
 | `GET /stream/{id}` | The websocket of one stream; a video stream in `?format=binary` is PNG pictures, `&video=smooth\|sharp\|thumb` (default `smooth`), the newest frame only, `lagged.missed` counting the skipped |
 | `GET /stream/{id}` of a source's feed | Every event of every job on the source over one socket; the feed is the `event` stream in `GET /streams` with that `provenance.source` and `job: null` |
+| `GET /artefacts/{file}` | A stored artefact's bytes, named `<id>.<ext>` from `artefacts_list`; its record's `media_type` |
 | `GET /streams/{id}/tail?max_frames=N&timeout_ms=T` | The `stream_tail` operation: up to N frames arriving within T ms |
 
 | `GET /health` field | Meaning |

@@ -14,7 +14,9 @@
 //! each slot, at 450 MHz; see [`dmr_fixture`]), `rds` (a broadcast station with RDS at
 //! 106.1 MHz, 480 kHz; see [`rds_fixture`]), and `--modes-dir` holding the
 //! `fake_pos` program row (zeta-ext's `fake_lines`, printing two fixes of one sonde 2 s into a
-//! job; see [`fake_pos_row`]), `--handlers-dir` holding `alt`, a second handler of
+//! job; see [`fake_pos_row`]) and `fake_pictures` (zeta-ext's `fake_artefacts` in its `page`
+//! mode, whose artefact sweep stores two whole PNGs; see [`fake_pictures_row`]),
+//! `--handlers-dir` holding `alt`, a second handler of
 //! `aprs_decode` with no packet output, and `ts_fake`, `ts_fake_bursty` and
 //! `ts_fake_stepping`, stand-in multiplexes for `dvbt_decode` (see [`fake_handlers`]), and `--sets-dir` holding
 //! [`fake_sets`]' `two_sources`, and
@@ -532,6 +534,50 @@ fn fake_pos_row() -> serde_json::Value {
     })
 }
 
+/// The `fake_pictures` mode row: a `json_lines` program row run by zeta-ext's
+/// `fake_artefacts` (pinned with `ZETA_HANDLER_FAKE_ARTEFACTS`) in its `page` mode,
+/// which writes two whole PNGs under its run's output directory for the artefact
+/// sweep to store (`decoder.artefacts`). Shaped like [`fake_pos_row`] so no
+/// automatic sweep tries it; the page's scenarios start it at its own 40 kHz width
+/// on `tone`.
+fn fake_pictures_row() -> serde_json::Value {
+    serde_json::json!({
+        "id": "fake_pictures",
+        "name": "Fake pictures (UI tests)",
+        "family": "general",
+        "band": {"bandwidth_hz": 40000, "centers_hz": [999000000], "min_hz": 40000},
+        "modulation": [],
+        "label": "PIC",
+        "protocol": "fake_pictures",
+        "decoder": {
+            "kind": "program",
+            "programs": ["fake_artefacts"],
+            "args": ["--out", "$out_dir", "--settle-ms", "300", "page"],
+            "input": {"stream": "iq", "format": "cs16", "rate_hz": 48000, "via": "stdin",
+                      "container": "raw"},
+            "output": {"via": "stdout", "port": null, "parser": "json_lines"},
+            "artefacts": {"patterns": ["*.png"], "settle_ms": 300},
+            "install": {"url": "https://example.invalid/fake", "debian": null,
+                        "fedora": null, "brew": null}
+        },
+        "event": {
+            "schema": {
+                "type": "object",
+                "properties": {
+                    "text": {"type": "string"},
+                    "file": {"type": "string"},
+                    "n": {"type": "integer"}
+                }
+            },
+            "summary": "{file}"
+        },
+        "identify": {"proof": "event", "min_events": 1, "dwell_ms": 3000,
+                     "min_span_ms": 1000, "quick": null},
+        "catalogue": [],
+        "test": null
+    })
+}
+
 /// The `tone` fixture's centre (`common::ServeProc` adds it as `tone`).
 const TONE_HZ: u64 = 100_000_000;
 
@@ -933,6 +979,7 @@ fn fake_modes(dir: &Path) -> PathBuf {
             }),
         ),
         pair,
+        fake_pictures_row(),
     ];
     for row in rows {
         let file = format!("{}.json", row["id"].as_str().unwrap());
@@ -1426,6 +1473,10 @@ impl Nodes {
         let fake_lines = fake_lines.to_str().expect("fake_lines path is UTF-8");
         let fake_ts = repo_root().join("crates/zeta-ext/tests/fake_ts");
         let fake_ts = fake_ts.to_str().expect("fake_ts path is UTF-8");
+        let fake_artefacts = repo_root().join("crates/zeta-ext/tests/fake_artefacts");
+        let fake_artefacts = fake_artefacts
+            .to_str()
+            .expect("fake_artefacts path is UTF-8");
         // adsb_decode's program pinned to the test stand-in, so the mode is ready whether or
         // not the host has dump1090 (a CI runner has none; the ADS-B width scenario needs it).
         let fake_dump1090 = repo_root().join("crates/zeta-ext/tests/fake_dump1090");
@@ -1495,6 +1546,7 @@ impl Nodes {
             &[
                 ("ZETA_HANDLER_FAKE_LINES", fake_lines),
                 ("ZETA_HANDLER_FAKE_TS", fake_ts),
+                ("ZETA_HANDLER_FAKE_ARTEFACTS", fake_artefacts),
                 ("ZETA_HANDLER_DUMP1090", fake_dump1090),
                 // OnAir stays unavailable whatever this host has installed, so the
                 // scenarios see the same handlers everywhere.

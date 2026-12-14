@@ -46,13 +46,15 @@ const TILE_HOSTS: [&str; 3] = [
 
 /// The app loads only its own files; the microphone tap is an AudioWorklet module from a
 /// `blob:` URL; a compressed picture plays in a `<video>` from a Media Source's `blob:` URL;
-/// websockets go back to the node; the map's tiles are images from the [`TILE_HOSTS`].
+/// a stored artefact's thumbnail is an `<img>` from a `blob:` URL of the bytes the page
+/// fetched itself; websockets go back to the node; the map's tiles are images from the
+/// [`TILE_HOSTS`].
 /// Styles are set through the CSSOM only, but `'unsafe-inline'` is kept for style attributes
 /// a future change may add.
 static CSP: LazyLock<String> = LazyLock::new(|| {
     format!(
         "default-src 'self'; script-src 'self' blob:; worker-src 'self' blob:; \
-connect-src 'self' ws: wss:; img-src 'self' data: {}; media-src 'self' blob:; \
+connect-src 'self' ws: wss:; img-src 'self' data: blob: {}; media-src 'self' blob:; \
 style-src 'self' 'unsafe-inline'; frame-ancestors 'none'",
         TILE_HOSTS.join(" ")
     )
@@ -141,7 +143,7 @@ mod tests {
         let hosts: BTreeSet<String> = TILE_HOSTS.iter().map(|h| h.to_string()).collect();
         assert_eq!(provider_hosts(), hosts);
         assert_eq!(hosts.len(), TILE_HOSTS.len(), "TILE_HOSTS repeats a host");
-        let img = format!("img-src 'self' data: {};", TILE_HOSTS.join(" "));
+        let img = format!("img-src 'self' data: blob: {};", TILE_HOSTS.join(" "));
         assert!(CSP.contains(&img), "{}", &*CSP);
     }
 

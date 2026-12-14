@@ -34,6 +34,9 @@ does:
   rootlink   `picture.png` in a directory beside the output one, then the output
              directory itself replaced by a link to it
   burst      `--files N` files `00000.png` …, then sleeps
+  page       `one.png`, a whole 2x2 PNG, then `two.png` (4x2) fifteen seconds
+             later, then reads its input to its end and exits 0: the web page's
+             rows, thumbnails and per-job newest picture
 
 A line is one JSON object on stdout, as a program row's parser takes. The modes that
 read their input use only its end, as the run's end.
@@ -41,8 +44,10 @@ read their input use only its end, as the run's end.
 
 import json
 import os
+import struct
 import sys
 import time
+import zlib
 
 
 def line(name):
@@ -56,6 +61,19 @@ def write(path, body):
 
 def sleep_settles(n, settle_ms):
     time.sleep(n * settle_ms / 1000.0)
+
+
+def png_bytes(width, height, rgb):
+    """A whole PNG of `width` by `height` pixels of one colour, with no library
+    beyond the interpreter's own (a browser decodes it for a thumbnail)."""
+    def chunk(tag, body):
+        return (struct.pack(">I", len(body)) + tag + body
+                + struct.pack(">I", zlib.crc32(tag + body) & 0xFFFFFFFF))
+
+    header = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    scan = b"".join(b"\x00" + bytes(rgb) * width for _ in range(height))
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header)
+            + chunk(b"IDAT", zlib.compress(scan, 9)) + chunk(b"IEND", b""))
 
 
 def main(argv):
@@ -221,6 +239,15 @@ def main(argv):
         for i in range(n):
             write(f"{out}/{i:05}.png", b"b" * 8)
         time.sleep(60)
+        return 0
+    if mode == "page":
+        # Two whole pictures far enough apart that a slow poll still sees the
+        # first on its own: the row's newest picture changes when the second is
+        # stored, and each file downloads as the bytes written here.
+        write(f"{out}/one.png", png_bytes(2, 2, (255, 255, 255)))
+        time.sleep(15.0)
+        write(f"{out}/two.png", png_bytes(4, 2, (17, 34, 51)))
+        sys.stdin.buffer.read()
         return 0
     print(f"fake_artefacts: unknown mode {mode}", file=sys.stderr)
     return 2

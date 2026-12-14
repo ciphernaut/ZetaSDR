@@ -723,7 +723,7 @@ function speechLevelOf(job) {
 function jobRow(
   job,
   onStop,
-  { onPlay, onTranscribe, onGraph, onRestart, playing, squelch, plan, position, onHot, mixText, mute, onBits, onOrigins, onMore, audioKind, scanInfo, onLook, voiceOf, onVoice, rate, heard },
+  { onPlay, onTranscribe, onGraph, onRestart, playing, squelch, plan, position, onHot, mixText, mute, onBits, onOrigins, onMore, audioKind, scanInfo, onLook, voiceOf, onVoice, rate, heard, picture },
 ) {
   const row = document.createElement("div");
   const attached = !!job.input;
@@ -862,6 +862,17 @@ function jobRow(
     span.dir = "auto";
     span.title = "the last position decoded, from the view's home";
     row.append(span);
+  }
+  // The job's newest stored artefact, when it is a picture the page has fetched (explore.js
+  // keeps the Blob URL; the redraw sets it again from the cache).
+  const pic = picture ? picture(job.id) : null;
+  if (pic) {
+    const img = document.createElement("img");
+    img.className = "picture";
+    img.alt = pic.alt || "the job's newest stored picture";
+    img.title = pic.title || "";
+    img.src = pic.url;
+    row.append(img);
   }
   const waiting = job.kind === "scan" && status === "running" ? scanWaiting(job) : null;
   if (waiting) {
@@ -1170,6 +1181,7 @@ export function startJobs(
     audioKind = null,
     rate = null,
     heard = null,
+    picture = null,
     countEl = null,
     lastEvent = null,
     activity = null,
@@ -1305,6 +1317,7 @@ export function startJobs(
     mixText,
     rate,
     heard,
+    picture,
     mute,
     onBits,
     onOrigins,

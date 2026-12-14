@@ -189,6 +189,20 @@ A ribbon follows these rules:
   numbers and the id's tail. There is no sideways scroll.
 - A row has a live event counter, ■ to stop it, and `graph` to open the job's graph view.
 - ▶ on an `fm_demod` row plays its audio in the browser, one job at a time.
+- A job that stores artefacts shows its newest picture in its row, a thumbnail of the newest
+  stored file.
+
+### The Explore pane
+
+The Explore pane lists what the node keeps: the stored captures first, then the packet files,
+the artefacts and the signatures.
+
+- An artefact row shows the time, the mode row's label and centre, the record's `file` whole
+  (such as `MSU-MR/MSU-MR-1.png`), and its size.
+- A picture artefact shows a thumbnail beside its name, fetched with the page's bearer.
+- Download saves the artefact's bytes under the `file`'s last part. Delete removes the
+  artefact and its file, after a confirm.
+- The pane is selected once, when a stored capture appears; its tab opens it any time.
 
 ### The box menu
 

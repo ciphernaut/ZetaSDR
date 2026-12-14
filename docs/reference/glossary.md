@@ -7,7 +7,7 @@ name carries a second meaning, its entry says how to read it.
 
 ## Index
 
-- **A–C:** [attached job](#attached-job), [band](#band), [capture window](#capture-window), [channel plan](#channel-plan)
+- **A–C:** [artefact](#artefact), [attached job](#attached-job), [band](#band), [capture window](#capture-window), [channel plan](#channel-plan)
 - **D–H:** [device](#device), [elastic](#elastic), [handler](#handler), [handler file](#handler-file), [holder](#holder)
 - **J–M:** [job kind](#job-kind), [lease](#lease), [mode](#mode), [mode row](#mode-row)
 - **P–R:** [packet file](#packet-file), [pin](#pin), [radio](#radio), [recipe](#recipe), [rigid](#rigid)
@@ -74,6 +74,16 @@ API names: the attachable job kind `packets`; `packets_list`, `packets_delete`; 
 /captures/<id>.pcapng`. The `capture` field in a `packets` job's context names a packet file.
 
 Not for: "capture". Write "packet file".
+
+### artefact
+
+A file a program row wrote under its run's output directory, kept in the node's state
+directory, such as a picture of a pass.
+
+API names: `artefacts_list`, `artefacts_delete`; `GET /artefacts/<id>.<ext>`; the
+`decoder.artefacts` block of a mode row.
+
+Not for: a [stored capture](#stored-capture) or a [packet file](#packet-file).
 
 ### test recording
 

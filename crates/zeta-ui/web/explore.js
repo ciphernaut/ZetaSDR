@@ -3,8 +3,9 @@
 // mountExplorePane(el, api, view, transcript, {panes, ov, wf, onBits, onOrigins, menu})
 //   -> {render(), eligible(), destroy()}
 //   Polls `capture_list` once at load, then every EXPLORE_POLL_MS while the pane is shown, has
-//   been shown once this load, a `capture` job runs (fed by noteJobs(jobs) from each job_list;
-//   one more poll when the last one ends) or a bracket is drawn (so a deleted capture's goes;
+//   been shown once this load, any job runs (fed by noteJobs(jobs) from each job_list, so a
+//   running job's artefacts and pictures appear; one more poll when the last one ends) or a
+//   bracket is drawn (so a deleted capture's goes;
 //   brackets scroll off with the columns), and never otherwise: a page that never opens
 //   Explore, runs no capture job and has no capture on screen costs one op per load. Lists the captures newest first (time, band, size, the feature summary,
 //   the nearest transmitter's licensee) as `tr.capture` rows with the buttons What is this
@@ -27,8 +28,16 @@
 //   144.8000 MHz`), the size, `<n> packets`, `recording` while `writing`, and under `td.actions` an
 //   `a.packets-download` (href `/captures/<id>.pcapng`, `download`; a click fetches it with the
 //   bearer and saves a Blob, the secret never in a URL) and Delete (`packets_delete`, armed like
-//   the others, disabled while `writing`). A running `packets` job counts as a capture job
-//   (noteJobs), so the rows' counts refresh.
+//   the others, disabled while `writing`). Any running job keeps the pane polling (noteJobs),
+//   so the rows' counts refresh.
+//   Stored artefacts (`artefacts_list`, polled with the rest) are `tr.artefact[data-id]` rows
+//   after the packet ones, in the order they were stored: the time, the row's label and the
+//   frequency, the record's `file` whole (`MSU-MR/MSU-MR-1.png`), the size, `td.thumb` (an
+//   `img.picture` thumbnail for an image record, fetched with the bearer into a Blob URL that
+//   a record leaving the list revokes; other media types show none) and under `td.actions` an
+//   `a.artefact-download` (a click fetches `/artefacts/<id>.<ext>` with the bearer, saved as a
+//   Blob named after the `file`'s last part) and Delete (`artefacts_delete`, armed like the
+//   others). jobPicture(job) gives a job's newest image artefact to the job pane's rows.
 //   Draws the cached region (ov.span, tagged with the id's last 6 characters) of each capture
 //   still on the waterfall's columns (one that ended before the oldest column is skipped).
 //   Each poll also lists `signature_list {state: null}`; under the captures a
@@ -123,11 +132,14 @@ class ExplorePane {
     this.panes = panes;
     this.captures = [];
     this.packetCaptures = []; // packets_list's records, newest first
+    this.artefacts = []; // artefacts_list's records, in the order they were stored
+    this.pictures = new Map(); // artefact id -> Blob URL of its bytes (revoked when it leaves)
+    this.fetching = new Set(); // artefact ids whose picture a fetch is reading now
     this.rowNames = new Map(); // decoder row id -> its label (modes_show)
     this.baseline = null; // the ids the first poll listed (null before it answers)
     this.selected = false; // the auto-select happened (once per load)
     this.everShown = false; // the pane was shown this load
-    this.capturing = false; // a capture job runs (noteJobs)
+    this.working = false; // a job runs (noteJobs)
     this.timer = null;
     this.destroyed = false;
     this.armed = new Map(); // capture id -> timer of the pending delete confirmation
@@ -161,7 +173,12 @@ class ExplorePane {
   }
 
   eligible() {
-    return this.captures.length > 0 || this.packetCaptures.length > 0 || this.signatures.length > 0;
+    return (
+      this.captures.length > 0 ||
+      this.packetCaptures.length > 0 ||
+      this.artefacts.length > 0 ||
+      this.signatures.length > 0
+    );
   }
 
   shown() {
@@ -170,17 +187,19 @@ class ExplorePane {
 
   // Whether the 2 s poll runs (see the header).
   polling() {
-    return this.shown() || this.everShown || this.capturing || this.spans.size > 0;
+    return this.shown() || this.everShown || this.working || this.spans.size > 0;
   }
 
-  // From each job_list: whether a capture job runs; its end gets one more poll.
+  // From each job_list: whether any job runs (its artefacts may be stored while it
+  // does, and the jobs pane asks for their pictures); the last one's end gets one
+  // more poll.
   noteJobs(jobs) {
-    const was = this.capturing;
-    this.capturing = (jobs || []).some(
-      (j) => j && (j.kind === "capture" || j.kind === "packets") && (j.state?.status ?? j.status) === "running",
+    const was = this.working;
+    this.working = (jobs || []).some(
+      (j) => j && (j.state?.status ?? j.status) === "running",
     );
-    if (this.capturing && !was) this.schedule();
-    else if (was && !this.capturing && !this.polling()) this.poll();
+    if (this.working && !was) this.schedule();
+    else if (was && !this.working && !this.polling()) this.poll();
   }
 
   schedule() {
@@ -194,10 +213,11 @@ class ExplorePane {
   async poll() {
     if (this.destroyed) return;
     let listed = false;
-    const [caps, sigs, pkts] = await Promise.allSettled([
+    const [caps, sigs, pkts, arts] = await Promise.allSettled([
       this.api.op({ op: "capture_list", signal: null }),
       this.api.op({ op: "signature_list", state: null }),
       this.api.op({ op: "packets_list" }),
+      this.api.op({ op: "artefacts_list" }),
     ]);
     if (this.destroyed) return;
     // A failed list keeps the last one; the next poll tries again.
@@ -211,6 +231,18 @@ class ExplorePane {
       this.packetCaptures = p.value;
       await this.readRowNames();
     }
+    const a = arts.status === "fulfilled" ? arts.value : null;
+    if (a && a.result === "artefacts" && Array.isArray(a.value)) {
+      this.artefacts = a.value;
+      await this.readRowNames();
+      // A record that left the list takes its Blob URL with it.
+      const ids = new Set(this.artefacts.map((x) => x.id));
+      for (const [id, url] of this.pictures) {
+        if (ids.has(id)) continue;
+        this.pictures.delete(id);
+        URL.revokeObjectURL(url);
+      }
+    }
     const s = sigs.status === "fulfilled" ? sigs.value : null;
     if (s && s.result === "signatures" && Array.isArray(s.value)) {
       this.signatures = s.value
@@ -222,6 +254,7 @@ class ExplorePane {
     if (this.destroyed) return;
     this.render();
     this.syncSpans();
+    await this.readPictures();
     const ids = this.captures.map((c) => c.id);
     if (!listed) {
       // Nothing new is known: no baseline, no auto-select.
@@ -302,6 +335,7 @@ class ExplorePane {
       body.append(tr);
     }
     for (const c of this.packetCaptures) body.append(this.packetRow(c));
+    for (const a of this.artefacts) body.append(this.artefactRow(a));
     const table = document.createElement("table");
     table.append(body);
     const tools = document.createElement("div");
@@ -320,10 +354,11 @@ class ExplorePane {
     this.restoreField(place);
   }
 
-  // The labels of the decoder rows the packet captures name (`modes_show` each once; a row
-  // with no label gives its name, one that is no row stays as its id).
+  // The labels of the decoder rows the packet captures and artefacts name (`modes_show` each
+  // once; a row with no label gives its name, one that is no row stays as its id).
   async readRowNames() {
-    for (const id of new Set(this.packetCaptures.map((c) => c.mode).filter(Boolean))) {
+    const modes = [...this.packetCaptures, ...this.artefacts];
+    for (const id of new Set(modes.map((c) => c.mode).filter(Boolean))) {
       if (this.rowNames.has(id)) continue;
       try {
         const r = await this.api.op({ op: "modes_show", id });
@@ -402,6 +437,110 @@ class ExplorePane {
         // No selection on this input type.
       }
     }
+  }
+
+  // A `tr.artefact` (see the header). The thumbnail's Blob URL is filled in by readPictures
+  // once fetched; the row is re-read from the cache on each redraw.
+  artefactRow(a) {
+    const tr = document.createElement("tr");
+    tr.className = "artefact";
+    tr.dataset.id = a.id;
+    const cells = [
+      timeText(a.time_ns),
+      `${(a.mode && (this.rowNames.get(a.mode) ?? a.mode)) || "artefact"} ${mhzText(a.center_hz)} MHz`,
+      a.file,
+      sizeText(a.bytes),
+    ];
+    for (const text of cells) {
+      const td = document.createElement("td");
+      td.textContent = text;
+      td.title = text;
+      tr.append(td);
+    }
+    const thumb = document.createElement("td");
+    thumb.className = "thumb";
+    if (typeof a.media_type === "string" && a.media_type.startsWith("image/")) {
+      const img = document.createElement("img");
+      img.className = "picture";
+      img.alt = `the stored picture ${a.file}`;
+      img.title = a.file;
+      img.loading = "lazy";
+      const url = this.pictures.get(a.id);
+      if (url) img.src = url;
+      thumb.append(img);
+    }
+    tr.append(thumb);
+    const td = document.createElement("td");
+    td.className = "actions";
+    const link = document.createElement("a");
+    link.className = "artefact-download";
+    link.href = `${this.api.base}/artefacts/${encodeURIComponent(a.id)}.${extOf(a.file)}`;
+    link.textContent = "Download";
+    link.title = `download ${a.file} (${a.media_type})`;
+    td.append(link);
+    const b = document.createElement("button");
+    b.type = "button";
+    b.dataset.action = "delete";
+    b.textContent = this.armed.has(a.id) ? "sure?" : "Delete";
+    b.title = "artefacts_delete";
+    td.append(b);
+    tr.append(td);
+    return tr;
+  }
+
+  // An artefact's URL on the node: `<id>.<ext>`, the extension of its own `file`.
+  artefactUrl(a) {
+    return `${this.api.base}/artefacts/${encodeURIComponent(a.id)}.${extOf(a.file)}`;
+  }
+
+  // The pictures the rows and the job pane show, fetched with the bearer into Blob URLs:
+  // every image record while the pane has been shown (its own rows), and beside those the
+  // newest image record of each job when it has not (the job pane's rows). Each is fetched
+  // once and filled into the row that waits for it.
+  async readPictures() {
+    if (this.destroyed) return;
+    const images = this.artefacts.filter(
+      (a) => typeof a.media_type === "string" && a.media_type.startsWith("image/"),
+    );
+    const wanted = this.everShown || this.shown() ? images : newestPerJob(images);
+    const toFetch = wanted.filter((a) => !this.pictures.has(a.id) && !this.fetching.has(a.id));
+    if (!toFetch.length) return;
+    await Promise.allSettled(toFetch.map((a) => this.readPicture(a)));
+  }
+
+  async readPicture(a) {
+    this.fetching.add(a.id);
+    try {
+      const resp = await fetch(this.artefactUrl(a), {
+        headers: { Authorization: "Bearer " + this.api.secret },
+      });
+      if (this.destroyed) return;
+      if (!resp.ok) return;
+      const url = URL.createObjectURL(await resp.blob());
+      if (this.destroyed) {
+        URL.revokeObjectURL(url);
+        return;
+      }
+      this.pictures.set(a.id, url);
+      const img = this.el.querySelector(`tr.artefact[data-id="${a.id}"] img.picture`);
+      if (img) img.src = url;
+    } catch {
+      // The next poll tries the picture again.
+    } finally {
+      this.fetching.delete(a.id);
+    }
+  }
+
+  // A job's newest image artefact, for the job pane's row: its Blob URL and the record's
+  // `file`, or null while its picture is not fetched (the next redraw picks it up).
+  jobPicture(job) {
+    if (this.destroyed) return null;
+    const images = this.artefacts.filter(
+      (a) => a.job === job && typeof a.media_type === "string" && a.media_type.startsWith("image/"),
+    );
+    const newest = images[images.length - 1];
+    const url = newest ? this.pictures.get(newest.id) : null;
+    return url ? { url, title: newest.file, alt: `the job's newest picture ${newest.file}` } : null;
   }
 
   // The `table.signatures` under the captures (see the header).
@@ -497,6 +636,18 @@ class ExplorePane {
     if (a) {
       ev.preventDefault();
       return this.downloadPackets(a.closest("tr").dataset.id);
+    }
+    const art = ev.target.closest("tr.artefact");
+    if (art) {
+      const link = ev.target.closest("a.artefact-download");
+      const rec = this.artefacts.find((x) => x.id === art.dataset.id);
+      if (!rec) return;
+      if (link) {
+        ev.preventDefault();
+        return this.downloadArtefact(rec);
+      }
+      if (b && b.dataset.action === "delete") return this.removeArtefact(rec.id);
+      return;
     }
     const pk = ev.target.closest("tr.packet-capture");
     if (b && pk) return this.removePackets(pk.dataset.id);
@@ -607,6 +758,39 @@ class ExplorePane {
       await this.api.op({ op: "packets_delete", capture: id });
     } catch (e) {
       this.t.note(`packets_delete: ${e.message}`, true);
+    }
+    await this.poll();
+  }
+
+  // The artefact, fetched with the bearer and saved as a Blob named after the last `/`-part
+  // of the record's `file`.
+  async downloadArtefact(rec) {
+    try {
+      const name = rec.file.split("/").pop() || `${rec.id}.${extOf(rec.file)}`;
+      const resp = await fetch(this.artefactUrl(rec), {
+        headers: { Authorization: "Bearer " + this.api.secret },
+      });
+      if (!resp.ok) throw new Error(`${rec.file}: HTTP ${resp.status}`);
+      const url = URL.createObjectURL(await resp.blob());
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = name;
+      document.body.append(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 10000);
+    } catch (e) {
+      this.t.note(`download: ${e.message}`, true);
+    }
+  }
+
+  // Delete (see the header): arm, then a second click within DELETE_CONFIRM_MS deletes.
+  async removeArtefact(id) {
+    if (!this.confirmed(this.armed, id)) return;
+    try {
+      await this.api.op({ op: "artefacts_delete", artefact: id });
+    } catch (e) {
+      this.t.note(`artefacts_delete: ${e.message}`, true);
     }
     await this.poll();
   }
@@ -769,8 +953,25 @@ class ExplorePane {
     for (const t of this.armed.values()) clearTimeout(t);
     for (const t of this.armedReject.values()) clearTimeout(t);
     for (const t of this.armedDelete.values()) clearTimeout(t);
+    for (const url of this.pictures.values()) URL.revokeObjectURL(url);
+    this.pictures.clear();
     this.el.removeEventListener("click", this.onClick);
     this.el.removeEventListener("input", this.onInput);
     this.panes?.unregister("explore");
   }
+}
+
+// The extension of a `file` label: the part after the last `.` of its last `/`-part.
+function extOf(file) {
+  const last = String(file ?? "").split("/").pop() ?? "";
+  const at = last.lastIndexOf(".");
+  return at < 0 ? "" : last.slice(at + 1);
+}
+
+// The newest image record of each job: what the job pane's rows show while the Explore pane
+// itself has not been shown (its own thumbnails would name the rest).
+function newestPerJob(records) {
+  const newest = new Map();
+  for (const a of records) newest.set(a.job, a);
+  return [...newest.values()];
 }

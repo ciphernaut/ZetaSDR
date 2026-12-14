@@ -35,6 +35,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+import zlib
 
 from playwright.sync_api import expect, sync_playwright
 
@@ -533,10 +534,13 @@ def scenario_a_drags_pointer_moves_cost_one_piece_of_work_per_frame(page, url, s
 # websockets), and each stops its own jobs at the end so later runs start clean.
 
 def start_job(url, secret, kind, source, center_hz, bandwidth_hz, deviation_hz=None):
-    return http_json(url, secret, "/op", {"op": "job_start", "kind": kind, "source": source,
-                                          "center_hz": center_hz, "bandwidth_hz": bandwidth_hz,
-                                          "deviation_hz": deviation_hz, "sideband": None,
-                                          "elastic": False, "replace": []})["value"]
+    try:
+        return http_json(url, secret, "/op", {"op": "job_start", "kind": kind, "source": source,
+                                              "center_hz": center_hz, "bandwidth_hz": bandwidth_hz,
+                                              "deviation_hz": deviation_hz, "sideband": None,
+                                              "elastic": False, "replace": []})["value"]
+    except urllib.error.HTTPError as e:
+        raise AssertionError(f"start_job {kind}: {e.read().decode()}") from None
 
 
 def stop_job(url, secret, job):
@@ -12598,6 +12602,131 @@ def scenario_packet_capture(page, url, secret):
                    10, "recording ended")
         for c in capture_ops(url, secret, "packets_list"):
             capture_ops(url, secret, "packets_delete", capture=c["id"])
+
+
+def artefacts_ops(url, secret, op, **kw):
+    try:
+        r = http_json(url, secret, "/op", {"op": op, **kw})
+    except urllib.error.HTTPError as e:
+        raise AssertionError(f"{op} {kw}: {e.read().decode()}") from None
+    return r.get("value")
+
+
+def clean_artefacts(url, secret):
+    for a in artefacts_ops(url, secret, "artefacts_list"):
+        artefacts_ops(url, secret, "artefacts_delete", artefact=a["id"])
+
+
+def stop_fake_pictures_jobs(url, secret):
+    for j in running_jobs(url, secret, "fake_pictures", "tone"):
+        stop_job(url, secret, j["id"])
+
+
+# A whole PNG of `width` by `height` pixels of one colour, as the suite's
+# `fake_artefacts` writes it (its `page` mode): the same bytes, no library beyond
+# the interpreter's own.
+def fake_png(width, height, rgb):
+    def chunk(tag, body):
+        return (struct.pack(">I", len(body)) + tag + body
+                + struct.pack(">I", zlib.crc32(tag + body) & 0xFFFFFFFF))
+
+    ihdr = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    scan = b"".join(b"\x00" + bytes(rgb) * width for _ in range(height))
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr)
+            + chunk(b"IDAT", zlib.compress(scan, 9)) + chunk(b"IEND", b""))
+
+
+def open_explore(page):
+    tab = page.locator('#panes .pane-tab[data-pane="explore"]')
+    expect(tab).to_be_visible(timeout=30_000)
+    tab.click()
+    expect(page.locator("#explore")).to_be_visible()
+
+
+def scenario_artefacts_are_listed_and_downloaded(page, url, secret):
+    # The `fake_pictures` row's program writes whole PNGs under its run's output
+    # directory, which the artefact sweep stores (ui.rs `fake_pictures`): Explore lists
+    # each with a thumbnail, the row shows the record's `file` whole, the link downloads
+    # its bytes under the file's own last part, and Delete removes it. Self-seeding on
+    # the `tone` source, so it passes alone.
+    stop_fake_pictures_jobs(url, secret)
+    clean_artefacts(url, secret)
+    select_source(page, url, secret, "tone")
+    job = start_job(url, secret, "fake_pictures", "tone", 100_000_000, 40_000)
+    try:
+        wait_until(lambda: len(artefacts_ops(url, secret, "artefacts_list")) == 1,
+                   30, "one stored artefact")
+        rec = artefacts_ops(url, secret, "artefacts_list")[0]
+        assert rec["file"] == "one.png", rec
+        assert rec["mode"] == "fake_pictures", rec
+        assert rec["media_type"] == "image/png", rec
+        assert rec["bytes"] == len(fake_png(2, 2, (255, 255, 255))), rec
+        # The one picture this scenario needs is stored: stop the job before the fake
+        # writes its second, so the row count below stays one however long the pane takes.
+        stop_job(url, secret, job)
+        open_explore(page)
+        row = "#explore tr.artefact"
+        expect(page.locator(row)).to_have_count(1, timeout=30_000)
+        expect(page.locator(row)).to_contain_text("one.png")
+        expect(page.locator(row)).to_contain_text("PIC 100.0000 MHz")
+        # The thumbnail: the picture fetched with the bearer into a Blob URL the browser decodes.
+        page.wait_for_function(
+            "() => { const i = document.querySelector('#explore tr.artefact td.thumb img.picture');"
+            " return !!i && i.complete && i.naturalWidth === 2; }", timeout=30_000)
+        link = page.locator(row + " a.artefact-download")
+        expect(link).to_have_attribute("href", re.compile(r"/artefacts/[0-9A-Z]+\.png$"))
+        with page.expect_download() as dl:
+            link.click()
+        assert dl.value.suggested_filename == "one.png", dl.value.suggested_filename
+        with open(dl.value.path(), "rb") as h:
+            downloaded = h.read()
+        assert downloaded == fake_png(2, 2, (255, 255, 255)), f"downloaded {downloaded!r}"
+        # Delete is armed like the captures': a first click reads `sure?`, the second deletes.
+        button = page.locator(row + ' button[data-action="delete"]')
+        button.click()
+        expect(button).to_have_text("sure?")
+        button.click()
+        expect(page.locator(row)).to_have_count(0, timeout=30_000)
+        wait_until(lambda: artefacts_ops(url, secret, "artefacts_list") == [], 30, "no artefact")
+    finally:
+        stop_job(url, secret, job)
+        stop_fake_pictures_jobs(url, secret)
+        clean_artefacts(url, secret)
+
+
+def scenario_a_jobs_pane_shows_its_newest_picture(page, url, secret):
+    # A job that stores artefacts shows its newest picture in its Jobs pane row, drawn
+    # from a Blob URL fetched with the bearer. The `fake_pictures` program writes a
+    # second picture fifteen seconds after the first (ui.rs `fake_pictures`), so the
+    # pane's picture changes when the second is stored. Self-seeding on the `tone`
+    # source, so it passes alone.
+    stop_fake_pictures_jobs(url, secret)
+    clean_artefacts(url, secret)
+    select_source(page, url, secret, "tone")
+    job = start_job(url, secret, "fake_pictures", "tone", 100_000_000, 40_000)
+    try:
+        wait_until(lambda: len(artefacts_ops(url, secret, "artefacts_list")) == 1,
+                   30, "one stored artefact")
+        open_explore(page)  # once shown, the pane keeps polling the artefact list
+        page.wait_for_function(
+            """(id) => {
+                  const i = document.querySelector(`#jobs .job[data-id="${id}"] img.picture`);
+                  return !!i && i.complete && i.naturalWidth === 2;
+                }""", arg=job, timeout=30_000)
+        img = page.locator(f'#jobs .job[data-id="{job}"] img.picture')
+        expect(img).to_be_visible()
+        expect(img).to_have_attribute("title", "one.png")
+        # The second picture stored: the row now shows it.
+        page.wait_for_function(
+            """(id) => {
+                  const i = document.querySelector(`#jobs .job[data-id="${id}"] img.picture`);
+                  return !!i && i.complete && i.naturalWidth === 4;
+                }""", arg=job, timeout=40_000)
+        expect(img).to_have_attribute("title", "two.png")
+    finally:
+        stop_job(url, secret, job)
+        stop_fake_pictures_jobs(url, secret)
+        clean_artefacts(url, secret)
 
 
 def scenario_handler_named_on_job_row(page, url, secret):

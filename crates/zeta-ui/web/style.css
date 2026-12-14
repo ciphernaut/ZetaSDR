@@ -571,6 +571,8 @@ details.turn > pre { white-space: pre-wrap; overflow-wrap: anywhere; margin: 2px
 .job > .events { order: 7; }
 .job > .rate, .job > .heard { order: 7; }
 .job > .mix-now { order: 8; }
+/* The job's newest stored picture: small, at the end of the row's second line. */
+.job > img.picture { order: 9; flex: 0 0 auto; max-block-size: 2.6em; max-inline-size: 5em; object-fit: contain; image-rendering: pixelated; }
 .job > .pos { order: 9; }
 .job > .sweep-ms { order: 9; color: var(--dim); font-size: 11px; }
 /* A scan waiting for its source: a note, not a fault. */
@@ -965,6 +967,10 @@ html[data-footprint="narrow"][data-drawer="open"] #side {
 #explore tr.signature td.name { max-width: none; }
 #explore tr.signature input.sig-name { width: 16em; font-size: 11px; }
 #explore tr.signature input.sig-name[readonly] { border-color: transparent; background: transparent; color: var(--text); }
+/* A stored artefact's row: the record's own file name whole, and its picture as a thumbnail. */
+#explore tr.artefact td.thumb { max-width: none; padding: 1px 8px 1px 4px; }
+#explore tr.artefact td.thumb img.picture { display: block; max-block-size: 3em; max-inline-size: 8em; object-fit: contain; image-rendering: pixelated; }
+#explore tr.artefact td.actions a { margin-right: 4px; font-size: 11px; }
 
 /* The Bits pane (bits.js). */
 #bits { height: 100%; display: flex; flex-direction: column; background: var(--bg); font-size: 12px; }
