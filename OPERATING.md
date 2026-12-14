@@ -1836,7 +1836,7 @@ The answer's `row` is the full row:
 |---|---|
 | `band` | As in `modes_list`. |
 | `decoder` | The decoder graph or program block. An audio program row adds its `demod` and `input.container`. `null` for a row with no decoder of its own, whose handler files' entries decode it. |
-| `decoder.args` | Placeholders: `$port`; `$rate_hz`; `$center_hz`; `$center_khz`, the centre in kHz, an integer when it divides, else up to three decimals; `$fifo`; `$packet_port`, the port of a `packets` block's `tcp` output; `$bandwidth_hz`, the job's band width in Hz, a whole number; `$opt.<name>`, the option of that name (`options`, below). |
+| `decoder.args` | Placeholders: `$port`; `$rate_hz`; `$center_hz`; `$center_khz`, the centre in kHz, an integer when it divides, else up to three decimals; `$fifo`; `$iq_port`, the loopback port the node serves the band's `cu8` iq on, the way `rtl_tcp` does (`input.via: rtl_tcp`); `$packet_port`, the port of a `packets` block's `tcp` output; `$bandwidth_hz`, the job's band width in Hz, a whole number; `$opt.<name>`, the option of that name (`options`, below). |
 | `decoder.options` | The options a `job_start` of the row can set, read as `$opt.<name>`. `{}` for none. |
 | `decoder.output.fields` | Each event field <- the JSON pointer(s) into the program's JSON line it is read from. Unmapped rows emit the line as is. |
 | event schema, `summary` | The `summary` template: `{field:.N}` and `{field:+.N}` format numbers. |

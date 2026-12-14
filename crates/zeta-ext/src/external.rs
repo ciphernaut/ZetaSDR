@@ -85,6 +85,7 @@ use crate::parsers::kiss_frames;
 use crate::proc::{self, AbortOnDrop, EXIT_GRACE, LINE_MAX, Pipes, Proc, lock};
 
 mod artefacts;
+mod rtl_tcp;
 mod transport;
 
 /// The stage kind.
@@ -415,9 +416,19 @@ pub async fn run_row(
     let name = program.display().to_string();
 
     let skips = Arc::new(InputSkips::new(ctx.clone()));
-    // `$center_hz` is the first frame's centre: wait for it only when it is used.
+    // The rtl_tcp bridge's rates, noted before the program starts so the port is there
+    // for it to find: the band the lease gave the job, the rate it writes and the centre
+    // it delivers.
+    let mut rtl_rates = (block.input.via == InputVia::RtlTcp).then_some(rtl_tcp::Rates {
+        leased_hz: p.bandwidth_hz,
+        delivered_hz: block.input.rate_hz,
+        center_hz: 0,
+    });
+    // `$center_hz` is the first frame's centre: wait for it only when it is used — the
+    // rtl_tcp bridge always needs it, to answer the client's commands.
     let mut first = None;
-    if block.uses("$center_hz") || block.uses("$center_khz") {
+    if block.uses("$center_hz") || block.uses("$center_khz") || block.input.via == InputVia::RtlTcp
+    {
         tokio::select! {
             biased;
             _ = cancel.cancelled() => return Err(StageError::Cancelled),
@@ -444,6 +455,26 @@ pub async fn run_row(
         Some(Payload::Iq(b)) => b.center_hz.0,
         _ => 0,
     };
+    if let Some(rates) = rtl_rates.as_mut() {
+        rates.center_hz = center_hz;
+    }
+    let notes = Arc::new(Notes {
+        ctx: ctx.clone(),
+        external: Mutex::new(serde_json::Map::new()),
+    });
+    // The rtl_tcp bridge's listener, bound before the program starts so the port is
+    // there for it to find (its rates noted in the job's context).
+    let rtl_commands = rtl_tcp::Commands::default();
+    let bridge = match rtl_rates {
+        Some(rates) => {
+            let b = rtl_tcp::Bridge::start(notes.clone(), id, rates, rtl_commands.clone())
+                .await
+                .map_err(|e| fail(format!("no IQ port for the program: {e}")))?;
+            Some(b)
+        }
+        None => None,
+    };
+    let iq_port = bridge.as_ref().map_or(0, |b| b.port());
     let uses_port = block.output.via == OutputVia::Tcp || block.uses("$port");
     let port = match uses_port {
         true => alloc_port(block.port_max, &[])
@@ -475,7 +506,9 @@ pub async fn run_row(
         (true, None) => {
             return Err(fail(match block.input.via {
                 InputVia::Fifo => "fifo input needs a run directory".into(),
-                InputVia::Stdin => "program files and $out_dir need a run directory".into(),
+                InputVia::RtlTcp | InputVia::Stdin => {
+                    "program files and $out_dir need a run directory".into()
+                }
             }));
         }
         (true, Some(run_dir)) => {
@@ -505,7 +538,7 @@ pub async fn run_row(
     };
     let fifo = match block.input.via {
         InputVia::Fifo => run_guard.as_ref().map(|d| d.path().join("input")),
-        InputVia::Stdin => None,
+        InputVia::RtlTcp | InputVia::Stdin => None,
     };
     if let Some(f) = &fifo {
         make_fifo(f).map_err(|e| fail(format!("cannot make fifo {}: {e}", f.display())))?;
@@ -533,7 +566,7 @@ pub async fn run_row(
         let body = fill(
             block,
             &f.body,
-            (port, packet_port, ts_port),
+            (port, packet_port, ts_port, iq_port),
             (center_hz, p.bandwidth_hz),
             fifo.as_deref(),
             &paths,
@@ -549,7 +582,7 @@ pub async fn run_row(
     }
     let args = substitute(
         block,
-        (port, packet_port, ts_port),
+        (port, packet_port, ts_port, iq_port),
         (center_hz, p.bandwidth_hz),
         fifo.as_deref(),
         &paths,
@@ -578,9 +611,12 @@ pub async fn run_row(
     };
     let tail = proc::Tail::default();
     let stderr_task = tokio::spawn(proc::copy_stderr(id.to_string(), stderr, tail.clone()));
-    let sink = match &fifo {
-        Some(f) => Sink::Fifo(f.clone()),
-        None => match child.child.stdin.take() {
+    let sink = match block.input.via {
+        InputVia::Fifo => Sink::Fifo(fifo.clone().expect("the fifo path")),
+        // The rtl_tcp bridge: the listener bound before the program, handed to the feed
+        // so the client is taken and greeted there (the greeting before the samples).
+        InputVia::RtlTcp => Sink::RtlTcp(bridge.expect("the rtl_tcp bridge")),
+        InputVia::Stdin => match child.child.stdin.take() {
             Some(s) => Sink::Stdin(s),
             None => {
                 proc::reap(&mut child, id).await;
@@ -620,10 +656,11 @@ pub async fn run_row(
         notes: notes.clone(),
     };
     // A fifo is opened by both ends at once: feed it from the start, so a program that
-    // opens its input before its output port never waits on us. Stdin is fed once the
+    // opens its input before its output port never waits on us. So is the rtl_tcp
+    // bridge's socket: the client is taken and greeted there. Stdin is fed once the
     // output is connected (as dump1090 has always been), the frames waiting meanwhile.
     let (early, feed) = match block.input.via {
-        InputVia::Fifo => (Some(AbortOnDrop(tokio::spawn(feed.run()))), None),
+        InputVia::Fifo | InputVia::RtlTcp => (Some(AbortOnDrop(tokio::spawn(feed.run()))), None),
         InputVia::Stdin => (None, Some(feed)),
     };
 
@@ -766,6 +803,18 @@ pub async fn run_row(
     publisher.note_unparsed(true);
     writer.0.abort();
     skips.note_final();
+    // The rtl_tcp client's command reader outlives the feed — the input can end before
+    // the client's last requests — so give it its final poll before the run ends: a
+    // request the client sent as the run ended still lands in the context the run
+    // leaves behind.
+    let rtl_reader = rtl_commands
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take();
+    if let Some(reader) = rtl_reader {
+        let mut reader = AbortOnDrop(reader);
+        let _ = tokio::time::timeout(rtl_tcp::COMMAND_GRACE, &mut reader.0).await;
+    }
     // A run whose input is done reads the packets the program still writes as it ends,
     // until it closes its packet output (or a cancel); a cancelled or failed run drops
     // them.
@@ -908,7 +957,7 @@ struct Paths {
 /// The row's args with the placeholders filled (see [`fill`]).
 fn substitute(
     block: &ProgramBlock,
-    ports: (u16, u16, u16),
+    ports: (u16, u16, u16, u16),
     centre: (u64, u64),
     fifo: Option<&Path>,
     paths: &Paths,
@@ -942,7 +991,7 @@ fn unresolved_opt(s: &str) -> Option<String> {
 fn fill(
     block: &ProgramBlock,
     text: &str,
-    (port, packet_port, ts_port): (u16, u16, u16),
+    (port, packet_port, ts_port, iq_port): (u16, u16, u16, u16),
     (center_hz, bandwidth_hz): (u64, u64),
     fifo: Option<&Path>,
     paths: &Paths,
@@ -959,6 +1008,7 @@ fn fill(
                     "$ts_port" => ts_port.to_string(),
                     "$width_hz" | "$bandwidth_hz" => bandwidth_hz.to_string(),
                     "$port" => port.to_string(),
+                    "$iq_port" => iq_port.to_string(),
                     "$rate_hz" => block.input.rate_hz.to_string(),
                     "$center_hz" => center_hz.to_string(),
                     "$center_khz" => zeta_core::modes::center_khz_text(center_hz),
@@ -1792,6 +1842,8 @@ enum Sink {
     Stdin(ChildStdin),
     /// A named pipe, opened for writing once the child has opened it to read.
     Fifo(PathBuf),
+    /// The rtl_tcp bridge: its listener, taken by the first client to connect.
+    RtlTcp(rtl_tcp::Bridge),
 }
 
 /// How the input side ended.
@@ -1925,6 +1977,13 @@ impl Feed {
             Sink::Fifo(ref p) => match open_fifo(p).await {
                 Ok(s) => Box::new(s),
                 Err(e) => return FeedEnd::Failed(format!("cannot open fifo: {e}")),
+            },
+            // The bridge takes and greets the first client within its `CLIENT_TIMEOUT`,
+            // then writes the samples to its socket; a client that stops reading presses
+            // the same back-pressure the fifo's writer already has.
+            Sink::RtlTcp(b) => match b.accept().await {
+                Ok(c) => Box::new(c),
+                Err(m) => return FeedEnd::Failed(m),
             },
         };
         let mut conv: Option<Converter> = None;
@@ -2990,7 +3049,7 @@ mod tests {
         assert_eq!(
             substitute(
                 &block,
-                (30_005, 30_006, 30_007),
+                (30_005, 30_006, 30_007, 30_008),
                 (1_090_000_000, 0),
                 Some(Path::new("/run/x/input")),
                 &Paths::default(),
@@ -3032,7 +3091,7 @@ mod tests {
         assert_eq!(
             substitute(
                 &block,
-                (0, 0, 0),
+                (0, 0, 0, 0),
                 (8_942_500, 0),
                 None,
                 &Paths::default(),

@@ -876,6 +876,251 @@ async fn an_unavailable_row_fails_naming_the_handler_and_suggestion() {
     }
 }
 
+/// A `via: rtl_tcp` row: the node listens on a free loopback port before the program
+/// starts, sends the 12-byte rtl_tcp greeting (`RTL0`, a tuner type, a gain count),
+/// then the band's IQ as `cu8` at the row's rate. One client, the first to connect.
+fn rtl_row(id: &str, args: &[&str]) -> Value {
+    row(
+        id,
+        &fake("fake_rtl_client"),
+        args,
+        "cu8",
+        48_000,
+        "rtl_tcp",
+        "stdout",
+        "json_lines",
+        "{port}",
+        json!({
+            "port": {"type": "integer"},
+            "greeting_hex": {"type": "string"},
+            "bytes": {"type": "integer"},
+            "head_hex": {"type": "string"},
+            "second_refused": {"type": ["boolean", "null"]}
+        }),
+    )
+}
+
+/// The ramp the rtl_tcp tests send: every block of 256 samples is `I = Q = -1 + 2i/255`,
+/// so its `cu8` bytes are the ramp `i, i` (each sample two bytes, the ramp's head first).
+fn ramp(n: usize) -> Vec<Complex<f32>> {
+    (0..n)
+        .map(|i| {
+            let x = -1.0 + 2.0 * ((i % 256) as f32 / 255.0);
+            Complex::new(x, x)
+        })
+        .collect()
+}
+
+/// Send `frames` frames of `ramp(samples)` at 48 kHz, and return the ramp's first 16
+/// `cu8` bytes as hex, the head the fake reports.
+fn send_ramp(tx: &broadcast::Sender<Frame>, frames: usize, samples: usize) -> String {
+    let iq = ramp(samples);
+    let head: Vec<u8> = iq
+        .iter()
+        .take(8)
+        .flat_map(|s| {
+            [
+                ((s.re + 1.0) * 127.5).round().clamp(0.0, 255.0) as u8,
+                ((s.im + 1.0) * 127.5).round().clamp(0.0, 255.0) as u8,
+            ]
+        })
+        .collect();
+    for _ in 0..frames {
+        tx.send(iq_frame(&iq, 48_000)).unwrap();
+    }
+    head.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// A `via: rtl_tcp` row's client sees the greeting (`RTL0`, an R820T tuner, 29 gains)
+/// and the band's IQ as `cu8` at the row's rate. Its set-frequency and set-rate
+/// commands are ignored, each noted once, and the context shows all three rates: the
+/// band the lease gave the job, the rate the bridge writes and the rate the client
+/// asked for, with both requests under `ignored`. One client, the first to connect: a
+/// second is refused.
+#[tokio::test]
+async fn rtl_tcp_serves_the_bands_iq_and_ignores_the_clients_commands() {
+    let reg = registry(&[rtl_row(
+        "fake_rtl",
+        &[
+            "--port",
+            "$iq_port",
+            "--retune",
+            "433920000",
+            "--rate",
+            "2500000",
+            "--second",
+            "--read",
+            "4800",
+        ],
+    )]);
+    let stage = ExternalDecodeStage::new(Arc::new(reg));
+    let mut r = start_params(
+        stage,
+        json!({"mode": "fake_rtl", "bandwidth_hz": 12500}),
+        false,
+    );
+    let head = send_ramp(&r.tx, 5, 480);
+    // The greeting: `RTL0`, an R820T tuner, 29 gains.
+    let v = next_event(&mut r.rx_out, 10).await.expect("the port line");
+    let port = v["port"].as_u64().unwrap();
+    let v = next_event(&mut r.rx_out, 10)
+        .await
+        .expect("the greeting line");
+    assert_eq!(v["greeting_hex"], "52544c30050000001d000000", "{v}");
+    let v = next_event(&mut r.rx_out, 10)
+        .await
+        .expect("the report line");
+    assert_eq!(v["port"], port, "{v}");
+    assert_eq!(v["bytes"], 4800, "{v}");
+    assert_eq!(v["head_hex"], head, "{v}");
+    assert_eq!(v["second_refused"], true, "{v}");
+    drop(r.tx);
+    assert!(matches!(result_within(r.handle, 10).await, Ok(())));
+    let cx = r.context.lock().unwrap().clone();
+    assert_eq!(
+        cx["external"]["rtl_tcp"],
+        json!({
+            "leased_hz": 12500,
+            "delivered_hz": 48000,
+            "requested_hz": 2500000,
+            "requested_center_hz": 433920000,
+            "ignored": ["frequency", "rate"],
+        }),
+        "{cx}"
+    );
+}
+
+/// A request that names what is already delivered (the client's own frequency, the
+/// centre it is already on) is recorded, not ignored.
+#[tokio::test]
+async fn rtl_tcp_notes_a_matching_request_without_ignoring_it() {
+    let reg = registry(&[rtl_row(
+        "fake_rtl_same",
+        &[
+            "--port",
+            "$iq_port",
+            "--retune",
+            "144800000",
+            "--read",
+            "960",
+        ],
+    )]);
+    let stage = ExternalDecodeStage::new(Arc::new(reg));
+    let mut r = start(stage, "fake_rtl_same");
+    send_ramp(&r.tx, 1, 480);
+    next_event(&mut r.rx_out, 10)
+        .await
+        .expect("the fake's report");
+    drop(r.tx);
+    assert!(matches!(result_within(r.handle, 10).await, Ok(())));
+    let cx = r.context.lock().unwrap().clone();
+    assert_eq!(
+        cx["external"]["rtl_tcp"],
+        json!({
+            "leased_hz": 0,
+            "delivered_hz": 48000,
+            "requested_hz": null,
+            "requested_center_hz": 144800000,
+            "ignored": [],
+        }),
+        "{cx}"
+    );
+}
+
+/// A program that has not connected within 10 s fails the job with the reason.
+#[tokio::test]
+async fn rtl_tcp_needs_a_client_within_ten_seconds() {
+    let reg = registry(&[rtl_row(
+        "fake_rtl_never",
+        &["--port", "$iq_port", "--connect-after", "600"],
+    )]);
+    let stage = ExternalDecodeStage::new(Arc::new(reg));
+    let r = start(stage, "fake_rtl_never");
+    send_ramp(&r.tx, 1, 480);
+    match result_within(r.handle, 15).await {
+        Err(StageError::Failed(m)) => {
+            assert_eq!(
+                m,
+                "fake_rtl_never: the program never connected to its IQ port"
+            )
+        }
+        other => panic!("expected Failed, got {other:?}"),
+    }
+}
+
+/// A client that disconnects ends the job as a program exit does.
+#[tokio::test]
+async fn rtl_tcp_a_client_that_disconnects_ends_the_job_as_a_program_exit() {
+    let reg = registry(&[rtl_row(
+        "fake_rtl_bye",
+        &["--port", "$iq_port", "--read", "960", "--exit", "3"],
+    )]);
+    let stage = ExternalDecodeStage::new(Arc::new(reg));
+    let r = start(stage, "fake_rtl_bye");
+    send_ramp(&r.tx, 5, 480);
+    match result_within(r.handle, 10).await {
+        Err(StageError::Failed(m)) => {
+            assert!(m.starts_with("fake_rtl_bye: "), "{m}");
+            assert!(m.contains("exited with 3"), "{m}");
+        }
+        other => panic!("expected Failed, got {other:?}"),
+    }
+}
+
+/// A stop before the client connects ends the job within the stop bound and closes
+/// the port.
+#[tokio::test]
+async fn rtl_tcp_a_stop_before_the_client_connects_ends_the_run_and_closes_the_port() {
+    let reg = registry(&[rtl_row(
+        "fake_rtl_late",
+        &["--port", "$iq_port", "--connect-after", "600"],
+    )]);
+    let stage = ExternalDecodeStage::new(Arc::new(reg));
+    let mut r = start(stage, "fake_rtl_late");
+    send_ramp(&r.tx, 1, 480);
+    let v = next_event(&mut r.rx_out, 10).await.expect("the port line");
+    let port = v["port"].as_u64().unwrap() as u16;
+    let at = tokio::time::Instant::now();
+    r.cancel.cancel();
+    assert!(matches!(
+        result_within(r.handle, 5).await,
+        Err(StageError::Cancelled)
+    ));
+    assert!(at.elapsed() < Duration::from_secs(5), "the stop bound");
+    until("the port is closed", || {
+        std::net::TcpStream::connect(("127.0.0.1", port)).is_err()
+    })
+    .await;
+    drop(r.tx);
+}
+
+/// A stop while the client is connected (it sleeps after the greeting, having stopped
+/// reading) does the same: the run ends within the stop bound, the port closed.
+#[tokio::test]
+async fn rtl_tcp_a_stop_while_the_client_sleeps_ends_the_run_and_closes_the_port() {
+    let reg = registry(&[rtl_row(
+        "fake_rtl_zz",
+        &["--port", "$iq_port", "--sleep-after-greet"],
+    )]);
+    let stage = ExternalDecodeStage::new(Arc::new(reg));
+    let mut r = start(stage, "fake_rtl_zz");
+    send_ramp(&r.tx, 5, 480);
+    let v = next_event(&mut r.rx_out, 10).await.expect("the port line");
+    let port = v["port"].as_u64().unwrap() as u16;
+    let at = tokio::time::Instant::now();
+    r.cancel.cancel();
+    assert!(matches!(
+        result_within(r.handle, 5).await,
+        Err(StageError::Cancelled)
+    ));
+    assert!(at.elapsed() < Duration::from_secs(5), "the stop bound");
+    until("the port is closed", || {
+        std::net::TcpStream::connect(("127.0.0.1", port)).is_err()
+    })
+    .await;
+    drop(r.tx);
+}
+
 /// An audio row hears 48 kHz audio frames under one WAV header: the fake reads the
 /// header (its first line names what it said), then the samples.
 #[tokio::test]

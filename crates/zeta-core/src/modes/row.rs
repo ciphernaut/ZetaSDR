@@ -1281,6 +1281,11 @@ impl SampleFormat {
 pub enum InputVia {
     Stdin,
     Fifo,
+    /// The node serves the band's IQ on a free loopback TCP port the way `rtl_tcp`
+    /// does: the 12-byte greeting (`RTL0`, a tuner type, a gain count), then `cu8`
+    /// samples. One client, the first to connect; the port is `$iq_port`, and the
+    /// listener closes with the run.
+    RtlTcp,
 }
 
 /// Whether a mapped field the program leaves out of a line is absent from the event (the
@@ -1629,7 +1634,7 @@ const STRING_PLACEHOLDERS: [&str; 2] = [
 ];
 /// The placeholders a program's `args` and file bodies may use, beside `$file.<name>` for a
 /// declared file.
-const PROGRAM_PLACEHOLDERS: [&str; 10] = [
+const PROGRAM_PLACEHOLDERS: [&str; 11] = [
     "$ts_port",
     "$width_hz",
     "$port",
@@ -1639,6 +1644,7 @@ const PROGRAM_PLACEHOLDERS: [&str; 10] = [
     "$center_khz",
     "$bandwidth_hz",
     "$fifo",
+    "$iq_port",
     "$out_dir",
 ];
 /// The event fields the node adds after a program's `decoder.output.fields` map, exempt
@@ -2455,6 +2461,30 @@ pub(crate) fn validate_program(p: &ProgramBlock, access: Option<&Access>) -> Res
         ));
     }
     let audio = p.input.stream == InputStream::Audio;
+    // The rtl_tcp bridge serves raw cu8 iq only, and names its port so the program
+    // can find it.
+    match p.input.via {
+        InputVia::RtlTcp if audio => {
+            return Err(RowError::new(
+                "decoder.input.stream",
+                "rtl_tcp serves iq, not audio",
+            ));
+        }
+        InputVia::RtlTcp if p.input.format != SampleFormat::Cu8 => {
+            return Err(RowError::new(
+                "decoder.input.format",
+                "rtl_tcp serves cu8 only",
+            ));
+        }
+        InputVia::RtlTcp if !p.uses("$iq_port") => {
+            return Err(RowError::new(
+                "decoder.args",
+                "with input.via: rtl_tcp, an argument must name \"$iq_port\" (the port zeta \
+                 serves the band's IQ on)",
+            ));
+        }
+        _ => {}
+    }
     match (audio, &p.demod) {
         (true, None) => {
             return Err(RowError::new("decoder.demod", "audio input needs a demod"));
@@ -2517,6 +2547,12 @@ pub(crate) fn validate_program(p: &ProgramBlock, access: Option<&Access>) -> Res
         return Err(RowError::new(
             "decoder.input.format",
             "an iq input takes cu8, cs8, cs16 or cf32",
+        ));
+    }
+    if p.input.via != InputVia::RtlTcp && p.uses("$iq_port") {
+        return Err(RowError::new(
+            "decoder.args",
+            "\"$iq_port\" needs input.via: rtl_tcp",
         ));
     }
     for (i, arg) in p.args.iter().enumerate() {
@@ -2832,6 +2868,12 @@ fn validate_files(p: &ProgramBlock) -> Result<(), RowError> {
             return Err(RowError::new(
                 format!("decoder.files[{i}].body"),
                 "\"$fifo\" needs input.via: fifo",
+            ));
+        }
+        if p.input.via != InputVia::RtlTcp && placeholders(&f.body).contains(&"$iq_port") {
+            return Err(RowError::new(
+                format!("decoder.files[{i}].body"),
+                "\"$iq_port\" needs input.via: rtl_tcp",
             ));
         }
     }
@@ -3264,6 +3306,56 @@ mod tests {
         assert_eq!(
             e,
             RowError::new("decoder.demod", "an iq row takes no demod"),
+            "{e}"
+        );
+    }
+
+    /// `input.via: rtl_tcp` serves `cu8` iq only, and an argument must name the port.
+    #[test]
+    fn rtl_tcp_input_serves_cu8_iq_and_names_its_port() {
+        let rtl = |edit: fn(&mut serde_json::Value)| {
+            edited(ADSB, |v| {
+                let input = &mut v["decoder"]["input"];
+                input["stream"] = "iq".into();
+                input["format"] = "cu8".into();
+                input["via"] = "rtl_tcp".into();
+                v["decoder"]["args"][0] = "--iq-port=$iq_port".into();
+                v["decoder"]["input"]["container"] = "raw".into();
+                edit(v);
+            })
+        };
+        let row = parse(&rtl(|_| {})).unwrap();
+        validate(&row, &no_stages()).unwrap();
+        let e = |edit: fn(&mut serde_json::Value), field: &str, why: &str| {
+            let e = validate(&parse(&rtl(edit)).unwrap(), &no_stages()).unwrap_err();
+            assert_eq!(e, RowError::new(field, why), "{e}");
+        };
+        // Audio and every format but cu8 are refused.
+        e(
+            |v| v["decoder"]["input"]["stream"] = "audio".into(),
+            "decoder.input.stream",
+            "rtl_tcp serves iq, not audio",
+        );
+        e(
+            |v| v["decoder"]["input"]["format"] = "cs16".into(),
+            "decoder.input.format",
+            "rtl_tcp serves cu8 only",
+        );
+        // The port must be named.
+        e(
+            |v| v["decoder"]["args"][0] = "--no-port".into(),
+            "decoder.args",
+            "with input.via: rtl_tcp, an argument must name \"$iq_port\" (the port zeta \
+             serves the band's IQ on)",
+        );
+        // And it is rtl_tcp's alone.
+        let text = edited(ADSB, |v| {
+            v["decoder"]["args"][0] = "--iq-port=$iq_port".into();
+        });
+        let e = validate(&parse(&text).unwrap(), &no_stages()).unwrap_err();
+        assert_eq!(
+            e,
+            RowError::new("decoder.args", "\"$iq_port\" needs input.via: rtl_tcp"),
             "{e}"
         );
     }
