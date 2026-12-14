@@ -4803,10 +4803,7 @@ mod artefacts {
         assert_eq!(claimed[0]["text"], "done", "the latest line: {events:?}");
         for ev in &events[..2] {
             assert_eq!(ev["file"], "page.png", "{ev}");
-            assert!(
-                ev.get("artefact").is_none(),
-                "published as it stands: {ev}"
-            );
+            assert!(ev.get("artefact").is_none(), "published as it stands: {ev}");
             assert!(ev.get("artefact_error").is_none(), "{ev}");
         }
         assert_eq!(events[0]["text"], "start", "{events:?}");
