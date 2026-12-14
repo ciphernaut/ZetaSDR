@@ -1489,7 +1489,8 @@ impl Install {
 }
 
 /// A row's check: the signal (`kind`) plus the event it must produce.
-/// JSON: `{"kind": "synth"|"fixture", ..., "expect": {...}, "within_ms": N}`.
+/// JSON: `{"kind": "synth"|"fixture", ..., "expect": {...}, "within_ms": N,
+/// "until": {"present": ["<field>", ...]}}`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct RowTest {
     #[serde(flatten)]
@@ -1497,10 +1498,23 @@ pub struct RowTest {
     /// The event (or the subset of its fields) the decoder must emit.
     pub expect: serde_json::Value,
     pub within_ms: u64,
+    /// The fields of the completing event: the one the checker compares with
+    /// `expect`, the first presenting every field non-null; `null` compares
+    /// the first, as before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until: Option<Until>,
     /// The job's band for the check, when the row's own `band.bandwidth_hz` is wider than
     /// the signal to synthesise (a video row's 24 MHz band, an 8 MHz carrier).
     #[serde(default)]
     pub bandwidth_hz: Option<u64>,
+}
+
+/// A test's completion condition: the fields a completing event carries
+/// non-null (`{"present": ["artefact"]}` names the event a stored artefact
+/// made, whatever its id). Empty names no event a completing one.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Until {
+    pub present: Vec<String>,
 }
 
 /// Make every property of an object schema required, without a `default`: a field a row

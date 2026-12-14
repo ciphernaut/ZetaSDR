@@ -16,7 +16,7 @@ use tokio::sync::broadcast;
 use zeta_core::capture::{CaptureMeta, write_cf32};
 use zeta_core::job::JobState;
 use zeta_core::modes::{
-    LoadedMode, ModeHandler, ModeRegistry, ModeState, ModesHandle, Role, RowTest, TestSpec,
+    LoadedMode, ModeHandler, ModeRegistry, ModeState, ModesHandle, Role, RowTest, TestSpec, Until,
 };
 use zeta_core::ops::{JobKind, Op, OpResult};
 use zeta_core::stream::Payload;
@@ -39,6 +39,12 @@ const STREAM_WAIT: Duration = Duration::from_secs(2);
 /// row that passes costs no more than its decode takes; the cap only bounds a row that fails,
 /// and leaves a slow decoder room on a loaded host.
 const TAIL_MAX_MS: u64 = 30_000;
+
+/// With `until` (`RowTest.until`), the longest a check waits for its completing
+/// event: a satellite pass's picture takes minutes to decode and store, so the
+/// wait ends with it. Without `until` the wait is over at the first event, and
+/// [`TAIL_MAX_MS`] stands.
+const UNTIL_MAX_MS: u64 = 300_000;
 
 /// The environment variable naming the directory a relative fixture path resolves under.
 pub const FIXTURES_DIR_ENV: &str = "ZETA_FIXTURES_DIR";
@@ -589,11 +595,75 @@ async fn run_test(
         Ok(other) => return Outcome::Fail(format!("job_start answered {other:?}")),
         Err(e) => return Outcome::Fail(serde_json::to_string(&e).unwrap_or_default()),
     };
-    let outcome = first_event(&node, &job, &m.row.protocol, test.within_ms).await;
+    let outcome = first_event(
+        &node,
+        &job,
+        &m.row.protocol,
+        test.within_ms,
+        test.until.as_ref(),
+    )
+    .await;
     let _ = node.apply(Op::JobStop { job }).await;
     match outcome {
-        Ok(event) => compare(&test.expect, &event),
+        Ok(event) => match compare(&test.expect, &event) {
+            Outcome::Ok if until_artefact(&event) => check_artefact(&node, &event).await,
+            other => other,
+        },
         Err(why) => Outcome::Fail(why),
+    }
+}
+
+/// The completing event names a stored artefact (with `until` naming the
+/// `artefact` field), whose file the checker reads from its scratch node
+/// before the scratch goes (see [`run_in_scratch`]).
+fn until_artefact(event: &Value) -> bool {
+    event.get("artefact").is_some_and(|a| !a.is_null())
+}
+
+/// The stored artefact the completing event named: its record is in
+/// `artefacts_list`, its file's bytes non-empty and its media type matching
+/// its extension. A failure of any is the row's failure.
+async fn check_artefact(node: &zeta_core::node::Node, event: &Value) -> Outcome {
+    let id = event
+        .get("artefact")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let listed = match node.apply(Op::ArtefactsList {}).await {
+        Ok(OpResult::Artefacts(list)) => list,
+        Ok(other) => return Outcome::Fail(format!("artefacts_list answered {other:?}")),
+        Err(e) => return Outcome::Fail(serde_json::to_string(&e).unwrap_or_default()),
+    };
+    let Some(rec) = listed.iter().find(|r| r.id == id) else {
+        return Outcome::Fail(format!(
+            "artefact {id}: artefacts_list holds no such record"
+        ));
+    };
+    let bytes = match std::fs::read(&rec.path) {
+        Ok(b) => b,
+        Err(e) => return Outcome::Fail(format!("{}: {e}", rec.file)),
+    };
+    if bytes.is_empty() {
+        return Outcome::Fail(format!("{}: stored empty", rec.file));
+    }
+    match artefact_media_type(&rec.file) {
+        Some(m) if m == rec.media_type => Outcome::Ok,
+        _ => Outcome::Fail(format!(
+            "{}: media type {} does not match the file's extension",
+            rec.file, rec.media_type
+        )),
+    }
+}
+
+/// The media type of a stored file's extension, as the artefact store takes
+/// it (`png`, `jpg`, `jpeg`, `json` or `cbor`); `None` for any other
+/// extension, which names no stored file.
+fn artefact_media_type(file: &str) -> Option<&'static str> {
+    match file.rsplit('/').next()?.rsplit_once('.')?.1 {
+        "png" => Some("image/png"),
+        "jpg" | "jpeg" => Some("image/jpeg"),
+        "json" => Some("application/json"),
+        "cbor" => Some("application/cbor"),
+        _ => None,
     }
 }
 
@@ -650,15 +720,19 @@ fn capture(m: &LoadedMode, test: &RowTest, scratch: &Path) -> Result<(PathBuf, u
     }
 }
 
-/// The payload of the first event in the row's `protocol` on the job's decoder output
-/// within `within_ms` (of the stream appearing; a frame row's `frame_decode` forwards the
-/// slicer's `bits` events beside its frames), or why there is none: the job failed, or
-/// the time passed.
+/// The payload of the event in the row's `protocol` on the job's decoder
+/// output within `within_ms` (of the stream appearing; a frame row's
+/// `frame_decode` forwards the slicer's `bits` events beside its frames):
+/// the first, or with `until` the first that presents every field it names
+/// non-null; or why there is none: the job failed, the stream closed, or the
+/// time passed — with `until` and an event seen, naming the last and the
+/// fields it lacked.
 async fn first_event(
     node: &zeta_core::node::Node,
     job: &zeta_core::types::JobId,
     protocol: &str,
     within_ms: u64,
+    until: Option<&Until>,
 ) -> Result<Value, String> {
     let deadline = tokio::time::Instant::now() + STREAM_WAIT;
     // The decoder's events are the job's last event output in graph order (a frame
@@ -681,25 +755,59 @@ async fn first_event(
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
     };
-    let none = || failure(node, job).unwrap_or(format!("no event within {within_ms} ms"));
+    let none = || failure(node, job).unwrap_or_else(|| format!("no event within {within_ms} ms"));
     let Some(mut rx) = node.bus().subscribe(&stream) else {
         return Err(none());
     };
-    let until =
-        tokio::time::Instant::now() + Duration::from_millis(within_ms.clamp(1, TAIL_MAX_MS));
+    let cap = if until.is_some() {
+        UNTIL_MAX_MS
+    } else {
+        TAIL_MAX_MS
+    };
+    let until_at = tokio::time::Instant::now() + Duration::from_millis(within_ms.clamp(1, cap));
+    // The last event of the row's protocol seen, for a timeout to name.
+    let mut last: Option<Value> = None;
     loop {
-        match tokio::time::timeout_at(until, rx.recv()).await {
+        match tokio::time::timeout_at(until_at, rx.recv()).await {
             Ok(Ok(f)) => {
                 if let Payload::Event(v) = f.payload
                     && v["protocol"] == protocol
                 {
-                    return Ok(v);
+                    match until.filter(|u| !lacking(u, &v).is_empty()) {
+                        None => return Ok(v),
+                        Some(_) => last = Some(v),
+                    }
                 }
             }
             Ok(Err(broadcast::error::RecvError::Lagged(_))) => continue,
-            Ok(Err(broadcast::error::RecvError::Closed)) | Err(_) => return Err(none()),
+            Ok(Err(broadcast::error::RecvError::Closed)) | Err(_) => {
+                return Err(waited_out(until, last.as_ref(), within_ms).unwrap_or_else(none));
+            }
         }
     }
+}
+
+/// The fields `until` names that `event` does not carry non-null: a
+/// completing event carries every one.
+fn lacking(until: &Until, event: &Value) -> Vec<String> {
+    until
+        .present
+        .iter()
+        .filter(|f| event.get(f.as_str()).is_none_or(Value::is_null))
+        .cloned()
+        .collect()
+}
+
+/// Why a wait for a completing event ended without one: the last event seen
+/// and the fields it lacked. `None` when no event of the row's protocol was
+/// seen, for the caller's own reason (a failed job, or none in time).
+fn waited_out(until: Option<&Until>, last: Option<&Value>, within_ms: u64) -> Option<String> {
+    let (u, v) = (until?, last?);
+    Some(format!(
+        "no event presenting {} within {within_ms} ms; the last event seen was {v}, it lacked {}",
+        u.present.join(", "),
+        lacking(u, v).join(", ")
+    ))
 }
 
 /// Why the job is no longer running, `None` while it runs.
@@ -717,8 +825,10 @@ fn failure(node: &zeta_core::node::Node, job: &zeta_core::types::JobId) -> Optio
 
 /// `expect` (an object) as a subset of `event`: each expected key must equal the event's,
 /// or, for `{"near": N, "within": D}` (exactly those two keys), be a number within `D` of
-/// `N`. `t_ns` and `summary` are only compared when `expect` names them. The failure is
-/// the compact diff, `<key>: expected <v>, got <v|missing>` for each key that differs.
+/// `N`, or, for `{"present": true}` (exactly that key), be non-null, whatever its value
+/// (an artefact id a test cannot know). `t_ns` and `summary` are only compared when `expect`
+/// names them. The failure is the compact diff, `<key>: expected <v>, got <v|missing>` for
+/// each key that differs.
 fn compare(expect: &Value, event: &Value) -> Outcome {
     let Some(want) = expect.as_object() else {
         return Outcome::Fail(format!("expect is not an object: {expect}"));
@@ -727,12 +837,16 @@ fn compare(expect: &Value, event: &Value) -> Outcome {
         .iter()
         .filter_map(|(k, v)| {
             let got = event.get(k.as_str());
-            let ok = match tolerance(v) {
-                Some(Ok((near, within))) => got
-                    .and_then(Value::as_f64)
-                    .is_some_and(|g| (g - near).abs() <= within),
+            let ok = match presence(v) {
                 Some(Err(why)) => return Some(format!("{k}: {why}")),
-                None => got == Some(v),
+                Some(Ok(())) => got.is_some_and(|g| !g.is_null()),
+                None => match tolerance(v) {
+                    Some(Ok((near, within))) => got
+                        .and_then(Value::as_f64)
+                        .is_some_and(|g| (g - near).abs() <= within),
+                    Some(Err(why)) => return Some(format!("{k}: {why}")),
+                    None => got == Some(v),
+                },
             };
             if ok {
                 return None;
@@ -745,6 +859,18 @@ fn compare(expect: &Value, event: &Value) -> Outcome {
         Outcome::Ok
     } else {
         Outcome::Fail(diff.join("; "))
+    }
+}
+
+/// `want` as `expect`'s presence test: `{"present": true}` matches a field
+/// that is non-null (an artefact id a test cannot know). The complaint names
+/// a malformed one; `None` for any other shape.
+fn presence(want: &Value) -> Option<Result<(), &'static str>> {
+    let o = want.as_object()?;
+    match (o.len(), o.get("present")) {
+        (1, Some(Value::Bool(true))) => Some(Ok(())),
+        (1, Some(_)) => Some(Err("expect.present must be true")),
+        _ => None,
     }
 }
 
@@ -766,11 +892,14 @@ fn tolerance(want: &Value) -> Option<Result<(f64, f64), &'static str>> {
 }
 
 /// An expected value as the diff shows it: `within 0.0001 of -27.3842` for a tolerance,
-/// the compact JSON otherwise.
+/// `present` for a presence test, the compact JSON otherwise.
 fn expected_text(want: &Value) -> String {
-    match tolerance(want) {
-        Some(Ok(_)) => format!("within {} of {}", want["within"], want["near"]),
-        _ => want.to_string(),
+    if matches!(presence(want), Some(Ok(()))) {
+        "present".into()
+    } else if let Some(Ok(_)) = tolerance(want) {
+        format!("within {} of {}", want["within"], want["near"])
+    } else {
+        want.to_string()
     }
 }
 
@@ -850,5 +979,242 @@ mod tests {
             compare(&json!({"lat": {"near": 1}}), &ev),
             Outcome::Fail(m) if m.starts_with("lat: ")
         ));
+    }
+
+    // Task 20: a row's test may wait for a completing event, the one whose
+    // fields `until.present` names are all non-null.
+
+    /// The fake `fake_artefacts` program (zeta-ext's test stand-in), its
+    /// `--mode` argument picking what it writes.
+    fn fake_artefacts() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../zeta-ext/tests/fake_artefacts")
+    }
+
+    /// The row `id` running the fake `fake_artefacts` in `mode`, its `test` a
+    /// synthesised burst with `expect` compared within `within_ms`, waiting
+    /// for the completing event (`until`) or taking the first (no `until`).
+    fn arf_row(
+        dir: &Path,
+        id: &str,
+        mode: &str,
+        expect: Value,
+        within_ms: u64,
+        until: Option<Value>,
+    ) {
+        let mut row = json!({
+            "id": id,
+            "name": "arf test row",
+            "family": "general",
+            "band": {"bandwidth_hz": 12500, "centers_hz": [], "min_hz": null},
+            "modulation": [],
+            "label": "ARF",
+            "protocol": id,
+            "decoder": {
+                "kind": "program",
+                "programs": [fake_artefacts().display().to_string()],
+                "args": ["--out", "$out_dir", "--settle-ms", "200", mode],
+                "input": {"stream": "iq", "format": "cs16", "rate_hz": 48_000, "via": "stdin"},
+                "output": {"via": "stdout", "port": null, "parser": "json_lines"},
+                "install": {"debian": "fake-dec", "url": "https://example.org/fake-dec"},
+                "artefacts": {"patterns": ["*.png"], "settle_ms": 200}
+            },
+            "event": {"schema": {"type": "object",
+                "properties": {"file": {"type": "string"}, "text": {"type": "string"}}},
+                "summary": "line"},
+            "identify": {"proof": "event", "min_events": 1, "dwell_ms": 1000,
+                "min_span_ms": 1000, "quick": null},
+            "catalogue": [],
+            "test": {
+                "kind": "synth", "family": "fsk", "symbol_rate_baud": 1200,
+                "deviation_hz": 4500, "order": 2, "bits": "pattern:aa", "repeat": 1,
+                "expect": expect, "within_ms": within_ms
+            }
+        });
+        if let Some(u) = until {
+            row["test"]["until"] = u;
+        }
+        let modes = dir.join("modes");
+        std::fs::create_dir_all(&modes).unwrap();
+        std::fs::write(modes.join(format!("{id}.json")), row.to_string()).unwrap();
+    }
+
+    /// The outcome of checking the row `id` written under `dir`'s modes, as
+    /// `zeta modes check <id>` reports it.
+    async fn row_outcome(dir: &Path, id: &str) -> Outcome {
+        let state = dir.join("state");
+        let modes_dir = dir.join("modes");
+        let handlers_dir = dir.join("handlers");
+        std::fs::create_dir_all(&handlers_dir).unwrap();
+        let (registry, modes, _, _) = node_setup::load_modes(
+            &state,
+            None,
+            &[],
+            None,
+            Some(modes_dir.clone()),
+            Some(handlers_dir.clone()),
+        )
+        .await
+        .unwrap();
+        let m = modes
+            .get()
+            .expect("the modes loaded")
+            .get(id)
+            .expect("the row")
+            .clone();
+        let ctx = Ctx {
+            state_dir: state,
+            registry,
+            modes,
+            modes_dir: Some(modes_dir),
+            handlers_dir: Some(handlers_dir),
+            keep: None,
+        };
+        check_row(&m, &ctx, false).await
+    }
+
+    /// A row whose test waits for the completing event (`until`) reads `ok`
+    /// once the fake's final line lands: a start line, three progress lines,
+    /// then the picture and the line naming it, compared against that line
+    /// with the artefact id present.
+    #[tokio::test]
+    async fn a_row_test_may_wait_for_a_completing_event() {
+        let dir = tempfile::tempdir().unwrap();
+        arf_row(
+            dir.path(),
+            "staged_wait",
+            "progress",
+            json!({"text": "written", "file": "picture.png", "artefact": {"present": true}}),
+            5000,
+            Some(json!({"present": ["artefact"]})),
+        );
+        assert_eq!(row_outcome(dir.path(), "staged_wait").await, Outcome::Ok);
+    }
+
+    /// The same with the PNG never written: the row fails, its wait timed out
+    /// naming the last event seen and the field it lacked.
+    #[tokio::test]
+    async fn a_row_test_that_never_completes_fails_naming_the_lacked_field() {
+        let dir = tempfile::tempdir().unwrap();
+        arf_row(
+            dir.path(),
+            "staged_never",
+            "progressnever",
+            json!({"text": "written", "file": "missing.png", "artefact": {"present": true}}),
+            3000,
+            Some(json!({"present": ["artefact"]})),
+        );
+        match row_outcome(dir.path(), "staged_never").await {
+            Outcome::Fail(why) => {
+                assert!(
+                    why.starts_with(
+                        "no event presenting artefact within 3000 ms; the last event seen was {"
+                    ),
+                    "{why}"
+                );
+                assert!(why.contains("\"file\":\"missing.png\""), "{why}");
+                assert!(why.ends_with("it lacked artefact"), "{why}");
+            }
+            other => panic!("expected a failure, got {other:?}"),
+        }
+    }
+
+    /// Without `until` the first event is the compared one, as before (Task
+    /// 20 changes nothing about a row that takes it): the start line.
+    #[tokio::test]
+    async fn a_row_test_without_until_compares_the_first_event() {
+        let dir = tempfile::tempdir().unwrap();
+        arf_row(
+            dir.path(),
+            "staged_first",
+            "progress",
+            json!({"text": "written", "file": "picture.png"}),
+            5000,
+            None,
+        );
+        assert_eq!(
+            row_outcome(dir.path(), "staged_first").await,
+            Outcome::Fail(
+                "file: expected \"picture.png\", got missing; text: expected \"written\", got \"start\""
+                    .into()
+            )
+        );
+    }
+
+    /// `expect`'s presence test beside `near`: `{"present": true}` matches any
+    /// non-null value, an id the test cannot know, and fails on `null` and on
+    /// a missing field.
+    #[test]
+    fn compare_takes_a_present_matcher_beside_near() {
+        let want = json!({"artefact": {"present": true}, "file": "picture.png"});
+        let ev = json!({"artefact": "01ARZ3NDEKTSV4RRFFQ69G5FAV", "file": "picture.png"});
+        assert_eq!(compare(&want, &ev), Outcome::Ok);
+        assert_eq!(
+            compare(
+                &want,
+                &json!({"artefact": Value::Null, "file": "picture.png"})
+            ),
+            fail("artefact: expected present, got null")
+        );
+        assert_eq!(
+            compare(&want, &json!({"file": "picture.png"})),
+            fail("artefact: expected present, got missing")
+        );
+        assert_eq!(
+            compare(&json!({"a": {"present": false}}), &json!({"a": 1})),
+            fail("a: expect.present must be true")
+        );
+        assert_eq!(
+            compare(&json!({"a": {"present": "yes"}}), &json!({"a": 1})),
+            fail("a: expect.present must be true")
+        );
+    }
+
+    /// A timeout's failure names the last event seen and the fields it lacked;
+    /// with no event of the row's protocol seen, there is nothing to name.
+    #[test]
+    fn a_timeout_names_the_last_event_and_the_fields_it_lacked() {
+        let until = Until {
+            present: vec!["artefact".into()],
+        };
+        let ev = json!({"artefact": Value::Null, "file": "missing.png"});
+        assert_eq!(
+            waited_out(Some(&until), Some(&ev), 3000),
+            Some(
+                "no event presenting artefact within 3000 ms; the last event seen was \
+                 {\"artefact\":null,\"file\":\"missing.png\"}, it lacked artefact"
+                    .into()
+            )
+        );
+        let two = Until {
+            present: vec!["artefact".into(), "file".into()],
+        };
+        assert_eq!(
+            waited_out(Some(&two), Some(&json!({"file": "missing.png"})), 3000),
+            Some(
+                "no event presenting artefact, file within 3000 ms; the last event seen was \
+                 {\"file\":\"missing.png\"}, it lacked artefact"
+                    .into()
+            )
+        );
+        assert_eq!(waited_out(Some(&until), None, 3000), None);
+        assert_eq!(waited_out(None, Some(&ev), 3000), None);
+    }
+
+    /// The media type a stored file's extension gives it, as the store and the
+    /// check read it; any other extension names no stored file.
+    #[test]
+    fn a_stored_files_media_type_comes_from_its_extension() {
+        for (file, want) in [
+            ("picture.png", "image/png"),
+            ("a/pic.jpg", "image/jpeg"),
+            ("a/pic.jpeg", "image/jpeg"),
+            ("MSU-MR/MSU-MR-1.png", "image/png"),
+            ("product.json", "application/json"),
+            ("product.cbor", "application/cbor"),
+        ] {
+            assert_eq!(artefact_media_type(file), Some(want), "{file}");
+        }
+        assert_eq!(artefact_media_type("notes.txt"), None);
+        assert_eq!(artefact_media_type("noext"), None);
     }
 }

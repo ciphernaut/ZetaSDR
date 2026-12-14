@@ -10,6 +10,10 @@ does:
   linefirst  the line naming `picture.png`, then the file half a settle later
   filefirst  `picture.png`, then the line naming it a second after it settles
   never      a line naming a `missing.png` that is never written
+  progress   a start line, three progress lines, then `picture.png` and the line
+             naming it
+  progressnever  the same start and progress lines, then a line naming a
+             `missing.png` that is never written
   holdline   `picture.png`, then the line naming it three settles after writing it
   killed     `picture.png` and `picture.png.part`, then sleeps
   plain      `picture.png`, then sleeps
@@ -93,6 +97,21 @@ def main(argv):
         sys.stdin.buffer.read()
         return 0
     if mode == "never":
+        line("missing.png")
+        sys.stdin.buffer.read()
+        return 0
+    if mode == "progress":
+        print(json.dumps({"text": "start"}), flush=True)
+        for i in (1, 2, 3):
+            print(json.dumps({"text": f"progress {i}"}), flush=True)
+        write(f"{out}/picture.png", b"p" * 64)
+        line("picture.png")
+        sys.stdin.buffer.read()
+        return 0
+    if mode == "progressnever":
+        print(json.dumps({"text": "start"}), flush=True)
+        for i in (1, 2, 3):
+            print(json.dumps({"text": f"progress {i}"}), flush=True)
         line("missing.png")
         sys.stdin.buffer.read()
         return 0
