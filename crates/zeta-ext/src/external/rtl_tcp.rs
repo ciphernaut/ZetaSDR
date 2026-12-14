@@ -35,8 +35,10 @@
 //! IQ deadline plus its window. [`output_connect`] selects `biased`, its first arm the
 //! IQ outcome (its failure ends the run with its reason, and one that failed before the
 //! receiver subscribed is read from the watch's current value so it is not lost), the
-//! second `gone`, the third the connect itself, and the fourth the deadline — and so an
-//! IQ failure always wins over the output error.
+//! second `gone` (which gives the in-flight connect a short grace before falling back
+//! to an empty reader, so a report the child wrote and exited on is still read), the
+//! third the connect itself, and the fourth the deadline — and so an IQ failure always
+//! wins over the output error.
 //!
 //! The command reader is the one writer of the job's record, the way every other stage
 //! notes its own state: it calls [`Notes::merge`] inline, at most once per
@@ -71,6 +73,10 @@ pub const CLIENT_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long the run, at its end, gives the session's tasks to finish: the command
 /// reader stops at once, its last note awaited inside it.
 pub const END_BOUND: Duration = Duration::from_secs(3);
+/// How long the output connect keeps an in-flight connection after the client's command
+/// socket closes: a child that reads its IQ to EOF, writes its last report and exits
+/// closes that socket in the same breath, and its accepted connection is still there.
+pub const LAST_CONNECT_GRACE: Duration = Duration::from_millis(500);
 /// The greeting's length: `RTL0`, a tuner type, a gain count — 12 bytes.
 pub const GREETING_LEN: usize = 12;
 
@@ -533,10 +539,11 @@ pub(crate) enum OutputWait<T> {
     TimedOut,
 }
 
-pub(crate) async fn output_connect<T>(
-    session: &Session,
-    connect: impl Future<Output = T>,
-) -> OutputWait<T> {
+pub(crate) async fn output_connect<T, F, Fut>(session: &Session, mut connect: F) -> OutputWait<T>
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = T>,
+{
     let deadline = session.iq_deadline() + CONNECT_TIMEOUT;
     let mut iq = session.iq.subscribe();
     // The failure may have landed before this receiver subscribed, which `changed`
@@ -544,14 +551,27 @@ pub(crate) async fn output_connect<T>(
     if let Iq::Failed(m) = iq.borrow().clone() {
         return OutputWait::IqFailed(m);
     }
+    let mut in_flight = Box::pin(connect());
     tokio::select! {
         biased;
         _ = iq.changed() => match iq.borrow_and_update().clone() {
             Iq::Failed(m) => OutputWait::IqFailed(m),
             Iq::Pending => OutputWait::TimedOut,
         },
-        _ = session.gone.cancelled() => OutputWait::ClientGone,
-        connected = connect => OutputWait::Connected(connected),
+        _ = session.gone.cancelled() => {
+            // The client's command socket closed; the child may have written its last
+            // report and exited just now. Let the connect already in flight finish
+            // within the grace, then make one more attempt: a report the child sent
+            // before it went must not be replaced by an empty reader.
+            match tokio::time::timeout(LAST_CONNECT_GRACE, &mut in_flight).await {
+                Ok(connected) => OutputWait::Connected(connected),
+                Err(_) => match tokio::time::timeout(LAST_CONNECT_GRACE, connect()).await {
+                    Ok(connected) => OutputWait::Connected(connected),
+                    Err(_) => OutputWait::ClientGone,
+                },
+            }
+        }
+        connected = &mut in_flight => OutputWait::Connected(connected),
         _ = tokio::time::sleep_until(deadline) => OutputWait::TimedOut,
     }
 }
@@ -602,7 +622,7 @@ mod tests {
         let start = Instant::now() - CLIENT_TIMEOUT - CONNECT_TIMEOUT - Duration::from_secs(1);
         let session = session(start);
         session.set_iq("the IQ accept failed".into());
-        match output_connect(&session, std::future::pending::<()>()).await {
+        match output_connect(&session, std::future::pending::<()>).await {
             OutputWait::IqFailed(m) => assert_eq!(m, "the IQ accept failed"),
             _ => panic!("the IQ failure wins over the deadline"),
         }
@@ -614,7 +634,7 @@ mod tests {
     async fn a_pending_connect_ends_at_the_output_deadline() {
         let start = Instant::now() - CLIENT_TIMEOUT - CONNECT_TIMEOUT - Duration::from_secs(1);
         let session = session(start);
-        match output_connect(&session, std::future::pending::<()>()).await {
+        match output_connect(&session, std::future::pending::<()>).await {
             OutputWait::TimedOut => {}
             _ => panic!("the deadline ends the wait"),
         }

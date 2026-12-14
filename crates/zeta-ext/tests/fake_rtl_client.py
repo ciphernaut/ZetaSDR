@@ -5,7 +5,8 @@ seconds first), reads the 12-byte rtl_tcp greeting (`RTL0`, a tuner type, a
 gain count), sends the rtl_tcp commands `--retune HZ` (set frequency) and
 `--rate HZ` (set sample rate) when given — each twice, so a repeated command
 is one request — and `--alternate A B N` alternates set-rate between `A` and
-`B` `N` times, tries a second connection to the same port when `--second` is
+`B` `N` times, `--slow-ab A B MS` sends `A` then `B`, waiting `MS` after each,
+tries a second connection to the same port when `--second` is
 given (the bridge serves one client, so the attempt is refused), sleeps 600 s
 after the greeting when `--sleep-after-greet` is given (a client that has
 stopped reading), reads exactly N bytes of the IQ stream after `--read N`
@@ -17,7 +18,8 @@ exit), or sends its lines — the port and the process id, the greeting, then
 `--answer-on PORT` (a TCP output row: the port is opened only there, after the
 IQ was read, and the program then waits for its IQ to close before it exits) or
 on stdout, and exits with `--exit`'s status (default 0), holding its command
-socket open for `--hold-after-answer` seconds first. Each command is sent
+socket open for `--hold-after-answer` seconds first; `--half-close-before-answer`
+closes its write side before it opens that output. Each command is sent
 `--pace-ms N` milliseconds after the last (default 0), and the socket is made
 with `--recv-buffer N` bytes before connecting when given (a small window, so
 the bridge's writes press back sooner).
@@ -85,6 +87,14 @@ def main() -> int:
             for _ in range(times):
                 cmd(0x02, lo)
                 cmd(0x02, hi)
+        if "--slow-ab" in args:
+            # A, B, each followed by a dwell long enough for the bridge to note it.
+            i = args.index("--slow-ab")
+            a, b, ms = int(args[i + 1]), int(args[i + 2]), float(args[i + 3])
+            cmd(0x02, a)
+            time.sleep(ms / 1000.0)
+            cmd(0x02, b)
+            time.sleep(ms / 1000.0)
         if "--end-rate" in args:
             cmd(0x02, opt(args, "--end-rate"))
             cmd(0x02, opt(args, "--end-rate"))
@@ -117,6 +127,11 @@ def main() -> int:
                 data += chunk
         else:
             data = recv_exact(s, int(opt(args, "--read", "0")))
+        if "--half-close-before-answer" in args:
+            # The command socket's write side closes before the output opens: the
+            # bridge's `gone` and its output connect race, as they do when a child
+            # writes its report and exits at once.
+            s.shutdown(socket.SHUT_WR)
         peek = int(opt(args, "--peek", "0"))
         say(
             json.dumps(

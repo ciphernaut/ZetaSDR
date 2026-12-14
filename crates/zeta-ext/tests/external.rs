@@ -1476,6 +1476,45 @@ async fn rtl_tcp_a_child_that_reads_its_iq_to_eof_then_opens_its_output_sends_it
     );
 }
 
+/// A child that reads its IQ to EOF, closes its command socket's write side, then
+/// connects its output, writes its report and exits at once — no hold — still has that
+/// report published: the output connect gives its in-flight attempt the grace after
+/// `gone`, instead of substituting an empty reader, and the run ends `Ok`. The close
+/// before the output makes the race deterministic.
+#[tokio::test]
+async fn rtl_tcp_a_child_that_exits_right_after_its_report_still_has_it_published() {
+    let mut rr = rtl_row(
+        "fake_rtl_report_now",
+        &[
+            "--port",
+            "$iq_port",
+            "--read-to-eof",
+            "--half-close-before-answer",
+            "--answer-on",
+            "$port",
+        ],
+    );
+    rr["decoder"]["output"] = json!({"via": "tcp", "port": "$port", "parser": "json_lines"});
+    let reg = registry(&[rr]);
+    let stage = ExternalDecodeStage::new(Arc::new(reg));
+    let mut r = start(stage, "fake_rtl_report_now");
+    send_ramp(&r.tx, 5, 480, 48_000);
+    drop(r.tx);
+    let port = next_event(&mut r.rx_out, 10).await.expect("the port line");
+    next_event(&mut r.rx_out, 10)
+        .await
+        .expect("the greeting line");
+    let v = next_event(&mut r.rx_out, 10)
+        .await
+        .expect("the final report line, after the child exited");
+    assert_eq!(v["port"], port["port"], "{v}");
+    assert_eq!(v["bytes"], 4800, "{v}");
+    assert!(
+        matches!(result_within(r.handle, 10).await, Ok(())),
+        "the run ends normally",
+    );
+}
+
 /// A child that closes its IQ socket before opening its TCP output ends the run by
 /// the disconnect — the run gives the child its exit grace, kills and reaps it —
 /// and not by the output port's error, within the stop bound.
@@ -1522,14 +1561,12 @@ async fn rtl_tcp_a_rapid_aba_then_a_stop_persists_the_last_and_writes_nothing_af
         &[
             "--port",
             "$iq_port",
-            "--alternate",
+            "--slow-ab",
             "2400000",
             "2500000",
-            "49",
+            "1100",
             "--end-rate",
             "2400000",
-            "--pace-ms",
-            "20",
             "--read",
             "960",
             "--hold-open",
@@ -1589,9 +1626,24 @@ async fn rtl_tcp_a_rapid_aba_then_a_stop_persists_the_last_and_writes_nothing_af
             "a value the client sent: {v}"
         );
     }
+    // A/B/A: an observed B note comes before the final A, so `[initial, A]` alone
+    // fails — the middle value was noted where it was, not overwritten unseen.
+    let b = history
+        .iter()
+        .position(|v| v["requested_hz"] == 2_500_000)
+        .unwrap_or_else(|| panic!("B is observed in the history: {history:?}"));
+    assert!(
+        b + 1 < history.len(),
+        "B is observed before the final A: {history:?}"
+    );
+    assert_eq!(
+        history.last().unwrap()["requested_hz"],
+        2_400_000,
+        "the history ends at A: {history:?}"
+    );
     assert!(
         history.len() <= 6,
-        "{} notes for 100 commands, one per second at most: {history:?}",
+        "{} notes for three commands, one per second at most: {history:?}",
         history.len()
     );
     let noted = r.notes.lock().unwrap().len();

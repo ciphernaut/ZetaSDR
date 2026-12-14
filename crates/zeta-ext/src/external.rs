@@ -734,9 +734,7 @@ pub async fn run_row(
             // An IQ failure always wins over the output error, including one that
             // landed before the output connect subscribed.
             let reader: Box<dyn AsyncBufRead + Unpin + Send> = if let Some(session) = rtl.as_ref() {
-                match rtl_tcp::output_connect(session, connect(port, &mut child.child, &cancel))
-                    .await
-                {
+                match rtl_tcp::output_connect(session, || connect_open(port, &cancel)).await {
                     rtl_tcp::OutputWait::Connected(Ok(s)) => Box::new(BufReader::new(s)),
                     rtl_tcp::OutputWait::Connected(Err(cancelled)) => {
                         stop_input(&mut early, &rtl).await;
@@ -1866,6 +1864,18 @@ async fn connect(
             _ = cancel.cancelled() => true,
             _ = child.wait() => false,
         }
+    };
+    connect_until(port, ended, None).await
+}
+
+/// Connect to the child's output port until it answers or the run is cancelled. Unlike
+/// [`connect`], the child's own exit does not end it: a child that wrote its last report
+/// and exited leaves an accepted connection the in-flight attempt can still complete,
+/// and the rtl_tcp output connect bounds it by the run's deadline and its gone grace.
+async fn connect_open(port: u16, cancel: &CancellationToken) -> Result<TcpStream, bool> {
+    let ended = async {
+        cancel.cancelled().await;
+        true
     };
     connect_until(port, ended, None).await
 }
