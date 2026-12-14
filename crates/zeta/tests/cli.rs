@@ -19,15 +19,19 @@ fn zeta_bin() -> Command {
     cmd.env_remove("ZETA_NODE")
         .env_remove("ZETA_SECRET")
         .env("XDG_CONFIG_HOME", common::no_xdg_config())
-        // multimon-ng, c2dec and onair-rx are pinned missing, whatever the host has: a
-        // test that wants the FLEX row ready, M17 with its speech, or OnAir's handler
-        // ready, sets them again.
+        // multimon-ng, c2dec, onair-rx and intercept-rx are pinned missing, whatever the
+        // host has: a test that wants the FLEX row ready, M17 with its speech, OnAir's
+        // handler ready, or DSC and Morse decoded, sets them again.
         .env(
             "ZETA_HANDLER_MULTIMON_NG",
             "/nonexistent/zeta-test/multimon-ng",
         )
         .env("ZETA_HANDLER_C2DEC", "/nonexistent/zeta-test/c2dec")
-        .env("ZETA_HANDLER_ONAIR_RX", "/nonexistent/zeta-test/onair-rx");
+        .env("ZETA_HANDLER_ONAIR_RX", "/nonexistent/zeta-test/onair-rx")
+        .env(
+            "ZETA_HANDLER_INTERCEPT_RX",
+            "/nonexistent/zeta-test/intercept-rx",
+        );
     cmd
 }
 

@@ -2743,8 +2743,9 @@ async fn a_modes_list_answer_fits_the_published_result_schema() {
 }
 
 /// With no handler beyond each row's own (the embedded OnAir, direwolf, multimon,
-/// AIS-catcher and acarsdec files replaced by operator files of their ids serving no
-/// mode), every mode's own fields read as the row's
+/// AIS-catcher, acarsdec and intercept files replaced by operator files of their ids
+/// serving no mode, so a wrapper installed on the host changes nothing), every mode's
+/// own fields read as the row's
 /// (the pre-handler listing), and its one handler is the row's own (a row with no decoder
 /// of its own lists none, and is unavailable).
 #[tokio::test]
@@ -2784,6 +2785,11 @@ async fn a_node_with_no_handlers_beyond_the_rows_lists_modes_as_before() {
         "install": {"url": "https://example.invalid/acarsdec"}, "modes": {},
     });
     std::fs::write(handlers.join("acarsdec.json"), no_acarsdec.to_string()).unwrap();
+    let no_intercept = serde_json::json!({
+        "id": "intercept", "name": "intercept-rx", "programs": ["intercept-rx"],
+        "install": {"url": "https://example.invalid/intercept"}, "modes": {},
+    });
+    std::fs::write(handlers.join("intercept.json"), no_intercept.to_string()).unwrap();
     let cfg = NodeConfig {
         handlers_dir: Some(handlers),
         ..cfg(dir.path(), &modes)
@@ -2842,11 +2848,7 @@ async fn a_node_with_no_handlers_beyond_the_rows_lists_modes_as_before() {
             // placeholder is never listed); an embedded handler file that serves it
             // stays in the list as its entry, unavailable without its program.
             let listed: Vec<&str> = info.handlers.iter().map(|h| h.id.as_str()).collect();
-            match listed.as_slice() {
-                [] => {}
-                ["intercept"] => {}
-                other => panic!("{id}: {other:?}"),
-            }
+            assert!(listed.is_empty(), "{id}: {listed:?}");
             assert_eq!(info.handler, None, "{id}");
             assert_eq!(info.state, ModeState::Unavailable, "{id}");
             continue;
