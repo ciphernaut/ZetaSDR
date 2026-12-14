@@ -690,6 +690,7 @@ pub async fn run_row(
         rx: InputRx {
             rx,
             skips: skips.clone(),
+            finish: block.finish.is_some(),
         },
         first,
         sink,
@@ -2339,17 +2340,24 @@ enum FeedEnd {
 }
 
 /// The feed's own hold on the input: its receiver, and the input's skip count (see
-/// [`InputSkips`]). Dropped, it counts what it still held — read off the input but
-/// never given to its program, or lost to the channel on the way — as the input's
-/// loss, so a run's end leaves none of it uncounted: the feed's own end, an abort of
-/// it among them, is the input's own counting.
+/// [`InputSkips`]). Dropped, it counts what a run with an ask still held — read off
+/// the input but never given to its program, or lost to the channel on the way — as
+/// the input's loss, so such a run's end leaves none of it uncounted. A run without
+/// an ask ends killed, as it always has, and owes its input no accounting: what it
+/// ends holding unread is its own ending, not a loss on the input.
 struct InputRx {
     rx: broadcast::Receiver<Frame>,
     skips: Arc<InputSkips>,
+    /// Whether the run's row has a `finish` block: only such a run's unread input
+    /// is the input's loss.
+    finish: bool,
 }
 
 impl Drop for InputRx {
     fn drop(&mut self) {
+        if !self.finish {
+            return;
+        }
         let mut lost = 0;
         loop {
             match self.rx.try_recv() {

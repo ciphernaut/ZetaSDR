@@ -6172,6 +6172,33 @@ mod finish {
         })
         .await;
     }
+
+    /// A run without an ask is stopped exactly as it always was: its program
+    /// killed, its input dropped where it stood. What such a run ends holding
+    /// unread is its own ending, not the input's loss — the program never
+    /// promised to read it — so none of it is counted.
+    #[tokio::test]
+    async fn a_stopped_run_without_an_ask_counts_no_lost_input() {
+        let rows = [row_with_args(&["--out", "$out_dir"], Value::Null)];
+        let dir = tempfile::tempdir().unwrap();
+        let store = arf_store(dir.path());
+        let stage = ExternalDecodeStage::new(Arc::new(registry(&rows)))
+            .with_run_dir(dir.path().join("run"));
+        let mut r = start_finish(stage, "fake_finish", store.clone());
+        next_event(&mut r.rx_out, 10).await.expect("the pid line");
+        // More than the program's pipe holds, sent to a program that reads
+        // nothing: the run ends with frames in hand the program never took.
+        send(&r.tx, 40, 480, 48_000);
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        r.cancel.cancel();
+        let out = result_within(r.handle, 10).await;
+        assert!(matches!(out, Err(StageError::Cancelled)), "the run: {out:?}");
+        assert!(
+            r.context.lock().unwrap()["input"]["skipped_frames"].is_null(),
+            "a run without an ask counted its own ending's unread: {:?}",
+            r.context.lock().unwrap()
+        );
+    }
 }
 
 /// A program row's status, polled over HTTP while it runs (see `decoder.status`): the
