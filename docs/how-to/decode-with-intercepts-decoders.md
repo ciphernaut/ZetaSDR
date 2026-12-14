@@ -85,7 +85,7 @@ CPU the loop read by the seconds of audio it held.
 
 `--version` answers in about 0.04 s, timed by running it in a loop and taking the mean.
 From 0.2.2 the wrapper answers it before the decoders load, well inside the node's 2 s
-version probe (`VERSION_TIMEOUT`), where an older build imported them first and read
+version probe (`VERSION_TIMEOUT`). An older build imported them first and read
 `unavailable` on a busy host. A decode still loads its decoders at launch, and a stop or a
 restart pays that again. The live figure is for the acceptance checks to write down.
 
