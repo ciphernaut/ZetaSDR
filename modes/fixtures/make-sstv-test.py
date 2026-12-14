@@ -1,10 +1,11 @@
 """Build the SSTV IQ fixtures: the same Robot 36 audio the wrapper's own
 tests generate (test/make_sstv.py in intercept-rx), modulated twice.
 
-- sstv-usb: USB on a suppressed carrier 2.4 kHz above the capture centre
-  (for the sstv_decode row, whose SSB demod tunes the carrier itself);
-- sstv-nbfm: NBFM on a 2.4 kHz carrier with 2.3 kHz deviation, the audio
-  waveform frequency-modulating the carrier (for the sstv_fm_decode row).
+- sstv-usb: USB on a suppressed carrier at the capture centre (for the
+  sstv_decode row, whose job tunes the capture centre);
+- sstv-nbfm: NBFM on a carrier at the capture centre with 2.3 kHz
+  deviation, the audio waveform frequency-modulating the carrier (for
+  the sstv_fm_decode row).
 
 A frame is 37.9 s, so each fixture is 4.9 MB of cf32_le at 16 kHz (a
 third of the decoder's 48 kHz, so the demod's resampling is exact, and
@@ -23,7 +24,6 @@ from pathlib import Path
 
 RATE = 16000
 AMPLITUDE = 0.45
-CARRIER = 2400.0    # Hz above the capture centre: the USB carrier / FM rest frequency
 DEVIATION = 2300.0  # Hz of FM deviation, the SSTV tone range itself
 FREQ_MAX = 2300.0
 
@@ -104,7 +104,7 @@ def _emit(modulator):
 
 
 class _Usb:
-    """USB on a suppressed carrier: the analytic audio, shifted up."""
+    """USB on a suppressed carrier at DC: the analytic audio itself."""
 
     def __init__(self):
         self.out = array("f")
@@ -112,7 +112,7 @@ class _Usb:
 
     def __call__(self, freq):
         if freq is not None:
-            self._phase += 2.0 * math.pi * (CARRIER + freq) / RATE
+            self._phase += 2.0 * math.pi * freq / RATE
             re = AMPLITUDE * math.cos(self._phase)
         else:
             re = 0.0
@@ -121,7 +121,7 @@ class _Usb:
 
 
 class _Nbfm:
-    """NBFM: the audio waveform frequency-modulates the carrier."""
+    """NBFM: the audio waveform frequency-modulates the carrier at DC."""
 
     def __init__(self):
         self.out = array("f")
@@ -131,10 +131,8 @@ class _Nbfm:
     def __call__(self, freq):
         if freq is not None:
             self._audio += 2.0 * math.pi * freq / RATE
-            self._phase += (2.0 * math.pi * CARRIER + 2.0 * math.pi * DEVIATION
+            self._phase += (2.0 * math.pi * DEVIATION
                             * math.sin(self._audio)) / RATE
-        else:
-            self._phase += 2.0 * math.pi * CARRIER / RATE
         self.out.append(AMPLITUDE * math.cos(self._phase))
         self.out.append(AMPLITUDE * math.sin(self._phase))
 
@@ -185,14 +183,14 @@ def main():
     _emit(usb)
     assert len(usb.out) == 2 * TOTAL_SAMPLES
     _write(out_dir, "sstv-usb", usb.out, CENTER_USB,
-           int(CENTER_USB + CARRIER + FREQ_BIT_1), int(CENTER_USB + CARRIER + FREQ_MAX))
+           int(CENTER_USB + FREQ_BIT_1), int(CENTER_USB + FREQ_MAX))
 
     nbfm = _Nbfm()
     _emit(nbfm)
     assert len(nbfm.out) == 2 * TOTAL_SAMPLES
     _write(out_dir, "sstv-nbfm", nbfm.out, CENTER_NBFM,
-           int(CENTER_NBFM + CARRIER - DEVIATION - FREQ_MAX),
-           int(CENTER_NBFM + CARRIER + DEVIATION + FREQ_MAX))
+           int(CENTER_NBFM - DEVIATION - FREQ_MAX),
+           int(CENTER_NBFM + DEVIATION + FREQ_MAX))
 
 
 if __name__ == "__main__":

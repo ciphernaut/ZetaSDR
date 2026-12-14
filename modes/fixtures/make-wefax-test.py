@@ -1,10 +1,8 @@
 """Build the WeFax IQ fixture: the same weather-fax page the wrapper's
 own tests generate (test/make_wefax.py in intercept-rx), modulated once.
 
-- wefax-usb: USB on a suppressed carrier 1.9 kHz above the capture
-  centre (for the wefax_decode row, whose SSB demod tunes the fax
-  carrier itself; the row's centre is the capture centre plus this
-  script's CARRIER).
+- wefax-usb: USB on a suppressed carrier at the capture centre (for
+  the wefax_decode row, whose job tunes the capture centre).
 
 The page is 24 lines of nine grey bars at 576 IOC, 120 lpm -- 12 s of
 picture between 0.2 s of silence, 3 s of 300 Hz start tone, 2 s of
@@ -25,7 +23,6 @@ from pathlib import Path
 
 RATE = 11025
 AMPLITUDE = 0.45
-CARRIER = 1900.0  # Hz above the capture centre: the fax carrier itself
 
 CENTER = 4610000  # 4.610 MHz, Northwood's HF weather fax
 
@@ -85,7 +82,7 @@ def _emit(modulator):
 
 
 class _Usb:
-    """USB on a suppressed carrier: the analytic audio, shifted up."""
+    """USB on a suppressed carrier at DC: the analytic audio itself."""
 
     def __init__(self):
         self.out = array("f")
@@ -93,7 +90,7 @@ class _Usb:
 
     def __call__(self, freq):
         if freq is not None:
-            self._phase += 2.0 * math.pi * (CARRIER + freq) / RATE
+            self._phase += 2.0 * math.pi * freq / RATE
             re = AMPLITUDE * math.cos(self._phase)
         else:
             re = 0.0
@@ -147,7 +144,7 @@ def main():
     _emit(usb)
     assert len(usb.out) == 2 * TOTAL_SAMPLES
     _write(out_dir, "wefax-usb", usb.out, CENTER,
-           int(CENTER + CARRIER + FREQ_BLACK), int(CENTER + CARRIER + FREQ_WHITE))
+           int(CENTER + FREQ_BLACK), int(CENTER + FREQ_WHITE))
 
 
 if __name__ == "__main__":
