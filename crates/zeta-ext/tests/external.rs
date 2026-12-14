@@ -5616,6 +5616,54 @@ mod status {
         ));
     }
 
+    /// A proxy the environment names does not take the loopback poll: the client asks
+    /// the port it was pointed at, not the proxy (`HTTP_PROXY` here names a dead one).
+    #[tokio::test]
+    async fn a_proxy_environment_does_not_take_the_loopback_poll() {
+        // Set in the test's own process: the poll runs there, in the node itself.
+        // `NO_PROXY` is cleared as well: naming the loopback there would exempt the
+        // poll from the proxy, and with it set the test would pass without the fix.
+        let no_proxy = (
+            std::env::var("NO_PROXY").ok(),
+            std::env::var("no_proxy").ok(),
+        );
+        unsafe {
+            std::env::set_var("HTTP_PROXY", "http://127.0.0.1:9");
+            std::env::set_var("http_proxy", "http://127.0.0.1:9");
+            std::env::remove_var("NO_PROXY");
+            std::env::remove_var("no_proxy");
+        }
+        let rows = [status_row(
+            "fake_status",
+            &["no-lock"],
+            meteor_fields(),
+            json!(["lock"]),
+            meteor_schema(),
+            "{lock}",
+        )];
+        let mut r = start_status(&rows);
+        send(&r.tx, 1, 480, 48_000);
+        let first = next_event(&mut r.rx_out, 5).await;
+        r.cancel.cancel();
+        unsafe {
+            std::env::remove_var("HTTP_PROXY");
+            std::env::remove_var("http_proxy");
+            let (upper, lower) = no_proxy;
+            if let Some(v) = upper {
+                std::env::set_var("NO_PROXY", v);
+            }
+            if let Some(v) = lower {
+                std::env::set_var("no_proxy", v);
+            }
+        }
+        let first = first.expect("the poll reached the fake");
+        assert_eq!(first["lock"], false, "{first}");
+        assert!(matches!(
+            result_within(r.handle, 10).await,
+            Err(StageError::Cancelled)
+        ));
+    }
+
     /// A 500 answer is noted once.
     #[tokio::test]
     async fn a_500_answer_is_noted_once() {

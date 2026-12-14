@@ -61,6 +61,9 @@ impl StatusPoller {
         let Ok(client) = reqwest::Client::builder()
             // No redirect is followed: the answer is the program's own.
             .redirect(reqwest::redirect::Policy::none())
+            // No proxy is taken, not even one the environment names: the poll
+            // stays on the loopback it was pointed at.
+            .no_proxy()
             .connect_timeout(CONNECT_BOUND)
             .timeout(CONNECT_BOUND)
             .build()
