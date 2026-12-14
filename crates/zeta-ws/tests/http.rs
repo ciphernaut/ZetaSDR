@@ -603,6 +603,8 @@ async fn artefacts_are_served_with_the_bearer_and_404_without_a_record() {
     let resp = get(&ts, &format!("/artefacts/{}.png", rec.id)).await;
     assert_eq!(resp.status(), StatusCode::OK);
     assert_eq!(resp.headers()["content-type"], "image/png");
+    // The whole file's length, from the opened file itself.
+    assert_eq!(resp.headers()["content-length"], "8");
     assert_eq!(resp.bytes().await.unwrap().len(), 8);
     // No bearer: 401.
     let resp = client()

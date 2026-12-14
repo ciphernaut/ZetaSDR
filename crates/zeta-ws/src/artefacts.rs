@@ -2,10 +2,12 @@
 
 use std::os::unix::fs::OpenOptionsExt;
 
+use axum::body::Body;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
-use axum::http::header::CONTENT_TYPE;
+use axum::http::header::{CONTENT_LENGTH, CONTENT_TYPE};
 use axum::response::{IntoResponse, Response};
+use tokio_util::io::ReaderStream;
 use zeta_core::ops::OpError;
 
 use crate::http::{Shared, error_response};
@@ -46,24 +48,26 @@ pub(crate) async fn file(State(st): State<Shared>, Path(file): Path<String>) -> 
         return not_found();
     }
     match open_own(&rec.path) {
-        Ok(bytes) => ([(CONTENT_TYPE, rec.media_type)], bytes).into_response(),
+        Ok((file, len)) => (
+            [
+                (CONTENT_TYPE, rec.media_type.clone()),
+                (CONTENT_LENGTH, len.to_string()),
+            ],
+            Body::from_stream(ReaderStream::new(file)),
+        )
+            .into_response(),
         Err(_) => not_found(),
     }
 }
 
-/// The bytes of the record's own file, and no other: the open never follows a
-/// symlink, so a stored file replaced by one is not served, whatever outside
-/// file it points at.
-fn open_own(path: &std::path::Path) -> std::io::Result<Vec<u8>> {
-    let bytes = std::fs::OpenOptions::new()
+/// The record's own file, and no other: the open never follows a symlink, so a
+/// stored file replaced by one is not served, whatever outside file it points
+/// at. Its length, for the answer's `Content-Length`.
+fn open_own(path: &std::path::Path) -> std::io::Result<(tokio::fs::File, u64)> {
+    let file = std::fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW)
-        .open(path)
-        .and_then(|mut f| {
-            use std::io::Read;
-            let mut bytes = Vec::new();
-            f.read_to_end(&mut bytes)?;
-            Ok(bytes)
-        })?;
-    Ok(bytes)
+        .open(path)?;
+    let len = file.metadata()?.len();
+    Ok((tokio::fs::File::from(file), len))
 }
