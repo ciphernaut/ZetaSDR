@@ -5832,6 +5832,42 @@ mod finish {
         })
         .await;
     }
+
+    /// The run is stopped before its output connected — one that waits on the port its
+    /// program never opens — and its program is still asked to finish (a stop asks, as
+    /// the pump's own stop does): the run ends cancelled, its picture stored, not swept
+    /// away by a reaping that never asked.
+    #[tokio::test]
+    async fn a_stop_before_the_output_connected_asks_its_program_to_finish() {
+        let mut rows = [row_with_args(
+            &["--out", "$out_dir", "--finish-ms", "300"],
+            json!({"signal": "term", "grace_ms": 20000}),
+        )];
+        // The output connects over TCP, a port the program never opens: the run waits
+        // on its connect, and the stop catches it there.
+        rows[0]["decoder"]["output"] = json!({
+            "via": "tcp", "port": "$port", "parser": "json_lines"
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let store = arf_store(dir.path());
+        let stage = ExternalDecodeStage::new(Arc::new(registry(&rows)))
+            .with_run_dir(dir.path().join("run"));
+        let r = start_finish(stage, "fake_finish", store.clone());
+        send(&r.tx, 1, 480, 48_000);
+        // The program's handlers are in place once it has started: the output port it
+        // never opens gives nothing to wait on, so it is given a start's own time
+        // before the stop, still well within the run's 5 s connect window.
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        r.cancel.cancel();
+        assert!(matches!(
+            result_within(r.handle, 10).await,
+            Err(StageError::Cancelled)
+        ));
+        until("the picture is stored", || {
+            store.list().iter().any(|rec| rec.file == "a/done.png")
+        })
+        .await;
+    }
 }
 
 /// A program row's status, polled over HTTP while it runs (see `decoder.status`): the

@@ -686,6 +686,7 @@ pub async fn run_row(
         skips: skips.clone(),
         gain: block.input.gain.as_ref().map(Gain::new),
         notes: notes.clone(),
+        finish: block.finish.clone(),
     };
     // A fifo is opened by both ends at once: feed it from the start, so a program that
     // opens its input before its output port never waits on us. So is the rtl_tcp
@@ -781,6 +782,12 @@ pub async fn run_row(
                     rtl_tcp::OutputWait::Connected(Ok(s)) => Box::new(BufReader::new(s)),
                     rtl_tcp::OutputWait::Connected(Err(cancelled)) => {
                         stop_input(&mut early, &rtl).await;
+                        // A stop here asks the run's program to finish, as the pump's
+                        // own stop does, before the reaping takes it: a clean exit's
+                        // files are swept.
+                        if cancelled {
+                            ask_to_finish(&mut child, block.finish.as_ref(), &child_exited).await;
+                        }
                         proc::reap(&mut child, id).await;
                         if let Some(sweep) = &sweep {
                             sweep.end(child_success(&mut child), cancelled).await;
@@ -829,6 +836,12 @@ pub async fn run_row(
                     Ok(s) => Box::new(BufReader::new(s)),
                     Err(cancelled) => {
                         stop_input(&mut early, &rtl).await;
+                        // A stop here asks the run's program to finish, as the pump's
+                        // own stop does, before the reaping takes it: a clean exit's
+                        // files are swept.
+                        if cancelled {
+                            ask_to_finish(&mut child, block.finish.as_ref(), &child_exited).await;
+                        }
                         proc::reap(&mut child, id).await;
                         if let Some(sweep) = &sweep {
                             sweep.end(child_success(&mut child), cancelled).await;
@@ -1043,6 +1056,29 @@ async fn stop_input(early: &mut Option<AbortOnDrop<FeedEnd>>, rtl: &Option<Arc<r
     }
     if let Some(s) = rtl {
         s.end().await;
+    }
+}
+
+/// A stop that caught the run before its output connected asks its program to finish,
+/// as the pump's own stop does: the run's program is signalled, the status poll stops
+/// with it, and the wait is held to the stop's own bound, so an exit in time is reaped
+/// with its status — its files taken by the sweep — and anything later is killed by the
+/// reaping that follows.
+async fn ask_to_finish(
+    child: &mut Proc,
+    finish: Option<&ProgramFinish>,
+    child_exited: &CancellationToken,
+) {
+    if let Some(f) = finish {
+        child_exited.cancel();
+        child
+            .group
+            .signal(Signal::parse(&f.signal).expect("validated with the row"));
+        let _ = tokio::time::timeout(
+            Duration::from_millis(f.grace_ms).min(STOP_GRACE),
+            child.child.wait(),
+        )
+        .await;
     }
 }
 
@@ -2225,6 +2261,10 @@ struct Feed {
     gain: Option<Gain>,
     /// The run's notes, shared with the rest of the run (see [`Notes`]).
     notes: Arc<Notes>,
+    /// The row's `finish` ask (see [`ProgramFinish`]): the program it names is asked to
+    /// finish, and its input — a pipe it stops reading — is given up rather than waited
+    /// on once it has ended (see [`write_input`]).
+    finish: Option<ProgramFinish>,
 }
 
 /// The frames the input dropped because the program read too slowly, and when the count
@@ -2334,6 +2374,10 @@ impl Feed {
         let mut conv: Option<Converter> = None;
         // Where the last frame fed ended, to measure a gap after it.
         let mut prev_end: Option<u64> = None;
+        // Whether a blocked write already gave this input up (see [`write_input`]):
+        // once it has, the run's remaining frames are dropped unread rather than
+        // waited on a pipe its finisher stopped reading.
+        let mut gave_up = false;
         loop {
             let frame = match self.first.take() {
                 Some(f) => f,
@@ -2407,43 +2451,78 @@ impl Feed {
             if let Payload::Iq(b) = &frame.payload {
                 *lock(&self.centre) = Some(b.center_hz.0);
             }
-            if let Some(h) = self.header.take()
-                && write_input(&mut w, &h, &self.rx).await.is_err()
-            {
-                return FeedEnd::WriterClosed;
-            }
-            if write_input(&mut w, &bytes, &self.rx).await.is_err() {
-                return FeedEnd::WriterClosed;
+            if !gave_up {
+                match write_input(
+                    &mut w,
+                    &mut self.header,
+                    &bytes,
+                    self.finish.as_ref(),
+                    &self.rx,
+                )
+                .await
+                {
+                    Ok(g) => gave_up = g,
+                    Err(_) => return FeedEnd::WriterClosed,
+                }
             }
         }
     }
 }
 
-/// Write `b` to a run's input while that input is still open, and what is left of it
-/// once it has closed. A finisher of task 25b never reads its input: a write reaches
-/// a full pipe and blocks there, and an input that ends behind it — its sender
-/// dropped, its stream unregistered — must still be ended, its ask still sent. The
-/// input's channel is asked of the receiver itself ([`broadcast::Receiver::is_closed`])
-/// while the write waits on it, a fresh write each round with its offset kept, so no
-/// round repeats bytes already written.
+/// Write a frame's `bytes` to a run's input, its WAV `header` written first, waiting
+/// on the write while the run's program reads what it is given. A run with a `finish`
+/// block names a program that does not treat the end of its input as the end of its
+/// work — it stops reading, so a write can reach a full pipe and block there for the
+/// whole run — and for such a run alone the write gives up what is left of it once
+/// the input has closed behind it, a fresh write each round with its offset kept so
+/// no round repeats bytes already written. Returns whether it was given up, so the
+/// run's remaining frames are dropped with it: the run's end, its ask among it, is
+/// still reached. Without the ask the write waits as long as it must, as it always
+/// has: the program reads.
 async fn write_input(
     w: &mut (dyn AsyncWrite + Unpin + Send),
-    mut b: &[u8],
+    header: &mut Option<[u8; WAV_HEADER_LEN]>,
+    bytes: &[u8],
+    finish: Option<&ProgramFinish>,
     rx: &broadcast::Receiver<Frame>,
-) -> io::Result<()> {
-    /// How long a blocked write waits before asking whether its input is still open.
-    const POLL: Duration = Duration::from_millis(100);
-    while !b.is_empty() && !rx.is_closed() {
-        let n = tokio::select! {
-            r = w.write(b) => r?,
-            _ = tokio::time::sleep(POLL) => continue,
-        };
-        if n == 0 {
-            return Err(io::ErrorKind::WriteZero.into());
+) -> io::Result<bool> {
+    // The run has no ask to send: its program reads what it is given, so the write
+    // waits on it as long as it must, as it always has.
+    if finish.is_none() {
+        if let Some(h) = header.take() {
+            w.write_all(&h).await?;
         }
-        b = &b[n..];
+        w.write_all(bytes).await?;
+        return Ok(false);
     }
-    Ok(())
+    /// How long a blocked write waits before giving up on an input that has closed
+    /// behind it.
+    const POLL: Duration = Duration::from_millis(100);
+    let h = header.take();
+    for b in [h.as_ref().map(|x| &x[..]), Some(bytes)] {
+        let Some(mut b) = b else {
+            continue;
+        };
+        while !b.is_empty() {
+            let n = tokio::select! {
+                r = w.write(b) => r?,
+                // The write has waited on a pipe that stayed full: only an input that
+                // has closed behind it is given up (a slow reader's pipe is not —
+                // the write keeps waiting on it as long as it must).
+                _ = tokio::time::sleep(POLL) => {
+                    if rx.is_closed() {
+                        return Ok(true);
+                    }
+                    continue;
+                }
+            };
+            if n == 0 {
+                return Err(io::ErrorKind::WriteZero.into());
+            }
+            b = &b[n..];
+        }
+    }
+    Ok(false)
 }
 
 /// The converter for frames at `in_rate_hz`: `conv` when it already converts that rate,
