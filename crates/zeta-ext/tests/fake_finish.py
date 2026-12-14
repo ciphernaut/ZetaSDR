@@ -19,6 +19,11 @@ and a mode that picks what it does:
              and exits 0
   busy       keeps a line a second on stdout while it finishes, so its output
              is still being published when its grace runs out
+  eof        reads its stdin to the end and sleeps `--finish-ms` past it, then
+             prints one last line ("late") and writes its picture: the shape of
+             a program without an ask, whose work outlives its input's grace
+  flood      prints on stdout in as tight a loop as it can, taking no time to
+             sleep: a program whose output alone can starve the run's ends
 
 Its pid, and its child's, is each one line on stdout, as a program row's parser
 takes (`{"text": "pid", "n": <pid>}`).
@@ -80,6 +85,16 @@ def main(argv):
             return 2
         subprocess.Popen([sys.executable, "-c", CHILD, out, str(state["child_ms"])])
     print(json.dumps({"text": "pid", "n": os.getpid()}), flush=True)
+    if mode == "eof":
+        sys.stdin.buffer.read()
+        time.sleep(ms / 1000.0)
+        print(json.dumps({"text": "late", "n": 1}), flush=True)
+        if out:
+            path = os.path.join(out, "a", "done.png")
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "wb") as h:
+                h.write(b"d" * 64)
+        sys.exit(0)
     end = None
     while True:
         if state["asked"]:
@@ -90,6 +105,8 @@ def main(argv):
         if mode == "busy":
             print(json.dumps({"text": "busy", "n": 1}), flush=True)
             time.sleep(0.05)
+        elif mode == "flood":
+            print(json.dumps({"text": "flood", "n": 1}), flush=True)
         else:
             time.sleep(0.1)
     if out:

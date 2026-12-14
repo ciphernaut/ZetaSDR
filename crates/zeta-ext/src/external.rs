@@ -1141,6 +1141,67 @@ async fn pump(
                     exit_deadline = Some(Instant::now() + EXIT_GRACE);
                 }
             }
+            // The run's own ends come ahead of its output: a program flooding its
+            // stdout keeps the output arm always ready, and the ends — the deadline
+            // killing it among them — must not wait on the flood's leave. An empty
+            // group id (a leader reaped while a straggler ran) has nothing to poll:
+            // `gone` answers true when its probe dropped the id, ending the wait.
+            _ = sleep_until(exit_deadline), if exit_deadline.is_some() => {
+                let grace = finish_grace.unwrap_or(EXIT_GRACE);
+                // A program killed past its row's ask dies by its deadline, before
+                // the drain and the sweep this arm runs through: killed at once, its
+                // unfinished files stay unwritten and its later exit 0 is reaped as
+                // what it is, a kill. Without an ask the program is not killed here
+                // but left, as it always has been, for the reaping that follows.
+                if finish_grace.is_some() {
+                    child.group.gone();
+                    child.group.kill();
+                }
+                eprintln!(
+                    "[{}] {name} still running {} s after its input closed; killing it",
+                    publisher.row.id.0,
+                    grace.as_secs_f64()
+                );
+                // A program killed past its row's ask is named in the job's context:
+                // its files were never finished, so none are taken.
+                if finish_grace.is_some() {
+                    publisher
+                        .notes
+                        .set("finish", format!("killed after {} s", grace.as_secs_f64()));
+                }
+                // The status poll stops here too, before the drain, the reap and
+                // the sweep this arm runs through: they are the run's own ending,
+                // held against a program already given up on, and a poll sent on
+                // through them would meet the port of a dead program and note it
+                // a failure in a run that ends clean.
+                e.child_exited.cancel();
+                if output_open {
+                    drain(output, &mut line, publisher).await;
+                }
+                break Ok(());
+            }
+            _ = sleep_until(group_poll), if group_poll.is_some() => {
+                // An ask already sent keeps the run reading while the group the
+                // program leaves still holds its stdout open (the child of a
+                // `child` mode shares it, and finishes the program's work after
+                // the program's own exit): the run ends when the whole group is
+                // gone — or at the ask's deadline, whichever comes first. Without
+                // an ask the run ends with its program, as it always has.
+                if !child.group.gone() {
+                    group_poll = Some(Instant::now() + GROUP_POLL);
+                } else {
+                    break program_ended(
+                        output,
+                        &mut line,
+                        publisher,
+                        &e,
+                        output_open,
+                        leader_exit.take().expect("the ask outran the leader"),
+                        input_closed,
+                    )
+                    .await;
+                }
+            }
             r = output.next(&mut line), if output_open => {
                 if !matches!(r, Ok(true)) {
                     output_open = false;
@@ -1199,57 +1260,6 @@ async fn pump(
                     )
                     .await;
                 }
-            }
-            _ = sleep_until(group_poll), if group_poll.is_some() => {
-                if !child.group.gone() {
-                    group_poll = Some(Instant::now() + GROUP_POLL);
-                } else {
-                    break program_ended(
-                        output,
-                        &mut line,
-                        publisher,
-                        &e,
-                        output_open,
-                        leader_exit.take().expect("the ask outran the leader"),
-                        input_closed,
-                    )
-                    .await;
-                }
-            }
-            _ = sleep_until(exit_deadline), if exit_deadline.is_some() => {
-                let grace = finish_grace.unwrap_or(EXIT_GRACE);
-                // Kill the group at once, before the complaint and the drain: a
-                // program given up on dies by its deadline, not merely by the
-                // reaping a second later — a program still finishing past it (its
-                // files half-written, its exit any moment) is killed before either,
-                // so its unfinished files stay unwritten and its later exit 0 is
-                // reaped as what it is, a kill. The probe first finds an empty
-                // group (a leader reaped while a straggler ran) and drops its id,
-                // so the kill signals nothing then.
-                child.group.gone();
-                child.group.kill();
-                eprintln!(
-                    "[{}] {name} still running {} s after its input closed; killing it",
-                    publisher.row.id.0,
-                    grace.as_secs_f64()
-                );
-                // A program killed past its row's ask is named in the job's context:
-                // its files were never finished, so none are taken.
-                if finish_grace.is_some() {
-                    publisher
-                        .notes
-                        .set("finish", format!("killed after {} s", grace.as_secs_f64()));
-                }
-                // The status poll stops here too, before the drain, the reap and
-                // the sweep this arm runs through: they are the run's own ending,
-                // held against a program already given up on, and a poll sent on
-                // through them would meet the port of a dead program and note it
-                // a failure in a run that ends clean.
-                e.child_exited.cancel();
-                if output_open {
-                    drain(output, &mut line, publisher).await;
-                }
-                break Ok(());
             }
         }
     };

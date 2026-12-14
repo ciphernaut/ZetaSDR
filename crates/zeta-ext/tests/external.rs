@@ -5868,6 +5868,90 @@ mod finish {
         })
         .await;
     }
+
+    /// A program without an ask of its own — its row's `finish` block is `Null` — is
+    /// not killed at the deadline its ended input gives it but left for the run's own
+    /// reaping, as it has always been: a line it prints just past the deadline, within
+    /// the second the arm's drain takes, is still published, and the picture it writes
+    /// beside it is taken by the sweep. A kill in the arm would drop both.
+    #[tokio::test]
+    async fn a_program_without_an_ask_is_left_to_the_reaping_past_its_deadline() {
+        let rows = [row_with_args(
+            &["--out", "$out_dir", "--finish-ms", "5400", "eof"],
+            Value::Null,
+        )];
+        let dir = tempfile::tempdir().unwrap();
+        let store = arf_store(dir.path());
+        let stage = ExternalDecodeStage::new(Arc::new(registry(&rows)))
+            .with_run_dir(dir.path().join("run"));
+        let mut r = start_finish(stage, "fake_finish", store.clone());
+        next_event(&mut r.rx_out, 10).await.expect("the pid line");
+        send(&r.tx, 1, 480, 48_000);
+        drop(r.tx);
+        let t = std::time::Instant::now();
+        let out = result_within(r.handle, 20).await;
+        assert!(matches!(out, Ok(())), "the run: {out:?}");
+        assert!(
+            t.elapsed() >= Duration::from_secs(5),
+            "the run ended at {:?}, before the input's grace",
+            t.elapsed()
+        );
+        assert!(
+            t.elapsed() < Duration::from_secs(8),
+            "the run ended at {:?}, past the input's grace",
+            t.elapsed()
+        );
+        let late = next_event(&mut r.rx_out, 10)
+            .await
+            .expect("the line printed past the deadline");
+        assert_eq!(late["text"], "late", "the late line: {late}");
+        until("the picture is stored", || {
+            store.list().iter().any(|rec| rec.file == "a/done.png")
+        })
+        .await;
+    }
+
+    /// A program flooding its stdout takes the run's output arm for itself: the arm
+    /// that reads the line in hand is always ready, so the run's own ends — the
+    /// deadline among them — are polled ahead of the output, and a flooded run still
+    /// ends at its deadline, killed, storing nothing.
+    #[tokio::test]
+    async fn a_program_flooding_its_output_ends_at_its_deadline() {
+        let rows = [row_with_args(
+            &["--out", "$out_dir", "flood"],
+            json!({"signal": "term", "grace_ms": 2000}),
+        )];
+        let dir = tempfile::tempdir().unwrap();
+        let store = arf_store(dir.path());
+        let stage = ExternalDecodeStage::new(Arc::new(registry(&rows)))
+            .with_run_dir(dir.path().join("run"));
+        let mut r = start_finish(stage, "fake_finish", store.clone());
+        next_event(&mut r.rx_out, 10).await.expect("the pid line");
+        send(&r.tx, 1, 480, 48_000);
+        drop(r.tx);
+        let t = std::time::Instant::now();
+        let out = result_within(r.handle, 6).await;
+        assert!(matches!(out, Ok(())), "the run: {out:?}");
+        assert!(
+            t.elapsed() >= Duration::from_secs(2),
+            "the run ended at {:?}, before the ask's grace",
+            t.elapsed()
+        );
+        assert!(
+            t.elapsed() < Duration::from_secs(4),
+            "the run ended at {:?}, past the ask's grace",
+            t.elapsed()
+        );
+        assert_eq!(
+            r.context.lock().unwrap()["external"]["finish"],
+            "killed after 2 s",
+            "the job's context"
+        );
+        assert!(
+            store.list().is_empty(),
+            "stored the picture of a killed program"
+        );
+    }
 }
 
 /// A program row's status, polled over HTTP while it runs (see `decoder.status`): the
