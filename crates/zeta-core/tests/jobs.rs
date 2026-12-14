@@ -2057,6 +2057,129 @@ async fn options_event(node: &Node, job: &JobId, within: Duration) -> String {
     }
 }
 
+/// Plan 56, task 14: the option check example (`docs/examples/option-check/`) starts
+/// as its README says, its committed directory on `PATH`: a start with `mark: b`
+/// reads an event with `mark` `b`. Without the directory on `PATH` the row reads
+/// `unavailable` with its program named. The lookup reads the process's environment,
+/// so the test re-runs itself in children (no `set_var` in a threaded test binary).
+const OPTION_CHECK_WITH: &str = "ZETA_JOBS_OPTION_CHECK_WITH";
+const OPTION_CHECK_WITHOUT: &str = "ZETA_JOBS_OPTION_CHECK_WITHOUT";
+
+/// The committed option check example's directory.
+fn option_check_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/examples/option-check")
+}
+
+#[tokio::test]
+async fn the_option_check_example_starts_with_its_mark() {
+    if std::env::var_os(OPTION_CHECK_WITH).is_none()
+        && std::env::var_os(OPTION_CHECK_WITHOUT).is_none()
+    {
+        let path = std::env::join_paths(
+            std::iter::once(option_check_dir())
+                .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())),
+        )
+        .unwrap();
+        for (marker, path) in [
+            (OPTION_CHECK_WITH, Some(path)),
+            (OPTION_CHECK_WITHOUT, None),
+        ] {
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "the_option_check_example_starts_with_its_mark",
+                    "--test-threads=1",
+                    "--nocapture",
+                ])
+                .env(marker, "1")
+                .env_remove("ZETA_HANDLER_OPTION_CHECK_PY")
+                .env_remove("PATH")
+                .env("PATH", path.unwrap_or_else(|| "".into()))
+                .output()
+                .unwrap();
+            let text = String::from_utf8_lossy(&out.stdout);
+            assert!(
+                out.status.success(),
+                "{text}\n{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let (src, port) = source(tmp.path());
+    let handle = zeta_ext::ModesHandle::default();
+    let mut stages = StageRegistry::new();
+    zeta_dsp::register_all(&mut stages);
+    stages.register(Arc::new(
+        zeta_ext::ExternalDecodeStage::deferred(handle.clone()),
+    ));
+    let cfg = NodeConfig {
+        modes_dir: Some(option_check_dir()),
+        ..cfg(tmp.path())
+    };
+    let node = Node::open_with_handle(cfg, stages, vec![port], handle)
+        .await
+        .unwrap();
+    src.start();
+    if std::env::var_os(OPTION_CHECK_WITHOUT).is_some() {
+        // Without the directory on `PATH` the row reads `unavailable`, its program named.
+        let modes = node.modes();
+        let m = modes.get("option_check").expect("the row");
+        assert_eq!(
+            m.state,
+            zeta_core::modes::ModeState::Unavailable,
+            "{:?}",
+            m.reason
+        );
+        let reason = m.reason.as_deref().unwrap_or_default().to_string();
+        assert!(reason.contains("option-check.py"), "{reason}");
+        return;
+    }
+    let r = node
+        .apply(
+            serde_json::from_value(serde_json::json!({
+                "op": "job_start", "kind": "option_check", "source": "file0",
+                "center_hz": 100_000_000, "bandwidth_hz": 12_500,
+                "deviation_hz": null, "sideband": null, "elastic": false, "replace": [],
+                "options": {"mark": "b"},
+            }))
+            .expect("a job_start op"),
+        )
+        .await;
+    let Ok(OpResult::Job(id)) = r else {
+        panic!("{r:?}")
+    };
+    // Its first event carries the mark its start named.
+    let mut rx = None;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "no event from job {id:?}"
+        );
+        if rx.is_none()
+            && let Some(s) = node
+                .bus()
+                .list()
+                .into_iter()
+                .find(|s| s.kind == StreamKind::Event && s.provenance.job.as_ref() == Some(&id))
+        {
+            rx = node.bus().subscribe(&s.id);
+        }
+        if let Some(rx) = &mut rx {
+            while let Ok(f) = rx.try_recv() {
+                if let zeta_core::stream::Payload::Event(v) = f.payload {
+                    assert_eq!(v["mark"], "b", "{v}");
+                    let _ = node.job_stop(&id).await;
+                    return;
+                }
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
 #[tokio::test]
 async fn a_good_option_runs_with_the_substituted_argument() {
     let dir = tempfile::tempdir().unwrap();

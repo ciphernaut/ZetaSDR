@@ -5529,6 +5529,39 @@ fn the_morse_rows_tone_hz_takes_the_wrappers_fractions() {
     assert!(!types.iter().any(|t| t == "integer"), "{types:?}");
 }
 
+/// The option check example (`docs/examples/option-check/`) is a valid modes
+/// directory: its row, started as its README says, checks a job start's `options` on
+/// a live node with nothing of the plan's later phases present. Its program is the
+/// script beside it, committed executable with a `python3` shebang.
+#[test]
+fn the_option_check_example_dir_validates() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/examples/option-check");
+    let reg = ModeRegistry::load(&stages(), Some(&dir));
+    let m = reg.get("option_check").expect("the option check example");
+    assert_ne!(m.state, ModeState::Broken, "{:?}", m.reason);
+    assert!(m.has_decoder(), "{:?}", m.reason);
+    let Decoder::Program(block) = m.row.decoder.as_ref().expect("a program row") else {
+        panic!("a program row")
+    };
+    assert_eq!(block.programs, ["option-check.py"]);
+    let mark = block.options.get("mark").expect("the mark option");
+    assert_eq!(mark.default, serde_json::json!("a"));
+    assert_eq!(
+        mark.values,
+        Some(vec!["a".to_string(), "b".to_string(), "c".to_string()])
+    );
+    // The script is committed executable, with a `python3` shebang.
+    let script = dir.join("option-check.py");
+    let text = std::fs::read_to_string(&script).unwrap();
+    assert!(text.starts_with("#!/usr/bin/env python3\n"), "{text}");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&script).unwrap().permissions().mode();
+        assert!(mode & 0o111 != 0, "the script carries a execute bit");
+    }
+}
+
 /// A program block declares the options a `job start` may set (plan 56, task 6): a
 /// closed list of strings (`values`, its `default` one of them, each value a plain
 /// word), or a number range (`min`..=`max`, its `default` within). An argument or a

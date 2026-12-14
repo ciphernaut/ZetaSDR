@@ -93,6 +93,43 @@ An entry's `args` take the placeholders of a program row's: `$port`, `$packet_po
 `$center_hz`, `$center_khz`, `$fifo`. They also take `$bandwidth_hz`: the job's band width in Hz, a
 whole number. A retune to a new width relaunches the program with the new one.
 
+### An entry's `options`
+
+An entry's block, as a program row's, can declare the options a job start may set:
+
+```json
+"options": {"gain": {"default": "mid", "values": ["low", "mid", "high"]}}
+```
+
+- An option's name matches `^[a-z][a-z0-9_]*$`. Its value is one of a closed list (`values`, its
+  `default` one of them, each a plain word), or a number within a range (`min`..=`max`, its
+  `default` within).
+- The block's `args` and its files' bodies name one as `$opt.<name>`. Nowhere else takes one.
+- A start's options are resolved against the entry the handler policy picks for it, or the one
+  the start names, with defaults filled in. An unknown option, a value outside its list or range,
+  or an option on a kind whose block declares none, is refused before any lease is taken.
+- The resolved options are part of the job's identity. Two starts that differ only in a resolved
+  option are two jobs, and the lease decides whether both fit. A start that names an option's
+  default explicitly duplicates one that named nothing.
+
+### An entry's `demodulators` and the job's `sideband`
+
+An audio-input entry's `demod` names the demodulator its channel runs through. The kinds, each as
+a program row's own `decoder.demod`:
+
+| `kind` | Stage | Parameters |
+|---|---|---|
+| `nbfm` | `nbfm_demod` | `deviation_hz`, `audio_rate_hz` |
+| `am` | `am_demod` | `audio_rate_hz` |
+| `ssb` | `ssb_demod` | `sideband`, `audio_rate_hz`, `audio_bandwidth_hz` (500 to 6000 Hz) |
+
+- An `ssb` job's centre is the suppressed carrier. The job's band holds the sideband whole: at
+  least twice the entry's `audio_bandwidth_hz`.
+- A start of an entry whose demodulator is `ssb` may name `sideband` (`usb` or `lsb`), which
+  replaces the entry's own. A start naming `sideband` for an entry of another kind is refused.
+  The readback reports the sideband the job runs.
+
+
 ### The `kiss_frames` parser
 
 `output.parser` is `kiss_frames` for a program that serves binary KISS frames on a TCP port, as
@@ -225,6 +262,19 @@ A mode row can have no decoder of its own (`"decoder": null`). Only a handler fi
   decoder, and what it was measured to cost.
 - [Decode the modes only OnAir runs](../docs/how-to/decode-modes-only-onair-runs.md) gives the
   eleven mode rows only OnAir decodes, with no row decoder behind them.
+
+## The embedded `intercept.json`
+
+- `intercept.json` runs `intercept-rx` for the two mode rows with no decoder of their own:
+  `dsc_decode` and `morse_decode`.
+- It names 0.1.0 as its least version. An older build reads `unavailable`, with the version it
+  reported. Install it, then run `zeta modes reload`.
+- Its DSC entry demodulates the channel (NBFM, s16 at 48 kHz); its Morse entry demodulates the
+  upper sideband (SSB, s16 at 22.05 kHz). A Morse start may name the other sideband.
+- [Decode DSC and Morse with intercept-rx](../docs/how-to/decode-with-intercepts-decoders.md)
+  gives what each mode gives, where to put the job's centre, and what the wrapper was measured
+  to cost.
+
 
 ## The decoder's file (`"kind": "av"`)
 

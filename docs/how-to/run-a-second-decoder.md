@@ -249,6 +249,19 @@ line names no second author.
 acarsdec is under GPL-2.0 and is one of the external programs of
 [the licence page](../reference/licensing.md).
 
+## intercept-rx (DSC and Morse)
+
+`handlers/intercept.json` runs `intercept-rx` for two mode rows the node has no decoder of its own
+for: `dsc_decode` and `morse_decode`.
+
+- `intercept-rx` is
+  [kept outside this repository](https://github.com/ciphernaut/intercept-rx), under Apache-2.0, for
+  the same reason of separation as `onair-rx`: a program the operator installs, run as a separate
+  process. The node ships only the handler file.
+- Both rows are `restricted`: their events carry `access: "restricted"`.
+- [Decode DSC and Morse with intercept-rx](decode-with-intercepts-decoders.md) gives what each mode
+  gives, where to put the job's centre, and the wrapper's measured cost.
+
 ## The wide input costs CPU
 
 OnAir's receivers need more rate than the mode row's channel has. The node resamples the narrow

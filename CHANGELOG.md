@@ -2,13 +2,41 @@
 
 ## Unreleased
 
-- Three handler files ship in `handlers/`, each a second decoder of a mode the node decodes
+- Four handler files ship in `handlers/`, each a second decoder of a mode the node decodes
   itself: `direwolf.json` (Dire Wolf 1.7 or later, APRS), `multimon.json` (multimon-ng 1.5.0
-  or later, POCSAG) and `ais_catcher.json` (AIS-catcher 0.71 or later, AIS, built from its
-  source). The programs are the operator's to install; none is linked or shipped, and a
-  missing one leaves its handler `unavailable`. Dire Wolf has no bind option, so its KISS
-  port (a free one below 49152) listens on every interface while its job runs; a node job
-  configures no transmit (TX) device.
+  or later, POCSAG), `ais_catcher.json` (AIS-catcher 0.71 or later, AIS, built from its
+  source) and `acarsdec.json` (acarsdec's f00b4r0 fork, 4.3 or later, ACARS). The programs
+  are the operator's to install; none is linked or shipped, and a missing one leaves its
+  handler `unavailable`. Dire Wolf has no bind option, so its KISS port (a free one below
+  49152) listens on every interface while its job runs; a node job configures no transmit
+  (TX) device.
+- Two mode rows have no decoder of their own and run through `handlers/intercept.json`
+  (`intercept-rx` 0.1.0 or later, which the operator installs):
+  `dsc_decode` (DSC, VHF channel 70 and the MF and HF channels, `access: restricted`) and
+  `morse_decode` (Morse code, its band at least twice the entry demodulator's audio
+  bandwidth). The wrapper is Apache-2.0 and lives outside this repository; the node ships
+  only the handler file. `docs/how-to/decode-with-intercepts-decoders.md` gives what each
+  mode gives, where to put the job's centre for each, and the wrapper's measured cost.
+- A program block (a mode row's or a handler entry's) declares `options`: what a
+  `job_start` may set for it, either a closed list of values or a number range. An option
+  is named in the block's `args` or a file's body as `$opt.<name>` and nowhere else. The
+  resolved options are part of the job's identity, so two starts that differ only in an
+  option are two jobs, and a start naming an option's default duplicates one that named
+  nothing. An unknown option, a value outside its list or range, or an option on a kind
+  whose block declares none, is refused before any lease is taken. A `beside` start, a
+  replay, a set's `job_start` member and every relaunch path (resume, restart, recover,
+  retune) carry the resolved options with them.
+- An audio-input program row or handler entry demodulates with `am` or `ssb` beside `nbfm`.
+  An `ssb` block names its `sideband`, `audio_rate_hz` and `audio_bandwidth_hz` (500 to
+  6000 Hz); the job's centre is the suppressed carrier, so the job's band holds the
+  sideband whole. A start of such a row may name `sideband`, which replaces the chosen
+  handler's own; the sideband is kept through restart, retune and recovery, and two starts
+  differing only in it are two jobs.
+- A new example for `--modes-dir`, `docs/examples/option-check/`, holds one row whose
+  program is the script beside it. Its row carries one option, `mark`, and its events name
+  the value its start gave it, so a job start's options can be checked on a live node with
+  nothing of the later phases' mechanisms present. Start the node with the example's
+  directory on `PATH` (its README gives the steps and the override variable).
 - A program block (a mode row's or a handler entry's) can declare `files`, written into the
   run's directory before the program starts (mode 0600, under `files/`). Each body takes
   every placeholder the arguments take, plus `$file.<name>` (a declared file's path) and

@@ -1,0 +1,43 @@
+{
+  "id": "option_check",
+  "name": "Option check",
+  "family": "general",
+  "band": {
+    "bandwidth_hz": 12500,
+    "centers_hz": [],
+    "range_hz": null,
+    "min_hz": null
+  },
+  "modulation": [],
+  "label": "OPT",
+  "protocol": "options",
+  "decoder": {
+    "kind": "program",
+    "programs": ["option-check.py"],
+    "install": {"url": "https://example.invalid/option-check"},
+    "version": {
+      "args": ["--version"],
+      "match": "^option-check (\\d+(?:\\.\\d+)*)",
+      "min": "1.0"
+    },
+    "args": ["--mark", "$opt.mark"],
+    "options": {"mark": {"default": "a", "values": ["a", "b", "c"]}},
+    "input": {"stream": "iq", "format": "cs16", "rate_hz": 48000, "via": "stdin"},
+    "output": {"via": "stdout", "port": null, "parser": "json_lines"}
+  },
+  "event": {
+    "schema": {
+      "type": "object",
+      "properties": {"mark": {"type": ["string", "null"]}}
+    },
+    "summary": "mark {mark}"
+  },
+  "identify": {
+    "proof": "event",
+    "min_events": 1,
+    "dwell_ms": 1000,
+    "min_span_ms": 1000,
+    "quick": null
+  },
+  "catalogue": []
+}

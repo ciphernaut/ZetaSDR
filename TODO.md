@@ -10,8 +10,8 @@ Each row and handler file is proved at three levels (the plan's "Three levels of
 |---|---|---|
 | 56.1 | `multimon.json` (POCSAG), `direwolf.json` (APRS) | landed: multimon-ng 1.5.0 and direwolf 1.7, each a shipped fixture through the shipped file, strict check `ok`. The node writes direwolf's config itself into the run's directory and reads its KISS TCP port in binary (`kiss_frames`); a `files` port below 49152 binds on every interface (`port_max`), which the how-to warns of |
 | 56.1 | `ais_catcher.json` (AIS) | landed: AIS-catcher 0.71, one channel a job through its `-c X` mode, its decoded JSON lines (so a two-sentence report is one event), strict check `ok`. Its events carry no `channel`: the program cannot know which channel the job is on |
-| 56.2 | `acarsdec.json` (ACARS) | not built; for the f00b4r0 fork; the trial run finds what the field host has |
-| 56.2 | `dsc_decode`, `morse_decode` (`intercept-rx` 0.1.0) | not built; `morse_decode` is open |
+| 56.2 | `acarsdec.json` (ACARS) | landed: acarsdec 4.3.1 (the fork's own package), a shipped fixture through the shipped file, strict check `ok`. The trial run found the system-wide acarsdec is the fork; the field step asks the node's account again |
+| 56.2 | `dsc_decode`, `morse_decode` (`intercept-rx` 0.1.0) | landed: `intercept-rx` 0.2.0 on the build host, each row's own synthesised fixture through the shipped handler, strict checks `ok`. The option check example (`docs/examples/option-check/`) ships with its README, tests and launch test |
 | 56.3 | `sstv_decode` (SSB), `sstv_fm_decode` (FM), `wefax_decode` (`intercept-rx` 0.2.0) | not built; all three open, so their pictures are stored |
 | 56.4 | `ism_decode` (rtl_433) | not built |
 | 56.4 | `meters_decode` (rtlamr) | not built; deferred unless rtlamr decodes a generated fixture through the bridge; a loopback port is accepted on a host with one account |
