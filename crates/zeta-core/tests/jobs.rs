@@ -2086,15 +2086,13 @@ async fn the_option_check_example_starts_with_its_mark() {
         // added for one child and held back from the other (python3's own directory stays
         // on both, so the child that lacks the script still runs as the README's host does).
         let dir = option_check_dir();
-        let base: Vec<PathBuf> = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
-            .filter(|p| p != &dir)
-            .collect();
+        let base: Vec<PathBuf> =
+            std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+                .filter(|p| p != &dir)
+                .collect();
         let with = std::env::join_paths(std::iter::once(dir).chain(base.iter().cloned())).unwrap();
         let without = std::env::join_paths(base).unwrap();
-        for (marker, path) in [
-            (OPTION_CHECK_WITH, with),
-            (OPTION_CHECK_WITHOUT, without),
-        ] {
+        for (marker, path) in [(OPTION_CHECK_WITH, with), (OPTION_CHECK_WITHOUT, without)] {
             let out = std::process::Command::new(std::env::current_exe().unwrap())
                 .args([
                     "--exact",
