@@ -50,9 +50,10 @@
 //! block's killed program left, in the job's `external.artefacts`. The last
 //! pass moves and stores files off the runtime
 //! ([`tokio::task::spawn_blocking`]) and is bounded by its caller's deadline:
-//! past it the sweep stops between files, notes in its job's context that it
-//! did (`external.artefacts.deadline`), and is abandoned, noted the same way
-//! (`abandoned`), when it then still does not end.
+//! the whole pass, its stop signal and its abandon included. Past it the sweep
+//! stops between files, notes in its job's context that it did
+//! (`external.artefacts.deadline`), and is abandoned, noted the same way
+//! (`abandoned`), when it still does not end by the deadline.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::ffi::OsString;
@@ -159,22 +160,23 @@ impl Sweep {
     /// End the sweep: the program is dead, so take every matching file ("exit"
     /// blocks take only on a clean end), publish what is held, and stop. A
     /// cancelled run's caller is waiting, while one that ended by itself has
-    /// time to move what its program left. Past the bound the last pass is
-    /// asked to stop between files, then abandoned once it does not: either way
-    /// its job's context says so, for nothing else will.
+    /// time to move what its program left. The whole last pass, its stop signal
+    /// and its abandon included, is bounded: past the deadline the last pass is
+    /// asked to stop between files, then abandoned once it still does not end —
+    /// either way its job's context says so, for nothing else will.
     pub(super) async fn end(&self, clean: bool, cancelled: bool) {
         let _ = self.tx.send(To::End { clean });
         let Some(mut task) = self.task.lock().unwrap().take() else {
             return;
         };
-        let bound = Duration::from_secs(if cancelled { 2 } else { 30 });
-        if tokio::time::timeout(bound, &mut task).await.is_err() {
+        // One deadline for the whole last pass, the wait after `stop` included:
+        // past it the pass is abandoned, so a cancelled run still ends inside the
+        // node's stop bound.
+        let deadline = tokio::time::Instant::now() + last_pass_bound(cancelled);
+        if tokio::time::timeout_at(deadline, &mut task).await.is_err() {
             // The last pass is over its deadline: ask it to stop between files.
             self.stop.store(true, Ordering::SeqCst);
-            if tokio::time::timeout(Duration::from_secs(5), &mut task)
-                .await
-                .is_err()
-            {
+            if tokio::time::timeout_at(deadline, &mut task).await.is_err() {
                 task.abort();
                 let mut members = serde_json::Map::new();
                 members.insert("abandoned".into(), json!(true));
@@ -183,6 +185,14 @@ impl Sweep {
             }
         }
     }
+}
+
+/// The longest a caller waits for a run's last pass, its stop signal and its
+/// abandon included: 2 s under a cancel, so it fits the node's 5 s stop bound
+/// after the program's own 2 s; 30 s when no stop waits, for a satellite pass
+/// leaves tens of megabytes.
+fn last_pass_bound(cancelled: bool) -> Duration {
+    Duration::from_secs(if cancelled { 2 } else { 30 })
 }
 
 /// What one sweep needs: the row's `decoder.artefacts` block, where to look and
@@ -852,4 +862,18 @@ fn lexical(path: &Path) -> Option<Vec<OsString>> {
         }
     }
     Some(parts)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The whole last pass, its stop signal and its abandon included, fits the
+    /// plan's budgets: 2 s under a cancel, inside the node's 5 s stop bound after
+    /// the program's own 2 s, and 30 s when no stop waits.
+    #[test]
+    fn the_last_pass_is_bounded_as_the_plan_says() {
+        assert_eq!(last_pass_bound(true), Duration::from_secs(2));
+        assert_eq!(last_pass_bound(false), Duration::from_secs(30));
+    }
 }
