@@ -22,6 +22,9 @@ and a mode that picks what it does:
   eof        reads its stdin to the end and sleeps `--finish-ms` past it, then
              prints one last line ("late") and writes its picture: the shape of
              a program without an ask, whose work outlives its input's grace
+  twice      takes a second signal past a first as none should come: writes a
+             half-written picture and exits 0 at once, the shape of what a
+             re-sent ask makes of a finisher
   flood      prints on stdout in as tight a loop as it can, taking no time to
              sleep: a program whose output alone can starve the run's ends
 
@@ -72,6 +75,16 @@ def main(argv):
     state = {"asked": False, "child_ms": child_ms if child_ms is not None else ms}
 
     def finish(signum, _frame):
+        if state["asked"]:
+            # A second ask, past a first the program is already taking its time
+            # over, ends it at once with a half-written picture: what a re-sent
+            # ask makes of a finisher. No run should send one.
+            if out:
+                path = os.path.join(out, "a", "done.png")
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                with open(path, "wb") as h:
+                    h.write(b"p" * 16)
+            sys.exit(0)
         state["asked"] = True
 
     for sig in (signal.SIGTERM, signal.SIGINT):

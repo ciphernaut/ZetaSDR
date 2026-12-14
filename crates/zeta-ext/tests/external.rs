@@ -5630,6 +5630,104 @@ mod finish {
         );
     }
 
+    /// A stop past an ask already sent does not send another: a program taking
+    /// its time over the first ask is not hurried by a second, and the stop's
+    /// wait ends at the deadline the ask set, the earlier bound.
+    #[tokio::test]
+    async fn a_stop_past_an_ask_already_sent_does_not_ask_again() {
+        let rows = [row_with_args(
+            &["--out", "$out_dir", "--finish-ms", "10000", "twice"],
+            json!({"signal": "term", "grace_ms": 1000}),
+        )];
+        let dir = tempfile::tempdir().unwrap();
+        let store = arf_store(dir.path());
+        let stage = ExternalDecodeStage::new(Arc::new(registry(&rows)))
+            .with_run_dir(dir.path().join("run"));
+        let mut r = start_finish(stage, "fake_finish", store.clone());
+        send(&r.tx, 1, 480, 48_000);
+        let ev = next_event(&mut r.rx_out, 10).await.expect("the pid line");
+        let pid = ev["n"].as_u64().expect("the pid");
+        drop(r.tx);
+        // The ask was sent with the input's close; the stop comes half the
+        // ask's grace in.
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        r.cancel.cancel();
+        let t = std::time::Instant::now();
+        assert!(
+            matches!(result_within(r.handle, 5).await, Err(StageError::Cancelled)),
+            "the run"
+        );
+        assert!(
+            t.elapsed() >= Duration::from_millis(300),
+            "the run ended at {:?}, before the ask's deadline",
+            t.elapsed()
+        );
+        assert!(
+            t.elapsed() < Duration::from_secs(2),
+            "the run ended at {:?}, past the stop's bound",
+            t.elapsed()
+        );
+        until("the program is gone", || !alive(pid)).await;
+        assert!(
+            store.list().is_empty(),
+            "stored the picture a second ask finished"
+        );
+    }
+
+    /// A stop past the program's own exit waits for the program's whole group,
+    /// as an ended input's does: a child finishing the work the program led is
+    /// part of the ask — its picture taken by the sweep — and the stop's wait
+    /// for it holds past the program's exit, within the stop's own bound.
+    #[tokio::test]
+    async fn a_stop_past_the_programs_exit_waits_for_its_group() {
+        let rows = [row_with_args(
+            &[
+                "--out",
+                "$out_dir",
+                "--finish-ms",
+                "300",
+                "--child-ms",
+                "1200",
+                "child",
+            ],
+            json!({"signal": "term", "grace_ms": 20000}),
+        )];
+        let dir = tempfile::tempdir().unwrap();
+        let store = arf_store(dir.path());
+        let stage = ExternalDecodeStage::new(Arc::new(registry(&rows)))
+            .with_run_dir(dir.path().join("run"));
+        let mut r = start_finish(stage, "fake_finish", store.clone());
+        send(&r.tx, 1, 480, 48_000);
+        next_event(&mut r.rx_out, 10).await.expect("the pid line");
+        next_event(&mut r.rx_out, 10)
+            .await
+            .expect("the child's pid line");
+        drop(r.tx);
+        // The program exits on the ask at ~0.3 s; the stop comes past its
+        // exit, its child still finishing the program's work.
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        r.cancel.cancel();
+        let t = std::time::Instant::now();
+        assert!(
+            matches!(result_within(r.handle, 5).await, Err(StageError::Cancelled)),
+            "the run"
+        );
+        assert!(
+            t.elapsed() >= Duration::from_millis(300),
+            "the run ended at {:?}, before the program's group finished",
+            t.elapsed()
+        );
+        assert!(
+            t.elapsed() < Duration::from_secs(2),
+            "the run ended at {:?}, past the stop's bound",
+            t.elapsed()
+        );
+        until("the child's picture is stored", || {
+            store.list().iter().any(|rec| rec.file == "a/child.png")
+        })
+        .await;
+    }
+
     /// A program that finishes just past its grace — inside the second the old
     /// path took from the deadline to its kill — is killed at its deadline,
     /// before its picture is written, not after it: a program given up on is
@@ -5926,7 +6024,17 @@ mod finish {
         let stage = ExternalDecodeStage::new(Arc::new(registry(&rows)))
             .with_run_dir(dir.path().join("run"));
         let mut r = start_finish(stage, "fake_finish", store.clone());
-        next_event(&mut r.rx_out, 10).await.expect("the pid line");
+        // The flood swamps a slow reader — the read may even find the ring
+        // already moved past its first lines — so the first line read may be
+        // any line, not the pid line; any line still says the fake's signals
+        // are set and its flood has begun.
+        loop {
+            match r.rx_out.recv().await {
+                Ok(_) => break,
+                Err(broadcast::error::RecvError::Lagged(_)) => {}
+                Err(broadcast::error::RecvError::Closed) => panic!("the bus closed"),
+            }
+        }
         send(&r.tx, 1, 480, 48_000);
         drop(r.tx);
         let t = std::time::Instant::now();

@@ -1125,8 +1125,12 @@ async fn pump(
             _ = e.cancel.cancelled() => {
                 // A stop asks the run's program to finish, as an ended input does, so
                 // its files are taken when it exits in time; the wait itself is held
-                // to the stop's own bound, below.
-                if let Some((sig, _)) = finish {
+                // to the stop's own bound, below. An ask already sent — the input has
+                // ended — is not sent again: a program already taking the first
+                // ask's time is not hurried by a second.
+                if let Some((sig, _)) = finish
+                    && finish_grace.is_none()
+                {
                     child.group.signal(sig);
                 }
                 break Err(StageError::Cancelled);
@@ -1263,14 +1267,30 @@ async fn pump(
             }
         }
     };
-    // A stop that asked its program to finish gives it the stop's own bound to exit,
-    // so its exit is observed (an exit 0's files are taken by the sweep) and anything
-    // later is killed by the reaping that follows.
+    // A stop that asked its program to finish gives the stop's own bound to the
+    // program, as it does to the group the program leads — a child left
+    // finishing the program's work is part of the ask — so its exit is observed
+    // (an exit 0's files are taken by the sweep) and anything still running at
+    // the bound is killed by the reaping that follows. A deadline the run set
+    // before the stop, the input's ask among them, is the earlier bound.
     if matches!(result, Err(StageError::Cancelled))
-        && let Some(bound) = stop_wait
+        && let Some(stop_bound) = stop_wait
     {
         e.child_exited.cancel();
-        let _ = tokio::time::timeout(bound, child.child.wait()).await;
+        let bound = exit_deadline
+            .and_then(|d| d.checked_duration_since(Instant::now()))
+            .map_or(stop_bound, |left| left.min(stop_bound));
+        let wait = async {
+            // The leader first: its exit decides the sweep. A leader already
+            // waited — its status was taken by the loop's poll — answers at
+            // once.
+            let _ = child.child.wait().await;
+            // Then the group the leader left, polled at the group's own pace.
+            while !child.group.gone() {
+                tokio::time::sleep(GROUP_POLL).await;
+            }
+        };
+        let _ = tokio::time::timeout(bound, wait).await;
     }
     result
 }
