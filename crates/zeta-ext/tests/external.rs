@@ -5843,10 +5843,10 @@ mod finish {
 
     /// A program that finishes only when asked never reads its input: a write into
     /// its full stdin pipe blocks, and an input that ends behind the blocked write —
-    /// the frames the bus still holds dropped for lag — still ends, its ask still
-    /// sent, so the program finishes and its picture is stored. The write gives up
-    /// what is left of the frame in hand once the input has closed, and the feed ends
-    /// as any other does.
+    /// its end told at once, from the write itself — still ends, its ask still
+    /// sent, so the program finishes and its picture is stored. The ask waits on the
+    /// input's own end, not the write's, and what the run ends holding unread — the
+    /// frames behind the blocked write — is the input's loss, counted with the rest.
     #[tokio::test]
     async fn an_input_ending_behind_a_blocked_write_still_sends_its_ask() {
         let rows = [finish_row(
@@ -5858,10 +5858,15 @@ mod finish {
         let stage = ExternalDecodeStage::new(Arc::new(registry(&rows)))
             .with_run_dir(dir.path().join("run"));
         let mut r = start_finish(stage, "fake_finish", store.clone());
-        // 100 frames is about 192 KiB on a pipe the program never drains: the feed's
-        // write reaches a full pipe and waits there while the input ends behind it.
-        send(&r.tx, 100, 480, 48_000);
+        // 30 frames fit the leader's 64 KiB pipe with room to spare, and the sleep
+        // gives the feed its slice to drain them: whole, none lost.
+        send(&r.tx, 30, 480, 48_000);
         next_event(&mut r.rx_out, 10).await.expect("the pid line");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        // The next 70 reach a drained pipe with room for 4 frames alone: the feed's
+        // write of the fifth blocks there, the frames behind it held unread while
+        // the input closes behind them.
+        send(&r.tx, 70, 480, 48_000);
         drop(r.tx);
         let t = std::time::Instant::now();
         let out = result_within(r.handle, 10).await;
@@ -5870,6 +5875,17 @@ mod finish {
             t.elapsed() < Duration::from_secs(5),
             "the run ended at {:?}, past the ask's whole grace",
             t.elapsed()
+        );
+        // The frames the feed had yet to read when the run ended — the 65 of the
+        // 70 behind the blocked write — never reached the program, so they are
+        // the input's loss, not its silence.
+        let skipped = r.context.lock().unwrap()["input"]["skipped_frames"]
+            .as_u64()
+            .expect("the frames left unread are counted");
+        assert!(
+            skipped >= 20,
+            "counted {skipped} unread: {:?}",
+            r.context.lock().unwrap()
         );
         until("the picture is stored", || {
             store.list().iter().any(|rec| rec.file == "a/done.png")
@@ -6058,6 +6074,58 @@ mod finish {
         assert!(
             store.list().is_empty(),
             "stored the picture of a killed program"
+        );
+    }
+
+    /// An ask's deadline may fall on a group whose leader has already exited 0 — its
+    /// child still finishing its work — and the kill then lands between the child's
+    /// writes, leaving its picture half-written. The leader's own exit status is not
+    /// the group's, so nothing is taken: not the half-written picture, and not the
+    /// whole one the leader left before it died.
+    #[tokio::test]
+    async fn a_group_killed_between_its_childs_writes_stores_nothing() {
+        let rows = [row_with_args(
+            &[
+                "--out",
+                "$out_dir",
+                "--finish-ms",
+                "300",
+                "--child-ms",
+                "100",
+                "--chunk-ms",
+                "500",
+                "child",
+            ],
+            json!({"signal": "term", "grace_ms": 2000}),
+        )];
+        let dir = tempfile::tempdir().unwrap();
+        let store = arf_store(dir.path());
+        let stage = ExternalDecodeStage::new(Arc::new(registry(&rows)))
+            .with_run_dir(dir.path().join("run"));
+        let mut r = start_finish(stage, "fake_finish", store.clone());
+        send(&r.tx, 1, 480, 48_000);
+        let _ = next_event(&mut r.rx_out, 10).await.expect("a pid line");
+        let _ = next_event(&mut r.rx_out, 10)
+            .await
+            .expect("the other pid line");
+        drop(r.tx);
+        let t = std::time::Instant::now();
+        let out = result_within(r.handle, 10).await;
+        assert!(matches!(out, Ok(())), "the run: {out:?}");
+        assert!(
+            t.elapsed() >= Duration::from_secs(2) && t.elapsed() < Duration::from_secs(4),
+            "the run ended at {:?}, not at its ask's deadline",
+            t.elapsed()
+        );
+        assert_eq!(
+            r.context.lock().unwrap()["external"]["finish"],
+            "killed after 2 s",
+            "the job's context"
+        );
+        assert!(
+            store.list().is_empty(),
+            "stored what a killed group left half-written: {:?}",
+            store.list()
         );
     }
 }

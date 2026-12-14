@@ -68,7 +68,7 @@ use std::process::ExitStatus;
 use tokio::io::{AsyncBufRead, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
 use tokio::process::{Child, ChildStdin};
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, oneshot};
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 use zeta_core::modes::{
@@ -663,6 +663,17 @@ pub async fn run_row(
     // Set by the feed before it drops its writer, so a child exiting on that EOF is
     // seen as a clean end even before the writer task's result is.
     let input_done = Arc::new(AtomicBool::new(false));
+    // A run with an ask of its own is told, the moment it happens, that its input
+    // has closed behind a write still waiting on its program — a finisher alone
+    // holds a full pipe open, and its run's ask waits on the input's own end, not
+    // on the write's (see [`write_input`]).
+    let (closed_tx, closed_rx) = oneshot::channel::<()>();
+    // Set when the run itself killed the program's group — an ask's deadline, or a
+    // stop's own bound past — so the exit sweep does not take what the kill left
+    // half-written: the group's leader may have exited 0 before the run killed what
+    // it led, and the leader's exit status alone would read clean. The run's own
+    // reaping is not this: what it kills it kills as the run ends, not past it.
+    let killed = Arc::new(AtomicBool::new(false));
     // The run's notes, made before the feed so the feed can note through them: the node
     // merges a note's top-level keys only, so two notes of `external` of their own would
     // clobber each other (see [`Notes`]).
@@ -676,7 +687,10 @@ pub async fn run_row(
         format: block.input.format,
         stream: block.input.stream,
         header,
-        rx,
+        rx: InputRx {
+            rx,
+            skips: skips.clone(),
+        },
         first,
         sink,
         origin: origin.clone(),
@@ -686,7 +700,7 @@ pub async fn run_row(
         skips: skips.clone(),
         gain: block.input.gain.as_ref().map(Gain::new),
         notes: notes.clone(),
-        finish: block.finish.clone(),
+        closed: block.finish.as_ref().map(|_| closed_tx),
     };
     // A fifo is opened by both ends at once: feed it from the start, so a program that
     // opens its input before its output port never waits on us. So is the rtl_tcp
@@ -944,6 +958,8 @@ pub async fn run_row(
         tail: &tail,
         fail: &fail,
         finish: block.finish.as_ref(),
+        closed: block.finish.as_ref().map(|_| closed_rx),
+        killed: &killed,
     };
     let result = pump(&mut output, &mut writer, &mut child, &publisher, ends).await;
     publisher.note_unparsed(true);
@@ -990,7 +1006,7 @@ pub async fn run_row(
     if let Some(sweep) = &sweep {
         sweep
             .end(
-                child_success(&mut child),
+                child_success(&mut child) && !killed.load(Ordering::SeqCst),
                 matches!(result, Err(StageError::Cancelled)),
             )
             .await;
@@ -1031,6 +1047,15 @@ struct Ends<'a> {
     /// `None` for today's behaviour: the input closed and [`EXIT_GRACE`] given, or a
     /// kill on a stop.
     finish: Option<&'a ProgramFinish>,
+    /// Fired when the input has closed behind a write still waiting on the program:
+    /// the feed sends it once, from wherever it learns of the close, and the run's
+    /// ask waits on it, not on the write's own end, for a finisher may never let a
+    /// blocked write end. `None` for a run with no ask to send.
+    closed: Option<oneshot::Receiver<()>>,
+    /// Set when the run killed the program's group itself (at an ask's deadline, or
+    /// past a stop's own bound): the exit sweep takes nothing then, for the kill
+    /// leaves files half-written however the leader's own exit reads.
+    killed: &'a AtomicBool,
 }
 
 /// Wait for the rtl_tcp client's disconnect signal, when the run has one.
@@ -1038,6 +1063,21 @@ async fn wait_gone(gone: Option<&CancellationToken>) {
     match gone {
         Some(t) => t.cancelled().await,
         None => std::future::pending().await,
+    }
+}
+
+/// Wait for the input to have closed behind a write still waiting on its program
+/// (see [`Feed`]): the run's ask is told of the close the moment it happens. A run
+/// without an ask to send has nothing to wait on, and an input whose feed ended
+/// without the notice — its write failed, or its feed was stopped — never closes
+/// this way: the wait holds, and the run's own ends carry it.
+async fn wait_closed(rx: &mut Option<oneshot::Receiver<()>>) {
+    if let Some(r) = rx
+        && r.await.is_err()
+    {
+        std::future::pending::<()>().await;
+    } else if rx.is_none() {
+        std::future::pending::<()>().await;
     }
 }
 
@@ -1089,7 +1129,7 @@ async fn pump(
     writer: &mut AbortOnDrop<FeedEnd>,
     child: &mut Proc,
     publisher: &Publisher<'_>,
-    e: Ends<'_>,
+    mut e: Ends<'_>,
 ) -> Result<(), StageError> {
     let mut line = Vec::new();
     let mut output_open = true;
@@ -1160,15 +1200,17 @@ async fn pump(
                 if finish_grace.is_some() {
                     child.group.gone();
                     child.group.kill();
-                }
-                eprintln!(
-                    "[{}] {name} still running {} s after its input closed; killing it",
-                    publisher.row.id.0,
-                    grace.as_secs_f64()
-                );
-                // A program killed past its row's ask is named in the job's context:
-                // its files were never finished, so none are taken.
-                if finish_grace.is_some() {
+                    // The run's own kill, named below for the record and marked
+                    // here for the sweep: a group the run killed mid-work leaves no
+                    // whole files, whatever the leader's own exit read.
+                    e.killed.store(true, Ordering::SeqCst);
+                    eprintln!(
+                        "[{}] {name} still running {} s after its input closed; killing it",
+                        publisher.row.id.0,
+                        grace.as_secs_f64()
+                    );
+                    // A program killed past its row's ask is named in the job's
+                    // context: its files were never finished, so none are taken.
                     publisher
                         .notes
                         .set("finish", format!("killed after {} s", grace.as_secs_f64()));
@@ -1206,6 +1248,24 @@ async fn pump(
                     .await;
                 }
             }
+            // The input has closed behind a write still waiting on its program —
+            // the notice the feed sends the moment it learns of the close — so the
+            // run's ask, when it has one, goes out on the input's own end, and not
+            // held on a write its program may never let end.
+            _ = wait_closed(&mut e.closed), if !input_closed => {
+                input_closed = true;
+                // The row's ask, when it has one, replaces the fixed grace: the
+                // program is signalled, and given its row's own time to finish
+                // its work.
+                match finish {
+                    Some((sig, grace)) => {
+                        child.group.signal(sig);
+                        finish_grace = Some(grace);
+                        exit_deadline = Some(Instant::now() + grace);
+                    }
+                    None => exit_deadline = Some(Instant::now() + EXIT_GRACE),
+                }
+            }
             r = output.next(&mut line), if output_open => {
                 if !matches!(r, Ok(true)) {
                     output_open = false;
@@ -1221,14 +1281,16 @@ async fn pump(
                         input_closed = true;
                         // The row's ask, when it has one, replaces the fixed grace:
                         // the program is signalled, and given its row's own time to
-                        // finish its work.
+                        // finish its work. An ask already sent — the input closed
+                        // behind a blocked write, above — is not sent again.
                         match finish {
-                            Some((sig, grace)) => {
+                            Some((sig, grace)) if finish_grace.is_none() => {
                                 child.group.signal(sig);
                                 finish_grace = Some(grace);
                                 exit_deadline = Some(Instant::now() + grace);
                             }
                             None => exit_deadline = Some(Instant::now() + EXIT_GRACE),
+                            _ => {}
                         }
                     }
                     // The child stopped reading: its exit follows.
@@ -1290,7 +1352,13 @@ async fn pump(
                 tokio::time::sleep(GROUP_POLL).await;
             }
         };
-        let _ = tokio::time::timeout(bound, wait).await;
+        if tokio::time::timeout(bound, wait).await.is_err() {
+            // The stop's own bound has passed with the group still running: the
+            // reaping that follows kills what is left of it, and that kill —
+            // like an ask's deadline — leaves files half-written, so the exit
+            // sweep takes nothing of what it left.
+            e.killed.store(true, Ordering::SeqCst);
+        }
     }
     result
 }
@@ -2266,6 +2334,32 @@ enum FeedEnd {
     Failed(String),
 }
 
+/// The feed's own hold on the input: its receiver, and the input's skip count (see
+/// [`InputSkips`]). Dropped, it counts what it still held — read off the input but
+/// never given to its program, or lost to the channel on the way — as the input's
+/// loss, so a run's end leaves none of it uncounted: the feed's own end, an abort of
+/// it among them, is the input's own counting.
+struct InputRx {
+    rx: broadcast::Receiver<Frame>,
+    skips: Arc<InputSkips>,
+}
+
+impl Drop for InputRx {
+    fn drop(&mut self) {
+        let mut lost = 0;
+        loop {
+            match self.rx.try_recv() {
+                Ok(_) => lost += 1,
+                Err(broadcast::error::TryRecvError::Lagged(n)) => lost += n,
+                Err(_) => break,
+            }
+        }
+        if lost > 0 {
+            self.skips.record_lost(lost);
+        }
+    }
+}
+
 /// The input side of a run: convert each frame and write it to the child.
 struct Feed {
     id: String,
@@ -2274,7 +2368,7 @@ struct Feed {
     stream: InputStream,
     /// The WAV header still to write before the first sample bytes (`container: wav`).
     header: Option<[u8; WAV_HEADER_LEN]>,
-    rx: broadcast::Receiver<Frame>,
+    rx: InputRx,
     /// A frame already taken off `rx` (for `$center_hz`), fed first.
     first: Option<Frame>,
     sink: Sink,
@@ -2291,10 +2385,12 @@ struct Feed {
     gain: Option<Gain>,
     /// The run's notes, shared with the rest of the run (see [`Notes`]).
     notes: Arc<Notes>,
-    /// The row's `finish` ask (see [`ProgramFinish`]): the program it names is asked to
-    /// finish, and its input — a pipe it stops reading — is given up rather than waited
-    /// on once it has ended (see [`write_input`]).
-    finish: Option<ProgramFinish>,
+    /// Told, once, when the input has closed and a frame of it is still waiting on
+    /// the program's own reading, so the run's ask goes out on the input's end and
+    /// not on the write's (see [`write_input`]). The frames the feed still holds —
+    /// read off the input, written to the program — are the program's: the write
+    /// waits on them for as long as the run does.
+    closed: Option<oneshot::Sender<()>>,
 }
 
 /// The frames the input dropped because the program read too slowly, and when the count
@@ -2353,6 +2449,14 @@ impl InputSkips {
         self.note_locked(&mut c, false);
     }
 
+    /// Count `lost` frames the input still held when its feed ended (see [`Feed`]'s
+    /// [`Drop`]): each dropped whole, with no gap of its own to measure.
+    fn record_lost(&self, lost: u64) {
+        let mut c = lock(&self.count);
+        c.frames += lost;
+        self.note_locked(&mut c, false);
+    }
+
     /// Note the count now when it changed since the last note: at the end of the run.
     fn note_final(&self) {
         self.note_locked(&mut lock(&self.count), true);
@@ -2384,8 +2488,11 @@ impl InputSkips {
 impl Feed {
     /// Feed until the input closes or the child stops reading, recording each frame's
     /// provenance for the events. Lagged input is skipped; a rate change starts fresh
-    /// resamplers. When the input closes, `input_done` is set before the writer is
-    /// dropped (the child's EOF).
+    /// resamplers. When the input closes, the run's ask is told of it first — before
+    /// a write that may still be waiting on the program — then `input_done` is set
+    /// and the writer dropped (the child's EOF); a write still waiting then waits on,
+    /// for the frames already read are the program's, and the run's end is the
+    /// write's (see [`write_input`]).
     async fn run(mut self) -> FeedEnd {
         let mut w: Box<dyn AsyncWrite + Unpin + Send> = match self.sink {
             Sink::Stdin(s) => Box::new(s),
@@ -2404,14 +2511,10 @@ impl Feed {
         let mut conv: Option<Converter> = None;
         // Where the last frame fed ended, to measure a gap after it.
         let mut prev_end: Option<u64> = None;
-        // Whether a blocked write already gave this input up (see [`write_input`]):
-        // once it has, the run's remaining frames are dropped unread rather than
-        // waited on a pipe its finisher stopped reading.
-        let mut gave_up = false;
         loop {
             let frame = match self.first.take() {
                 Some(f) => f,
-                None => match recv(&mut self.rx, &self.id).await {
+                None => match recv(&mut self.rx.rx, &self.id).await {
                     Some((f, 0)) => {
                         self.skips.tick();
                         f
@@ -2421,6 +2524,12 @@ impl Feed {
                         f
                     }
                     None => {
+                        // The run's ask is told of the input's end first, before the
+                        // flush below can wait: it waits on the input's own end, and
+                        // not on a write its program may never let end.
+                        if let Some(tx) = self.closed.take() {
+                            let _ = tx.send(());
+                        }
                         let _ = w.flush().await;
                         // Before returning drops the writer (the child's EOF).
                         self.input_done.store(true, Ordering::SeqCst);
@@ -2481,19 +2590,17 @@ impl Feed {
             if let Payload::Iq(b) = &frame.payload {
                 *lock(&self.centre) = Some(b.center_hz.0);
             }
-            if !gave_up {
-                match write_input(
-                    &mut w,
-                    &mut self.header,
-                    &bytes,
-                    self.finish.as_ref(),
-                    &self.rx,
-                )
-                .await
-                {
-                    Ok(g) => gave_up = g,
-                    Err(_) => return FeedEnd::WriterClosed,
-                }
+            if write_input(
+                &mut w,
+                &mut self.header,
+                &bytes,
+                &mut self.closed,
+                &self.rx.rx,
+            )
+            .await
+            .is_err()
+            {
+                return FeedEnd::WriterClosed;
             }
         }
     }
@@ -2503,30 +2610,28 @@ impl Feed {
 /// on the write while the run's program reads what it is given. A run with a `finish`
 /// block names a program that does not treat the end of its input as the end of its
 /// work — it stops reading, so a write can reach a full pipe and block there for the
-/// whole run — and for such a run alone the write gives up what is left of it once
-/// the input has closed behind it, a fresh write each round with its offset kept so
-/// no round repeats bytes already written. Returns whether it was given up, so the
-/// run's remaining frames are dropped with it: the run's end, its ask among it, is
-/// still reached. Without the ask the write waits as long as it must, as it always
-/// has: the program reads.
+/// whole run — and for such a run alone the write, blocked with its input closed
+/// behind it, sends the run its one notice of that close: the run's ask waits on the
+/// input's own end, never on this write's, and the write itself waits on — the frames
+/// already taken off the input are the program's. Without the ask the write waits as
+/// long as it must, as it always has: the program reads.
 async fn write_input(
     w: &mut (dyn AsyncWrite + Unpin + Send),
     header: &mut Option<[u8; WAV_HEADER_LEN]>,
     bytes: &[u8],
-    finish: Option<&ProgramFinish>,
+    closed: &mut Option<oneshot::Sender<()>>,
     rx: &broadcast::Receiver<Frame>,
-) -> io::Result<bool> {
+) -> io::Result<()> {
     // The run has no ask to send: its program reads what it is given, so the write
     // waits on it as long as it must, as it always has.
-    if finish.is_none() {
+    if closed.is_none() {
         if let Some(h) = header.take() {
             w.write_all(&h).await?;
         }
         w.write_all(bytes).await?;
-        return Ok(false);
+        return Ok(());
     }
-    /// How long a blocked write waits before giving up on an input that has closed
-    /// behind it.
+    /// How long a blocked write waits before it looks behind itself again.
     const POLL: Duration = Duration::from_millis(100);
     let h = header.take();
     for b in [h.as_ref().map(|x| &x[..]), Some(bytes)] {
@@ -2536,12 +2641,16 @@ async fn write_input(
         while !b.is_empty() {
             let n = tokio::select! {
                 r = w.write(b) => r?,
-                // The write has waited on a pipe that stayed full: only an input that
-                // has closed behind it is given up (a slow reader's pipe is not —
-                // the write keeps waiting on it as long as it must).
+                // The write has waited on a pipe that stayed full: an input that
+                // has closed behind it is told so at once, for the run's ask
+                // waits on the input's own end and not on this write's. The
+                // input that has not closed is not asked about: the write keeps
+                // waiting on it, as long as it must.
                 _ = tokio::time::sleep(POLL) => {
-                    if rx.is_closed() {
-                        return Ok(true);
+                    if rx.is_closed()
+                        && let Some(tx) = closed.take()
+                    {
+                        let _ = tx.send(());
                     }
                     continue;
                 }
@@ -2552,7 +2661,7 @@ async fn write_input(
             b = &b[n..];
         }
     }
-    Ok(false)
+    Ok(())
 }
 
 /// The converter for frames at `in_rate_hz`: `conv` when it already converts that rate,

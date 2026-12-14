@@ -8,6 +8,9 @@ never reads stdin, runs until it is signalled, and finishes then. Takes
   --finish-ms N     how long its finishing takes, once signalled
   --child-ms N      how long the child of `--mode child` takes to finish, once
                     signalled (the parent's `--finish-ms` by default)
+  --chunk-ms N      how long the child of `--mode child` waits between the eight
+                    chunks of its picture, so a kill between two of them leaves it
+                    half-written (written whole at once without it)
 
 and a mode that picks what it does:
 
@@ -41,13 +44,21 @@ import time
 
 CHILD = """
 import json, os, signal, sys, time
-out, ms = sys.argv[1], float(sys.argv[2]) / 1000.0
+out, ms, chunk_ms = sys.argv[1], float(sys.argv[2]) / 1000.0, float(sys.argv[3]) / 1000.0
 def finish(_signum, _frame):
     time.sleep(ms)
     path = os.path.join(out, "a", "child.png")
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "wb") as h:
-        h.write(b"c" * 64)
+        if chunk_ms > 0:
+            # Eight chunks with a wait between each, so a kill that lands between
+            # two of them leaves the picture half-written.
+            for _ in range(8):
+                time.sleep(chunk_ms)
+                h.write(b"c" * 8)
+                h.flush()
+        else:
+            h.write(b"c" * 64)
     sys.exit(0)
 signal.signal(signal.SIGTERM, finish)
 signal.signal(signal.SIGINT, finish)
@@ -58,7 +69,7 @@ while True:
 
 
 def main(argv):
-    out, ms, mode, child_ms = None, 20000, None, None
+    out, ms, mode, child_ms, chunk_ms = None, 20000, None, None, 0
     i = 0
     while i < len(argv):
         a = argv[i]
@@ -68,6 +79,8 @@ def main(argv):
             ms = int(argv[i + 1])
         elif a == "--child-ms":
             child_ms = int(argv[i + 1])
+        elif a == "--chunk-ms":
+            chunk_ms = int(argv[i + 1])
         else:
             mode = a
         i += 2
@@ -96,7 +109,9 @@ def main(argv):
         if not out:
             print("fake_finish: child needs --out", file=sys.stderr)
             return 2
-        subprocess.Popen([sys.executable, "-c", CHILD, out, str(state["child_ms"])])
+        subprocess.Popen(
+            [sys.executable, "-c", CHILD, out, str(state["child_ms"]), str(chunk_ms)]
+        )
     print(json.dumps({"text": "pid", "n": os.getpid()}), flush=True)
     if mode == "eof":
         sys.stdin.buffer.read()
