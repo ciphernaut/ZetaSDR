@@ -9,6 +9,12 @@ does:
              symbolic link `link.png`
   linefirst  the line naming `picture.png`, then the file half a settle later
   filefirst  `picture.png`, then the line naming it a second after it settles
+  absolute   `picture.png`, then the line naming its full path under `out`, as the
+             wrapper prints it
+  absparent  the line naming `<out>/../x.png`: a `..` inside the output's path
+  abssibling the line naming `out` + `2/picture.png`: a sibling directory whose name
+             shares the output directory's prefix
+  abselsewhere  the line naming `/elsewhere/x.png`: an absolute path outside the run
   never      a line naming a `missing.png` that is never written
   progress   a start line, three progress lines, then `picture.png` and the line
              naming it
@@ -39,6 +45,12 @@ does:
              rows, thumbnails and per-job newest picture. A subdirectory, so the
              records' `file` keeps its prefix (the row shows the path whole; the
              download takes its last part)
+  sstv       `picture.png`, a whole 320x240 PNG, and the one JSON line an SSTV
+             decoder prints: Robot36, the picture and its size. The mode the
+             intercept-rx stand-in of the jobs tests runs, its args the wrapper's
+             (`--mode sstv --rate N --out-dir D`, the rate ignored), read the same as
+             the modes above: one line, then its input. `--ioc` and `--lpm` are taken
+             and ignored the same way, so a WeFax-shaped call parses too
 
 A line is one JSON object on stdout, as a program row's parser takes. The modes that
 read their input use only its end, as the run's end.
@@ -83,15 +95,25 @@ def main(argv):
     i = 0
     while i < len(argv):
         a = argv[i]
-        if a == "--out":
+        if a in ("--out", "--out-dir"):
             out = argv[i + 1]
+            i += 2
         elif a == "--settle-ms":
             settle_ms = int(argv[i + 1])
+            i += 2
         elif a == "--files":
             files = argv[i + 1]
+            i += 2
+        elif a == "--mode":
+            mode = argv[i + 1]
+            i += 2
+        elif a in ("--rate", "--ioc", "--lpm"):
+            # The wrapper's numeric args, taken and ignored: the stand-in decodes
+            # whatever audio it is given the same way.
+            i += 2
         else:
             mode = a
-        i += 2
+            i += 1
     if mode == "slow":
         write(f"{out}/picture.png", b"1" * 64)
         sleep_settles(0.5, settle_ms)
@@ -117,6 +139,32 @@ def main(argv):
         sleep_settles(1.0, settle_ms)
         time.sleep(1.0)
         line("picture.png")
+        sys.stdin.buffer.read()
+        return 0
+    if mode == "absolute":
+        # The wrapper's habit: the line names the full path of the file it wrote,
+        # inside the run's own output directory.
+        write(f"{out}/picture.png", b"y" * 64)
+        print(json.dumps({"text": "written", "n": 7,
+                          "file": os.path.join(out, "picture.png")}), flush=True)
+        sys.stdin.buffer.read()
+        return 0
+    if mode == "absparent":
+        # A `..` inside the output's path: a file chosen beside it, not under it.
+        print(json.dumps({"text": "written",
+                          "file": os.path.join(out, "..", "x.png")}), flush=True)
+        sys.stdin.buffer.read()
+        return 0
+    if mode == "abssibling":
+        # A sibling directory whose name shares the output directory's prefix: a
+        # string prefix calls it inside, a path component does not.
+        print(json.dumps({"text": "written",
+                          "file": f"{out}2/picture.png"}), flush=True)
+        sys.stdin.buffer.read()
+        return 0
+    if mode == "abselsewhere":
+        print(json.dumps({"text": "written", "file": "/elsewhere/x.png"}),
+              flush=True)
         sys.stdin.buffer.read()
         return 0
     if mode == "never":
@@ -241,6 +289,16 @@ def main(argv):
         for i in range(n):
             write(f"{out}/{i:05}.png", b"b" * 8)
         time.sleep(60)
+        return 0
+    if mode == "sstv":
+        # The wrapper's SSTV decode: one Robot36 picture and the one line naming
+        # it, a whole PNG so a thumbnail renders it, then its input to its end.
+        pic = png_bytes(320, 240, (17, 34, 51))
+        write(f"{out}/picture.png", pic)
+        print(json.dumps({"mode": "Robot36", "file": "picture.png",
+                          "width": 320, "height": 240, "bytes": len(pic)}),
+              flush=True)
+        sys.stdin.buffer.read()
         return 0
     if mode == "page":
         # Two whole pictures far enough apart that a slow poll still sees the

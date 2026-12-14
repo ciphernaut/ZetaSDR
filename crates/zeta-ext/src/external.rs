@@ -865,6 +865,7 @@ pub async fn run_row(
         row,
         handler: p.handler,
         sweep: sweep.clone(),
+        out_dir: paths.out_dir.as_deref(),
         parser: block.output.parser,
         fields: block.output.fields.as_ref(),
         missing: block.output.missing,
@@ -1383,6 +1384,9 @@ struct Publisher<'a> {
     /// file under the output directory is handed to it to publish, once the
     /// file is stored.
     sweep: Option<artefacts::Sweep>,
+    /// The run's output directory, against which a line's `file` is read as a
+    /// label ([`artefacts::file_label`]): `None` when the run has none.
+    out_dir: Option<&'a Path>,
     parser: Parser,
     fields: Option<&'a BTreeMap<String, FieldPath>>,
     /// Whether a mapped field the program leaves out of a line reads `null`
@@ -1590,15 +1594,18 @@ impl Publisher<'_> {
         // A line naming a file under the output directory of a row that sweeps
         // artefacts (see [`artefacts`]) goes to the sweep instead: it holds the
         // event until the file is stored, then publishes it with the artefact's
-        // id (or `null`, and why, when the file never settles). A `file` that is
-        // not a label (an absolute path, `.` or `..`) names nothing there, so
-        // its event is published as it is. The label is read from the line as
-        // the program wrote it, before the row's own map keeps only the fields
-        // it maps — the map need not keep `file` for its line to keep its link.
+        // id (or `null`, and why, when the file never settles). A `file` is a
+        // label under the output directory, or the full path of a file inside
+        // it, which programs commonly print; one that names a path outside it,
+        // `.` or `..`, names nothing there, and its event is published as it
+        // stands. The label is read from the line as the program wrote it,
+        // before the row's own map keeps only the fields it maps — the map need
+        // not keep `file` for its line to keep its link.
         let label = fields
             .get("file")
             .and_then(Value::as_str)
-            .and_then(artefacts::file_label);
+            .zip(self.out_dir)
+            .and_then(|(f, out)| artefacts::file_label(f, out));
         if let Some(map) = self.fields {
             fields = apply_fields(map, &fields);
             // With `missing: "null"` a field the program leaves out of its line reads
@@ -2691,6 +2698,7 @@ mod tests {
             row: &row,
             handler: "h",
             sweep: None,
+            out_dir: None,
             parser: Parser::JsonLines,
             fields: None,
             missing: Missing::default(),
@@ -2748,6 +2756,7 @@ mod tests {
             row: &row,
             handler: "h",
             sweep: None,
+            out_dir: None,
             parser: Parser::JsonLines,
             fields: Some(&fields),
             missing: Missing::Null,

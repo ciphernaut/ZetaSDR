@@ -176,6 +176,15 @@ directory. `<run>/input` is the fifo (a `via: fifo` input), `<run>/files/<name>`
 `<run>/out` the output directory. [The state directory](../docs/reference/state-directory.md)
 gives where it lives and its lifetime.
 
+A program that writes files under its output directory is run by a row or entry with an
+`artefacts` block, which names the files by path glob and says when they are taken. A line's
+`file` field names the file the program wrote: its path under `<run>/out`, with `/` between
+parts. A program commonly prints the file's full path instead, and a `file` that is an absolute
+path inside `<run>/out` is read as the part under it (`/…/out/pic/a.png` is `pic/a.png`). Any
+other absolute path, and any `..` part, names no file of the run and is published as the line
+stands. A file is complete when its name matches a pattern: a program writes to a name no
+pattern matches (`<name>.part`) and renames it when the file is whole.
+
 > [!WARNING]
 > A run's paths are written into a program file's body as plain text, with no escaping by
 > format. A newline breaks a line-based config; a quote breaks JSON. A run directory whose

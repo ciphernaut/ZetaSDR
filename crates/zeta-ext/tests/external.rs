@@ -4678,6 +4678,80 @@ mod artefacts {
         assert!(matches!(result_within(r.handle, 10).await, Ok(())));
     }
 
+    /// A line naming its file by the full path it wrote, inside the run's own output
+    /// directory, is that path's label under the directory: held and joined to the
+    /// file, as a relative label is.
+    #[tokio::test]
+    async fn a_line_naming_its_file_by_full_path_inside_the_output_is_joined() {
+        let rows = [artefacts_row(
+            "fake_artefacts",
+            &["--out", "$out_dir", "--settle-ms", "400", "absolute"],
+            json!({"patterns": ["*.png"], "settle_ms": 400}),
+        )];
+        let dir = tempfile::tempdir().unwrap();
+        let store = arf_store(dir.path());
+        let stage = ExternalDecodeStage::new(Arc::new(registry(&rows)))
+            .with_run_dir(dir.path().join("run"));
+        let mut r = start_artefacts(stage, "fake_artefacts", store.clone());
+        send_job(&r.tx, 1, 480, 48_000);
+        let ev = next_event(&mut r.rx_out, 10).await.expect("an event");
+        assert_eq!(ev["text"], "written");
+        assert_eq!(ev["n"], 7, "the line's own fields: {ev}");
+        let file = ev["file"].as_str().expect("the line's file");
+        assert!(
+            file.starts_with('/') && file.ends_with("/out/picture.png"),
+            "the full path the program wrote: {file}"
+        );
+        until("the file is stored", || store.list().len() == 1).await;
+        let rec = &store.list()[0];
+        assert_eq!(
+            rec.file, "picture.png",
+            "the label under the run's output directory"
+        );
+        assert_eq!(ev["artefact"], rec.id, "{ev}");
+        assert!(
+            next_event(&mut r.rx_out, 1).await.is_none(),
+            "one event for the line and its file"
+        );
+        drop(r.tx);
+        assert!(matches!(result_within(r.handle, 10).await, Ok(())));
+    }
+
+    /// An absolute path that is not under the run's own output directory is published
+    /// as the line stands, unheld: a `..` inside it, a path elsewhere, and a sibling
+    /// directory whose name shares the output's prefix are each still not the run's
+    /// file.
+    #[tokio::test]
+    async fn an_absolute_path_outside_the_output_is_published_unheld() {
+        for mode in ["absparent", "abssibling", "abselsewhere"] {
+            let rows = [artefacts_row(
+                "fake_artefacts",
+                &["--out", "$out_dir", "--settle-ms", "400", mode],
+                json!({"patterns": ["*.png"], "settle_ms": 400}),
+            )];
+            let dir = tempfile::tempdir().unwrap();
+            let store = arf_store(dir.path());
+            let stage = ExternalDecodeStage::new(Arc::new(registry(&rows)))
+                .with_run_dir(dir.path().join("run"));
+            let mut r = start_artefacts(stage, "fake_artefacts", store.clone());
+            send_job(&r.tx, 1, 480, 48_000);
+            let ev = next_event(&mut r.rx_out, 10).await.expect("an event");
+            assert_eq!(ev["text"], "written", "{mode}");
+            assert!(
+                ev["file"].as_str().is_some_and(|f| f.starts_with('/')),
+                "{mode}: the full path the program wrote: {ev}"
+            );
+            assert!(
+                ev.get("artefact").is_none(),
+                "{mode}: published as it stands, not held: {ev}"
+            );
+            assert!(ev.get("artefact_error").is_none(), "{mode}: {ev}");
+            assert!(store.list().is_empty(), "{mode}");
+            drop(r.tx);
+            assert!(matches!(result_within(r.handle, 10).await, Ok(())));
+        }
+    }
+
     /// A file stored first, then the line a second later: the line is the event, with
     /// the artefact's id, and no second event is made.
     #[tokio::test]

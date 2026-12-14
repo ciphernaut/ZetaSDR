@@ -9,7 +9,10 @@
 //! it wrote is never raced. Each stored file makes one event with the record's
 //! `artefact` id and the program's `file` label: a file's own event is held
 //! for one settle time, so a line naming the file claims it and the two make
-//! one event, and not two. A line naming a file that never appears does not
+//! one event, and not two. A program that names the file by its full path
+//! under the output directory is read as the label it lies at, so a line that
+//! prints `/…/out/picture.png` and a file the sweep lists as `picture.png` are
+//! still one event. A line naming a file that never appears does not
 //! wait for its run to end: past the settle time and [`PENDING_GRACE`] it
 //! publishes itself with `artefact: null` and why, while its program runs —
 //! except in a `when: "exit"` run, which holds its lines until its last sweep,
@@ -37,6 +40,7 @@
 //! (`abandoned`), when it then still does not end.
 
 use std::collections::{BTreeMap, VecDeque};
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -737,9 +741,46 @@ fn unknown_reason(label: &str) -> String {
 }
 
 /// Whether `f` names a file under a run's output directory for
-/// [`Publisher::publish`](super::Publisher::publish): a plain relative path,
-/// `.`, `..` and empty parts refused.
-pub(super) fn file_label(f: &str) -> Option<String> {
+/// [`Publisher::publish`](super::Publisher::publish), as the label the sweep
+/// looks for: a plain relative path, `.`, `..` and empty parts refused. An
+/// absolute path is read as the label it lies at under `out_dir`, since a
+/// program commonly prints the full path of the file it wrote: both are
+/// normalised lexically (`.` dropped, any `..` refused) and compared by
+/// component, never by string prefix, so `/out2/x` is not under `/out`. The
+/// remainder is the label, and every rule of a relative label applies to it.
+/// Any other absolute path names nothing under the run and gives `None`.
+pub(super) fn file_label(f: &str, out_dir: &Path) -> Option<String> {
     let plain = |p: &str| !p.is_empty() && p != "." && p != "..";
-    (plain(f) && !f.starts_with('/') && f.split('/').all(plain)).then(|| f.to_string())
+    if f.starts_with('/') {
+        let full = lexical(Path::new(f))?;
+        let root = lexical(out_dir)?;
+        let rest = full.strip_prefix(root.as_slice())?;
+        let label = rest
+            .iter()
+            .map(|p| p.to_str())
+            .collect::<Option<Vec<_>>>()?
+            .join("/");
+        return (plain(&label) && label.split('/').all(plain)).then_some(label);
+    }
+    (plain(f) && f.split('/').all(plain)).then(|| f.to_string())
+}
+
+/// The normal components of an absolute `path`, `.` dropped and any `..`
+/// refused: `None` when it is not absolute, or holds a component that cannot
+/// be normalised. Two paths are under one another only when their components
+/// match, so `/out2` is not under `/out`.
+fn lexical(path: &Path) -> Option<Vec<OsString>> {
+    if !path.is_absolute() {
+        return None;
+    }
+    let mut parts = Vec::new();
+    for c in path.components() {
+        match c {
+            std::path::Component::RootDir => parts.clear(),
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir | std::path::Component::Prefix(_) => return None,
+            std::path::Component::Normal(n) => parts.push(n.to_os_string()),
+        }
+    }
+    Some(parts)
 }
