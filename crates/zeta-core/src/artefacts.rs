@@ -273,10 +273,10 @@ impl ArtefactStore {
         let Some(i) = index.iter().position(|r| r.id == id) else {
             return Err(ArtefactError::Unknown(id.into()));
         };
-        if let Err(e) = std::fs::remove_file(&index[i].path) {
-            if e.kind() != std::io::ErrorKind::NotFound {
-                return Err(ArtefactError::Io(e.to_string()));
-            }
+        if let Err(e) = std::fs::remove_file(&index[i].path)
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            return Err(ArtefactError::Io(e.to_string()));
         }
         let rec = index.remove(i);
         if let Err(e) = self.persist(&index) {
