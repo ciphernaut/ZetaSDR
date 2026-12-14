@@ -556,7 +556,7 @@ Proof: (a). The delete is under `delete_captures` (decision 12).
 - Modify the pinned counts, 64 to 66: `crates/zeta/tests/operating_guide.rs:24`, `crates/zeta-core/tests/ops.rs:574`; the guide needle test at `operating_guide.rs:278`
 - Test: `crates/zeta-core/tests/ops.rs`, `crates/zeta-core/tests/capture_ops.rs`' neighbour, `crates/zeta-agent/tests/agent.rs` (near line 1032), `crates/zeta-core/tests/choice_policy.rs`
 
-- [ ] **Step 1:** Failing tests: the two ops list and delete, on a node whose job ran `fake_artefacts.py` (this is the first test of the store through an operation: a file the sweep stored is listed with its job, mode and handler); a delete of an unknown id is `not_found`; a one-shot command against a served state directory lists and cannot delete; the agent's delete needs the allowance; a start with `needs: ["artefact"]` passes over a handler without it and names it (`outputs no artefact`); a named handler without it is refused.
+- [ ] **Step 1:** Failing tests: the two ops list and delete, on a node whose job ran `fake_artefacts.py` (this is the first test of the store through an operation: a file the sweep stored is listed with its job, mode and handler); a delete of an unknown id is `unknown` (following `packets_delete`); a one-shot command against a served state directory lists and cannot delete; the agent's delete needs the allowance; a start with `needs: ["artefact"]` passes over a handler without it and names it (`outputs no artefact`); a named handler without it is refused.
 - [ ] **Step 2:** Implement; bump the counts; regenerate the guides.
 - [ ] **Step 3:** Run the listed tests; expect PASS. Commit (`Artefacts: list and delete operations, and artefact as an output kind`).
 
