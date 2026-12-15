@@ -7,8 +7,11 @@ file and of its directory (`file_mode`, `files_dir_mode`), the run directory tha
 them (`run`), whether `--out` is a writable directory and its mode, and, when the first
 file's text says `port=N`, `port` and `port_free` (whether this program can bind it).
 `--cache DIR` first makes DIR with a file in it and leaves DIR read-only, as a program may.
-Then it reads its input to its end, prints `{"text": "input ended", "n": <bytes>}` and
-exits 0.
+The same line says how the program was started: its working directory (`cwd` and its
+mode), the `LAUNCHED` variable a launcher of its own exports, whether a `marker` file is
+in its working directory, and its `pid` and `ppid`. When the first file's text says
+`exit=N`, it exits `N` at once, its input unread. Then it reads its input to its end,
+prints `{"text": "input ended", "n": <bytes>}` and exits 0.
 """
 
 import json
@@ -87,7 +90,18 @@ def main(argv):
     if m:
         info["port"] = int(m.group(1))
         info["port_free"] = port_free(info["port"])
+    info["cwd"] = os.getcwd()
+    info["cwd_mode"] = mode(info["cwd"])
+    info["launched"] = os.environ.get("LAUNCHED")
+    info["marker"] = os.path.isfile("marker")
+    info["argv"] = sys.argv[1:]
+    info["pid"] = os.getpid()
+    info["ppid"] = os.getppid()
     print(json.dumps(info), flush=True)
+
+    m = re.search(r"exit=(\d+)$", info["text"], re.M)
+    if m:
+        return int(m.group(1))
 
     stream = open(src, "rb") if src else sys.stdin.buffer
     n = 0

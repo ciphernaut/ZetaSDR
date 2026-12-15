@@ -63,12 +63,14 @@ pub struct Pipes {
 
 /// Spawn `program` with `args` and the [`cleared_env`] plus `extra`: stdin and stdout
 /// piped when `pipes` says so (else null), stderr always piped, `kill_on_drop`, its own
-/// process group on Unix.
+/// process group on Unix, and the working directory `dir` when one is given (the
+/// spawning process's own when not).
 pub fn spawn(
     program: &Path,
     args: &[String],
     extra: &[(OsString, OsString)],
     pipes: Pipes,
+    dir: Option<&Path>,
 ) -> io::Result<Proc> {
     let pipe = |p: bool| if p { Stdio::piped() } else { Stdio::null() };
     let mut c = Command::new(program);
@@ -79,6 +81,9 @@ pub fn spawn(
         .stdout(pipe(pipes.stdout))
         .stderr(Stdio::piped())
         .kill_on_drop(true);
+    if let Some(dir) = dir {
+        c.current_dir(dir);
+    }
     #[cfg(unix)]
     c.process_group(0);
     let child = c.spawn()?;

@@ -610,6 +610,7 @@ impl Decoder {
                 programs: &p.programs,
                 install: &p.install,
                 optional: false,
+                launch: p.launch.is_some(),
             }],
             Decoder::Graph { handlers, .. } => handlers
                 .iter()
@@ -617,6 +618,7 @@ impl Decoder {
                     programs: &h.programs,
                     install: &h.install,
                     optional: h.optional,
+                    launch: false,
                 })
                 .collect(),
             Decoder::Frame(_) | Decoder::Builtin(_) => vec![],
@@ -654,6 +656,9 @@ pub struct HandlerBlock<'a> {
     pub install: &'a Install,
     /// The row runs without it (a stage then does without what it gives).
     pub optional: bool,
+    /// The block runs its program through a launcher (`launch`: a file the node runs
+    /// in place of the program), so the shell it needs (`sh`) is probed with it.
+    pub launch: bool,
 }
 
 /// A program a stage of a graph row needs on the host.
@@ -804,6 +809,13 @@ pub struct ProgramBlock {
     /// with a body that takes the placeholders `args` takes; `[]` for none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<ProgramFile>,
+    /// The name of one of the block's `files`, a shell script the node runs in place
+    /// of the program in the run's own `work` directory, with the program's path and
+    /// the block's arguments as its own (the plan's `exec "$@"` a body writes as
+    /// `exec "$$@"`). The file's body takes no placeholder: everything that varies
+    /// reaches it as an argument, so no value becomes shell text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launch: Option<String>,
     /// The options a `job_start` may set ([`Op::JobStart`]'s `options`), each an
     /// argument or file body names as `$opt.<name>`; `[]` for none.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
@@ -825,6 +837,12 @@ pub struct ProgramBlock {
     /// input closed and 5 s given, or a kill on a stop.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub finish: Option<ProgramFinish>,
+    /// Whether the program ends its own run: its exit 0 with its input still open is
+    /// the run's normal end, not a failure. The run's output is drained, its last
+    /// artefact sweep runs, and the job's context notes the end (`ended`). A non-zero
+    /// exit fails the run either way. `false` when absent.
+    #[serde(default)]
+    pub ends: bool,
     /// The highest port this block's ports may be, at least 1024. `null` for the default:
     /// zeta picks a port above the kernel's ephemeral range. With a value, every port the
     /// block takes (`$port`, `$packet_port`, `$ts_port`) is picked from `1024..=port_max`
@@ -3086,6 +3104,26 @@ fn validate_files(p: &ProgramBlock) -> Result<(), RowError> {
             return Err(RowError::new(
                 format!("decoder.files[{i}].body"),
                 "\"$iq_port\" needs input.via: rtl_tcp",
+            ));
+        }
+    }
+    // The file `launch` names runs wholesale, in a shell: no placeholder at all in its
+    // body, because everything that varies — a path, a port, an option's value —
+    // reaches it as an argument, so no value becomes shell text.
+    if let Some(name) = &p.launch {
+        let Some(f) = p.files.iter().find(|f| &f.name == name) else {
+            return Err(RowError::new(
+                "decoder.launch",
+                format!("\"{name}\" is not one of the block's files"),
+            ));
+        };
+        if let Some(t) = placeholders(&f.body).first() {
+            return Err(RowError::new(
+                "decoder.launch",
+                format!(
+                    "the launcher's body takes no placeholder ({t}): the program and the \
+                     block's arguments reach it as its own"
+                ),
             ));
         }
     }

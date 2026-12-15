@@ -88,6 +88,9 @@ struct EntryFields {
     /// Files the program is given, as a program row's `files` are; empty for none.
     #[serde(default)]
     files: Vec<ProgramFile>,
+    /// The file `launch` names, as a program row's `launch` is; `null` for none.
+    #[serde(default)]
+    launch: Option<String>,
     /// Event fields this handler adds that the row's schema does not have, each read as
     /// `output.fields` reads; empty for none.
     #[serde(default)]
@@ -121,6 +124,7 @@ impl From<EntryFields> for HandlerEntry {
                 transport: e.transport,
                 demod: e.demod,
                 files: e.files,
+                launch: e.launch,
                 options: e.options,
                 artefacts: e.artefacts,
                 port_max: e.port_max,
@@ -154,6 +158,9 @@ pub struct HandlerBlockSpec {
     /// The files the program is given, as a program row's `files` are; `[]` for none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<ProgramFile>,
+    /// The file `launch` names, as a program row's `launch` is; `null` for none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launch: Option<String>,
     /// The options a `job_start` may set, as a program row's `options` are; `[]` for
     /// none.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -184,12 +191,16 @@ impl HandlerEntry {
             packets: b.packets.clone(),
             transport: b.transport.clone(),
             files: b.files.clone(),
+            launch: b.launch.clone(),
             options: b.options.clone(),
             artefacts: b.artefacts.clone(),
             status: None,
             version: file.version.clone(),
             port_max: b.port_max,
             finish: b.finish.clone(),
+            // A handler's program does not end its run by itself: the job it runs
+            // in ends with the operator's stop, not the program's own exit.
+            ends: false,
         }
     }
 }
@@ -604,6 +615,7 @@ mod tests {
                 "files",
                 "finish",
                 "input",
+                "launch",
                 "options",
                 "output",
                 "packets",

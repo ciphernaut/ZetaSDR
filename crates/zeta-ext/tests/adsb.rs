@@ -271,12 +271,14 @@ async fn program_missing_fails_fast() {
     }
 }
 
+/// A program that exits before opening its output port fails the run with its own
+/// exit, not a port timeout: an ended child is given the run's own end.
 #[tokio::test]
 async fn program_without_sbs_port_fails() {
     let r = start(AdsbDecodeStage::new(Some("/usr/bin/true".into())));
     match result_within(r.handle, 10).await {
         Err(StageError::Failed(m)) => {
-            assert!(m.contains("did not open its SBS port"), "{m}")
+            assert!(m.contains("exited with 0"), "{m}")
         }
         other => panic!("expected Failed, got {other:?}"),
     }

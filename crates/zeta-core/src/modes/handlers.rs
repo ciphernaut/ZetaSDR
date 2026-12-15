@@ -62,15 +62,28 @@ struct Probed {
     line: String,
 }
 
+/// The words of the reason when a launcher's shell is missing: the block's program is
+/// found, but its launcher (the file `launch` names: a script the node runs in place
+/// of the program) cannot run without a shell on the host.
+pub const SHELL_MISSING: &str = "sh: missing (a launcher's shell)";
+
+/// The shell a block's launcher runs through, as [`find_handler`] looks it up.
+fn launcher_shell() -> Option<PathBuf> {
+    find_handler(&[String::from("sh")])
+}
+
 /// Probe `programs` for `served` (the mode ids that need it, for the report): look it up
 /// and, with `version`, ask the program found its version ([`check_version`]). `named`
-/// is what the found line adds after the path (`handler <id>`, or nothing).
+/// is what the found line adds after the path (`handler <id>`, or nothing), `launch`
+/// whether the block's program runs through a launcher, whose shell (`sh`) must be on
+/// the host too: the block is unavailable with [`SHELL_MISSING`] when it is not.
 fn probe_one(
     programs: &[String],
     install: &Install,
     version: Option<&VersionProbe>,
     served: &[String],
     named: Option<&str>,
+    launch: bool,
 ) -> Probed {
     let first = programs.first().cloned().unwrap_or_default();
     let modes = served.join(", ");
@@ -85,6 +98,16 @@ fn probe_one(
             stamp: None,
         };
     };
+    if launch && launcher_shell().is_none() {
+        let reason = format!("{SHELL_MISSING} — modes: {modes}");
+        return Probed {
+            program: None,
+            line: format!("zeta: handlers: {reason}"),
+            reason: Some(reason),
+            version: None,
+            stamp: None,
+        };
+    }
     let stamp = ProgramStamp::of(&path);
     let read = match version {
         None => None,
@@ -140,11 +163,19 @@ pub fn probe_handler_files(modes: &mut ModeRegistry) -> Vec<String> {
         .filter_map(|f| f.handler.as_ref())
         .map(|h| {
             let (id, programs, install) = (h.id.clone(), h.programs.clone(), h.install.clone());
-            (id, programs, install, h.version.clone())
+            // The modes whose entries run the program through a launcher: their shell
+            // (`sh`) is probed with the program, the others' not.
+            let launched: Vec<String> = h
+                .modes
+                .iter()
+                .filter(|(_, e)| e.block.launch.is_some())
+                .map(|(m, _)| m.clone())
+                .collect();
+            (id, programs, install, h.version.clone(), launched)
         })
         .collect();
     let mut lines = Vec::new();
-    for (id, programs, install, version) in files {
+    for (id, programs, install, version, launched) in files {
         let unprobed = |h: &super::ModeHandler| {
             h.id == id && h.state == ModeState::Ready && h.program.is_none()
         };
@@ -158,11 +189,27 @@ pub fn probe_handler_files(modes: &mut ModeRegistry) -> Vec<String> {
             continue;
         }
         let named = format!("handler {id}");
-        let p = probe_one(&programs, &install, version.as_ref(), &served, Some(&named));
-        lines.push(p.line);
-        for mode in &served {
-            modes.set_handler_program(mode, &id, p.program.clone(), p.reason.clone());
-            modes.set_version_read(mode, &id, p.version.clone(), p.stamp.clone());
+        // The entries that launch and those that do not are probed apart: only the
+        // former need a shell on the host.
+        let (launching, plain): (Vec<String>, Vec<String>) =
+            served.into_iter().partition(|m| launched.contains(m));
+        for (served, launch) in [(launching, true), (plain, false)] {
+            if served.is_empty() {
+                continue;
+            }
+            let p = probe_one(
+                &programs,
+                &install,
+                version.as_ref(),
+                &served,
+                Some(&named),
+                launch,
+            );
+            lines.push(p.line);
+            for mode in &served {
+                modes.set_handler_program(mode, &id, p.program.clone(), p.reason.clone());
+                modes.set_version_read(mode, &id, p.version.clone(), p.stamp.clone());
+            }
         }
     }
     lines
@@ -173,12 +220,14 @@ pub fn probe_handler_files(modes: &mut ModeRegistry) -> Vec<String> {
 const OPTIONAL_LOSS: &str = "voice silent";
 
 /// One distinct `programs` list the rows name: where to get it, and the rows that need
-/// it and those that run without it.
+/// it and those that run without it. `launch` marks the lists whose block runs its
+/// program through a launcher, so the shell it needs (`sh`) is probed too.
 struct HandlerGroup {
     programs: Vec<String>,
     install: Install,
     required: Vec<String>,
     optional: Vec<String>,
+    launch: bool,
 }
 
 /// What the lookup found for one list: its path, or the lines a missing one gives (the
@@ -225,7 +274,10 @@ pub fn probe_programs(modes: &mut ModeRegistry) -> Vec<String> {
         let id = m.row.id.0.clone();
         let mut lists = Vec::new();
         for b in &blocks {
-            let i = match groups.iter().position(|g| g.programs == b.programs) {
+            let i = match groups
+                .iter()
+                .position(|g| g.programs == b.programs && g.launch == b.launch)
+            {
                 Some(i) => i,
                 None => {
                     groups.push(HandlerGroup {
@@ -233,6 +285,7 @@ pub fn probe_programs(modes: &mut ModeRegistry) -> Vec<String> {
                         install: b.install.clone(),
                         required: vec![],
                         optional: vec![],
+                        launch: b.launch,
                     });
                     groups.len() - 1
                 }
@@ -256,16 +309,28 @@ pub fn probe_programs(modes: &mut ModeRegistry) -> Vec<String> {
         let first = g.programs.first().cloned().unwrap_or_default();
         let answer = match find_handler(&g.programs) {
             Some(path) => {
-                let version = version_text(&path);
-                let version = match version.is_empty() {
-                    true => "version unknown".to_string(),
-                    false => version,
-                };
-                lines.push(format!(
-                    "zeta: handlers: {first}: found {} ({version})",
-                    path.display()
-                ));
-                Found::Path(path)
+                // A launcher's shell is probed with the program: with none on the host,
+                // the block cannot run, and the program is not asked its version.
+                if g.launch && launcher_shell().is_none() {
+                    let reason = format!("{SHELL_MISSING} — modes: {}", g.required.join(", "));
+                    lines.push(format!("zeta: handlers: {reason}"));
+                    let line = format!("{SHELL_MISSING} — {OPTIONAL_LOSS}");
+                    if !g.optional.is_empty() {
+                        lines.push(format!("zeta: handlers: {line}: {}", g.optional.join(", ")));
+                    }
+                    Found::Missing { reason, line }
+                } else {
+                    let version = version_text(&path);
+                    let version = match version.is_empty() {
+                        true => "version unknown".to_string(),
+                        false => version,
+                    };
+                    lines.push(format!(
+                        "zeta: handlers: {first}: found {} ({version})",
+                        path.display()
+                    ));
+                    Found::Path(path)
+                }
             }
             None => {
                 let hint = g
@@ -351,6 +416,7 @@ pub fn probe_row_versions(modes: &mut ModeRegistry) -> Vec<String> {
             Some(&v),
             std::slice::from_ref(&id),
             None,
+            block.launch.is_some(),
         );
         lines.push(p.line);
         modes.set_program(&id, p.program, p.reason);

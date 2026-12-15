@@ -1892,6 +1892,17 @@ const CHOOSE_NO_RESUME_NOTE: &str = "a choose does not resume: ask again";
 /// capture's file stays in the packet store, closed.
 fn stop_unresumable(dir: &Path, records: &mut [JobRecord]) -> Result<(), NodeError> {
     for rec in records.iter_mut().filter(|r| r.state == JobState::Running) {
+        // A run its program ended (`ends`), caught by the node's shutdown inside its
+        // final sweep: the run's end is noted in the context before the sweep starts,
+        // the record's terminal state written only after the stage ends, so the
+        // shutdown between the two leaves the record `Running` with its run already
+        // over. It is stopped as the run ended it, its note kept, never resumed into a
+        // second run of a program that finished.
+        if rec.context["ended"] == "the program finished" {
+            rec.state = JobState::Stopped;
+            persist(dir, rec)?;
+            continue;
+        }
         let note = if rec.kind == JobKind::Packets.name() {
             PACKETS_NO_RESUME_NOTE
         } else if rec.replay.is_some() {
