@@ -1637,7 +1637,7 @@ async fn finish_node(dir: &Path) -> Node {
             "input": {"stream": "iq", "format": "cs16", "rate_hz": 48_000, "via": "stdin"},
             "output": {"via": "stdout", "port": null, "parser": "json_lines"},
             "args": ["--out", "$out_dir", "--finish-ms", "12000"],
-            "finish": {"signal": "term", "grace_ms": 14000},
+            "finish": {"signal": "int", "grace_ms": 14000},
             "artefacts": {"patterns": ["a/*.png"], "when": "exit"},
             "install": {"debian": "fake-dec", "url": "https://example.org/fake-dec"}
         },
