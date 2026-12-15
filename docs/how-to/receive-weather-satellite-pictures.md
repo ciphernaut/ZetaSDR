@@ -88,12 +88,15 @@ downlink is continuous, so a pass loses nothing to that.
 
 ## SatDump outside the node
 
-- Each run writes a log and caches orbital elements under `~/.config/satdump`.
-- SatDump fetches orbital elements from celestrak at launch when its cache is a day old.
-- Turn the fetch off with SatDump's `tle_update_interval` setting, `Never`. Turn the log off
-  with its `log_to_file` setting. [Secure a node](secure-a-node.md) lists both.
+- Each run gets a config home of its own. Its settings turn the log file and automatic product
+  processing off and set `tle_update_interval` to `Never`; your own settings cannot change them.
+- A first run with no TLE cache asks celestrak once even with `Never`, and retries while the
+  network refuses it, so a node without egress waits before its decoder starts.
+- Pre-seed the cache: copy a `satdump_tles.txt` from another SatDump host into
+  `~/.config/satdump/satdump_tles.txt`. The run copies it in and fetches nothing.
 - The row starts SatDump through a launcher. The launcher links the installed plugins into the
   run's directory without the hardware drivers, so SatDump opens no radio on the host.
+- [Secure a node](secure-a-node.md) lists the traffic and the cache.
 
 ## Troubleshooting
 

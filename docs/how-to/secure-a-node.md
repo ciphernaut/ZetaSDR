@@ -112,11 +112,17 @@ traffic of its own; the table names each such destination.
 | A language model | `zeta ask`, and `POST /ask` on `zeta serve` | `--llm-url` |
 | Another node | Its source used as one of yours | `--source-node` |
 | A KiwiSDR | Its receiver used as a source | `--source-kiwi` |
-| Celestrak | A `lrpt_decode` or `apt_decode` job, at SatDump's launch, when its cache is over a day old | SatDump's own `tle_update_interval` setting, `Never` to stop it |
+| Celestrak | A `lrpt_decode` or `apt_decode` job at SatDump's launch: a first run with no TLE cache, even with `tle_update_interval` at `Never`, and then when its cache is over a day old | SatDump's own `tle_update_interval` setting, `Never` to stop it once a cache exists |
 
-SatDump also writes a log under `~/.config/satdump`. Its `log_to_file` setting turns the log
-off. SatDump is the operator's own program: the node starts it as a separate process and never
-links it.
+SatDump's first run with no TLE cache asks celestrak once, even with `tle_update_interval` at
+`Never`, and retries while the network refuses it. A node with no egress spends that time before
+its decoder starts. Pre-seed the cache: copy a `satdump_tles.txt` from another SatDump host into
+`~/.config/satdump/satdump_tles.txt`.
+
+Both rows start SatDump with a config home of the run's own and copy that cache in. Their run
+turns `log_to_file` and automatic product processing off and sets `tle_update_interval` to
+`Never`, so the operator's settings neither write a log nor update the elements. SatDump is the
+operator's own program: the node starts it as a separate process and never links it.
 
 ## Troubleshooting
 
