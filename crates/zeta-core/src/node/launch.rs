@@ -1307,9 +1307,11 @@ impl Inner {
     /// A rider's graph (a record whose kind's row `rides`, not one the operator put) is
     /// first built again by [`crate::ops::rider_graph`] at the input's band and channel
     /// rate now, so it follows a retune that changed both; it fails, `Other` with the
-    /// attach's refusal, when the input's band is now under the row's `min_hz` or the
-    /// row is no longer ready; a record of the attach's (not the operator's graph) that
-    /// reads an `iq` stream but whose row no longer rides fails too. Then each `stream_in` node is pointed at the input's stream
+    /// attach's refusal, when the input's band is now under the row's `min_hz`, the row
+    /// is no longer ready or the input gives no packets now (a packet rider, whose job
+    /// fails `job <id> runs handler <h>, which gives no packets`); a record of the
+    /// attach's (not the operator's graph) that reads an `iq` or `packet` stream but
+    /// whose row no longer rides fails too. Then each `stream_in` node is pointed at the input's stream
     /// of the node's own `kind` (`packet`: [`Inner::packet_stream`]; `iq`:
     /// [`Inner::channel_stream`]; else audio, the record's voice `rec.stream` or the main
     /// stream), and each `packet_capture` node gets its `job`, `center_hz`, `mode`,
@@ -1325,22 +1327,43 @@ impl Inner {
             .filter(|_| !rec.operator_graph)
             .and_then(|k| crate::ops::rider_row(&modes, &k));
         if let Some(m) = rider {
-            // The input's record and its channel stream as one run has them.
-            let (of, stream) = {
+            // The input's record as its run has it.
+            let of = {
                 let jobs = self.jobs.lock().unwrap();
-                let e = jobs
-                    .get(input)
+                jobs.get(input)
                     .filter(|e| e.record.state == JobState::Running && e.cancel.is_some())
-                    .ok_or_else(|| NodeError::InputNotRunning(input.clone()))?;
-                (e.record.clone(), e.channel.clone())
+                    .map(|e| e.record.clone())
+                    .ok_or_else(|| NodeError::InputNotRunning(input.clone()))?
             };
-            rec.graph = crate::ops::rider_graph(m, &modes, &of, stream.as_ref())
-                .map_err(NodeError::Other)?;
-        } else if !rec.operator_graph && reads_iq(&rec.graph) {
+            if crate::ops::rides_packets(m) {
+                crate::ops::packet_rider_check(m, &modes, &of).map_err(NodeError::Other)?;
+                let stream = self.packet_stream(input).map_err(|e| match e {
+                    NodeError::NoPacketStream(_, _) => {
+                        NodeError::Other(crate::ops::no_packets_refusal(&modes, &of))
+                    }
+                    e => e,
+                })?;
+                rec.graph = crate::ops::packet_rider_graph(m, &of, Some(&stream))
+                    .map_err(NodeError::Other)?;
+            } else {
+                let stream = {
+                    let jobs = self.jobs.lock().unwrap();
+                    jobs.get(input)
+                        .filter(|e| e.record.state == JobState::Running && e.cancel.is_some())
+                        .and_then(|e| e.channel.clone())
+                };
+                rec.graph = crate::ops::rider_graph(m, &modes, &of, stream.as_ref())
+                    .map_err(NodeError::Other)?;
+            }
+        } else if !rec.operator_graph && (reads_iq(&rec.graph) || is_packet_rider(&rec.graph)) {
             // A rider whose row no longer rides (its `rides` dropped, its file removed)
             // fails as one whose row was made broken does.
+            let with = match is_packet_rider(&rec.graph) {
+                true => "a job's packets",
+                false => "a demodulator",
+            };
             return Err(NodeError::Other(format!(
-                "{kind} cannot ride on job {}: mode {kind} no longer rides with a demodulator",
+                "{kind} cannot ride on job {}: mode {kind} no longer rides with {with}",
                 input.0,
                 kind = rec.kind
             )));
@@ -1437,6 +1460,15 @@ fn reads_iq(graph: &Graph) -> bool {
     graph.nodes.iter().any(|n| {
         n.kind == STREAM_IN_KIND && n.params.get("kind").and_then(|k| k.as_str()) == Some("iq")
     })
+}
+
+/// Whether `graph` runs a `packet_rider` node (a packet rider's; a `packets` capture's
+/// graph has none).
+fn is_packet_rider(graph: &Graph) -> bool {
+    graph
+        .nodes
+        .iter()
+        .any(|n| n.kind == crate::ops::PACKET_RIDER_KIND)
 }
 
 /// Point the `stream_in` node `n` of an attached job's graph at `stream` of `input`.

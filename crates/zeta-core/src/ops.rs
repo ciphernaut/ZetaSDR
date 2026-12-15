@@ -22,8 +22,8 @@ use crate::lease::{Decision, LeaseError};
 use crate::modes::policy::{HandlerPolicy, Passed};
 use crate::modes::{
     Access, Band as ModeBand, Content, DEMOD_KINDS, Decoder, DecoderKind, Demod, Family,
-    LoadedMode, ModeId, ModeRegistry, ModeRow, ModeState, ProgramOption, Rides, Role, Subject,
-    is_mode_id, template,
+    LoadedMode, ModeId, ModeRegistry, ModeRow, ModeState, ProgramOption, RideStream, Rides, Role,
+    Subject, is_mode_id, template,
 };
 use crate::node::{AfterGate, Node, NodeError, StartHandler};
 use crate::port::{GainInfo, Input, InputInfo, Port, PortError, PortStats, Tuning, WorkerInfo};
@@ -2026,6 +2026,10 @@ fn nullable_sound(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
 
 /// The language a `job_attach` passing `null` transcribes.
 pub const ATTACH_LANGUAGE_DEFAULT: &str = "en";
+
+/// The stage kind of a row that rides a job's packets: `zeta-ext`'s `packet_rider`, whose
+/// one input is the parent's packet stream and whose one output is the row's events.
+pub const PACKET_RIDER_KIND: &str = "packet_rider";
 
 /// Whether `code` is a BCP-47 tag as `job_attach` takes it:
 /// `^[a-z]{2,3}(-[A-Za-z0-9]{2,8})*$`.
@@ -7188,6 +7192,18 @@ pub(crate) async fn apply(node: &Node, op: Op, transport: &str) -> Result<OpResu
             // a policy for a mode with one voice and a speech level for one with no
             // vocoder speech.
             let row = kind.mode_row(&modes)?;
+            // A row that rides a job's packets has no parent to start it on.
+            if let Some(row) = row
+                && row
+                    .rides
+                    .as_ref()
+                    .is_some_and(|r| r.stream == RideStream::Packet)
+            {
+                return Err(other(format!(
+                    "{} rides a job's packets: use job_attach",
+                    kind.name()
+                )));
+            }
             check_audio_policy(&kind, row, audio_policy)?;
             check_speech_level(&kind, row, speech_level)?;
             let tuning = Tuning {
@@ -8065,10 +8081,14 @@ async fn job_attach(
     stream: Option<String>,
 ) -> Result<OpResult, OpError> {
     if !kind.attachable() {
-        if rider_row(&node.modes(), &kind).is_some() {
+        if let Some(m) = rider_row(&node.modes(), &kind) {
             if stream.is_some() {
+                let what = match ride_stream(m) {
+                    RideStream::Packet => "packet stream",
+                    _ => "channel IQ",
+                };
                 return Err(other(format!(
-                    "{} reads the job's channel IQ: pass stream null",
+                    "{} reads the job's {what}: pass stream null",
                     kind.name()
                 )));
             }
@@ -10254,27 +10274,135 @@ fn root_channel_node(graph: &Graph) -> Option<&GraphNode> {
     graph.nodes.iter().find(|n| n.id == e.from)
 }
 
-/// Why the rider row `m` cannot ride on the job `input` now, `<rider> cannot ride on job
-/// <id>: <why>`: the row is not ready (`mode <rider> is <state>: <reason>`), the job's
-/// kind is not a demodulator its `rides.with` names (`it rides with <kinds>, and the job
-/// runs <kind>`, a variant row of a named built-in included), or the job's band is under
-/// the row's `min_hz` (`it needs a band of at least <min> Hz, and the job's is <bw>
-/// Hz`), its graph has no root channel node (`its graph has no root channel node`) or
-/// that node no output rate (`its root channel node gives no out_rate_hz`). Else the
-/// output rate of the job's root channel, which the rider's graph is expanded at.
-fn rider_check(m: &LoadedMode, modes: &ModeRegistry, input: &JobRecord) -> Result<u64, String> {
+/// The stream a riding row reads (`rides.stream`); `iq` for a row that does not ride.
+pub(crate) fn ride_stream(m: &LoadedMode) -> RideStream {
+    m.row
+        .rides
+        .as_ref()
+        .map(|r| r.stream)
+        .unwrap_or(RideStream::Iq)
+}
+
+/// Whether `m`'s row rides a job's packets rather than its channel IQ.
+pub(crate) fn rides_packets(m: &LoadedMode) -> bool {
+    ride_stream(m) == RideStream::Packet
+}
+
+/// Why the rider row `m` cannot ride on the job `input` now, as every ride refuses it:
+/// the row is not ready (`mode <rider> is <state>: <reason>`).
+fn rider_ready(m: &LoadedMode, input: &JobRecord) -> Result<(), String> {
     let name = &m.row.id.0;
-    let refuse = |why: String| format!("{name} cannot ride on job {}: {why}", input.id.0);
     if m.state != ModeState::Ready {
         let state = match m.state {
             ModeState::Broken => "broken",
             _ => "unavailable",
         };
-        return Err(refuse(format!(
-            "mode {name} is {state}: {}",
+        return Err(format!(
+            "{name} cannot ride on job {}: mode {name} is {state}: {}",
+            input.id.0,
             m.reason.as_deref().unwrap_or_default()
+        ));
+    }
+    Ok(())
+}
+
+/// Why the packet rider row `m` cannot ride on the job `input` now, `<rider> cannot ride
+/// on job <id>: <why>`: [`rider_ready`]'s refusal, the job's kind is not one its
+/// `rides.with` names (`it rides with <modes>, and the job runs <kind>`), or the job's
+/// row is restricted, refused as a `packets` capture is ([`capture_row`], whose sentence
+/// stands as it is). The job's handler giving packets is the job's packet stream, which
+/// only the node knows ([`no_packets_refusal`]).
+pub(crate) fn packet_rider_check(
+    m: &LoadedMode,
+    modes: &ModeRegistry,
+    input: &JobRecord,
+) -> Result<(), String> {
+    let name = &m.row.id.0;
+    let refuse = |why: String| format!("{name} cannot ride on job {}: {why}", input.id.0);
+    rider_ready(m, input)?;
+    let with = m
+        .row
+        .rides
+        .as_ref()
+        .map(|r| r.with.as_slice())
+        .unwrap_or_default();
+    if !with.contains(&input.kind) {
+        return Err(refuse(format!(
+            "it rides with {}, and the job runs {}",
+            with.join(", "),
+            input.kind
         )));
     }
+    capture_row(&input.kind, modes).map(|_| ())
+}
+
+/// The graph of the packet rider row `m` reading the packets `stream` of the job
+/// `input`: `stream_in {"job", "kind": "packet", "stream"} -> packet_rider {"parser"}`,
+/// joined by a `packet` edge, the row's `packets` decoder naming the parser. Refused with
+/// no `stream` (the job gives no packets now) as `it has no packet stream now`. The
+/// attach builds it, and so does each launch of the rider after its input's retune or a
+/// handler change (`point_attached`), on the input's packet stream then.
+pub(crate) fn packet_rider_graph(
+    m: &LoadedMode,
+    input: &JobRecord,
+    stream: Option<&StreamId>,
+) -> Result<Graph, String> {
+    let name = &m.row.id.0;
+    let refuse = |why: String| format!("{name} cannot ride on job {}: {why}", input.id.0);
+    let parser = match &m.row.decoder {
+        Some(Decoder::Packets(b)) => b.parser.clone(),
+        _ => return Err(refuse("its decoder is not a packets parser".into())),
+    };
+    let stream = stream.ok_or_else(|| refuse("it has no packet stream now".into()))?;
+    let input_node = GraphNode {
+        id: NodeId::new(),
+        kind: crate::stream_in::STREAM_IN_KIND.into(),
+        params: serde_json::json!({
+            "job": input.id.0,
+            "kind": StreamKind::Packet,
+            "stream": stream.0,
+        }),
+    };
+    let rider_node = GraphNode {
+        id: NodeId::new(),
+        kind: crate::ops::PACKET_RIDER_KIND.into(),
+        params: serde_json::json!({ "parser": parser }),
+    };
+    Ok(Graph {
+        id: GraphId::new(),
+        edges: vec![Edge {
+            from: input_node.id.clone(),
+            to: rider_node.id.clone(),
+            kind: StreamKind::Packet,
+        }],
+        nodes: vec![input_node, rider_node],
+    })
+}
+
+/// The refusal of a rider whose parent job's handler gives no packets: `job <id> runs
+/// handler <h>, which gives no packets`, naming the handler the job runs now (its
+/// record's, else its row's own).
+pub(crate) fn no_packets_refusal(modes: &ModeRegistry, input: &JobRecord) -> String {
+    let row = JobKind::from_name(&input.kind).and_then(|k| k.mode_row(modes).ok().flatten());
+    let handler = capture_handler(input.handler.as_deref(), row).unwrap_or_default();
+    format!(
+        "job {} runs handler {handler}, which gives no packets",
+        input.id.0
+    )
+}
+
+/// Why the rider row `m` cannot ride on the job `input`'s channel now, `<rider> cannot
+/// ride on job <id>: <why>`: [`rider_ready`]'s refusal, the job's kind is not a
+/// demodulator its `rides.with` names (`it rides with <kinds>, and the job runs <kind>`,
+/// a variant row of a named built-in included), or the job's band is under the row's
+/// `min_hz` (`it needs a band of at least <min> Hz, and the job's is <bw> Hz`), its
+/// graph has no root channel node (`its graph has no root channel node`) or that node no
+/// output rate (`its root channel node gives no out_rate_hz`). Else the output rate of
+/// the job's root channel, which the rider's graph is expanded at.
+fn rider_check(m: &LoadedMode, modes: &ModeRegistry, input: &JobRecord) -> Result<u64, String> {
+    let name = &m.row.id.0;
+    let refuse = |why: String| format!("{name} cannot ride on job {}: {why}", input.id.0);
+    rider_ready(m, input)?;
     let with = m
         .row
         .rides
@@ -10306,8 +10434,9 @@ fn rider_check(m: &LoadedMode, modes: &ModeRegistry, input: &JobRecord) -> Resul
         .ok_or_else(|| refuse("its root channel node gives no out_rate_hz".into()))
 }
 
-/// The graph of the rider row `m` riding on the job `input` and reading its channel
-/// `stream`: the row's own in-process graph (its own handler; a handler file's program
+/// The graph of the rider row `m` riding on the job `input`'s channel IQ (a row whose
+/// `rides.stream` is `iq`; [`packet_rider_graph`] is the packet one) reading `stream`:
+/// the row's own in-process graph (its own handler; a handler file's program
 /// never rides) at the job's band and its channel's output rate, its root `channel`
 /// node replaced, under the same id, by `stream_in {"job", "kind": "iq", "stream"}`. So
 /// the rider reads the IQ the demodulator's channel already cuts, and no second channel
@@ -10358,17 +10487,22 @@ pub(crate) fn rider_graph(
 }
 
 /// `job_attach` of a rider: the row of `rider` (one that `rides`, [`rider_row`]) attached
-/// to the running demodulator `job`, reading the stream that leaves its root `channel`
-/// node ([`rider_graph`]). Its record: kind the row's id, `input` the job, its handler
-/// the row's own. It holds no lease and never stops, retunes or replaces its input: it
-/// follows it (relaunched under its id on the new channel after a retune or a capture
-/// change, `stopped` with its stop) as any attached job does. Refused, nothing started:
-/// an unknown job, [`rider_check`]'s refusals, a job a running job of the row already
-/// rides (`<rider> cannot ride on job <id>: <rider> job <other> already rides on it`),
-/// a job not running and one whose channel is between runs ([`rider_graph`]). The attach gate is held from the
-/// checks to the launch, so two attaches of one row to one job at once make one rider.
-/// The page's start of a choice, a `choose` with `start` and a watch call this for each
-/// of a `ChoiceJob`'s `attach` rows (plan 49.3).
+/// to the running job `job`. A row riding channel IQ (`rides.stream: iq`) reads the
+/// stream that leaves the job's root `channel` node ([`rider_graph`]); a row riding
+/// packets (`stream: packet`) reads the job's packet stream ([`packet_rider_graph`]), and
+/// is refused when the handler the job runs gives no packets
+/// ([`no_packets_refusal`]) or the job's row is restricted. Its record: kind the row's
+/// id, `input` the job, its handler the row's own. It holds no lease and never stops,
+/// retunes or replaces its input: it follows it (relaunched under its id on the new
+/// stream after a retune or a capture change, `stopped` with its stop) as any attached
+/// job does. Refused, nothing started: an unknown job, [`rider_check`]'s or
+/// [`packet_rider_check`]'s refusals, a job a running job of the row already rides
+/// (`<rider> cannot ride on job <id>: <rider> job <other> already rides on it`), a job
+/// not running and one whose stream is between runs ([`rider_graph`],
+/// [`packet_rider_graph`]). The attach gate is held from the checks to the launch, so two
+/// attaches of one row to one job at once make one rider. The page's start of a choice, a
+/// `choose` with `start` and a watch call this for each of a `ChoiceJob`'s `attach` rows
+/// (plan 49.3).
 pub(crate) async fn rider_attach(
     node: &Node,
     rider: &JobKind,
@@ -10382,7 +10516,13 @@ pub(crate) async fn rider_attach(
     let Some(m) = rider_row(&modes, rider) else {
         return Err(other(format!("{} is not attachable", rider.name())));
     };
-    rider_check(m, &modes, &input).map_err(other)?;
+    let packets = rides_packets(m);
+    match packets {
+        true => packet_rider_check(m, &modes, &input).map_err(other)?,
+        false => {
+            rider_check(m, &modes, &input).map_err(other)?;
+        }
+    }
     if let Some(by) = attached_to(node, job, rider) {
         let name = rider.name();
         return Err(other(format!(
@@ -10390,12 +10530,25 @@ pub(crate) async fn rider_attach(
             job.0, by.0
         )));
     }
-    let stream = match node.job_channel_stream(job) {
-        Ok(s) => Some(s),
-        Err(NodeError::NoChannelStream(_)) => None,
-        Err(e) => return Err(node_error(node, e)),
+    let stream = match packets {
+        true => match node.job_packet_stream(job) {
+            Ok(s) => Some(s),
+            Err(NodeError::NoPacketStream(_, _)) => {
+                return Err(other(no_packets_refusal(&modes, &input)));
+            }
+            Err(e) => return Err(node_error(node, e)),
+        },
+        false => match node.job_channel_stream(job) {
+            Ok(s) => Some(s),
+            Err(NodeError::NoChannelStream(_)) => None,
+            Err(e) => return Err(node_error(node, e)),
+        },
     };
-    let graph = rider_graph(m, &modes, &input, stream.as_ref()).map_err(other)?;
+    let graph = match packets {
+        true => packet_rider_graph(m, &input, stream.as_ref()),
+        false => rider_graph(m, &modes, &input, stream.as_ref()),
+    }
+    .map_err(other)?;
     let handler = crate::modes::handler_file::own_handler_id(&m.row);
     node.job_attach_handled(rider.name(), job, None, Some(handler), graph)
         .await

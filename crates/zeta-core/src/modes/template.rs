@@ -126,6 +126,9 @@ pub fn expand(
         }
         Decoder::Program(block) => program_graph(row, block, None, tuning, out_rate_hz, sideband),
         Decoder::Frame(block) => Ok(frame_graph(block, tuning, out_rate_hz)),
+        Decoder::Packets(_) => Err(OpError::Other {
+            message: format!("{} rides a job's packets: use job_attach", row.id.0),
+        }),
         Decoder::Builtin(b) => Err(OpError::Other {
             message: format!(
                 "mode {}: a builtin row ({}) is not expanded as a template",
@@ -218,6 +221,7 @@ pub fn outputs(row: &ModeRow, stages: &StageRegistry) -> Vec<StreamKind> {
         None => return Vec::new(),
         Some(Decoder::Graph { nodes, edges, .. }) => (nodes, edges),
         Some(Decoder::Frame(_)) => return vec![StreamKind::Event, StreamKind::Packet],
+        Some(Decoder::Packets(_)) => return vec![StreamKind::Event],
         Some(Decoder::Program(p)) => return p.outputs(),
         Some(Decoder::Builtin(_)) => {
             return if row.protocol == "squelch" {
@@ -278,7 +282,10 @@ fn names_placeholder(row: &ModeRow, placeholder: &str) -> bool {
     }
     match &row.decoder {
         Some(Decoder::Graph { nodes, .. }) => nodes.iter().any(|n| names(&n.params, placeholder)),
-        Some(Decoder::Program(_) | Decoder::Frame(_) | Decoder::Builtin(_)) | None => false,
+        Some(
+            Decoder::Program(_) | Decoder::Frame(_) | Decoder::Builtin(_) | Decoder::Packets(_),
+        )
+        | None => false,
     }
 }
 
@@ -435,7 +442,7 @@ pub fn check_band(
     let checked = match (block, &row.decoder) {
         (Some(b), _) | (None, Some(Decoder::Program(b))) => b.input.stream == InputStream::Iq,
         (None, Some(Decoder::Frame(_))) => true,
-        (None, Some(Decoder::Graph { .. } | Decoder::Builtin(_))) => false,
+        (None, Some(Decoder::Graph { .. } | Decoder::Builtin(_) | Decoder::Packets(_))) => false,
         (None, None) => return Err(no_decoder(row)),
     };
     if !checked {

@@ -1717,9 +1717,9 @@ pub enum JobCmd {
     /// Attach a processing chain to a running job's output instead of the radio (needs
     /// that job running in the same node: use it against `zeta serve` with --node)
     Attach {
-        /// Attached job kind: `transcribe`, `packets`, or a row that rides with the job's
-        /// demodulator (`modes list`'s `rides`: `rds_decode` on a `wfm_demod`); the node
-        /// refuses a kind that does not attach to the job
+        /// Attached job kind: `transcribe`, `packets`, or a row that rides the job
+        /// (`modes list`'s `rides`: `rds_decode` on a `wfm_demod`, a `packets` row on the
+        /// decoder whose packets it reads); the node refuses a kind that does not attach
         #[arg(long, value_name = "KIND", value_parser = parse_job_kind)]
         kind: JobKind,
         /// The running job to attach to (an id from `job list`)

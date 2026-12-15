@@ -2378,3 +2378,215 @@ async fn a_rider_is_refused_unready_twice_with_a_stream_or_without_a_channel() {
     assert_eq!(r, Err(other(&want)));
     assert!(attached_to(&node, &bare).is_empty());
 }
+
+// ---- Plan 56, task 30: a row that rides a job's packets ----
+
+/// A node on [`h::Radio`] whose `adsb_decode` row's own handler gives no packets and
+/// whose `alt` handler does, its modes directory holding [`h::ECHO_ROW`].
+async fn packet_rider_node(dir: &Path) -> Node {
+    let ports: Vec<Arc<dyn Port>> = vec![h::Radio::new()];
+    let cfg = h::cfg(dir, true);
+    h::write_echo_row(dir);
+    Node::open(cfg, h::stages(Some(ALT)), ports).await.unwrap()
+}
+
+/// [`packet_rider_node`] whose `adsb_decode` row is `access: restricted`.
+async fn restricted_packet_node(dir: &Path) -> Node {
+    let ports: Vec<Arc<dyn Port>> = vec![h::Radio::new()];
+    let cfg = h::cfg(dir, true);
+    let file = dir.join("modes").join(format!("{}.json", h::MODE));
+    let mut row: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    row["access"] = "restricted".into();
+    std::fs::write(&file, row.to_string()).unwrap();
+    h::write_echo_row(dir);
+    Node::open(cfg, h::stages(Some(ALT)), ports).await.unwrap()
+}
+
+/// The jobs attached to `input` that run now.
+fn attached_running(node: &Node, input: &JobId) -> Vec<JobId> {
+    node.job_list()
+        .into_iter()
+        .filter(|r| r.input.as_ref() == Some(input) && r.state == JobState::Running)
+        .map(|r| r.id)
+        .collect()
+}
+
+/// A packet rider on a parent running the handler that gives packets reads its packet
+/// stream and publishes each packet as the row's event.
+#[tokio::test]
+async fn a_packet_rider_on_a_parent_that_gives_packets_gets_events() {
+    let dir = tempfile::tempdir().unwrap();
+    let node = packet_rider_node(dir.path()).await;
+    let parent = h::start(&node, Some(ALT), &[]).await;
+    let rider = attach_rider(&node, h::ECHO_ROW, &parent).await;
+    let rec = record(&node, &rider);
+    assert_eq!(rec.kind, h::ECHO_ROW);
+    assert_eq!(rec.input, Some(parent.clone()));
+    assert_eq!(rec.handler.as_deref(), Some("builtin"));
+    assert_eq!(rec.tuning, record(&node, &parent).tuning);
+    let kinds: Vec<&str> = rec.graph.nodes.iter().map(|n| n.kind.as_str()).collect();
+    assert_eq!(kinds, ["stream_in", "packet_rider"]);
+    assert_eq!(rec.graph.nodes[0].params["kind"], "packet");
+    assert_eq!(
+        rec.graph.edges.iter().map(|e| e.kind).collect::<Vec<_>>(),
+        [StreamKind::Packet]
+    );
+    assert_eq!(
+        node.job_packet_stream(&parent).unwrap(),
+        reads(&node, &rider)
+    );
+    let ev = event(&node, &rider, "echo", 5000)
+        .await
+        .expect("an echo event");
+    assert_eq!(ev["link_type"], 147, "{ev}");
+    assert_eq!(ev["length_bytes"], 4, "{ev}");
+    assert_eq!(ev["handler"], "builtin");
+    assert_eq!(ev["summary"], "147 4 B");
+}
+
+/// A parent of a listed mode running the handler that gives no packets is refused,
+/// naming the handler; nothing is attached.
+#[tokio::test]
+async fn a_packet_rider_on_a_handler_that_gives_no_packets_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let node = packet_rider_node(dir.path()).await;
+    let own = h::start(&node, None, &[]).await;
+    assert_eq!(record(&node, &own).handler.as_deref(), Some(OWN));
+    let jobs = node.job_list().len();
+    assert_eq!(
+        attach_kind_as(&node, h::ECHO_ROW, &own, None).await,
+        Err(other(&format!(
+            "job {} runs handler {OWN}, which gives no packets",
+            own.0
+        )))
+    );
+    assert_eq!(node.job_list().len(), jobs, "nothing recorded");
+}
+
+/// A parent of another mode is refused, naming both; nothing is attached.
+#[tokio::test]
+async fn a_packet_rider_is_refused_on_a_job_of_another_mode() {
+    let dir = tempfile::tempdir().unwrap();
+    let node = packet_rider_node(dir.path()).await;
+    let parent = match node
+        .apply(h::start_kind_op(
+            JobKind::AprsDecode,
+            1_090_000_000,
+            12_500,
+            None,
+            &[],
+        ))
+        .await
+    {
+        Ok(OpResult::Job(id)) => id,
+        r => panic!("aprs_decode start: {r:?}"),
+    };
+    let want = format!(
+        "{} cannot ride on job {}: it rides with adsb_decode, and the job runs aprs_decode",
+        h::ECHO_ROW,
+        parent.0
+    );
+    assert_eq!(
+        attach_kind_as(&node, h::ECHO_ROW, &parent, None).await,
+        Err(other(&want))
+    );
+    assert!(attached_to(&node, &parent).is_empty());
+}
+
+/// A packet rider on a restricted parent is refused as a `packets` capture is.
+#[tokio::test]
+async fn a_packet_rider_on_a_restricted_parent_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let node = restricted_packet_node(dir.path()).await;
+    let parent = h::start(&node, Some(ALT), &[]).await;
+    assert_eq!(
+        attach_kind_as(&node, h::ECHO_ROW, &parent, None).await,
+        Err(other(
+            "packets: adsb_decode is restricted: its capture waits on access control"
+        ))
+    );
+    assert!(attached_to(&node, &parent).is_empty());
+}
+
+/// Two attaches of one row to one job at once make one rider and refuse the other.
+#[tokio::test(flavor = "multi_thread")]
+async fn concurrent_packet_rider_attaches_to_one_job_make_one_rider() {
+    let dir = tempfile::tempdir().unwrap();
+    let node = packet_rider_node(dir.path()).await;
+    let parent = h::start(&node, Some(ALT), &[]).await;
+    for n in 0..50 {
+        let (a, b) = tokio::join!(
+            attach_kind_as(&node, h::ECHO_ROW, &parent, None),
+            attach_kind_as(&node, h::ECHO_ROW, &parent, None)
+        );
+        let ok = match (a, b) {
+            (Ok(OpResult::Job(id)), Err(_)) | (Err(_), Ok(OpResult::Job(id))) => id,
+            (a, b) => panic!("round {n}: expected one rider and one refusal: {a:?} {b:?}"),
+        };
+        assert_eq!(
+            attached_running(&node, &parent),
+            vec![ok.clone()],
+            "round {n}"
+        );
+        node.apply(Op::JobStop { job: ok.clone() }).await.unwrap();
+        assert_eq!(
+            wait_not_running(&node, &ok, 3000).await,
+            JobState::Stopped,
+            "round {n}"
+        );
+    }
+}
+
+/// A stop of the parent stops its packet rider.
+#[tokio::test]
+async fn a_stopped_parent_stops_its_packet_rider() {
+    let dir = tempfile::tempdir().unwrap();
+    let node = packet_rider_node(dir.path()).await;
+    let parent = h::start(&node, Some(ALT), &[]).await;
+    let rider = attach_rider(&node, h::ECHO_ROW, &parent).await;
+    assert!(event(&node, &rider, "echo", 5000).await.is_some());
+    node.job_stop(&parent).await.unwrap();
+    assert_eq!(
+        wait_not_running(&node, &rider, 5000).await,
+        JobState::Stopped
+    );
+}
+
+/// A `job_start` of a packet rider is refused, naming `job_attach`.
+#[tokio::test]
+async fn job_start_of_a_packet_rider_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let node = packet_rider_node(dir.path()).await;
+    let r = node
+        .apply(h::start_kind_op(
+            JobKind::Mode(zeta_core::modes::ModeId(h::ECHO_ROW.into())),
+            1_090_000_000,
+            2_400_000,
+            None,
+            &[],
+        ))
+        .await;
+    assert_eq!(
+        r,
+        Err(other(&format!(
+            "{} rides a job's packets: use job_attach",
+            h::ECHO_ROW
+        )))
+    );
+    assert!(node.job_list().is_empty());
+}
+
+/// A packet rider and a `packets` capture of one parent run together.
+#[tokio::test]
+async fn a_packet_rider_and_a_capture_of_one_parent_run_together() {
+    let dir = tempfile::tempdir().unwrap();
+    let node = packet_rider_node(dir.path()).await;
+    let parent = h::start(&node, Some(ALT), &[]).await;
+    let capture = attach_packets_ok(&node, &parent).await;
+    let rider = attach_rider(&node, h::ECHO_ROW, &parent).await;
+    assert!(event(&node, &rider, "echo", 5000).await.is_some());
+    assert_eq!(record(&node, &rider).state, JobState::Running);
+    assert_eq!(record(&node, &capture).state, JobState::Running);
+    assert_eq!(attached_to(&node, &parent), vec![capture, rider]);
+}

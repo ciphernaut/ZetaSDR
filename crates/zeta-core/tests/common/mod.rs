@@ -685,8 +685,8 @@ pub mod handlers {
         }
     }
 
-    /// A stage registry with the real `packet_capture`, `stream_in` and DSP stages and
-    /// [`External`] (packets for `packets_for`'s jobs).
+    /// A stage registry with the real `packet_capture`, `stream_in` and DSP stages,
+    /// [`External`] (packets for `packets_for`'s jobs) and `zeta-ext`'s `packet_rider`.
     pub fn stages(packets_for: Option<&'static str>) -> StageRegistry {
         let mut r = StageRegistry::new();
         zeta_dsp::register_all(&mut r);
@@ -694,8 +694,49 @@ pub mod handlers {
         r.register(Arc::new(
             zeta_core::packet_capture::PacketCaptureStage::new(),
         ));
+        r.register(Arc::new(zeta_ext::packet_riders::PacketRiderStage::new()));
         r.register(External::new(packets_for));
         r
+    }
+
+    /// The row riding `adsb_decode`'s packets ([`write_echo_row`]).
+    pub const ECHO_ROW: &str = "echo_ride";
+
+    /// `<dir>/modes/echo_ride.json`: a row that rides a job's packets with the `echo`
+    /// parser (`test-fake`), each packet one event of its link type and length; and the
+    /// modes directory.
+    pub fn write_echo_row(dir: &Path) -> PathBuf {
+        let row = serde_json::json!({
+            "id": ECHO_ROW,
+            "name": "Echo packets",
+            "family": "general",
+            "band": {"bandwidth_hz": 2_400_000, "centers_hz": []},
+            "modulation": [],
+            "label": "ECHO",
+            "protocol": "echo",
+            "decoder": {"kind": "packets", "parser": "echo"},
+            "event": {
+                "schema": {
+                    "type": "object",
+                    "properties": {
+                        "protocol": {"type": "string"},
+                        "link_type": {"type": "integer"},
+                        "length_bytes": {"type": "integer"}
+                    }
+                },
+                "summary": "{link_type} {length_bytes} B"
+            },
+            "identify": {
+                "proof": "event", "min_events": 1, "dwell_ms": 1000, "min_span_ms": 1000
+            },
+            "catalogue": [],
+            "rides": {"with": [MODE], "stream": "packet"},
+            "test": serde_json::Value::Null
+        });
+        let modes = dir.join("modes");
+        std::fs::create_dir_all(&modes).unwrap();
+        std::fs::write(modes.join(format!("{ECHO_ROW}.json")), row.to_string()).unwrap();
+        modes
     }
 
     /// A radio that tunes to exactly the band asked for, 20 MHz wide at most, counting

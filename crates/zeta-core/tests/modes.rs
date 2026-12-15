@@ -6,7 +6,7 @@ use std::path::Path;
 use zeta_core::graph::NodeId;
 use zeta_core::modes::{
     Access, Container, Decoder, DecoderKind, Family, Identity, InputStream, ModeId, ModeRegistry,
-    ModeState, ModeStateChange, ModesReloaded, ProgramOption, Role, SERVED_BY_HANDLERS,
+    ModeState, ModeStateChange, ModesReloaded, ProgramOption, RideStream, Role, SERVED_BY_HANDLERS,
     SubjectWaterfall, parse, policy::HandlerPolicy, template, validate,
 };
 use zeta_core::node::{Node, NodeConfig};
@@ -4242,6 +4242,66 @@ fn rides_audio_is_refused_until_built() {
         ride_broken(&reg, "audio_rider"),
         "rides.stream: audio is not built yet"
     );
+}
+
+// ---- Plan 56, task 30: a row that rides a job's packets ----
+
+/// A row riding `adsb_decode`'s packets, as JSON: the embedded `rds_decode` row with a
+/// `packets` decoder, `id` and `edit` applied.
+fn packet_rider_row(id: &str, edit: impl FnOnce(&mut serde_json::Value)) -> String {
+    let mut v: serde_json::Value =
+        serde_json::from_str(include_str!("../../../modes/rds_decode.json")).unwrap();
+    v["id"] = id.into();
+    v["decoder"] = serde_json::json!({"kind": "packets", "parser": "echo"});
+    v["rides"] = serde_json::json!({"with": ["adsb_decode"], "stream": "packet"});
+    v["test"] = serde_json::Value::Null;
+    v["catalogue"] = serde_json::json!([]);
+    v.as_object_mut().unwrap().remove("subject");
+    edit(&mut v);
+    v.to_string()
+}
+
+#[test]
+fn a_packet_rider_parses() {
+    let row = parse(&packet_rider_row("echo_ride", |_| {})).unwrap();
+    assert_eq!(row.decoder_kind(), Some(DecoderKind::Packets));
+    let rides = row.rides.as_ref().expect("rides");
+    assert_eq!(rides.with, vec!["adsb_decode".to_string()]);
+    assert_eq!(rides.stream, RideStream::Packet);
+    validate(&row, &stages()).unwrap();
+}
+
+#[test]
+fn a_packet_riders_with_names_modes_that_exist() {
+    let (_d, reg) = ride_load(&[(
+        "echo_ride.json",
+        packet_rider_row("echo_ride", |v| {
+            v["rides"]["with"] = serde_json::json!(["adsb_decode", "no_such_mode"]);
+        }),
+    )]);
+    let r = ride_broken(&reg, "echo_ride");
+    assert!(
+        r.starts_with("rides.with:") && r.contains("no_such_mode"),
+        "{r}"
+    );
+}
+
+#[test]
+fn a_packets_decoder_needs_the_packet_stream_and_the_reverse() {
+    let (_d, reg) = ride_load(&[
+        (
+            "packets_iq.json",
+            packet_rider_row("packets_iq", |v| v["rides"]["stream"] = "iq".into()),
+        ),
+        (
+            "iq_packets.json",
+            rds_row("iq_packets", |v| v["rides"]["stream"] = "packet".into()),
+        ),
+    ]);
+    let r = ride_broken(&reg, "packets_iq");
+    assert!(r.starts_with("decoder:") && r.contains("packet"), "{r}");
+    let r = ride_broken(&reg, "iq_packets");
+    assert!(r.starts_with("rides:") && r.contains("packets"), "{r}");
 }
 
 #[tokio::test]
