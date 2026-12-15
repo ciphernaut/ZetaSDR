@@ -88,12 +88,36 @@ mod tests {
         let e = read(b"\x89PNG\r\n\x1a\n").unwrap_err();
         assert!(e.contains("not a pcap or pcapng file"), "{e}");
         assert!(e.contains("magic"), "{e}");
-        // Two interface blocks: one file may hold one interface only.
+    }
+
+    #[test]
+    fn a_second_section_header_is_refused() {
         let mut f = Vec::new();
         pcapng::header(&mut f, LinkType::from_number(105));
         pcapng::header(&mut f, LinkType::from_number(105));
         let e = read(&f).unwrap_err();
         assert!(e.starts_with("pcapng: "), "{e}");
         assert!(e.contains("one section"), "{e}");
+    }
+
+    /// One section header, two interface blocks (a 24-byte little-endian IDB, its two
+    /// lengths included): one file may hold one interface only.
+    #[test]
+    fn a_second_interface_block_in_one_section_is_refused() {
+        let mut f = Vec::new();
+        pcapng::header(&mut f, LinkType::from_number(105));
+        let mut idb = Vec::new();
+        idb.extend_from_slice(&1u32.to_le_bytes());
+        idb.extend_from_slice(&24u32.to_le_bytes());
+        idb.extend_from_slice(&105u16.to_le_bytes());
+        idb.extend_from_slice(&0u16.to_le_bytes());
+        idb.extend_from_slice(&0u32.to_le_bytes());
+        idb.extend_from_slice(&[0, 0, 0, 0]);
+        idb.extend_from_slice(&24u32.to_le_bytes());
+        f.extend_from_slice(&idb);
+        let e = read(&f).unwrap_err();
+        assert!(e.starts_with("pcapng: "), "{e}");
+        assert!(e.contains("one interface"), "{e}");
+        assert!(!e.contains("one section"), "{e}");
     }
 }
