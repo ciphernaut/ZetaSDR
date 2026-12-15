@@ -592,8 +592,9 @@ pub async fn run_row(
             p.options,
         );
         // The last guard: an option token the run's `options` left unresolved would
-        // reach the program's stdin as the token itself.
-        if let Some(t) = unresolved_opt(&body) {
+        // reach the program's stdin as the token itself. The row's own body is
+        // scanned, before it is filled: a `$$` is a literal `$`, never a token.
+        if let Some(t) = unresolved_opt(&f.body, p.options) {
             return Err(fail(format!("unresolved option token {t}")));
         }
         write_private_file(path, &body)
@@ -608,9 +609,10 @@ pub async fn run_row(
         p.options,
     );
     // The last guard: an option token the run's `options` left unresolved would
-    // reach the program as the token itself.
-    for a in &args {
-        if let Some(t) = unresolved_opt(a) {
+    // reach the program as the token itself. The row's own argument is scanned,
+    // after it is filled: a `$$` is a literal `$`, never a token.
+    for a in &block.args {
+        if let Some(t) = unresolved_opt(a, p.options) {
             return Err(fail(format!("unresolved option token {t}")));
         }
     }
@@ -1546,17 +1548,24 @@ fn substitute(
         .collect()
 }
 
-/// The `$opt.<name>` token a filled string (an argument, a file body) still holds when
-/// the run's `options` left it unresolved — the last guard before the program runs,
-/// which fails rather than hand it the token itself. An option's value takes letters,
-/// digits and `_.+-` only, so what the filler left is one.
-fn unresolved_opt(s: &str) -> Option<String> {
-    let i = s.find("$opt.")?;
-    let name: String = s[i + "$opt.".len()..]
-        .chars()
-        .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '+' | '-'))
-        .collect();
-    Some(format!("$opt.{name}"))
+/// The `$opt.<name>` token the run's `options` left unresolved in `text` — the last
+/// guard before the program runs, which fails rather than hand it the token itself.
+/// The row's own text is scanned, not its filled form: a `$$` stands for a literal `$`
+/// the row asks for (`$$opt.x` is never an option token), and a filled value is
+/// written out and never scanned again.
+fn unresolved_opt(
+    text: &str,
+    options: &std::collections::BTreeMap<String, serde_json::Value>,
+) -> Option<String> {
+    program_pieces(text)
+        .into_iter()
+        .find_map(|piece| match piece {
+            Piece::Token(t) => t
+                .strip_prefix("$opt.")
+                .filter(|name| !options.contains_key(*name))
+                .map(|_| t.to_string()),
+            _ => None,
+        })
 }
 
 /// `text` with its placeholders filled, in one pass over its pieces (see
@@ -3816,17 +3825,28 @@ mod tests {
     }
 
     /// The `$opt.<name>` token the run's `options` left unresolved: the token itself,
-    /// named whole, wherever it stands in the filled string (`run_row` fails on it,
-    /// the last guard before the program runs).
+    /// named whole, wherever it stands in the row's own text (`run_row` fails on it,
+    /// the last guard before the program runs). A `$$` stands for a literal `$`, and
+    /// an option the run does resolve is not unresolved.
     #[test]
     fn an_unresolved_option_token_is_named_whole() {
-        assert_eq!(unresolved_opt("--gain high"), None);
-        assert_eq!(unresolved_opt("no options here"), None);
-        assert_eq!(unresolved_opt("--gain $opt.gain"), Some("$opt.gain".into()));
+        use std::collections::BTreeMap;
+        let none = BTreeMap::new();
+        assert_eq!(unresolved_opt("--gain high", &none), None);
+        assert_eq!(unresolved_opt("no options here", &none), None);
         assert_eq!(
-            unresolved_opt("x=$opt.baud_9k6!"),
+            unresolved_opt("--gain $opt.gain", &none),
+            Some("$opt.gain".into())
+        );
+        assert_eq!(
+            unresolved_opt("x=$opt.baud_9k6!", &none),
             Some("$opt.baud_9k6".into())
         );
+        // `$$` is a literal `$`, even the one before `opt.`.
+        assert_eq!(unresolved_opt("$$opt.gain", &none), None);
+        let mut gain = BTreeMap::new();
+        gain.insert("gain".to_string(), serde_json::json!("49"));
+        assert_eq!(unresolved_opt("$opt.gain", &gain), None);
     }
 
     #[test]

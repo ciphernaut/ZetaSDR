@@ -3317,6 +3317,27 @@ mod launch {
         );
     }
 
+    /// A launcher's `$$` is a literal `$` the row asks for: `$$opt.x` in its body is
+    /// the text `$opt.x` its program takes, never the run's unresolved `$opt.x`
+    /// token, so the run is not failed on it.
+    #[tokio::test]
+    async fn a_launchers_escaped_dollar_is_not_an_unresolved_option() {
+        let reg = Arc::new(registry(&[launch_row(
+            "fake_files",
+            &["--file", "$file.launch"],
+            json!([]),
+            "text=$$opt.x\nexec \"$$@\"\n",
+        )]));
+        let dir = tempfile::tempdir().unwrap();
+        let stage = ExternalDecodeStage::new(reg).with_run_dir(dir.path().join("run"));
+        let mut r = start(stage, "fake_files");
+        send(&r.tx, 1, 480, 48_000);
+        let v = next_event(&mut r.rx_out, 10).await.expect("an event");
+        assert_eq!(v["text"], "text=$opt.x\nexec \"$@\"\n", "{v}");
+        drop(r.tx);
+        assert!(matches!(result_within(r.handle, 10).await, Ok(())));
+    }
+
     /// The program is the fake itself, not `sh`: the failure a fake that exits 3
     /// makes through a launcher names the fake, as it does without one.
     #[tokio::test]
