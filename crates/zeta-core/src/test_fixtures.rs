@@ -502,7 +502,9 @@ pub fn pause_at(
 /// - `move_displaced`: a capture move has let its source gate go, before it relaunches
 ///   the elastic jobs a tune displaced;
 /// - `graph_put_stopped`: a `graph_put` restart stopped the job and has not launched it,
-///   its source gate held.
+///   its source gate held;
+/// - `graph_put_launching`: a `graph_put` restart launched the job again, before it
+///   takes the source's gate to read the riders.
 pub fn pause_at_on(
     point: &'static str,
     node: &crate::node::Node,

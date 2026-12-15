@@ -1945,6 +1945,16 @@ fn reads(node: &Node, job: &JobId) -> StreamId {
     StreamId(n.params["stream"].as_str().unwrap().into())
 }
 
+/// The event streams `job` has registered now.
+fn event_streams(node: &Node, job: &JobId) -> Vec<StreamId> {
+    node.bus()
+        .list()
+        .into_iter()
+        .filter(|s| s.kind == StreamKind::Event && s.provenance.job.as_ref() == Some(job))
+        .map(|s| s.id)
+        .collect()
+}
+
 /// The next IQ frame on one of `job`'s IQ streams within `ms`: (stream, centre, rate).
 async fn iq_frame(node: &Node, job: &JobId, ms: u64) -> Option<(StreamId, u64, u64)> {
     let deadline = tokio::time::Instant::now() + Duration::from_millis(ms);
@@ -2769,7 +2779,11 @@ async fn a_packets_capture_held_through_a_graph_put_runs_on_the_new_stream() {
         None => put.await.unwrap(),
     };
     assert!(landed.is_ok(), "graph_put: {landed:?}");
-    assert_eq!(record(&node, &capture).state, JobState::Running, "{capture:?}");
+    assert_eq!(
+        record(&node, &capture).state,
+        JobState::Running,
+        "{capture:?}"
+    );
     common::until(
         "the capture on the parent's new stream",
         Duration::from_secs(5),
@@ -2782,3 +2796,46 @@ async fn a_packets_capture_held_through_a_graph_put_runs_on_the_new_stream() {
     .await;
 }
 
+/// A rider attached in a `graph_put` restart's launch window: the restart takes the
+/// source's gate again before it reads the riders, so the rider attached meanwhile is
+/// held too and relaunched on the restarted job's new stream.
+///
+/// A rider attached to a held rider there cannot serve: the parent's stop has already
+/// unregistered the held rider's streams, so its record ends before the restart's second
+/// hold reads the riders.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_rider_attached_in_the_graph_puts_launch_window_is_held() {
+    let dir = tempfile::tempdir().unwrap();
+    let node = Arc::new(packet_rider_node(dir.path()).await);
+    let parent = h::start(&node, Some(ALT), &[]).await;
+    let first_stream = node.job_packet_stream(&parent).unwrap();
+
+    let (reached, resume) = zeta_core::test_fixtures::pause_at_on("graph_put_launching", &node);
+    let graph = record(&node, &parent).graph;
+    let (n, p) = (node.clone(), parent.clone());
+    let put = tokio::spawn(async move { n.job_graph_put(&p, graph).await });
+    reached.await.unwrap();
+    // The launch ran: the parent is on its new run and its new packet stream, and the
+    // restart has not read the riders again.
+    let new_stream = node.job_packet_stream(&parent).unwrap();
+    assert_ne!(new_stream, first_stream, "the restart's run is new");
+    let rider = attach_rider(&node, h::ECHO_ROW, &parent).await;
+    let before: Vec<StreamId> = event_streams(&node, &rider);
+    assert!(!before.is_empty(), "the rider's event stream is up");
+    resume.send(()).unwrap();
+    assert!(put.await.unwrap().is_ok());
+    common::until(
+        "the rider held and relaunched on the parent's new stream",
+        Duration::from_secs(5),
+        || {
+            record(&node, &rider).state == JobState::Running
+                && node
+                    .job_packet_stream(&parent)
+                    .is_ok_and(|s| reads(&node, &rider) == s)
+                && event_streams(&node, &rider)
+                    .iter()
+                    .any(|s| !before.contains(s))
+        },
+    )
+    .await;
+}

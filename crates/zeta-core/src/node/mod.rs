@@ -1115,9 +1115,11 @@ impl Inner {
             }
         }
         // The gate again, from before the held jobs are read to after they are
-        // relaunched: an attach to a held rider (one that chose its stream during the
-        // launch) is collected here, and one that starts now waits. A rider in the list
-        // twice is the older run only; its relaunch skips it.
+        // relaunched: an attach during the launch's window is collected here, and one
+        // that starts now waits. A rider in the list twice is the older run only; its
+        // relaunch skips it.
+        #[cfg(feature = "test-fixtures")]
+        crate::test_fixtures::pause_on("graph_put_launching", self.pause_key).await;
         let guard = self.leases.gate_guard(&source).await;
         let mut held = held;
         held.extend(self.hold_attached(id));
