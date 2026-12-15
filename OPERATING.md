@@ -1709,7 +1709,9 @@ That job's handler must give packets: otherwise the attach is refused as `job <i
 
 A row that rides IQ needs an in-process graph whose root `channel` node has one leaving edge, of kind `iq`. A demodulator row, a program row or any other graph is broken, naming `rides`.
 
-An IQ riding row's proof answers the demodulator, with the row in `choice.job.attach`. A job of it attaches to a running demodulator (`job_attach`). An IQ riding row started by hand runs as its own job, as before. A packet riding row's proof answers the job whose packets it reads, with the row in `choice.job.attach` too. A packet riding row cannot start by hand: its `job_start` is refused, naming `job_attach`. Its handler files never ride.
+An IQ riding row's proof answers the demodulator, with the row in `choice.job.attach`. A job of it attaches to a running demodulator (`job_attach`). An IQ riding row started by hand runs as its own job, as before. 
+
+A packet riding row has no proof of its own: `rides.stream: packet` gives it no demodulator to answer for, so a choice never proves it. It is proved only by attaching it to a running job with `job_attach`. A `job_start` of it by hand is refused, naming `job_attach`. Its handler files never ride.
 
 `content` says what the row carries. Nothing reads it yet, and it is not put on events. A job of such a row has `content` in its `job_context` from launch, and a packet file of its job records it.
 
