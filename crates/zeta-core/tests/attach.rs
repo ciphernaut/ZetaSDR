@@ -2184,8 +2184,14 @@ async fn an_attached_rider_stops_with_its_input() {
         wait_not_running(&node, &twin, 3000).await,
         JobState::Stopped
     );
-    assert!(streams_of(&node, &rider).is_empty());
-    assert!(streams_of(&node, &twin).is_empty());
+    // A stopped record is written before the run's streams are withdrawn: poll for
+    // the end state rather than reading once, as the asynchronous teardown lands.
+    common::until(
+        "the stopped riders' streams are gone",
+        Duration::from_secs(5),
+        || streams_of(&node, &rider).is_empty() && streams_of(&node, &twin).is_empty(),
+    )
+    .await;
 }
 
 /// A stop of the rider leaves its demodulator running, its audio on the same stream.
