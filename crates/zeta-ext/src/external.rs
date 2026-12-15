@@ -1039,6 +1039,7 @@ pub async fn run_row(
         ends: block.ends,
         closed: block.finish.as_ref().map(|_| closed_rx),
         killed: &killed,
+        started: Instant::now(),
     };
     let result = pump(&mut output, &mut writer, &mut child, &publisher, ends).await;
     publisher.note_unparsed(true);
@@ -1148,6 +1149,9 @@ struct Ends<'a> {
     /// past a stop's own bound): the exit sweep takes nothing then, for the kill
     /// leaves files half-written however the leader's own exit reads.
     killed: &'a AtomicBool,
+    /// When the program was started: how long the run took, for the context of one
+    /// that ends by itself.
+    started: Instant,
 }
 
 /// Wait for the rtl_tcp client's disconnect signal, when the run has one.
@@ -1500,14 +1504,16 @@ async fn program_ended(
     match status {
         // A program that ends its own run (`ends`): its exit 0 with its input
         // still open is the run's normal end, not a failure, and the job's
-        // context says it ended. Only the clean exit is: anything else the
-        // program did with its input open still fails the run below.
+        // context says it ended and how long it ran. Only the clean exit is:
+        // anything else the program did with its input open still fails the run
+        // below.
         Ok(s) if (input_closed || e.ends) && s.success() => {
             if !input_closed {
-                publisher
-                    .notes
-                    .ctx
-                    .note(serde_json::json!({ "ended": "the program finished" }));
+                let ran_ms = u64::try_from(e.started.elapsed().as_millis()).unwrap_or(u64::MAX);
+                publisher.notes.ctx.note(serde_json::json!({
+                    "ended": "the program finished",
+                    "ran_ms": ran_ms,
+                }));
             }
             Ok(())
         }

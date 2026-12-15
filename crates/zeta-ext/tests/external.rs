@@ -8042,6 +8042,14 @@ mod satdump_rows {
             "{:?}",
             r.notes.lock().unwrap()
         );
+        // The fake sleeps a second before its exit: the job's context says how long
+        // the run took, which is what the how-to tells an operator of an early end
+        // to read.
+        let ran_ms = r.context.lock().unwrap()["ran_ms"].clone();
+        assert!(
+            ran_ms.as_u64().is_some_and(|n| (900..10_000).contains(&n)),
+            "the run's length was not noted: {ran_ms}"
+        );
         let stored: Vec<String> = store.list().iter().map(|rec| rec.file.clone()).collect();
         assert!(
             stored.contains(&"MSU-MR/MSU-MR-1.png".to_string()),
