@@ -6447,10 +6447,33 @@ fn satdump_launcher(id: &str) -> String {
     out
 }
 
+/// A tiny real shared object, built once by the host's C compiler: it exports the
+/// `loader` entry point SatDump looks up. The launcher accepts a staged plugin only
+/// if it is a real, loadable ELF shared object, so the success paths need one.
+fn stub_plugin() -> &'static [u8] {
+    static BYTES: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+    BYTES.get_or_init(|| {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("stub.c");
+        let out = dir.path().join("stub.so");
+        std::fs::write(&src, "void *loader(void) { return 0; }\n").unwrap();
+        let built = std::process::Command::new("cc")
+            .args(["-shared", "-fPIC", "-o"])
+            .arg(&out)
+            .arg(&src)
+            .status();
+        assert!(
+            matches!(built, Ok(s) if s.success()),
+            "cc could not build the stub plugin"
+        );
+        std::fs::read(&out).unwrap()
+    })
+}
+
 /// A fake SatDump at `<root>/bin/satdump` with `<root>/lib/satdump/plugins` holding
-/// the (empty) plugin files `files` and the links `links`: the launcher finds the
-/// plugin directory from the program's own path. Nothing loads them, so no driver is
-/// touched. Returns the program's path.
+/// the (real, loadable) plugin files `files` and the links `links`: the launcher
+/// finds the plugin directory from the program's own path. Nothing loads them, so no
+/// driver is touched. Returns the program's path.
 fn stub_satdump(root: &Path, files: &[&str], links: &[(&str, &str)]) -> std::path::PathBuf {
     let bin = root.join("bin");
     let plugins = root.join("lib/satdump/plugins");
@@ -6464,7 +6487,7 @@ fn stub_satdump(root: &Path, files: &[&str], links: &[(&str, &str)]) -> std::pat
         std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
     for f in files {
-        std::fs::write(plugins.join(f), b"").unwrap();
+        std::fs::write(plugins.join(f), stub_plugin()).unwrap();
     }
     for (name, target) in links {
         std::os::unix::fs::symlink(target, plugins.join(name)).unwrap();
@@ -6582,6 +6605,73 @@ fn a_satdump_launcher_refuses_a_plugin_set_without_its_decoder() {
         assert!(!out.status.success(), "{id}: the launcher ran anyway");
         let err = String::from_utf8_lossy(&out.stderr);
         assert!(err.contains(decoder), "{id}: {err}");
+        assert!(out.stdout.is_empty(), "{id}: the program ran: {out:?}");
+    }
+}
+
+/// A staged plugin that is not a real shared object would fail SatDump's `dlopen`,
+/// and a set of them that all fail leaves SatDump to its compiled-in plugin
+/// directory, the hardware drivers among them. The launcher judges each file, not
+/// its name alone, and stops before the program runs.
+#[test]
+fn a_satdump_launcher_refuses_a_truncated_decoder() {
+    for (id, decoder) in SATDUMP_ROWS {
+        let root = tempfile::tempdir().unwrap();
+        stub_satdump(root.path(), &[decoder, "libnoaa_support.so"], &[]);
+        let plugins = root.path().join("lib/satdump/plugins");
+        let full = stub_plugin();
+        std::fs::write(plugins.join(decoder), &full[..100]).unwrap();
+        let work = tempfile::tempdir().unwrap();
+        std::fs::write(work.path().join("satdump_cfg.json"), COMPACT_MASTER).unwrap();
+        let op_home = tempfile::tempdir().unwrap();
+        let out = run_satdump_launcher(id, root.path(), work.path(), op_home.path());
+        assert!(!out.status.success(), "{id}: the launcher ran anyway");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains(decoder), "{id}: {err}");
+        assert!(err.contains("loadable"), "{id}: {err}");
+        assert!(out.stdout.is_empty(), "{id}: the program ran: {out:?}");
+    }
+}
+
+/// SatDump skips a directory that is named like a plugin, so counting staged names
+/// is not enough: a directory named for the decoder passes that count while loading
+/// nothing, and with nothing else the compiled-in drivers would load.
+#[test]
+fn a_satdump_launcher_refuses_a_directory_named_like_its_decoder() {
+    for (id, decoder) in SATDUMP_ROWS {
+        let root = tempfile::tempdir().unwrap();
+        stub_satdump(root.path(), &["libnoaa_support.so"], &[]);
+        let plugins = root.path().join("lib/satdump/plugins");
+        std::fs::create_dir(plugins.join(decoder)).unwrap();
+        let work = tempfile::tempdir().unwrap();
+        std::fs::write(work.path().join("satdump_cfg.json"), COMPACT_MASTER).unwrap();
+        let op_home = tempfile::tempdir().unwrap();
+        let out = run_satdump_launcher(id, root.path(), work.path(), op_home.path());
+        assert!(!out.status.success(), "{id}: the launcher ran anyway");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains(decoder), "{id}: {err}");
+        assert!(err.contains("loadable"), "{id}: {err}");
+        assert!(out.stdout.is_empty(), "{id}: the program ran: {out:?}");
+    }
+}
+
+/// A set with no loadable file at all: every entry is a regular file with the right
+/// name, but none loads, so SatDump would load the compiled-in drivers.
+#[test]
+fn a_satdump_launcher_refuses_a_set_that_cannot_load() {
+    for (id, decoder) in SATDUMP_ROWS {
+        let root = tempfile::tempdir().unwrap();
+        stub_satdump(root.path(), &[decoder, "libnoaa_support.so"], &[]);
+        let plugins = root.path().join("lib/satdump/plugins");
+        std::fs::write(plugins.join(decoder), b"").unwrap();
+        std::fs::write(plugins.join("libnoaa_support.so"), b"not an elf").unwrap();
+        let work = tempfile::tempdir().unwrap();
+        std::fs::write(work.path().join("satdump_cfg.json"), COMPACT_MASTER).unwrap();
+        let op_home = tempfile::tempdir().unwrap();
+        let out = run_satdump_launcher(id, root.path(), work.path(), op_home.path());
+        assert!(!out.status.success(), "{id}: the launcher ran anyway");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains("loadable"), "{id}: {err}");
         assert!(out.stdout.is_empty(), "{id}: the program ran: {out:?}");
     }
 }
