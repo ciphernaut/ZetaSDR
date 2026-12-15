@@ -673,7 +673,8 @@ fn artefact_media_type(file: &str) -> Option<&'static str> {
 
 /// The SigMF pair the test runs on, as its meta path, and the job's centre: a fixture
 /// as it is (centre from its meta), a synthesised capture written into `scratch`
-/// (labelled with the row's first centre, the signal `offset_hz` above it).
+/// (labelled with the test's `center_hz`, else the row's first centre, the signal
+/// `offset_hz` above it).
 fn capture(m: &LoadedMode, test: &RowTest, scratch: &Path) -> Result<(PathBuf, u64), String> {
     match &test.kind {
         TestSpec::Fixture { path } => {
@@ -690,11 +691,8 @@ fn capture(m: &LoadedMode, test: &RowTest, scratch: &Path) -> Result<(PathBuf, u
             let (spec, imp) = zeta_dsp::synth::parse_params(params.clone())?;
             let (rate, center) = (
                 spec.rate_hz(),
-                m.row
-                    .band
-                    .centers_hz
-                    .first()
-                    .copied()
+                test.center_hz
+                    .or_else(|| m.row.band.centers_hz.first().copied())
                     .unwrap_or(DEFAULT_CENTER_HZ),
             );
             // The generators assert on what `parse_params` does not catch: a panic is a

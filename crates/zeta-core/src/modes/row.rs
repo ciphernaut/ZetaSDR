@@ -1612,6 +1612,11 @@ pub struct RowTest {
     /// the signal to synthesise (a video row's 24 MHz band, an 8 MHz carrier).
     #[serde(default)]
     pub bandwidth_hz: Option<u64>,
+    /// The centre a synthesised check runs at, when it must not be the row's first
+    /// `band.centers_hz` (a row whose decoder needs the job's centre to say where a
+    /// signal is); `null` for the first centre.
+    #[serde(default)]
+    pub center_hz: Option<u64>,
 }
 
 /// A test's completion condition: the fields a completing event carries
