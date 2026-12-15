@@ -24,6 +24,7 @@ use zeta_core::types::{StreamId, StreamKind, Timestamp};
 
 #[cfg(feature = "test-fake")]
 mod echo;
+mod remote_id;
 
 /// The stage kind, as a rider's graph names it (the node builds it, in `zeta-core`).
 pub const PACKET_RIDER_KIND: &str = zeta_core::ops::PACKET_RIDER_KIND;
@@ -41,6 +42,7 @@ pub fn rider(name: &str) -> Option<Box<dyn PacketRider>> {
     match name {
         #[cfg(feature = "test-fake")]
         "echo" => Some(Box::new(echo::Echo)),
+        remote_id::NAME => Some(Box::new(remote_id::RemoteId)),
         _ => None,
     }
 }
@@ -51,6 +53,7 @@ pub fn names() -> Vec<&'static str> {
     if cfg!(feature = "test-fake") {
         names.push("echo");
     }
+    names.push(remote_id::NAME);
     names
 }
 
