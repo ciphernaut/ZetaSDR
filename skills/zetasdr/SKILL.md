@@ -2057,7 +2057,7 @@ An `expected` level is the register's estimate from its records and the `assumpt
 - `row` is the mode row it is of, `step` 1, and `steps_run` `[1]`.
 - `settled` is one of `proved`, `best_guess` or `cannot_tell`.
 
-A row a quick decode proved wins (`settled: proved`), with the row's own width on the measured centre. A proved row that rides with a demodulator (`modes_list`'s `rides`: `rds_decode` with `wfm_demod`) answers that demodulator instead, `settled: proved`. It is sized by the demodulator's width rule on the measured centre, and no narrower than the rider's `min_hz`. `job.attach` is then `[<rider>]`, and `evidence` holds the rider's `decode <rider>: <summary>` line (a station's name). The rider is never its demodulator's runner-up, and stays in `could_prove`.
+A row a quick decode proved wins (`settled: proved`), with the row's own width on the measured centre. A proved row that rides with a demodulator (`modes_list`'s `rides`: `rds_decode` with `wfm_demod`) answers that demodulator instead, `settled: proved`. It is sized by the demodulator's width rule on the measured centre, and no narrower than the rider's `min_hz`. `job.attach` is then `[<rider>]`, and `evidence` holds the rider's `decode <rider>: <summary>` line (a station's name). The rider is never its demodulator's runner-up, and stays in `could_prove`. A row that rides a job's packets is no candidate at all: `job_attach` to a job that gives packets proves it.
 
 Start the job, then `job_attach` each `attach` row to it. On a broadcast station, start the answer's `wfm_demod` and attach `rds_decode`, never `rds_decode` alone. Only a proved rider is in `attach`: attach another ready rider to a running demodulator by hand (`job_attach`).
 
