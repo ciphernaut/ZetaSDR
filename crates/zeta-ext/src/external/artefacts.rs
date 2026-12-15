@@ -64,6 +64,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
 use zeta_core::artefacts::{ArtefactStore, NewArtefact, Pattern};
 use zeta_core::modes::{ModeRow, ProgramArtefacts, summary};
 use zeta_core::stream::{Frame, Payload, StreamBus};
@@ -108,6 +109,9 @@ pub(super) struct Sweep {
     /// Set by [`Sweep::end`] once its caller stops waiting: the last pass stops
     /// between files once it sees this, noting that it did.
     stop: Arc<AtomicBool>,
+    /// The run's cancel token: a stop that arrives once a clean last pass has
+    /// begun switches its budget to the cancel's (see [`Sweep::end`]).
+    cancel: CancellationToken,
     /// The job's notes, where an abandoned sweep says so.
     notes: Arc<Notes>,
 }
@@ -115,7 +119,7 @@ pub(super) struct Sweep {
 impl Sweep {
     /// Watch `cfg`'s output directory from a task of its own, for as long as
     /// the run runs.
-    pub(super) fn start(cfg: Cfg) -> Self {
+    pub(super) fn start(cfg: Cfg, cancel: CancellationToken) -> Self {
         let (tx, mut rx) = mpsc::unbounded_channel();
         let notes = cfg.notes.clone();
         let stop = Arc::new(AtomicBool::new(false));
@@ -147,6 +151,7 @@ impl Sweep {
             tx,
             task: Arc::new(Mutex::new(Some(task))),
             stop,
+            cancel,
             notes,
         }
     }
@@ -163,17 +168,33 @@ impl Sweep {
     /// time to move what its program left. The whole last pass, its stop signal
     /// and its abandon included, is bounded: past the deadline the last pass is
     /// asked to stop between files, then abandoned once it still does not end —
-    /// either way its job's context says so, for nothing else will.
-    pub(super) async fn end(&self, clean: bool, cancelled: bool) {
+    /// either way its job's context says so, for nothing else will. A stop that
+    /// arrives once a clean pass has begun switches its budget to the cancel's:
+    /// the stop now waiting on the run bounds the pass, so it ends inside the
+    /// node's stop bound too.
+    pub(super) async fn end(&self, clean: bool, mut cancelled: bool) {
         let _ = self.tx.send(To::End { clean });
         let Some(mut task) = self.task.lock().unwrap().take() else {
             return;
         };
         // One deadline for the whole last pass, the wait after `stop` included:
-        // past it the pass is abandoned, so a cancelled run still ends inside the
-        // node's stop bound.
-        let deadline = tokio::time::Instant::now() + last_pass_bound(cancelled);
-        if tokio::time::timeout_at(deadline, &mut task).await.is_err() {
+        // past it the last pass is abandoned, so a cancelled run still ends
+        // inside the node's stop bound.
+        let mut deadline = tokio::time::Instant::now() + last_pass_bound(cancelled);
+        let ended = loop {
+            tokio::select! {
+                r = tokio::time::timeout_at(deadline, &mut task) => break r,
+                // The stop that arrived cuts the clean pass's budget to the
+                // cancel's, once: the deadline that stands is the earliest of
+                // the two, so a stop that waits on the run ends inside the
+                // node's stop bound.
+                _ = self.cancel.cancelled(), if !cancelled => {
+                    cancelled = true;
+                    deadline = deadline.min(tokio::time::Instant::now() + last_pass_bound(true));
+                }
+            }
+        };
+        if ended.is_err() {
             // The last pass is over its deadline: ask it to stop between files.
             self.stop.store(true, Ordering::SeqCst);
             if tokio::time::timeout_at(deadline, &mut task).await.is_err() {
@@ -875,5 +896,47 @@ mod tests {
     fn the_last_pass_is_bounded_as_the_plan_says() {
         assert_eq!(last_pass_bound(true), Duration::from_secs(2));
         assert_eq!(last_pass_bound(false), Duration::from_secs(30));
+    }
+
+    /// A stop that arrives once a clean last pass has begun switches its budget to
+    /// the cancel's: the pass that outlasts it is abandoned inside the node's stop
+    /// bound, not the clean pass's 30 s (plan 56, task 25b's review). A sweep whose
+    /// last pass never ends stands in for a slow one: only its deadline can end it.
+    #[tokio::test]
+    async fn a_stop_during_a_clean_last_pass_cuts_its_budget_to_the_cancels() {
+        use zeta_core::stage::StageContext;
+        use zeta_core::types::SourceId;
+
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let task = tokio::spawn(std::future::pending::<()>());
+        let notes = Arc::new(Notes {
+            ctx: StageContext::new(SourceId("s".into())),
+            external: Mutex::new(serde_json::Map::new()),
+        });
+        let cancel = CancellationToken::new();
+        let sweep = Sweep {
+            tx,
+            task: Arc::new(Mutex::new(Some(task))),
+            stop: Arc::new(AtomicBool::new(false)),
+            cancel: cancel.clone(),
+            notes,
+        };
+        // The stop arrives once the pass has begun: 10 ms in.
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            cancel.cancel();
+        });
+        let started = Instant::now();
+        sweep.end(true, false).await;
+        let took = started.elapsed();
+        // The stop cut the clean pass's budget to the cancel's, and honoured it:
+        // the pass was given its 2 s, never the clean 30 s.
+        assert!(
+            (last_pass_bound(true)..Duration::from_secs(10)).contains(&took),
+            "the stop did not cut the clean pass's budget: {took:?}"
+        );
+        // The pass was abandoned, and its job's context says so: nothing else will.
+        let noted = lock(&sweep.notes.external).get("artefacts").cloned();
+        assert_eq!(noted, Some(json!({ "abandoned": true })), "the notes");
     }
 }

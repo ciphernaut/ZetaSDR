@@ -794,20 +794,23 @@ pub async fn run_row(
         block.artefacts.as_ref(),
         paths.out_dir.as_ref(),
     ) {
-        (Some(store), Some(art), Some(out_dir)) => Some(artefacts::Sweep::start(artefacts::Cfg {
-            art: art.clone(),
-            out_dir: out_dir.clone(),
-            store: store.clone(),
-            row: p.row.clone(),
-            handler: p.handler.to_string(),
-            out: out.clone(),
-            bus: bus.clone(),
-            source: ctx.source.clone(),
-            replay: ctx.replay.clone(),
-            last_prov: last_prov.clone(),
-            centre: centre.clone(),
-            notes: notes.clone(),
-        })),
+        (Some(store), Some(art), Some(out_dir)) => Some(artefacts::Sweep::start(
+            artefacts::Cfg {
+                art: art.clone(),
+                out_dir: out_dir.clone(),
+                store: store.clone(),
+                row: p.row.clone(),
+                handler: p.handler.to_string(),
+                out: out.clone(),
+                bus: bus.clone(),
+                source: ctx.source.clone(),
+                replay: ctx.replay.clone(),
+                last_prov: last_prov.clone(),
+                centre: centre.clone(),
+                notes: notes.clone(),
+            },
+            cancel.clone(),
+        )),
         _ => None,
     };
 
