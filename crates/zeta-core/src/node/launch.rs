@@ -1332,10 +1332,7 @@ impl Inner {
             // The input's record as its run has it.
             let of = {
                 let jobs = self.jobs.lock().unwrap();
-                jobs.get(input)
-                    .filter(|e| e.record.state == JobState::Running && e.cancel.is_some())
-                    .map(|e| e.record.clone())
-                    .ok_or_else(|| NodeError::InputNotRunning(input.clone()))?
+                Self::live_input(&jobs, input)?.record.clone()
             };
             if crate::ops::rides_packets(m) {
                 crate::ops::packet_rider_check(m, &modes, &of).map_err(NodeError::Other)?;
@@ -1350,9 +1347,7 @@ impl Inner {
             } else {
                 let stream = {
                     let jobs = self.jobs.lock().unwrap();
-                    jobs.get(input)
-                        .filter(|e| e.record.state == JobState::Running && e.cancel.is_some())
-                        .and_then(|e| e.channel.clone())
+                    Self::live_input(&jobs, input)?.channel.clone()
                 };
                 rec.graph = crate::ops::rider_graph(m, &modes, &of, stream.as_ref())
                     .map_err(NodeError::Other)?;

@@ -2839,3 +2839,68 @@ async fn a_rider_attached_in_the_graph_puts_launch_window_is_held() {
     )
     .await;
 }
+
+/// A node with a `wfm_demod`, an IQ rider on it that gives packets, and a row that
+/// rides that rider's packets.
+async fn rider_chain_node(dir: &Path) -> Node {
+    let ports: Vec<Arc<dyn Port>> = vec![h::Radio::new()];
+    let cfg = h::cfg(dir, true);
+    h::write_echo_row(dir);
+    h::write_iq_packet_row(dir);
+    h::write_echo_row_with(dir, h::ECHO_IQ_ROW, &[h::IQ_PACKET_ROW]);
+    Node::open(cfg, h::stages(Some(ALT)), ports).await.unwrap()
+}
+
+/// An attach to a rider held for a `graph_put` relaunch, in the restart's launch window:
+/// the held rider's record runs, but its run's streams are gone, so the attach is
+/// refused with a clear error. Accepted, it would read a stream nothing registers and
+/// end `Stopped` with nothing said to the caller.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_attach_to_a_held_rider_in_the_graph_puts_launch_window_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let node = Arc::new(rider_chain_node(dir.path()).await);
+    let parent = match node
+        .apply(h::start_kind_op(
+            JobKind::WfmDemod,
+            1_090_000_000,
+            2_400_000,
+            None,
+            &[],
+        ))
+        .await
+    {
+        Ok(OpResult::Job(id)) => id,
+        r => panic!("wfm_demod start: {r:?}"),
+    };
+    let iq = attach_rider(&node, h::IQ_PACKET_ROW, &parent).await;
+    common::until(
+        "the iq rider's packet stream",
+        Duration::from_secs(10),
+        || record(&node, &iq).state == JobState::Running && node.job_packet_stream(&iq).is_ok(),
+    )
+    .await;
+    let (reached, resume) = zeta_core::test_fixtures::pause_at_on("graph_put_launching", &node);
+    let graph = record(&node, &parent).graph;
+    let (n, p) = (node.clone(), parent.clone());
+    let put = tokio::spawn(async move { n.job_graph_put(&p, graph).await });
+    reached.await.unwrap();
+    // The launch ran: the iq rider is held for its relaunch, its record `Running`.
+    assert_eq!(record(&node, &iq).state, JobState::Running);
+    let r = attach_kind_as(&node, h::ECHO_IQ_ROW, &iq, None).await;
+    let want = format!(
+        "job {} is restarting: attach again when it is running",
+        iq.0
+    );
+    assert_eq!(r, Err(other(&want)), "in the restart's launch window");
+    resume.send(()).unwrap();
+    assert!(put.await.unwrap().is_ok());
+    common::until("the iq rider runs again", Duration::from_secs(10), || {
+        node.job_packet_stream(&iq).is_ok()
+    })
+    .await;
+    // Once it runs, the same attach lands on its new stream.
+    let rider = attach_rider(&node, h::ECHO_IQ_ROW, &iq).await;
+    assert_eq!(record(&node, &rider).state, JobState::Running);
+    let stream = node.job_packet_stream(&iq).unwrap();
+    assert_eq!(reads(&node, &rider), stream);
+}

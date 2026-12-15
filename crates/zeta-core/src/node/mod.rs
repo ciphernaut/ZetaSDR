@@ -1575,6 +1575,30 @@ impl Inner {
         })
     }
 
+    /// The entry of `job` an attach reads a stream from: a run that is live and not held
+    /// for a relaunch. `InputNotRunning` for a job that does not run in this node (a
+    /// record loaded without resume does not); `Other` while its run is held for a
+    /// relaunch ([`JobEntry::relaunch`]), as it is in a `graph_put` restart's launch
+    /// window: the restart has stopped the run and its streams are unregistered, so an
+    /// attach there would read a stream nothing registers and end `Stopped` with nothing
+    /// said.
+    fn live_input<'a>(
+        jobs: &'a HashMap<JobId, JobEntry>,
+        job: &JobId,
+    ) -> Result<&'a JobEntry, NodeError> {
+        let entry = jobs
+            .get(job)
+            .filter(|e| e.record.state == JobState::Running && e.cancel.is_some())
+            .ok_or_else(|| NodeError::InputNotRunning(job.clone()))?;
+        if entry.relaunch {
+            return Err(NodeError::Other(format!(
+                "job {} is restarting: attach again when it is running",
+                job.0
+            )));
+        }
+        Ok(entry)
+    }
+
     /// The audio stream an attached job reads from `job`: with `stream` (a voice's role)
     /// the output of that voice, else the job's main stream, the last audio output stream
     /// with no role in its graph order (an audio edge between two of its stages does not
@@ -1583,10 +1607,7 @@ impl Inner {
     /// has), `NoAudioStream` when it outputs no main audio.
     fn audio_stream(&self, job: &JobId, stream: Option<&str>) -> Result<StreamId, NodeError> {
         let jobs = self.jobs.lock().unwrap();
-        let entry = jobs
-            .get(job)
-            .filter(|e| e.record.state == JobState::Running && e.cancel.is_some())
-            .ok_or_else(|| NodeError::InputNotRunning(job.clone()))?;
+        let entry = Self::live_input(&jobs, job)?;
         let Some(role) = stream else {
             return last_audio(&entry.outputs).ok_or_else(|| NodeError::NoAudioStream(job.clone()));
         };
@@ -1611,10 +1632,7 @@ impl Inner {
     /// its channel is between runs).
     fn channel_stream(&self, job: &JobId) -> Result<StreamId, NodeError> {
         let jobs = self.jobs.lock().unwrap();
-        let entry = jobs
-            .get(job)
-            .filter(|e| e.record.state == JobState::Running && e.cancel.is_some())
-            .ok_or_else(|| NodeError::InputNotRunning(job.clone()))?;
+        let entry = Self::live_input(&jobs, job)?;
         entry
             .channel
             .clone()
@@ -1643,10 +1661,7 @@ impl Inner {
     /// when its own handler does not ([`Inner::who_gives_packets`]).
     fn packet_stream(&self, job: &JobId) -> Result<StreamId, NodeError> {
         let jobs = self.jobs.lock().unwrap();
-        let entry = jobs
-            .get(job)
-            .filter(|e| e.record.state == JobState::Running && e.cancel.is_some())
-            .ok_or_else(|| NodeError::InputNotRunning(job.clone()))?;
+        let entry = Self::live_input(&jobs, job)?;
         entry
             .outputs
             .iter()
