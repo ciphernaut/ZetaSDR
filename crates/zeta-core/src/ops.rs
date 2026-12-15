@@ -10221,7 +10221,9 @@ pub(crate) async fn attach_one(
 /// and a job a running `packets` job already captures; then attach `stream_in ->
 /// packet_capture` to `job`'s packet stream, with its centre and row. The node's packets
 /// gate is held from the checks to the launch, so two attaches to one job at once make
-/// one capture and the other is refused as already captured. Nothing is started on a
+/// one capture and the other is refused as already captured. The input's source gate is
+/// held too, as [`rider_attach`] holds it, so a retune or a graph_put restart cannot move
+/// the input between the stream chosen and the capture recorded. Nothing is started on a
 /// refusal.
 pub(crate) async fn packets_attach(
     node: &Node,
@@ -10234,6 +10236,17 @@ pub(crate) async fn packets_attach(
         ));
     }
     let _gate = node.attach_gate().await;
+    let Some(input) = node.job_list().into_iter().find(|r| r.id == job) else {
+        return Err(unknown_job(node, &job));
+    };
+    // The input's source gate, held as `rider_attach` holds it: a retune or a graph_put
+    // restart holds it from before it stops the run and collects the jobs attached to it
+    // (`Inner::hold_attached`) until it has relaunched them. Holding it here makes
+    // choosing the input's packet stream and recording the capture one step: the restart
+    // either sees the capture and relaunches it, or has moved the input and the capture
+    // reads the stream it left. The record is read again under the gate, so a restart
+    // that finished first is seen.
+    let _source = node.gate_guard(&input.source).await;
     let Some(input) = node.job_list().into_iter().find(|r| r.id == job) else {
         return Err(unknown_job(node, &job));
     };
