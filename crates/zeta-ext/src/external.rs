@@ -633,6 +633,17 @@ pub async fn run_row(
             private_dir(&work).map_err(|e| fail(format!("cannot make {}: {e}", work.display())))?;
             let sh = proc::find_handler(&["sh".into()])
                 .ok_or_else(|| fail("no sh found for the launcher".into()))?;
+            // The program is made absolute for the launcher, against the node's own
+            // directory: a relative path (a `PATH` entry relative to it) would name
+            // nothing in the run's `work` directory the launcher runs in.
+            let program = match program.is_absolute() {
+                true => program.to_path_buf(),
+                false => {
+                    let cwd = std::env::current_dir()
+                        .map_err(|e| fail(format!("cannot resolve {}: {e}", program.display())))?;
+                    cwd.join(program)
+                }
+            };
             let mut argv = vec![script.display().to_string(), program.display().to_string()];
             argv.extend(args.iter().cloned());
             (sh, argv, Some(work))

@@ -3391,6 +3391,68 @@ mod launch {
         until("the program is gone", || !alive(pid)).await;
     }
 
+    /// Set in the re-run of [`a_program_found_through_a_relative_path_entry`] whose
+    /// working directory holds the program its `PATH` names relative.
+    const RELATIVE_CHILD: &str = "ZETA_EXTERNAL_RELATIVE_PATH_CHILD";
+
+    /// A program found through a relative `PATH` entry — `.` on it, the entry won by a
+    /// program in the node's own directory — runs through its launcher: the path the
+    /// node hands the launcher is absolute, so it still names the program in the run's
+    /// `work` directory the launcher runs in. The re-run is the child itself, whose
+    /// `PATH` and working directory the parent set (no `set_var` in a threaded test).
+    #[tokio::test]
+    async fn a_program_found_through_a_relative_path_entry() {
+        if std::env::var_os(RELATIVE_CHILD).is_none() {
+            let dir = tempfile::tempdir().unwrap();
+            for f in ["fake_files", "fake_files.py"] {
+                std::fs::copy(fake(f), dir.path().join(f)).unwrap();
+            }
+            let path = std::env::var_os("PATH").unwrap_or_default();
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "launch::a_program_found_through_a_relative_path_entry",
+                    "--test-threads=1",
+                    "--nocapture",
+                ])
+                .env(RELATIVE_CHILD, "1")
+                .env("PATH", format!(".:{path}", path = path.to_string_lossy()))
+                .current_dir(dir.path())
+                .output()
+                .unwrap();
+            let text = String::from_utf8_lossy(&out.stdout).to_string();
+            assert!(
+                out.status.success(),
+                "{text}\n{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            assert!(text.contains("1 passed"), "{text}");
+            return;
+        }
+        // The child: its own directory on `PATH` first, so the row's program — a
+        // name, not a path — is found in it, relatively.
+        let mut row = launch_row(
+            "fake_files",
+            &["--file", "$file.conf"],
+            json!([{"name": "conf", "body": "in\n"}]),
+            LAUNCHER,
+        );
+        row["decoder"]["programs"] = json!(["fake_files"]);
+        let reg = Arc::new(registry(&[row]));
+        let dir = tempfile::tempdir().unwrap();
+        let stage = ExternalDecodeStage::new(reg).with_run_dir(dir.path().join("run"));
+        let mut r = start(stage, "fake_files");
+        send(&r.tx, 1, 480, 48_000);
+        let v = next_event(&mut r.rx_out, 10).await.expect("an event");
+        assert!(
+            v["cwd"].as_str().unwrap().ends_with("work"),
+            "the program runs in its work directory: {v}"
+        );
+        assert_eq!(v["launched"], "1", "{v}");
+        drop(r.tx);
+        assert!(matches!(result_within(r.handle, 10).await, Ok(())));
+    }
+
     /// A block without `launch` runs in the node's own working directory, as before.
     #[tokio::test]
     async fn a_block_without_launch_runs_in_the_nodes_own_directory() {
