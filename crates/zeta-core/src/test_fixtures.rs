@@ -500,7 +500,9 @@ pub fn pause_at(
 /// - `attach_launch`: an attached job's launch pointed its graph at its input's stream,
 ///   before the job is recorded and its stages subscribe;
 /// - `move_displaced`: a capture move has let its source gate go, before it relaunches
-///   the elastic jobs a tune displaced.
+///   the elastic jobs a tune displaced;
+/// - `graph_put_stopped`: a `graph_put` restart stopped the job and has not launched it,
+///   its source gate held.
 pub fn pause_at_on(
     point: &'static str,
     node: &crate::node::Node,

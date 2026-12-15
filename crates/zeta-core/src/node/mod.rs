@@ -1089,6 +1089,8 @@ impl Inner {
                 return Err(e);
             }
         };
+        #[cfg(feature = "test-fixtures")]
+        crate::test_fixtures::pause_on("graph_put_stopped", self.pause_key).await;
         // The gate is let go for the launch, as it was before the restart took it: a
         // `replace` may stop the job while its relaunch waits on the port.
         drop(guard);

@@ -1705,24 +1705,20 @@ async fn a_job_stop_during_the_watchs_graph_put_stops_it_and_its_decoders() {
     };
     let detect = graph.nodes.iter_mut().find(|n| n.kind == "detect").unwrap();
     detect.params["threshold_db"] = 12.into();
-    // Held: the last run's end waits on the gate to idle the radio, and the relaunch
-    // after it.
-    let gate = node.debug_gate(&rx()).await;
+    // Paused after its stop, before its launch: the stop lands while the record is
+    // stopped and the restart's relaunch has not recorded it running.
+    let (reached, resume) = zeta_core::test_fixtures::pause_at_on("graph_put_stopped", &node);
     let put = {
         let (node, watch) = (node.clone(), watch.clone());
         tokio::spawn(async move { node.apply(Op::GraphPut { job: watch, graph }).await })
     };
-    until(
-        "the restart stopped the watch",
-        Duration::from_secs(10),
-        || state(&node, &watch) == Some(JobState::Stopped),
-    )
-    .await;
+    reached.await.unwrap();
+    assert_eq!(state(&node, &watch), Some(JobState::Stopped));
     tokio::time::timeout(Duration::from_secs(10), node.job_stop(&watch))
         .await
         .expect("the stop returns")
         .unwrap();
-    drop(gate);
+    resume.send(()).unwrap();
     match tokio::time::timeout(Duration::from_secs(10), put).await {
         Ok(Ok(Err(zeta_core::ops::OpError::Other { message }))) => assert_eq!(
             message,
