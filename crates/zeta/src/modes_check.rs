@@ -8,7 +8,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
@@ -480,6 +480,35 @@ async fn check_handler(
     run_in_scratch(m, test, &h.id, ctx, strict).await
 }
 
+/// A scratch directory of this invocation's own under the state directory: the process
+/// id, the wall clock and a counter, tried until one is created new. A name keyed on the
+/// row alone could be one a killed check left behind, whose release files would let a
+/// later check's replayer start before its rider had attached.
+fn fresh_scratch(state_dir: &Path) -> Result<PathBuf, String> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    std::fs::create_dir_all(state_dir).map_err(|e| format!("{}: {e}", state_dir.display()))?;
+    for _ in 0..100 {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let dir = state_dir.join(format!(
+            "check-{}-{nanos:x}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        match std::fs::create_dir(&dir) {
+            Ok(()) => return Ok(dir),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(format!("{}: {e}", dir.display())),
+        }
+    }
+    Err(format!(
+        "{}: no fresh scratch directory could be made",
+        state_dir.display()
+    ))
+}
+
 /// Run `test` of row `m` by `handler` (named, never the policy's choice) in a scratch
 /// directory of its own under the state directory, removed after (its capture first kept,
 /// with `--keep`); a fixture not found is skipped (failed with `strict`).
@@ -495,25 +524,23 @@ async fn run_in_scratch(
     {
         return skipped(strict, why);
     }
-    let scratch = ctx
-        .state_dir
-        .join(format!("check-{}-{}", std::process::id(), m.row.id.0));
-    let outcome = match std::fs::create_dir_all(&scratch) {
-        Ok(()) => match &test.kind {
-            TestSpec::Pcap { cases } => check_pcap(m, cases, &scratch, ctx, strict).await,
-            _ => match capture(m, test, &scratch) {
-                Ok((meta, center_hz)) => {
-                    let outcome = run_test(m, test, handler, &meta, center_hz, &scratch, ctx).await;
-                    if let Some(keep) = &ctx.keep {
-                        let synthesised = matches!(test.kind, TestSpec::Synth(_));
-                        keep.add(&m.row.id.0, &meta, center_hz, synthesised);
-                    }
-                    outcome
+    let scratch = match fresh_scratch(&ctx.state_dir) {
+        Ok(s) => s,
+        Err(why) => return Outcome::Fail(why),
+    };
+    let outcome = match &test.kind {
+        TestSpec::Pcap { cases } => check_pcap(m, cases, &scratch, ctx, strict).await,
+        _ => match capture(m, test, &scratch) {
+            Ok((meta, center_hz)) => {
+                let outcome = run_test(m, test, handler, &meta, center_hz, &scratch, ctx).await;
+                if let Some(keep) = &ctx.keep {
+                    let synthesised = matches!(test.kind, TestSpec::Synth(_));
+                    keep.add(&m.row.id.0, &meta, center_hz, synthesised);
                 }
-                Err(why) => Outcome::Fail(why),
-            },
+                outcome
+            }
+            Err(why) => Outcome::Fail(why),
         },
-        Err(e) => Outcome::Fail(format!("{}: {e}", scratch.display())),
     };
     remove_scratch(&scratch).await;
     outcome
@@ -1282,6 +1309,19 @@ mod tests {
 
     fn fail(s: &str) -> Outcome {
         Outcome::Fail(s.into())
+    }
+
+    /// Each check's scratch directory is new: a name keyed on the process and row could
+    /// be one a killed check left behind.
+    #[test]
+    fn every_check_gets_a_fresh_scratch_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path().join("state");
+        let a = fresh_scratch(&state).unwrap();
+        let b = fresh_scratch(&state).unwrap();
+        assert_ne!(a, b);
+        assert!(a.is_dir() && b.is_dir());
+        assert!(a.starts_with(&state) && b.starts_with(&state));
     }
 
     /// A removal that fails at first (here the parent is read-only for a moment, as a node

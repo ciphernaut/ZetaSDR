@@ -11,6 +11,7 @@
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::packet_parsers::capture;
@@ -59,15 +60,39 @@ pub fn run(args: Args) -> Result<(), String> {
         let mut buf = [0u8; 8192];
         while stdin.read(&mut buf).is_ok_and(|n| n > 0) {}
     });
+    serve(&args, &capture, listener, HOLD_MAX, &AtomicBool::new(false))
+}
+
+/// Serve `capture` on `listener`: accept the node, hold until the release file is
+/// written, then write the packets paced and wait until `stop` (the job's kill, which
+/// ends this process, in a real run).
+fn serve(
+    args: &Args,
+    capture: &capture::Capture,
+    listener: TcpListener,
+    hold: Duration,
+    stop: &AtomicBool,
+) -> Result<(), String> {
+    // A release file another run left behind (a check killed with its scratch dir still
+    // there) must not pass for this run's permission to send: remove it before the
+    // checker can write this run's, so only a file written from now on releases packets.
+    match std::fs::remove_file(&args.release) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(format!("{}: {e}", args.release.display())),
+    }
     let (mut sock, _) = listener
         .accept()
         .map_err(|e| format!("accepting the packet connection: {e}"))?;
-    let deadline = Instant::now() + HOLD_MAX;
+    let deadline = Instant::now() + hold;
     while !args.release.is_file() {
+        if stop.load(Ordering::Relaxed) {
+            return Ok(());
+        }
         if Instant::now() >= deadline {
             return Err(format!(
                 "the rider did not attach within {} s: {} was never written",
-                HOLD_MAX.as_secs(),
+                hold.as_secs(),
                 args.release.display()
             ));
         }
@@ -86,9 +111,10 @@ pub fn run(args: Args) -> Result<(), String> {
         }
     }
     // The packets are out; hold the connection open until the job stops the program.
-    loop {
-        std::thread::sleep(Duration::from_secs(1));
+    while !stop.load(Ordering::Relaxed) {
+        std::thread::sleep(Duration::from_millis(10));
     }
+    Ok(())
 }
 
 /// `packets` as one little-endian classic pcap stream of `link_type`: a file header, then
@@ -130,6 +156,57 @@ fn pcap_record(i: usize, p: &[u8]) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
+
+    /// A release file left by an earlier run is not this run's permission to send: with
+    /// one there before the replayer starts, no packet leaves until a new one is written.
+    #[test]
+    fn a_stale_release_file_does_not_release_the_packets() {
+        let dir = tempfile::tempdir().unwrap();
+        let release = dir.path().join("release");
+        std::fs::write(&release, b"an earlier run's").unwrap();
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let args = Args {
+            file: dir.path().join("unused"),
+            packet_port: port,
+            release: release.clone(),
+        };
+        let capture = capture::Capture {
+            link_type: 147,
+            packets: vec![vec![1, 2, 3]],
+        };
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_thread = Arc::clone(&stop);
+        let thread = std::thread::spawn(move || {
+            serve(
+                &args,
+                &capture,
+                listener,
+                Duration::from_secs(5),
+                &stop_thread,
+            )
+        });
+        let mut sock = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        sock.set_read_timeout(Some(Duration::from_millis(400)))
+            .unwrap();
+        let mut buf = [0u8; 24];
+        let early = sock.read(&mut buf);
+        assert!(
+            matches!(
+                early.as_ref().map_err(std::io::Error::kind),
+                Err(std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut)
+            ),
+            "the stale release let the header out: {early:?}"
+        );
+        // This run's release file frees them.
+        std::fs::write(&release, b"").unwrap();
+        sock.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        sock.read_exact(&mut buf).unwrap();
+        assert_eq!(&buf[..4], &0xa1b2_c3d4u32.to_le_bytes());
+        stop.store(true, Ordering::Relaxed);
+        thread.join().unwrap().unwrap();
+    }
 
     #[test]
     fn the_stream_is_one_the_pcap_parser_reads_back() {
