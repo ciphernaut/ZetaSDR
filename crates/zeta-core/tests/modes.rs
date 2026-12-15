@@ -6492,6 +6492,61 @@ fn run_satdump_launcher(
 }
 
 #[test]
+fn a_satdump_launcher_stages_resolved_plugins_and_keeps_its_config_private() {
+    for (id, decoder) in SATDUMP_ROWS {
+        let root = tempfile::tempdir().unwrap();
+        stub_satdump(
+            root.path(),
+            &[decoder, "libnoaa_support.so", "libfake_sdr_support.so"],
+            &[("libalias.so", "libfake_sdr_support.so")],
+        );
+        let work = tempfile::tempdir().unwrap();
+        std::fs::write(work.path().join("satdump_cfg.json"), COMPACT_MASTER).unwrap();
+        let op_home = tempfile::tempdir().unwrap();
+        let op_cfg = op_home.path().join(".config/satdump");
+        std::fs::create_dir_all(&op_cfg).unwrap();
+        std::fs::write(
+            op_cfg.join("settings.json"),
+            r#"{"satdump_general":{"auto_process_products":{"value":true}}}"#,
+        )
+        .unwrap();
+        std::fs::write(op_cfg.join("satdump_tles.txt"), "a\nb\n").unwrap();
+        let out = run_satdump_launcher(id, root.path(), work.path(), op_home.path());
+        assert!(
+            out.status.success(),
+            "{id}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(v["auto"].as_bool(), Some(false), "{id}: {v}");
+        assert_eq!(v["log"].as_bool(), Some(false), "{id}: {v}");
+        assert_eq!(v["tle"].as_str(), Some("Never"), "{id}: {v}");
+        assert_eq!(
+            v["home"].as_str(),
+            Some(
+                work.path()
+                    .join("satdump-home")
+                    .display()
+                    .to_string()
+                    .as_str()
+            ),
+            "{id}: {v}"
+        );
+        assert_eq!(v["tles"].as_bool(), Some(true), "{id}: {v}");
+        let plugins = v["plugins"].as_array().unwrap();
+        assert!(plugins.iter().any(|p| p == decoder), "{id}: {v}");
+        assert!(
+            !plugins.iter().any(|p| p == "libfake_sdr_support.so"),
+            "{id}: a driver was staged: {v}"
+        );
+        assert!(
+            !plugins.iter().any(|p| p == "libalias.so"),
+            "{id}: an alias was staged: {v}"
+        );
+    }
+}
+
+#[test]
 fn a_satdump_launcher_refuses_a_plugin_set_with_only_the_drivers() {
     for (id, _) in SATDUMP_ROWS {
         let root = tempfile::tempdir().unwrap();
