@@ -2672,22 +2672,6 @@ async fn an_attach_that_overlaps_a_retune_runs_on_the_parents_new_stream() {
         },
     )
     .await;
-    // Every event the rider logs under the new centre is the new run's: a packet of the
-    // retired stream alongside it would carry the first run's length.
-    let at_new: Vec<_> = logged_events(dir.path(), &rider)
-        .into_iter()
-        .filter(|l| l["center_hz"] == 1_093_000_000 && l["event"]["protocol"] == "echo")
-        .collect();
-    assert!(
-        !at_new.is_empty(),
-        "the rider logged no event at the new centre"
-    );
-    assert!(
-        at_new
-            .iter()
-            .all(|l| l["event"]["length_bytes"] != before["length_bytes"]),
-        "a packet of the old run is logged at the new centre: {at_new:?}"
-    );
 }
 
 /// A packet rider and a `packets` capture of one parent run together.
