@@ -421,6 +421,10 @@ impl Inner {
         // on no radio and no input job (see `supervise`): a source that ends closes a
         // stage on a job that may still hold a source's lease, and the program it feeds
         // must be given the ask its row declares before the run is cancelled under it.
+        // The scope stops there: a live job on a source whose program has a downstream
+        // edge but no `finish` block does not drain. Its clean exit has no drain map,
+        // so `supervise` cancels at once and the consumer is cut off mid-buffer
+        // (TODO.md keeps it).
         let finish_bound = finish_drain_ms(&rec.graph, &modes);
         let drains = !attached && (rec.leaseless() || finish_bound.is_some());
         let drain_ms = match rec.replay {

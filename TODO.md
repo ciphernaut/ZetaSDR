@@ -917,6 +917,11 @@ the rows' notes. What is left:
   here, beside pass prediction: a job that goes on finishing after its stop, its lease released
   at once and its program given its `finish` grace. It is a new state for the job's record, the
   page, `replace`, a retune and the shutdown.
+- **A clean decoder exit with a downstream stage.** A live job on a source whose decoder has an
+  outgoing edge and no `finish` block does not drain (`launch.rs`, `drains`). The decoder's own
+  exit cancels the job at once and the consumer is cut off mid-buffer. No shipped SatDump row
+  has a downstream edge; a `graph put` of one shows it. The fix is to drain when a program has
+  a downstream edge, not only on a leaseless job or a declared finish.
 - **The LRPT composites.** SatDump 1.2.2 segfaults while making the false-colour composites when
   no TLE is cached (2026-12-15). The rows' launcher gives SatDump a config copy with automatic
   product processing off, so the job stores the channel pictures and no composites. A row that
