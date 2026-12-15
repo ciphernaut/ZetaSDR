@@ -71,13 +71,15 @@ optional `packets` and `demod`. It also takes a program row's `files`, `launch` 
 - A `const` field is not a key the event envelope sets (`protocol`, `handler`, `summary`, `t_ns`,
   `position`, `access`). It is not the subject key, nor a field the program also gives.
 
-A field's path in `output.fields` or `extra` is one of three forms:
+A field's path in `output.fields` or `extra` is one of four forms:
 
 - one JSON pointer (`/mmsi`);
 - a list of pointers tried in order (`["/shipname", "/name"]`), the first that resolves to a
   non-null value winning;
 - `{"pointers": [...], "trim": "."}`: the list, with the characters of `trim` stripped from
-  both ends of a string result.
+  both ends of a string result;
+- `{"join": [...], "sep": " "}`: the pointers' values as text, joined on `sep`, for a program
+  whose device is split over fields (a model and an id).
 
 Two rules read a handler's event as the row's own decoder would:
 
@@ -113,6 +115,25 @@ An entry's block, as a program row's, can declare the options a `job_start` take
 - The resolved options are part of the job's identity. Two starts that differ only in a resolved
   option are two jobs, and the lease decides whether both fit. A start that names an option's
   default explicitly duplicates one that named nothing.
+
+### An entry's `input`
+
+An entry's `input` is a program row's. Two of its fields need their own words:
+
+- `input.gain` scales the samples before the program's converter clips them at full scale, as
+  a fixed `{"db": N}`. An AGC is `{"agc": {...}}`: it holds the input's level at
+  `target_dbfs` in dBFS. `attack_ms` is its time constant when the gain must fall, `release_ms`
+  when it must rise. On silence (a level under -120 dBFS) the gain is frozen where it is, so
+  noise is not raised to the target. The job's context carries it as
+  `external.gain`. Its members are the gain in force, the samples over full scale after it
+  (`clipped`), and the input's own level (`level_dbfs`, `null` on silence).
+- `input.via: "rtl_tcp"` serves the band's IQ on a free loopback TCP port the way `rtl_tcp`
+  does: the 12-byte greeting, then `cu8` samples. One client holds it, the first to connect,
+  and the listener closes with the run. The port reaches the entry's `args` as `$iq_port`, and
+  an argument must name it. The job's context carries the bridge's rates as `external.rtl_tcp`:
+  the band the lease gave the job and the rate it writes. The client's own requests are beside
+  them, the rate and centre it asked for. [Secure a
+  node](../docs/how-to/secure-a-node.md) says who can read the port.
 
 ### An entry's `demodulators` and the job's `sideband`
 

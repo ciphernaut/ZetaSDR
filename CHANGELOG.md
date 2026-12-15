@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- A new mode row `ism_decode` decodes the ISM remotes and sensors of one whole band by running
+  rtl_433 (`rtl-433`, GPL-2.0-or-later, installed by the operator) over the node's IQ, on-off
+  keying or frequency shift, centred on 315, 433.92, 868.3 or 915 MHz. One event is one decoded
+  row of one device; its subject key `device` joins the program's `/model` and `/id` with the
+  joined field path, so every remote, doorbell and sensor keeps one entry in the Subjects tab.
+  The row's input carries an AGC holding the level at -6 dBFS (attack 200 ms, release 2 s), and
+  its events carry `access: "restricted"`. `docs/how-to/decode-ism-sensors.md` gives the
+  centres, the check against the row's own synthesised press, the input-gain comparison and
+  the licence terms. Its sister row `meters_decode` (rtlamr) is deferred: rtlamr is not on the
+  build host, so the row is not written until its bridge check is run and recorded.
 - Four handler files ship in `handlers/`, each a second decoder of a mode the node decodes
   itself: `direwolf.json` (Dire Wolf 1.7 or later, APRS), `multimon.json` (multimon-ng 1.5.0
   or later, POCSAG), `ais_catcher.json` (AIS-catcher 0.71 or later, AIS, built from its

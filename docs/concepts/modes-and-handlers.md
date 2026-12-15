@@ -40,7 +40,7 @@ A row can also declare these:
 | `test.expect` | Accepts `{near, within}` tolerances for numbers. |
 | `handlers` | On a graph row, the external programs the graph needs. They are probed like a program row's, so the row is `unavailable` when one is missing. |
 | `outputs` | Whether the row produces `audio`. The page offers play and Transcribe on such a job. |
-| `access` | `access: "restricted"`, today on the POCSAG and FLEX rows, marks the events for a later access control. It changes nothing now. |
+| `access` | `access: "restricted"`, today on the pager, digital-voice, DSC and ISM rows, marks the events for a later access control. It changes nothing now. |
 
 > [!CAUTION]
 > Pager text is decoded and stored unfiltered. Whether you can lawfully receive it depends on your
@@ -161,6 +161,7 @@ program makes its row `unavailable`, and the rest of the node runs on.
 | `flex_decode` | `multimon-ng`, as a handler | FLEX 1600 bps pagers |
 | `vdl2_decode` | dumpvdl2, as a program row | VDL Mode 2, 25 kHz channels at 136.725-136.975 MHz |
 | `hfdl_decode` | dumphfdl, as a program row | HFDL, a 6 kHz band at a listed HF dial frequency, usually through a KiwiSDR |
+| `ism_decode` | `rtl_433`, as a program row | ISM remotes and sensors, a 250 kHz band at 315, 433.92, 868.3 or 915 MHz |
 | `dvbt_decode` | `dvbt-rx`, a separate GPL program that the operator builds | A DVB-T multiplex |
 
 `vdl2_decode` and `hfdl_decode` run beside the in-process `acars_decode`. `dfm_decode` and

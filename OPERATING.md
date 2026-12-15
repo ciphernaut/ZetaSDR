@@ -326,7 +326,7 @@ For the wide view, send `policy: widest`; on the CLI, `--policy widest`.
 
 ### job_start
 
-- kind: string (JobKind: passthrough|spectrum|fm_demod|wfm_demod|am_demod|ssb_demod|aprs_decode|pocsag_decode|rds_decode|acars_decode|adsb_decode|measure|scan|identify|choose|watch|transcribe|mix|capture|packets|service|ais_decode|ble_decode|dfm_decode|dmr_decode|dsc_decode|dvbs_ip_decode|dvbt_decode|flex_decode|gsmr_decode|hfdl_decode|lorawan_decode|lte_decode|m17_decode|m20_decode|morse_decode|p25_decode|rs41_decode|sstv_decode|sstv_fm_decode|tetra_decode|thread_decode|vdl2_decode|video_decode|wefax_decode|wifi_decode|wisun_decode|zigbee_decode|zwave_decode; the built-in kinds and the embedded mode rows, a node's own `schema` adds its operator rows)
+- kind: string (JobKind: passthrough|spectrum|fm_demod|wfm_demod|am_demod|ssb_demod|aprs_decode|pocsag_decode|rds_decode|acars_decode|adsb_decode|measure|scan|identify|choose|watch|transcribe|mix|capture|packets|service|ais_decode|ble_decode|dfm_decode|dmr_decode|dsc_decode|dvbs_ip_decode|dvbt_decode|flex_decode|gsmr_decode|hfdl_decode|ism_decode|lorawan_decode|lte_decode|m17_decode|m20_decode|morse_decode|p25_decode|rs41_decode|sstv_decode|sstv_fm_decode|tetra_decode|thread_decode|vdl2_decode|video_decode|wefax_decode|wifi_decode|wisun_decode|zigbee_decode|zwave_decode; the built-in kinds and the embedded mode rows, a node's own `schema` adds its operator rows)
 - source: string; an id from `source list`
 - center_hz: integer (Hz)
 - bandwidth_hz: integer (Hz)
@@ -764,7 +764,7 @@ A row's handler files (an external program) never ride: started as its own job, 
 
 A relaunch ends the rider `failed`, with the same words, after a retune under the row's `min_hz`. So do a graph put without a root channel, and the row no longer ready. So does a row that no longer rides: `mode <row> no longer rides with a demodulator`, when its `rides` was dropped or its file removed.
 
-- kind: string (JobKind: passthrough|spectrum|fm_demod|wfm_demod|am_demod|ssb_demod|aprs_decode|pocsag_decode|rds_decode|acars_decode|adsb_decode|measure|scan|identify|choose|watch|transcribe|mix|capture|packets|service|ais_decode|ble_decode|dfm_decode|dmr_decode|dsc_decode|dvbs_ip_decode|dvbt_decode|flex_decode|gsmr_decode|hfdl_decode|lorawan_decode|lte_decode|m17_decode|m20_decode|morse_decode|p25_decode|rs41_decode|sstv_decode|sstv_fm_decode|tetra_decode|thread_decode|vdl2_decode|video_decode|wefax_decode|wifi_decode|wisun_decode|zigbee_decode|zwave_decode; the built-in kinds and the embedded mode rows, a node's own `schema` adds its operator rows)
+- kind: string (JobKind: passthrough|spectrum|fm_demod|wfm_demod|am_demod|ssb_demod|aprs_decode|pocsag_decode|rds_decode|acars_decode|adsb_decode|measure|scan|identify|choose|watch|transcribe|mix|capture|packets|service|ais_decode|ble_decode|dfm_decode|dmr_decode|dsc_decode|dvbs_ip_decode|dvbt_decode|flex_decode|gsmr_decode|hfdl_decode|ism_decode|lorawan_decode|lte_decode|m17_decode|m20_decode|morse_decode|p25_decode|rs41_decode|sstv_decode|sstv_fm_decode|tetra_decode|thread_decode|vdl2_decode|video_decode|wefax_decode|wifi_decode|wisun_decode|zigbee_decode|zwave_decode; the built-in kinds and the embedded mode rows, a node's own `schema` adds its operator rows)
 - job: string; an id from `job list`
 - language: string or null
 - stream: string or null; a voice of the job, one of its row's `voices` in `modes_list`; `null` for its main audio stream
@@ -1225,7 +1225,7 @@ The jobs are ordinary jobs. Running the same request twice starts only what is m
 - plan: string; an id from `channel_plans`
 - channels: array or null; channel numbers of the plan (integers), `null` for all (or for `group`'s)
 - group: string or null; a group id of the plan from `channel_plans` (`lower40_voice`), in place of `channels`; `null` for none
-- kind: string (JobKind: passthrough|spectrum|fm_demod|wfm_demod|am_demod|ssb_demod|aprs_decode|pocsag_decode|rds_decode|acars_decode|adsb_decode|measure|scan|identify|choose|watch|transcribe|mix|capture|packets|service|ais_decode|ble_decode|dfm_decode|dmr_decode|dsc_decode|dvbs_ip_decode|dvbt_decode|flex_decode|gsmr_decode|hfdl_decode|lorawan_decode|lte_decode|m17_decode|m20_decode|morse_decode|p25_decode|rs41_decode|sstv_decode|sstv_fm_decode|tetra_decode|thread_decode|vdl2_decode|video_decode|wefax_decode|wifi_decode|wisun_decode|zigbee_decode|zwave_decode; the built-in kinds and the embedded mode rows, a node's own `schema` adds its operator rows)
+- kind: string (JobKind: passthrough|spectrum|fm_demod|wfm_demod|am_demod|ssb_demod|aprs_decode|pocsag_decode|rds_decode|acars_decode|adsb_decode|measure|scan|identify|choose|watch|transcribe|mix|capture|packets|service|ais_decode|ble_decode|dfm_decode|dmr_decode|dsc_decode|dvbs_ip_decode|dvbt_decode|flex_decode|gsmr_decode|hfdl_decode|ism_decode|lorawan_decode|lte_decode|m17_decode|m20_decode|morse_decode|p25_decode|rs41_decode|sstv_decode|sstv_fm_decode|tetra_decode|thread_decode|vdl2_decode|video_decode|wefax_decode|wifi_decode|wisun_decode|zigbee_decode|zwave_decode; the built-in kinds and the embedded mode rows, a node's own `schema` adds its operator rows)
 - source: string; an id from `source list`
 - deviation_hz: integer or null (Hz)
 - sideband: string or null
@@ -2542,6 +2542,13 @@ The built-in decoder rows with notes (`modes_show` has every row in full; an ope
   An aircraft is keyed on its ICAO address once dumphfdl has heard its logon. `src_type` is the LPDU's source as dumphfdl prints it, Aircraft or Ground station. Without a structured `pos`, an Aircraft frame whose ACARS text is a position report carries lat, lon and a position, with no altitude. The position labels are H1, 80, 16, 3L and QQ. The position is the aircraft's own report, typically a few minutes old by the time it is relayed. A ground station's uplinks are never parsed.
 
   Neither dumpvdl2 nor dumphfdl is in Debian or Ubuntu. The OpenWebRX+ apt repository packages dumpvdl2, dumphfdl and libacars2, and both build from source (libacars first).
+- `ism_decode`: ISM remotes and sensors on 315, 433.92, 868.3 and 915 MHz, decoded by rtl_433 (253 of its 290 protocols on by default). One job reads a whole band: start it on a centre with the row's 250 kHz. The decoder demodulates the envelope (OOK) or the discriminator (FSK) across its whole input band. A SAW fob's frequency drift inside the band changes nothing. With `-M level` each event carries its measured frequency, RSSI and SNR, so the drift is reported per press rather than fought.
+
+  Each event is one decoded row of one device: a remote press, a sensor reading, a meter's report. The subject is the device, the model and the id joined. Every remote, doorbell and sensor keeps one row in the Subjects tab, whatever it says on its case.
+
+  The row's input carries an AGC holding the level at -6 dBFS. A fob at the edge of the radio's reach is scaled up to where the demodulator sees it; the quantisation noise is not. With no gain a weak remote spans a few counts of cs16 and decodes nothing.
+
+  Identify takes two events of the same device in one trial. A fixed-code remote's only proof is its own repetition; rtl_433's own sync and timing checks have passed twice.
 - `lorawan_decode`: LoRaWAN, decoded by OnAir's receiver through the onair-rx handler. The row has no decoder of its own, so only a handler runs it. One job reads every channel of one regional plan that lies inside its band. Start it with a band of 2 MHz on the plan's channels; the handler takes 2 MHz of IQ. The handler exits at start when no regional plan has a channel inside the band. The plan used is the one with the most channels inside.
 
   Each event is a frame with a good CRC, or a downlink that OnAir reads as LoRaWAN. `devaddr` is eight lower-case hex digits on a data frame; a join request has none, and its EUIs are in `hex`. `hex` is the PHY payload as OnAir's bus spells it, upper-case byte pairs separated by spaces. `kind` is always `lorawan`, and `modulation` is `lora` or `fsk`. `sf` is the spreading factor, 0 for an FSK frame. `snr_db` is in the LoRa bandwidth, and `freq_hz` is the channel's centre.

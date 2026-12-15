@@ -212,6 +212,22 @@ An aircraft is keyed on its ICAO address once dumphfdl has heard its logon. `src
 
 Neither dumpvdl2 nor dumphfdl is in Debian or Ubuntu. The OpenWebRX+ apt repository packages dumpvdl2, dumphfdl and libacars2, and both build from source (libacars first).
 
+### ism_decode
+
+ISM remotes and sensors. Bandwidth: 250 kHz.
+
+| Handler | Runs as | Program it needs | How to get it |
+|---|---|---|---|
+| `rtl_433` | an external program | `rtl_433` | `apt install rtl-433`, <https://github.com/merbanan/rtl_433> |
+
+ISM remotes and sensors on 315, 433.92, 868.3 and 915 MHz, decoded by rtl_433 (253 of its 290 protocols on by default). One job reads a whole band: start it on a centre with the row's 250 kHz. The decoder demodulates the envelope (OOK) or the discriminator (FSK) across its whole input band. A SAW fob's frequency drift inside the band changes nothing. With `-M level` each event carries its measured frequency, RSSI and SNR, so the drift is reported per press rather than fought.
+
+Each event is one decoded row of one device: a remote press, a sensor reading, a meter's report. The subject is the device, the model and the id joined. Every remote, doorbell and sensor keeps one row in the Subjects tab, whatever it says on its case.
+
+The row's input carries an AGC holding the level at -6 dBFS. A fob at the edge of the radio's reach is scaled up to where the demodulator sees it; the quantisation noise is not. With no gain a weak remote spans a few counts of cs16 and decodes nothing.
+
+Identify takes two events of the same device in one trial. A fixed-code remote's only proof is its own repetition; rtl_433's own sync and timing checks have passed twice.
+
 ### lorawan_decode
 
 LoRaWAN. Bandwidth: 2 MHz. The mode row has no decoder of its own: a handler file's handler runs it.
