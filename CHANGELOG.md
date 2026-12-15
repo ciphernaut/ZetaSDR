@@ -34,6 +34,12 @@
   named but the store never took is counted once in the job's context
   (`external.artefacts.missing`, with `last_missing`), not on an event. A skipped or
   refused file still carries `artefact_error` saying why.
+- The artefact store removes a file no record names only in the process that holds
+  the state directory's `serve.lock`, and only after reading a whole `index.json`.
+  Before, a one-shot that opened the store before `zeta serve` started could unlink a
+  picture the live index named, a malformed index read as empty could delete one, and
+  a name outside a ULID's range could be swept. A mutating one-shot now holds the lock
+  while its stores open.
 - An artefact line's `file` can be the full path of the file the program wrote, inside the
   run's output directory. The node reads it as the name under that directory, so the line is
   held and joined to the stored file. A path outside the directory, or one with a `..` part, is

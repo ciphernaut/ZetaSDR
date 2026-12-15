@@ -114,29 +114,53 @@ pub enum ArtefactError {
 }
 
 /// The records of `index.json` under `dir`, each parsed alone: one that fails
-/// to parse is skipped with a note, not the whole index read as empty. A
-/// missing index reads as empty.
-fn read_index(dir: &Path) -> Vec<ArtefactRecord> {
+/// to parse is skipped with a note, not the whole index read as empty. The
+/// flag says the index was read whole: `false` for a malformed file or a record
+/// that would not parse, so nothing is removed on a partial read's word. A
+/// missing index reads as empty and whole.
+fn read_index(dir: &Path) -> (Vec<ArtefactRecord>, bool) {
     let raw = match std::fs::read(dir.join(INDEX_FILE)) {
-        Err(_) => return Vec::new(),
+        // No index at all: the store has never been written, so there is
+        // nothing a whole read could list and nothing to protect.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (Vec::new(), true),
+        // Any other read failure is not an empty index: it is no read at all,
+        // and nothing may be removed on its word.
+        Err(e) => {
+            eprintln!("zeta: artefacts: index unreadable ({e}); listed as empty, no file removed");
+            return (Vec::new(), false);
+        }
         Ok(b) => b,
     };
     let rows: Vec<serde_json::Value> = match serde_json::from_slice(&raw) {
         Ok(rows) => rows,
         Err(e) => {
-            eprintln!("zeta: artefacts: index unreadable ({e}); listed as empty");
-            return Vec::new();
+            eprintln!("zeta: artefacts: index unreadable ({e}); listed as empty, no file removed");
+            return (Vec::new(), false);
         }
     };
-    rows.into_iter()
+    let mut whole = true;
+    let records = rows
+        .into_iter()
         .filter_map(|row| match serde_json::from_value(row) {
             Ok(r) => Some(r),
             Err(e) => {
+                whole = false;
                 eprintln!("zeta: artefacts: a record unreadable, skipped ({e})");
                 None
             }
         })
-        .collect()
+        .collect();
+    (records, whole)
+}
+
+/// Whether this process owns the state directory: `serve.lock` names its pid, as
+/// `zeta serve` writes it and a mutating one-shot holds it while its stores open.
+/// Only that process may remove a file no record names (see [`ArtefactStore::open`]).
+fn holds_lock(state_dir: &Path) -> bool {
+    std::fs::read_to_string(state_dir.join("serve.lock"))
+        .ok()
+        .and_then(|text| text.trim().parse::<u32>().ok())
+        .is_some_and(|pid| pid == std::process::id())
 }
 
 /// The store: the directory and its index, every change written through.
@@ -150,21 +174,32 @@ pub struct ArtefactStore {
 
 impl ArtefactStore {
     /// Open (making it if missing) `state_dir/artefacts`, reading `index.json`. A
-    /// record whose file is gone is dropped; a store file no record names (a crash
-    /// between the move in and the index write) is removed; nothing is expired here.
+    /// record whose file is gone is dropped. A store file no record names (a crash
+    /// between the move in and the index write) is removed — but only by the
+    /// process that holds the state directory's `serve.lock`, and only after the
+    /// index was read whole, so a stale snapshot or a malformed index cannot
+    /// delete a live file. Nothing is expired here.
     pub fn open(state_dir: &Path, policy: BurstPolicy) -> std::io::Result<Arc<Self>> {
         let dir = state_dir.join(ARTEFACTS_DIR);
         std::fs::create_dir_all(&dir)?;
-        let read = read_index(&dir);
+        let (read, index_ok) = read_index(&dir);
+        // The owner holds `serve.lock` for the whole read-index-then-unlink
+        // sequence (see `holds_lock`), and only a whole index may be acted on:
+        // a one-shot's stale snapshot, or an index that did not parse, must not
+        // unlink a file the serving node may have just stored.
+        let sweep = index_ok && holds_lock(state_dir);
         // The trash of a delete that did not finish — its record gone from the
         // index, its unlink failed — goes now. One whose record is still
         // listed is recovered below.
-        let listed: std::collections::HashSet<&str> = read.iter().map(|r| r.id.as_str()).collect();
-        for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
-            if let Some(id) = trash_id(&entry.file_name().to_string_lossy())
-                && !listed.contains(id)
-            {
-                let _ = std::fs::remove_file(entry.path());
+        if sweep {
+            let listed: std::collections::HashSet<&str> =
+                read.iter().map(|r| r.id.as_str()).collect();
+            for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+                if let Some(id) = trash_id(&entry.file_name().to_string_lossy())
+                    && !listed.contains(id)
+                {
+                    let _ = std::fs::remove_file(entry.path());
+                }
             }
         }
         let mut kept = Vec::new();
@@ -192,24 +227,26 @@ impl ArtefactStore {
         // The file of a move in whose index write never came — the crash between
         // them — is no record's: it is removed now, or it would be kept, expired
         // and listed by nothing. Only the store's own naming is touched.
-        let named: std::collections::HashSet<&str> = kept
-            .iter()
-            .filter_map(|r| r.path.file_name().and_then(|n| n.to_str()))
-            .collect();
-        let mut orphans = 0;
-        for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
-            let name = entry.file_name();
-            let Some(name) = name.to_str() else { continue };
-            if stored_id(name).is_some()
-                && !named.contains(name)
-                && entry.file_type().is_ok_and(|k| k.is_file())
-                && std::fs::remove_file(entry.path()).is_ok()
-            {
-                orphans += 1;
+        if sweep {
+            let named: std::collections::HashSet<&str> = kept
+                .iter()
+                .filter_map(|r| r.path.file_name().and_then(|n| n.to_str()))
+                .collect();
+            let mut orphans = 0;
+            for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+                let name = entry.file_name();
+                let Some(name) = name.to_str() else { continue };
+                if stored_id(name).is_some()
+                    && !named.contains(name)
+                    && entry.file_type().is_ok_and(|k| k.is_file())
+                    && std::fs::remove_file(entry.path()).is_ok()
+                {
+                    orphans += 1;
+                }
             }
-        }
-        if orphans > 0 {
-            eprintln!("zeta: artefacts: {orphans} file(s) no record names; removed");
+            if orphans > 0 {
+                eprintln!("zeta: artefacts: {orphans} file(s) no record names; removed");
+            }
         }
         Ok(Arc::new(Self {
             dir,
@@ -226,7 +263,7 @@ impl ArtefactStore {
     pub fn open_read_only(state_dir: &Path, policy: BurstPolicy) -> Arc<Self> {
         let dir = state_dir.join(ARTEFACTS_DIR);
         let mut index = Vec::new();
-        for mut r in read_index(&dir) {
+        for mut r in read_index(&dir).0 {
             match stored_path(&dir, &r.id, &r.file) {
                 Ok(path) => r.path = path,
                 Err(e) => {
@@ -426,12 +463,16 @@ fn ext(file: &str) -> String {
 }
 
 /// A ULID: 26 Crockford base32 characters (the digits and the letters minus `I`,
-/// `L`, `O` and `U`). The store names what it keeps by one, so an index written
-/// by hand cannot name a file outside the store's directory through a record's
-/// id.
+/// `L`, `O` and `U`), the first from `0` to `7` (it holds the 128-bit value's top
+/// two bits, so 26 characters carry the whole value). The store names what it
+/// keeps by one, so an index written by hand cannot name a file outside the
+/// store's directory through a record's id.
 fn is_ulid(id: &str) -> bool {
+    let mut bytes = id.bytes();
+    let first = bytes.next();
     id.len() == 26
-        && id.bytes().all(|b| {
+        && matches!(first, Some(b'0'..=b'7'))
+        && bytes.all(|b| {
             matches!(
                 b,
                 b'0'..=b'9'
@@ -476,10 +517,12 @@ fn trash_path(path: &Path) -> PathBuf {
 }
 
 /// The id a trash file's name (`.<id>.<ext>.deleting`) holds, or `None` when
-/// the name is not one.
+/// the name is not one the store writes: a ULID and an extension the store
+/// keeps.
 fn trash_id(name: &str) -> Option<&str> {
     let rest = name.strip_prefix('.')?.strip_suffix(".deleting")?;
-    Some(rest.split_once('.').map_or(rest, |(id, _)| id))
+    let (id, e) = rest.split_once('.')?;
+    (is_ulid(id) && matches!(e, "png" | "jpg" | "jpeg" | "json" | "cbor")).then_some(id)
 }
 
 /// The id a stored file's name (`<ulid>.<ext>`) holds, or `None` when the name
@@ -673,6 +716,13 @@ mod tests {
             },
         )
         .unwrap()
+    }
+
+    /// Take the state directory's ownership for this process, as `zeta serve` does
+    /// and a mutating one-shot holds while its stores open: the store removes what
+    /// no record names only for the process `serve.lock` names.
+    fn own(state: &Path) {
+        std::fs::write(state.join("serve.lock"), std::process::id().to_string()).unwrap();
     }
 
     /// A file is moved in whole, listed with the program's own name for it and its
@@ -970,9 +1020,9 @@ mod tests {
     }
 
     /// A store file no record names — a crash between the move in and the index
-    /// write — is removed at the next open. Only the store's own naming is
-    /// touched: a name with another extension, a name that is not a ULID, a file
-    /// beside the store and the index stay.
+    /// write — is removed at the next open by the state directory's owner. Only
+    /// the store's own naming is touched: a name with another extension, a name
+    /// that is not a ULID, a file beside the store and the index stay.
     #[test]
     fn an_orphaned_stored_file_is_removed_at_open() {
         let state = tempfile::tempdir().unwrap();
@@ -989,6 +1039,7 @@ mod tests {
         std::fs::write(&not_ulid, b"other").unwrap();
         let beside = state.path().join("beside.png");
         std::fs::write(&beside, b"beside").unwrap();
+        own(state.path());
         let s = store(state.path(), ARTEFACTS_KEEP_BYTES);
         assert_eq!(s.list(), vec![r.clone()], "the named record is kept");
         assert!(!orphan.exists(), "the orphan is removed");
@@ -1000,6 +1051,130 @@ mod tests {
             10,
             "the orphan's bytes are not the record's"
         );
+    }
+
+    /// A store opened by a process that does not hold the state directory's lock
+    /// removes nothing, even when its index is an old, whole snapshot that names
+    /// no file: a live serve may be writing one between the read and the unlink,
+    /// so the lock rule makes that race impossible — the owner holds `serve.lock`
+    /// for the whole read-index-then-unlink sequence.
+    #[test]
+    fn a_store_that_does_not_hold_the_lock_removes_no_file() {
+        let state = tempfile::tempdir().unwrap();
+        let s = store(state.path(), ARTEFACTS_KEEP_BYTES);
+        let (held, path) = scratch("x.png", 10);
+        let r = s.add(new("x.png"), &path).unwrap();
+        drop((s, held));
+        // A reader's stale snapshot: the index read before serve wrote the file.
+        let index = state.path().join(ARTEFACTS_DIR).join(INDEX_FILE);
+        std::fs::write(&index, b"[]").unwrap();
+        let s = store(state.path(), ARTEFACTS_KEEP_BYTES);
+        assert!(s.list().is_empty(), "the snapshot names no record");
+        assert!(
+            r.path.is_file(),
+            "a process without the lock removed a file a live index may name"
+        );
+        // Another process's lock is not ours either.
+        std::fs::write(state.path().join("serve.lock"), "4194305").unwrap();
+        let s = store(state.path(), ARTEFACTS_KEEP_BYTES);
+        assert!(s.list().is_empty());
+        assert!(r.path.is_file(), "another process's lock is not this one's");
+    }
+
+    /// A malformed index removes nothing, even by the owner: its word is not a
+    /// whole read, and a record that cannot be parsed is no reason to unlink the
+    /// file it may have named.
+    #[test]
+    fn a_malformed_index_removes_nothing() {
+        let state = tempfile::tempdir().unwrap();
+        let s = store(state.path(), ARTEFACTS_KEEP_BYTES);
+        let (held, path) = scratch("x.png", 10);
+        let r = s.add(new("x.png"), &path).unwrap();
+        drop((s, held));
+        own(state.path());
+        let dir = state.path().join(ARTEFACTS_DIR);
+        let index = dir.join(INDEX_FILE);
+        std::fs::write(&index, b"not json").unwrap();
+        let s = store(state.path(), ARTEFACTS_KEEP_BYTES);
+        assert!(s.list().is_empty());
+        assert!(r.path.is_file(), "a malformed index removed a stored file");
+        // One unreadable record among good ones is a partial read too: the file
+        // its id would name is kept, though the whole record cannot be read.
+        let partial = dir.join("01BADF00D00000000000000000.png");
+        std::fs::write(&partial, b"partial").unwrap();
+        let good = serde_json::to_value(&r).unwrap();
+        let mut v = serde_json::json!([good, {
+            "id": "01BADF00D00000000000000000",
+            "job": "j",
+            "mode": null,
+            "handler": null,
+            "center_hz": 0,
+            "file": "x.png",
+            "media_type": "image/png",
+            "time_ns": 1,
+            "bytes": "many",
+            "access": null,
+        }]);
+        std::fs::write(&index, serde_json::to_vec(&v).unwrap()).unwrap();
+        let s = store(state.path(), ARTEFACTS_KEEP_BYTES);
+        assert_eq!(s.list(), vec![r.clone()], "the good record is listed");
+        assert!(r.path.is_file(), "a partial index removed a stored file");
+        assert!(partial.is_file(), "a partial index removed a file");
+        v.as_array_mut().unwrap().pop();
+        std::fs::write(&index, serde_json::to_vec(&v).unwrap()).unwrap();
+        // The whole index removes what no record names, as it should.
+        let s = store(state.path(), ARTEFACTS_KEEP_BYTES);
+        assert_eq!(s.list(), vec![r]);
+        assert!(
+            !partial.exists(),
+            "the owner's sweep removes a valid orphan"
+        );
+    }
+
+    /// An index that cannot be read at all — here its name is a directory — is
+    /// not an empty index: even the owner removes nothing on it.
+    #[test]
+    fn an_unreadable_index_removes_nothing() {
+        let state = tempfile::tempdir().unwrap();
+        let s = store(state.path(), ARTEFACTS_KEEP_BYTES);
+        let (held, path) = scratch("x.png", 10);
+        let r = s.add(new("x.png"), &path).unwrap();
+        drop((s, held));
+        own(state.path());
+        let index = state.path().join(ARTEFACTS_DIR).join(INDEX_FILE);
+        std::fs::remove_file(&index).unwrap();
+        std::fs::create_dir(&index).unwrap();
+        let s = store(state.path(), ARTEFACTS_KEEP_BYTES);
+        assert!(s.list().is_empty());
+        assert!(
+            r.path.is_file(),
+            "an unreadable index removed a stored file"
+        );
+    }
+
+    /// A name whose first character is outside a ULID's valid range (`Z` is 31
+    /// in Crockford base32; the first character holds the top two bits, 0–7) is
+    /// no store name, so it is kept even by the owner's sweep.
+    #[test]
+    fn a_name_outside_the_ulid_range_is_kept() {
+        assert!(!is_ulid("Z1ARZ3NDEKTSV4RRFFQ69G5FAV"));
+        assert!(is_ulid("71ARZ3NDEKTSV4RRFFQ69G5FAV"));
+        assert!(is_ulid("01ARZ3NDEKTSV4RRFFQ69G5FAV"));
+        let state = tempfile::tempdir().unwrap();
+        let s = store(state.path(), ARTEFACTS_KEEP_BYTES);
+        let (held, path) = scratch("x.png", 10);
+        let r = s.add(new("x.png"), &path).unwrap();
+        drop((s, held));
+        let dir = state.path().join(ARTEFACTS_DIR);
+        let out_of_range = dir.join("Z1ARZ3NDEKTSV4RRFFQ69G5FAV.png");
+        std::fs::write(&out_of_range, b"kept").unwrap();
+        let orphan = dir.join("01ARZ3NDEKTSV4RRFFQ69G5FAV.png");
+        std::fs::write(&orphan, b"orphan").unwrap();
+        own(state.path());
+        let s = store(state.path(), ARTEFACTS_KEEP_BYTES);
+        assert_eq!(s.list(), vec![r]);
+        assert!(out_of_range.exists(), "a Z-prefixed name is no ULID");
+        assert!(!orphan.exists(), "the valid-ULID orphan is removed");
     }
 
     /// A hand-written index cannot name a file outside the store's directory: a
@@ -1134,6 +1309,7 @@ mod tests {
             .unwrap()
             .retain(|r| r["id"] != serde_json::json!(rs[0].id));
         std::fs::write(&index, serde_json::to_vec(&v).unwrap()).unwrap();
+        own(state.path());
         let s = store(state.path(), ARTEFACTS_KEEP_BYTES);
         assert!(
             !trash_path(&rs[0].path).exists(),
@@ -1229,7 +1405,7 @@ mod tests {
             serde_json::from_slice(&std::fs::read(&index).unwrap()).unwrap();
         // Its `bytes` is a word, not a number.
         v.as_array_mut().unwrap().push(serde_json::json!({
-            "id": "01BADF00D0000000000000000",
+            "id": "01BADF00D00000000000000000",
             "job": "j",
             "mode": null,
             "handler": null,

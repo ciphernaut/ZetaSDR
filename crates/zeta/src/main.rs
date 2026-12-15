@@ -200,14 +200,16 @@ async fn main() -> ExitCode {
     let keep = cli.command.keep();
     let plan = cli.command.plan_filter();
     let beside = cli.command.beside_fill();
+    let mutates = cli.command.mutates();
     let op = match cli.command.into_op() {
         Ok(op) => op,
         Err(e) => return print(serde_json::to_string_pretty(&e), 2),
     };
-    // The state dir's owner is `serve`, or a one-shot while no serve holds it. A one-shot
-    // beside a running serve opens the packet and burst stores read-only, so it never recovers, trims
-    // or rewrites what serve is writing, and it never expires the burst store at open. An
-    // owning one-shot expires it only when given a policy of its own.
+    // The state dir's owner is `serve`, or a one-shot while no serve holds it. A
+    // one-shot beside a running serve opens the packet, burst and artefact stores
+    // read-only, so it never recovers, trims or rewrites what serve is writing,
+    // and it never expires the burst store at open. An owning one-shot expires it
+    // only when given a policy of its own.
     let owns_state_dir = op.is_none() || serve_lock::owner(&state_dir).is_none();
     burst_policy.expire_at_open = match op {
         None => true,
@@ -218,7 +220,7 @@ async fn main() -> ExitCode {
         Some(_) => burst_policy.artefacts_expire_at_open && owns_state_dir,
     };
     // `serve` holds the state dir until it exits; the guard removes the lock.
-    let _lock = match op {
+    let serve_held = match op {
         None => match serve_lock::acquire(&state_dir) {
             Ok(l) => Some(l),
             Err(e) => return fail(&e),
@@ -253,6 +255,20 @@ async fn main() -> ExitCode {
         Ok(s) => s,
         Err(e) => return fail(&e),
     };
+    // A mutating one-shot that owns the state dir holds it while its stores open,
+    // so no `serve` can start between a store's read of its index and its removal
+    // of a file no record names; the guard goes once they are open. A read-only
+    // one-shot takes nothing: it removes no orphan, since it does not hold the
+    // lock, and two of them may run side by side. A one-shot beside a serve opens
+    // the stores read-only, so it needs no lock either.
+    let open_held = if serve_held.is_none() && owns_state_dir && mutates {
+        match serve_lock::acquire(&state_dir) {
+            Ok(l) => Some(l),
+            Err(e) => return fail(&e),
+        }
+    } else {
+        None
+    };
     // Only `serve` (op `None`) resumes jobs; a one-shot never launches or fails them.
     let (node, remotes) = match node_setup::open(
         state_dir.clone(),
@@ -277,6 +293,7 @@ async fn main() -> ExitCode {
         Ok(n) => n,
         Err(e) => return fail(&e),
     };
+    drop(open_held);
     node_setup::attach_acma(
         &node,
         &state_dir,
