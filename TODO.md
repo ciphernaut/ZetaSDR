@@ -86,6 +86,7 @@ Each row and handler file is proved at three levels (the plan's "Three levels of
   - A watch whose policy lists modes explicitly still tries to start a listed packet rider: `fitting_rows` and `start_direct` (`crates/zeta-core/src/node/watch.rs`) filter only on `startable()`, which a packet rider is, so the start is attempted and `job_attach`'s refusal is logged. `identify_band` can likewise take an identify run's band width from one. No shipped watch lists one (the task 30 review, 2026-12-16).
   - `swap_graph` holds riders without a `Drop` guard: `hold_attached` runs around `graph_put` (`crates/zeta-core/src/node/mod.rs`), so a `graph_put` future abandoned by its client (a websocket or HTTP one gone) leaves riders with `relaunch = true` on records that read `Running` with no run. A `job_stop` then a `job_restart` recovers them (the task 30 review, 2026-12-16).
   - `identify` publishes a packet rider among its `skipped_band` or `unavailable` candidates, the skip sitting after those `candidate()` calls (`crates/zeta-core/src/node/identify.rs`), while dropping it as a startable row it would otherwise try. A row proved only by `job_attach` should appear in neither list (the task 30 review, 2026-12-16).
+  - The `pcap` test's replayer (`crates/zeta-ext/src/packet_riders/replay.rs`) accepts the first connection on its loopback packet port without authenticating it: another local process connecting first gets the capture and the check times out (the task 31 review, 2026-12-16).
 
 ## Models: a bench across models, guide wordings and decision modes (plan 55)
 
