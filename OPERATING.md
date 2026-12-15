@@ -2502,13 +2502,13 @@ The built-in decoder rows with notes (`modes_show` has every row in full; an ope
 
   `unsynced_lines` counts the lines the decoder could not phase. It makes no event. The status is polled every second. `remaining_s` is SatDump's countdown to its timeout. There is no lock field: the APT decoder reports none.
 
-  The row starts SatDump through a launcher. The launcher links the installed plugins into the run's own directory, from their real paths. It leaves out the hardware SDR drivers, so SatDump opens none of the host's radios. A plugin set that stages nothing, or lacks `libanalog_support`, stops the run.
+  The row starts SatDump through a launcher. The launcher links the installed plugins into the run's own directory, from their real paths. It stages only regular, non-empty shared objects that export SatDump's `loader` entry point. It leaves out the hardware SDR drivers, so SatDump opens none of the host's radios. A set with no loadable plugin, or without `libanalog_support`, stops the run.
 
-  The launcher also gives SatDump a config home of the run's own. Its settings turn automatic product processing off and the log file off, and set `tle_update_interval` to `Never`. The operator's `settings.json` is not read, so it cannot turn any of them back on. The operator's TLE cache is copied in when there is one, so a warm host fetches nothing.
+  The launcher also gives SatDump a config home of the run's own. Its settings turn automatic product processing off and the log file off, and set `tle_update_interval` to `Never`. The operator's `settings.json` is not read, so it cannot turn any of them back on. The operator's TLE cache is copied in when there is one. Without one, every run fetches and discards the download.
 
   Its files are taken only when it has exited (`artefacts.when: exit`). A stopped job leaves no picture, a pass being longer than the stop's 2 s. `timeout_s` is the proper end.
 
-  SatDump still asks celestrak once on a first run with no TLE cache, even with `Never`. It retries while a network-denied node refuses it; `docs/how-to/secure-a-node.md` says how to pre-seed the cache. The how-to `receive-weather-satellite-pictures.md` covers a pass end to end.
+  SatDump still asks celestrak on every run with no TLE cache, even with `Never`: the download lands in the run's home and is discarded. It retries while a network-denied node refuses it; `docs/how-to/secure-a-node.md` says how to pre-seed the cache. The how-to `receive-weather-satellite-pictures.md` covers a pass end to end.
 - `ble_decode`: Bluetooth Low Energy advertising (LE 1M PHY, GFSK), decoded by OnAir's receiver through the onair-rx handler. The row has no decoder of its own, so only a handler runs it. One job reads one advertising channel: start it on 2402, 2426 or 2480 MHz (channels 37, 38 and 39) with a band of 2 MHz. The handler takes 4 MHz of IQ (OnAir's own minimum, a decimation to 4 samples a bit), so the node resamples to it.
 
   Each event is a good advertising packet naming a device. `mac` is the advertiser's address, or the scanner's for a scan or connection request, in lower-case hex without separators. `name` is the packet's own name, null when it has none: a device names itself in some of its packets only. `rssi_db` is the packet's level in dB below full scale, not calibrated.
@@ -2578,15 +2578,15 @@ The built-in decoder rows with notes (`modes_show` has every row in full; an ope
 
   An event comes when `lock` changes. The status is polled every second. The values stop moving while SatDump writes its pictures after its timeout. It reads no input then.
 
-  The row starts SatDump through a launcher. The launcher links the installed plugins into the run's own directory, from their real paths. It leaves out the hardware SDR drivers, so SatDump opens none of the host's radios. A plugin set that stages nothing, or lacks `libmeteor_support`, stops the run.
+  The row starts SatDump through a launcher. The launcher links the installed plugins into the run's own directory, from their real paths. It stages only regular, non-empty shared objects that export SatDump's `loader` entry point. It leaves out the hardware SDR drivers, so SatDump opens none of the host's radios. A set with no loadable plugin, or without `libmeteor_support`, stops the run.
 
-  The launcher also gives SatDump a config home of the run's own. Its settings turn automatic product processing off and the log file off, and set `tle_update_interval` to `Never`. The operator's `settings.json` is not read, so it cannot turn any of them back on. The operator's TLE cache is copied in when there is one, so a warm host fetches nothing.
+  The launcher also gives SatDump a config home of the run's own. Its settings turn automatic product processing off and the log file off, and set `tle_update_interval` to `Never`. The operator's `settings.json` is not read, so it cannot turn any of them back on. The operator's TLE cache is copied in when there is one. Without one, every run fetches and discards the download.
 
   The false-colour composites need a TLE, and 1.2.2 crashes at exit without one. The channel pictures need no TLE. The pictures are written once, under their final names. SatDump reads its channel pictures back to make the composites. So the row takes its files only when the program has exited (`artefacts.when: exit`).
 
   A stopped Meteor job leaves no pictures. A stop gives SatDump 2 s, and a pass takes longer. `timeout_s` is the proper end; stop only to abandon a run.
 
-  SatDump still asks celestrak once on a first run with no TLE cache, even with `Never`. It retries while a network-denied node refuses it; `docs/how-to/secure-a-node.md` says how to pre-seed the cache. The how-to `receive-weather-satellite-pictures.md` covers a pass end to end.
+  SatDump still asks celestrak on every run with no TLE cache, even with `Never`: the download lands in the run's home and is discarded. It retries while a network-denied node refuses it; `docs/how-to/secure-a-node.md` says how to pre-seed the cache. The how-to `receive-weather-satellite-pictures.md` covers a pass end to end.
 - `lte_decode`: LTE base stations (E-UTRA downlink), decoded by OnAir's receiver through the onair-rx handler. The row has no decoder of its own, so only a handler runs it. It reads what each cell broadcasts, not traffic: the cell search, the MIB and the system information. Nothing is decrypted.
 
   Each event is a cell, first when it is found and again when a member changes. `freq_hz` is the raster frequency: the nearest channel of TS 36.101's table, else the 100 kHz grid. `pci` is the physical cell id; a cell whose MIB is not read yet has `freq_hz` and `pci` only. `bandwidth_hz` is the MIB's, and `mcc` and `mnc` are numbers. `tac` and `cell_id` come once SIB1 is read. `sibs` lists the SIB numbers decoded so far, and the event also has `snr_db`.
