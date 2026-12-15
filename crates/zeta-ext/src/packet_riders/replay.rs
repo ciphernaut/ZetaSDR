@@ -10,7 +10,7 @@
 
 use std::io::{Read, Write};
 use std::net::TcpListener;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
@@ -33,6 +33,13 @@ const PACE: Duration = Duration::from_millis(5);
 
 /// The classic pcap link type field's snaplen, as a program's packet output reads it.
 const SNAPLEN: u32 = 262_144;
+
+/// The file the replayer writes once it has started and cleared a stale release: the
+/// checker waits for it before it writes this run's release, so the replayer cannot take a
+/// fresh release for a stale one and remove it.
+pub fn ready_path(release: &Path) -> PathBuf {
+    release.with_extension("ready")
+}
 
 /// What `zeta pcap-replay` names.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -74,13 +81,17 @@ fn serve(
     stop: &AtomicBool,
 ) -> Result<(), String> {
     // A release file another run left behind (a check killed with its scratch dir still
-    // there) must not pass for this run's permission to send: remove it before the
-    // checker can write this run's, so only a file written from now on releases packets.
-    match std::fs::remove_file(&args.release) {
-        Ok(()) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => return Err(format!("{}: {e}", args.release.display())),
+    // there) must not pass for this run's permission to send: remove it before this run's
+    // ready file exists, and the checker writes its release only after it does.
+    let ready = ready_path(&args.release);
+    for stale in [&args.release, &ready] {
+        match std::fs::remove_file(stale) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("{}: {e}", stale.display())),
+        }
     }
+    std::fs::write(&ready, b"").map_err(|e| format!("{}: {e}", ready.display()))?;
     let (mut sock, _) = listener
         .accept()
         .map_err(|e| format!("accepting the packet connection: {e}"))?;
@@ -199,6 +210,14 @@ mod tests {
             ),
             "the stale release let the header out: {early:?}"
         );
+        // The stale file is gone and this run's start marker is out, so a release written
+        // from now on is this run's.
+        let start = Instant::now();
+        while !ready_path(&release).is_file() {
+            assert!(start.elapsed() < Duration::from_secs(2), "no ready file");
+            std::thread::sleep(POLL);
+        }
+        assert!(!release.exists(), "the stale release is still there");
         // This run's release file frees them.
         std::fs::write(&release, b"").unwrap();
         sock.set_read_timeout(Some(Duration::from_secs(2))).unwrap();

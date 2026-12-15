@@ -825,8 +825,12 @@ async fn attach_and_read(
         }
     };
     let deadline = tokio::time::Instant::now() + READY_WAIT;
+    // The replayer's own start marker: it clears a stale release only before this file
+    // exists, so the release is written once the replayer can no longer take it for one.
+    let ready = zeta_ext::packet_riders::replay::ready_path(release);
     let event_stream = loop {
-        if let Ok(packet) = node.job_packet_stream(parent)
+        if ready.is_file()
+            && let Ok(packet) = node.job_packet_stream(parent)
             && node.bus().receiver_count(&packet).unwrap_or(0) > 0
             && job_state(node, &rider) == Some(JobState::Running)
             && let Some(events) = node
