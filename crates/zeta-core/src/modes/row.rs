@@ -1425,7 +1425,8 @@ pub struct ProgramOutput {
 /// - a list of pointers tried in order;
 /// - an object `{"pointers": [...], "trim": "."}`: the list, with the characters of `trim`
 ///   stripped from both ends of a string result.
-/// - an object `{"join": [...], "sep": ":"}`: the pointers' values as text, joined.
+/// - an object `{"join": [...], "sep": ":"}`: the pointers' values as text, joined, where
+///   an entry is one pointer or a list of pointers tried in order.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(untagged)]
 pub enum FieldPath {
@@ -1437,6 +1438,8 @@ pub enum FieldPath {
     Trimmed(TrimmedPaths),
     /// The pointers' values as text, joined with `sep` (a number without a trailing
     /// `.0`): a program whose identity is split over fields, such as a model and an id.
+    /// An entry of the join list is one pointer, or a list of pointers of which the
+    /// first resolving to a non-null value gives that part.
     Joined(JoinedPaths),
 }
 
@@ -1455,20 +1458,47 @@ pub struct TrimmedPaths {
 #[serde(deny_unknown_fields)]
 #[schemars(deny_unknown_fields)]
 pub struct JoinedPaths {
-    /// The pointers whose values are joined, in order.
-    pub join: Vec<String>,
+    /// The parts whose values are joined, in order: each one pointer, or a list of
+    /// pointers tried in order, the first resolving to a non-null value giving that part.
+    pub join: Vec<JoinedPart>,
     /// The text between the joined values.
     pub sep: String,
 }
 
-impl FieldPath {
-    /// The pointer, or the pointers in the order they are tried.
+/// One part of a joined field's `join` list: one pointer, or a list of pointers tried in
+/// order, as [`FieldPath::First`] tries them.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum JoinedPart {
+    /// One JSON pointer (`/model`).
+    One(String),
+    /// JSON pointers tried in order, the first resolving to a non-null value winning.
+    First(Vec<String>),
+}
+
+impl JoinedPart {
+    /// The pointers, or the pointers in the order they are tried.
     pub fn pointers(&self) -> &[String] {
         match self {
-            FieldPath::One(p) => std::slice::from_ref(p),
-            FieldPath::First(ps) => ps,
-            FieldPath::Trimmed(t) => &t.pointers,
-            FieldPath::Joined(j) => &j.join,
+            JoinedPart::One(p) => std::slice::from_ref(p),
+            JoinedPart::First(ps) => ps,
+        }
+    }
+}
+
+impl FieldPath {
+    /// The pointer, or the pointers in the order they are tried (a joined path's parts
+    /// flattened).
+    pub fn pointers(&self) -> Vec<&str> {
+        match self {
+            FieldPath::One(p) => vec![p.as_str()],
+            FieldPath::First(ps) => ps.iter().map(String::as_str).collect(),
+            FieldPath::Trimmed(t) => t.pointers.iter().map(String::as_str).collect(),
+            FieldPath::Joined(j) => j
+                .join
+                .iter()
+                .flat_map(|p| p.pointers().iter().map(String::as_str))
+                .collect(),
         }
     }
 
@@ -1490,7 +1520,11 @@ impl FieldPath {
     /// for a status block's).
     pub fn check_at(&self, at: &str, field: &str) -> Result<(), RowError> {
         let at = format!("{at}.{field}");
-        if self.pointers().is_empty() {
+        // A joined path's parts are lists of their own: an empty first-of there is an
+        // empty list too.
+        let empty_part =
+            matches!(self, FieldPath::Joined(j) if j.join.iter().any(|p| p.pointers().is_empty()));
+        if empty_part || self.pointers().is_empty() {
             return Err(RowError::new(at, "an empty list"));
         }
         if self.pointers().iter().any(|p| !p.starts_with('/')) {
@@ -4132,11 +4166,8 @@ mod tests {
             fields["lat"],
             FieldPath::First(vec!["/x".into(), "/y".into()])
         );
-        assert_eq!(fields["icao"].pointers(), ["/a/b".to_string()]);
-        assert_eq!(
-            fields["lat"].pointers(),
-            ["/x".to_string(), "/y".to_string()]
-        );
+        assert_eq!(fields["icao"].pointers(), ["/a/b"]);
+        assert_eq!(fields["lat"].pointers(), ["/x", "/y"]);
         let v = serde_json::to_value(&row).unwrap();
         assert_eq!(v["decoder"]["output"]["fields"]["icao"], "/a/b");
         assert_eq!(
@@ -4158,7 +4189,7 @@ mod tests {
                 trim: ".".into()
             })
         );
-        assert_eq!(p.pointers(), ["/a/reg".to_string()]);
+        assert_eq!(p.pointers(), ["/a/reg"]);
         assert_eq!(p.trim(), Some("."));
         p.check("reg").unwrap();
         assert_eq!(

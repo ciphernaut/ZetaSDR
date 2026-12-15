@@ -3073,6 +3073,46 @@ fn joined_field_paths_join_their_parts_as_text() {
 }
 
 #[test]
+fn a_joined_part_takes_the_first_pointer_that_resolves() {
+    // An entry of `join` is one pointer or a list of them, the first that resolves to a
+    // non-null value giving that part: `ism_decode`'s device key, the model and the id,
+    // else the model and the channel.
+    let map = field_map(json!({"key": {"join": ["/model", ["/id", "/channel"]], "sep": " "}}));
+    // An id wins over the channel, so one multichannel remote is one device.
+    let ev = zeta_ext::apply_fields(
+        &map,
+        &json!({"model": "Proove-Security", "id": 42, "channel": 2}),
+    );
+    assert_eq!(ev["key"], "Proove-Security 42", "{ev}");
+    let ev = zeta_ext::apply_fields(
+        &map,
+        &json!({"model": "Proove-Security", "id": 42, "channel": 1}),
+    );
+    assert_eq!(ev["key"], "Proove-Security 42", "{ev}");
+    // No id: the channel is the device's second part.
+    let ev = zeta_ext::apply_fields(&map, &json!({"model": "Acurite-Tower", "channel": "B"}));
+    assert_eq!(ev["key"], "Acurite-Tower B", "{ev}");
+    // A null id falls through to the channel, as a null part is left out.
+    let ev = zeta_ext::apply_fields(
+        &map,
+        &json!({"model": "Acurite-Tower", "id": null, "channel": 3}),
+    );
+    assert_eq!(ev["key"], "Acurite-Tower 3", "{ev}");
+    // Neither: the model alone.
+    let ev = zeta_ext::apply_fields(&map, &json!({"model": "Acurite-Tower"}));
+    assert_eq!(ev["key"], "Acurite-Tower", "{ev}");
+    // Plain-string parts read exactly as before.
+    let map = field_map(json!({"key": {"join": ["/model", "/id"], "sep": " "}}));
+    let ev = zeta_ext::apply_fields(
+        &map,
+        &json!({"model": "Proove-Security", "id": 42, "channel": 2}),
+    );
+    assert_eq!(ev["key"], "Proove-Security 42", "{ev}");
+    let ev = zeta_ext::apply_fields(&map, &json!({"model": "Acurite-Tower", "channel": 2}));
+    assert_eq!(ev["key"], "Acurite-Tower", "{ev}");
+}
+
+#[test]
 fn a_mapped_line_without_the_listed_tag_has_no_position() {
     let reg = registry(&[mapped_row("m_xid", "dumpvdl2-xid.json", Some(vdl2_map()))]);
     let fields = zeta_ext::apply_fields(&field_map(vdl2_map()), &vector("dumpvdl2-xid.json"));

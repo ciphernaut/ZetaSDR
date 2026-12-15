@@ -2006,7 +2006,7 @@ fn a_joined_field_path_round_trips_and_checks_its_pointers() {
     let p: FieldPath =
         serde_json::from_value(serde_json::json!({"join": ["/model", "/id"], "sep": ":"})).unwrap();
     p.check("key").unwrap();
-    assert_eq!(p.pointers(), ["/model".to_string(), "/id".to_string()]);
+    assert_eq!(p.pointers(), ["/model", "/id"]);
     assert_eq!(
         serde_json::to_value(&p).unwrap(),
         serde_json::json!({"join": ["/model", "/id"], "sep": ":"})
@@ -2027,6 +2027,30 @@ fn a_joined_field_path_round_trips_and_checks_its_pointers() {
             "decoder.output.fields.key",
             "a JSON pointer starts with \"/\""
         )
+    );
+    // A part is one pointer or a list of them, tried in order: the ism_decode device key
+    // is the model and the id, else the model and the channel.
+    let nested: FieldPath = serde_json::from_value(serde_json::json!({
+        "join": ["/model", ["/id", "/channel"]],
+        "sep": " "
+    }))
+    .unwrap();
+    nested.check("key").unwrap();
+    assert_eq!(nested.pointers(), ["/model", "/id", "/channel"]);
+    assert_eq!(
+        serde_json::to_value(&nested).unwrap(),
+        serde_json::json!({"join": ["/model", ["/id", "/channel"]], "sep": " "})
+    );
+    // An empty list among the parts is an empty list, as one at the top is.
+    let empty_part: FieldPath = serde_json::from_value(serde_json::json!({
+        "join": ["/model", []],
+        "sep": " "
+    }))
+    .unwrap();
+    let e = empty_part.check("key").unwrap_err();
+    assert_eq!(
+        (e.field.as_str(), e.error.as_str()),
+        ("decoder.output.fields.key", "an empty list")
     );
 }
 

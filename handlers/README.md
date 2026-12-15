@@ -79,7 +79,9 @@ A field's path in `output.fields` or `extra` is one of four forms:
 - `{"pointers": [...], "trim": "."}`: the list, with the characters of `trim` stripped from
   both ends of a string result;
 - `{"join": [...], "sep": " "}`: the pointers' values as text, joined on `sep`, for a program
-  whose device is split over fields (a model and an id).
+  whose device is split over fields (a model and an id). An entry of the list is one pointer, or
+  a list tried in order (`["/id", "/channel"]`). The first pointer resolving to a non-null value
+  gives that part.
 
 Two rules read a handler's event as the row's own decoder would:
 
