@@ -702,6 +702,7 @@ pub mod handlers {
             zeta_core::packet_capture::PacketCaptureStage::new(),
         ));
         r.register(Arc::new(zeta_ext::packet_riders::PacketRiderStage::new()));
+        r.register(PacketSpit::new());
         r.register(External::new(packets_for));
         r
     }
@@ -713,8 +714,13 @@ pub mod handlers {
     /// parser (`test-fake`), each packet one event of its link type and length; and the
     /// modes directory.
     pub fn write_echo_row(dir: &Path) -> PathBuf {
+        write_echo_row_with(dir, ECHO_ROW, &[MODE])
+    }
+
+    /// [`write_echo_row`] as `id`, riding the packets of a job of any of `with`.
+    pub fn write_echo_row_with(dir: &Path, id: &str, with: &[&str]) -> PathBuf {
         let row = serde_json::json!({
-            "id": ECHO_ROW,
+            "id": id,
             "name": "Echo packets",
             "family": "general",
             "band": {"bandwidth_hz": 2_400_000, "centers_hz": []},
@@ -737,13 +743,143 @@ pub mod handlers {
                 "proof": "event", "min_events": 1, "dwell_ms": 1000, "min_span_ms": 1000
             },
             "catalogue": [],
-            "rides": {"with": [MODE], "stream": "packet"},
+            "rides": {"with": with, "stream": "packet"},
             "test": serde_json::Value::Null
         });
         let modes = dir.join("modes");
         std::fs::create_dir_all(&modes).unwrap();
-        std::fs::write(modes.join(format!("{ECHO_ROW}.json")), row.to_string()).unwrap();
+        std::fs::write(modes.join(format!("{id}.json")), row.to_string()).unwrap();
         modes
+    }
+
+    /// A row riding `adsb_decode`'s IQ that emits packets: the parent of an
+    /// [`ECHO_IQ_ROW`] packet rider in the chained-rider tests.
+    pub const IQ_PACKET_ROW: &str = "iq_packet_ride";
+
+    /// The packet rider row riding [`IQ_PACKET_ROW`]'s packets ([`write_echo_row_with`]).
+    pub const ECHO_IQ_ROW: &str = "echo_ride_iq";
+
+    /// `<dir>/modes/iq_packet_ride.json`: a graph row that rides a `wfm_demod`'s channel
+    /// IQ through [`PacketSpit`], so its job gives a packet stream no packet rider of a
+    /// demodulator could give. Its events are the echo row's.
+    pub fn write_iq_packet_row(dir: &Path) -> PathBuf {
+        let row = serde_json::json!({
+            "id": IQ_PACKET_ROW,
+            "name": "IQ packets",
+            "family": "general",
+            "band": {"bandwidth_hz": 2_400_000, "centers_hz": []},
+            "modulation": [],
+            "label": "IQPKT",
+            "protocol": "echo",
+            "decoder": {
+                "kind": "graph",
+                "nodes": [
+                    {"id": "channel", "kind": "channel", "params": {
+                        "center_hz": "$center_hz",
+                        "bandwidth_hz": "$bandwidth_hz",
+                        "out_rate_hz": "$out_rate_hz"
+                    }},
+                    {"id": "spit", "kind": "packet_spit", "params": {}}
+                ],
+                "edges": [{"from": "channel", "to": "spit", "kind": "iq"}]
+            },
+            "event": {
+                "schema": {
+                    "type": "object",
+                    "properties": {
+                        "protocol": {"type": "string"},
+                        "link_type": {"type": "integer"},
+                        "length_bytes": {"type": "integer"}
+                    }
+                },
+                "summary": "{link_type} {length_bytes} B"
+            },
+            "identify": {
+                "proof": "event", "min_events": 1, "dwell_ms": 1000, "min_span_ms": 1000
+            },
+            "catalogue": [],
+            "rides": {"with": ["wfm_demod"], "stream": "iq"},
+            "test": serde_json::Value::Null
+        });
+        let modes = dir.join("modes");
+        std::fs::create_dir_all(&modes).unwrap();
+        std::fs::write(modes.join(format!("{IQ_PACKET_ROW}.json")), row.to_string()).unwrap();
+        modes
+    }
+
+    /// Stands in for an in-process decoder that emits packets: one `user0` packet every
+    /// 20 ms, whatever its input, so an IQ rider of it has a packet stream to ride.
+    pub struct PacketSpit {
+        spec: StageSpec,
+    }
+
+    impl PacketSpit {
+        pub fn new() -> Arc<Self> {
+            Arc::new(Self {
+                spec: StageSpec {
+                    kind: "packet_spit",
+                    inputs: vec![StreamKind::Iq],
+                    outputs: vec![StreamKind::Packet],
+                    params_schema: schemars::json_schema!({"type": "object"}),
+                },
+            })
+        }
+    }
+
+    #[async_trait]
+    impl Stage for PacketSpit {
+        fn spec(&self) -> &StageSpec {
+            &self.spec
+        }
+        fn backend(&self) -> Backend {
+            Backend::Cpu
+        }
+        async fn run(
+            &self,
+            _params: serde_json::Value,
+            _inputs: Vec<broadcast::Receiver<Frame>>,
+            outputs: Vec<StreamId>,
+            bus: Arc<StreamBus>,
+            cancel: CancellationToken,
+            ctx: StageContext,
+        ) -> Result<(), StageError> {
+            let Some(out) = outputs.first().cloned() else {
+                return Err(StageError::Failed("packet_spit needs one output".into()));
+            };
+            let base = bus
+                .list()
+                .into_iter()
+                .find(|s| s.id == out)
+                .map(|s| s.provenance)
+                .unwrap_or_else(|| Provenance {
+                    source: ctx.source.clone(),
+                    job: None,
+                    channel: None,
+                    span: Span {
+                        start_ns: Timestamp(0),
+                        end_ns: Timestamp(0),
+                    },
+                });
+            for n in 1u64.. {
+                tokio::select! {
+                    _ = cancel.cancelled() => return Err(StageError::Cancelled),
+                    _ = tokio::time::sleep(Duration::from_millis(20)) => {}
+                }
+                let prov = Provenance {
+                    span: Span {
+                        start_ns: Timestamp(n * 1_000_000),
+                        end_ns: Timestamp(n * 1_000_000),
+                    },
+                    ..base.clone()
+                };
+                let payload = Payload::Packet {
+                    link_type: LinkType::User0,
+                    data: Arc::from(vec![0x8du8, 0x40, 0x62, 0x1d]),
+                };
+                bus.publish(Frame::new(out.clone(), prov, payload));
+            }
+            Ok(())
+        }
     }
 
     /// A radio that tunes to exactly the band asked for, 20 MHz wide at most, counting

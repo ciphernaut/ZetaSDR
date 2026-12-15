@@ -1218,29 +1218,43 @@ impl Drop for Holds {
 }
 
 impl Inner {
-    /// Hold the jobs attached to `input` for a relaunch: every running one (state
-    /// `Running`, a live run) gets `relaunch` (see [`super::JobEntry::relaunch`]), so
-    /// its supervisor, ending when the input's streams unregister, leaves its record
-    /// `Running`. Called before the input's run is stopped; the ids, each with the run
-    /// held, go to [`Inner::relaunch_attached`] once the input runs again (or failed to).
+    /// Hold the jobs attached to `input` for a relaunch, transitively: every running one
+    /// (state `Running`, a live run) gets `relaunch` (see [`super::JobEntry::relaunch`]),
+    /// and so do the jobs attached to those in turn (a packet rider of an IQ rider of the
+    /// input), so each supervisor, ending when its input's streams unregister, leaves its
+    /// record `Running`. Called before the input's run is stopped; the ids, each with the
+    /// run held, are returned parent before child (breadth first), and go to
+    /// [`Inner::relaunch_attached`] once the input runs again (or failed to), in that
+    /// order, so each is launched onto its parent's new stream.
     pub(super) fn hold_attached(&self, input: &JobId) -> Vec<(JobId, u64)> {
         let mut jobs = self.jobs.lock().unwrap();
-        jobs.values_mut()
-            .filter(|e| {
-                e.record.input.as_ref() == Some(input)
-                    && e.record.state == JobState::Running
-                    && e.cancel.is_some()
-            })
-            .map(|e| {
-                e.relaunch = true;
-                (e.record.id.clone(), e.run)
-            })
-            .collect()
+        let mut held = Vec::new();
+        let mut parents = std::collections::VecDeque::from([input.clone()]);
+        while let Some(parent) = parents.pop_front() {
+            let children: Vec<(JobId, u64)> = jobs
+                .values()
+                .filter(|e| {
+                    e.record.input.as_ref() == Some(&parent)
+                        && e.record.state == JobState::Running
+                        && e.cancel.is_some()
+                })
+                .map(|e| (e.record.id.clone(), e.run))
+                .collect();
+            for (id, run) in children {
+                if let Some(e) = jobs.get_mut(&id) {
+                    e.relaunch = true;
+                }
+                parents.push_back(id.clone());
+                held.push((id, run));
+            }
+        }
+        held
     }
 
-    /// Relaunch the attached jobs [`Inner::hold_attached`] held, each under its own id
-    /// on its input's current streams (the launch repoints `stream_in`; it takes
-    /// no lease and no gate). Each held run is cancelled (if still live) and awaited
+    /// Relaunch the attached jobs [`Inner::hold_attached`] held, parent before child,
+    /// each under its own id on its input's current streams (the launch repoints
+    /// `stream_in`; it takes no lease and no gate). Each held run is cancelled (if still
+    /// live) and awaited
     /// through its `ended`, as [`Inner::relaunch_in_place`] does: an attached run has
     /// no port, so its supervisor has nothing left to do once `ended` closes. Only the
     /// run held is touched: an entry a later run took (another restart of the input
