@@ -871,6 +871,52 @@ fn the_hfdl_row_decodes_an_uplink_through_the_fake_program() {
     assert_eq!(code, 0);
 }
 
+/// A handler entry whose program reads its input to the end and exits, with the entry's
+/// `finish` ask: the mode's fixture is played once, as an `ends` row's is, so the
+/// program's input ends and it answers. Played in a loop the program never reads its
+/// input's end, and the check waits out its `within_ms` and fails.
+#[test]
+fn a_handler_that_finishes_on_its_inputs_end_is_checked_on_a_capture_played_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let script = dir.path().join("drainy");
+    std::fs::write(
+        &script,
+        "#!/bin/sh\n# The row's event when the run is asked to finish, or its input ends.\n\
+         event() { printf '{\"icao\": \"7C6B28\"}\\n'; exit 0; }\n\
+         trap event TERM\ncat > /dev/null\nevent\n",
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let handlers = dir.path().join("handlers");
+    std::fs::create_dir_all(&handlers).unwrap();
+    let file = serde_json::json!({
+        "id": "drainy",
+        "name": "Drainy",
+        "programs": [script.display().to_string()],
+        "install": {"url": "https://example.invalid/drainy"},
+        "modes": {
+            "adsb_decode": {
+                "args": [],
+                "input": {"stream": "iq", "format": "cs16", "rate_hz": 2400000, "via": "stdin"},
+                "output": {"via": "stdout", "port": null, "parser": "json_lines"},
+                "finish": {"signal": "term", "grace_ms": 5000}
+            }
+        }
+    });
+    std::fs::write(handlers.join("drainy.json"), file.to_string()).unwrap();
+    let (out, code) = stdout(
+        check(dir.path(), &["adsb_decode", "--handler", "drainy"])
+            .arg("--handlers-dir")
+            .arg(&handlers),
+    );
+    assert_eq!(out.trim(), "adsb_decode@drainy: ok", "{out}");
+    assert_eq!(code, 0);
+}
+
 /// `--handler` checks one handler of a mode: `adsb_decode`'s own dump1090 is missing here,
 /// and the handler file `alt` (`fake_lines` printing the identity the row's test expects)
 /// passes. The pass is recorded as `adsb_decode@alt`, apart from the row's own, which stays

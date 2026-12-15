@@ -545,14 +545,17 @@ async fn run_test(
         path: meta.to_path_buf(),
         tune_range: None,
     };
-    // A row whose program ends its own run (`decoder.ends`, SatDump's `--timeout` among
-    // them) is checked on a fixture played once: its input's end is the run's end, and
-    // its products come when its program exits. Every other row's fixture loops, so a
-    // short capture keeps a decoder fed for the whole wait.
-    let repeat = !matches!(
-        &m.row.decoder,
-        Some(zeta_core::modes::Decoder::Program(p)) if p.ends
-    );
+    // A program that ends on its input's end — a row's `decoder.ends` (SatDump's
+    // `--timeout` among them), or a handler entry's `finish` ask — is checked on a
+    // capture played once: its input's end is the run's end, and its products come when
+    // its program exits. Every other program's fixture loops, so a short capture keeps a
+    // decoder fed for the whole wait. The block is the selected handler's, not the row's
+    // own decoder: a handler is what the check runs.
+    let block = ctx
+        .modes
+        .get()
+        .and_then(|modes| modes.program_block(&m.row.id.0, handler));
+    let repeat = !block.is_some_and(|b| b.ends || b.finish.is_some());
     // No knowledge provider (`--knowledge-acma`) is attached here: a row check needs none.
     let opened = node_setup::open_with(
         scratch.join("state"),
