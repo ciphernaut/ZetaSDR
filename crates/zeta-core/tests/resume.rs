@@ -1865,3 +1865,53 @@ async fn a_fresh_start_of_a_migrated_old_record_is_a_duplicate() {
     }
     let _ = node.job_stop(&id).await;
 }
+
+/// Plan 56, task 30 review: a packet rider resumes after its parent on a node restart,
+/// under its id, reading the parent's resumed packet stream and producing events again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_packet_rider_resumes_with_its_parent() {
+    let dir = tempfile::tempdir().unwrap();
+    let open = || {
+        let cfg = h::cfg(dir.path(), true);
+        h::write_echo_row(dir.path());
+        let ports: Vec<Arc<dyn Port>> = vec![h::Radio::new()];
+        Node::open(cfg, h::stages(Some(ALT)), ports)
+    };
+    let node = open().await.unwrap();
+    let parent = h::start(&node, Some(ALT), &[]).await;
+    let rider = match node
+        .apply(Op::JobAttach {
+            kind: JobKind::Mode(zeta_core::modes::ModeId(h::ECHO_ROW.into())),
+            job: parent.clone(),
+            language: None,
+            service: None,
+            picture: None,
+            sound: None,
+            stream: None,
+        })
+        .await
+    {
+        Ok(OpResult::Job(id)) => id,
+        r => panic!("attach {}: {r:?}", h::ECHO_ROW),
+    };
+    a_row(&node, &rider, Duration::from_secs(5)).await;
+    drop(node);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    let node = open().await.unwrap();
+    until(
+        "the parent and its packet rider resume",
+        Duration::from_secs(10),
+        || {
+            record(&node, &parent).state == JobState::Running
+                && record(&node, &rider).state == JobState::Running
+        },
+    )
+    .await;
+    assert_eq!(record(&node, &rider).input, Some(parent.clone()));
+    assert_eq!(
+        record(&node, &rider).graph.nodes[0].params["stream"],
+        node.job_packet_stream(&parent).unwrap().0
+    );
+    a_row(&node, &rider, Duration::from_secs(5)).await;
+}
