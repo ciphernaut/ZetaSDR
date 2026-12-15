@@ -447,8 +447,9 @@ pub enum Op {
         choose: Option<ChooseParams>,
     },
     /// Attach a job of an attachable `kind` to the running job `job`: `transcribe`,
-    /// `packets`, or a decoder row that rides with a demodulator. It reads one of that
-    /// job's output streams instead of the radio, and holds no lease. It copies the job's
+    /// `packets`, or a decoder row that rides with a demodulator or a job's packets. It
+    /// reads one of that job's output streams instead of the radio, and holds no lease. It
+    /// copies the job's
     /// `source` and `tuning`, and records the job as its `input`. It follows its input
     /// through a `job_retune` or a `graph_put` restart. Once the input runs again, it is
     /// relaunched under its own id on the input's new stream, or is `failed` with the
@@ -495,24 +496,37 @@ pub enum Op {
     /// `stopped` with the note `packet capture does not resume: attach again`, and its file
     /// is kept.
     ///
-    /// A rider is a decoder row whose `rides.with` names the job's demodulator:
-    /// `rds_decode` on a `wfm_demod`, or on a variant row of it. `modes_list` gives each
-    /// row's `rides`. A rider runs the row's own in-process graph on the IQ that the
-    /// demodulator's channel already cuts. That is the stream leaving the root `channel`
-    /// node of the job's graph, at the job's centre, width and channel rate. Its record has
-    /// the row's id as its kind, the job as its `input`, and the row's own `handler`
-    /// (`builtin`). Its events are the row's, and the demodulator's audio is untouched.
+    /// A rider of a job's IQ is a decoder row whose `rides.with` names the job's
+    /// demodulator: `rds_decode` on a `wfm_demod`, or on a variant row of it. `modes_list`
+    /// gives each row's `rides`. A rider runs the row's own in-process graph on the IQ that
+    /// the demodulator's channel already cuts. That is the stream leaving the root
+    /// `channel` node of the job's graph, at the job's centre, width and channel rate. Its
+    /// record has the row's id as its kind, the job as its `input`, and the row's own
+    /// `handler` (`builtin`). Its events are the row's, and the demodulator's audio is
+    /// untouched. A row that rides IQ can also be started by hand, as its own job.
+    ///
+    /// A rider of a job's packets is a row whose `rides.with` names the job's mode (a mode
+    /// id) and whose `rides.stream` is `packet`: its decoder is `{"kind": "packets",
+    /// "parser": <name>}`, run in process. It reads the job's packet stream, so the job must
+    /// run a handler that gives packets; else the attach is `job <id> runs handler <h>,
+    /// which gives no packets`. It reads a packet stream of a job that is itself attached
+    /// too (a packet rider of an IQ rider). A `job_start` of such a row is refused, naming
+    /// `job_attach`: it has no band or stream of its own. Its record is the row's id, the
+    /// job its `input`, its own `handler` (`builtin`), and its own `access` goes on its
+    /// events.
     ///
     /// A retune of the job, or a capture change that relaunches it, relaunches the rider
-    /// under its id on the new channel. It runs at the new rate when the width changed. A
-    /// stop of the job ends the rider `stopped`, and it resumes after the job on a node
-    /// restart. A rider never stops, retunes or replaces its job. A rider slower than the
-    /// job loses the frames it could not read in time: a gap, not a reset. The count is in
-    /// its context as `stream_in.lagged_frames`.
+    /// under its id on the new channel or packet stream, and the jobs attached to the rider
+    /// after it, each on its parent's new stream. It runs at the new rate when the width
+    /// changed. A stop of the job ends the rider `stopped`, and it resumes after the job on
+    /// a node restart. A rider never stops, retunes or replaces its job. A rider slower
+    /// than the job loses the frames it could not read in time: a gap, not a reset. The
+    /// count is in its context as `stream_in.lagged_frames`.
     ///
     /// A row's handler files (an external program) never ride: started as its own job, they
     /// run as before. `language` is ignored, and `stream` must be `null` (`<row> reads the
-    /// job's channel IQ: pass stream null`). A rider is refused, nothing started, as `<row>
+    /// job's channel IQ: pass stream null`, or `<row> reads the job's packets: pass stream
+    /// null` for a packet rider). An IQ rider is refused, nothing started, as `<row>
     /// cannot ride on job <id>: ...` when:
     /// - the row is not ready: `mode <row> is <state>: <reason>`;
     /// - the job runs a kind it does not ride with: `it rides with <kinds>, and the job
@@ -529,10 +543,11 @@ pub enum Op {
     ///   runs.
     /// - the job is not running.
     ///
-    /// A relaunch ends the rider `failed`, with the same words, after a retune under the
+    /// A relaunch ends an IQ rider `failed`, with the same words, after a retune under the
     /// row's `min_hz`. So do a graph put without a root channel, and the row no longer
     /// ready. So does a row that no longer rides: `mode <row> no longer rides with a
-    /// demodulator`, when its `rides` was dropped or its file removed.
+    /// demodulator` (or `with a job's packets`), when its `rides` was dropped or its file
+    /// removed.
     #[schemars(transform = require_attach_stream)]
     JobAttach {
         kind: JobKind,
