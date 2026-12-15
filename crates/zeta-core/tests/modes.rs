@@ -6381,6 +6381,156 @@ fn the_satdump_rows_carry_their_args_and_their_blocks() {
     );
 }
 
+/// Plan 56, task 29's review: the two SatDump launchers. A plugin is judged by its
+/// real name, so an alias cannot carry a hardware driver in; a set that stages no
+/// plugin, or lacks the row's decoder, stops the run before SatDump can fall back to
+/// its compiled-in plugin directory. The run also gets a config home of its own, so
+/// the operator's settings cannot turn product processing back on.
+const SATDUMP_STUB: &str = r#"#!/usr/bin/env python3
+import json, os, pathlib
+home = pathlib.Path(os.environ.get("HOME", ""))
+user = json.loads((home / ".config/satdump/settings.json").read_text())
+master = json.loads(pathlib.Path("satdump_cfg.json").read_text())
+def merge(a, b):
+    for k, v in b.items():
+        if isinstance(v, dict) and isinstance(a.get(k), dict):
+            merge(a[k], v)
+        else:
+            a[k] = v
+merge(master, user)
+general = master.get("satdump_general", {})
+print(json.dumps({
+    "home": str(home),
+    "auto": general.get("auto_process_products", {}).get("value"),
+    "log": general.get("log_to_file", {}).get("value"),
+    "tle": general.get("tle_update_interval", {}).get("value"),
+    "plugins": sorted(os.listdir("plugins")),
+    "tles": (home / ".config/satdump/satdump_tles.txt").is_file(),
+}))
+"#;
+
+/// A compact master config — one line, an earlier `"value": true` before the auto
+/// processing setting — as an operator's own copy may be. The old awk edit replaced
+/// the first `"value": true` of that line, leaving auto processing on.
+const COMPACT_MASTER: &str = r#"{"user_interface":{"play_audio":{"value":true}},"satdump_general":{"auto_process_products":{"value":true},"log_to_file":{"value":true},"tle_update_interval":{"value":"1 day"}}}"#;
+
+/// The SatDump rows and the plugin each pipeline needs.
+const SATDUMP_ROWS: [(&str, &str); 2] = [
+    ("lrpt_decode", "libmeteor_support.so"),
+    ("apt_decode", "libanalog_support.so"),
+];
+
+/// The launcher of SatDump row `id`, as the node writes it (`$$` unescaped).
+fn satdump_launcher(id: &str) -> String {
+    let rows = ModeRegistry::embedded();
+    let (_, text) = rows
+        .iter()
+        .find(|(f, _)| f.ends_with(&format!("{id}.json")))
+        .unwrap_or_else(|| panic!("{id} embedded"));
+    let row: serde_json::Value = serde_json::from_str(text).unwrap();
+    let name = row["decoder"]["launch"].as_str().expect("a launcher");
+    let body = row["decoder"]["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["name"] == name)
+        .and_then(|f| f["body"].as_str())
+        .expect("the launcher's body");
+    let mut out = String::new();
+    for piece in zeta_core::modes::program_pieces(body) {
+        match piece {
+            zeta_core::modes::Piece::Text(t) => out.push_str(t),
+            zeta_core::modes::Piece::Dollar => out.push('$'),
+            zeta_core::modes::Piece::Token(t) => out.push_str(t),
+        }
+    }
+    out
+}
+
+/// A fake SatDump at `<root>/bin/satdump` with `<root>/lib/satdump/plugins` holding
+/// the (empty) plugin files `files` and the links `links`: the launcher finds the
+/// plugin directory from the program's own path. Nothing loads them, so no driver is
+/// touched. Returns the program's path.
+fn stub_satdump(root: &Path, files: &[&str], links: &[(&str, &str)]) -> std::path::PathBuf {
+    let bin = root.join("bin");
+    let plugins = root.join("lib/satdump/plugins");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::create_dir_all(&plugins).unwrap();
+    let program = bin.join("satdump");
+    std::fs::write(&program, SATDUMP_STUB).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    for f in files {
+        std::fs::write(plugins.join(f), b"").unwrap();
+    }
+    for (name, target) in links {
+        std::os::unix::fs::symlink(target, plugins.join(name)).unwrap();
+    }
+    program
+}
+
+/// Run SatDump row `id`'s launcher in `work` over [`stub_satdump`]'s `root`, with
+/// `op_home` as the operator's home and `work/satdump_cfg.json` as the master config.
+fn run_satdump_launcher(
+    id: &str,
+    root: &Path,
+    work: &Path,
+    op_home: &Path,
+) -> std::process::Output {
+    let launcher = work.join("launch");
+    std::fs::write(&launcher, satdump_launcher(id)).unwrap();
+    std::process::Command::new("sh")
+        .arg(&launcher)
+        .arg(root.join("bin/satdump"))
+        .current_dir(work)
+        .env("HOME", op_home)
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn a_satdump_launcher_refuses_a_plugin_set_with_only_the_drivers() {
+    for (id, _) in SATDUMP_ROWS {
+        let root = tempfile::tempdir().unwrap();
+        stub_satdump(
+            root.path(),
+            &["libfake_sdr_support.so"],
+            &[("libalias.so", "libfake_sdr_support.so")],
+        );
+        let work = tempfile::tempdir().unwrap();
+        std::fs::write(work.path().join("satdump_cfg.json"), COMPACT_MASTER).unwrap();
+        let op_home = tempfile::tempdir().unwrap();
+        let out = run_satdump_launcher(id, root.path(), work.path(), op_home.path());
+        assert!(!out.status.success(), "{id}: the launcher ran anyway");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains("no plugin to stage"), "{id}: {err}");
+        assert!(out.stdout.is_empty(), "{id}: the program ran: {out:?}");
+    }
+}
+
+#[test]
+fn a_satdump_launcher_refuses_a_plugin_set_without_its_decoder() {
+    for (id, decoder) in SATDUMP_ROWS {
+        let other = match id {
+            "lrpt_decode" => "libanalog_support.so",
+            _ => "libmeteor_support.so",
+        };
+        let root = tempfile::tempdir().unwrap();
+        stub_satdump(root.path(), &[other], &[]);
+        let work = tempfile::tempdir().unwrap();
+        std::fs::write(work.path().join("satdump_cfg.json"), COMPACT_MASTER).unwrap();
+        let op_home = tempfile::tempdir().unwrap();
+        let out = run_satdump_launcher(id, root.path(), work.path(), op_home.path());
+        assert!(!out.status.success(), "{id}: the launcher ran anyway");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains(decoder), "{id}: {err}");
+        assert!(out.stdout.is_empty(), "{id}: the program ran: {out:?}");
+    }
+}
+
 /// A handler entry takes a program row's `status` block, and its `$status_port` is
 /// accepted in its arguments: the program a handler runs can report its own state, as
 /// SatDump does.
