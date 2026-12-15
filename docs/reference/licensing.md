@@ -50,7 +50,9 @@ These decoders are GPL programs:
 - `dumphfdl`, `dumpvdl2` and `multimon-ng`;
 - Dire Wolf (`direwolf`), AIS-catcher and acarsdec (the f00b4r0 fork);
 - the operator-built `zeta-mbe` (linking mbelib-neo) and `dvbt-rx` (wrapping SDRangel's DVB
-  receiver).
+  receiver);
+- [SatDump](https://github.com/SatDump/SatDump), the satellite data suite the `lrpt_decode` and
+  `apt_decode` mode rows run.
 
 [NOTICE](../../NOTICE) lists each with its source. ZetaSDR runs them as separate processes when
 the operator has installed them. It never links them and never ships them. A missing one only
@@ -112,6 +114,7 @@ and never ships:
 | Codec 2's `c2dec` | M17 speech |
 | mbelib-neo, through `zeta-mbe` | P25 and DMR speech |
 | SDRangel's DVB receiver, through `dvbt-rx` | DVB-T |
+| [SatDump](https://github.com/SatDump/SatDump) | Meteor LRPT and NOAA APT pictures |
 | [iNTERCEPT](https://github.com/smittix/intercept) by smittix, through `intercept-rx` | DSC, Morse, SSTV and WeFax, through the shipped `handlers/intercept.json` |
 | FFmpeg | The pictures and sound of video rows |
 

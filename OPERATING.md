@@ -326,7 +326,7 @@ For the wide view, send `policy: widest`; on the CLI, `--policy widest`.
 
 ### job_start
 
-- kind: string (JobKind: passthrough|spectrum|fm_demod|wfm_demod|am_demod|ssb_demod|aprs_decode|pocsag_decode|rds_decode|acars_decode|adsb_decode|measure|scan|identify|choose|watch|transcribe|mix|capture|packets|service|ais_decode|ble_decode|dfm_decode|dmr_decode|dsc_decode|dvbs_ip_decode|dvbt_decode|flex_decode|gsmr_decode|hfdl_decode|lorawan_decode|lte_decode|m17_decode|m20_decode|morse_decode|p25_decode|rs41_decode|sstv_decode|sstv_fm_decode|tetra_decode|thread_decode|vdl2_decode|video_decode|wefax_decode|wifi_decode|wisun_decode|zigbee_decode|zwave_decode; the built-in kinds and the embedded mode rows, a node's own `schema` adds its operator rows)
+- kind: string (JobKind: passthrough|spectrum|fm_demod|wfm_demod|am_demod|ssb_demod|aprs_decode|pocsag_decode|rds_decode|acars_decode|adsb_decode|measure|scan|identify|choose|watch|transcribe|mix|capture|packets|service|ais_decode|apt_decode|ble_decode|dfm_decode|dmr_decode|dsc_decode|dvbs_ip_decode|dvbt_decode|flex_decode|gsmr_decode|hfdl_decode|lorawan_decode|lrpt_decode|lte_decode|m17_decode|m20_decode|morse_decode|p25_decode|rs41_decode|sstv_decode|sstv_fm_decode|tetra_decode|thread_decode|vdl2_decode|video_decode|wefax_decode|wifi_decode|wisun_decode|zigbee_decode|zwave_decode; the built-in kinds and the embedded mode rows, a node's own `schema` adds its operator rows)
 - source: string; an id from `source list`
 - center_hz: integer (Hz)
 - bandwidth_hz: integer (Hz)
@@ -764,7 +764,7 @@ A row's handler files (an external program) never ride: started as its own job, 
 
 A relaunch ends the rider `failed`, with the same words, after a retune under the row's `min_hz`. So do a graph put without a root channel, and the row no longer ready. So does a row that no longer rides: `mode <row> no longer rides with a demodulator`, when its `rides` was dropped or its file removed.
 
-- kind: string (JobKind: passthrough|spectrum|fm_demod|wfm_demod|am_demod|ssb_demod|aprs_decode|pocsag_decode|rds_decode|acars_decode|adsb_decode|measure|scan|identify|choose|watch|transcribe|mix|capture|packets|service|ais_decode|ble_decode|dfm_decode|dmr_decode|dsc_decode|dvbs_ip_decode|dvbt_decode|flex_decode|gsmr_decode|hfdl_decode|lorawan_decode|lte_decode|m17_decode|m20_decode|morse_decode|p25_decode|rs41_decode|sstv_decode|sstv_fm_decode|tetra_decode|thread_decode|vdl2_decode|video_decode|wefax_decode|wifi_decode|wisun_decode|zigbee_decode|zwave_decode; the built-in kinds and the embedded mode rows, a node's own `schema` adds its operator rows)
+- kind: string (JobKind: passthrough|spectrum|fm_demod|wfm_demod|am_demod|ssb_demod|aprs_decode|pocsag_decode|rds_decode|acars_decode|adsb_decode|measure|scan|identify|choose|watch|transcribe|mix|capture|packets|service|ais_decode|apt_decode|ble_decode|dfm_decode|dmr_decode|dsc_decode|dvbs_ip_decode|dvbt_decode|flex_decode|gsmr_decode|hfdl_decode|lorawan_decode|lrpt_decode|lte_decode|m17_decode|m20_decode|morse_decode|p25_decode|rs41_decode|sstv_decode|sstv_fm_decode|tetra_decode|thread_decode|vdl2_decode|video_decode|wefax_decode|wifi_decode|wisun_decode|zigbee_decode|zwave_decode; the built-in kinds and the embedded mode rows, a node's own `schema` adds its operator rows)
 - job: string; an id from `job list`
 - language: string or null
 - stream: string or null; a voice of the job, one of its row's `voices` in `modes_list`; `null` for its main audio stream
@@ -1225,7 +1225,7 @@ The jobs are ordinary jobs. Running the same request twice starts only what is m
 - plan: string; an id from `channel_plans`
 - channels: array or null; channel numbers of the plan (integers), `null` for all (or for `group`'s)
 - group: string or null; a group id of the plan from `channel_plans` (`lower40_voice`), in place of `channels`; `null` for none
-- kind: string (JobKind: passthrough|spectrum|fm_demod|wfm_demod|am_demod|ssb_demod|aprs_decode|pocsag_decode|rds_decode|acars_decode|adsb_decode|measure|scan|identify|choose|watch|transcribe|mix|capture|packets|service|ais_decode|ble_decode|dfm_decode|dmr_decode|dsc_decode|dvbs_ip_decode|dvbt_decode|flex_decode|gsmr_decode|hfdl_decode|lorawan_decode|lte_decode|m17_decode|m20_decode|morse_decode|p25_decode|rs41_decode|sstv_decode|sstv_fm_decode|tetra_decode|thread_decode|vdl2_decode|video_decode|wefax_decode|wifi_decode|wisun_decode|zigbee_decode|zwave_decode; the built-in kinds and the embedded mode rows, a node's own `schema` adds its operator rows)
+- kind: string (JobKind: passthrough|spectrum|fm_demod|wfm_demod|am_demod|ssb_demod|aprs_decode|pocsag_decode|rds_decode|acars_decode|adsb_decode|measure|scan|identify|choose|watch|transcribe|mix|capture|packets|service|ais_decode|apt_decode|ble_decode|dfm_decode|dmr_decode|dsc_decode|dvbs_ip_decode|dvbt_decode|flex_decode|gsmr_decode|hfdl_decode|lorawan_decode|lrpt_decode|lte_decode|m17_decode|m20_decode|morse_decode|p25_decode|rs41_decode|sstv_decode|sstv_fm_decode|tetra_decode|thread_decode|vdl2_decode|video_decode|wefax_decode|wifi_decode|wisun_decode|zigbee_decode|zwave_decode; the built-in kinds and the embedded mode rows, a node's own `schema` adds its operator rows)
 - source: string; an id from `source list`
 - deviation_hz: integer or null (Hz)
 - sideband: string or null
@@ -2490,6 +2490,23 @@ The built-in decoder rows with notes (`modes_show` has every row in full; an ope
 - `ais_decode`: AIS on 161975000 Hz (channel A, 87B) and 162025000 Hz (channel B, 88B), with a 25000 Hz band and one job per channel. A moving class A ship reports every 2-10 s, one at anchor every 3 min, and class B every 30 s. Names arrive in separate static messages, so a vessel's row fills over a few minutes.
 - `am_demod`: The AM demodulator a choice falls back to when no decoder is proved: it turns the signal to audio and proves nothing.
 - `aprs_decode`: APRS at 145 175 000 Hz in AU, 144 800 000 Hz in EU and 144 390 000 Hz in the US. Its band is 12 500 Hz, and one job hears every station on the channel. Identify tries it on 2 m only from half a channel below the lowest centre to half a channel above the highest. On 70 cm it tries the catalogue's 430.3375-434.6625 MHz; these ranges are its `band.range_hz`. Positions in the three common formats (uncompressed, compressed, Mic-E) land on the map. Objects and items are named, not placed.
+- `apt_decode`: NOAA-15, 18 and 19's APT, the weather satellites' analogue picture downlink, decoded by SatDump's `noaa_apt` pipeline. SatDump is a separate program the operator installs (GPL-3.0). The node feeds it IQ on stdin and never links or ships it. The row runs SatDump 1.2.x.
+
+  One job produces the pass's pictures. Set `timeout_s` to the pass. SatDump reads for that long, ends by itself, and writes its products at the top of its output directory. The job stores `APT-A.png`, `APT-B.png`, `raw_sync.png`, `raw_unsync.png`, `product.cbor` and `dataset.json` when it exits.
+
+  Start it on 137.1, 137.62 or 137.9125 MHz with a 60 kHz band. The decoder resamples to 50 kHz and refuses less. A 50 kHz band is the narrowest; 60 kHz leaves room for the carrier's drift.
+
+  The APT row passes SatDump no `--finish_processing`. Version 1.2.2 adds APT composites for it and then crashes at exit (SIGSEGV) after writing them. Without it the products are whole at the exit.
+
+  NOAA-15, 18 and 19 were decommissioned in 2025. A live pass is unlikely; the row is proved by its fixture and by a recording. It is offered on the three centres only.
+
+  `unsynced_lines` counts the lines the decoder could not phase. It makes no event. The status is polled every second. `remaining_s` is SatDump's countdown to its timeout. There is no lock field: the APT decoder reports none.
+
+  The row starts SatDump through a launcher. The launcher links the installed plugins into the run's own directory without the hardware SDR drivers. SatDump opens none of the host's radios. It also gets a config copy with automatic product processing off, which APT's products do not need.
+
+  Its files are taken only when it has exited (`artefacts.when: exit`). A stopped job leaves no picture, a pass being longer than the stop's 2 s. `timeout_s` is the proper end.
+
+  Its own traffic and files: SatDump writes a log and caches orbital elements under `~/.config/satdump`. It fetches them from celestrak at launch when its cache is a day old. `docs/how-to/secure-a-node.md` lists both and the setting that stops them. The how-to `receive-weather-satellite-pictures.md` covers a pass end to end.
 - `ble_decode`: Bluetooth Low Energy advertising (LE 1M PHY, GFSK), decoded by OnAir's receiver through the onair-rx handler. The row has no decoder of its own, so only a handler runs it. One job reads one advertising channel: start it on 2402, 2426 or 2480 MHz (channels 37, 38 and 39) with a band of 2 MHz. The handler takes 4 MHz of IQ (OnAir's own minimum, a decimation to 4 samples a bit), so the node resamples to it.
 
   Each event is a good advertising packet naming a device. `mac` is the advertiser's address, or the scanner's for a scan or connection request, in lower-case hex without separators. `name` is the packet's own name, null when it has none: a device names itself in some of its packets only. `rssi_db` is the packet's level in dB below full scale, not calibrated.
@@ -2547,6 +2564,25 @@ The built-in decoder rows with notes (`modes_show` has every row in full; an ope
   Each event is a frame with a good CRC, or a downlink that OnAir reads as LoRaWAN. `devaddr` is eight lower-case hex digits on a data frame; a join request has none, and its EUIs are in `hex`. `hex` is the PHY payload as OnAir's bus spells it, upper-case byte pairs separated by spaces. `kind` is always `lorawan`, and `modulation` is `lora` or `fsk`. `sf` is the spreading factor, 0 for an FSK frame. `snr_db` is in the LoRa bandwidth, and `freq_hz` is the channel's centre.
 
   Nothing is decrypted and no MIC is checked. The PHY payloads go to a packet file behind a LoRaTap header (link type 270). Ranges and bands: the regional plans OnAir decodes are EU868, US915, AU915, AS923-1 to 4 and EU433. Their ranges, 433.05 to 434.79, 863 to 870 and 902 to 928 MHz, are the LoRa Alliance's Regional Parameters (RP002). The channels are 125, 250 and 500 kHz wide, so a job can be as narrow as one 125 kHz channel. A regional plan the receiver does not carry (IN865, KR920) is not decoded.
+- `lrpt_decode`: Meteor-M N2-3 and N2-4's LRPT downlink, decoded by SatDump's `meteor_m2-x_lrpt` pipeline. SatDump is a separate program the operator installs (GPL-3.0). The node feeds it IQ on stdin and never links or ships it. The row runs SatDump 1.2.x. Version 2.0 moved the live command line to `satdump legacy live`. TODO.md holds the version ceiling.
+
+  One job produces the pass's pictures. Set `timeout_s` to the pass. SatDump reads for that long, ends by itself, and writes its products. The job stores the channel pictures under `MSU-MR/`, `product.cbor` and `dataset.json` when it exits.
+
+  Start it on 137.9 MHz (primary) or 137.1 MHz (backup) with a 160 kHz band. The 72k pipeline needs at least 144 kHz of IQ. The 80k pipeline's 120 kHz fits the same band. `pipeline` picks `meteor_m2-x_lrpt` (72k) or `meteor_m2-x_lrpt_80k`.
+
+  The 80k mode interleaves its coded stream over 36 branches. Its first pictures come about 16 s after the start. A real downlink is continuous, so a pass loses nothing to that.
+
+  `lock` is `deframer_lock`: frames are being deframed. `ber` is the Viterbi decoder's bit error rate. `snr_db` and `peak_snr_db` are the demodulator's. There is no frame count. The `.cadu`'s size would be one, and the store keeps no `.cadu`.
+
+  An event comes when `lock` changes. The status is polled every second. The values stop moving while SatDump writes its pictures after its timeout. It reads no input then.
+
+  The row starts SatDump through a launcher. The launcher links the installed plugins into the run's own directory without the hardware SDR drivers. SatDump opens none of the host's radios. It also gets a copy of its config with automatic product processing off.
+
+  The false-colour composites need a TLE, and 1.2.2 crashes at exit without one. The channel pictures need no TLE. The pictures are written once, under their final names. SatDump reads its channel pictures back to make the composites. So the row takes its files only when the program has exited (`artefacts.when: exit`).
+
+  A stopped Meteor job leaves no pictures. A stop gives SatDump 2 s, and a pass takes longer. `timeout_s` is the proper end; stop only to abandon a run.
+
+  Its own traffic and files: SatDump writes a log and caches orbital elements under `~/.config/satdump`. It fetches them from celestrak at launch when its cache is a day old. `docs/how-to/secure-a-node.md` lists both and the setting that stops them. The how-to `receive-weather-satellite-pictures.md` covers a pass end to end.
 - `lte_decode`: LTE base stations (E-UTRA downlink), decoded by OnAir's receiver through the onair-rx handler. The row has no decoder of its own, so only a handler runs it. It reads what each cell broadcasts, not traffic: the cell search, the MIB and the system information. Nothing is decrypted.
 
   Each event is a cell, first when it is found and again when a member changes. `freq_hz` is the raster frequency: the nearest channel of TS 36.101's table, else the 100 kHz grid. `pci` is the physical cell id; a cell whose MIB is not read yet has `freq_hz` and `pci` only. `bandwidth_hz` is the MIB's, and `mcc` and `mnc` are numbers. `tac` and `cell_id` come once SIB1 is read. `sibs` lists the SIB numbers decoded so far, and the event also has `snr_db`.

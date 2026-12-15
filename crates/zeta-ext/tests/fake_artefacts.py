@@ -75,6 +75,15 @@ does:
              (`--mode sstv --rate N --out-dir D`, the rate ignored), read the same as
              the modes above: one line, then its input. `--ioc` and `--lpm` are taken
              and ignored the same way, so a WeFax-shaped call parses too
+  satdump    the LRPT row's shape: `MSU-MR/MSU-MR-1.png` and `dataset.json`, then its
+             input to its end and exit 0
+  satdump-end  the same files, then exit 0 a second in without reading its input: a
+             program that ends its own run (`ends`)
+  satdump-exit3  the same files, then exit 3
+  satdump-apt  the APT row's shape: `APT-A.png`, `product.cbor` and `dataset.json`,
+             then its input to its end and exit 0
+  satdump-apt-end  the same files, then exit 0 a second in without reading its input
+  satdump-stop  the LRPT row's files, then sleeps: a run stopped with files left
 
 A line is one JSON object on stdout, as a program row's parser takes. The modes that
 read their input use only its end, as the run's end.
@@ -442,6 +451,36 @@ def main(argv):
         print(json.dumps({"mode": "Robot36", "file": "picture.png",
                           "width": 320, "height": 240, "bytes": len(pic)}),
               flush=True)
+        sys.stdin.buffer.read()
+        return 0
+    if mode in ("satdump", "satdump-end", "satdump-exit3", "satdump-stop"):
+        # The LRPT row's products under its output directory, as SatDump writes them
+        # when its automatic product processing is off: the channel pictures and the
+        # dataset. The timing is the mode's.
+        os.makedirs(f"{out}/MSU-MR", exist_ok=True)
+        write(f"{out}/MSU-MR/MSU-MR-1.png", png_bytes(2, 2, (17, 34, 51)))
+        write(f"{out}/MSU-MR/MSU-MR-2.png", png_bytes(2, 2, (51, 34, 17)))
+        write(f"{out}/dataset.json", b"{}")
+        if mode == "satdump-exit3":
+            print("\x1b[31mexiting 3\x1b[0m", file=sys.stderr, flush=True)
+            return 3
+        if mode.endswith("-end"):
+            time.sleep(1.0)
+            return 0
+        if mode == "satdump-stop":
+            time.sleep(60)
+            return 0
+        sys.stdin.buffer.read()
+        return 0
+    if mode in ("satdump-apt", "satdump-apt-end"):
+        # The APT row's shape: the two channel pictures, the product and the dataset.
+        write(f"{out}/APT-A.png", png_bytes(2, 2, (200, 210, 220)))
+        write(f"{out}/APT-B.png", png_bytes(2, 2, (220, 210, 200)))
+        write(f"{out}/product.cbor", b"cbor")
+        write(f"{out}/dataset.json", b"{}")
+        if mode.endswith("-end"):
+            time.sleep(1.0)
+            return 0
         sys.stdin.buffer.read()
         return 0
     if mode == "page":

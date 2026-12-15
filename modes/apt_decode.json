@@ -1,0 +1,154 @@
+{
+  "id": "apt_decode",
+  "name": "NOAA APT (weather pictures)",
+  "family": "satellite",
+  "band": {
+    "bandwidth_hz": 60000,
+    "centers_hz": [
+      137100000,
+      137620000,
+      137912500
+    ],
+    "range_hz": [
+      137000000,
+      138000000
+    ],
+    "min_hz": 60000
+  },
+  "modulation": [
+    "fm"
+  ],
+  "label": "APT",
+  "protocol": "apt",
+  "content": "broadcast",
+  "decoder": {
+    "kind": "program",
+    "programs": [
+      "satdump"
+    ],
+    "args": [
+      "live",
+      "noaa_apt",
+      "$out_dir",
+      "--source",
+      "file",
+      "--file_path",
+      "/dev/stdin",
+      "--samplerate",
+      "$rate_hz",
+      "--frequency",
+      "$center_hz",
+      "--baseband_type",
+      "cf32",
+      "--timeout",
+      "$opt.timeout_s",
+      "--http_server",
+      "127.0.0.1:$status_port"
+    ],
+    "input": {
+      "stream": "iq",
+      "format": "cf32",
+      "rate_hz": 60000,
+      "via": "stdin"
+    },
+    "output": {
+      "via": "stdout",
+      "port": null,
+      "parser": "json_lines"
+    },
+    "install": {
+      "debian": null,
+      "url": "https://github.com/SatDump/SatDump/releases"
+    },
+    "version": {
+      "args": [
+        "version"
+      ],
+      "match": "This is SatDump v(\\d+(?:\\.\\d+)*)",
+      "min": "1.2.2"
+    },
+    "files": [
+      {
+        "name": "satdump-launch",
+        "body": "#!/bin/sh\n# Make ./plugins, links to SatDump's plugins without the hardware SDR drivers, so SatDump\n# opens no radio on the host, and a copy of SatDump's own config with automatic product\n# processing off: its composites need a TLE, and 1.2.2 crashes at exit without one.\nprog=\"$$1\"\ndir=\nfor d in \"$$(dirname \"$$prog\")/../lib/satdump/plugins\" /usr/lib/satdump/plugins /usr/local/lib/satdump/plugins /opt/satdump/lib/satdump/plugins; do\n  if [ -d \"$$d\" ]; then dir=\"$$d\"; break; fi\ndone\nif [ -z \"$$dir\" ]; then\n  echo \"satdump-launch: no SatDump plugin directory found\" >&2\n  exit 1\nfi\nmkdir -p plugins\nfor f in \"$$dir\"/*.so; do\n  case \"$$f\" in\n    *_sdr_support.so) ;;\n    *) ln -sf \"$$f\" plugins/ ;;\n  esac\ndone\ncfg=\"$$(dirname \"$$(dirname \"$$prog\")\")/share/satdump/satdump_cfg.json\"\n[ -f \"$$cfg\" ] || cfg=/usr/share/satdump/satdump_cfg.json\nif [ ! -f \"$$cfg\" ]; then\n  echo \"satdump-launch: no SatDump config found\" >&2\n  exit 1\nfi\nawk '\n  /\"auto_process_products\":/ { inblock=1 }\n  inblock && /\"value\": true/ { sub(/\"value\": true/, \"\\\"value\\\": false\"); inblock=0 }\n  { print }\n' \"$$cfg\" > satdump_cfg.json\nexec \"$$@\"\n"
+      }
+    ],
+    "launch": "satdump-launch",
+    "options": {
+      "timeout_s": {
+        "default": 900,
+        "min": 10,
+        "max": 3600
+      }
+    },
+    "artefacts": {
+      "patterns": [
+        "*.png",
+        "product.cbor",
+        "dataset.json"
+      ],
+      "when": "exit"
+    },
+    "status": {
+      "via": "http",
+      "port": "$status_port",
+      "path": "/api",
+      "interval_ms": 1000,
+      "fields": {
+        "unsynced_lines": "/noaa_apt_decoder/unsynced_lines",
+        "remaining_s": "/timeout_left"
+      },
+      "events": []
+    },
+    "finish": {
+      "signal": "term",
+      "grace_ms": 5000
+    },
+    "ends": true
+  },
+  "event": {
+    "schema": {
+      "type": "object",
+      "properties": {
+        "unsynced_lines": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "remaining_s": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      }
+    },
+    "summary": "NOAA APT \u00b7 {unsynced lines unsynced_lines?}"
+  },
+  "identify": {
+    "proof": "event",
+    "min_events": 1,
+    "dwell_ms": 30000,
+    "min_span_ms": 0,
+    "quick": null,
+    "priority": 0,
+    "as_asked": true,
+    "when_named": true
+  },
+  "catalogue": [],
+  "notes": "NOAA-15, 18 and 19's APT, the weather satellites' analogue picture downlink, decoded by SatDump's `noaa_apt` pipeline. SatDump is a separate program the operator installs (GPL-3.0). The node feeds it IQ on stdin and never links or ships it. The row runs SatDump 1.2.x.\n\nOne job produces the pass's pictures. Set `timeout_s` to the pass. SatDump reads for that long, ends by itself, and writes its products at the top of its output directory. The job stores `APT-A.png`, `APT-B.png`, `raw_sync.png`, `raw_unsync.png`, `product.cbor` and `dataset.json` when it exits.\n\nStart it on 137.1, 137.62 or 137.9125 MHz with a 60 kHz band. The decoder resamples to 50 kHz and refuses less. A 50 kHz band is the narrowest; 60 kHz leaves room for the carrier's drift.\n\nThe APT row passes SatDump no `--finish_processing`. Version 1.2.2 adds APT composites for it and then crashes at exit (SIGSEGV) after writing them. Without it the products are whole at the exit.\n\nNOAA-15, 18 and 19 were decommissioned in 2025. A live pass is unlikely; the row is proved by its fixture and by a recording. It is offered on the three centres only.\n\n`unsynced_lines` counts the lines the decoder could not phase. It makes no event. The status is polled every second. `remaining_s` is SatDump's countdown to its timeout. There is no lock field: the APT decoder reports none.\n\nThe row starts SatDump through a launcher. The launcher links the installed plugins into the run's own directory without the hardware SDR drivers. SatDump opens none of the host's radios. It also gets a config copy with automatic product processing off, which APT's products do not need.\n\nIts files are taken only when it has exited (`artefacts.when: exit`). A stopped job leaves no picture, a pass being longer than the stop's 2 s. `timeout_s` is the proper end.\n\nIts own traffic and files: SatDump writes a log and caches orbital elements under `~/.config/satdump`. It fetches them from celestrak at launch when its cache is a day old. `docs/how-to/secure-a-node.md` lists both and the setting that stops them. The how-to `receive-weather-satellite-pictures.md` covers a pass end to end.",
+  "test": {
+    "kind": "fixture",
+    "path": "fixtures/apt-noaa-137100k.sigmf-meta",
+    "expect": {
+      "file": "APT-A.png"
+    },
+    "until": {
+      "present": [
+        "artefact"
+      ]
+    },
+    "within_ms": 90000
+  }
+}

@@ -7841,3 +7841,299 @@ mod status {
         ));
     }
 }
+
+/// Plan 56, task 29: the two SatDump rows (`lrpt_decode`, `apt_decode`) on copies of
+/// their shipped `modes/*.json`, their program replaced by the fakes. The rows' own
+/// blocks are kept — the status fields and events, the `artefacts` block with
+/// `when: exit`, the `finish` ask and `ends` — so these tests hold those rows'
+/// mechanisms, not a stand-in's, to what the fakes do.
+mod satdump_rows {
+    use super::*;
+
+    /// The shipped row `id`, as a copy the fake can run.
+    fn shipped(id: &str) -> Value {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../modes")
+            .join(format!("{id}.json"));
+        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+    }
+
+    /// `id`'s row with `program` and `args` in place of SatDump's, the rest of the
+    /// `keep` blocks left as shipped (its `version`, `launch`, `files` and `options`
+    /// always dropped: they name the real program).
+    fn fake_row(id: &str, program: &Path, args: &[&str], keep: &[&str]) -> Value {
+        let mut r = shipped(id);
+        r["decoder"]["programs"] = json!([program.display().to_string()]);
+        r["decoder"]["args"] = json!(args);
+        let d = r["decoder"].as_object_mut().unwrap();
+        for k in [
+            "version",
+            "launch",
+            "files",
+            "options",
+            "status",
+            "artefacts",
+            "finish",
+        ] {
+            if !keep.contains(&k) {
+                d.remove(k);
+            }
+        }
+        r
+    }
+
+    /// The row `id` running `fake_status` with `order`'s bodies, its shipped status
+    /// block kept.
+    fn status_row(id: &str, order: &[&str]) -> Value {
+        let mut args = vec!["--http_server", "127.0.0.1:$status_port"];
+        args.extend(order);
+        fake_row(id, &fake("fake_status"), &args, &["status"])
+    }
+
+    /// The row `id` running `fake_artefacts` in `mode`, its shipped `artefacts` and
+    /// `ends` kept; `patterns` replaces the row's patterns when given.
+    fn picture_row(id: &str, mode: &str, patterns: Option<Value>) -> Value {
+        let mut r = fake_row(
+            id,
+            &fake("fake_artefacts"),
+            &["--out", "$out_dir", "--settle-ms", "400", mode],
+            &["artefacts", "ends"],
+        );
+        if let Some(p) = patterns {
+            r["decoder"]["artefacts"]["patterns"] = p;
+        }
+        r
+    }
+
+    fn store_at(dir: &Path) -> Arc<ArtefactStore> {
+        ArtefactStore::open(dir, BurstPolicy::default()).unwrap()
+    }
+
+    /// A run of the single row `rows[0]` with the artefact store `store`, as
+    /// `artefacts`' module runs one.
+    fn start_stored(rows: &[Value]) -> (Running, Arc<ArtefactStore>, tempfile::TempDir) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store_at(dir.path());
+        let stage =
+            ExternalDecodeStage::new(Arc::new(registry(rows))).with_run_dir(dir.path().join("run"));
+        let mode = rows[0]["id"].as_str().unwrap().to_string();
+        let bus = Arc::new(StreamBus::new(64));
+        let out = bus.register(StreamKind::Event, prov());
+        let rx_out = bus.subscribe(&out).unwrap();
+        let (tx, rx_in) = broadcast::channel(64);
+        let context = Arc::new(Mutex::new(json!({})));
+        let notes = Arc::new(Mutex::new(Vec::new()));
+        let (c, n) = (context.clone(), notes.clone());
+        let cancel = CancellationToken::new();
+        let run_cancel = cancel.clone();
+        let ctx = StageContext::new(SourceId("s".into()))
+            .with_note(Arc::new(move |v: Value| {
+                let mut cx = c.lock().unwrap();
+                for (k, x) in v.as_object().unwrap() {
+                    cx[k] = x.clone();
+                }
+                n.lock().unwrap().push(v);
+            }))
+            .with_artefacts(store.clone());
+        let b = bus.clone();
+        let handle = tokio::spawn(async move {
+            stage
+                .run(
+                    json!({ "mode": mode }),
+                    vec![rx_in],
+                    vec![out],
+                    b,
+                    run_cancel,
+                    ctx,
+                )
+                .await
+        });
+        (
+            Running {
+                tx,
+                rx_out,
+                context,
+                notes,
+                bus,
+                packets: None,
+                cancel,
+                handle,
+            },
+            store,
+            dir,
+        )
+    }
+
+    /// The LRPT row's status: `lock` false then true from SatDump's saved bodies, as
+    /// the row's own `fields` (the list form over both pipelines) and `events` read
+    /// them.
+    #[tokio::test]
+    async fn the_lrpt_row_locks_from_the_saved_bodies() {
+        let rows = [status_row("lrpt_decode", &["no-lock", "locked"])];
+        let stage = ExternalDecodeStage::new(Arc::new(registry(&rows)));
+        let mut r = start(stage, "lrpt_decode");
+        send(&r.tx, 1, 480, 48_000);
+        let first = next_event(&mut r.rx_out, 5).await.expect("a first event");
+        assert_eq!(first["protocol"], "lrpt", "{first}");
+        assert_eq!(first["handler"], "fake_status", "{first}");
+        assert_eq!(first["lock"], false, "{first}");
+        assert_eq!(first["ber"], 0.306396484375, "{first}");
+        let second = next_event(&mut r.rx_out, 5).await.expect("a lock event");
+        assert_eq!(second["lock"], true, "{second}");
+        assert_eq!(
+            second["summary"], "LRPT lock true · BER 0.010 · SNR 24.2 dB",
+            "{second}"
+        );
+        r.cancel.cancel();
+        let cx = r.context.lock().unwrap()["external"]["status"].clone();
+        assert_eq!(cx["lock"], true, "{cx}");
+        assert!(matches!(
+            result_within(r.handle, 10).await,
+            Err(StageError::Cancelled)
+        ));
+    }
+
+    /// The APT row's status: `unsynced_lines` under `noaa_apt_decoder`, and no event
+    /// (the row names none).
+    #[tokio::test]
+    async fn the_apt_row_reads_its_unsynced_lines() {
+        let rows = [status_row("apt_decode", &["apt"])];
+        let stage = ExternalDecodeStage::new(Arc::new(registry(&rows)));
+        let mut r = start(stage, "apt_decode");
+        send(&r.tx, 1, 480, 48_000);
+        until("the poll reads the APT body", || {
+            r.context.lock().unwrap()["external"]["status"]["unsynced_lines"] == json!(52)
+        })
+        .await;
+        assert!(
+            next_event(&mut r.rx_out, 1).await.is_none(),
+            "the APT row names no event, so a poll makes none"
+        );
+        r.cancel.cancel();
+        assert!(matches!(
+            result_within(r.handle, 10).await,
+            Err(StageError::Cancelled)
+        ));
+    }
+
+    /// A row whose program ends its own run (`ends`): the LRPT copy's fake writes its
+    /// channel picture and dataset, exits 0 a second in with its input still open, and
+    /// the run ends cleanly — the files stored under their paths with `when: exit`,
+    /// the context noting the early end. The run's length is far under the row's 900 s
+    /// timeout, which is what the how-to tells an operator to read.
+    #[tokio::test]
+    async fn the_lrpt_row_ending_early_stores_its_products() {
+        let rows = [picture_row("lrpt_decode", "satdump-end", None)];
+        let (r, store, _dir) = start_stored(&rows);
+        let started = std::time::Instant::now();
+        send(&r.tx, 1, 480, 48_000);
+        assert!(
+            matches!(result_within(r.handle, 10).await, Ok(())),
+            "the fake's early exit 0 failed the run"
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "{:?}",
+            started.elapsed()
+        );
+        assert_eq!(
+            r.context.lock().unwrap()["ended"],
+            "the program finished",
+            "{:?}",
+            r.notes.lock().unwrap()
+        );
+        let stored: Vec<String> = store.list().iter().map(|rec| rec.file.clone()).collect();
+        assert!(
+            stored.contains(&"MSU-MR/MSU-MR-1.png".to_string()),
+            "{stored:?}"
+        );
+        assert!(stored.contains(&"dataset.json".to_string()), "{stored:?}");
+    }
+
+    /// The APT copy's early end: `APT-A.png`, `product.cbor` and `dataset.json` are
+    /// stored at the top of its output directory.
+    #[tokio::test]
+    async fn the_apt_row_ending_early_stores_its_products() {
+        let rows = [picture_row("apt_decode", "satdump-apt-end", None)];
+        let (r, store, _dir) = start_stored(&rows);
+        send(&r.tx, 1, 480, 48_000);
+        assert!(matches!(result_within(r.handle, 10).await, Ok(())));
+        assert_eq!(r.context.lock().unwrap()["ended"], "the program finished");
+        let stored: Vec<String> = store.list().iter().map(|rec| rec.file.clone()).collect();
+        for want in ["APT-A.png", "product.cbor", "dataset.json"] {
+            assert!(stored.contains(&want.to_string()), "{want}: {stored:?}");
+        }
+    }
+
+    /// A non-zero exit is a failed run, nothing stored, and the failure's text holds
+    /// no escape code although the fake's stderr carried colour ones.
+    #[tokio::test]
+    async fn a_satdump_row_whose_program_exits_3_fails_without_escape_codes() {
+        let rows = [picture_row("lrpt_decode", "satdump-exit3", None)];
+        let (r, store, _dir) = start_stored(&rows);
+        send(&r.tx, 1, 480, 48_000);
+        let out = result_within(r.handle, 10).await;
+        let Err(StageError::Failed(m)) = out else {
+            panic!("a non-zero exit did not fail the run: {out:?}");
+        };
+        assert!(!m.contains('\u{1b}'), "escape codes in the failure: {m:?}");
+        assert!(store.list().is_empty(), "{:?}", store.list());
+        assert!(r.context.lock().unwrap()["ended"].is_null());
+    }
+
+    /// The input's end: the row's `finish` ask (its `term`/`int`) reaches the program,
+    /// which finishes its work, writes its picture and exits 0 — a clean end whose
+    /// files are stored. The frames are sent over a second so the fake has installed
+    /// its handler before its input ends, as a real program's long input does.
+    #[tokio::test]
+    async fn the_lrpt_rows_input_ending_asks_its_program_to_finish() {
+        let mut row = fake_row(
+            "lrpt_decode",
+            &fake("fake_finish"),
+            &["--out", "$out_dir", "--finish-ms", "300", "eof"],
+            &["artefacts", "finish", "ends"],
+        );
+        row["decoder"]["artefacts"]["patterns"] = json!(["a/*.png"]);
+        let rows = [row];
+        let (r, store, _dir) = start_stored(&rows);
+        for _ in 0..10 {
+            send(&r.tx, 1, 480, 48_000);
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        drop(r.tx);
+        let out = result_within(r.handle, 10).await;
+        assert!(
+            matches!(out, Ok(())),
+            "the input's end did not finish the run cleanly: {out:?}"
+        );
+        until("the finished picture is stored", || {
+            store.list().iter().any(|rec| rec.file == "a/done.png")
+        })
+        .await;
+    }
+
+    /// A stop while the program needs longer than the stop allows: the job stops
+    /// within the stop's bound, nothing is stored (its `when: exit` block takes
+    /// nothing of a stopped program), and its context counts the files it left.
+    #[tokio::test]
+    async fn a_stopped_satdump_row_stores_nothing_and_counts_the_files_left() {
+        let rows = [picture_row("lrpt_decode", "satdump-stop", None)];
+        let (r, store, _dir) = start_stored(&rows);
+        send(&r.tx, 1, 480, 48_000);
+        tokio::time::sleep(Duration::from_millis(700)).await;
+        let started = std::time::Instant::now();
+        r.cancel.cancel();
+        assert!(matches!(
+            result_within(r.handle, 10).await,
+            Err(StageError::Cancelled)
+        ));
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "{:?}",
+            started.elapsed()
+        );
+        assert!(store.list().is_empty(), "{:?}", store.list());
+        let left = r.context.lock().unwrap()["external"]["artefacts"]["left"].clone();
+        assert_eq!(left, json!(3), "the files left: {left}");
+    }
+}

@@ -15,8 +15,8 @@ use serde::{Deserialize, Serialize};
 
 use super::row::{
     Demod, FieldPath, Install, ModeRow, ProgramArtefacts, ProgramBlock, ProgramFile, ProgramFinish,
-    ProgramInput, ProgramOption, ProgramOutput, ProgramPackets, ProgramTransport, RowError,
-    VersionProbe, check_opt_beside_block, validate_program, validate_version,
+    ProgramInput, ProgramOption, ProgramOutput, ProgramPackets, ProgramStatus, ProgramTransport,
+    RowError, VersionProbe, check_opt_beside_block, validate_program, validate_version,
 };
 
 /// The id a graph or frame row's own decoder goes by; never a handler file's.
@@ -111,6 +111,10 @@ struct EntryFields {
     /// none.
     #[serde(default)]
     options: BTreeMap<String, ProgramOption>,
+    /// The program's status, polled over HTTP, as a program row's `status`; `null` for
+    /// no poll.
+    #[serde(default)]
+    status: Option<ProgramStatus>,
 }
 
 impl From<EntryFields> for HandlerEntry {
@@ -129,6 +133,7 @@ impl From<EntryFields> for HandlerEntry {
                 artefacts: e.artefacts,
                 port_max: e.port_max,
                 finish: e.finish,
+                status: e.status,
             },
             extra: e.extra,
             consts: e.consts,
@@ -173,12 +178,16 @@ pub struct HandlerBlockSpec {
     /// today's behaviour.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub finish: Option<ProgramFinish>,
+    /// The program's status, polled over HTTP, as a program row's `status`; `null` for
+    /// no poll.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<ProgramStatus>,
 }
 
 impl HandlerEntry {
     /// The program block that runs this entry: `file`'s `programs`, `install` and
     /// `version`, the entry's `args`, `input`, `output`, `packets`, `demod`, `files`,
-    /// `artefacts` and `options`.
+    /// `artefacts`, `options` and `status`.
     pub fn program_block(&self, file: &HandlerFile) -> ProgramBlock {
         let b = &self.block;
         ProgramBlock {
@@ -194,7 +203,7 @@ impl HandlerEntry {
             launch: b.launch.clone(),
             options: b.options.clone(),
             artefacts: b.artefacts.clone(),
-            status: None,
+            status: b.status.clone(),
             version: file.version.clone(),
             port_max: b.port_max,
             finish: b.finish.clone(),
@@ -620,6 +629,7 @@ mod tests {
                 "output",
                 "packets",
                 "port_max",
+                "status",
                 "transport"
             ]
         );

@@ -545,6 +545,14 @@ async fn run_test(
         path: meta.to_path_buf(),
         tune_range: None,
     };
+    // A row whose program ends its own run (`decoder.ends`, SatDump's `--timeout` among
+    // them) is checked on a fixture played once: its input's end is the run's end, and
+    // its products come when its program exits. Every other row's fixture loops, so a
+    // short capture keeps a decoder fed for the whole wait.
+    let repeat = !matches!(
+        &m.row.decoder,
+        Some(zeta_core::modes::Decoder::Program(p)) if p.ends
+    );
     // No knowledge provider (`--knowledge-acma`) is attached here: a row check needs none.
     let opened = node_setup::open_with(
         scratch.join("state"),
@@ -554,6 +562,7 @@ async fn run_test(
         ctx.handlers_dir.clone(),
         None,
         &[source],
+        repeat,
         Default::default(),
         false,
         // Its own scratch state dir.

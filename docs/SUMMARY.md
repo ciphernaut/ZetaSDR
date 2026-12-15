@@ -10,6 +10,7 @@
 
 - [Install a node](how-to/install.md)
 - [Attach a radio](how-to/attach-a-radio.md)
+- [Receive weather satellite pictures](how-to/receive-weather-satellite-pictures.md)
 - [Transcribe a channel](how-to/transcribe-a-channel.md)
 - [Set up a speech backend](how-to/set-up-a-speech-backend.md)
 - [Start a named set](how-to/start-a-set.md)

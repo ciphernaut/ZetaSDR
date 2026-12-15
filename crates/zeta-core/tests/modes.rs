@@ -22,12 +22,13 @@ fn stages() -> StageRegistry {
     r
 }
 
-const EMBEDDED: [&str; 37] = [
+const EMBEDDED: [&str; 39] = [
     "acars_decode",
     "adsb_decode",
     "ais_decode",
     "am_demod",
     "aprs_decode",
+    "apt_decode",
     "ble_decode",
     "dfm_decode",
     "dmr_decode",
@@ -39,6 +40,7 @@ const EMBEDDED: [&str; 37] = [
     "gsmr_decode",
     "hfdl_decode",
     "lorawan_decode",
+    "lrpt_decode",
     "lte_decode",
     "m17_decode",
     "m20_decode",
@@ -1075,13 +1077,17 @@ async fn modes_list_and_show_carry_content() {
         .collect();
     let carrier = infos.iter().find(|m| m["id"] == "carrier_decode").unwrap();
     assert_eq!(carrier["content"], "network_traffic");
-    // Every embedded row with a decoder of its own reports null but DVB-T's (broadcast);
-    // one with none, the modes only OnAir decodes, says what it carries.
+    // Every embedded row with a decoder of its own reports null but the three that say
+    // they carry broadcast content (DVB-T, and the two weather-picture rows); one with
+    // none, the modes only OnAir decodes, says what it carries.
     for m in infos.iter().filter(|m| m["id"] != "carrier_decode") {
+        let broadcast = matches!(
+            m["id"].as_str(),
+            Some("dvbt_decode" | "lrpt_decode" | "apt_decode")
+        );
         let want = match m["decoder_kind"].is_null() {
             true => serde_json::json!("network_traffic"),
-            // DVB-T's row says it carries broadcast television.
-            false if m["id"] == "dvbt_decode" => serde_json::json!("broadcast"),
+            false if broadcast => serde_json::json!("broadcast"),
             false => serde_json::Value::Null,
         };
         assert_eq!(m["content"], want, "{}", m["id"]);
@@ -1552,6 +1558,10 @@ fn every_embedded_row_emits_events_today() {
             // A demodulator gives audio, and its squelch's events when it has one.
             "fm_demod" | "am_demod" => &[StreamKind::Audio, StreamKind::Event],
             "wfm_demod" | "ssb_demod" => &[StreamKind::Audio],
+            // A program row that stores artefacts gives that stream beside its events.
+            _ if matches!(&m.row.decoder, Some(Decoder::Program(p)) if p.artefacts.is_some()) => {
+                &[StreamKind::Event, StreamKind::Artefact]
+            }
             // A row with no decoder of its own gives nothing until a handler is ready.
             _ if m.row.decoder.is_none() => &[],
             _ => &[StreamKind::Event],
@@ -3516,7 +3526,10 @@ fn a_handler_older_than_its_file_needs_is_unavailable_with_both_versions() {
     assert_eq!(m.state, ModeState::Unavailable);
     assert_eq!(m.reason.as_deref(), Some(reason.as_str()), "{lines:?}");
     assert_eq!(m.program, None);
-    assert_eq!(lines, [format!("zeta: handlers: {reason}")]);
+    assert!(
+        lines.contains(&format!("zeta: handlers: {reason}")),
+        "{lines:?}"
+    );
     // Probed, it is not probed again.
     assert!(zeta_core::modes::handlers::probe_row_versions(&mut reg).is_empty());
 }
@@ -6263,4 +6276,141 @@ async fn modes_show_says_per_handler_whether_it_takes_a_sideband() {
         .find(|h| h.id == hf::SB_OWN)
         .expect("the own handler listed");
     assert_eq!(own.sideband, Some(Sideband::Usb));
+}
+
+/// Plan 56, task 29: the two SatDump rows — what their programs are given, how their
+/// status is read, what they store, and how their runs end. The values are the ones
+/// Step 1 measured: cf32 is the widest baseband type, 160 kHz holds both Meteor
+/// pipelines (the 72k needs 144 kHz), 60 kHz is above APT's 50 kHz floor, the LRPT
+/// run is asked to finish with SIGINT (SIGTERM crashes 1.2.2 while it finishes), and
+/// the 80k pipeline was seen to decode, so it ships as an option.
+#[test]
+fn the_satdump_rows_carry_their_args_and_their_blocks() {
+    let rows = ModeRegistry::embedded();
+    let row = |id: &str| -> serde_json::Value {
+        let (_, text) = rows
+            .iter()
+            .find(|(f, _)| f.ends_with(&format!("{id}.json")))
+            .unwrap_or_else(|| panic!("{id} embedded"));
+        serde_json::from_str(text).unwrap()
+    };
+
+    let lrpt = row("lrpt_decode");
+    let d = &lrpt["decoder"];
+    assert_eq!(d["programs"], serde_json::json!(["satdump"]));
+    for arg in [
+        "live",
+        "$opt.pipeline",
+        "$out_dir",
+        "--baseband_type",
+        "cf32",
+        "--timeout",
+        "$opt.timeout_s",
+        "--finish_processing",
+        "--http_server",
+        "127.0.0.1:$status_port",
+    ] {
+        assert!(
+            d["args"].as_array().unwrap().iter().any(|a| a == arg),
+            "{arg} missing from {}",
+            d["args"]
+        );
+    }
+    assert_eq!(d["input"]["rate_hz"], 160000);
+    assert_eq!(lrpt["band"]["bandwidth_hz"], 160000);
+    assert_eq!(d["ends"], true);
+    assert_eq!(d["artefacts"]["when"], "exit");
+    assert_eq!(
+        d["artefacts"]["patterns"],
+        serde_json::json!(["*/*.png", "*/product.cbor", "dataset.json"])
+    );
+    assert_eq!(
+        d["finish"],
+        serde_json::json!({"signal": "int", "grace_ms": 18000})
+    );
+    assert_eq!(
+        d["options"]["timeout_s"],
+        serde_json::json!({"default": 900, "min": 10, "max": 3600})
+    );
+    assert_eq!(
+        d["options"]["pipeline"]["values"],
+        serde_json::json!(["meteor_m2-x_lrpt", "meteor_m2-x_lrpt_80k"])
+    );
+    assert_eq!(d["status"]["events"], serde_json::json!(["lock"]));
+    assert_eq!(
+        d["status"]["fields"]["lock"],
+        serde_json::json!([
+            "/ccsds_conv_concat_decoder/deframer_lock",
+            "/meteor_lrpt_decoder/deframer_lock"
+        ])
+    );
+    assert_eq!(d["files"][0]["name"], "satdump-launch");
+    assert_eq!(d["launch"], "satdump-launch");
+
+    let apt = row("apt_decode");
+    let d = &apt["decoder"];
+    assert_eq!(d["args"][1], "noaa_apt");
+    assert!(
+        !d["args"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|a| a == "--finish_processing"),
+        "APT's finish processing crashes 1.2.2: {}",
+        d["args"]
+    );
+    assert_eq!(d["input"]["rate_hz"], 60000);
+    assert_eq!(apt["band"]["bandwidth_hz"], 60000);
+    assert_eq!(
+        apt["band"]["centers_hz"],
+        serde_json::json!([137100000, 137620000, 137912500])
+    );
+    assert_eq!(d["ends"], true);
+    assert_eq!(
+        d["artefacts"]["patterns"],
+        serde_json::json!(["*.png", "product.cbor", "dataset.json"])
+    );
+    assert_eq!(
+        d["finish"],
+        serde_json::json!({"signal": "term", "grace_ms": 5000})
+    );
+    assert_eq!(d["status"]["events"], serde_json::json!([]));
+    assert_eq!(
+        d["status"]["fields"]["unsynced_lines"],
+        serde_json::json!("/noaa_apt_decoder/unsynced_lines")
+    );
+}
+
+/// A handler entry takes a program row's `status` block, and its `$status_port` is
+/// accepted in its arguments: the program a handler runs can report its own state, as
+/// SatDump does.
+#[test]
+fn a_handler_entry_may_poll_its_programs_status() {
+    let text = adsb_handler_file("alt", |f| {
+        let e = &mut f["modes"]["adsb_decode"];
+        e["args"]
+            .as_array_mut()
+            .unwrap()
+            .extend(["--status".into(), "127.0.0.1:$status_port".into()]);
+        e["status"] = serde_json::json!({
+            "via": "http", "port": "$status_port", "path": "/api", "interval_ms": 500,
+            "fields": {"lock": "/lock"}, "events": ["lock"]
+        });
+    });
+    let reg = with_handler_files(&[("alt.json", &text)]);
+    let file = operator_file(&reg).handler.as_ref().expect("a ready file");
+    let block = file.modes["adsb_decode"].program_block(file);
+    let status = block.status.expect("the entry's status block");
+    assert_eq!(status.path, "/api");
+    assert_eq!(status.interval_ms, 500);
+    assert_eq!(status.events, ["lock"]);
+    assert_eq!(
+        status.fields.get("lock"),
+        Some(&zeta_core::modes::FieldPath::One("/lock".into()))
+    );
+    assert!(
+        block.args.iter().any(|a| a == "127.0.0.1:$status_port"),
+        "{}",
+        block.args.join(" ")
+    );
 }

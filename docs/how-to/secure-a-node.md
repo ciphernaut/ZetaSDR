@@ -100,8 +100,8 @@ The first prints `401` and the second `200`. Add `--cacert` with Caddy's root ce
 
 ## What the node sends outside
 
-The node sends nothing to outside services you have not configured. These are the ones you can
-configure:
+The node sends nothing to outside services you have not configured. A row's program can send
+traffic of its own; the table names each such destination.
 
 | Destination | When | Set by |
 |---|---|---|
@@ -112,6 +112,11 @@ configure:
 | A language model | `zeta ask`, and `POST /ask` on `zeta serve` | `--llm-url` |
 | Another node | Its source used as one of yours | `--source-node` |
 | A KiwiSDR | Its receiver used as a source | `--source-kiwi` |
+| Celestrak | A `lrpt_decode` or `apt_decode` job, at SatDump's launch, when its cache is over a day old | SatDump's own `tle_update_interval` setting, `Never` to stop it |
+
+SatDump also writes a log under `~/.config/satdump`. Its `log_to_file` setting turns the log
+off. SatDump is the operator's own program: the node starts it as a separate process and never
+links it.
 
 ## Troubleshooting
 

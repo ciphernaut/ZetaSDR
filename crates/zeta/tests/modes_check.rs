@@ -159,9 +159,10 @@ fn an_unknown_id_lists_the_known_ones() {
     assert!(
         err.contains(
             "unknown mode nope (known: acars_decode, adsb_decode, ais_decode, am_demod, \
-             aprs_decode, ble_decode, dfm_decode, dmr_decode, dsc_decode, dvbs_ip_decode, dvbt_decode, \
-             flex_decode, fm_demod, gsmr_decode, hfdl_decode, lorawan_decode, lte_decode, \
-             m17_decode, m20_decode, morse_decode, p25_decode, pocsag_decode, rds_decode, rs41_decode, \
+             aprs_decode, apt_decode, ble_decode, dfm_decode, dmr_decode, dsc_decode, dvbs_ip_decode, \
+             dvbt_decode, flex_decode, fm_demod, gsmr_decode, hfdl_decode, lorawan_decode, lrpt_decode, \
+             lte_decode, m17_decode, m20_decode, morse_decode, p25_decode, pocsag_decode, rds_decode, \
+             rs41_decode, \
              ssb_demod, sstv_decode, sstv_fm_decode, tetra_decode, thread_decode, vdl2_decode"
         ),
         "{err}"

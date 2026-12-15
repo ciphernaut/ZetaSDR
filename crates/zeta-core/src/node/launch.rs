@@ -413,13 +413,17 @@ impl Inner {
         let watch =
             (rec.kind == JobKind::Watch.name()).then(|| (watch::Seed::of(&rec), rec.tuning));
         let attached = rec.input.is_some();
-        // A job on no radio and no input job drains when a stage ends (see `supervise`).
-        let drains = rec.leaseless() && !attached;
+        // A job whose program has a finish grace drains when a stage ends, as does one
+        // on no radio and no input job (see `supervise`): a source that ends closes a
+        // stage on a job that may still hold a source's lease, and the program it feeds
+        // must be given the ask its row declares before the run is cancelled under it.
+        let finish_bound = finish_drain_ms(&rec.graph, &modes);
+        let drains = !attached && (rec.leaseless() || finish_bound.is_some());
         let drain_ms = match rec.replay {
             Some(_) => REPLAY_DRAIN_TIMEOUT_MS,
             None => DRAIN_TIMEOUT_MS,
         }
-        .max(finish_drain_ms(&rec.graph, &modes).unwrap_or(0));
+        .max(finish_bound.unwrap_or(0));
         // A replay counts what it decodes, for the note it ends with; a job attached to
         // one (a replay by its input's mark) replays nothing itself and notes nothing.
         let mut tally = (rec.replay.is_some() && !attached).then(ReplayTally::default);
@@ -1614,7 +1618,7 @@ async fn supervise_run(
             Ok((task, _)) => *task,
             Err(e) => e.id(),
         };
-        bounded.remove(&task);
+        let ended_kind = bounded.remove(&task).map(|(kind, _)| kind);
         // An abandoned stage's end (its abort, as a rule) is no part of the run's.
         if abandoned.remove(&task) {
             continue;
@@ -1623,7 +1627,15 @@ async fn supervise_run(
             Ok((_, Err(StageError::Cancelled))) => {}
             Ok((task, Ok(()))) => {
                 stage_ended |= !token.is_cancelled();
-                match drain.as_mut().filter(|_| !token.is_cancelled()) {
+                // A program stage's own end needs no drain: the ask its row declares
+                // waits for an upstream stage's end, not for this one, and nothing
+                // downstream reads what it wrote. An upstream end the program is
+                // still finishing behind is what drains.
+                let program_ended = ended_kind.as_deref() == Some("external_decode");
+                match drain
+                    .as_mut()
+                    .filter(|_| !token.is_cancelled() && !program_ended)
+                {
                     // Its consumers see their input close, flush and end in turn.
                     Some(outputs) => {
                         for s in outputs.remove(&task).unwrap_or_default() {
