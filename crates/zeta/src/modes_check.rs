@@ -582,6 +582,12 @@ fn node_program() -> Result<PathBuf, String> {
     ))
 }
 
+/// `p` as a handler argument. A program's `args` take `$$` for a literal `$`, so a path
+/// holding, say, `$packet_port` reaches the replayer as it is.
+fn handler_arg(p: &Path) -> String {
+    p.display().to_string().replace('$', "$$")
+}
+
 /// `<handlers>/<id>.json`: the scratch handler a pcap case's parent job runs. Its entry
 /// serves `parent` with the node's `pcap-replay`, which reads `file` and holds its packets
 /// until `release` exists; the job's own input is drained, and its packet output is a
@@ -597,11 +603,11 @@ fn write_pcap_handler(
     let args: Vec<String> = vec![
         "pcap-replay".into(),
         "--file".into(),
-        file.display().to_string(),
+        handler_arg(file),
         "--packet-port".into(),
         "$packet_port".into(),
         "--release".into(),
-        release.display().to_string(),
+        handler_arg(release),
     ];
     let text = serde_json::json!({
         "id": id,
@@ -620,11 +626,12 @@ fn write_pcap_handler(
         .map_err(|e| format!("{}: {e}", handlers.display()))
 }
 
-/// Check a packet rider's `pcap` cases: each file's format and link type at the check,
-/// then a scratch node whose parent job runs a scratch handler (the node's `pcap-replay`
-/// over the file), the row attached to it, and its event compared with the case's. Every
-/// case must pass; a missing file is `skipped` (a failure with `strict`), and a failure
-/// names the case's file.
+/// Check a packet rider's `pcap` cases: each file's format and link type at the check, a
+/// checked copy staged in the scratch directory, then a scratch node whose parent job runs
+/// a scratch handler (the node's `pcap-replay` over that copy), the row attached to it, and
+/// its event compared with the case's. The copy binds the header check to the bytes the
+/// replayer sends, even if the fixture changes under it. Every case must pass; a missing
+/// file is `skipped` (a failure with `strict`), and a failure names the case's file.
 async fn check_pcap(
     m: &LoadedMode,
     cases: &[PcapCase],
@@ -661,9 +668,15 @@ async fn check_pcap(
                 case.link_type
             ));
         }
+        // The bytes just checked are the bytes replayed: stage them in the scratch
+        // directory rather than hand the replayer the fixture's path.
+        let staged = scratch.join(format!("case-{i}.packets"));
+        if let Err(e) = std::fs::write(&staged, &bytes) {
+            return Outcome::Fail(format!("{}: {e}", staged.display()));
+        }
         let handler = format!("pcap-check-{i}");
         let release = scratch.join(format!("release-{i}"));
-        prepared.push((case, file, handler, release));
+        prepared.push((case, file, staged, handler, release));
     }
     if !missing.is_empty() {
         return skipped(strict, missing.join("; "));
@@ -674,9 +687,9 @@ async fn check_pcap(
         Ok(p) => p,
         Err(why) => return skipped(strict, why),
     };
-    for (case, file, handler, release) in &prepared {
+    for (case, _file, staged, handler, release) in &prepared {
         if let Err(why) =
-            write_pcap_handler(&handlers, handler, &case.parent, file, release, &program)
+            write_pcap_handler(&handlers, handler, &case.parent, staged, release, &program)
         {
             return Outcome::Fail(why);
         }
@@ -688,7 +701,7 @@ async fn check_pcap(
     let modes: ModesHandle = std::sync::Arc::new(loaded).into();
     let registry = node_setup::registry(None, &modes, None);
     let mut failures = Vec::new();
-    for (i, (case, file, handler, release)) in prepared.iter().enumerate() {
+    for (i, (case, file, _staged, handler, release)) in prepared.iter().enumerate() {
         if let Err(why) = run_pcap_case(
             m, case, handler, release, i, scratch, &registry, ctx, &modes,
         )
@@ -1845,6 +1858,38 @@ mod tests {
         let fixtures = dir.join("fixtures");
         std::fs::create_dir_all(&fixtures).unwrap();
         fixtures.join(name)
+    }
+
+    /// A path with `$` text reaches the replayer as written (`$$` is the handler
+    /// substitution's literal `$`), and the packet port stays the node's placeholder.
+    #[test]
+    fn a_pcap_handlers_paths_escape_a_dollar() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("a$packet_port.pcap");
+        let release = dir.path().join("release$out_dir-0");
+        let handlers = dir.path().join("handlers");
+        write_pcap_handler(
+            &handlers,
+            "pcap-check-0",
+            "pcap_parent_a",
+            &file,
+            &release,
+            Path::new("/usr/bin/zeta"),
+        )
+        .unwrap();
+        let text = std::fs::read_to_string(handlers.join("pcap-check-0.json")).unwrap();
+        let v: Value = serde_json::from_str(&text).unwrap();
+        let args = v["modes"]["pcap_parent_a"]["args"].as_array().unwrap();
+        let arg = |flag: &str| {
+            let at = args.iter().position(|a| a == flag).unwrap();
+            args[at + 1].as_str().unwrap().to_string()
+        };
+        assert_eq!(arg("--file"), file.display().to_string().replace('$', "$$"));
+        assert_eq!(
+            arg("--release"),
+            release.display().to_string().replace('$', "$$")
+        );
+        assert_eq!(arg("--packet-port"), "$packet_port");
     }
 
     /// A case whose `link_type` is not the file's fails at the check, naming both
