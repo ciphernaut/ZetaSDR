@@ -2526,6 +2526,8 @@ The built-in decoder rows with notes (`modes_show` has every row in full; an ope
 
   The row starts SatDump through a launcher. The launcher links the installed plugins into the run's own directory, from their real paths. It stages only regular, non-empty shared objects that export SatDump's `loader` entry point. It leaves out the hardware SDR drivers, so SatDump opens none of the host's radios. A set with no loadable plugin, or without `libanalog_support`, stops the run.
 
+  IQ that arrives while the launcher stages (1 to 4 s) is dropped, and the job's context counts it.
+
   The launcher also gives SatDump a config home of the run's own. Its settings turn automatic product processing off and the log file off, and set `tle_update_interval` to `Never`. The operator's `settings.json` is not read, so it cannot turn any of them back on. The operator's TLE cache is copied in when there is one. Without one, every run fetches and discards the download.
 
   Its files are taken only when it has exited (`artefacts.when: exit`). A stopped job leaves no picture, a pass being longer than the stop's 2 s. `timeout_s` is the proper end.
@@ -2609,9 +2611,11 @@ The built-in decoder rows with notes (`modes_show` has every row in full; an ope
 
   The row starts SatDump through a launcher. The launcher links the installed plugins into the run's own directory, from their real paths. It stages only regular, non-empty shared objects that export SatDump's `loader` entry point. It leaves out the hardware SDR drivers, so SatDump opens none of the host's radios. A set with no loadable plugin, or without `libmeteor_support`, stops the run.
 
+  IQ that arrives while the launcher stages (1 to 4 s) is dropped, and the job's context counts it.
+
   The launcher also gives SatDump a config home of the run's own. Its settings turn automatic product processing off and the log file off, and set `tle_update_interval` to `Never`. The operator's `settings.json` is not read, so it cannot turn any of them back on. The operator's TLE cache is copied in when there is one. Without one, every run fetches and discards the download.
 
-  The false-colour composites need a TLE, and 1.2.2 crashes at exit without one. The channel pictures need no TLE. The pictures are written once, under their final names. SatDump reads its channel pictures back to make the composites. So the row takes its files only when the program has exited (`artefacts.when: exit`).
+  Automatic product processing is off, so no composites are made and no TLE is needed. SatDump writes its channel pictures and `product.cbor` in place as it finishes, some only at its exit. So the row takes its files only when the program has exited (`artefacts.when: exit`).
 
   A stopped Meteor job leaves no pictures. A stop gives SatDump 2 s, and a pass takes longer. `timeout_s` is the proper end; stop only to abandon a run.
 

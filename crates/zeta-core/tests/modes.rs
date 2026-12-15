@@ -6938,6 +6938,99 @@ fn a_satdump_launcher_refuses_a_set_that_cannot_load() {
     }
 }
 
+/// Run SatDump row `id`'s launcher as [`run_satdump_launcher`] does, in its own
+/// process group, and send `signal` to that group after `after_ms`: the finish ask
+/// arriving while the launcher stages its plugins. `slow` is put first on `PATH`.
+fn run_satdump_launcher_signalled(
+    id: &str,
+    root: &Path,
+    work: &Path,
+    op_home: &Path,
+    slow: &Path,
+    signal: &str,
+    after_ms: u64,
+) -> std::process::Output {
+    use std::os::unix::process::CommandExt;
+
+    let launcher = work.join("launch");
+    std::fs::write(&launcher, satdump_launcher(id)).unwrap();
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let mut cmd = std::process::Command::new("sh");
+    cmd.arg(&launcher)
+        .arg(root.join("bin/satdump"))
+        .current_dir(work)
+        .env("HOME", op_home)
+        .env(
+            "PATH",
+            format!("{}:{}", slow.display(), path.to_string_lossy()),
+        )
+        .process_group(0);
+    let child = cmd.spawn().unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(after_ms));
+    let group = format!("-{}", child.id());
+    let sent = std::process::Command::new("kill")
+        .args(["-s", signal, "--", &group])
+        .status()
+        .unwrap();
+    assert!(sent.success(), "{id}: kill {signal} to {group} failed");
+    child.wait_with_output().unwrap()
+}
+
+/// A finish signal that arrives while the launcher stages its plugins ends the run
+/// cleanly: the program is not started, so there is nothing to finish, and the
+/// launcher exits 0 rather than dying by the signal. A recording trap is used, not
+/// an ignored signal, which would stay ignored across `exec` and leave SatDump
+/// unable to see its own ask.
+#[test]
+fn a_finish_signal_during_the_launchers_staging_ends_it_cleanly() {
+    for (id, decoder, signal) in [
+        ("lrpt_decode", "libmeteor_support.so", "INT"),
+        ("apt_decode", "libanalog_support.so", "TERM"),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        stub_satdump(root.path(), &[decoder, "libnoaa_support.so"], &[]);
+        let work = tempfile::tempdir().unwrap();
+        std::fs::write(work.path().join("satdump_cfg.json"), COMPACT_MASTER).unwrap();
+        let op_home = tempfile::tempdir().unwrap();
+        // A readelf that takes its time, so staging is still running when the ask
+        // arrives; its `-Ws` answer names the `loader` symbol the launcher needs.
+        let slow = tempfile::tempdir().unwrap();
+        let readelf = slow.path().join("readelf");
+        std::fs::write(
+            &readelf,
+            "#!/bin/sh\nsleep 0.4\nif [ \"$1\" = \"-Ws\" ]; then\n  \
+             echo '     1: 0000000000000000     0 FUNC    GLOBAL DEFAULT    1 loader'\n\
+             fi\nexit 0\n",
+        )
+        .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&readelf, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let out = run_satdump_launcher_signalled(
+            id,
+            root.path(),
+            work.path(),
+            op_home.path(),
+            slow.path(),
+            signal,
+            200,
+        );
+        assert!(
+            out.status.success(),
+            "{id}: the launcher did not end cleanly on {signal}: {:?} {}",
+            out.status,
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(
+            out.stdout.is_empty(),
+            "{id}: SatDump ran although the ask came while staging: {}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+    }
+}
+
 /// A handler entry takes a program row's `status` block, and its `$status_port` is
 /// accepted in its arguments: the program a handler runs can report its own state, as
 /// SatDump does.
