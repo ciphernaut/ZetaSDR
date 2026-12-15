@@ -496,7 +496,9 @@ pub fn pause_at(
 ///   holders and leased its band, before the launch reads the mode rows;
 /// - `plan_channels_launch`: a plan's channels reached their launches, after the plan
 ///   replaced its holders and leased its band, before each channel's launch reads the
-///   mode rows.
+///   mode rows;
+/// - `attach_launch`: an attached job's launch pointed its graph at its input's stream,
+///   before the job is recorded and its stages subscribe.
 pub fn pause_at_on(
     point: &'static str,
     node: &crate::node::Node,

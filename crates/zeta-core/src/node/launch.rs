@@ -221,6 +221,8 @@ impl Inner {
         let port = match rec.input.clone() {
             Some(input) => {
                 self.point_attached(&mut rec, &input)?;
+                #[cfg(feature = "test-fixtures")]
+                crate::test_fixtures::pause_on("attach_launch", self.pause_key).await;
                 None
             }
             None if rec.leaseless() => None,

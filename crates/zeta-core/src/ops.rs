@@ -10500,15 +10500,27 @@ pub(crate) fn rider_graph(
 /// (`<rider> cannot ride on job <id>: <rider> job <other> already rides on it`), a job
 /// not running and one whose stream is between runs ([`rider_graph`],
 /// [`packet_rider_graph`]). The attach gate is held from the checks to the launch, so two
-/// attaches of one row to one job at once make one rider. The page's start of a choice, a
-/// `choose` with `start` and a watch call this for each of a `ChoiceJob`'s `attach` rows
-/// (plan 49.3).
+/// attaches of one row to one job at once make one rider; the input's source gate is held
+/// too, so a retune cannot move the input between the stream chosen and the rider
+/// recorded (a retune either relaunches the rider or the rider reads the stream it left).
+/// The page's start of a choice, a `choose` with `start` and a watch call this for each of
+/// a `ChoiceJob`'s `attach` rows (plan 49.3).
 pub(crate) async fn rider_attach(
     node: &Node,
     rider: &JobKind,
     job: &JobId,
 ) -> Result<JobId, OpError> {
     let _gate = node.attach_gate().await;
+    let Some(input) = node.job_list().into_iter().find(|r| &r.id == job) else {
+        return Err(unknown_job(node, job));
+    };
+    // The input's source gate, which a retune holds from before it stops the run and
+    // collects the jobs attached to it (`Inner::hold_attached`) until it has relaunched
+    // them. Holding it here makes choosing the input's stream and recording the rider one
+    // step: a retune either sees the rider and relaunches it, or has moved the input and
+    // the rider reads the stream it left. The record is read again under the gate, so a
+    // retune that finished first is seen.
+    let _source = node.gate_guard(&input.source).await;
     let Some(input) = node.job_list().into_iter().find(|r| &r.id == job) else {
         return Err(unknown_job(node, job));
     };

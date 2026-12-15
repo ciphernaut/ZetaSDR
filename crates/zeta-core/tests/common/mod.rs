@@ -121,7 +121,7 @@ pub fn cfg(dir: &Path, resume: bool) -> NodeConfig {
 /// `external_decode` stage (core cannot depend on it).
 pub mod handlers {
     use std::path::{Path, PathBuf};
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
@@ -613,10 +613,13 @@ pub mod handlers {
 
     /// Stands in for `external_decode`: it emits nothing on its events and ends when
     /// cancelled. A job run by the handler `packets_for` names gets a packet output too,
-    /// on which it publishes one `user0` packet every 20 ms.
+    /// on which it publishes one `user0` packet every 20 ms. Each run's packet is a byte
+    /// longer than the last one's (the first is 4 bytes), so a test can tell a packet
+    /// of a relaunched parent from one of the run before it.
     pub struct External {
         spec: StageSpec,
         packets_for: Option<&'static str>,
+        runs: AtomicU64,
     }
 
     impl External {
@@ -629,6 +632,7 @@ pub mod handlers {
                     params_schema: schemars::json_schema!({"type": "object"}),
                 },
                 packets_for,
+                runs: AtomicU64::new(0),
             })
         }
     }
@@ -661,6 +665,9 @@ pub mod handlers {
                 cancel.cancelled().await;
                 return Err(StageError::Cancelled);
             };
+            let run = self.runs.fetch_add(1, Ordering::SeqCst) + 1;
+            let mut data = vec![0x8du8, 0x40, 0x62, 0x1d];
+            data.resize(3 + run as usize, 0);
             for n in 1u64.. {
                 tokio::select! {
                     _ = cancel.cancelled() => return Err(StageError::Cancelled),
@@ -677,7 +684,7 @@ pub mod handlers {
                 };
                 let payload = Payload::Packet {
                     link_type: LinkType::User0,
-                    data: Arc::from(vec![0x8du8, 0x40, 0x62, 0x1d]),
+                    data: Arc::from(data.clone()),
                 };
                 bus.publish(Frame::new(out.clone(), prov, payload));
             }

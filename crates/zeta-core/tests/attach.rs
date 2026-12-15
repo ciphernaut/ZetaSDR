@@ -2577,6 +2577,93 @@ async fn job_start_of_a_packet_rider_is_refused() {
     assert!(node.job_list().is_empty());
 }
 
+/// Wait until the parent runs at `center_hz` for `ms`; whether it did.
+async fn tuned_within(node: &Node, parent: &JobId, center_hz: u64, ms: u64) -> bool {
+    let deadline = tokio::time::Instant::now() + Duration::from_millis(ms);
+    while tokio::time::Instant::now() < deadline {
+        if record(node, parent).tuning.center_hz.0 == center_hz {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    false
+}
+
+/// The `events.log` lines of `job`.
+fn logged_events(dir: &Path, job: &JobId) -> Vec<serde_json::Value> {
+    std::fs::read_to_string(dir.join("state").join("events.log"))
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+        .filter(|l| l["job"] == job.0)
+        .collect()
+}
+
+/// An attach held after the parent's packet stream was chosen, while a retune of the
+/// parent runs: either the rider is relaunched with the parent or the attach is refused.
+/// It is never an id for a rider stopped on the stream the retune retired.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_attach_that_overlaps_a_retune_runs_on_the_parents_new_stream() {
+    let dir = tempfile::tempdir().unwrap();
+    let node = Arc::new(packet_rider_node(dir.path()).await);
+    let parent = h::start(&node, Some(ALT), &[]).await;
+    // A packet of the first run, so a packet of the run after the retune is told apart.
+    let first = attach_rider(&node, h::ECHO_ROW, &parent).await;
+    let before = event(&node, &first, "echo", 5000)
+        .await
+        .expect("an echo event");
+    node.apply(Op::JobStop { job: first.clone() }).await.unwrap();
+    assert_eq!(
+        wait_not_running(&node, &first, 3000).await,
+        JobState::Stopped
+    );
+
+    let (reached, resume) = zeta_core::test_fixtures::pause_at_on("attach_launch", &node);
+    let (n, p) = (node.clone(), parent.clone());
+    let attach = tokio::spawn(async move { attach_kind_as(&n, h::ECHO_ROW, &p, None).await });
+    reached.await.unwrap();
+    let (n, p) = (node.clone(), parent.clone());
+    let moved = tokio::spawn(async move {
+        n.apply(Op::JobRetune {
+            job: p,
+            center_hz: Hz(1_093_000_000),
+            bandwidth_hz: Hz(2_400_000),
+            bin_hz: None,
+            replace: Vec::new(),
+        })
+        .await
+    });
+    // Before the fix the retune completes while the attach waits; under the source's
+    // gate it waits for the attach (the wait then ends with the timeout).
+    let retuned_early = tuned_within(&node, &parent, 1_093_000_000, 2000).await;
+    resume.send(()).unwrap();
+    let rider = match attach.await.unwrap() {
+        Ok(OpResult::Job(id)) => id,
+        other => panic!("attach: {other:?}"),
+    };
+    assert_eq!(moved.await.unwrap(), Ok(OpResult::Job(parent.clone())));
+    assert!(
+        !retuned_early || record(&node, &parent).tuning.center_hz.0 == 1_093_000_000,
+        "the parent retuned"
+    );
+    assert_eq!(record(&node, &rider).state, JobState::Running, "{rider:?}");
+    common::until("the rider on the parent's new stream", Duration::from_secs(5), || {
+        node.job_packet_stream(&parent)
+            .is_ok_and(|s| reads(&node, &rider) == s)
+    })
+    .await;
+    // A logged event of the rider's, at the new centre, from a packet of the new run:
+    // the first run's packet is 4 bytes and the next one's is 5.
+    common::until("the rider's events at the new centre", Duration::from_secs(5), || {
+        logged_events(dir.path(), &rider).iter().any(|l| {
+            l["center_hz"] == 1_093_000_000
+                && l["event"]["protocol"] == "echo"
+                && l["event"]["length_bytes"] != before["length_bytes"]
+        })
+    })
+    .await;
+}
+
 /// A packet rider and a `packets` capture of one parent run together.
 #[tokio::test]
 async fn a_packet_rider_and_a_capture_of_one_parent_run_together() {
