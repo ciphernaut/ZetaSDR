@@ -90,10 +90,11 @@ downlink is continuous, so a pass loses nothing to that.
 
 - Each run gets a config home of its own. Its settings turn the log file and automatic product
   processing off and set `tle_update_interval` to `Never`; your own settings cannot change them.
-- A first run with no TLE cache asks celestrak once even with `Never`, and retries while the
-  network refuses it. A node without egress waits before its decoder starts.
+- Every run with no TLE cache asks celestrak even with `Never`, and retries while the network
+  refuses it. The download lands in the run's home and is discarded, so the fetch repeats. A node
+  without egress waits before its decoder starts.
 - Pre-seed the cache: copy a `satdump_tles.txt` from another SatDump host into
-  `~/.config/satdump/satdump_tles.txt`. The run copies it in and fetches nothing.
+  `~/.config/satdump/satdump_tles.txt`. The launcher copies it into each run.
 - The row starts SatDump through a launcher. The launcher links the installed plugins into the
   run's directory without the hardware drivers, so SatDump opens no radio on the host.
 - [Secure a node](secure-a-node.md) lists the traffic and the cache.
@@ -106,11 +107,11 @@ downlink is continuous, so a pass loses nothing to that.
 | `satdump <version> is older than 1.2.2` | An older release | Install 1.2.2 or 1.2.x |
 | No pictures, job stopped | The job was stopped before SatDump finished | Let `timeout_s` end the pass |
 | No lock, `snr_db` near 0 | The sample type or the centre is wrong | Use the row's band and centre, and check the radio |
-| `job failed: satdump exited with signal 11` | SatDump crashed while finishing | Report it; keep its log from `~/.config/satdump` |
+| `job failed: satdump exited with signal 11` | SatDump crashed while finishing | Report it with the job's context and stderr; the log file is off |
 
 ## Related
 
 - [Replay a stored capture](replay-a-stored-capture.md): the replay form of a decode.
 - [Attach a radio](attach-a-radio.md): a source for the 137 MHz band.
-- [Secure a node](secure-a-node.md): SatDump's log and its fetch of orbital elements.
+- [Secure a node](secure-a-node.md): SatDump's fetch of orbital elements.
 - [Licensing](../reference/licensing.md): SatDump's GPL-3.0 and how it stays separate.
