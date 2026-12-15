@@ -6399,10 +6399,7 @@ async fn ism_decode_keys_two_channels_of_one_model_as_two_subjects() {
     set.dedup();
     assert_eq!(
         set,
-        vec![
-            "Acurite-Tower A".to_string(),
-            "Acurite-Tower B".to_string()
-        ],
+        vec!["Acurite-Tower A".to_string(), "Acurite-Tower B".to_string()],
         "{set:?}"
     );
 }
