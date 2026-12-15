@@ -76,6 +76,9 @@ Each row and handler file is proved at three levels (the plan's "Three levels of
   - `artefacts_list` has no job or mode filter and no limit: about 10,000 records in one tool result is near the agent's budget. A filter and a newest-first limit would make it usable.
   - A run's kill of its program's group reaches the group's id, not the processes it held: the kernel recycles ids once reaped, so a group id that has passed to an unrelated process's group takes a run's kill (`finish`'s deadline, a stop's bound, the run's own reaping) as its own. Rare; nothing asks for its fix now (the task 25b reviewers, 2026-12-15).
   - The page notices a decoded press of a device it already knows (the superseded ISM draft's fifth question). The Subjects tab lists the devices; a notice wants a known flag per device and a view setting for the alert.
+  - A joined field path's first-of part takes an empty string or `0` as present (`crates/zeta-ext/src/external.rs` ~1765, `find(|v| !v.is_null())`), so an rtl_433 line with `"id": ""` keys the device on the model alone instead of the channel. rtl_433 omits the key for these protocols, so no shipped row meets it today (the task 26 review, 2026-12-16).
+  - `map_fields` (`crates/zeta-ext/src/external/status.rs` ~201) takes the first non-null pointer and never joins, so a joined field path in a `decoder.status.fields` map publishes only its first part. No shipped row uses it (the task 26 review, 2026-12-16).
+  - `meters_decode` stays deferred until rtlamr is installed: it is not on the build host and the plan bars installing software, so 56.4's row above is not written. It lands when rtlamr runs through the bridge and the plan's Step 3 numbers (the rate it requests, the band the job leased, the rate the bridge delivers) are written down.
 
 ## Models: a bench across models, guide wordings and decision modes (plan 55)
 
