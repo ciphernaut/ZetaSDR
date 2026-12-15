@@ -185,9 +185,11 @@ A block's `launch: "<name>"` names one of its `files`, a POSIX shell script. The
 in place of the program, in `<run>/work` (mode 0700, dropped with the run), as
 `sh <the file's path> <the program's path> <the block's arguments...>`. A program that needs its
 working directory or its environment prepared (a directory of links, a variable set) then runs
-beside a row. The script ends with `exec "$$@"`, handing the program its arguments. A launcher's exit is read
-as the program's: one that exits 0 without starting its program ends the run as a clean exit
-does, so a launcher either `exec`s its program or runs it and waits for it itself.
+beside a row. The script ends with `exec "$$@"`, handing the program its arguments.
+
+A launcher's exit is read as its program's. One that exits 0 without starting its program
+ends the run as a clean exit does. A launcher either `exec`s its program or runs it and
+waits for it itself.
 
 The launcher's body takes no placeholder at all. Everything that varies (a path, a port, an
 option's value) reaches it as an argument, so no value becomes shell text. `$$` writes a literal
