@@ -1984,15 +1984,18 @@ mod tests {
         assert!(why.contains("pcap cases"), "{why}");
     }
 
-    /// The case's file is held until the rider has attached: its 200 packets would all
-    /// be lost if they were sent when the parent started, so the rider's first event is
-    /// the file's first packet.
+    /// The case's file is held until the rider has attached, and then paced past the
+    /// packet bus's 256 frames: 400 packets would lose the first ones in one burst, so the
+    /// rider's first event must be the file's first packet (length 1; no later packet is
+    /// that short).
     #[tokio::test]
-    async fn a_pcap_case_holds_its_packets_until_the_rider_has_attached() {
+    async fn a_pcap_case_holds_its_packets_past_the_bus_capacity_until_the_rider_attaches() {
         let dir = tempfile::tempdir().unwrap();
         pcap_parent(dir.path(), "pcap_parent_a");
         let a = fixture(dir.path(), "many.pcap");
-        let packets: Vec<Vec<u8>> = (1..=200u8).map(|n| vec![n; n as usize]).collect();
+        let packets: Vec<Vec<u8>> = (0..400usize)
+            .map(|n| vec![0x55; if n == 0 { 1 } else { 2 + n % 200 }])
+            .collect();
         classic_pcap(&a, 147, &packets);
         pcap_rider(
             dir.path(),
