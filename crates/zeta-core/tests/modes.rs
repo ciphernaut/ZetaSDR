@@ -4296,6 +4296,8 @@ fn packet_rider_row(id: &str, edit: impl FnOnce(&mut serde_json::Value)) -> Stri
     v["id"] = id.into();
     v["decoder"] = serde_json::json!({"kind": "packets", "parser": "echo"});
     v["rides"] = serde_json::json!({"with": ["adsb_decode"], "stream": "packet"});
+    // `rds_decode`'s own quick test is refused on a row that rides packets.
+    v["identify"]["quick"] = serde_json::Value::Null;
     v["test"] = serde_json::Value::Null;
     v["catalogue"] = serde_json::json!([]);
     v.as_object_mut().unwrap().remove("subject");
@@ -4311,6 +4313,24 @@ fn a_packet_rider_parses() {
     assert_eq!(rides.with, vec!["adsb_decode".to_string()]);
     assert_eq!(rides.stream, RideStream::Packet);
     validate(&row, &stages()).unwrap();
+}
+
+/// A row that rides a job's packets has no in-process trial of its own: `job_attach`
+/// proves it, on a job that gives packets. So `identify.quick` on it is refused, and
+/// `classify` can never prove it (the task 30 review).
+#[test]
+fn a_packet_rider_has_no_quick_test() {
+    let (_d, reg) = ride_load(&[(
+        "echo_ride.json",
+        packet_rider_row("echo_ride", |v| {
+            v["identify"]["quick"] = "rds".into();
+        }),
+    )]);
+    let r = ride_broken(&reg, "echo_ride");
+    assert!(
+        r.starts_with("identify.quick:") && r.contains("job_attach"),
+        "{r}"
+    );
 }
 
 #[test]

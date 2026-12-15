@@ -2371,6 +2371,16 @@ pub fn validate(row: &ModeRow, stages: &StageRegistry) -> Result<(), RowError> {
         }
         return Ok(());
     };
+    // A row that rides a job's packets has no in-process trial of its own: `job_attach`
+    // proves it, on a job that gives packets. A quick test on it would let `classify`
+    // prove a row no `job_start` can run.
+    if matches!(decoder, Decoder::Packets(_)) && id.quick.is_some() {
+        return Err(RowError::new(
+            "identify.quick",
+            "a row that rides a job's packets has no quick test: job_attach proves it, \
+             on a job that gives packets",
+        ));
+    }
     let frame_row = matches!(decoder, Decoder::Frame(_));
     match id.quick.as_deref() {
         Some("frame") if !frame_row => {
