@@ -3808,6 +3808,7 @@ fn modes_list_prints_the_embedded_rows() {
             "p25_decode",
             "pocsag_decode",
             "rds_decode",
+            "remote_id_decode",
             "rs41_decode",
             "ssb_demod",
             "sstv_decode",

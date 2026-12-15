@@ -743,7 +743,8 @@ mod tests {
         // then tv (dvbt, outside its range), aviation (acars, adsb, hfdl, vdl2), maritime (ais, dsc),
         // satellite (apt, lrpt, their centres off the 1 Hz asked), two_way (tetra), cellular_rail (gsmr, lte),
         // pagers (flex, pocsag), iot (ble, ism, lorawan, thread, wifi, wisun, zigbee, zwave),
-        // weather_science (dfm, m20), amateur_digital, then the sstv rows (amateur_voice, their fixed centres not matching).
+        // weather_science (dfm, m20), amateur_digital, then the sstv rows (amateur_voice, their fixed centres not matching),
+        // then remote_id_decode (general, a packet rider whose band does not fit the 1 Hz asked).
         assert_eq!(
             order,
             [
@@ -782,7 +783,8 @@ mod tests {
                 "m20_decode",
                 "aprs_decode",
                 "sstv_decode",
-                "sstv_fm_decode"
+                "sstv_fm_decode",
+                "remote_id_decode"
             ]
         );
     }

@@ -162,7 +162,7 @@ fn an_unknown_id_lists_the_known_ones() {
              aprs_decode, apt_decode, ble_decode, dfm_decode, dmr_decode, dsc_decode, \
              dvbs_ip_decode, dvbt_decode, flex_decode, fm_demod, gsmr_decode, hfdl_decode, \
              ism_decode, lorawan_decode, lrpt_decode, lte_decode, m17_decode, m20_decode, \
-             morse_decode, p25_decode, pocsag_decode, rds_decode, rs41_decode, \
+             morse_decode, p25_decode, pocsag_decode, rds_decode, remote_id_decode, rs41_decode, \
              ssb_demod, sstv_decode, sstv_fm_decode, tetra_decode, thread_decode, vdl2_decode"
         ),
         "{err}"

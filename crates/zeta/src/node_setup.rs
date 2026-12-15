@@ -985,6 +985,23 @@ mod tests {
                 expands_only_through_a_handler(&kind, &modes, &registry);
                 continue;
             }
+            // A row that rides a job's packets is never started on the radio either: its
+            // graph reads the packet stream of the job it is attached to.
+            if modes.get(kind.name()).is_some_and(|m| {
+                m.row
+                    .rides
+                    .as_ref()
+                    .is_some_and(|r| r.stream == zeta_core::modes::RideStream::Packet)
+            }) {
+                assert!(
+                    matches!(
+                        kind.expand(&src, t, Hz(48_000), None, None, None, &modes),
+                        Err(OpError::Other { message }) if message.ends_with("use job_attach")
+                    ),
+                    "{kind:?}"
+                );
+                continue;
+            }
             for rate in [
                 12_000u64, 48_000, 1_000_000, 2_048_000, 2_400_000, 8_000_000, 10_000_000,
                 20_000_000,

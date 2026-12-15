@@ -392,6 +392,26 @@ RDS broadcast data. Bandwidth: 200 kHz.
 | `builtin` | stages inside the node | none | |
 | `onair` (OnAir) | an external program | `onair-rx` 0.5.0 or later | <https://github.com/ciphernaut/onair-rx> |
 
+### remote_id_decode
+
+Drone Remote ID. Bandwidth: 20 MHz.
+
+| Handler | Runs as | Program it needs | How to get it |
+|---|---|---|---|
+| `builtin` | stages inside the node | none | |
+
+Drone Remote ID (ASTM F3411), read from the packets of a Wi-Fi or Bluetooth LE job. The row has no decoder and no receiver of its own: start `wifi_decode` or `ble_decode`, then attach it with `job_attach`. It needs `onair-rx`, which runs both parents; without it no parent job gives packets to attach to. The rider holds no lease, follows a retune and stops with its parent.
+
+A Wi-Fi beacon, a NAN service discovery frame and a Bluetooth LE legacy advertisement carry Remote ID messages. A message is 25 bytes: Basic ID, Location, System or Operator ID, alone or in a message pack. `message_type` names the message, and each message type's fields are its own, null on the others.
+
+Basic ID gives `uas_id`, `id_type` and `ua_type`. Location gives `status`, `heading_deg`, the speeds, `lat`, `lon` and the three altitudes. System gives the operator's position, the area count, radius, ceiling and floor. Operator ID gives `operator_id` and `operator_id_type`. `heading_deg` is one of 16 compass points, in 22.5 degree steps. The altitudes are whole metres, and the speeds are the message's own fractions.
+
+Only a Basic ID event names the subject: `uas_id` is null on the other three messages. The Subjects pane therefore lists a drone from its Basic ID events. A Location event still maps its position, which the page draws as the job's track. It also carries `heading_deg` for the drone's direction.
+
+Whether `wifi_decode` and `ble_decode`'s real packets carry NAN action frames is unverified. Whole beacons with vendor elements and BLE advertising data are unverified too. `onair-rx` is not on the build host, and `UAT.md` 56.6 carries the check. The Wi-Fi fixture's third record is a NAN frame, read through the same path as a beacon. The row's test compares the first event of each file, a Basic ID. The parser's own tests cover the NAN frame, a message pack and truncated elements.
+
+Authentication and Self-ID messages are not read, and neither is an unknown message type. The node never guesses a Remote ID message it cannot parse.
+
 ### rs41_decode
 
 Vaisala RS41 radiosonde. Bandwidth: 12.5 kHz.
