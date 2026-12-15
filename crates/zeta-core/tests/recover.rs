@@ -2017,3 +2017,180 @@ async fn a_heal_relaunches_a_mode_job_with_the_option_the_start_gave() {
     );
     stop_all(&node).await;
 }
+
+// Plan 56, task 30: a packet rider follows its parent through a recovery, and fails
+// when the parent comes back on a handler that gives no packets.
+
+/// A `job_start` of `adsb_decode` on [`h::RADIO`] with `handler`.
+async fn start_adsb(node: &Node, handler: Option<&str>) -> JobId {
+    match node.apply(h::start_op(handler, &[])).await {
+        Ok(OpResult::Job(id)) => id,
+        r => panic!("adsb_decode start: {r:?}"),
+    }
+}
+
+/// A `job_attach` of the packet rider row to `parent`.
+async fn attach_packet_rider(node: &Node, parent: &JobId) -> JobId {
+    let op = Op::JobAttach {
+        kind: JobKind::Mode(zeta_core::modes::ModeId(h::ECHO_ROW.into())),
+        job: parent.clone(),
+        language: None,
+        service: None,
+        picture: None,
+        sound: None,
+        stream: None,
+    };
+    match node.apply(op).await {
+        Ok(OpResult::Job(id)) => id,
+        r => panic!("attach {}: {r:?}", h::ECHO_ROW),
+    }
+}
+
+/// A node on [`h::Radio`] whose `adsb_decode` row's own handler (`dump1090`) gives no
+/// packets and whose `alt` gives packets, its modes directory holding [`h::ECHO_ROW`].
+async fn packet_node(dir: &Path) -> (Arc<Node>, Arc<FaultablePort>) {
+    let config = h::cfg(dir, true);
+    h::write_echo_row(dir);
+    let port = FaultablePort::new(h::Radio::new());
+    let ports: Vec<Arc<dyn Port>> = vec![port.clone()];
+    let node = Node::open(config, h::stages(Some(h::ALT)), ports)
+        .await
+        .unwrap();
+    (Arc::new(node), port)
+}
+
+/// The radio's parent under `alt` (the only handler ready while the row's own is marked
+/// missing), then the row's own ready again and the rider attached to it.
+async fn parent_and_rider(node: &Node) -> (JobId, JobId) {
+    h::own_goes_missing(node);
+    let parent = start_adsb(node, None).await;
+    assert_eq!(record_handler(node, &parent).as_deref(), Some(h::ALT));
+    node.modes_reload().await.unwrap();
+    let rider = attach_packet_rider(node, &parent).await;
+    assert!(packet_event(node, &rider, "echo", 5000).await.is_some());
+    (parent, rider)
+}
+
+fn record_handler(node: &Node, id: &JobId) -> Option<String> {
+    node.job_list()
+        .into_iter()
+        .find(|r| r.id == *id)
+        .and_then(|r| r.handler)
+}
+
+/// The first event with `protocol` on any of `job`'s event streams within `ms`.
+async fn packet_event(
+    node: &Node,
+    job: &JobId,
+    protocol: &str,
+    ms: u64,
+) -> Option<serde_json::Value> {
+    let deadline = tokio::time::Instant::now() + Duration::from_millis(ms);
+    let mut rxs: Vec<_> = Vec::new();
+    while tokio::time::Instant::now() < deadline {
+        if rxs.is_empty() {
+            rxs = node
+                .bus()
+                .list()
+                .into_iter()
+                .filter(|s| s.kind == StreamKind::Event && s.provenance.job.as_ref() == Some(job))
+                .filter_map(|s| node.bus().subscribe(&s.id))
+                .collect();
+        }
+        for rx in &mut rxs {
+            while let Ok(f) = rx.try_recv() {
+                if let Payload::Event(v) = f.payload
+                    && v["protocol"] == protocol
+                {
+                    return Some(v);
+                }
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    None
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_packet_rider_is_recovered_with_its_parent_under_its_id() {
+    let dir = tempfile::tempdir().unwrap();
+    let (node, port) = packet_node(dir.path()).await;
+    let (parent, rider) = parent_and_rider(&node).await;
+    // The parent fails of the source's fault; its rider fails with the input.
+    port.set_fault(Some(UNPLUGGED.into()));
+    until("the parent fails", Duration::from_secs(10), || {
+        state(&node, &parent) != Some(JobState::Running)
+    })
+    .await;
+    assert_eq!(
+        state(&node, &parent),
+        Some(JobState::Failed {
+            reason: format!("source {}: {UNPLUGGED}", h::RADIO)
+        })
+    );
+    until(
+        "the rider fails with its input",
+        Duration::from_secs(10),
+        || state(&node, &rider) != Some(JobState::Running),
+    )
+    .await;
+    assert_eq!(
+        state(&node, &rider),
+        Some(JobState::Failed {
+            reason: format!("input job {} not running", parent.0)
+        })
+    );
+    port.heal();
+    until(
+        "the parent and its rider run again",
+        Duration::from_secs(10),
+        || {
+            state(&node, &parent) == Some(JobState::Running)
+                && state(&node, &rider) == Some(JobState::Running)
+        },
+    )
+    .await;
+    assert!(
+        packet_event(&node, &rider, "echo", 5000).await.is_some(),
+        "the rider's events go on after the recovery"
+    );
+    assert_eq!(record_handler(&node, &rider), Some("builtin".into()));
+    stop_all(&node).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_packet_rider_fails_when_its_parent_relaunches_on_a_handler_without_packets() {
+    let dir = tempfile::tempdir().unwrap();
+    let (node, _port) = packet_node(dir.path()).await;
+    let (parent, rider) = parent_and_rider(&node).await;
+    // The handler the parent was chosen on stops being ready: its next relaunch is on
+    // the row's own, which gives no packets.
+    h::alt_goes_missing(&node);
+    assert_eq!(
+        node.apply(Op::JobRetune {
+            job: parent.clone(),
+            center_hz: Hz(1_092_000_000),
+            bandwidth_hz: Hz(2_400_000),
+            bin_hz: None,
+            replace: vec![],
+        })
+        .await,
+        Ok(OpResult::Job(parent.clone()))
+    );
+    until("the rider fails", Duration::from_secs(10), || {
+        state(&node, &rider) != Some(JobState::Running)
+    })
+    .await;
+    assert_eq!(
+        state(&node, &rider),
+        Some(JobState::Failed {
+            reason: format!(
+                "job {} runs handler {}, which gives no packets",
+                parent.0,
+                h::OWN
+            )
+        })
+    );
+    assert_eq!(state(&node, &parent), Some(JobState::Running));
+    stop_all(&node).await;
+}

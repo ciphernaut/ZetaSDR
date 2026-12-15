@@ -1043,14 +1043,14 @@ async fn group_node(dir: &Path, packets: bool) -> (Node, Arc<h::Radio>, Arc<Atom
         refuse: ALT,
         armed: armed.clone(),
     }));
+    stages.register(Arc::new(zeta_ext::packet_riders::PacketRiderStage::new()));
     let radio = h::Radio::new();
-    let node = Node::open(
-        h::cfg(dir, packets),
-        stages,
-        vec![radio.clone() as Arc<dyn Port>],
-    )
-    .await
-    .unwrap();
+    let cfg = h::cfg(dir, packets);
+    // The row that rides a job's packets, ready beside the ones `cfg` writes.
+    h::write_echo_row(dir);
+    let node = Node::open(cfg, stages, vec![radio.clone() as Arc<dyn Port>])
+        .await
+        .unwrap();
     (node, radio, armed)
 }
 
@@ -1641,4 +1641,96 @@ async fn a_retune_under_twice_the_audio_bandwidth_is_refused() {
     assert_eq!(rec.tuning, before.tuning);
     assert_eq!(rec.graph, before.graph);
     assert_eq!(radio.tunes(), tuned, "nothing moved");
+}
+
+// Plan 56, task 30: a packet rider follows its parent's retune under its id.
+
+/// The stream `job`'s `stream_in` node reads, as its record holds it.
+fn reads_stream(node: &Node, job: &JobId) -> StreamId {
+    let g = record(node, job).graph;
+    let n = g
+        .nodes
+        .iter()
+        .find(|n| n.kind == "stream_in")
+        .expect("a stream_in");
+    StreamId(n.params["stream"].as_str().unwrap().into())
+}
+
+/// The first event with `protocol` on any of `job`'s event streams within `ms`.
+async fn event(node: &Node, job: &JobId, protocol: &str, ms: u64) -> Option<serde_json::Value> {
+    let deadline = tokio::time::Instant::now() + Duration::from_millis(ms);
+    let mut rxs: Vec<_> = Vec::new();
+    while tokio::time::Instant::now() < deadline {
+        if rxs.is_empty() {
+            rxs = node
+                .bus()
+                .list()
+                .into_iter()
+                .filter(|s| s.kind == StreamKind::Event && s.provenance.job.as_ref() == Some(job))
+                .filter_map(|s| node.bus().subscribe(&s.id))
+                .collect();
+        }
+        for rx in &mut rxs {
+            while let Ok(f) = rx.try_recv() {
+                if let Payload::Event(v) = f.payload
+                    && v["protocol"] == protocol
+                {
+                    return Some(v);
+                }
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    None
+}
+
+/// A `job_attach` of the packet rider row to `parent`.
+async fn attach_packet_rider(node: &Node, parent: &JobId) -> JobId {
+    let op = Op::JobAttach {
+        kind: JobKind::Mode(zeta_core::modes::ModeId(h::ECHO_ROW.into())),
+        job: parent.clone(),
+        language: None,
+        service: None,
+        picture: None,
+        sound: None,
+        stream: None,
+    };
+    match node.apply(op).await {
+        Ok(OpResult::Job(id)) => id,
+        r => panic!("attach {}: {r:?}", h::ECHO_ROW),
+    }
+}
+
+/// The parent retuned: the rider runs again under its id, reading the parent's new
+/// packet stream (so no packet of the old run is replayed), and its events go on.
+#[tokio::test]
+async fn a_packet_rider_follows_its_parents_retune_under_its_id() {
+    let dir = tempfile::tempdir().unwrap();
+    let (node, _radio, _) = group_node(dir.path(), true).await;
+    let parent = h::start(&node, Some(ALT), &[]).await;
+    let rider = attach_packet_rider(&node, &parent).await;
+    let first_stream = node.job_packet_stream(&parent).unwrap();
+    assert_eq!(reads_stream(&node, &rider), first_stream);
+    assert!(event(&node, &rider, "echo", 5000).await.is_some());
+    assert_eq!(
+        retune_to(&node, &parent, THERE, &[]).await,
+        Ok(OpResult::Job(parent.clone()))
+    );
+    common::until(
+        "the rider on the parent's new packet stream",
+        Duration::from_secs(10),
+        || {
+            let now = node.job_packet_stream(&parent);
+            record(&node, &rider).state == JobState::Running
+                && now.as_ref().is_ok_and(|s| *s != first_stream)
+                && now.is_ok_and(|s| reads_stream(&node, &rider) == s)
+        },
+    )
+    .await;
+    assert_eq!(record(&node, &parent).tuning, THERE);
+    assert!(
+        event(&node, &rider, "echo", 5000).await.is_some(),
+        "the rider's events go on after the retune"
+    );
+    assert_eq!(record(&node, &rider).id, rider);
 }

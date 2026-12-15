@@ -1656,7 +1656,7 @@ Each row has these fields:
 | `family` | One of `tv`, `broadcast`, `aviation`, `maritime`, `satellite`, `two_way`, `cellular_rail`, `pagers`, `iot`, `weather_science`, `amateur_digital`, `amateur_voice`, `hf_utility`, `general`. The `family` filter takes the same. |
 | `band` | `bandwidth_hz`, the band the decoder expects; well-known `centers_hz`; `min_hz`, the narrowest band it accepts, or `null`; `range_hz`, where identify and classify try it. `range_hz` is one span `[lo, hi]`, a list of spans `[[lo, hi], ...]`, or `null` for anywhere. A row of one span is always written `[lo, hi]`. |
 | `modulation` | The layer-1 labels it presents as. |
-| `decoder_kind` | `graph` (run in-process), `program` (an external decoder), `frame` (an in-process frame chain) or `builtin` (a demodulator the node runs itself). `null` for a row with no decoder of its own, which only a handler file's entry runs. |
+| `decoder_kind` | `graph` (run in-process), `program` (an external decoder), `frame` (an in-process frame chain), `packets` (an in-process parser of a parent job's packets) or `builtin` (a demodulator the node runs itself). `null` for a row with no decoder of its own, which only a handler file's entry runs. |
 | `file` | `modes/<id>.json` for a built-in row, the path for an operator row. A broken row's `file` is the file to fix. |
 | `program` | The program a program row runs. |
 | `checked` | UNIX seconds at which `zeta modes check` last passed the row on this host, with every handler found. `null` if never, or for a graph or frame row with no handlers. |
@@ -1669,7 +1669,7 @@ Each row has these fields:
 | `handler` | The handler the policy would pick now; `null` when none is ready. |
 | `voices` | The voices a job of the row has beside its main audio stream, each on an audio stream of its own (a DMR row's `slot1` and `slot2`). `[]` for a row with one voice. |
 | `access` | `'restricted'` on a row whose events carry content a later access control can gate (pager text). Such events carry `access: 'restricted'`. |
-| `rides` | `{with, stream}` on a decoder row that can ride with a demodulator, `null` on the rest (below). |
+| `rides` | `{with, stream}` on a decoder row that rides a demodulator's IQ or a job's packets, `null` on the rest (below). |
 | `content` | `'network_traffic'` on a row that carries data-network traffic, `null` on the rest (below). |
 
 A row listing `audio` in `outputs` gets play and Transcribe on the page, and `job_attach` can attach `transcribe` to its job. A row listing `packet` publishes each frame it decodes as a packet, beside its event. That is an AX.25 frame for `aprs_decode`, and the frame's bytes for a frame row. Those are the frames a `job_attach` of `packets` captures. A graph row's outputs are its terminal stages'. A program row's are `event`, plus `artefact` when its block keeps files, and a frame row's `event` and `packet`.
@@ -1693,7 +1693,11 @@ A row with no decoder of its own (`decoder_kind` `null`) is `ready` while one of
 
 `rds_decode` has `rides` `{with: ["wfm_demod"], stream: "iq"}`. `with` names built-in demodulator kinds. Each matches the built-in row and every operator variant whose `builtin` is that kind. `stream` is `iq`: the demodulator's channelised IQ at its centre, width and rate. `audio` is reserved, and refused until a row needs it.
 
-A riding row needs an in-process graph whose root `channel` node has one leaving edge, of kind `iq`. A demodulator row, a program row or any other graph is broken, naming `rides`.
+A row can also ride a job's packets. Its `rides` is `{with: [<mode ids>], stream: "packet"}`, and its decoder is `{"kind": "packets", "parser": <name>}`. The parser runs in process, in `zeta-ext`. Attach it with `job_attach` to a running job of a listed mode.
+
+That job's handler must give packets: otherwise the attach is refused as `job <id> runs handler <h>, which gives no packets`. A `job_start` of such a row is refused, naming `job_attach`. The rider ends with its job, and follows it through a retune or a recovery.
+
+A row that rides IQ needs an in-process graph whose root `channel` node has one leaving edge, of kind `iq`. A demodulator row, a program row or any other graph is broken, naming `rides`.
 
 A riding row's proof answers the demodulator, with the row in `choice.job.attach`. A job of it attaches to a running demodulator (`job_attach`). Started by hand, it runs as its own job, as before. Its handler files never ride.
 
@@ -2371,6 +2375,12 @@ A graph node's `kind` names one of these. Its `params` must match the listed fie
 - params.access: string or null
 - params.content: string (Content: network_traffic|broadcast) or null (optional, default null)
 - params.handler: string or null (optional, default null)
+
+### packet_rider
+
+- inputs: packet
+- outputs: event
+- params.parser: string
 
 ### passthrough
 

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- A mode row may ride a job's packets: `rides.stream: packet` names the modes it attaches
+  to, and its decoder is `{"kind": "packets", "parser": <name>}`, an in-process parser of
+  the parent's packet stream. Attach it with `job_attach` to a running job of a listed
+  mode whose handler gives packets. `job_start` of such a row is refused, naming
+  `job_attach`. The rider ends with its parent, and follows it under its id through a
+  retune and a source's recovery.
 - Four handler files ship in `handlers/`, each a second decoder of a mode the node decodes
   itself: `direwolf.json` (Dire Wolf 1.7 or later, APRS), `multimon.json` (multimon-ng 1.5.0
   or later, POCSAG), `ais_catcher.json` (AIS-catcher 0.71 or later, AIS, built from its
