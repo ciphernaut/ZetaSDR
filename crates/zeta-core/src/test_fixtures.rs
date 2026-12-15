@@ -498,7 +498,9 @@ pub fn pause_at(
 ///   replaced its holders and leased its band, before each channel's launch reads the
 ///   mode rows;
 /// - `attach_launch`: an attached job's launch pointed its graph at its input's stream,
-///   before the job is recorded and its stages subscribe.
+///   before the job is recorded and its stages subscribe;
+/// - `move_displaced`: a capture move has let its source gate go, before it relaunches
+///   the elastic jobs a tune displaced.
 pub fn pause_at_on(
     point: &'static str,
     node: &crate::node::Node,

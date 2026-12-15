@@ -168,6 +168,9 @@ impl Node {
             held_pause(holds.hold(&id)).await;
             let (r, after) = inner.relaunch_in_place(new, Some(&guard)).await;
             let (afters, released) = marks.settle(&guard).await;
+            // Under the gate still: a rider attached to a held rider waits for its
+            // relaunch instead of reading the stream it left.
+            holds.relaunch_attached().await;
             drop(guard);
             inner.after_gate(after).await;
             for after in afters {
@@ -178,8 +181,6 @@ impl Node {
                 // The relaunch failed or was stopped meanwhile: its lease is gone.
                 inner.leases.idle_if_unheld(port.as_ref()).await;
             }
-            // On the input's new stream, or `failed` as `input job <id> not running`.
-            holds.relaunch_attached().await;
             r
         };
         self.inner.on_move_task(&source, rest).await
@@ -354,6 +355,9 @@ impl Node {
             let (more, released) = marks.settle(&guard).await;
             afters.extend(more);
             failed |= released;
+            // Under the gate still: a rider attached to a held rider waits for its
+            // relaunch instead of reading the stream it left.
+            holds.relaunch_attached().await;
             drop(guard);
             for after in afters {
                 inner.after_gate(after).await;
@@ -363,8 +367,6 @@ impl Node {
                 // A relaunch that failed let its lease go: perhaps the last one.
                 inner.leases.idle_if_unheld(port.as_ref()).await;
             }
-            // On their inputs' new streams, or `failed` as `input job <id> not running`.
-            holds.relaunch_attached().await;
             named
         };
         self.inner.on_move_task(source, rest).await
@@ -589,6 +591,9 @@ impl Node {
             let (more, released) = marks.settle(&guard).await;
             afters.extend(more);
             failed |= released;
+            // Under the gate still: a rider attached to a held rider waits for its
+            // relaunch instead of reading the stream it left.
+            holds.relaunch_attached().await;
             drop(guard);
             for after in afters {
                 inner.after_gate(after).await;
@@ -598,7 +603,6 @@ impl Node {
                 // A relaunch that failed let its lease go: perhaps the last one.
                 inner.leases.idle_if_unheld(port.as_ref()).await;
             }
-            holds.relaunch_attached().await;
             Ok(got)
         };
         self.inner.on_move_task(source, rest).await
@@ -1184,12 +1188,14 @@ impl Holds {
     /// Relaunch the elastic jobs a tune displaced, if one did. Never under the gate.
     async fn relaunch_displaced(&mut self) {
         if let Some((source, except)) = self.displaced.take() {
+            #[cfg(feature = "test-fixtures")]
+            crate::test_fixtures::pause_on("move_displaced", self.inner.pause_key).await;
             let _ = self.inner.relaunch_elastic(&source, except.as_ref()).await;
         }
     }
 
     /// Relaunch the attached jobs held ([`Inner::relaunch_attached`]).
-    async fn relaunch_attached(mut self) {
+    async fn relaunch_attached(&mut self) {
         let held = std::mem::take(&mut self.attached);
         self.inner.relaunch_attached(held).await;
     }

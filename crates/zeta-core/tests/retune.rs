@@ -1814,3 +1814,57 @@ async fn a_packet_rider_of_an_iq_rider_follows_its_parents_retune() {
     assert_eq!(record(&node, &iq).id, iq);
     assert_eq!(record(&node, &rider).id, rider);
 }
+
+/// A packet rider attached to a held rider while a displaced job's relaunch waits: the
+/// rider is recorded on the stream the held rider comes back on, not the one it left.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_attach_to_a_held_rider_runs_on_the_stream_it_comes_back_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let (node, _radio, _) = group_node(dir.path(), true).await;
+    let node = Arc::new(node);
+    let parent = match node
+        .apply(h::start_kind_op(
+            JobKind::WfmDemod,
+            HERE.center_hz.0,
+            HERE.bandwidth_hz.0,
+            None,
+            &[],
+        ))
+        .await
+    {
+        Ok(OpResult::Job(id)) => id,
+        r => panic!("wfm_demod start: {r:?}"),
+    };
+    let iq = attach_row(&node, h::IQ_PACKET_ROW, &parent).await;
+    common::until(
+        "the iq rider's packet stream",
+        Duration::from_secs(10),
+        || record(&node, &iq).state == JobState::Running && node.job_packet_stream(&iq).is_ok(),
+    )
+    .await;
+    let first_iq_stream = node.job_packet_stream(&iq).unwrap();
+    // The tune displaces an elastic job; its relaunch waits at the pause, after the
+    // source's gate is let go.
+    let _el = start_as(&node, JobKind::Spectrum, HERE, true).await;
+    let (reached, resume) = zeta_core::test_fixtures::pause_at_on("move_displaced", &node);
+    let (n, p) = (node.clone(), parent.clone());
+    let moved = tokio::spawn(async move { retune_to(&n, &p, THERE, &[]).await });
+    reached.await.unwrap();
+    // The IQ rider is held here, not yet relaunched. A rider attached to it was given
+    // the stream it left, and nothing relaunched it.
+    let rider = attach_row(&node, h::ECHO_IQ_ROW, &iq).await;
+    resume.send(()).unwrap();
+    assert_eq!(moved.await.unwrap(), Ok(OpResult::Job(parent.clone())));
+    common::until(
+        "the new rider on the iq rider's new stream",
+        Duration::from_secs(10),
+        || {
+            let packets = node.job_packet_stream(&iq);
+            record(&node, &rider).state == JobState::Running
+                && packets
+                    .as_ref()
+                    .is_ok_and(|s| *s != first_iq_stream && reads_stream(&node, &rider) == *s)
+        },
+    )
+    .await;
+}
