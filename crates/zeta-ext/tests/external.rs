@@ -7700,6 +7700,48 @@ mod status {
         ));
     }
 
+    /// A refused poll that is then answered clears the failure: SatDump starts a
+    /// second or more after its launcher staged the plugins, and it loads its own
+    /// plugins before it opens its port, so the first polls are refused. Once a poll
+    /// answers, `external.status.failed` reads null (with the time it recovered), so
+    /// a refused-then-good run does not stay marked as a failure. A run that never
+    /// answers keeps its failure.
+    #[tokio::test]
+    async fn a_refused_poll_that_then_answers_clears_the_failure() {
+        let mut row = status_row(
+            "fake_status",
+            &["no-lock"],
+            meteor_fields(),
+            json!(["lock"]),
+            meteor_schema(),
+            "{lock}",
+        );
+        // The program binds its port after two seconds: the first polls are refused.
+        row["decoder"]["args"]
+            .as_array_mut()
+            .unwrap()
+            .extend(["--bind-after".into(), "2000".into()]);
+        let rows = [row];
+        let mut r = start_status(&rows);
+        send(&r.tx, 1, 480, 48_000);
+        until("the refused poll is noted", || {
+            status_context(&r)["failed"]["refused"] == json!(true)
+        })
+        .await;
+        let first = next_event(&mut r.rx_out, 10)
+            .await
+            .expect("the first good answer's event");
+        assert_eq!(first["lock"], false, "{first}");
+        let cx = status_context(&r);
+        assert_eq!(cx["failed"], Value::Null, "the failure stayed: {cx}");
+        assert!(cx["recovered_at"].is_u64(), "no recovery time: {cx}");
+        r.cancel.cancel();
+        assert!(matches!(
+            result_within(r.handle, 10).await,
+            Err(StageError::Cancelled)
+        ));
+    }
+
     /// A server that accepts the connection and never answers: the poll times out in
     /// 2 s, is noted once, the job runs on, and a stop ends within the stop bound.
     #[tokio::test]
