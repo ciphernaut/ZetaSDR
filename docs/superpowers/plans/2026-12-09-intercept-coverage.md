@@ -739,12 +739,12 @@ Proof: (a). Placed here because rtl_433 (`-T`) and rtlamr (`-duration`) are its 
 - Without `ends`, or on a non-zero exit, nothing changes: the job fails with the exit text.
 - No new job state and no new operation. A row offers the limit as an option it passes to its program (`$opt.timeout_s`).
 
-- [ ] **Step 1:** Failing tests with a fake that exits 0 after 1 s:
+- [x] **Step 1:** Failing tests with a fake that exits 0 after 1 s:
   - with `ends`: the record is `stopped` with the note; `source_list` shows the lease gone (poll); a file it wrote is in `artefacts_list` (56.3 has landed); after a node restart the job is not running and not relaunched; after a source fault and return it is not recovered;
   - **without `ends`: the job is `failed`**, as today;
   - **with `ends` and exit 3: `failed`**, with the exit text;
   - **with `ends`, a fake that stops reading its input after 1 s, sleeps 8 s and exits 0:** the job is `stopped` with the note, not failed, and the context counts the input it dropped.
-- [ ] **Step 2:** Implement; run; expect PASS. Commit (`External: a program may end its own run`).
+- [x] **Step 2:** Implement; run; expect PASS. Commit (`External: a program may end its own run`).
 
 ### Task 25b: A program asked to finish
 
@@ -766,16 +766,16 @@ Proof: (a). Added in revision 7 (decision 22). Today the node has two ways to en
 - Without `finish`, every path is today's, to the byte: no signal is sent, a cancel kills at once, and the end of input gives 5 s.
 - The signal goes to the group, so a program started through a launcher (Task 28b), or one with children, is reached whichever process is the leader.
 
-- [ ] **Step 1:** Failing validation tests: the block parses in a row and in a handler entry; an unknown signal, `grace_ms` of 999 and of 600 001 are refused.
-- [ ] **Step 2:** Failing stage tests with `fake_finish.py` (it ignores the end of its input; on SIGTERM it sleeps for the time its argument gives, writes `out/a/done.png` and exits 0), each on a block with `artefacts.when: exit`:
+- [x] **Step 1:** Failing validation tests: the block parses in a row and in a handler entry; an unknown signal, `grace_ms` of 999 and of 600 001 are refused.
+- [x] **Step 2:** Failing stage tests with `fake_finish.py` (it ignores the end of its input; on SIGTERM it sleeps for the time its argument gives, writes `out/a/done.png` and exits 0), each on a block with `artefacts.when: exit`:
   - **the input ends, the fake needs 7 s, `grace_ms` is 20 000** → the run ends `Ok` after about 7 s, and the picture is in the store. The same fake without `finish` is killed at 5 s and the store is empty, as today;
   - **the input ends, the fake needs 7 s, `grace_ms` is 2000** → killed at 2 s, the context says so, the store is empty;
   - **a stop, the fake needs 300 ms** → the run is `Cancelled`, and the picture is in the store (poll);
   - **a stop, the fake needs 10 s** → the run ends within the stop bound, the fake's process is gone (poll its pid), and the store is empty;
   - **a stop while the fake ignores the signal altogether** → the same;
   - **the fake starts a child that holds the output directory open** → the signal reaches both, and no process of the group is left after the stop.
-- [ ] **Step 3:** A `jobs.rs` test: a job on a block with `finish` is stopped, its lease is gone within the stop bound (poll `source_list`), and a second job on the same band starts at once.
-- [ ] **Step 4:** Implement; run these and Task 25's tests; expect PASS. Commit (`External: a program may be asked to finish by a signal`).
+- [x] **Step 3:** A `jobs.rs` test: a job on a block with `finish` is stopped, its lease is gone within the stop bound (poll `source_list`), and a second job on the same band starts at once.
+- [x] **Step 4:** Implement; run these and Task 25's tests; expect PASS. Commit (`External: a program may be asked to finish by a signal`).
 
 ### Task 26: `ism_decode` and `meters_decode`
 
@@ -787,12 +787,12 @@ Proof: (b) for both. The meter row is **held on its real bridge check** (Step 3)
 - Create: `modes/ism_decode.json`, `modes/meters_decode.json`, `modes/fixtures/make-ism-test.py`, `modes/fixtures/make-meters-test.py`
 - Test: `crates/zeta-core/tests/modes.rs`; hermetic line tests with `fake_lines.py` and `fake_rtl_client.py`
 
-- [ ] **Step 1:** Find by running rtl_433: its arguments for IQ on stdin and the formats it takes (`-r` with a format prefix; prefer `cs16`). Write them in the commit message.
-- [ ] **Step 2:** `ism_decode`: rtl_433 as the row's own decoder, `-F json -M level`, `input.gain` the draft's AGC, centres 315, 433.92, 868 and 915 MHz, `access: restricted`. The subject key is a field `device`, mapped with Task 23's joined path from `/model` and `/id`. Its `test` is `synth` if `zeta_dsp::synth` can key a simple OOK sensor frame that rtl_433 decodes, else a fixture from the script (a made-up id). (a): two recorded-form lines of different models with one id give two subjects. (b): `modes check ism_decode --strict` reads `ok`.
-- [ ] **Step 3: The bridge with the real rtlamr, before the row is written.** Generate a meter message as IQ with the script (a made-up meter id; rtlamr's own test vectors if it ships any). Run rtlamr against the bridge on a scratch node and **record three numbers: the rate rtlamr requests, the band the job leased, and the rate the bridge delivered.** rtlamr derives its symbol timing from the rate it believes it has; if it asks for a rate the row does not deliver, it will not decode. Set the row's `input.rate_hz` and band to what rtlamr asks for (or pass the delivered rate in its arguments if it takes one), and decode the generated fixture through exactly that combination. If no combination decodes, rtlamr never decoded through the bridge: the row is **deferred** (it does not land), not unverified. Report what was tried.
-- [ ] **Step 4:** `meters_decode`: `rtlamr -server=127.0.0.1:$iq_port -format=json -centerfreq=$center_hz` with option `msgtype`, `via: rtl_tcp`, `access: restricted`. (b): `modes check meters_decode --strict` reads `ok`, and the commit records Step 3's three numbers.
-- [ ] **Step 5:** A gain comparison for the docs, on one input: the ISM fixture scaled by -20, -40 and -60 dB, decoded with the row's AGC and with `gain` removed (a copy of the row in a scratch `--modes-dir`). Write the table in the how-to.
-- [ ] **Step 6:** Mark the ISM draft superseded in its first line, pointing at the spec. Its fifth question, a page notice for a known device, becomes a `TODO.md` line (decision 13). Docs (a how-to `docs/how-to/decode-ism-sensors.md`; a note in `docs/how-to/secure-a-node.md` that a row fed by the rtl_tcp bridge serves its band's IQ on a loopback port to the first local client, which is enough on a host with one account and not on a shared one; the licensing table, `handlers/README.md` for `gain`, `rtl_tcp`, `ends`, `finish` and the joined path, `CHANGELOG.md`, `UAT.md`, `TODO.md`), regeneration, gates. Commit.
+- [x] **Step 1:** Find by running rtl_433: its arguments for IQ on stdin and the formats it takes (`-r` with a format prefix; prefer `cs16`). Write them in the commit message.
+- [x] **Step 2:** `ism_decode`: rtl_433 as the row's own decoder, `-F json -M level`, `input.gain` the draft's AGC, centres 315, 433.92, 868 and 915 MHz, `access: restricted`. The subject key is a field `device`, mapped with Task 23's joined path from `/model` and `/id`. Its `test` is `synth` if `zeta_dsp::synth` can key a simple OOK sensor frame that rtl_433 decodes, else a fixture from the script (a made-up id). (a): two recorded-form lines of different models with one id give two subjects. (b): `modes check ism_decode --strict` reads `ok`.
+- [ ] **Step 3 (deferred: the row is deferred with rtlamr): The bridge with the real rtlamr, before the row is written.** Generate a meter message as IQ with the script (a made-up meter id; rtlamr's own test vectors if it ships any). Run rtlamr against the bridge on a scratch node and **record three numbers: the rate rtlamr requests, the band the job leased, and the rate the bridge delivered.** rtlamr derives its symbol timing from the rate it believes it has; if it asks for a rate the row does not deliver, it will not decode. Set the row's `input.rate_hz` and band to what rtlamr asks for (or pass the delivered rate in its arguments if it takes one), and decode the generated fixture through exactly that combination. If no combination decodes, rtlamr never decoded through the bridge: the row is **deferred** (it does not land), not unverified. Report what was tried.
+- [ ] **Step 4 (deferred: rtlamr was never on the build host):** `meters_decode`: `rtlamr -server=127.0.0.1:$iq_port -format=json -centerfreq=$center_hz` with option `msgtype`, `via: rtl_tcp`, `access: restricted`. (b): `modes check meters_decode --strict` reads `ok`, and the commit records Step 3's three numbers.
+- [x] **Step 5:** A gain comparison for the docs, on one input: the ISM fixture scaled by -20, -40 and -60 dB, decoded with the row's AGC and with `gain` removed (a copy of the row in a scratch `--modes-dir`). Write the table in the how-to.
+- [x] **Step 6:** Mark the ISM draft superseded in its first line, pointing at the spec. Its fifth question, a page notice for a known device, becomes a `TODO.md` line (decision 13). Docs (a how-to `docs/how-to/decode-ism-sensors.md`; a note in `docs/how-to/secure-a-node.md` that a row fed by the rtl_tcp bridge serves its band's IQ on a loopback port to the first local client, which is enough on a host with one account and not on a shared one; the licensing table, `handlers/README.md` for `gain`, `rtl_tcp`, `ends`, `finish` and the joined path, `CHANGELOG.md`, `UAT.md`, `TODO.md`), regeneration, gates. Commit.
 
 ---
 
@@ -844,7 +844,7 @@ Proof: (a), against the responses Task 27 saved. They are SatDump 1.2.2's own an
 - **A response in which no declared field resolves is noted once** (`external.status.unmatched`), and polling goes on. A program may fail to bind its port and say nothing, as SatDump does when the port is taken, and the node would then be reading some other server; or a later version may have renamed its modules. The note is the only sign of either.
 - **The poll cannot tell a stale value from a steady one.** SatDump's values stop moving while it writes its pictures. The context carries the time of the last poll that answered (`external.status.at`), and nothing is inferred from a value that stays the same.
 
-- [ ] **Step 1:** Failing tests with `fake_status.py`, which serves the saved bodies in an order its arguments give:
+- [x] **Step 1:** Failing tests with `fake_status.py`, which serves the saved bodies in an order its arguments give:
   - **the 72k bodies, no lock then locked** (`no-lock`, then `locked` after 1 s), with `lock` mapped from `["/ccsds_conv_concat_decoder/deframer_lock", "/meteor_lrpt_decoder/deframer_lock"]` and `events: ["lock"]` → the context shows the fields, and there are two events: `lock` false, then `lock` true;
   - **the 80k body** through the same block → `lock` is false and `ber` is read, from the second pointer;
   - **the wrong-type body** → `freq` maps to null, nothing is noted as a failure, and `lock` reads false although the body's `viterbi_lock` is 1;
@@ -852,7 +852,7 @@ Proof: (a), against the responses Task 27 saved. They are SatDump 1.2.2's own an
   - **the APT body through the Meteor block** → `external.status.unmatched` is noted once;
   - a block whose arguments hold `127.0.0.1:$status_port` → the fake binds the port it was given;
   - a 500 answer is noted once; a server that never binds leaves the job running; **a server that accepts the connection and never answers** → the poll times out in 2 s, is noted once, the job runs on, and a stop ends within the stop bound; a 1 MB body is cut off and noted.
-- [ ] **Step 2:** Implement; run; expect PASS. Commit (`External: a program's status port polled into the job's context`).
+- [x] **Step 2:** Implement; run; expect PASS. Commit (`External: a program's status port polled into the job's context`).
 
 ### Task 28b: A launcher a block carries
 
@@ -874,14 +874,14 @@ Proof: (a). Added in revision 7 (decision 25). SatDump must start in a directory
 - Without `launch`, the command line and the working directory are today's, to the byte.
 - General: a program that needs its working directory or its environment prepared before it starts (a directory of links, a variable set, a limit lowered).
 
-- [ ] **Step 1:** Failing validation tests: `launch` naming a declared file parses, in a row and in a handler entry; naming a file that is not declared is refused; a launcher body with `$center_hz`, and one with `$opt.x`, is refused; a body with `$$@` is accepted; another file of the same block may still take placeholders.
-- [ ] **Step 2:** Failing stage tests, with a launcher that writes `marker` in its working directory, exports `LAUNCHED=1` and ends with `exec "$$@"`, and `fake_files.py` extended to print its working directory, that variable and its arguments:
+- [x] **Step 1:** Failing validation tests: `launch` naming a declared file parses, in a row and in a handler entry; naming a file that is not declared is refused; a launcher body with `$center_hz`, and one with `$opt.x`, is refused; a body with `$$@` is accepted; another file of the same block may still take placeholders.
+- [x] **Step 2:** Failing stage tests, with a launcher that writes `marker` in its working directory, exports `LAUNCHED=1` and ends with `exec "$$@"`, and `fake_files.py` extended to print its working directory, that variable and its arguments:
   - the fake's working directory is `<run>/work`, `marker` is in it, the variable is set, and its arguments are the block's, substituted; the directory is gone when the stage ends;
   - **the program is the fake itself, not `sh`:** the stage's failure text for a fake that exits 3 names the fake;
   - a launcher of `exit 7` fails the job, and the text holds the status;
   - **a launcher that does not `exec`** (it starts the program and waits) → a stop leaves no process of the group (poll the pids);
   - a block without `launch` runs in the node's own working directory, as before.
-- [ ] **Step 3:** Implement; run; expect PASS. Commit (`External: a block may carry a launcher, run in the run's own directory`).
+- [x] **Step 3:** Implement; run; expect PASS. Commit (`External: a block may carry a launcher, run in the run's own directory`).
 
 ### Task 29: `lrpt_decode` and `apt_decode`
 
@@ -903,7 +903,7 @@ Proof: (b) with `--strict` for **each** of the two rows. `apt_decode` is built: 
 | `artefacts.patterns` | `*/*.png`, `*/product.cbor`, `dataset.json` | `*.png`, `product.cbor`, `dataset.json` |
 | `artefacts.when` | `exit` | `exit` |
 | `ends` | `true` | `true` |
-| `finish` | `term`, `grace_ms` from Step 1 | `term`, `grace_ms` 5000 |
+| `finish` | `int`, `grace_ms` from Step 1 | `term`, `grace_ms` 5000 |
 | `launch` | the script below | the same |
 | `status.fields` | `lock` from `deframer_lock` under either module; `ber` from `viterbi_ber` under either; `snr_db` from `/psk_demod/snr`; `peak_snr_db`; `remaining_s` from `/timeout_left` | `unsynced_lines`; `remaining_s` |
 | `status.events` | `lock` | none |
@@ -915,7 +915,7 @@ Proof: (b) with `--strict` for **each** of the two rows. `apt_decode` is built: 
 - **`--baseband_type`, not `--baseband_format`.** The row's `input.format` is the widest type Step 1 finds SatDump takes.
 - **Version.** The floor is 1.2.2. A block has no ceiling, and SatDump 2.0 moved this command line to `satdump legacy live`, so the row's `notes` say 1.2.x, and a ceiling is a `TODO.md` line.
 
-- [ ] **Step 1 (Plan): what the trial left to measure.** With the trial's generators and SatDump 1.2.2, write down in the commit:
+- [x] **Step 1 (Plan): what the trial left to measure.** With the trial's generators and SatDump 1.2.2, write down in the commit:
   - how long SatDump takes from its signal to its exit on a pass-length Meteor signal (12 minutes, generated), with `--finish_processing`; the row's `grace_ms` is twice that, at most 600 000;
   - the sample types `--baseband_type` takes, and the lowest sample rate at which each pipeline still decodes its fixture, so the fixtures and the rows' bands are no larger than needed;
   - whether `--finish_processing` changes anything for `noaa_apt`;
@@ -923,17 +923,17 @@ Proof: (b) with `--strict` for **each** of the two rows. `apt_decode` is built: 
   - how the trial saw the radios being opened (SatDump's own log lines), to be the check of Step 5;
   - whether a SatDump setting turns off its fetch of orbital elements and its log file, so the how-to can name it (decision 29);
   - **the 80k pipeline** (decision 23): extend the generator to Meteor's 80k mode, or decode a public recording of one by hand. If `meteor_m2-x_lrpt_80k` is seen to decode, the row has the option `pipeline` with both values. If not, the row has no such option, runs the 72k pipeline, and `TODO.md` names the 80k one as deferred. The status fields keep both pointers either way.
-- [ ] **Step 2:** Write the two rows and the fixture scripts. Each row's `test` is a `fixture` with `until: {"present": ["artefact"]}` (Task 20), an `expect` naming the first file of the sweep's order (`MSU-MR/MSU-MR-1.png` for LRPT, `APT-A.png` for APT) with `{"present": true}` for its `artefact`, and a `within_ms` that covers the fixture and the finishing. **The test passes no option:** the fixture ends before the default timeout, the node sends the `finish` signal at the end of the input, and SatDump writes its products and exits 0.
-- [ ] **Step 3:** (a), with the fakes, on copies of the two rows whose program is the fake:
+- [x] **Step 2:** Write the two rows and the fixture scripts. Each row's `test` is a `fixture` with `until: {"present": ["artefact"]}` (Task 20), an `expect` naming the first file of the sweep's order (`MSU-MR/MSU-MR-1.png` for LRPT, `APT-A.png` for APT) with `{"present": true}` for its `artefact`, and a `within_ms` that covers the fixture and the finishing. **The test passes no option:** the fixture ends before the default timeout, the node sends the `finish` signal at the end of the input, and SatDump writes its products and exits 0.
+- [x] **Step 3:** (a), with the fakes, on copies of the two rows whose program is the fake:
   - **the fake exits 0 at its time limit** → the job is `stopped` with the note, the lease is released, the files are stored with their paths (`MSU-MR/...`), and after a node restart it is not relaunched;
   - **the fake exits 0 two seconds in, long before its limit** → with `ends` this is also a normal end, so the row's event stream must show it: the final context holds the run's length, and the test asserts it is under the limit and that the how-to tells the operator to read it;
   - **an exit with a non-zero status is `failed`**, nothing is stored, and the failure's text holds no escape code although the fake's stderr had colour codes (strip control characters where the stderr tail is made, if it does not already);
   - **the input ends** → the signal, the files, a clean end;
   - **a stop while the fake needs 10 s to finish** → the job stops within the stop bound, nothing is stored, and the context notes the files left;
   - **the status** → `lock` false then true as two events, from the saved bodies.
-- [ ] **Step 4:** (b): `modes check lrpt_decode --strict` and `modes check apt_decode --strict` each read `ok` with its generated fixture present. The fixtures are synthesised, so the unverified standing is not needed here: a row whose check does not read `ok` is deferred. One row's decode says nothing for the other's. A generated signal proves the chain and SatDump's arguments, not reception; a real pass is UAT 56.5's.
-- [ ] **Step 5 (Plan): no radio is opened.** Run each shipped row once on its fixture, on the build host with its radios attached, and show by Step 1's check that SatDump opened none. Start both rows at the same moment: both run, and neither hangs. **A row that cannot be shown to leave the radios alone does not land** (Review Focus 13), whatever its check reads.
-- [ ] **Step 6:** Docs, regeneration, gates. Commit.
+- [x] **Step 4:** (b): `modes check lrpt_decode --strict` and `modes check apt_decode --strict` each read `ok` with its generated fixture present. The fixtures are synthesised, so the unverified standing is not needed here: a row whose check does not read `ok` is deferred. One row's decode says nothing for the other's. A generated signal proves the chain and SatDump's arguments, not reception; a real pass is UAT 56.5's.
+- [x] **Step 5 (Plan): no radio is opened.** Run each shipped row once on its fixture, on the build host with its radios attached, and show by Step 1's check that SatDump opened none. Start both rows at the same moment: both run, and neither hangs. **A row that cannot be shown to leave the radios alone does not land** (Review Focus 13), whatever its check reads.
+- [x] **Step 6:** Docs, regeneration, gates. Commit.
   - A how-to, `docs/how-to/receive-weather-satellite-pictures.md`. It says: set `timeout_s` to the pass, and the pictures come when the run ends by itself; a replay of a recording needs no timeout; **a Meteor job that is stopped leaves no pictures**, since SatDump needs longer than a stop allows (an APT job, and a very short Meteor run, usually finish in time); the status stops moving while the pictures are written, and the input counts as dropped then; read the run's length when a job ends early; SatDump's log under `~/.config/satdump` and its daily fetch from celestrak (decision 29).
   - `docs/how-to/secure-a-node.md`, "What the node sends outside": a row for SatDump's daily fetch of orbital elements from celestrak, and a sentence on its log under `~/.config/satdump` (decision 29).
   - `handlers/README.md` (`status`, `launch`, and anything of `artefacts` and `finish` the earlier phases left), `docs/reference/licensing.md` and `NOTICE` (SatDump, GPL-3.0, operator-installed), `CHANGELOG.md`.
