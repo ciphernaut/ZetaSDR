@@ -119,9 +119,9 @@ SatDump's first run with no TLE cache asks celestrak once, even with `tle_update
 its decoder starts. Pre-seed the cache: copy a `satdump_tles.txt` from another SatDump host into
 `~/.config/satdump/satdump_tles.txt`.
 
-Both rows start SatDump with a config home of the run's own and copy that cache in. Their run
-turns `log_to_file` and automatic product processing off and sets `tle_update_interval` to
-`Never`, so the operator's settings neither write a log nor update the elements. SatDump is the
+Both rows start SatDump with a config home of the run's own and copy that cache in. The run
+turns `log_to_file` and automatic product processing off, and sets `tle_update_interval` to
+`Never`. The operator's settings then neither write a log nor update the elements. SatDump is the
 operator's own program: the node starts it as a separate process and never links it.
 
 ## Troubleshooting

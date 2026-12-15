@@ -91,7 +91,7 @@ downlink is continuous, so a pass loses nothing to that.
 - Each run gets a config home of its own. Its settings turn the log file and automatic product
   processing off and set `tle_update_interval` to `Never`; your own settings cannot change them.
 - A first run with no TLE cache asks celestrak once even with `Never`, and retries while the
-  network refuses it, so a node without egress waits before its decoder starts.
+  network refuses it. A node without egress waits before its decoder starts.
 - Pre-seed the cache: copy a `satdump_tles.txt` from another SatDump host into
   `~/.config/satdump/satdump_tles.txt`. The run copies it in and fetches nothing.
 - The row starts SatDump through a launcher. The launcher links the installed plugins into the

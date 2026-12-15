@@ -85,13 +85,13 @@ NOAA-15, 18 and 19 were decommissioned in 2025. A live pass is unlikely; the row
 
 `unsynced_lines` counts the lines the decoder could not phase. It makes no event. The status is polled every second. `remaining_s` is SatDump's countdown to its timeout. There is no lock field: the APT decoder reports none.
 
-The row starts SatDump through a launcher. The launcher links the installed plugins into the run's own directory, from their real paths, without the hardware SDR drivers; SatDump opens none of the host's radios. A plugin set that stages nothing, or lacks `libanalog_support`, stops the run.
+The row starts SatDump through a launcher. The launcher links the installed plugins into the run's own directory, from their real paths. It leaves out the hardware SDR drivers, so SatDump opens none of the host's radios. A plugin set that stages nothing, or lacks `libanalog_support`, stops the run.
 
-The launcher also gives SatDump a config home of the run's own. Its settings turn automatic product processing off and the log file off, and set `tle_update_interval` to `Never`; the operator's `settings.json` is not read, so it cannot turn any of them back on. The operator's TLE cache is copied in when there is one, so a warm host fetches nothing.
+The launcher also gives SatDump a config home of the run's own. Its settings turn automatic product processing off and the log file off, and set `tle_update_interval` to `Never`. The operator's `settings.json` is not read, so it cannot turn any of them back on. The operator's TLE cache is copied in when there is one, so a warm host fetches nothing.
 
 Its files are taken only when it has exited (`artefacts.when: exit`). A stopped job leaves no picture, a pass being longer than the stop's 2 s. `timeout_s` is the proper end.
 
-SatDump still asks celestrak once on a first run with no TLE cache, even with `Never`, and retries while a network-denied node refuses it; `docs/how-to/secure-a-node.md` says how to pre-seed the cache. The how-to `receive-weather-satellite-pictures.md` covers a pass end to end.
+SatDump still asks celestrak once on a first run with no TLE cache, even with `Never`. It retries while a network-denied node refuses it; `docs/how-to/secure-a-node.md` says how to pre-seed the cache. The how-to `receive-weather-satellite-pictures.md` covers a pass end to end.
 
 ### ble_decode
 
@@ -274,15 +274,15 @@ The 80k mode interleaves its coded stream over 36 branches. Its first pictures c
 
 An event comes when `lock` changes. The status is polled every second. The values stop moving while SatDump writes its pictures after its timeout. It reads no input then.
 
-The row starts SatDump through a launcher. The launcher links the installed plugins into the run's own directory, from their real paths, without the hardware SDR drivers; SatDump opens none of the host's radios. A plugin set that stages nothing, or lacks `libmeteor_support`, stops the run.
+The row starts SatDump through a launcher. The launcher links the installed plugins into the run's own directory, from their real paths. It leaves out the hardware SDR drivers, so SatDump opens none of the host's radios. A plugin set that stages nothing, or lacks `libmeteor_support`, stops the run.
 
-The launcher also gives SatDump a config home of the run's own. Its settings turn automatic product processing off and the log file off, and set `tle_update_interval` to `Never`; the operator's `settings.json` is not read, so it cannot turn any of them back on. The operator's TLE cache is copied in when there is one, so a warm host fetches nothing.
+The launcher also gives SatDump a config home of the run's own. Its settings turn automatic product processing off and the log file off, and set `tle_update_interval` to `Never`. The operator's `settings.json` is not read, so it cannot turn any of them back on. The operator's TLE cache is copied in when there is one, so a warm host fetches nothing.
 
 The false-colour composites need a TLE, and 1.2.2 crashes at exit without one. The channel pictures need no TLE. The pictures are written once, under their final names. SatDump reads its channel pictures back to make the composites. So the row takes its files only when the program has exited (`artefacts.when: exit`).
 
 A stopped Meteor job leaves no pictures. A stop gives SatDump 2 s, and a pass takes longer. `timeout_s` is the proper end; stop only to abandon a run.
 
-SatDump still asks celestrak once on a first run with no TLE cache, even with `Never`, and retries while a network-denied node refuses it; `docs/how-to/secure-a-node.md` says how to pre-seed the cache. The how-to `receive-weather-satellite-pictures.md` covers a pass end to end.
+SatDump still asks celestrak once on a first run with no TLE cache, even with `Never`. It retries while a network-denied node refuses it; `docs/how-to/secure-a-node.md` says how to pre-seed the cache. The how-to `receive-weather-satellite-pictures.md` covers a pass end to end.
 
 ### lte_decode
 
