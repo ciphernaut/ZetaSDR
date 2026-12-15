@@ -96,6 +96,9 @@ pub(super) struct Ending {
     /// an identify's) is not among them: its end stops the jobs it started, which it is
     /// left to finish.
     pub(super) bounded: Bounded,
+    /// The graph's stage tasks with a downstream edge: their outputs feed another stage,
+    /// which must read what they wrote before it ends (see [`supervise_run`]).
+    pub(super) downstream: HashSet<tokio::task::Id>,
 }
 
 impl Ending {
@@ -108,6 +111,7 @@ impl Ending {
             watchers: Vec::new(),
             tally: None,
             bounded: HashMap::new(),
+            downstream: HashSet::new(),
         }
     }
 }
@@ -516,6 +520,7 @@ impl Inner {
             .collect();
         let mut set = JoinSet::new();
         let mut drain: Drain = HashMap::new();
+        let mut downstream: HashSet<tokio::task::Id> = HashSet::new();
         let mut bounded: Bounded = HashMap::new();
         // The proposal watchers, awaited by `supervise` before the session record.
         let mut watchers = Vec::new();
@@ -589,6 +594,7 @@ impl Inner {
             if let Some(tally) = &mut tally {
                 self.tee_replay(tally, &pairs(&job_outputs[first_output..]), &token);
             }
+            let fed = graph.edges.iter().any(|e| e.from == n.id);
             let ids: Vec<StreamId> = outputs.into_iter().map(|(_, s)| s).collect();
             let own = ids.clone();
             let (params, bus, cancel) = (n.params.clone(), self.bus.clone(), token.clone());
@@ -599,6 +605,9 @@ impl Inner {
                 stage.run(params, inputs, ids, bus, cancel, ctx).await
             });
             drain.insert(task.id(), own);
+            if fed {
+                downstream.insert(task.id());
+            }
             bounded.insert(task.id(), (n.kind.clone(), task));
         }
         if let (Some((seed, tuning)), Some(port)) = (watch, &port) {
@@ -647,6 +656,7 @@ impl Inner {
                 streams,
                 drain: drains.then_some((drain, drain_ms)),
                 watchers,
+                downstream,
                 tally,
                 bounded,
             },
@@ -1549,6 +1559,7 @@ async fn supervise_run(
         watchers,
         tally,
         mut bounded,
+        downstream,
     }: Ending,
     hold: super::ShutdownHold,
 ) {
@@ -1627,11 +1638,14 @@ async fn supervise_run(
             Ok((_, Err(StageError::Cancelled))) => {}
             Ok((task, Ok(()))) => {
                 stage_ended |= !token.is_cancelled();
-                // A program stage's own end needs no drain: the ask its row declares
-                // waits for an upstream stage's end, not for this one, and nothing
-                // downstream reads what it wrote. An upstream end the program is
-                // still finishing behind is what drains.
-                let program_ended = ended_kind.as_deref() == Some("external_decode");
+                // A program stage's own end needs no drain when nothing reads what it
+                // wrote: the ask its row declares waits for an upstream stage's end,
+                // not for this one. With a downstream edge the program's output
+                // closes instead and the consumer reads what it wrote before its exit
+                // (a replay's transport stream into `av_decode`, its last frames): the
+                // job's end there cuts the consumer off mid-buffer.
+                let program_ended =
+                    ended_kind.as_deref() == Some("external_decode") && !downstream.contains(&task);
                 match drain
                     .as_mut()
                     .filter(|_| !token.is_cancelled() && !program_ended)
