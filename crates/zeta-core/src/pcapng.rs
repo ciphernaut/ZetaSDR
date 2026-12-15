@@ -78,17 +78,45 @@ pub fn packet(out: &mut Vec<u8>, t_ns: u64, data: &[u8], comment: &str) {
     });
 }
 
-fn u32_at(b: &[u8], i: usize) -> u32 {
-    u32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]])
+fn u16_at(b: &[u8], i: usize, big: bool) -> u16 {
+    let a = [b[i], b[i + 1]];
+    if big {
+        u16::from_be_bytes(a)
+    } else {
+        u16::from_le_bytes(a)
+    }
+}
+
+fn u32_at(b: &[u8], i: usize, big: bool) -> u32 {
+    let a = [b[i], b[i + 1], b[i + 2], b[i + 3]];
+    if big {
+        u32::from_be_bytes(a)
+    } else {
+        u32::from_le_bytes(a)
+    }
+}
+
+/// The byte order a section header declares: `true` for big-endian. The block type's
+/// four bytes are the same either way; the byte-order magic at offset 8 is not.
+fn section_big(b: &[u8]) -> Option<bool> {
+    match b.get(8..12)? {
+        [0x4d, 0x3c, 0x2b, 0x1a] => Some(false),
+        [0x1a, 0x2b, 0x3c, 0x4d] => Some(true),
+        _ => None,
+    }
 }
 
 /// The total length of the whole block at the start of `b`, if there is one.
-fn whole_block_len(b: &[u8]) -> Option<usize> {
+fn whole_block_len(b: &[u8], big: bool) -> Option<usize> {
     if b.len() < 12 {
         return None;
     }
-    let len = u32_at(b, 4) as usize;
-    if len < 12 || !len.is_multiple_of(4) || len > b.len() || u32_at(b, len - 4) as usize != len {
+    let len = u32_at(b, 4, big) as usize;
+    if len < 12
+        || !len.is_multiple_of(4)
+        || len > b.len()
+        || u32_at(b, len - 4, big) as usize != len
+    {
         return None;
     }
     Some(len)
@@ -98,11 +126,14 @@ fn whole_block_len(b: &[u8]) -> Option<usize> {
 /// block's leading and trailing total length agree and fit). It is 0 when
 /// the first block is not a whole Section Header Block.
 pub fn whole_blocks(bytes: &[u8]) -> usize {
-    if bytes.len() < 4 || u32_at(bytes, 0) != SHB {
+    if bytes.len() < 4 || u32_at(bytes, 0, false) != SHB {
         return 0;
     }
+    let Some(big) = section_big(bytes) else {
+        return 0;
+    };
     let mut at = 0;
-    while let Some(len) = whole_block_len(&bytes[at..]) {
+    while let Some(len) = whole_block_len(&bytes[at..], big) {
         at += len;
     }
     at
@@ -126,16 +157,20 @@ pub fn read(bytes: &[u8]) -> Result<(u16, Vec<Packet>), String> {
     let mut at = 0;
     let mut link = None;
     let mut packets = Vec::new();
+    // A section header's byte-order magic sets the order of every multi-byte field in
+    // its section; the file is one section, so one order reads all of it.
+    let big = if bytes.len() >= 12 && u32_at(bytes, 0, false) == SHB {
+        section_big(bytes).ok_or_else(|| "bad section header".to_string())?
+    } else {
+        false
+    };
     while at < bytes.len() {
-        let len = whole_block_len(&bytes[at..]).ok_or_else(|| format!("bad block at {at}"))?;
+        let len = whole_block_len(&bytes[at..], big).ok_or_else(|| format!("bad block at {at}"))?;
         let b = &bytes[at..at + len];
-        match u32_at(b, 0) {
+        match u32_at(b, 0, big) {
             SHB => {
                 if at != 0 {
                     return Err("a second section header block (one section only)".into());
-                }
-                if u32_at(b, 8) != 0x1A2B_3C4D {
-                    return Err("bad section header".into());
                 }
             }
             IDB => {
@@ -145,14 +180,14 @@ pub fn read(bytes: &[u8]) -> Result<(u16, Vec<Packet>), String> {
                 if len < 20 {
                     return Err("a short interface block".into());
                 }
-                link = Some(u16::from_le_bytes([b[8], b[9]]));
+                link = Some(u16_at(b, 8, big));
             }
             EPB => {
                 if link.is_none() || len < 32 {
                     return Err("packet before interface".into());
                 }
-                let t_ns = (u64::from(u32_at(b, 12)) << 32) | u64::from(u32_at(b, 16));
-                let cap = u32_at(b, 20) as usize;
+                let t_ns = (u64::from(u32_at(b, 12, big)) << 32) | u64::from(u32_at(b, 16, big));
+                let cap = u32_at(b, 20, big) as usize;
                 let end = 28 + cap;
                 if end > len - 4 {
                     return Err("packet data overruns its block".into());
@@ -161,8 +196,8 @@ pub fn read(bytes: &[u8]) -> Result<(u16, Vec<Packet>), String> {
                 let mut comment = None;
                 let mut o = 28 + pad4(cap);
                 while o + 4 <= len - 4 {
-                    let code = u16::from_le_bytes([b[o], b[o + 1]]);
-                    let n = u16::from_le_bytes([b[o + 2], b[o + 3]]) as usize;
+                    let code = u16_at(b, o, big);
+                    let n = u16_at(b, o + 2, big) as usize;
                     if code == 0 {
                         break;
                     }
@@ -216,6 +251,54 @@ mod tests {
         );
         assert_eq!(p[1].data, [9]);
         assert_eq!(p[1].comment, None);
+    }
+
+    /// One block laid out big-endian: type, total length, body, total length.
+    fn be_block(out: &mut Vec<u8>, kind: u32, body: impl FnOnce(&mut Vec<u8>)) {
+        let start = out.len();
+        out.extend_from_slice(&kind.to_be_bytes());
+        out.extend_from_slice(&[0; 4]);
+        body(out);
+        let total = (out.len() - start + 4) as u32;
+        out[start + 4..start + 8].copy_from_slice(&total.to_be_bytes());
+        out.extend_from_slice(&total.to_be_bytes());
+    }
+
+    /// A section header says `0x1A2B3C4D` in its own byte order; written big-endian at
+    /// byte 8 it is `1a 2b 3c 4d`, and every field after it reads big-endian too.
+    #[test]
+    fn a_big_endian_section_reads_its_interface_and_packet() {
+        let mut f = Vec::new();
+        be_block(&mut f, SHB, |o| {
+            o.extend_from_slice(&0x1A2B_3C4Du32.to_be_bytes());
+            o.extend_from_slice(&1u16.to_be_bytes());
+            o.extend_from_slice(&0u16.to_be_bytes());
+            o.extend_from_slice(&(-1i64).to_be_bytes());
+            end_options(o);
+        });
+        be_block(&mut f, IDB, |o| {
+            o.extend_from_slice(&105u16.to_be_bytes());
+            o.extend_from_slice(&0u16.to_be_bytes());
+            o.extend_from_slice(&0u32.to_be_bytes());
+            put_option(o, 9, &[9]);
+            end_options(o);
+        });
+        be_block(&mut f, EPB, |o| {
+            o.extend_from_slice(&0u32.to_be_bytes());
+            o.extend_from_slice(&0x0000_0001u32.to_be_bytes());
+            o.extend_from_slice(&0x2345_6789u32.to_be_bytes());
+            o.extend_from_slice(&3u32.to_be_bytes());
+            o.extend_from_slice(&3u32.to_be_bytes());
+            o.extend_from_slice(&[7, 8, 9]);
+            o.extend_from_slice(&[0]);
+            end_options(o);
+        });
+        let (link, packets) = read(&f).unwrap();
+        assert_eq!(link, 105);
+        assert_eq!(packets.len(), 1);
+        assert_eq!(packets[0].t_ns, 0x0000_0001_2345_6789);
+        assert_eq!(packets[0].data, [7, 8, 9]);
+        assert_eq!(packets[0].comment, None);
     }
 
     #[test]
