@@ -2687,3 +2687,50 @@ async fn a_packet_rider_and_a_capture_of_one_parent_run_together() {
     assert_eq!(record(&node, &capture).state, JobState::Running);
     assert_eq!(attached_to(&node, &parent), vec![capture, rider]);
 }
+
+/// An attach held after the parent's packet stream was chosen while a `graph_put`
+/// restarts the parent: the restart takes the source's gate, so the rider is either
+/// relaunched with the parent or reads the stream the restart left, never one retired
+/// by it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_attach_held_through_a_graph_put_runs_on_the_new_stream() {
+    let dir = tempfile::tempdir().unwrap();
+    let node = Arc::new(packet_rider_node(dir.path()).await);
+    let parent = h::start(&node, Some(ALT), &[]).await;
+    let first_stream = node.job_packet_stream(&parent).unwrap();
+
+    let (reached, resume) = zeta_core::test_fixtures::pause_at_on("attach_launch", &node);
+    let (n, p) = (node.clone(), parent.clone());
+    let attach = tokio::spawn(async move { attach_kind_as(&n, h::ECHO_ROW, &p, None).await });
+    reached.await.unwrap();
+    let graph = record(&node, &parent).graph;
+    let (n, p) = (node.clone(), parent.clone());
+    let mut put = tokio::spawn(async move { n.job_graph_put(&p, graph).await });
+    // Before the fix the restart completes while the attach waits; under the source's
+    // gate it waits for the attach (the wait then ends with the timeout).
+    let early = match tokio::time::timeout(Duration::from_millis(500), &mut put).await {
+        Ok(r) => Some(r.unwrap()),
+        Err(_) => None,
+    };
+    resume.send(()).unwrap();
+    let rider = match attach.await.unwrap() {
+        Ok(OpResult::Job(id)) => id,
+        other => panic!("attach: {other:?}"),
+    };
+    let landed = match early {
+        Some(r) => r,
+        None => put.await.unwrap(),
+    };
+    assert!(landed.is_ok(), "graph_put: {landed:?}");
+    assert_eq!(record(&node, &rider).state, JobState::Running, "{rider:?}");
+    common::until(
+        "the rider on the parent's new stream",
+        Duration::from_secs(5),
+        || {
+            let now = node.job_packet_stream(&parent);
+            now.as_ref()
+                .is_ok_and(|s| *s != first_stream && reads(&node, &rider) == *s)
+        },
+    )
+    .await;
+}

@@ -1058,14 +1058,29 @@ impl Inner {
     ) -> Result<(), NodeError> {
         // The caller holds the job's restart lock (taken before any gate, before it read
         // `running`): the restart and its attached jobs' relaunch happen under it.
+        if !running {
+            self.store_graph(id, graph, capture_rate_hz, None, None)
+                .await?;
+            return Ok(());
+        }
+        // The source's gate, from before the attached jobs are collected to after they
+        // are relaunched, as a retune holds it: an attach that chose the parent's stream
+        // before the stop waits here, so it can not land on the stream this restarts
+        // away. The source is read before the wait, never with the jobs lock held.
+        let source = {
+            let jobs = self.jobs.lock().unwrap();
+            jobs.get(id)
+                .map(|e| e.record.source.clone())
+                .ok_or_else(|| NodeError::UnknownJob(id.clone()))?
+        };
+        let guard = self.leases.gate_guard(&source).await;
         // Before the stop: the jobs attached to it follow the restart (see
         // `Inner::relaunch_attached`), relaunched once it runs again or failed to.
-        let held = match running {
-            true => self.hold_attached(id),
-            false => Vec::new(),
-        };
+        let held = self.hold_attached(id);
+        // Its own stop is gated: the supervisor must not wait on the gate this holds to
+        // idle the port.
         let rec = match self
-            .store_graph(id, graph, capture_rate_hz, running.then_some(false), None)
+            .store_graph(id, graph, capture_rate_hz, Some(true), None)
             .await
         {
             Ok(rec) => rec,
@@ -1074,30 +1089,31 @@ impl Inner {
                 return Err(e);
             }
         };
-        if running {
-            let port = (rec.input.is_none() && !rec.leaseless())
-                .then(|| self.port(&rec.source))
-                .flatten();
-            let r = self
-                .launch_task(rec)
-                .await
-                .map_err(|e| NodeError::Other(format!("launch task: {e}")));
-            if !matches!(r, Ok(Ok(()))) {
-                // The restart is over, its launch refused.
-                self.end_unlaunched_restart(id);
-            }
-            // Refused as stopped meanwhile: a watch's last run may have kept its decoders
-            // for the run that will not come, and the relaunch's lease may have tuned the
-            // port after the last run idled it, with nobody holding it now.
-            if let Ok(Err(NodeError::Stopped(_))) = &r {
-                self.drop_kept(id, None).await;
-                if let Some(port) = port {
-                    self.leases.idle_if_unheld(port.as_ref()).await;
-                }
-            }
-            self.relaunch_attached(held).await;
-            r??;
+        let port = (rec.input.is_none() && !rec.leaseless())
+            .then(|| self.port(&rec.source))
+            .flatten();
+        let (r, after) = self.launch_gated(rec, Some(&guard), None).await;
+        // The restart is over, its launch refused.
+        if r.is_err() {
+            self.end_unlaunched_restart(id);
         }
+        // Refused as stopped meanwhile: a watch's last run may have kept its decoders
+        // for the run that will not come, and the relaunch's lease may have tuned the
+        // port after the last run idled it, with nobody holding it now.
+        let mut idle = false;
+        if let Err(NodeError::Stopped(_)) = &r {
+            self.drop_kept(id, None).await;
+            idle = port.is_some();
+        }
+        // Under the gate still: a rider attached to a held rider waits for its relaunch
+        // instead of reading the stream this restart left.
+        self.relaunch_attached(held).await;
+        drop(guard);
+        self.after_gate(after).await;
+        if idle && let Some(port) = port {
+            self.leases.idle_if_unheld(port.as_ref()).await;
+        }
+        r?;
         Ok(())
     }
 
