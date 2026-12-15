@@ -825,6 +825,12 @@ pub struct ProgramBlock {
     /// input closed and 5 s given, or a kill on a stop.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub finish: Option<ProgramFinish>,
+    /// Whether the program ends its own run: its exit 0 with its input still open is
+    /// the run's normal end, not a failure. The run's output is drained, its last
+    /// artefact sweep runs, and the job's context notes the end (`ended`). A non-zero
+    /// exit fails the run either way. `false` when absent.
+    #[serde(default)]
+    pub ends: bool,
     /// The highest port this block's ports may be, at least 1024. `null` for the default:
     /// zeta picks a port above the kernel's ephemeral range. With a value, every port the
     /// block takes (`$port`, `$packet_port`, `$ts_port`) is picked from `1024..=port_max`

@@ -982,6 +982,7 @@ pub async fn run_row(
         tail: &tail,
         fail: &fail,
         finish: block.finish.as_ref(),
+        ends: block.ends,
         closed: block.finish.as_ref().map(|_| closed_rx),
         killed: &killed,
     };
@@ -1081,6 +1082,9 @@ struct Ends<'a> {
     /// `None` for today's behaviour: the input closed and [`EXIT_GRACE`] given, or a
     /// kill on a stop.
     finish: Option<&'a ProgramFinish>,
+    /// Whether the program ends its own run (its row's `decoder.ends`): its exit 0
+    /// with its input still open is the run's normal end, not a failure.
+    ends: bool,
     /// Fired when the input has closed behind a write still waiting on the program:
     /// the feed sends it once, from wherever it learns of the close, and the run's
     /// ask waits on it, not on the write's own end, for a finisher may never let a
@@ -1440,7 +1444,19 @@ async fn program_ended(
     let name = e.name;
     let input_closed = input_closed || e.input_done.load(Ordering::SeqCst);
     match status {
-        Ok(s) if input_closed && s.success() => Ok(()),
+        // A program that ends its own run (`ends`): its exit 0 with its input
+        // still open is the run's normal end, not a failure, and the job's
+        // context says it ended. Only the clean exit is: anything else the
+        // program did with its input open still fails the run below.
+        Ok(s) if (input_closed || e.ends) && s.success() => {
+            if !input_closed {
+                publisher
+                    .notes
+                    .ctx
+                    .note(serde_json::json!({ "ended": "the program finished" }));
+            }
+            Ok(())
+        }
         Ok(s) => {
             // Let the copier take the child's last stderr lines.
             tokio::time::sleep(Duration::from_millis(50)).await;

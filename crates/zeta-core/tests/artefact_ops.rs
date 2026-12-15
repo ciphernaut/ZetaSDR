@@ -311,3 +311,94 @@ async fn a_read_only_node_lists_and_cannot_delete() {
         "a read-only refusal: {e}"
     );
 }
+
+/// A row's `decoder.ends` (plan 56 task 25): a program that ends its own run exits 0
+/// with its input still open, and that exit is the run's normal end, not a failure —
+/// the job's record reads `stopped` with the run's end noted in its context, the file
+/// it wrote is stored by its last sweep, and its source's lease is gone. The program
+/// is `fake_artefacts`'s `end` mode: it writes `a/one.png`, sleeps a second and exits
+/// 0 without ever reading its input.
+#[tokio::test]
+async fn an_ends_row_exiting_0_with_its_input_open_stops_its_job() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut r = row(
+        MODE,
+        &["--out", "$out_dir", "--settle-ms", "200", "end"],
+        json!({"patterns": ["a/*.png"], "settle_ms": 200, "when": "exit"}),
+    );
+    r["decoder"]["ends"] = true.into();
+    let node = arf_node(dir.path(), Some(r), true).await;
+    let job = start(&node, None, &[StreamKind::Artefact]).await;
+
+    // The run ends by itself: its record stops, the run's end noted in its context.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while node
+        .job_list()
+        .into_iter()
+        .find(|j| j.id == job)
+        .map(|j| j.state)
+        != Some(zeta_core::job::JobState::Stopped)
+    {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the job did not stop by itself: {:?}",
+            node.job_list().into_iter().find(|j| j.id == job)
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(
+        node.job_context(&job).unwrap()["ended"],
+        "the program finished",
+        "{:?}",
+        node.job_context(&job)
+    );
+    // Its file is stored, and its source's lease is gone.
+    until_stored(&node, 1).await;
+    let Ok(OpResult::Artefacts(listed)) = node.apply(Op::ArtefactsList {}).await else {
+        panic!("artefacts_list");
+    };
+    assert_eq!(listed[0].file, "a/one.png", "{listed:?}");
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let Ok(OpResult::Sources(listed)) = node.apply(Op::SourceList {}).await else {
+            panic!("source_list");
+        };
+        if listed[0].holders.is_empty() {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the lease outlived the run: {listed:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// The same row without `ends` (plan 56 task 25): a program that exits 0 with its
+/// input still open fails its job, as it always has.
+#[tokio::test]
+async fn a_row_without_ends_exiting_0_with_its_input_open_fails_its_job() {
+    let dir = tempfile::tempdir().unwrap();
+    let r = row(
+        MODE,
+        &["--out", "$out_dir", "--settle-ms", "200", "end"],
+        json!({"patterns": ["a/*.png"], "settle_ms": 200, "when": "exit"}),
+    );
+    let node = arf_node(dir.path(), Some(r), true).await;
+    let job = start(&node, None, &[StreamKind::Artefact]).await;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while !matches!(
+        node.job_list()
+            .into_iter()
+            .find(|j| j.id == job)
+            .map(|j| j.state),
+        Some(zeta_core::job::JobState::Failed { .. })
+    ) {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the job did not fail: {:?}",
+            node.job_list().into_iter().find(|j| j.id == job)
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}

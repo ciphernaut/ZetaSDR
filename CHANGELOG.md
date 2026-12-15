@@ -60,6 +60,12 @@
   `$out_dir` (the run's output directory); `$$` writes a literal `$`. A run directory whose
   absolute path holds a character outside `A-Za-z0-9/._+-` is refused, naming the path, and
   `zeta serve` warns of such a run directory at startup.
+- A program block (a mode row's) can set `ends: true`: the program's exit 0 while its input
+  is still open is then the run's normal end, not a failure. The run's output is drained,
+  its last artefact sweep runs, the job's record becomes `stopped` with its context noting
+  the end (`ended`), and its lease is released. Without `ends`, or on a non-zero exit, the
+  job fails with the program's exit text, as before. A `stopped` record is neither resumed
+  at a restart nor recovered after a source fault.
 - A program block can set `port_max` (at least 1024): its ports are then picked from
   `1024..=port_max`, below the kernel's ephemeral range, and must bind on every interface.
   A block with no free port in that range fails its run.

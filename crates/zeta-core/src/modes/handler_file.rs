@@ -190,6 +190,9 @@ impl HandlerEntry {
             version: file.version.clone(),
             port_max: b.port_max,
             finish: b.finish.clone(),
+            // A handler's program does not end its run by itself: the job it runs
+            // in ends with the operator's stop, not the program's own exit.
+            ends: false,
         }
     }
 }

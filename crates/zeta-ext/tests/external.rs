@@ -5463,6 +5463,117 @@ mod artefacts {
         }
         n
     }
+
+    /// A program that ends its own run (`decoder.ends`, plan 56 task 25): its exit 0
+    /// while its input is open is the run's normal end, not a failure — the run's
+    /// output drained, its last artefact sweep run and the job's context noted
+    /// `ended`. The tests below run `fake_artefacts`, whose `end` mode exits 0 a
+    /// second in without reading its input.
+    ///
+    /// A run of an `ends` row (its `decoder.ends` set to `ends`), its program run in
+    /// `mode`'s mode, and the store keeping what it sweeps. The run's directory is
+    /// returned too, for it must outlive the run: dropped early, it takes the
+    /// program's output directory with it.
+    async fn start_ends(
+        mode: &str,
+        ends: bool,
+    ) -> (Running, Arc<ArtefactStore>, tempfile::TempDir) {
+        let args = ["--out", "$out_dir", "--settle-ms", "400", mode];
+        let mut row = artefacts_row(
+            "fake_ends",
+            &args,
+            json!({"patterns": ["a/*.png"], "settle_ms": 400, "when": "exit"}),
+        );
+        row["decoder"]["ends"] = ends.into();
+        let rows = [row];
+        let dir = tempfile::tempdir().unwrap();
+        let store = arf_store(dir.path());
+        let stage = ExternalDecodeStage::new(Arc::new(registry(&rows)))
+            .with_run_dir(dir.path().join("run"));
+        let r = start_artefacts(stage, "fake_ends", store.clone());
+        (r, store, dir)
+    }
+
+    /// With `ends`, a program that exits 0 while its input is open ends its own run:
+    /// the run ends cleanly, its context notes `ended` and the file it wrote is
+    /// stored by the last sweep. Its input stays open throughout: the sender is
+    /// held, never dropped, so the exit is the program's own ending and not the
+    /// input's.
+    #[tokio::test]
+    async fn a_program_with_ends_that_exits_0_with_its_input_open_ends_its_run() {
+        let (r, store, _dir) = start_ends("end", true).await;
+        send_job(&r.tx, 400, 480, 48_000);
+        assert!(
+            matches!(result_within(r.handle, 10).await, Ok(())),
+            "the program's exit 0 failed the run"
+        );
+        assert_eq!(
+            r.context.lock().unwrap()["ended"],
+            "the program finished",
+            "the run's end was not noted: {:?}",
+            r.notes.lock().unwrap()
+        );
+        until("the file is stored", || {
+            store.list().iter().any(|rec| rec.file == "a/one.png")
+        })
+        .await;
+    }
+
+    /// With `ends`, a program that exits 3 with its input open still fails the run:
+    /// only the clean exit is the run's end.
+    #[tokio::test]
+    async fn a_program_with_ends_that_exits_3_with_its_input_open_fails_its_run() {
+        let (r, store, _dir) = start_ends("exit3", true).await;
+        send_job(&r.tx, 1, 480, 48_000);
+        let out = result_within(r.handle, 10).await;
+        assert!(matches!(out, Err(StageError::Failed(_))), "{out:?}");
+        assert!(
+            r.context.lock().unwrap()["ended"].is_null(),
+            "a failed run was noted ended: {:?}",
+            r.notes.lock().unwrap()
+        );
+        assert!(store.list().is_empty());
+    }
+
+    /// Without `ends`, a program that exits 0 with its input open fails the run, as
+    /// it always has (see the `when: exit` tests above).
+    #[tokio::test]
+    async fn a_program_without_ends_that_exits_0_with_its_input_open_fails_its_run() {
+        let (r, _store, _dir) = start_ends("end", false).await;
+        send_job(&r.tx, 400, 480, 48_000);
+        let out = result_within(r.handle, 10).await;
+        assert!(matches!(out, Err(StageError::Failed(_))), "{out:?}");
+        assert!(
+            r.context.lock().unwrap()["ended"].is_null(),
+            "clean exit was noted ended: {:?}",
+            r.notes.lock().unwrap()
+        );
+    }
+
+    /// With `ends`, a program that stops reading its input for eight seconds before
+    /// it exits 0 — its own timeout (SatDump's among them), outlasting the grace the
+    /// run gives an end — ends its run the same way, and the context counts the
+    /// input it dropped.
+    #[tokio::test]
+    async fn a_program_with_ends_that_stops_reading_ends_counting_the_input_it_dropped() {
+        let (r, _store, _dir) = start_ends("endhold", true).await;
+        send_job(&r.tx, 400, 480, 48_000);
+        assert!(
+            matches!(result_within(r.handle, 20).await, Ok(())),
+            "the program's held exit 0 failed the run"
+        );
+        assert_eq!(
+            r.context.lock().unwrap()["ended"],
+            "the program finished",
+            "the run's end was not noted: {:?}",
+            r.notes.lock().unwrap()
+        );
+        let dropped = r.context.lock().unwrap()["input"]["skipped_frames"].clone();
+        assert!(
+            dropped.as_u64().is_some_and(|n| n > 0),
+            "the input the program dropped was not counted: {dropped}"
+        );
+    }
 }
 
 /// intercept-rx 0.2.0's line for the `dsc_decode` row's own synthesised individual call,
