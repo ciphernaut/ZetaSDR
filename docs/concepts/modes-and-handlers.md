@@ -162,6 +162,7 @@ program makes its row `unavailable`, and the rest of the node runs on.
 | `vdl2_decode` | dumpvdl2, as a program row | VDL Mode 2, 25 kHz channels at 136.725-136.975 MHz |
 | `hfdl_decode` | dumphfdl, as a program row | HFDL, a 6 kHz band at a listed HF dial frequency, usually through a KiwiSDR |
 | `ism_decode` | `rtl_433`, as a program row | ISM remotes and sensors, a 250 kHz band at 315, 433.92, 868.3 or 915 MHz |
+| `lrpt_decode`, `apt_decode` | SatDump 1.2.x, as program rows | Meteor LRPT and NOAA APT weather pictures at 137.9, 137.1, 137.62 or 137.9125 MHz |
 | `dvbt_decode` | `dvbt-rx`, a separate GPL program that the operator builds | A DVB-T multiplex |
 
 `vdl2_decode` and `hfdl_decode` run beside the in-process `acars_decode`. `dfm_decode` and

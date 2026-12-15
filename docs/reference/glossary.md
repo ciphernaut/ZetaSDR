@@ -9,7 +9,7 @@ name carries a second meaning, its entry says how to read it.
 
 - **A–C:** [artefact](#artefact), [attached job](#attached-job), [band](#band), [capture window](#capture-window), [channel plan](#channel-plan)
 - **D–H:** [device](#device), [elastic](#elastic), [handler](#handler), [handler file](#handler-file), [holder](#holder)
-- **J–M:** [job kind](#job-kind), [lease](#lease), [mode](#mode), [mode row](#mode-row)
+- **J–M:** [job kind](#job-kind), [launcher](#launcher), [lease](#lease), [mode](#mode), [mode row](#mode-row)
 - **P–R:** [packet file](#packet-file), [pin](#pin), [radio](#radio), [recipe](#recipe), [rigid](#rigid)
 - **S–T:** [set](#set), [source](#source), [span](#span), [stage kind](#stage-kind), [stored capture](#stored-capture), [test recording](#test-recording)
 
@@ -43,7 +43,8 @@ The SoapySDR device behind a radio: the hardware and its driver.
 API names: the device arguments of `--source-soapy ID=ARGS`, such as `driver=hackrf`; `zeta soapy
 find`, which lists the devices.
 
-Not for: the source. A source has an id; a device has driver arguments.
+Not for: the source. A source has an id; a device has driver arguments. Not for an ISM remote
+or sensor, which the `device` field of an ISM event names: write "remote or sensor" for one.
 
 ### capture window
 
@@ -203,6 +204,18 @@ A `handlers/*.json` file that adds a handler to a mode, beside the row's own dec
 API names: `handlers/*.json`; `--handlers-dir`.
 
 Not for: "handler" alone. Write "handler file".
+
+### launcher
+
+A POSIX shell script a program block carries in its `files` and names with `launch`. The node
+runs it in the run's own working directory, as `sh <script> <program> <arguments...>`, in place
+of the program. The script prepares the run and ends by `exec`ing the program.
+
+API names: the `launch` field of a program block. Its body takes no placeholder, so everything
+that varies reaches it as an argument.
+
+Not for: the program itself. The block's `programs` stays the program looked up, probed and
+named in a failure.
 
 ### channel plan
 

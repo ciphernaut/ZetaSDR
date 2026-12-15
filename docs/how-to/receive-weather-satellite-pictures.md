@@ -10,8 +10,8 @@ artefacts.
 - Install [SatDump](https://github.com/SatDump/SatDump/releases) 1.2.x. The node runs it as a
   separate program; it never ships or links it.
 - Have a source near 137 MHz: a radio with an antenna for the band, or a stored capture.
-- `zeta handlers list` reads `satdump` ready, with version 1.2.2 or later. `zeta modes list`
-  reads both rows ready.
+- `zeta handlers list` reads `satdump` ready. It prints no version, so check 1.2.2 or later with
+  `satdump --version`. `zeta modes list` reads both rows ready.
 
 ## Steps
 
@@ -41,8 +41,8 @@ artefacts.
    zeta job context --job <job id>
    ```
 
-   `external.status` holds `lock`, `ber`, `snr_db`, `peak_snr_db` and `remaining_s`. An
-   event marks each change of `lock`.
+   For LRPT, `external.status` holds `lock`, `ber`, `snr_db`, `peak_snr_db` and `remaining_s`;
+   an event marks each change of `lock`. APT has only `unsynced_lines` and `remaining_s`.
 
 4. Replay a recording instead of using a radio:
 
@@ -69,9 +69,11 @@ artefacts.
 - The status stops moving while SatDump writes the pictures. Its input counts as dropped then.
 - A stopped Meteor job leaves no pictures. A stop gives the program 2 s; a pass needs longer. A
   short Meteor run, and most APT runs, finish in time. Use `timeout_s` to end a pass.
-- A job that ends early, before its timeout, was asked to finish or lost its input.
-  SatDump writes `ran_ms` only when it ends by itself with its input still open; `zeta job context`
-  then shows how long it ran.
+- A node shutdown waits 3 s for a run to end. A SatDump run still writing its pictures is killed
+  with its stage, and its pictures are lost.
+- A job that ends before its timeout ended by itself, was asked to finish, or lost its input.
+  The node writes `ran_ms` only when the program ends by itself with its input still open;
+  `zeta job context` then shows how long it ran.
 - The node takes its files only when SatDump exits with status 0 (`artefacts.when: exit`).
 - SatDump's automatic product processing is off: its composites need a TLE, and 1.2.2 crashes
   at exit without one. The stored pictures are the channels.
