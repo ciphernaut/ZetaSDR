@@ -116,25 +116,29 @@ pub struct ModeRow {
     pub speech_level: Option<crate::ops::Levelling>,
 }
 
-/// A decoder row's riding: the built-in demodulator kinds (`DEMOD_KINDS`) it can be
-/// attached to, and the stream of theirs it reads. An entry of `with` matches the
-/// built-in row and every variant row naming the same `builtin`.
+/// A decoder row's riding: what it can be attached to, and the stream of theirs it
+/// reads. With `stream: iq` an entry of `with` is a built-in demodulator kind
+/// (`DEMOD_KINDS`), matching the built-in row and every variant row naming the same
+/// `builtin`; with `stream: packet` it is a mode id, matching a running job of that row.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 #[schemars(deny_unknown_fields)]
 pub struct Rides {
-    /// Built-in demodulator kinds, never empty.
+    /// Built-in demodulator kinds (`stream: iq`) or mode ids (`stream: packet`), never
+    /// empty.
     pub with: Vec<String>,
-    /// The demodulator's stream the row reads.
+    /// The stream of the job the row reads.
     pub stream: RideStream,
 }
 
-/// The stream of a demodulator a riding row reads.
+/// The stream of a job a riding row reads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum RideStream {
     /// The demodulator's channelised IQ, at its centre, width and rate.
     Iq,
+    /// The packets of a running decoder job, read by the row's `packets` decoder.
+    Packet,
     /// What the listener hears. Reserved: a row naming it is broken until one needs it.
     Audio,
 }
@@ -566,6 +570,20 @@ pub enum Decoder {
     /// A built-in demodulator the node runs itself, with the row's `params` as its
     /// defaults.
     Builtin(BuiltinBlock),
+    /// A parser of a rider row: it reads the packets of the job the row is attached to
+    /// (`rides.stream: packet`) and gives the row's events. An in-process stage of
+    /// `zeta-ext`.
+    Packets(PacketsBlock),
+}
+
+/// A `packets` decoder: the parser that reads a job's packet stream.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(deny_unknown_fields, transform = require_all)]
+pub struct PacketsBlock {
+    /// The parser's name, one this build's `packet_rider` stage has (`echo` in a test
+    /// build, `remote_id`): `^[a-z][a-z0-9_]*$`.
+    pub parser: String,
 }
 
 /// A `builtin` decoder: the name of a built-in demodulator kind and its default
@@ -589,6 +607,7 @@ pub enum DecoderKind {
     Program,
     Frame,
     Builtin,
+    Packets,
 }
 
 impl Decoder {
@@ -598,6 +617,7 @@ impl Decoder {
             Decoder::Program(_) => DecoderKind::Program,
             Decoder::Frame(_) => DecoderKind::Frame,
             Decoder::Builtin(_) => DecoderKind::Builtin,
+            Decoder::Packets(_) => DecoderKind::Packets,
         }
     }
 
@@ -621,7 +641,7 @@ impl Decoder {
                     launch: false,
                 })
                 .collect(),
-            Decoder::Frame(_) | Decoder::Builtin(_) => vec![],
+            Decoder::Frame(_) | Decoder::Builtin(_) | Decoder::Packets(_) => vec![],
         }
     }
 }
@@ -1980,6 +2000,16 @@ pub fn validate(row: &ModeRow, stages: &StageRegistry) -> Result<(), RowError> {
             format!("{} is a built-in job kind", row.id.0),
         ));
     }
+    // A packets decoder reads a job's packets, so it rides one; the reverse, a packet
+    // stream on another decoder, is `validate_rides`'.
+    if matches!(row.decoder, Some(Decoder::Packets(_)))
+        && row.rides.as_ref().map(|r| r.stream) != Some(RideStream::Packet)
+    {
+        return Err(RowError::new(
+            "decoder",
+            "a packets decoder needs rides.stream: packet",
+        ));
+    }
     if let Some(r) = &row.rides {
         validate_rides(row, r)?;
     }
@@ -2394,20 +2424,42 @@ pub fn validate(row: &ModeRow, stages: &StageRegistry) -> Result<(), RowError> {
             Ok(())
         }
         Decoder::Frame(b) => validate_frame(b, stages),
+        Decoder::Packets(b) => validate_packets_block(b),
         Decoder::Builtin(_) => Ok(()),
     }
 }
 
-/// The rules of a row's `rides`. A demodulator row, a program row (an external handler
-/// does not ride) and a row with no in-process graph cannot ride; the graph's root
-/// `channel` (the one node no edge enters) must have one leaving edge, of kind `iq`, so
-/// the demodulator's channel stream can take its place.
+/// The rules of a row's `rides`. With `stream: iq` the row's `with` names demodulator
+/// kinds and its decoder is an in-process graph: a demodulator row, a program row (an
+/// external handler does not ride) and a row with no in-process graph cannot ride, and
+/// the graph's root `channel` (the one node no edge enters) must have one leaving edge,
+/// of kind `iq`, so the demodulator's channel stream can take its place. With `stream:
+/// packet` the row's `with` names mode ids and its decoder is `packets`; a listed id
+/// naming no mode is refused when the registry has read every row.
 fn validate_rides(row: &ModeRow, r: &Rides) -> Result<(), RowError> {
     if r.with.is_empty() {
         return Err(RowError::new(
             "rides.with",
-            "must name at least one demodulator",
+            "must name at least one demodulator or mode",
         ));
+    }
+    if r.stream == RideStream::Audio {
+        return Err(RowError::new("rides.stream", "audio is not built yet"));
+    }
+    if r.stream == RideStream::Packet {
+        if let Some(w) = r.with.iter().find(|w| !is_mode_id(w)) {
+            return Err(RowError::new(
+                "rides.with",
+                format!("{w:?} is not a mode id (a row that rides packets names modes)"),
+            ));
+        }
+        return match &row.decoder {
+            Some(Decoder::Packets(_)) => Ok(()),
+            _ => Err(RowError::new(
+                "rides",
+                "a row that rides a job's packets needs the `packets` decoder",
+            )),
+        };
     }
     if let Some(w) = r.with.iter().find(|w| !DEMOD_KINDS.contains(&w.as_str())) {
         return Err(RowError::new(
@@ -2417,9 +2469,6 @@ fn validate_rides(row: &ModeRow, r: &Rides) -> Result<(), RowError> {
                 DEMOD_KINDS.join(", ")
             ),
         ));
-    }
-    if r.stream == RideStream::Audio {
-        return Err(RowError::new("rides.stream", "audio is not built yet"));
     }
     match &row.decoder {
         Some(Decoder::Builtin(b)) if DEMOD_KINDS.contains(&b.builtin.as_str()) => Err(
@@ -2457,6 +2506,35 @@ fn validate_rides(row: &ModeRow, r: &Rides) -> Result<(), RowError> {
             "a riding row needs an in-process graph decoder",
         )),
     }
+}
+
+/// The rules of a `packets` decoder: its parser is a lower-case snake-case name. Whether
+/// this build has it is the stage's to say; the registry knows no parser.
+fn validate_packets_block(b: &PacketsBlock) -> Result<(), RowError> {
+    if !is_mode_id(&b.parser) {
+        return Err(RowError::new(
+            "decoder.parser",
+            format!("{:?} must match ^[a-z][a-z0-9_]*$", b.parser),
+        ));
+    }
+    Ok(())
+}
+
+/// The modes a packet rider's `rides.with` names that no row has, as the registry reads
+/// them after every row: `rides.with: no mode "x"`. Empty for every other row and for
+/// one whose listed ids are all there.
+pub fn missing_ride_modes(row: &ModeRow, known: impl Fn(&str) -> bool) -> Vec<&str> {
+    let Some(r) = &row.rides else {
+        return Vec::new();
+    };
+    if r.stream != RideStream::Packet {
+        return Vec::new();
+    }
+    r.with
+        .iter()
+        .map(String::as_str)
+        .filter(|w| !known(w))
+        .collect()
 }
 
 /// A frame row's demodulator, parser and framing (checked by `stages`' `frame_decode`,

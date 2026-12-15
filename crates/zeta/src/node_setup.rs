@@ -95,6 +95,7 @@ pub fn registry_with(
     }
     registry.register(Arc::new(external));
     registry.register(Arc::new(adsb));
+    registry.register(Arc::new(zeta_ext::PacketRiderStage::new()));
     registry.register(Arc::new(zeta_ext::SondehubStage::new()));
     registry
 }

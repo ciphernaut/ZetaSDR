@@ -165,9 +165,12 @@ impl Node {
                 ..rec
             };
             // Before the run stops: its attached jobs' supervisors keep them `Running`.
-            held_pause(holds.hold(&id)).await;
+            held_pause(holds.hold(&id), &inner).await;
             let (r, after) = inner.relaunch_in_place(new, Some(&guard)).await;
             let (afters, released) = marks.settle(&guard).await;
+            // Under the gate still: a rider attached to a held rider waits for its
+            // relaunch instead of reading the stream it left.
+            holds.relaunch_attached().await;
             drop(guard);
             inner.after_gate(after).await;
             for after in afters {
@@ -178,8 +181,6 @@ impl Node {
                 // The relaunch failed or was stopped meanwhile: its lease is gone.
                 inner.leases.idle_if_unheld(port.as_ref()).await;
             }
-            // On the input's new stream, or `failed` as `input job <id> not running`.
-            holds.relaunch_attached().await;
             r
         };
         self.inner.on_move_task(&source, rest).await
@@ -354,6 +355,9 @@ impl Node {
             let (more, released) = marks.settle(&guard).await;
             afters.extend(more);
             failed |= released;
+            // Under the gate still: a rider attached to a held rider waits for its
+            // relaunch instead of reading the stream it left.
+            holds.relaunch_attached().await;
             drop(guard);
             for after in afters {
                 inner.after_gate(after).await;
@@ -363,8 +367,6 @@ impl Node {
                 // A relaunch that failed let its lease go: perhaps the last one.
                 inner.leases.idle_if_unheld(port.as_ref()).await;
             }
-            // On their inputs' new streams, or `failed` as `input job <id> not running`.
-            holds.relaunch_attached().await;
             named
         };
         self.inner.on_move_task(source, rest).await
@@ -581,7 +583,7 @@ impl Node {
                     continue;
                 };
                 // Before the run stops: its attached jobs' supervisors keep them `Running`.
-                held_pause(holds.hold(id)).await;
+                held_pause(holds.hold(id), &inner).await;
                 let (r, after) = inner.relaunch_in_place(rec, Some(&guard)).await;
                 failed |= r.is_err();
                 afters.push(after);
@@ -589,6 +591,9 @@ impl Node {
             let (more, released) = marks.settle(&guard).await;
             afters.extend(more);
             failed |= released;
+            // Under the gate still: a rider attached to a held rider waits for its
+            // relaunch instead of reading the stream it left.
+            holds.relaunch_attached().await;
             drop(guard);
             for after in afters {
                 inner.after_gate(after).await;
@@ -598,7 +603,6 @@ impl Node {
                 // A relaunch that failed let its lease go: perhaps the last one.
                 inner.leases.idle_if_unheld(port.as_ref()).await;
             }
-            holds.relaunch_attached().await;
             Ok(got)
         };
         self.inner.on_move_task(source, rest).await
@@ -1135,15 +1139,15 @@ impl Inner {
     }
 }
 
-/// The `move_held` pause point ([`crate::test_fixtures::pause_at`]) when `held`, the
+/// The `move_held` pause point ([`crate::test_fixtures::pause_at_on`]) when `held`, the
 /// move having just held a job's attached jobs; nothing without `test-fixtures`.
-async fn held_pause(held: bool) {
+async fn held_pause(held: bool, inner: &Arc<Inner>) {
     #[cfg(feature = "test-fixtures")]
     if held {
-        crate::test_fixtures::pause("move_held").await;
+        crate::test_fixtures::pause_on("move_held", inner.pause_key).await;
     }
     #[cfg(not(feature = "test-fixtures"))]
-    let _ = held;
+    let _ = (held, inner);
 }
 
 /// What a capture move holds for after its gate: the attached jobs it held
@@ -1184,12 +1188,14 @@ impl Holds {
     /// Relaunch the elastic jobs a tune displaced, if one did. Never under the gate.
     async fn relaunch_displaced(&mut self) {
         if let Some((source, except)) = self.displaced.take() {
+            #[cfg(feature = "test-fixtures")]
+            crate::test_fixtures::pause_on("move_displaced", self.inner.pause_key).await;
             let _ = self.inner.relaunch_elastic(&source, except.as_ref()).await;
         }
     }
 
     /// Relaunch the attached jobs held ([`Inner::relaunch_attached`]).
-    async fn relaunch_attached(mut self) {
+    async fn relaunch_attached(&mut self) {
         let held = std::mem::take(&mut self.attached);
         self.inner.relaunch_attached(held).await;
     }
@@ -1218,29 +1224,43 @@ impl Drop for Holds {
 }
 
 impl Inner {
-    /// Hold the jobs attached to `input` for a relaunch: every running one (state
-    /// `Running`, a live run) gets `relaunch` (see [`super::JobEntry::relaunch`]), so
-    /// its supervisor, ending when the input's streams unregister, leaves its record
-    /// `Running`. Called before the input's run is stopped; the ids, each with the run
-    /// held, go to [`Inner::relaunch_attached`] once the input runs again (or failed to).
+    /// Hold the jobs attached to `input` for a relaunch, transitively: every running one
+    /// (state `Running`, a live run) gets `relaunch` (see [`super::JobEntry::relaunch`]),
+    /// and so do the jobs attached to those in turn (a packet rider of an IQ rider of the
+    /// input), so each supervisor, ending when its input's streams unregister, leaves its
+    /// record `Running`. Called before the input's run is stopped; the ids, each with the
+    /// run held, are returned parent before child (breadth first), and go to
+    /// [`Inner::relaunch_attached`] once the input runs again (or failed to), in that
+    /// order, so each is launched onto its parent's new stream.
     pub(super) fn hold_attached(&self, input: &JobId) -> Vec<(JobId, u64)> {
         let mut jobs = self.jobs.lock().unwrap();
-        jobs.values_mut()
-            .filter(|e| {
-                e.record.input.as_ref() == Some(input)
-                    && e.record.state == JobState::Running
-                    && e.cancel.is_some()
-            })
-            .map(|e| {
-                e.relaunch = true;
-                (e.record.id.clone(), e.run)
-            })
-            .collect()
+        let mut held = Vec::new();
+        let mut parents = std::collections::VecDeque::from([input.clone()]);
+        while let Some(parent) = parents.pop_front() {
+            let children: Vec<(JobId, u64)> = jobs
+                .values()
+                .filter(|e| {
+                    e.record.input.as_ref() == Some(&parent)
+                        && e.record.state == JobState::Running
+                        && e.cancel.is_some()
+                })
+                .map(|e| (e.record.id.clone(), e.run))
+                .collect();
+            for (id, run) in children {
+                if let Some(e) = jobs.get_mut(&id) {
+                    e.relaunch = true;
+                }
+                parents.push_back(id.clone());
+                held.push((id, run));
+            }
+        }
+        held
     }
 
-    /// Relaunch the attached jobs [`Inner::hold_attached`] held, each under its own id
-    /// on its input's current streams (the launch repoints `stream_in`; it takes
-    /// no lease and no gate). Each held run is cancelled (if still live) and awaited
+    /// Relaunch the attached jobs [`Inner::hold_attached`] held, parent before child,
+    /// each under its own id on its input's current streams (the launch repoints
+    /// `stream_in`; it takes no lease and no gate). Each held run is cancelled (if still
+    /// live) and awaited
     /// through its `ended`, as [`Inner::relaunch_in_place`] does: an attached run has
     /// no port, so its supervisor has nothing left to do once `ended` closes. Only the
     /// run held is touched: an entry a later run took (another restart of the input
@@ -1265,7 +1285,7 @@ impl Inner {
             if let Some(mut ended) = ended {
                 let _ = ended.changed().await;
             }
-            let rec = {
+            let (input_stopped, rec) = {
                 let mut jobs = self.jobs.lock().unwrap();
                 let Some(e) = jobs.get_mut(&id).filter(|e| e.run == run) else {
                     continue;
@@ -1278,11 +1298,25 @@ impl Inner {
                 let mut rec = e.record.clone();
                 // The record's copy of its input's band follows a retune of the input
                 // (the launch persists it).
-                if let Some(input) = rec.input.as_ref().and_then(|i| jobs.get(i)) {
+                let input = rec.input.as_ref().and_then(|i| jobs.get(i));
+                if let Some(input) = input {
                     rec.tuning = input.record.tuning;
                 }
-                rec
+                // An input the operator stopped during this walk (a held rider stopped
+                // before its turn): the rider stops with it, as it does when its input
+                // stops on its own.
+                let stopped = input.is_some_and(|e| e.record.state == JobState::Stopped);
+                (stopped, rec)
             };
+            if input_stopped {
+                let mut jobs = self.jobs.lock().unwrap();
+                if let Some(entry) = jobs.get_mut(&id).filter(|e| e.run == run) {
+                    entry.relaunch = false;
+                }
+                drop(jobs);
+                self.finish(&id, run, JobState::Stopped);
+                continue;
+            }
             let tuning = rec.tuning;
             if let Err(e) = self.launch(rec).await {
                 // A launch refused because another relaunch took the id leaves that

@@ -374,7 +374,7 @@ async fn a_retune_whose_caller_is_dropped_after_its_holds_still_settles() {
     let fm = start(&node, JobKind::FmDemod, t(100_100_000, 12_500)).await;
     let tr = attach(&node, &fm).await;
     let far = t(433_000_000, 12_500);
-    let (reached, resume) = zeta_core::test_fixtures::pause_at("move_held");
+    let (reached, resume) = zeta_core::test_fixtures::pause_at_on("move_held", &node);
     let retuning = node.apply(Op::JobRetune {
         job: fm.clone(),
         center_hz: far.center_hz,
@@ -1043,14 +1043,18 @@ async fn group_node(dir: &Path, packets: bool) -> (Node, Arc<h::Radio>, Arc<Atom
         refuse: ALT,
         armed: armed.clone(),
     }));
+    stages.register(Arc::new(zeta_ext::packet_riders::PacketRiderStage::new()));
+    stages.register(h::PacketSpit::new());
     let radio = h::Radio::new();
-    let node = Node::open(
-        h::cfg(dir, packets),
-        stages,
-        vec![radio.clone() as Arc<dyn Port>],
-    )
-    .await
-    .unwrap();
+    let cfg = h::cfg(dir, packets);
+    // The rows that ride, ready beside the ones `cfg` writes: a row that rides IQ and
+    // gives packets, and a row that rides that row's packets.
+    h::write_echo_row(dir);
+    h::write_iq_packet_row(dir);
+    h::write_echo_row_with(dir, h::ECHO_IQ_ROW, &[h::IQ_PACKET_ROW]);
+    let node = Node::open(cfg, stages, vec![radio.clone() as Arc<dyn Port>])
+        .await
+        .unwrap();
     (node, radio, armed)
 }
 
@@ -1641,4 +1645,275 @@ async fn a_retune_under_twice_the_audio_bandwidth_is_refused() {
     assert_eq!(rec.tuning, before.tuning);
     assert_eq!(rec.graph, before.graph);
     assert_eq!(radio.tunes(), tuned, "nothing moved");
+}
+
+// Plan 56, task 30: a packet rider follows its parent's retune under its id.
+
+/// The stream `job`'s `stream_in` node reads, as its record holds it.
+fn reads_stream(node: &Node, job: &JobId) -> StreamId {
+    let g = record(node, job).graph;
+    let n = g
+        .nodes
+        .iter()
+        .find(|n| n.kind == "stream_in")
+        .expect("a stream_in");
+    StreamId(n.params["stream"].as_str().unwrap().into())
+}
+
+/// The first event with `protocol` on any of `job`'s event streams within `ms`.
+async fn event(node: &Node, job: &JobId, protocol: &str, ms: u64) -> Option<serde_json::Value> {
+    let deadline = tokio::time::Instant::now() + Duration::from_millis(ms);
+    let mut rxs: Vec<_> = Vec::new();
+    while tokio::time::Instant::now() < deadline {
+        if rxs.is_empty() {
+            rxs = node
+                .bus()
+                .list()
+                .into_iter()
+                .filter(|s| s.kind == StreamKind::Event && s.provenance.job.as_ref() == Some(job))
+                .filter_map(|s| node.bus().subscribe(&s.id))
+                .collect();
+        }
+        for rx in &mut rxs {
+            while let Ok(f) = rx.try_recv() {
+                if let Payload::Event(v) = f.payload
+                    && v["protocol"] == protocol
+                {
+                    return Some(v);
+                }
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    None
+}
+
+/// A `job_attach` of the packet rider row to `parent`.
+async fn attach_packet_rider(node: &Node, parent: &JobId) -> JobId {
+    let op = Op::JobAttach {
+        kind: JobKind::Mode(zeta_core::modes::ModeId(h::ECHO_ROW.into())),
+        job: parent.clone(),
+        language: None,
+        service: None,
+        picture: None,
+        sound: None,
+        stream: None,
+    };
+    match node.apply(op).await {
+        Ok(OpResult::Job(id)) => id,
+        r => panic!("attach {}: {r:?}", h::ECHO_ROW),
+    }
+}
+
+/// The parent retuned: the rider runs again under its id, reading the parent's new
+/// packet stream (so no packet of the old run is replayed), and its events go on.
+#[tokio::test]
+async fn a_packet_rider_follows_its_parents_retune_under_its_id() {
+    let dir = tempfile::tempdir().unwrap();
+    let (node, _radio, _) = group_node(dir.path(), true).await;
+    let parent = h::start(&node, Some(ALT), &[]).await;
+    let rider = attach_packet_rider(&node, &parent).await;
+    let first_stream = node.job_packet_stream(&parent).unwrap();
+    assert_eq!(reads_stream(&node, &rider), first_stream);
+    assert!(event(&node, &rider, "echo", 5000).await.is_some());
+    assert_eq!(
+        retune_to(&node, &parent, THERE, &[]).await,
+        Ok(OpResult::Job(parent.clone()))
+    );
+    common::until(
+        "the rider on the parent's new packet stream",
+        Duration::from_secs(10),
+        || {
+            let now = node.job_packet_stream(&parent);
+            record(&node, &rider).state == JobState::Running
+                && now.as_ref().is_ok_and(|s| *s != first_stream)
+                && now.is_ok_and(|s| reads_stream(&node, &rider) == s)
+        },
+    )
+    .await;
+    assert_eq!(record(&node, &parent).tuning, THERE);
+    assert!(
+        event(&node, &rider, "echo", 5000).await.is_some(),
+        "the rider's events go on after the retune"
+    );
+    assert_eq!(record(&node, &rider).id, rider);
+}
+
+/// A `job_attach` of the row `row` to `parent`.
+async fn attach_row(node: &Node, row: &str, parent: &JobId) -> JobId {
+    let op = Op::JobAttach {
+        kind: JobKind::Mode(zeta_core::modes::ModeId(row.into())),
+        job: parent.clone(),
+        language: None,
+        service: None,
+        picture: None,
+        sound: None,
+        stream: None,
+    };
+    match node.apply(op).await {
+        Ok(OpResult::Job(id)) => id,
+        r => panic!("attach {row}: {r:?}"),
+    }
+}
+
+/// The parent retuned with a rider of a rider on it: the demodulator, the IQ rider that
+/// gives packets and the packet rider of its packets all run again under their ids, in
+/// that order, the packet rider on the IQ rider's new stream.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_packet_rider_of_an_iq_rider_follows_its_parents_retune() {
+    let dir = tempfile::tempdir().unwrap();
+    let (node, _radio, _) = group_node(dir.path(), true).await;
+    let parent = match node
+        .apply(h::start_kind_op(
+            JobKind::WfmDemod,
+            HERE.center_hz.0,
+            HERE.bandwidth_hz.0,
+            None,
+            &[],
+        ))
+        .await
+    {
+        Ok(OpResult::Job(id)) => id,
+        r => panic!("wfm_demod start: {r:?}"),
+    };
+    let iq = attach_row(&node, h::IQ_PACKET_ROW, &parent).await;
+    common::until(
+        "the iq rider's packet stream",
+        Duration::from_secs(10),
+        || record(&node, &iq).state == JobState::Running && node.job_packet_stream(&iq).is_ok(),
+    )
+    .await;
+    let rider = attach_row(&node, h::ECHO_IQ_ROW, &iq).await;
+    let first_iq_stream = node.job_packet_stream(&iq).unwrap();
+    assert_eq!(reads_stream(&node, &rider), first_iq_stream);
+    assert!(event(&node, &rider, "echo", 5000).await.is_some());
+
+    assert_eq!(
+        retune_to(&node, &parent, THERE, &[]).await,
+        Ok(OpResult::Job(parent.clone()))
+    );
+    common::until(
+        "the three under their ids, each on its parent's new stream",
+        Duration::from_secs(10),
+        || {
+            let channel = node.job_channel_stream(&parent);
+            let packets = node.job_packet_stream(&iq);
+            record(&node, &parent).tuning == THERE
+                && record(&node, &iq).state == JobState::Running
+                && record(&node, &rider).state == JobState::Running
+                && channel.is_ok_and(|s| reads_stream(&node, &iq) == s)
+                && packets.as_ref().is_ok_and(|s| *s != first_iq_stream)
+                && packets.is_ok_and(|s| reads_stream(&node, &rider) == s)
+        },
+    )
+    .await;
+    assert!(
+        event(&node, &rider, "echo", 5000).await.is_some(),
+        "the packet rider's events go on after the retune"
+    );
+    assert_eq!(record(&node, &iq).id, iq);
+    assert_eq!(record(&node, &rider).id, rider);
+}
+
+/// A packet rider attached to a held rider while a displaced job's relaunch waits: the
+/// rider is recorded on the stream the held rider comes back on, not the one it left.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_attach_to_a_held_rider_runs_on_the_stream_it_comes_back_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let (node, _radio, _) = group_node(dir.path(), true).await;
+    let node = Arc::new(node);
+    let parent = match node
+        .apply(h::start_kind_op(
+            JobKind::WfmDemod,
+            HERE.center_hz.0,
+            HERE.bandwidth_hz.0,
+            None,
+            &[],
+        ))
+        .await
+    {
+        Ok(OpResult::Job(id)) => id,
+        r => panic!("wfm_demod start: {r:?}"),
+    };
+    let iq = attach_row(&node, h::IQ_PACKET_ROW, &parent).await;
+    common::until(
+        "the iq rider's packet stream",
+        Duration::from_secs(10),
+        || record(&node, &iq).state == JobState::Running && node.job_packet_stream(&iq).is_ok(),
+    )
+    .await;
+    let first_iq_stream = node.job_packet_stream(&iq).unwrap();
+    // The tune displaces an elastic job; its relaunch waits at the pause, after the
+    // source's gate is let go.
+    let _el = start_as(&node, JobKind::Spectrum, HERE, true).await;
+    let (reached, resume) = zeta_core::test_fixtures::pause_at_on("move_displaced", &node);
+    let (n, p) = (node.clone(), parent.clone());
+    let moved = tokio::spawn(async move { retune_to(&n, &p, THERE, &[]).await });
+    reached.await.unwrap();
+    // The IQ rider is held here, not yet relaunched. A rider attached to it was given
+    // the stream it left, and nothing relaunched it.
+    let rider = attach_row(&node, h::ECHO_IQ_ROW, &iq).await;
+    resume.send(()).unwrap();
+    assert_eq!(moved.await.unwrap(), Ok(OpResult::Job(parent.clone())));
+    common::until(
+        "the new rider on the iq rider's new stream",
+        Duration::from_secs(10),
+        || {
+            let packets = node.job_packet_stream(&iq);
+            record(&node, &rider).state == JobState::Running
+                && packets
+                    .as_ref()
+                    .is_ok_and(|s| *s != first_iq_stream && reads_stream(&node, &rider) == *s)
+        },
+    )
+    .await;
+}
+
+/// A rider stopped while the move walks its attached jobs: its held packet rider stops
+/// with it, as a rider does when its input stops, never `failed` as `input job ... not
+/// running`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_rider_stopped_during_the_relaunch_walk_stops_its_packet_rider() {
+    let dir = tempfile::tempdir().unwrap();
+    let (node, _radio, _) = group_node(dir.path(), true).await;
+    let node = Arc::new(node);
+    let parent = match node
+        .apply(h::start_kind_op(
+            JobKind::WfmDemod,
+            HERE.center_hz.0,
+            HERE.bandwidth_hz.0,
+            None,
+            &[],
+        ))
+        .await
+    {
+        Ok(OpResult::Job(id)) => id,
+        r => panic!("wfm_demod start: {r:?}"),
+    };
+    let iq = attach_row(&node, h::IQ_PACKET_ROW, &parent).await;
+    common::until(
+        "the iq rider's packet stream",
+        Duration::from_secs(10),
+        || record(&node, &iq).state == JobState::Running && node.job_packet_stream(&iq).is_ok(),
+    )
+    .await;
+    let rider = attach_row(&node, h::ECHO_IQ_ROW, &iq).await;
+    assert!(event(&node, &rider, "echo", 5000).await.is_some());
+
+    // The IQ rider's relaunch is paused before its run is recorded: the operator stops
+    // it there, so the packet rider's turn finds its input stopped.
+    let (reached, resume) = zeta_core::test_fixtures::pause_at_on("attach_launch", &node);
+    let (n, p) = (node.clone(), parent.clone());
+    let moved = tokio::spawn(async move { retune_to(&n, &p, THERE, &[]).await });
+    reached.await.unwrap();
+    node.apply(Op::JobStop { job: iq.clone() }).await.unwrap();
+    resume.send(()).unwrap();
+    assert_eq!(moved.await.unwrap(), Ok(OpResult::Job(parent.clone())));
+    assert_eq!(record(&node, &iq).state, JobState::Stopped);
+    common::until(
+        "the packet rider stopped with it",
+        Duration::from_secs(10),
+        || record(&node, &rider).state == JobState::Stopped,
+    )
+    .await;
 }

@@ -1058,14 +1058,29 @@ impl Inner {
     ) -> Result<(), NodeError> {
         // The caller holds the job's restart lock (taken before any gate, before it read
         // `running`): the restart and its attached jobs' relaunch happen under it.
+        if !running {
+            self.store_graph(id, graph, capture_rate_hz, None, None)
+                .await?;
+            return Ok(());
+        }
+        // The source's gate, from before the attached jobs are collected to after the
+        // stop, as a retune holds it: an attach that chose the parent's stream before
+        // the stop waits here, so it can not land on the stream this restarts away. The
+        // source is read before the wait, never with the jobs lock held.
+        let source = {
+            let jobs = self.jobs.lock().unwrap();
+            jobs.get(id)
+                .map(|e| e.record.source.clone())
+                .ok_or_else(|| NodeError::UnknownJob(id.clone()))?
+        };
+        let guard = self.leases.gate_guard(&source).await;
         // Before the stop: the jobs attached to it follow the restart (see
         // `Inner::relaunch_attached`), relaunched once it runs again or failed to.
-        let held = match running {
-            true => self.hold_attached(id),
-            false => Vec::new(),
-        };
+        let held = self.hold_attached(id);
+        // Its own stop is gated: the supervisor must not wait on the gate this holds to
+        // idle the port.
         let rec = match self
-            .store_graph(id, graph, capture_rate_hz, running.then_some(false), None)
+            .store_graph(id, graph, capture_rate_hz, Some(true), None)
             .await
         {
             Ok(rec) => rec,
@@ -1074,30 +1089,43 @@ impl Inner {
                 return Err(e);
             }
         };
-        if running {
-            let port = (rec.input.is_none() && !rec.leaseless())
-                .then(|| self.port(&rec.source))
-                .flatten();
-            let r = self
-                .launch_task(rec)
-                .await
-                .map_err(|e| NodeError::Other(format!("launch task: {e}")));
-            if !matches!(r, Ok(Ok(()))) {
-                // The restart is over, its launch refused.
-                self.end_unlaunched_restart(id);
-            }
-            // Refused as stopped meanwhile: a watch's last run may have kept its decoders
-            // for the run that will not come, and the relaunch's lease may have tuned the
-            // port after the last run idled it, with nobody holding it now.
-            if let Ok(Err(NodeError::Stopped(_))) = &r {
-                self.drop_kept(id, None).await;
-                if let Some(port) = port {
-                    self.leases.idle_if_unheld(port.as_ref()).await;
-                }
-            }
-            self.relaunch_attached(held).await;
-            r??;
+        #[cfg(feature = "test-fixtures")]
+        crate::test_fixtures::pause_on("graph_put_stopped", self.pause_key).await;
+        // The gate is let go for the launch, as it was before the restart took it: a
+        // `replace` may stop the job while its relaunch waits on the port.
+        drop(guard);
+        let port = (rec.input.is_none() && !rec.leaseless())
+            .then(|| self.port(&rec.source))
+            .flatten();
+        let r = self
+            .launch_task(rec)
+            .await
+            .map_err(|e| NodeError::Other(format!("launch task: {e}")));
+        if !matches!(r, Ok(Ok(()))) {
+            // The restart is over, its launch refused.
+            self.end_unlaunched_restart(id);
         }
+        // Refused as stopped meanwhile: a watch's last run may have kept its decoders
+        // for the run that will not come, and the relaunch's lease may have tuned the
+        // port after the last run idled it, with nobody holding it now.
+        if let Ok(Err(NodeError::Stopped(_))) = &r {
+            self.drop_kept(id, None).await;
+            if let Some(port) = port {
+                self.leases.idle_if_unheld(port.as_ref()).await;
+            }
+        }
+        // The gate again, from before the held jobs are read to after they are
+        // relaunched: an attach during the launch's window is collected here, and one
+        // that starts now waits. A rider in the list twice is the older run only; its
+        // relaunch skips it.
+        #[cfg(feature = "test-fixtures")]
+        crate::test_fixtures::pause_on("graph_put_launching", self.pause_key).await;
+        let guard = self.leases.gate_guard(&source).await;
+        let mut held = held;
+        held.extend(self.hold_attached(id));
+        self.relaunch_attached(held).await;
+        drop(guard);
+        r??;
         Ok(())
     }
 
@@ -1547,6 +1575,30 @@ impl Inner {
         })
     }
 
+    /// The entry of `job` an attach reads a stream from: a run that is live and not held
+    /// for a relaunch. `InputNotRunning` for a job that does not run in this node (a
+    /// record loaded without resume does not); `Other` while its run is held for a
+    /// relaunch ([`JobEntry::relaunch`]), as it is in a `graph_put` restart's launch
+    /// window: the restart has stopped the run and its streams are unregistered, so an
+    /// attach there would read a stream nothing registers and end `Stopped` with nothing
+    /// said.
+    fn live_input<'a>(
+        jobs: &'a HashMap<JobId, JobEntry>,
+        job: &JobId,
+    ) -> Result<&'a JobEntry, NodeError> {
+        let entry = jobs
+            .get(job)
+            .filter(|e| e.record.state == JobState::Running && e.cancel.is_some())
+            .ok_or_else(|| NodeError::InputNotRunning(job.clone()))?;
+        if entry.relaunch {
+            return Err(NodeError::Other(format!(
+                "job {} is restarting: attach again when it is running",
+                job.0
+            )));
+        }
+        Ok(entry)
+    }
+
     /// The audio stream an attached job reads from `job`: with `stream` (a voice's role)
     /// the output of that voice, else the job's main stream, the last audio output stream
     /// with no role in its graph order (an audio edge between two of its stages does not
@@ -1555,10 +1607,7 @@ impl Inner {
     /// has), `NoAudioStream` when it outputs no main audio.
     fn audio_stream(&self, job: &JobId, stream: Option<&str>) -> Result<StreamId, NodeError> {
         let jobs = self.jobs.lock().unwrap();
-        let entry = jobs
-            .get(job)
-            .filter(|e| e.record.state == JobState::Running && e.cancel.is_some())
-            .ok_or_else(|| NodeError::InputNotRunning(job.clone()))?;
+        let entry = Self::live_input(&jobs, job)?;
         let Some(role) = stream else {
             return last_audio(&entry.outputs).ok_or_else(|| NodeError::NoAudioStream(job.clone()));
         };
@@ -1583,10 +1632,7 @@ impl Inner {
     /// its channel is between runs).
     fn channel_stream(&self, job: &JobId) -> Result<StreamId, NodeError> {
         let jobs = self.jobs.lock().unwrap();
-        let entry = jobs
-            .get(job)
-            .filter(|e| e.record.state == JobState::Running && e.cancel.is_some())
-            .ok_or_else(|| NodeError::InputNotRunning(job.clone()))?;
+        let entry = Self::live_input(&jobs, job)?;
         entry
             .channel
             .clone()
@@ -1615,10 +1661,7 @@ impl Inner {
     /// when its own handler does not ([`Inner::who_gives_packets`]).
     fn packet_stream(&self, job: &JobId) -> Result<StreamId, NodeError> {
         let jobs = self.jobs.lock().unwrap();
-        let entry = jobs
-            .get(job)
-            .filter(|e| e.record.state == JobState::Running && e.cancel.is_some())
-            .ok_or_else(|| NodeError::InputNotRunning(job.clone()))?;
+        let entry = Self::live_input(&jobs, job)?;
         entry
             .outputs
             .iter()

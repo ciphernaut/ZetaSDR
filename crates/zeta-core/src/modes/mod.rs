@@ -29,7 +29,7 @@ pub mod summary;
 pub mod template;
 pub mod weights;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
@@ -656,7 +656,28 @@ impl ModeRegistry {
             }
         }
         reg.modes.sort_by(|a, b| a.row.id.cmp(&b.row.id));
+        reg.check_ride_modes();
         reg
+    }
+
+    /// Break a ready row whose `rides.with` names a mode this registry has not got: every
+    /// row's id is known only here (an operator row may ride an embedded one, and an
+    /// operator row may replace another's besides).
+    fn check_ride_modes(&mut self) {
+        let known: BTreeSet<String> = self.modes.iter().map(|m| m.row.id.0.clone()).collect();
+        for m in &mut self.modes {
+            if m.state != ModeState::Ready {
+                continue;
+            }
+            let missing = row::missing_ride_modes(&m.row, |id| known.contains(id));
+            let Some(w) = missing.first() else {
+                continue;
+            };
+            m.state = ModeState::Broken;
+            m.reason = Some(format!("rides.with: no mode {w:?}"));
+            m.outputs.clear();
+            m.voices.clear();
+        }
     }
 
     /// Read the operator's weights file over the embedded table; a broken one is listed
@@ -1018,6 +1039,10 @@ impl ModeRegistry {
         let Some(r) = &rider.row.rides else {
             return Vec::new();
         };
+        // A packet rider names modes, not demodulator kinds.
+        if r.stream == RideStream::Packet {
+            return Vec::new();
+        }
         self.modes
             .iter()
             .filter(|m| Self::demod_kind(m).is_some_and(|k| r.with.iter().any(|w| w == k)))

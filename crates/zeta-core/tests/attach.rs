@@ -1945,6 +1945,16 @@ fn reads(node: &Node, job: &JobId) -> StreamId {
     StreamId(n.params["stream"].as_str().unwrap().into())
 }
 
+/// The event streams `job` has registered now.
+fn event_streams(node: &Node, job: &JobId) -> Vec<StreamId> {
+    node.bus()
+        .list()
+        .into_iter()
+        .filter(|s| s.kind == StreamKind::Event && s.provenance.job.as_ref() == Some(job))
+        .map(|s| s.id)
+        .collect()
+}
+
 /// The next IQ frame on one of `job`'s IQ streams within `ms`: (stream, centre, rate).
 async fn iq_frame(node: &Node, job: &JobId, ms: u64) -> Option<(StreamId, u64, u64)> {
     let deadline = tokio::time::Instant::now() + Duration::from_millis(ms);
@@ -2377,4 +2387,520 @@ async fn a_rider_is_refused_unready_twice_with_a_stream_or_without_a_channel() {
     );
     assert_eq!(r, Err(other(&want)));
     assert!(attached_to(&node, &bare).is_empty());
+}
+
+// ---- Plan 56, task 30: a row that rides a job's packets ----
+
+/// A node on [`h::Radio`] whose `adsb_decode` row's own handler gives no packets and
+/// whose `alt` handler does, its modes directory holding [`h::ECHO_ROW`].
+async fn packet_rider_node(dir: &Path) -> Node {
+    let ports: Vec<Arc<dyn Port>> = vec![h::Radio::new()];
+    let cfg = h::cfg(dir, true);
+    h::write_echo_row(dir);
+    Node::open(cfg, h::stages(Some(ALT)), ports).await.unwrap()
+}
+
+/// [`packet_rider_node`] whose `adsb_decode` row is `access: restricted`.
+async fn restricted_packet_node(dir: &Path) -> Node {
+    let ports: Vec<Arc<dyn Port>> = vec![h::Radio::new()];
+    let cfg = h::cfg(dir, true);
+    let file = dir.join("modes").join(format!("{}.json", h::MODE));
+    let mut row: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    row["access"] = "restricted".into();
+    std::fs::write(&file, row.to_string()).unwrap();
+    h::write_echo_row(dir);
+    Node::open(cfg, h::stages(Some(ALT)), ports).await.unwrap()
+}
+
+/// The jobs attached to `input` that run now.
+fn attached_running(node: &Node, input: &JobId) -> Vec<JobId> {
+    node.job_list()
+        .into_iter()
+        .filter(|r| r.input.as_ref() == Some(input) && r.state == JobState::Running)
+        .map(|r| r.id)
+        .collect()
+}
+
+/// A packet rider on a parent running the handler that gives packets reads its packet
+/// stream and publishes each packet as the row's event.
+#[tokio::test]
+async fn a_packet_rider_on_a_parent_that_gives_packets_gets_events() {
+    let dir = tempfile::tempdir().unwrap();
+    let node = packet_rider_node(dir.path()).await;
+    let parent = h::start(&node, Some(ALT), &[]).await;
+    let rider = attach_rider(&node, h::ECHO_ROW, &parent).await;
+    let rec = record(&node, &rider);
+    assert_eq!(rec.kind, h::ECHO_ROW);
+    assert_eq!(rec.input, Some(parent.clone()));
+    assert_eq!(rec.handler.as_deref(), Some("builtin"));
+    assert_eq!(rec.tuning, record(&node, &parent).tuning);
+    let kinds: Vec<&str> = rec.graph.nodes.iter().map(|n| n.kind.as_str()).collect();
+    assert_eq!(kinds, ["stream_in", "packet_rider"]);
+    assert_eq!(rec.graph.nodes[0].params["kind"], "packet");
+    assert_eq!(
+        rec.graph.edges.iter().map(|e| e.kind).collect::<Vec<_>>(),
+        [StreamKind::Packet]
+    );
+    assert_eq!(
+        node.job_packet_stream(&parent).unwrap(),
+        reads(&node, &rider)
+    );
+    let ev = event(&node, &rider, "echo", 5000)
+        .await
+        .expect("an echo event");
+    assert_eq!(ev["link_type"], 147, "{ev}");
+    assert_eq!(ev["length_bytes"], 4, "{ev}");
+    assert_eq!(ev["handler"], "builtin");
+    assert_eq!(ev["summary"], "147 4 B");
+}
+
+/// A parent of a listed mode running the handler that gives no packets is refused,
+/// naming the handler; nothing is attached.
+#[tokio::test]
+async fn a_packet_rider_on_a_handler_that_gives_no_packets_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let node = packet_rider_node(dir.path()).await;
+    let own = h::start(&node, None, &[]).await;
+    assert_eq!(record(&node, &own).handler.as_deref(), Some(OWN));
+    let jobs = node.job_list().len();
+    assert_eq!(
+        attach_kind_as(&node, h::ECHO_ROW, &own, None).await,
+        Err(other(&format!(
+            "job {} runs handler {OWN}, which gives no packets",
+            own.0
+        )))
+    );
+    assert_eq!(node.job_list().len(), jobs, "nothing recorded");
+}
+
+/// A parent of another mode is refused, naming both; nothing is attached.
+#[tokio::test]
+async fn a_packet_rider_is_refused_on_a_job_of_another_mode() {
+    let dir = tempfile::tempdir().unwrap();
+    let node = packet_rider_node(dir.path()).await;
+    let parent = match node
+        .apply(h::start_kind_op(
+            JobKind::AprsDecode,
+            1_090_000_000,
+            12_500,
+            None,
+            &[],
+        ))
+        .await
+    {
+        Ok(OpResult::Job(id)) => id,
+        r => panic!("aprs_decode start: {r:?}"),
+    };
+    let want = format!(
+        "{} cannot ride on job {}: it rides with adsb_decode, and the job runs aprs_decode",
+        h::ECHO_ROW,
+        parent.0
+    );
+    assert_eq!(
+        attach_kind_as(&node, h::ECHO_ROW, &parent, None).await,
+        Err(other(&want))
+    );
+    assert!(attached_to(&node, &parent).is_empty());
+}
+
+/// A packet rider on a restricted parent is refused as a `packets` capture is.
+#[tokio::test]
+async fn a_packet_rider_on_a_restricted_parent_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let node = restricted_packet_node(dir.path()).await;
+    let parent = h::start(&node, Some(ALT), &[]).await;
+    assert_eq!(
+        attach_kind_as(&node, h::ECHO_ROW, &parent, None).await,
+        Err(other(
+            "packets: adsb_decode is restricted: its capture waits on access control"
+        ))
+    );
+    assert!(attached_to(&node, &parent).is_empty());
+}
+
+/// Two attaches of one row to one job at once make one rider and refuse the other.
+#[tokio::test(flavor = "multi_thread")]
+async fn concurrent_packet_rider_attaches_to_one_job_make_one_rider() {
+    let dir = tempfile::tempdir().unwrap();
+    let node = packet_rider_node(dir.path()).await;
+    let parent = h::start(&node, Some(ALT), &[]).await;
+    for n in 0..50 {
+        let (a, b) = tokio::join!(
+            attach_kind_as(&node, h::ECHO_ROW, &parent, None),
+            attach_kind_as(&node, h::ECHO_ROW, &parent, None)
+        );
+        let ok = match (a, b) {
+            (Ok(OpResult::Job(id)), Err(_)) | (Err(_), Ok(OpResult::Job(id))) => id,
+            (a, b) => panic!("round {n}: expected one rider and one refusal: {a:?} {b:?}"),
+        };
+        assert_eq!(
+            attached_running(&node, &parent),
+            vec![ok.clone()],
+            "round {n}"
+        );
+        node.apply(Op::JobStop { job: ok.clone() }).await.unwrap();
+        assert_eq!(
+            wait_not_running(&node, &ok, 3000).await,
+            JobState::Stopped,
+            "round {n}"
+        );
+    }
+}
+
+/// A stop of the parent stops its packet rider.
+#[tokio::test]
+async fn a_stopped_parent_stops_its_packet_rider() {
+    let dir = tempfile::tempdir().unwrap();
+    let node = packet_rider_node(dir.path()).await;
+    let parent = h::start(&node, Some(ALT), &[]).await;
+    let rider = attach_rider(&node, h::ECHO_ROW, &parent).await;
+    assert!(event(&node, &rider, "echo", 5000).await.is_some());
+    node.job_stop(&parent).await.unwrap();
+    assert_eq!(
+        wait_not_running(&node, &rider, 5000).await,
+        JobState::Stopped
+    );
+}
+
+/// A `job_start` of a packet rider is refused, naming `job_attach`.
+#[tokio::test]
+async fn job_start_of_a_packet_rider_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let node = packet_rider_node(dir.path()).await;
+    let r = node
+        .apply(h::start_kind_op(
+            JobKind::Mode(zeta_core::modes::ModeId(h::ECHO_ROW.into())),
+            1_090_000_000,
+            2_400_000,
+            None,
+            &[],
+        ))
+        .await;
+    assert_eq!(
+        r,
+        Err(other(&format!(
+            "{} rides a job's packets: use job_attach",
+            h::ECHO_ROW
+        )))
+    );
+    assert!(node.job_list().is_empty());
+}
+
+/// Wait until the parent runs at `center_hz` for `ms`; whether it did.
+async fn tuned_within(node: &Node, parent: &JobId, center_hz: u64, ms: u64) -> bool {
+    let deadline = tokio::time::Instant::now() + Duration::from_millis(ms);
+    while tokio::time::Instant::now() < deadline {
+        if record(node, parent).tuning.center_hz.0 == center_hz {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    false
+}
+
+/// The `events.log` lines of `job`.
+fn logged_events(dir: &Path, job: &JobId) -> Vec<serde_json::Value> {
+    std::fs::read_to_string(dir.join("state").join("events.log"))
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+        .filter(|l| l["job"] == job.0)
+        .collect()
+}
+
+/// An attach held after the parent's packet stream was chosen, while a retune of the
+/// parent runs: either the rider is relaunched with the parent or the attach is refused.
+/// It is never an id for a rider stopped on the stream the retune retired.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_attach_that_overlaps_a_retune_runs_on_the_parents_new_stream() {
+    let dir = tempfile::tempdir().unwrap();
+    let node = Arc::new(packet_rider_node(dir.path()).await);
+    let parent = h::start(&node, Some(ALT), &[]).await;
+    // A packet of the first run, so a packet of the run after the retune is told apart.
+    let first = attach_rider(&node, h::ECHO_ROW, &parent).await;
+    let before = event(&node, &first, "echo", 5000)
+        .await
+        .expect("an echo event");
+    node.apply(Op::JobStop { job: first.clone() })
+        .await
+        .unwrap();
+    assert_eq!(
+        wait_not_running(&node, &first, 3000).await,
+        JobState::Stopped
+    );
+
+    let (reached, resume) = zeta_core::test_fixtures::pause_at_on("attach_launch", &node);
+    let (n, p) = (node.clone(), parent.clone());
+    let attach = tokio::spawn(async move { attach_kind_as(&n, h::ECHO_ROW, &p, None).await });
+    reached.await.unwrap();
+    let (n, p) = (node.clone(), parent.clone());
+    let moved = tokio::spawn(async move {
+        n.apply(Op::JobRetune {
+            job: p,
+            center_hz: Hz(1_093_000_000),
+            bandwidth_hz: Hz(2_400_000),
+            bin_hz: None,
+            replace: Vec::new(),
+        })
+        .await
+    });
+    // Before the fix the retune completes while the attach waits; under the source's
+    // gate it waits for the attach (the wait then ends with the timeout).
+    let retuned_early = tuned_within(&node, &parent, 1_093_000_000, 2000).await;
+    resume.send(()).unwrap();
+    let rider = match attach.await.unwrap() {
+        Ok(OpResult::Job(id)) => id,
+        other => panic!("attach: {other:?}"),
+    };
+    assert_eq!(moved.await.unwrap(), Ok(OpResult::Job(parent.clone())));
+    assert!(
+        !retuned_early || record(&node, &parent).tuning.center_hz.0 == 1_093_000_000,
+        "the parent retuned"
+    );
+    assert_eq!(record(&node, &rider).state, JobState::Running, "{rider:?}");
+    common::until(
+        "the rider on the parent's new stream",
+        Duration::from_secs(5),
+        || {
+            node.job_packet_stream(&parent)
+                .is_ok_and(|s| reads(&node, &rider) == s)
+        },
+    )
+    .await;
+    // A logged event of the rider's, at the new centre, from a packet of the new run:
+    // the first run's packet is 4 bytes and the next one's is 5.
+    common::until(
+        "the rider's events at the new centre",
+        Duration::from_secs(5),
+        || {
+            logged_events(dir.path(), &rider).iter().any(|l| {
+                l["center_hz"] == 1_093_000_000
+                    && l["event"]["protocol"] == "echo"
+                    && l["event"]["length_bytes"] != before["length_bytes"]
+            })
+        },
+    )
+    .await;
+}
+
+/// A packet rider and a `packets` capture of one parent run together.
+#[tokio::test]
+async fn a_packet_rider_and_a_capture_of_one_parent_run_together() {
+    let dir = tempfile::tempdir().unwrap();
+    let node = packet_rider_node(dir.path()).await;
+    let parent = h::start(&node, Some(ALT), &[]).await;
+    let capture = attach_packets_ok(&node, &parent).await;
+    let rider = attach_rider(&node, h::ECHO_ROW, &parent).await;
+    assert!(event(&node, &rider, "echo", 5000).await.is_some());
+    assert_eq!(record(&node, &rider).state, JobState::Running);
+    assert_eq!(record(&node, &capture).state, JobState::Running);
+    assert_eq!(attached_to(&node, &parent), vec![capture, rider]);
+}
+
+/// An attach held after the parent's packet stream was chosen while a `graph_put`
+/// restarts the parent: the restart takes the source's gate, so the rider is either
+/// relaunched with the parent or reads the stream the restart left, never one retired
+/// by it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_attach_held_through_a_graph_put_runs_on_the_new_stream() {
+    let dir = tempfile::tempdir().unwrap();
+    let node = Arc::new(packet_rider_node(dir.path()).await);
+    let parent = h::start(&node, Some(ALT), &[]).await;
+    let first_stream = node.job_packet_stream(&parent).unwrap();
+
+    let (reached, resume) = zeta_core::test_fixtures::pause_at_on("attach_launch", &node);
+    let (n, p) = (node.clone(), parent.clone());
+    let attach = tokio::spawn(async move { attach_kind_as(&n, h::ECHO_ROW, &p, None).await });
+    reached.await.unwrap();
+    let graph = record(&node, &parent).graph;
+    let (n, p) = (node.clone(), parent.clone());
+    let mut put = tokio::spawn(async move { n.job_graph_put(&p, graph).await });
+    // Before the fix the restart completes while the attach waits; under the source's
+    // gate it waits for the attach (the wait then ends with the timeout).
+    let early = match tokio::time::timeout(Duration::from_millis(500), &mut put).await {
+        Ok(r) => Some(r.unwrap()),
+        Err(_) => None,
+    };
+    resume.send(()).unwrap();
+    let rider = match attach.await.unwrap() {
+        Ok(OpResult::Job(id)) => id,
+        other => panic!("attach: {other:?}"),
+    };
+    let landed = match early {
+        Some(r) => r,
+        None => put.await.unwrap(),
+    };
+    assert!(landed.is_ok(), "graph_put: {landed:?}");
+    assert_eq!(record(&node, &rider).state, JobState::Running, "{rider:?}");
+    common::until(
+        "the rider on the parent's new stream",
+        Duration::from_secs(5),
+        || {
+            let now = node.job_packet_stream(&parent);
+            now.as_ref()
+                .is_ok_and(|s| *s != first_stream && reads(&node, &rider) == *s)
+        },
+    )
+    .await;
+}
+
+/// A `packets` capture held after the parent's stream was chosen while a `graph_put`
+/// restarts the parent: the restart takes the source's gate, so the capture is either
+/// relaunched with the parent or reads the stream the restart left, never one retired
+/// by it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_packets_capture_held_through_a_graph_put_runs_on_the_new_stream() {
+    let dir = tempfile::tempdir().unwrap();
+    let node = Arc::new(packet_rider_node(dir.path()).await);
+    let parent = h::start(&node, Some(ALT), &[]).await;
+    let first_stream = node.job_packet_stream(&parent).unwrap();
+
+    let (reached, resume) = zeta_core::test_fixtures::pause_at_on("attach_launch", &node);
+    let (n, p) = (node.clone(), parent.clone());
+    let attach = tokio::spawn(async move { attach_packets(&n, &p).await });
+    reached.await.unwrap();
+    let graph = record(&node, &parent).graph;
+    let (n, p) = (node.clone(), parent.clone());
+    let mut put = tokio::spawn(async move { n.job_graph_put(&p, graph).await });
+    // Without the source's gate the restart completes while the attach waits; under it
+    // the restart waits for the attach (the wait then ends with the timeout).
+    let early = match tokio::time::timeout(Duration::from_millis(500), &mut put).await {
+        Ok(r) => Some(r.unwrap()),
+        Err(_) => None,
+    };
+    resume.send(()).unwrap();
+    let capture = match attach.await.unwrap() {
+        Ok(OpResult::Job(id)) => id,
+        r => panic!("attach packets: {r:?}"),
+    };
+    let landed = match early {
+        Some(r) => r,
+        None => put.await.unwrap(),
+    };
+    assert!(landed.is_ok(), "graph_put: {landed:?}");
+    assert_eq!(
+        record(&node, &capture).state,
+        JobState::Running,
+        "{capture:?}"
+    );
+    common::until(
+        "the capture on the parent's new stream",
+        Duration::from_secs(5),
+        || {
+            let now = node.job_packet_stream(&parent);
+            now.as_ref()
+                .is_ok_and(|s| *s != first_stream && reads(&node, &capture) == *s)
+        },
+    )
+    .await;
+}
+
+/// A rider attached in a `graph_put` restart's launch window: the restart takes the
+/// source's gate again before it reads the riders, so the rider attached meanwhile is
+/// held too and relaunched on the restarted job's new stream.
+///
+/// A rider attached to a held rider there cannot serve: the parent's stop has already
+/// unregistered the held rider's streams, so its record ends before the restart's second
+/// hold reads the riders.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_rider_attached_in_the_graph_puts_launch_window_is_held() {
+    let dir = tempfile::tempdir().unwrap();
+    let node = Arc::new(packet_rider_node(dir.path()).await);
+    let parent = h::start(&node, Some(ALT), &[]).await;
+    let first_stream = node.job_packet_stream(&parent).unwrap();
+
+    let (reached, resume) = zeta_core::test_fixtures::pause_at_on("graph_put_launching", &node);
+    let graph = record(&node, &parent).graph;
+    let (n, p) = (node.clone(), parent.clone());
+    let put = tokio::spawn(async move { n.job_graph_put(&p, graph).await });
+    reached.await.unwrap();
+    // The launch ran: the parent is on its new run and its new packet stream, and the
+    // restart has not read the riders again.
+    let new_stream = node.job_packet_stream(&parent).unwrap();
+    assert_ne!(new_stream, first_stream, "the restart's run is new");
+    let rider = attach_rider(&node, h::ECHO_ROW, &parent).await;
+    let before: Vec<StreamId> = event_streams(&node, &rider);
+    assert!(!before.is_empty(), "the rider's event stream is up");
+    resume.send(()).unwrap();
+    assert!(put.await.unwrap().is_ok());
+    common::until(
+        "the rider held and relaunched on the parent's new stream",
+        Duration::from_secs(5),
+        || {
+            record(&node, &rider).state == JobState::Running
+                && node
+                    .job_packet_stream(&parent)
+                    .is_ok_and(|s| reads(&node, &rider) == s)
+                && event_streams(&node, &rider)
+                    .iter()
+                    .any(|s| !before.contains(s))
+        },
+    )
+    .await;
+}
+
+/// A node with a `wfm_demod`, an IQ rider on it that gives packets, and a row that
+/// rides that rider's packets.
+async fn rider_chain_node(dir: &Path) -> Node {
+    let ports: Vec<Arc<dyn Port>> = vec![h::Radio::new()];
+    let cfg = h::cfg(dir, true);
+    h::write_echo_row(dir);
+    h::write_iq_packet_row(dir);
+    h::write_echo_row_with(dir, h::ECHO_IQ_ROW, &[h::IQ_PACKET_ROW]);
+    Node::open(cfg, h::stages(Some(ALT)), ports).await.unwrap()
+}
+
+/// An attach to a rider held for a `graph_put` relaunch, in the restart's launch window:
+/// the held rider's record runs, but its run's streams are gone, so the attach is
+/// refused with a clear error. Accepted, it would read a stream nothing registers and
+/// end `Stopped` with nothing said to the caller.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_attach_to_a_held_rider_in_the_graph_puts_launch_window_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let node = Arc::new(rider_chain_node(dir.path()).await);
+    let parent = match node
+        .apply(h::start_kind_op(
+            JobKind::WfmDemod,
+            1_090_000_000,
+            2_400_000,
+            None,
+            &[],
+        ))
+        .await
+    {
+        Ok(OpResult::Job(id)) => id,
+        r => panic!("wfm_demod start: {r:?}"),
+    };
+    let iq = attach_rider(&node, h::IQ_PACKET_ROW, &parent).await;
+    common::until(
+        "the iq rider's packet stream",
+        Duration::from_secs(10),
+        || record(&node, &iq).state == JobState::Running && node.job_packet_stream(&iq).is_ok(),
+    )
+    .await;
+    let (reached, resume) = zeta_core::test_fixtures::pause_at_on("graph_put_launching", &node);
+    let graph = record(&node, &parent).graph;
+    let (n, p) = (node.clone(), parent.clone());
+    let put = tokio::spawn(async move { n.job_graph_put(&p, graph).await });
+    reached.await.unwrap();
+    // The launch ran: the iq rider is held for its relaunch, its record `Running`.
+    assert_eq!(record(&node, &iq).state, JobState::Running);
+    let r = attach_kind_as(&node, h::ECHO_IQ_ROW, &iq, None).await;
+    let want = format!(
+        "job {} is restarting: attach again when it is running",
+        iq.0
+    );
+    assert_eq!(r, Err(other(&want)), "in the restart's launch window");
+    resume.send(()).unwrap();
+    assert!(put.await.unwrap().is_ok());
+    common::until("the iq rider runs again", Duration::from_secs(10), || {
+        node.job_packet_stream(&iq).is_ok()
+    })
+    .await;
+    // Once it runs, the same attach lands on its new stream.
+    let rider = attach_rider(&node, h::ECHO_IQ_ROW, &iq).await;
+    assert_eq!(record(&node, &rider).state, JobState::Running);
+    let stream = node.job_packet_stream(&iq).unwrap();
+    assert_eq!(reads(&node, &rider), stream);
 }

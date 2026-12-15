@@ -496,7 +496,15 @@ pub fn pause_at(
 ///   holders and leased its band, before the launch reads the mode rows;
 /// - `plan_channels_launch`: a plan's channels reached their launches, after the plan
 ///   replaced its holders and leased its band, before each channel's launch reads the
-///   mode rows.
+///   mode rows;
+/// - `attach_launch`: an attached job's launch pointed its graph at its input's stream,
+///   before the job is recorded and its stages subscribe;
+/// - `move_displaced`: a capture move has let its source gate go, before it relaunches
+///   the elastic jobs a tune displaced;
+/// - `graph_put_stopped`: a `graph_put` restart stopped the job and has not launched it,
+///   its source gate held;
+/// - `graph_put_launching`: a `graph_put` restart launched the job again, before it
+///   takes the source's gate to read the riders.
 pub fn pause_at_on(
     point: &'static str,
     node: &crate::node::Node,
@@ -537,9 +545,11 @@ pub(crate) async fn pause_on(point: &str, key: u64) {
 async fn wait_for(point: &str, key: Option<u64>) {
     let armed = {
         let mut pauses = PAUSES.lock().unwrap();
+        // A keyed wait matches its own node's arm, else a global one (a test of any
+        // node); an unkeyed wait matches only a global arm.
         let at = pauses
             .iter()
-            .position(|(p, k, _, _)| *p == point && *k == key);
+            .position(|(p, k, _, _)| *p == point && (*k == key || (key.is_some() && k.is_none())));
         at.map(|i| pauses.remove(i))
     };
     if let Some((_, _, reached, resume)) = armed {

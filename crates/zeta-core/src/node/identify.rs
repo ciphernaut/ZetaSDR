@@ -870,6 +870,12 @@ async fn identify_loop(inner: Arc<Inner>, r: Run) -> Result<(), StageError> {
         if let Some(f) = r.port.fault() {
             return Err(faulted(f));
         }
+        // A row that rides a job's packets is no trial of an identify: no job of its
+        // own is started to prove it (`job_attach` proves it, on a job that gives
+        // packets), so nothing is tried here.
+        if crate::ops::rides_packets(mode) {
+            continue;
+        }
         let id = mode.row.id.0.as_str();
         let (trial, recentred) = row_trial(&mode.row.identify, r.tuning, trial, recentred);
         let dwell_ms = identify_dwell_ms(mode.row.identify.dwell_ms, r.dwell_scale);

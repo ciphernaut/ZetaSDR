@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- A mode row may ride a job's packets: `rides.stream: packet` names the modes it attaches
+  to, and its decoder is `{"kind": "packets", "parser": <name>}`, an in-process parser of
+  the parent's packet stream. Attach it with `job_attach` to a running job of a listed
+  mode whose handler gives packets. `job_start` of such a row is refused, naming
+  `job_attach`. The rider ends with its parent, and follows it under its id through a
+  retune and a source's recovery.
 - A program block can poll its own status over HTTP while it runs: `decoder.status` names
   `$status_port`, a path, an interval and the JSON pointers that fill the job's
   `external.status`, and publishes an event when a named field changes value (the first value

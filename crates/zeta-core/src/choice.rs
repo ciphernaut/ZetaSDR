@@ -96,7 +96,8 @@ pub struct Choice {
     pub runner_up: Option<Alternative>,
     /// The ready decoder rows that fit the label (any label, for `unknown`) and the
     /// width, and whose own band the capture holds, in score order: what a later step
-    /// could still prove.
+    /// could still prove. A row that rides a job's packets is not listed: `job_attach`
+    /// proves it, on a job that gives packets.
     pub could_prove: Vec<String>,
     pub not_tried: Vec<NotTried>,
     /// Why the choice cannot tell; `null` otherwise.
@@ -141,7 +142,9 @@ pub(crate) fn catalogue_entry(label: &Label) -> Option<&str> {
 /// A quick proof is answered by [`job_for_proof`] (spec 49.3): a proved rider answers
 /// the demodulator it rides with, the rider in the job's `attach` and its decode line in
 /// the evidence. A rider is never the runner-up of the demodulator it rides with; it
-/// stays in `could_prove`.
+/// stays in `could_prove`. A row that rides a job's packets is no candidate at all: no
+/// trial of it proves it (`job_attach` does, on a job that gives packets), so it is in
+/// neither `could_prove` nor the answer.
 ///
 /// A decoder row is tried at its own band ([`job_for`]), not the box's: a box narrower
 /// than the row still lists it. With `capture` (the ring's centre and rate) a ready
@@ -222,6 +225,11 @@ pub fn choose_now(
                 && (s.fits_label || unknown)
                 && !passed_over(s.mode, None)
                 && proved.is_none_or(|p| p.row.id != s.mode.row.id)
+                // A row that rides a job's packets has no trial of its own to prove it:
+                // `job_attach` proves it, on a job that gives packets, and its own row
+                // is no job at the band (a template refuses it, `use job_attach`). So
+                // no step lists it to try, and it is no best guess either.
+                && !crate::ops::rides_packets(s.mode)
         })
         .partition(|s| s.mode.startable());
     // A ready row is tried at its own band: one the capture does not hold is not tried.
@@ -1135,6 +1143,33 @@ mod tests {
         assert_eq!(choice.row.as_deref(), Some("vdl2_copy"));
         let runner_up = choice.runner_up.as_ref().expect("a runner-up");
         assert_eq!(runner_up.row, "vdl2_decode");
+    }
+
+    /// A packet rider on an FM band (`wfm` 200 kHz): a copy of `rds_decode` whose
+    /// decoder reads a job's packets, riding `adsb_decode`'s.
+    fn packet_rider(row: &mut Value) {
+        row["decoder"] = serde_json::json!({"kind": "packets", "parser": "echo"});
+        row["rides"] = serde_json::json!({"with": ["adsb_decode"], "stream": "packet"});
+    }
+
+    /// A packet rider has no trial to prove it: `job_attach` proves it, on a job that
+    /// gives packets, so no choice lists it among its candidates.
+    #[test]
+    fn a_packet_rider_is_no_candidate_of_a_choice() {
+        let modes = with_rows(&[("rds_decode", "echo_ride", packet_rider)]);
+        let choice = choose(&modes, "wfm", 100_000_000, 200_000, 200_000);
+        assert_eq!(choice.row.as_deref(), Some("wfm_demod"), "{choice:?}");
+        assert!(
+            !choice.could_prove.iter().any(|r| r == "echo_ride"),
+            "{choice:?}"
+        );
+        assert!(
+            !choice
+                .not_tried
+                .iter()
+                .any(|n| n.row.as_deref() == Some("echo_ride")),
+            "{choice:?}"
+        );
     }
 
     /// A demodulator row serving fsk that is not `fm_demod`: the wide-fsk rule leaves it be.

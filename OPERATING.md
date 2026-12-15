@@ -728,7 +728,9 @@ A choose ends `stopped`, a `cannot_tell` too. A source with no ring answers `sou
 
 ### job_attach
 
-Attach a job of an attachable `kind` to the running job `job`: `transcribe`, `packets`, or a decoder row that rides with a demodulator. It reads one of that job's output streams instead of the radio, and holds no lease. It copies the job's `source` and `tuning`, and records the job as its `input`. It follows its input through a `job_retune` or a `graph_put` restart. Once the input runs again, it is relaunched under its own id on the input's new stream, or is `failed` with the reason. It ends `stopped` when the input job stops, or fails for its own reason.
+Attach a job of an attachable `kind` to the running job `job`: `transcribe`, `packets`, or a decoder row that rides a demodulator's IQ. A decoder row can also ride a job's packets.
+
+It reads one of that job's output streams instead of the radio, and holds no lease. It copies the job's `source` and `tuning`, and records the job as its `input`. It follows its input through a `job_retune` or a `graph_put` restart. Once the input runs again, it is relaunched under its own id on the input's new stream, or is `failed` with the reason. It ends `stopped` when the input job stops, or fails for its own reason.
 
 `transcribe` reads the audio of a job whose kind emits audio: the voice demodulators, and any mode row whose `outputs` lists `audio`. With several audio outputs, it reads the last in graph order; audio passed between two of the row's stages does not count. On a node restart it resumes after its input. It is `failed` with `input job <id> not running` when the input does not run.
 
@@ -748,11 +750,19 @@ A `packets` attach is refused, and nothing started, for:
 
 A row can be edited to restricted, or made unreadable, after the attach (and a modes reload). That ends a running capture at its next relaunch: the input's retune, graph put or heal. The `packets` job is then `failed` with the same reason, and its input runs on. A capture of a restricted row is never served: it answers `404`, as an unknown id does. A capture does not resume across a node restart. It is listed `stopped` with the note `packet capture does not resume: attach again`, and its file is kept.
 
-A rider is a decoder row whose `rides.with` names the job's demodulator: `rds_decode` on a `wfm_demod`, or on a variant row of it. `modes_list` gives each row's `rides`. A rider runs the row's own in-process graph on the IQ that the demodulator's channel already cuts. That is the stream leaving the root `channel` node of the job's graph, at the job's centre, width and channel rate. Its record has the row's id as its kind, the job as its `input`, and the row's own `handler` (`builtin`). Its events are the row's, and the demodulator's audio is untouched.
+A rider of a job's IQ is a decoder row whose `rides.with` names the job's demodulator. For example, `rds_decode` on a `wfm_demod`, or on a variant row of it. `modes_list` gives each row's `rides`. A rider runs the row's own in-process graph on the IQ that the demodulator's channel already cuts. That is the stream leaving the root `channel` node of the job's graph, at the job's centre, width and channel rate.
 
-A retune of the job, or a capture change that relaunches it, relaunches the rider under its id on the new channel. It runs at the new rate when the width changed. A stop of the job ends the rider `stopped`, and it resumes after the job on a node restart. A rider never stops, retunes or replaces its job. A rider slower than the job loses the frames it could not read in time: a gap, not a reset. The count is in its context as `stream_in.lagged_frames`.
+Its record has the row's id as its kind, the job as its `input`, and the row's own `handler` (`builtin`). Its events are the row's, and the demodulator's audio is untouched.
 
-A row's handler files (an external program) never ride: started as its own job, they run as before. `language` is ignored, and `stream` must be `null` (`<row> reads the job's channel IQ: pass stream null`). A rider is refused, nothing started, as `<row> cannot ride on job <id>: ...` when:
+A row that rides IQ can also be started by hand, as its own job. A rider of a job's packets cannot. Its `rides.with` names the job's mode (a mode id) and its `rides.stream` is `packet`; its decoder is `{"kind": "packets", "parser": <name>}`, run in process. Such a rider reads the job's packet stream, so the job must run a handler that gives packets; else the attach is `job <id> runs handler <h>, which gives no packets`.
+
+It can read a packet stream of a job that is itself attached too (a packet rider of an IQ rider). A `job_start` of such a row is refused, naming `job_attach`: it has no band or stream of its own. Its record is the row's id, the job its `input`, its own `handler` (`builtin`), and its own `access` goes on its events.
+
+A retune of the job, or a capture change that relaunches it, relaunches the rider under its id on the new channel or packet stream. The jobs attached to the rider follow after it, each on its parent's new stream. It runs at the new rate when the width changed.
+
+A stop of the job ends the rider `stopped`, and it resumes after the job on a node restart. A rider never stops, retunes or replaces its job. A rider slower than the job loses the frames it could not read in time: a gap, not a reset. The count is in its context as `stream_in.lagged_frames`.
+
+A row's handler files (an external program) never ride: started as its own job, they run as before. `language` is ignored, and `stream` must be `null` (`<row> reads the job's channel IQ: pass stream null`, or `<row> reads the job's packets: pass stream null` for a packet rider). An IQ rider is refused, nothing started, as `<row> cannot ride on job <id>: ...` when:
 - the row is not ready: `mode <row> is <state>: <reason>`;
 - the job runs a kind it does not ride with: `it rides with <kinds>, and the job runs <kind>`;
 - the job's band is under the row's `min_hz`: `it needs a band of at least <min> Hz, and the job's is <bw> Hz`;
@@ -762,7 +772,7 @@ A row's handler files (an external program) never ride: started as its own job, 
 - its channel is between runs: `it has no channel stream now`. Attach again once it runs.
 - the job is not running.
 
-A relaunch ends the rider `failed`, with the same words, after a retune under the row's `min_hz`. So do a graph put without a root channel, and the row no longer ready. So does a row that no longer rides: `mode <row> no longer rides with a demodulator`, when its `rides` was dropped or its file removed.
+A relaunch ends an IQ rider `failed`, with the same words, after a retune under the row's `min_hz`. So do a graph put without a root channel, and the row no longer ready. So does a row that no longer rides: `mode <row> no longer rides with a demodulator` (or `with a job's packets`), when its `rides` was dropped or its file removed.
 
 - kind: string (JobKind: passthrough|spectrum|fm_demod|wfm_demod|am_demod|ssb_demod|aprs_decode|pocsag_decode|rds_decode|acars_decode|adsb_decode|measure|scan|identify|choose|watch|transcribe|mix|capture|packets|service|ais_decode|apt_decode|ble_decode|dfm_decode|dmr_decode|dsc_decode|dvbs_ip_decode|dvbt_decode|flex_decode|gsmr_decode|hfdl_decode|ism_decode|lorawan_decode|lrpt_decode|lte_decode|m17_decode|m20_decode|morse_decode|p25_decode|rs41_decode|sstv_decode|sstv_fm_decode|tetra_decode|thread_decode|vdl2_decode|video_decode|wefax_decode|wifi_decode|wisun_decode|zigbee_decode|zwave_decode; the built-in kinds and the embedded mode rows, a node's own `schema` adds its operator rows)
 - job: string; an id from `job list`
@@ -780,7 +790,7 @@ CLI: `zeta job attach --kind transcribe --job <id>`
 
 `transcribe` reads the job's audio, such as `m17_decode`'s. It cleans it (denoise, voice gate), and emits one `transcript` event per utterance: `text`, `language`, `start_ns`, `end_ns`. It also emits `vad` events as speech starts and stops. `language` is a BCP-47 code: `null` means `en`, and the backend's languages are in `GET /stt/languages`. To transcribe a station, `job_start` a `wfm_demod` on it, then `job_attach` with `kind: transcribe` and that job's id. The attached job fails with a reason naming the speech backend, when the node has none or it cannot serve the language.
 
-Every other kind runs on the radio, and is refused here as `<kind> is not attachable`: `identify`, `watch`, the demodulators, and the decoders that do not ride. On a broadcast station, attach `rds_decode` to the running `wfm_demod` as a rider (`language: null`, `stream: null`). Do not start a second job on the station. The rider reads the demodulator's channel IQ, and stops with it.
+Every other kind runs on the radio, and is refused here as `<kind> is not attachable`: `identify`, `watch`, the demodulators, and the decoders that do not ride. On a broadcast station, attach `rds_decode` to the running `wfm_demod` as an IQ rider (`language: null`, `stream: null`). Do not start a second job on the station. The IQ rider reads the demodulator's channel IQ, and stops with it. A row that rides a job's packets is attached to a job that gives packets, never started on its own (`job_start` refuses it, naming `job_attach`). An attach to a job a `graph put` is restarting is refused `job <id> is restarting: attach again when it is running`.
 
 A stage output marked `role: composite` (a video demodulator's composite) is never a job's audio. `job_attach`, the mix and `--then-tail` skip it; a `stream tail` on it still reads it.
 
@@ -1656,7 +1666,7 @@ Each row has these fields:
 | `family` | One of `tv`, `broadcast`, `aviation`, `maritime`, `satellite`, `two_way`, `cellular_rail`, `pagers`, `iot`, `weather_science`, `amateur_digital`, `amateur_voice`, `hf_utility`, `general`. The `family` filter takes the same. |
 | `band` | `bandwidth_hz`, the band the decoder expects; well-known `centers_hz`; `min_hz`, the narrowest band it accepts, or `null`; `range_hz`, where identify and classify try it. `range_hz` is one span `[lo, hi]`, a list of spans `[[lo, hi], ...]`, or `null` for anywhere. A row of one span is always written `[lo, hi]`. |
 | `modulation` | The layer-1 labels it presents as. |
-| `decoder_kind` | `graph` (run in-process), `program` (an external decoder), `frame` (an in-process frame chain) or `builtin` (a demodulator the node runs itself). `null` for a row with no decoder of its own, which only a handler file's entry runs. |
+| `decoder_kind` | `graph` (run in-process), `program` (an external decoder), `frame` (an in-process frame chain), `packets` (an in-process parser of a parent job's packets) or `builtin` (a demodulator the node runs itself). `null` for a row with no decoder of its own, which only a handler file's entry runs. |
 | `file` | `modes/<id>.json` for a built-in row, the path for an operator row. A broken row's `file` is the file to fix. |
 | `program` | The program a program row runs. |
 | `checked` | UNIX seconds at which `zeta modes check` last passed the row on this host, with every handler found. `null` if never, or for a graph or frame row with no handlers. |
@@ -1669,7 +1679,7 @@ Each row has these fields:
 | `handler` | The handler the policy would pick now; `null` when none is ready. |
 | `voices` | The voices a job of the row has beside its main audio stream, each on an audio stream of its own (a DMR row's `slot1` and `slot2`). `[]` for a row with one voice. |
 | `access` | `'restricted'` on a row whose events carry content a later access control can gate (pager text). Such events carry `access: 'restricted'`. |
-| `rides` | `{with, stream}` on a decoder row that can ride with a demodulator, `null` on the rest (below). |
+| `rides` | `{with, stream}` on a decoder row that rides a demodulator's IQ or a job's packets, `null` on the rest (below). |
 | `content` | `'network_traffic'` on a row that carries data-network traffic, `null` on the rest (below). |
 
 A row listing `audio` in `outputs` gets play and Transcribe on the page, and `job_attach` can attach `transcribe` to its job. A row listing `packet` publishes each frame it decodes as a packet, beside its event. That is an AX.25 frame for `aprs_decode`, and the frame's bytes for a frame row. Those are the frames a `job_attach` of `packets` captures. A graph row's outputs are its terminal stages'. A program row's are `event`, plus `artefact` when its block keeps files, and a frame row's `event` and `packet`.
@@ -1693,9 +1703,15 @@ A row with no decoder of its own (`decoder_kind` `null`) is `ready` while one of
 
 `rds_decode` has `rides` `{with: ["wfm_demod"], stream: "iq"}`. `with` names built-in demodulator kinds. Each matches the built-in row and every operator variant whose `builtin` is that kind. `stream` is `iq`: the demodulator's channelised IQ at its centre, width and rate. `audio` is reserved, and refused until a row needs it.
 
-A riding row needs an in-process graph whose root `channel` node has one leaving edge, of kind `iq`. A demodulator row, a program row or any other graph is broken, naming `rides`.
+A row can also ride a job's packets. Its `rides` is `{with: [<mode ids>], stream: "packet"}`, and its decoder is `{"kind": "packets", "parser": <name>}`. The parser runs in process, in `zeta-ext`. Attach it with `job_attach` to a running job of a listed mode.
 
-A riding row's proof answers the demodulator, with the row in `choice.job.attach`. A job of it attaches to a running demodulator (`job_attach`). Started by hand, it runs as its own job, as before. Its handler files never ride.
+That job's handler must give packets: otherwise the attach is refused as `job <id> runs handler <h>, which gives no packets`. A `job_start` of such a row is refused, naming `job_attach`. The rider ends with its job, and follows it through a retune or a recovery.
+
+A row that rides IQ needs an in-process graph whose root `channel` node has one leaving edge, of kind `iq`. A demodulator row, a program row or any other graph is broken, naming `rides`.
+
+An IQ riding row's proof answers the demodulator, with the row in `choice.job.attach`. A job of it attaches to a running demodulator (`job_attach`). An IQ riding row started by hand runs as its own job, as before. 
+
+A packet riding row has no proof of its own: `rides.stream: packet` gives it no demodulator to answer for, so a choice never proves it. It is proved only by attaching it to a running job with `job_attach`. A `job_start` of it by hand is refused, naming `job_attach`. Its handler files never ride.
 
 `content` says what the row carries. Nothing reads it yet, and it is not put on events. A job of such a row has `content` in its `job_context` from launch, and a packet file of its job records it.
 
@@ -2036,7 +2052,7 @@ An `expected` level is the register's estimate from its records and the `assumpt
 - `row` is the mode row it is of, `step` 1, and `steps_run` `[1]`.
 - `settled` is one of `proved`, `best_guess` or `cannot_tell`.
 
-A row a quick decode proved wins (`settled: proved`), with the row's own width on the measured centre. A proved row that rides with a demodulator (`modes_list`'s `rides`: `rds_decode` with `wfm_demod`) answers that demodulator instead, `settled: proved`. It is sized by the demodulator's width rule on the measured centre, and no narrower than the rider's `min_hz`. `job.attach` is then `[<rider>]`, and `evidence` holds the rider's `decode <rider>: <summary>` line (a station's name). The rider is never its demodulator's runner-up, and stays in `could_prove`.
+A row a quick decode proved wins (`settled: proved`), with the row's own width on the measured centre. A proved row that rides with a demodulator (`modes_list`'s `rides`: `rds_decode` with `wfm_demod`) answers that demodulator instead, `settled: proved`. It is sized by the demodulator's width rule on the measured centre, and no narrower than the rider's `min_hz`. `job.attach` is then `[<rider>]`, and `evidence` holds the rider's `decode <rider>: <summary>` line (a station's name). The rider is never its demodulator's runner-up, and stays in `could_prove`. A row that rides a job's packets is no candidate at all: `job_attach` to a job that gives packets proves it.
 
 Start the job, then `job_attach` each `attach` row to it. On a broadcast station, start the answer's `wfm_demod` and attach `rds_decode`, never `rds_decode` alone. Only a proved rider is in `attach`: attach another ready rider to a running demodulator by hand (`job_attach`).
 
@@ -2371,6 +2387,12 @@ A graph node's `kind` names one of these. Its `params` must match the listed fie
 - params.access: string or null
 - params.content: string (Content: network_traffic|broadcast) or null (optional, default null)
 - params.handler: string or null (optional, default null)
+
+### packet_rider
+
+- inputs: packet
+- outputs: event
+- params.parser: string
 
 ### passthrough
 
