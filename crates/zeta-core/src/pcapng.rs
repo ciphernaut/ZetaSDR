@@ -131,13 +131,19 @@ pub fn read(bytes: &[u8]) -> Result<(u16, Vec<Packet>), String> {
         let b = &bytes[at..at + len];
         match u32_at(b, 0) {
             SHB => {
-                if at != 0 || u32_at(b, 8) != 0x1A2B_3C4D {
+                if at != 0 {
+                    return Err("a second section header block (one section only)".into());
+                }
+                if u32_at(b, 8) != 0x1A2B_3C4D {
                     return Err("bad section header".into());
                 }
             }
             IDB => {
-                if link.is_some() || len < 20 {
-                    return Err("bad interface block".into());
+                if link.is_some() {
+                    return Err("a second interface block (one interface only)".into());
+                }
+                if len < 20 {
+                    return Err("a short interface block".into());
                 }
                 link = Some(u16::from_le_bytes([b[8], b[9]]));
             }

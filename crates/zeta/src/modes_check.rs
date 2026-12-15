@@ -16,10 +16,11 @@ use tokio::sync::broadcast;
 use zeta_core::capture::{CaptureMeta, write_cf32};
 use zeta_core::job::JobState;
 use zeta_core::modes::{
-    LoadedMode, ModeHandler, ModeRegistry, ModeState, ModesHandle, Role, RowTest, TestSpec, Until,
+    LoadedMode, ModeHandler, ModeId, ModeRegistry, ModeState, ModesHandle, PcapCase, Role, RowTest,
+    TestSpec, Until,
 };
 use zeta_core::ops::{JobKind, Op, OpResult};
-use zeta_core::stream::Payload;
+use zeta_core::stream::{Frame, Payload};
 use zeta_core::types::{Hz, SourceId, StreamKind, Timestamp};
 
 use crate::node_setup;
@@ -34,6 +35,10 @@ const DEFAULT_CENTER_HZ: u64 = 100_000_000;
 
 /// Longest the job's event stream may take to appear after the job starts.
 const STREAM_WAIT: Duration = Duration::from_secs(2);
+
+/// Longest a pcap case waits for its rider to attach and read the parent's packet
+/// stream, before the replayer's packets are released.
+const READY_WAIT: Duration = Duration::from_secs(10);
 
 /// The longest a check waits for its event. The wait ends at the first matching event, so a
 /// row that passes costs no more than its decode takes; the cap only bounds a row that fails,
@@ -494,21 +499,348 @@ async fn run_in_scratch(
         .state_dir
         .join(format!("check-{}-{}", std::process::id(), m.row.id.0));
     let outcome = match std::fs::create_dir_all(&scratch) {
-        Ok(()) => match capture(m, test, &scratch) {
-            Ok((meta, center_hz)) => {
-                let outcome = run_test(m, test, handler, &meta, center_hz, &scratch, ctx).await;
-                if let Some(keep) = &ctx.keep {
-                    let synthesised = matches!(test.kind, TestSpec::Synth(_));
-                    keep.add(&m.row.id.0, &meta, center_hz, synthesised);
+        Ok(()) => match &test.kind {
+            TestSpec::Pcap { cases } => check_pcap(m, cases, &scratch, ctx, strict).await,
+            _ => match capture(m, test, &scratch) {
+                Ok((meta, center_hz)) => {
+                    let outcome = run_test(m, test, handler, &meta, center_hz, &scratch, ctx).await;
+                    if let Some(keep) = &ctx.keep {
+                        let synthesised = matches!(test.kind, TestSpec::Synth(_));
+                        keep.add(&m.row.id.0, &meta, center_hz, synthesised);
+                    }
+                    outcome
                 }
-                outcome
-            }
-            Err(why) => Outcome::Fail(why),
+                Err(why) => Outcome::Fail(why),
+            },
         },
         Err(e) => Outcome::Fail(format!("{}: {e}", scratch.display())),
     };
     remove_scratch(&scratch).await;
     outcome
+}
+
+/// The node binary a pcap case's handler runs: this build's `zeta`, whose hidden
+/// `pcap-replay` serves the case's packets. `ZETA_BIN` names it in a test; else it is the
+/// running executable (a released `zeta modes check`), or the node beside the test
+/// executable (`<target>/debug/zeta`, with `CARGO_TARGET_DIR` as a last place to look).
+fn node_program() -> Result<PathBuf, String> {
+    if let Some(p) = std::env::var_os("ZETA_BIN") {
+        let p = PathBuf::from(p);
+        return p
+            .is_file()
+            .then_some(p.clone())
+            .ok_or_else(|| format!("ZETA_BIN={} is not a file", p.display()));
+    }
+    let exe = std::env::current_exe().map_err(|e| format!("locating this executable: {e}"))?;
+    let mut looked = Vec::new();
+    if let Some(dir) = exe.parent() {
+        looked.push(dir.join("zeta"));
+        if let Some(above) = dir.parent() {
+            looked.push(above.join("zeta"));
+        }
+    }
+    if let Some(target) = std::env::var_os("CARGO_TARGET_DIR") {
+        looked.push(Path::new(&target).join("debug").join("zeta"));
+    }
+    if let Some(found) = looked.iter().find(|p| p.is_file()) {
+        return Ok(found.clone());
+    }
+    Err(format!(
+        "the node binary to replay packets with is not found (looked at {})",
+        looked
+            .iter()
+            .map(|p| p.display().to_string())
+            .collect::<Vec<_>>()
+            .join(", ")
+    ))
+}
+
+/// `<handlers>/<id>.json`: the scratch handler a pcap case's parent job runs. Its entry
+/// serves `parent` with the node's `pcap-replay`, which reads `file` and holds its packets
+/// until `release` exists; the job's own input is drained, and its packet output is a
+/// classic pcap stream on `$packet_port`.
+fn write_pcap_handler(
+    handlers: &Path,
+    id: &str,
+    parent: &str,
+    file: &Path,
+    release: &Path,
+    program: &Path,
+) -> Result<(), String> {
+    let args: Vec<String> = vec![
+        "pcap-replay".into(),
+        "--file".into(),
+        file.display().to_string(),
+        "--packet-port".into(),
+        "$packet_port".into(),
+        "--release".into(),
+        release.display().to_string(),
+    ];
+    let text = serde_json::json!({
+        "id": id,
+        "name": "Pcap test replayer",
+        "programs": [program.display().to_string()],
+        "install": {"url": "https://example.invalid/zeta-pcap-replay"},
+        "modes": {parent: {
+            "args": args,
+            "input": {"stream": "iq", "format": "cs16", "rate_hz": 48_000, "via": "stdin"},
+            "output": {"via": "stdout", "port": null, "parser": "json_lines"},
+            "packets": {"via": "tcp", "port": "$packet_port", "parser": "pcap"}
+        }}
+    });
+    std::fs::create_dir_all(handlers).map_err(|e| format!("{}: {e}", handlers.display()))?;
+    std::fs::write(handlers.join(format!("{id}.json")), text.to_string())
+        .map_err(|e| format!("{}: {e}", handlers.display()))
+}
+
+/// Check a packet rider's `pcap` cases: each file's format and link type at the check,
+/// then a scratch node whose parent job runs a scratch handler (the node's `pcap-replay`
+/// over the file), the row attached to it, and its event compared with the case's. Every
+/// case must pass; a missing file is `skipped` (a failure with `strict`), and a failure
+/// names the case's file.
+async fn check_pcap(
+    m: &LoadedMode,
+    cases: &[PcapCase],
+    scratch: &Path,
+    ctx: &Ctx,
+    strict: bool,
+) -> Outcome {
+    let program = match node_program() {
+        Ok(p) => p,
+        Err(why) => return skipped(strict, why),
+    };
+    let handlers = scratch.join("handlers");
+    // Each case's file, in the case's own order: a missing file skips the row before any
+    // node opens, and a file that is not a packet file, or of another link type, fails it.
+    let mut prepared = Vec::new();
+    let mut missing = Vec::new();
+    for (i, case) in cases.iter().enumerate() {
+        let file = match fixture_path(&case.path) {
+            Ok(f) => f,
+            Err(why) => {
+                missing.push(why);
+                continue;
+            }
+        };
+        let bytes = match std::fs::read(&file) {
+            Ok(b) => b,
+            Err(e) => return Outcome::Fail(format!("{}: {e}", file.display())),
+        };
+        let capture = match zeta_ext::packet_parsers::capture::read(&bytes) {
+            Ok(c) => c,
+            Err(why) => return Outcome::Fail(format!("{}: {why}", file.display())),
+        };
+        if capture.link_type != case.link_type {
+            return Outcome::Fail(format!(
+                "{}: its link type is {}, the case's is {}",
+                file.display(),
+                capture.link_type,
+                case.link_type
+            ));
+        }
+        let handler = format!("pcap-check-{i}");
+        let release = scratch.join(format!("release-{i}"));
+        if let Err(why) =
+            write_pcap_handler(&handlers, &handler, &case.parent, &file, &release, &program)
+        {
+            return Outcome::Fail(why);
+        }
+        prepared.push((case, file, handler, release));
+    }
+    if !missing.is_empty() {
+        return skipped(strict, missing.join("; "));
+    }
+    // The rows and this check's scratch handlers: nothing of it is the operator's own
+    // handler files, which a case does not run. The stages hold the same handle, so the
+    // external stage the parent job runs finds the scratch handler.
+    let loaded = ModeRegistry::load_with(&ctx.registry, ctx.modes_dir.as_deref(), Some(&handlers));
+    let modes: ModesHandle = std::sync::Arc::new(loaded).into();
+    let registry = node_setup::registry(None, &modes, None);
+    let mut failures = Vec::new();
+    for (i, (case, file, handler, release)) in prepared.iter().enumerate() {
+        if let Err(why) = run_pcap_case(
+            m, case, handler, release, i, scratch, &registry, ctx, &modes,
+        )
+        .await
+        {
+            failures.push(format!("{}: {why}", file.display()));
+        }
+    }
+    match failures.is_empty() {
+        true => Outcome::Ok,
+        false => Outcome::Fail(failures.join("; ")),
+    }
+}
+
+/// Run one pcap case on a scratch node of its own: the parent job with the scratch
+/// handler, the row attached, the packets released once the rider reads them, and the
+/// rider's event compared with the case's `expect`.
+#[allow(clippy::too_many_arguments)]
+async fn run_pcap_case(
+    m: &LoadedMode,
+    case: &PcapCase,
+    handler: &str,
+    release: &Path,
+    i: usize,
+    scratch: &Path,
+    registry: &zeta_core::stage::StageRegistry,
+    ctx: &Ctx,
+    modes: &ModesHandle,
+) -> Result<(), String> {
+    let parent = modes
+        .get()
+        .and_then(|modes| modes.get(&case.parent).map(|p| p.row.clone()))
+        .ok_or_else(|| format!("parent {} is not a mode", case.parent))?;
+    let bandwidth = parent.band.bandwidth_hz.max(1);
+    let center = parent
+        .band
+        .centers_hz
+        .first()
+        .copied()
+        .unwrap_or(DEFAULT_CENTER_HZ);
+    // A short silent capture: the parent program ignores its samples, but its job runs
+    // on a source as a live one does.
+    let rate = (bandwidth * 4).max(2_400_000);
+    let samples = (rate / 100).max(1) as usize;
+    let meta = CaptureMeta {
+        sample_rate_hz: Hz(rate),
+        center_hz: Hz(center),
+        start: Timestamp(0),
+        annotations: Vec::new(),
+    };
+    let iq = vec![Default::default(); samples];
+    let capture = write_cf32(scratch, &format!("capture-{i}"), &meta, &iq)
+        .map_err(|e| format!("{}: {e}", scratch.display()))?;
+    let source = SourceSpec::File {
+        id: SOURCE.into(),
+        path: capture,
+        tune_range: None,
+    };
+    let opened = node_setup::open_with(
+        scratch.join(format!("state-{i}")),
+        registry.clone(),
+        modes.clone(),
+        ctx.modes_dir.clone(),
+        Some(scratch.join("handlers")),
+        None,
+        &[source],
+        true,
+        Default::default(),
+        false,
+        true,
+        None,
+        Default::default(),
+        None,
+    )
+    .await;
+    let (node, _remotes) = opened?;
+    let start = Op::JobStart {
+        options: Default::default(),
+        kind: JobKind::from_name(&case.parent)
+            .ok_or_else(|| format!("{} is not a job kind", case.parent))?,
+        source: SourceId(SOURCE.into()),
+        center_hz: Hz(center),
+        bandwidth_hz: Hz(bandwidth),
+        deviation_hz: None,
+        sideband: None,
+        dwell_ms: None,
+        average: None,
+        bits: None,
+        method: None,
+        bin_hz: None,
+        audio_policy: None,
+        speech_level: None,
+        dwell_scale: None,
+        elastic: false,
+        replace: vec![],
+        handler: Some(handler.into()),
+        needs: vec![],
+        beside: None,
+        choose: None,
+    };
+    let parent_job = match node.apply(start).await {
+        Ok(OpResult::Job(id)) => id,
+        Ok(other) => return Err(format!("job_start answered {other:?}")),
+        Err(e) => return Err(serde_json::to_string(&e).unwrap_or_default()),
+    };
+    let result = attach_and_read(&node, m, &parent_job, release, case).await;
+    let _ = node.apply(Op::JobStop { job: parent_job }).await;
+    result
+}
+
+/// Attach the rider to `parent`, wait until it reads the parent's packet stream, release
+/// the replayer and compare its event with the case's `expect`.
+async fn attach_and_read(
+    node: &zeta_core::node::Node,
+    m: &LoadedMode,
+    parent: &zeta_core::types::JobId,
+    release: &Path,
+    case: &PcapCase,
+) -> Result<(), String> {
+    let attach = Op::JobAttach {
+        kind: JobKind::Mode(ModeId(m.row.id.0.clone())),
+        job: parent.clone(),
+        language: None,
+        stream: None,
+        service: None,
+        picture: None,
+        sound: None,
+    };
+    let rider = match node.apply(attach).await {
+        Ok(OpResult::Job(id)) => id,
+        Ok(other) => return Err(format!("job_attach answered {other:?}")),
+        Err(e) => {
+            let why = failure(node, parent).unwrap_or_else(|| "parent is not running".into());
+            return Err(format!(
+                "{}; {why}",
+                serde_json::to_string(&e).unwrap_or_default()
+            ));
+        }
+    };
+    let deadline = tokio::time::Instant::now() + READY_WAIT;
+    let event_stream = loop {
+        if let Ok(packet) = node.job_packet_stream(parent)
+            && node.bus().receiver_count(&packet).unwrap_or(0) > 0
+            && job_state(node, &rider) == Some(JobState::Running)
+            && let Some(events) = node
+                .job_outputs(&rider)
+                .into_iter()
+                .filter(|(k, _)| *k == StreamKind::Event)
+                .map(|(_, s)| s)
+                .next_back()
+        {
+            break events;
+        }
+        if let Some(why) = failure(node, &rider).or_else(|| failure(node, parent)) {
+            return Err(why);
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return Err(format!(
+                "the rider did not read the parent's packets within {} s",
+                READY_WAIT.as_secs()
+            ));
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    // Subscribed before the release, so no event the release brings can pass unseen.
+    let Some(rx) = node.bus().subscribe(&event_stream) else {
+        return Err("the rider has no event stream".into());
+    };
+    std::fs::write(release, b"").map_err(|e| format!("{}: {e}", release.display()))?;
+    let event = wait_for_event(node, &rider, rx, &m.row.protocol, case.within_ms, None).await?;
+    match compare(&case.expect, &event) {
+        Outcome::Ok => Ok(()),
+        Outcome::Fail(why) => Err(why),
+        Outcome::Skipped(why) => Err(why),
+    }
+}
+
+/// The state of `job`, if the node lists it.
+fn job_state(node: &zeta_core::node::Node, job: &zeta_core::types::JobId) -> Option<JobState> {
+    node.job_list()
+        .into_iter()
+        .find(|r| &r.id == job)
+        .map(|r| r.state)
 }
 
 /// Remove a check's scratch directory. The node that ran in it may still be writing its state
@@ -607,17 +939,17 @@ async fn run_test(
         Ok(other) => return Outcome::Fail(format!("job_start answered {other:?}")),
         Err(e) => return Outcome::Fail(serde_json::to_string(&e).unwrap_or_default()),
     };
-    let outcome = first_event(
-        &node,
-        &job,
-        &m.row.protocol,
-        test.within_ms,
-        test.until.as_ref(),
-    )
-    .await;
+    let within_ms = test
+        .within_ms
+        .expect("a capture test names how long its check waits");
+    let outcome = first_event(&node, &job, &m.row.protocol, within_ms, test.until.as_ref()).await;
     let _ = node.apply(Op::JobStop { job }).await;
+    let expect = test
+        .expect
+        .as_ref()
+        .expect("a capture test names the event it expects");
     match outcome {
-        Ok(event) => match compare(&test.expect, &event) {
+        Ok(event) => match compare(expect, &event) {
             Outcome::Ok if until_artefact(test.until.as_ref(), &event) => {
                 check_artefact(&node, &event).await
             }
@@ -689,6 +1021,8 @@ fn artefact_media_type(file: &str) -> Option<&'static str> {
 /// `offset_hz` above it).
 fn capture(m: &LoadedMode, test: &RowTest, scratch: &Path) -> Result<(PathBuf, u64), String> {
     match &test.kind {
+        // A pcap test runs no capture: its cases are packet files (see `check_pcap`).
+        TestSpec::Pcap { .. } => Err("a pcap test runs no capture".into()),
         TestSpec::Fixture { path } => {
             let path = fixture_path(path)?.display().to_string();
             let path = path.as_str();
@@ -771,6 +1105,23 @@ async fn first_event(
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
     };
+    let Some(rx) = node.bus().subscribe(&stream) else {
+        return Err(failure(node, job).unwrap_or_else(|| format!("no event within {within_ms} ms")));
+    };
+    wait_for_event(node, job, rx, protocol, within_ms, until).await
+}
+
+/// The first event of `protocol` from `rx` (already subscribed, so none published
+/// before the wait is lost), waiting `within_ms` clamped as [`first_event`] does;
+/// `until` names a completing event's fields.
+async fn wait_for_event(
+    node: &zeta_core::node::Node,
+    job: &zeta_core::types::JobId,
+    mut rx: broadcast::Receiver<Frame>,
+    protocol: &str,
+    within_ms: u64,
+    until: Option<&Until>,
+) -> Result<Value, String> {
     // The wait as it is served: `within_ms`, kept to at least 1 ms and, with
     // `until`, [`UNTIL_MAX_MS`] (without, [`TAIL_MAX_MS`]). The failure names
     // this span, not the row's configured one.
@@ -781,9 +1132,6 @@ async fn first_event(
     };
     let wait_ms = within_ms.clamp(1, cap);
     let none = || failure(node, job).unwrap_or_else(|| format!("no event within {wait_ms} ms"));
-    let Some(mut rx) = node.bus().subscribe(&stream) else {
-        return Err(none());
-    };
     // One deadline for the whole wait. A busy stream keeps a receive ready,
     // so the timeout is never polled while events await: each received
     // frame is checked against the deadline before it is accepted.
@@ -1314,5 +1662,348 @@ mod tests {
         }
         assert_eq!(artefact_media_type("notes.txt"), None);
         assert_eq!(artefact_media_type("noext"), None);
+    }
+
+    // Task 31: a packet rider's `test` is a list of pcap cases, each run through a job
+    // of its parent mode, the rider attached to it, and the case's file held until it is.
+
+    /// The outcome of checking the row `id` under `dir`'s modes, `strict` or not.
+    async fn row_outcome_with(dir: &Path, id: &str, strict: bool) -> Outcome {
+        let state = dir.join("state");
+        let modes_dir = dir.join("modes");
+        let handlers_dir = dir.join("handlers");
+        std::fs::create_dir_all(&handlers_dir).unwrap();
+        let (registry, modes, _, _) = node_setup::load_modes(
+            &state,
+            None,
+            &[],
+            None,
+            Some(modes_dir.clone()),
+            Some(handlers_dir.clone()),
+        )
+        .await
+        .unwrap();
+        let m = modes
+            .get()
+            .expect("the modes loaded")
+            .get(id)
+            .expect("the row")
+            .clone();
+        let ctx = Ctx {
+            state_dir: state,
+            registry,
+            modes,
+            modes_dir: Some(modes_dir),
+            handlers_dir: Some(handlers_dir),
+            keep: None,
+        };
+        check_row(&m, &ctx, strict).await
+    }
+
+    /// Why the row `id` under `dir`'s modes is not ready, `None` when it is.
+    async fn row_broken(dir: &Path, id: &str) -> Option<String> {
+        let (_, modes, _, _) = node_setup::load_modes(
+            &dir.join("state"),
+            None,
+            &[],
+            None,
+            Some(dir.join("modes")),
+            Some(dir.join("handlers")),
+        )
+        .await
+        .unwrap();
+        let loaded = modes.get().expect("the modes loaded");
+        let m = loaded.get(id).expect("the row");
+        (m.state != zeta_core::modes::ModeState::Ready)
+            .then(|| m.reason.clone().unwrap_or_default())
+    }
+
+    /// `<dir>/modes/<id>.json`: a mode row with no decoder of its own, a scratch
+    /// handler's program the only one that can run it (a pcap case's parent).
+    fn pcap_parent(dir: &Path, id: &str) {
+        let row = json!({
+            "id": id,
+            "name": "Pcap test parent",
+            "family": "general",
+            "band": {"bandwidth_hz": 12_500, "centers_hz": [], "min_hz": null},
+            "modulation": [],
+            "label": "PCAP",
+            "protocol": "none",
+            "decoder": serde_json::Value::Null,
+            "event": {"schema": {"type": "object", "properties": {}}, "summary": "line"},
+            "identify": {"proof": "event", "min_events": 1, "dwell_ms": 1000,
+                "min_span_ms": 1000, "quick": serde_json::Value::Null},
+            "catalogue": [],
+            "test": serde_json::Value::Null
+        });
+        let modes = dir.join("modes");
+        std::fs::create_dir_all(&modes).unwrap();
+        std::fs::write(modes.join(format!("{id}.json")), row.to_string()).unwrap();
+    }
+
+    /// `<dir>/modes/<id>.json`: a row that rides the packets of `with`, the `echo` parser
+    /// (`test-fake`), its `test` the pcap `cases` (or `null`).
+    fn pcap_rider(dir: &Path, id: &str, with: &[&str], cases: Value) {
+        let row = json!({
+            "id": id,
+            "name": "Pcap test rider",
+            "family": "general",
+            "band": {"bandwidth_hz": 12_500, "centers_hz": [], "min_hz": null},
+            "modulation": [],
+            "label": "ECHO",
+            "protocol": "echo",
+            "decoder": {"kind": "packets", "parser": "echo"},
+            "rides": {"with": with, "stream": "packet"},
+            "event": {
+                "schema": {"type": "object", "properties": {
+                    "protocol": {"type": "string"},
+                    "link_type": {"type": "integer"},
+                    "length_bytes": {"type": "integer"}
+                }},
+                "summary": "{link_type} {length_bytes} B"
+            },
+            "identify": {"proof": "event", "min_events": 1, "dwell_ms": 1000,
+                "min_span_ms": 1000, "quick": serde_json::Value::Null},
+            "catalogue": [],
+            "test": cases
+        });
+        let modes = dir.join("modes");
+        std::fs::create_dir_all(&modes).unwrap();
+        std::fs::write(modes.join(format!("{id}.json")), row.to_string()).unwrap();
+    }
+
+    /// A classic pcap file of `link_type`, one record per packet.
+    fn classic_pcap(path: &Path, link_type: u16, packets: &[Vec<u8>]) {
+        let mut f = Vec::new();
+        f.extend_from_slice(&0xa1b2_c3d4u32.to_le_bytes());
+        f.extend_from_slice(&2u16.to_le_bytes());
+        f.extend_from_slice(&4u16.to_le_bytes());
+        f.extend_from_slice(&0i32.to_le_bytes());
+        f.extend_from_slice(&0u32.to_le_bytes());
+        f.extend_from_slice(&262_144u32.to_le_bytes());
+        f.extend_from_slice(&u32::from(link_type).to_le_bytes());
+        for (i, p) in packets.iter().enumerate() {
+            f.extend_from_slice(&(i as u32).to_le_bytes());
+            f.extend_from_slice(&0u32.to_le_bytes());
+            f.extend_from_slice(&(p.len() as u32).to_le_bytes());
+            f.extend_from_slice(&(p.len() as u32).to_le_bytes());
+            f.extend_from_slice(p);
+        }
+        std::fs::write(path, f).unwrap();
+    }
+
+    /// A one-section, one-interface pcapng file of `link_type`, one record per packet.
+    fn pcapng_file(path: &Path, link_type: u16, packets: &[Vec<u8>]) {
+        let mut f = Vec::new();
+        zeta_core::pcapng::header(&mut f, zeta_core::stream::LinkType::from_number(link_type));
+        for (i, p) in packets.iter().enumerate() {
+            zeta_core::pcapng::packet(&mut f, i as u64, p, "");
+        }
+        std::fs::write(path, f).unwrap();
+    }
+
+    /// A path under `dir` for a case's file.
+    fn fixture(dir: &Path, name: &str) -> PathBuf {
+        let fixtures = dir.join("fixtures");
+        std::fs::create_dir_all(&fixtures).unwrap();
+        fixtures.join(name)
+    }
+
+    /// Two cases of two link types and two parents, one classic pcap and one pcapng,
+    /// both pass: the row reads `ok`.
+    #[tokio::test]
+    async fn a_pcap_test_runs_its_cases_through_a_job_of_the_parent() {
+        let dir = tempfile::tempdir().unwrap();
+        pcap_parent(dir.path(), "pcap_parent_a");
+        pcap_parent(dir.path(), "pcap_parent_b");
+        let (a, b) = (
+            fixture(dir.path(), "a.pcap"),
+            fixture(dir.path(), "b.pcapng"),
+        );
+        classic_pcap(&a, 147, &[vec![1, 2, 3, 4]]);
+        pcapng_file(&b, 105, &[vec![5, 6, 7]]);
+        pcap_rider(
+            dir.path(),
+            "pcap_ride",
+            &["pcap_parent_a", "pcap_parent_b"],
+            json!({"kind": "pcap", "cases": [
+                {"path": a.display().to_string(), "link_type": 147,
+                 "parent": "pcap_parent_a",
+                 "expect": {"link_type": 147, "length_bytes": 4}, "within_ms": 5000},
+                {"path": b.display().to_string(), "link_type": 105,
+                 "parent": "pcap_parent_b",
+                 "expect": {"link_type": 105, "length_bytes": 3}, "within_ms": 5000}
+            ]}),
+        );
+        assert_eq!(row_outcome(dir.path(), "pcap_ride").await, Outcome::Ok);
+    }
+
+    /// Two cases, the second's `expect` wrong: the row fails, naming the second case's
+    /// file (the first passed).
+    #[tokio::test]
+    async fn a_pcap_case_that_fails_names_its_file() {
+        let dir = tempfile::tempdir().unwrap();
+        pcap_parent(dir.path(), "pcap_parent_a");
+        let (a, b) = (fixture(dir.path(), "a.pcap"), fixture(dir.path(), "b.pcap"));
+        classic_pcap(&a, 147, &[vec![1, 2, 3, 4]]);
+        classic_pcap(&b, 147, &[vec![5, 6]]);
+        pcap_rider(
+            dir.path(),
+            "pcap_ride",
+            &["pcap_parent_a"],
+            json!({"kind": "pcap", "cases": [
+                {"path": a.display().to_string(), "link_type": 147,
+                 "parent": "pcap_parent_a",
+                 "expect": {"length_bytes": 4}, "within_ms": 2000},
+                {"path": b.display().to_string(), "link_type": 147,
+                 "parent": "pcap_parent_a",
+                 "expect": {"length_bytes": 99}, "within_ms": 2000}
+            ]}),
+        );
+        match row_outcome(dir.path(), "pcap_ride").await {
+            Outcome::Fail(why) => {
+                assert!(why.starts_with(&format!("{}: ", b.display())), "{why}");
+                assert!(why.contains("length_bytes: expected 99"), "{why}");
+                assert!(!why.contains(&a.display().to_string()), "{why}");
+            }
+            other => panic!("expected a failure, got {other:?}"),
+        }
+    }
+
+    /// A case whose `link_type` is not the file's fails at the check, naming both
+    /// numbers; the row itself still validates and lists as before.
+    #[tokio::test]
+    async fn a_pcap_case_link_type_mismatch_names_both_numbers() {
+        let dir = tempfile::tempdir().unwrap();
+        pcap_parent(dir.path(), "pcap_parent_a");
+        let a = fixture(dir.path(), "a.pcap");
+        classic_pcap(&a, 147, &[vec![1, 2, 3, 4]]);
+        pcap_rider(
+            dir.path(),
+            "pcap_ride",
+            &["pcap_parent_a"],
+            json!({"kind": "pcap", "cases": [
+                {"path": a.display().to_string(), "link_type": 105,
+                 "parent": "pcap_parent_a",
+                 "expect": {"link_type": 147}, "within_ms": 2000}
+            ]}),
+        );
+        assert_eq!(row_broken(dir.path(), "pcap_ride").await, None);
+        match row_outcome(dir.path(), "pcap_ride").await {
+            Outcome::Fail(why) => {
+                assert!(why.starts_with(&format!("{}: ", a.display())), "{why}");
+                assert!(
+                    why.contains("its link type is 147") && why.contains("the case's is 105"),
+                    "{why}"
+                );
+            }
+            other => panic!("expected a failure, got {other:?}"),
+        }
+    }
+
+    /// A case whose file is absent is `skipped`, and a failure with `--strict`.
+    #[tokio::test]
+    async fn a_missing_pcap_file_is_skipped_and_strict_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        pcap_parent(dir.path(), "pcap_parent_a");
+        let missing = fixture(dir.path(), "gone.pcap");
+        pcap_rider(
+            dir.path(),
+            "pcap_ride",
+            &["pcap_parent_a"],
+            json!({"kind": "pcap", "cases": [
+                {"path": missing.display().to_string(), "link_type": 147,
+                 "parent": "pcap_parent_a",
+                 "expect": {"link_type": 147}, "within_ms": 2000}
+            ]}),
+        );
+        match row_outcome(dir.path(), "pcap_ride").await {
+            Outcome::Skipped(why) => assert!(why.contains("gone.pcap"), "{why}"),
+            other => panic!("expected a skip, got {other:?}"),
+        }
+        match row_outcome_with(dir.path(), "pcap_ride", true).await {
+            Outcome::Fail(why) => assert!(why.contains("gone.pcap"), "{why}"),
+            other => panic!("expected a failure, got {other:?}"),
+        }
+    }
+
+    /// A case naming a `parent` outside the row's `rides.with` is refused at row
+    /// validation, so the row is broken before any file is opened.
+    #[tokio::test]
+    async fn a_pcap_case_parent_outside_rides_with_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        pcap_parent(dir.path(), "pcap_parent_a");
+        pcap_parent(dir.path(), "pcap_parent_b");
+        pcap_rider(
+            dir.path(),
+            "pcap_ride",
+            &["pcap_parent_a"],
+            json!({"kind": "pcap", "cases": [
+                {"path": "/nonexistent/zeta-test/a.pcap", "link_type": 147,
+                 "parent": "pcap_parent_b",
+                 "expect": {"link_type": 147}, "within_ms": 2000}
+            ]}),
+        );
+        let why = row_broken(dir.path(), "pcap_ride").await.expect("broken");
+        assert!(why.starts_with("test.cases[0].parent: "), "{why}");
+        assert!(why.contains("pcap_parent_b"), "{why}");
+    }
+
+    /// A pcap test on any decoder but `packets` is refused, and so is a synth test on a
+    /// row that rides packets.
+    #[tokio::test]
+    async fn only_a_packet_rider_has_pcap_cases_and_no_other_test() {
+        let dir = tempfile::tempdir().unwrap();
+        // `rds_decode`'s own row as another id, with a pcap test.
+        let mut rds: Value =
+            serde_json::from_str(include_str!("../../../modes/rds_decode.json")).unwrap();
+        rds["id"] = "rds_pcap".into();
+        rds["test"] = json!({"kind": "pcap", "cases": [
+            {"path": "/nonexistent/zeta-test/a.pcap", "link_type": 147,
+             "parent": "wfm_demod", "expect": {}, "within_ms": 2000}
+        ]});
+        std::fs::create_dir_all(dir.path().join("modes")).unwrap();
+        std::fs::write(dir.path().join("modes/rds_pcap.json"), rds.to_string()).unwrap();
+        let why = row_broken(dir.path(), "rds_pcap").await.expect("broken");
+        assert!(why.starts_with("test.kind: "), "{why}");
+        assert!(why.contains("packets"), "{why}");
+
+        // An echoing packet rider whose test is a synthesised capture.
+        let other = tempfile::tempdir().unwrap();
+        pcap_parent(other.path(), "pcap_parent_a");
+        pcap_rider(
+            other.path(),
+            "pcap_ride",
+            &["pcap_parent_a"],
+            json!({"kind": "synth", "family": "fsk", "symbol_rate_baud": 1200,
+                "deviation_hz": 4500, "order": 2, "bits": "pattern:aa", "repeat": 1,
+                "expect": {"link_type": 147}, "within_ms": 2000}),
+        );
+        let why = row_broken(other.path(), "pcap_ride").await.expect("broken");
+        assert!(why.starts_with("test.kind: "), "{why}");
+        assert!(why.contains("pcap cases"), "{why}");
+    }
+
+    /// The case's file is held until the rider has attached: its 200 packets would all
+    /// be lost if they were sent when the parent started, so the rider's first event is
+    /// the file's first packet.
+    #[tokio::test]
+    async fn a_pcap_case_holds_its_packets_until_the_rider_has_attached() {
+        let dir = tempfile::tempdir().unwrap();
+        pcap_parent(dir.path(), "pcap_parent_a");
+        let a = fixture(dir.path(), "many.pcap");
+        let packets: Vec<Vec<u8>> = (1..=200u8).map(|n| vec![n; n as usize]).collect();
+        classic_pcap(&a, 147, &packets);
+        pcap_rider(
+            dir.path(),
+            "pcap_ride",
+            &["pcap_parent_a"],
+            json!({"kind": "pcap", "cases": [
+                {"path": a.display().to_string(), "link_type": 147,
+                 "parent": "pcap_parent_a",
+                 "expect": {"link_type": 147, "length_bytes": 1}, "within_ms": 5000}
+            ]}),
+        );
+        assert_eq!(row_outcome(dir.path(), "pcap_ride").await, Outcome::Ok);
     }
 }

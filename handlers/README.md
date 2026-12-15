@@ -340,6 +340,37 @@ A mode row can have no decoder of its own (`"decoder": null`). Only a handler fi
   (`<id>@<handler>: ok`). With none ready, it prints
   `<id>: skipped: no decoder of its own and no handler ready`.
 
+## A packet rider's test
+
+A row whose decoder is `{"kind": "packets", "parser": <name>}` does not run on its own: it is
+attached to a job that gives packets (`job_attach`). Its `test` is therefore a list of packet
+files, one case each, not a capture:
+
+```json
+"test": {"kind": "pcap", "cases": [
+  {"path": "fixtures/wifi.pcap", "link_type": 127, "parent": "wifi_decode",
+   "expect": {"icao": "ABC123"}, "within_ms": 5000}
+]}
+```
+
+- A case's `path` is a classic pcap, or pcapng of one section and one interface. The checker tells
+  them apart by the first four bytes; anything else fails that case with the reason.
+- `parent` is one of the row's `rides.with`: the mode whose job runs while the rider is attached.
+  A case naming another mode breaks the row at load (`test.cases[<n>].parent`).
+- `link_type` is the number the file's own header must carry. It is checked when `zeta modes
+  check` opens the file, never at row validation, so a missing or wrong fixture only fails or
+  skips the check. A mismatch fails that case, naming both numbers.
+- `path` is relative to `$ZETA_FIXTURES_DIR` (else `./modes`) for an embedded row, and absolute
+  for an operator's. A file that is not there is `skipped`, a failure with `--strict`.
+- Each case runs through the path a live job uses. The checker starts a scratch node and a
+  scratch handler for `parent`, whose program is the node's own `zeta pcap-replay`. That
+  replayer serves the file's packets as the handler's packet output, held until the rider has
+  attached and reads its stream. The checker attaches the row with `job_attach` and compares
+  the rider's event with `expect`.
+- Every case must pass for the row to read `ok`. A failure names the case's file.
+- `expect` and `within_ms` belong to each case. A pcap test on any other decoder kind is refused,
+  and so is a `synth` or `fixture` test on a packets row.
+
 ## What a handler job outputs
 
 - A handler job outputs events, and packets when its entry has `packets`. It never outputs audio or

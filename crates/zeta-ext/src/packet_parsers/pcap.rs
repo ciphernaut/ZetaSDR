@@ -136,6 +136,60 @@ impl PacketParser for PcapParser {
     }
 }
 
+/// A whole classic pcap file as a `pcap` test case reads it: the link-type number its
+/// header carries, and each record's bytes in file order. It takes the stream parser's
+/// magic (either byte order, microsecond or nanosecond), link-type masking and record
+/// cap; a cut header or record is an error, never a short file.
+pub fn read_file(bytes: &[u8]) -> Result<(u16, Vec<Vec<u8>>), StreamError> {
+    if bytes.len() < 4 {
+        return Err(StreamError(
+            "not a pcap stream (shorter than four bytes)".into(),
+        ));
+    }
+    let big = byte_order([bytes[0], bytes[1], bytes[2], bytes[3]])?;
+    if bytes.len() < FILE_HEADER {
+        return Err(StreamError(format!(
+            "a pcap file of {} bytes has no whole header ({FILE_HEADER} are needed)",
+            bytes.len()
+        )));
+    }
+    let snap = read_u32(&bytes[16..], big);
+    // The top four bits of the field carry FCS flags, not the link type.
+    let network = read_u32(&bytes[20..], big) & 0x0fff_ffff;
+    let link = u16::try_from(network)
+        .map_err(|_| StreamError(format!("pcap link type {network} is out of range")))?;
+    let limit = if snap == 0 {
+        MAX_RECORD
+    } else {
+        snap.min(MAX_RECORD)
+    };
+    let mut packets = Vec::new();
+    let mut at = FILE_HEADER;
+    while at < bytes.len() {
+        let rest = &bytes[at..];
+        if rest.len() < RECORD_HEADER {
+            return Err(StreamError(format!(
+                "a pcap record header at byte {at} is cut short"
+            )));
+        }
+        let incl = read_u32(&rest[8..], big);
+        if incl > limit {
+            return Err(StreamError(format!(
+                "pcap record of {incl} bytes exceeds the limit {limit}"
+            )));
+        }
+        let end = at + RECORD_HEADER + incl as usize;
+        if end > bytes.len() {
+            return Err(StreamError(format!(
+                "a pcap record at byte {at} is cut short"
+            )));
+        }
+        packets.push(bytes[at + RECORD_HEADER..end].to_vec());
+        at = end;
+    }
+    Ok((link, packets))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -270,5 +324,34 @@ mod tests {
         r[8..12].copy_from_slice(&300_000u32.to_le_bytes());
         s.extend(r);
         assert!(PcapParser::new(BTreeMap::new()).push(&s).is_err());
+    }
+
+    #[test]
+    fn a_whole_file_reads_its_link_type_and_records() {
+        let mut s = header(0xa1b2_c3d4, false, 262144, 147);
+        s.extend(record(false, &[1, 2, 3]));
+        s.extend(record(false, &[4]));
+        assert_eq!(read_file(&s).unwrap(), (147, vec![vec![1, 2, 3], vec![4]]));
+        // The nanosecond magic and the other byte order read alike.
+        let mut s = header(0xa1b2_3c4d, true, 262144, 202);
+        s.extend(record(true, &[9, 8]));
+        assert_eq!(read_file(&s).unwrap(), (202, vec![vec![9, 8]]));
+        // No records is a whole file with the header's link type.
+        assert_eq!(
+            read_file(&header(0xa1b2_c3d4, false, 0, 251)).unwrap(),
+            (251, vec![])
+        );
+    }
+
+    #[test]
+    fn a_file_that_is_not_pcap_or_is_cut_says_why() {
+        let e = read_file(b"not a pcap at all").unwrap_err();
+        assert!(e.0.contains("not a pcap stream"), "{e}");
+        let mut s = header(0xa1b2_c3d4, false, 262144, 147);
+        s.extend(record(false, &[1, 2, 3]));
+        s.truncate(s.len() - 1);
+        let e = read_file(&s).unwrap_err();
+        assert!(e.0.contains("cut short"), "{e}");
+        assert!(read_file(&header(0xa1b2_c3d4, false, 0, 147)[..20]).is_err());
     }
 }

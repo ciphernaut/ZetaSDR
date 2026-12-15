@@ -62,6 +62,18 @@ async fn main() -> ExitCode {
     if let cli::Command::SoapyWorker(args) = cli.command {
         return soapy_worker::run(args).await;
     }
+    // The replayer a `modes check` pcap case's parent handler runs: no node, no state.
+    if let cli::Command::PcapReplay(args) = cli.command {
+        let args = zeta_ext::packet_riders::replay::Args {
+            file: args.file,
+            packet_port: args.packet_port,
+            release: args.release,
+        };
+        return match zeta_ext::packet_riders::replay::run(args) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => fail(&format!("pcap-replay: {e}")),
+        };
+    }
     node_setup::set_soapy_in_process(cli.soapy_in_process);
     let cli = match transport::dispatch(cli).await {
         Ok(code) => return code,
