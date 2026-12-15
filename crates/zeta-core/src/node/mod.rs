@@ -1063,10 +1063,10 @@ impl Inner {
                 .await?;
             return Ok(());
         }
-        // The source's gate, from before the attached jobs are collected to after they
-        // are relaunched, as a retune holds it: an attach that chose the parent's stream
-        // before the stop waits here, so it can not land on the stream this restarts
-        // away. The source is read before the wait, never with the jobs lock held.
+        // The source's gate, from before the attached jobs are collected to after the
+        // stop, as a retune holds it: an attach that chose the parent's stream before
+        // the stop waits here, so it can not land on the stream this restarts away. The
+        // source is read before the wait, never with the jobs lock held.
         let source = {
             let jobs = self.jobs.lock().unwrap();
             jobs.get(id)
@@ -1089,31 +1089,39 @@ impl Inner {
                 return Err(e);
             }
         };
+        // The gate is let go for the launch, as it was before the restart took it: a
+        // `replace` may stop the job while its relaunch waits on the port.
+        drop(guard);
         let port = (rec.input.is_none() && !rec.leaseless())
             .then(|| self.port(&rec.source))
             .flatten();
-        let (r, after) = self.launch_gated(rec, Some(&guard), None).await;
-        // The restart is over, its launch refused.
-        if r.is_err() {
+        let r = self
+            .launch_task(rec)
+            .await
+            .map_err(|e| NodeError::Other(format!("launch task: {e}")));
+        if !matches!(r, Ok(Ok(()))) {
+            // The restart is over, its launch refused.
             self.end_unlaunched_restart(id);
         }
         // Refused as stopped meanwhile: a watch's last run may have kept its decoders
         // for the run that will not come, and the relaunch's lease may have tuned the
         // port after the last run idled it, with nobody holding it now.
-        let mut idle = false;
-        if let Err(NodeError::Stopped(_)) = &r {
+        if let Ok(Err(NodeError::Stopped(_))) = &r {
             self.drop_kept(id, None).await;
-            idle = port.is_some();
+            if let Some(port) = port {
+                self.leases.idle_if_unheld(port.as_ref()).await;
+            }
         }
-        // Under the gate still: a rider attached to a held rider waits for its relaunch
-        // instead of reading the stream this restart left.
+        // The gate again, from before the held jobs are read to after they are
+        // relaunched: an attach to a held rider (one that chose its stream during the
+        // launch) is collected here, and one that starts now waits. A rider in the list
+        // twice is the older run only; its relaunch skips it.
+        let guard = self.leases.gate_guard(&source).await;
+        let mut held = held;
+        held.extend(self.hold_attached(id));
         self.relaunch_attached(held).await;
         drop(guard);
-        self.after_gate(after).await;
-        if idle && let Some(port) = port {
-            self.leases.idle_if_unheld(port.as_ref()).await;
-        }
-        r?;
+        r??;
         Ok(())
     }
 
