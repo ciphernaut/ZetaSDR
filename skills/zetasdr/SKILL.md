@@ -1358,6 +1358,14 @@ JSON: `{"op":"job_context","job":"<id>"}`
 
 CLI: `zeta job context --job <id>`
 
+A program row's job also carries its program's record under `external`:
+- `external.gain`: `db` (the gain in force), `clipped` (samples over full scale after it) and `level_dbfs` (`null` on silence). A level a row reports from its program is after this gain, never at the antenna.
+- `external.rtl_tcp`: `leased_hz`, `delivered_hz`, the client's `requested_hz` and `requested_center_hz`, and `ignored` for a request the bridge did not follow. The bridge serves one client on a loopback port (`$iq_port`).
+- `external.status`: the mapped fields of the last poll and `at`, the time it answered. A failed poll is noted once and never fails the job.
+- `external.artefacts`: `missing` and `last_missing` for files a line named but the store never took, and `left` when a sweep was cut short and files remain.
+
+A job that stops by itself reads `stopped`, with `ended: "the program finished"` in its context, when its block sets `ends: true`. Its lease is released, and it is neither resumed at a restart nor recovered after a source fault. Report that as the program's own end, not a fault. A non-zero exit is still `failed`.
+
 ### iq_read
 
 Save a selection into the burst store. It writes the whole ring bandwidth over the span as a SigMF pair. It also writes a `capture_list` record (`capture` in the answer), whose band is the selection's. So `capture_classify` and `capture_decode` read the selection from it. It expires under the burst policy (`--bursts-keep-mb`, `--bursts-keep-days`) unless pinned. The file is labelled with the ring's centre, and the selection band must lie inside the ring's band.
@@ -2590,9 +2598,9 @@ The built-in decoder rows with notes (`modes_show` has every row in full; an ope
   Neither dumpvdl2 nor dumphfdl is in Debian or Ubuntu. The OpenWebRX+ apt repository packages dumpvdl2, dumphfdl and libacars2, and both build from source (libacars first).
 - `ism_decode`: ISM remotes and sensors on 315, 433.92, 868.3 and 915 MHz, decoded by rtl_433 (253 of its 290 protocols on by default). One job reads a whole band: start it on a centre with the row's 250 kHz. The decoder demodulates the envelope (OOK) or the discriminator (FSK) across its whole input band. A SAW fob's frequency drift inside the band changes nothing. With `-M level` each event carries its measured frequency, RSSI and SNR, so the drift is reported per press rather than fought.
 
-  Each event is one decoded row of one device: a remote press, a sensor reading, a meter's report. The subject is the device: the model and the id joined, or the model and the channel when the line carries no id. A multichannel remote stays one row as it moves channel. Two sensors of one model on different channels stay apart even when they carry no id. Every remote, doorbell and sensor keeps one row in the Subjects tab, whatever it says on its case.
+  Each event is one decoded row of one device: a remote press, a sensor reading, a meter's report. The subject is the device: the model and the id joined, or the model and the channel when the line carries no id. A multichannel remote stays one row as it moves channel. Two sensors of one model on different channels stay apart even when they carry no id. Every remote, doorbell and sensor keeps one row in the Subjects tab, whatever it says on its case. A decoder such as TPMS gives `id` as a hex string, so the field takes a string or an integer.
 
-  The row's input carries an AGC holding the level at -6 dBFS. A fob at the edge of the radio's reach is scaled up to where the demodulator sees it; the quantisation noise is not. With no gain a weak remote spans a few counts of cs16 and decodes nothing.
+  The row's input carries an AGC holding the level at -6 dBFS. A fob at the edge of the radio's reach is scaled up to where the demodulator sees it; the quantisation noise is not. `rssi` and `snr` are measured after this gain, so they describe the level the demodulator saw, not the antenna. On a real radio the AGC raises the noise between presses to about -6 dBFS. Its silence freeze engages only on an input of exact zeros. With no gain a weak remote spans a few counts of cs16 and decodes nothing.
 
   Identify proves the row on any two events of its protocol in one trial, whatever devices they come from. A fixed-code remote's only proof is its own repetition; rtl_433's own sync and timing checks have passed twice.
 - `lorawan_decode`: LoRaWAN, decoded by OnAir's receiver through the onair-rx handler. The row has no decoder of its own, so only a handler runs it. One job reads every channel of one regional plan that lies inside its band. Start it with a band of 2 MHz on the plan's channels; the handler takes 2 MHz of IQ. The handler exits at start when no regional plan has a channel inside the band. The plan used is the one with the most channels inside.
