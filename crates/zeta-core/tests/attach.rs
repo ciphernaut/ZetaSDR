@@ -2612,7 +2612,9 @@ async fn an_attach_that_overlaps_a_retune_runs_on_the_parents_new_stream() {
     let before = event(&node, &first, "echo", 5000)
         .await
         .expect("an echo event");
-    node.apply(Op::JobStop { job: first.clone() }).await.unwrap();
+    node.apply(Op::JobStop { job: first.clone() })
+        .await
+        .unwrap();
     assert_eq!(
         wait_not_running(&node, &first, 3000).await,
         JobState::Stopped
@@ -2647,20 +2649,28 @@ async fn an_attach_that_overlaps_a_retune_runs_on_the_parents_new_stream() {
         "the parent retuned"
     );
     assert_eq!(record(&node, &rider).state, JobState::Running, "{rider:?}");
-    common::until("the rider on the parent's new stream", Duration::from_secs(5), || {
-        node.job_packet_stream(&parent)
-            .is_ok_and(|s| reads(&node, &rider) == s)
-    })
+    common::until(
+        "the rider on the parent's new stream",
+        Duration::from_secs(5),
+        || {
+            node.job_packet_stream(&parent)
+                .is_ok_and(|s| reads(&node, &rider) == s)
+        },
+    )
     .await;
     // A logged event of the rider's, at the new centre, from a packet of the new run:
     // the first run's packet is 4 bytes and the next one's is 5.
-    common::until("the rider's events at the new centre", Duration::from_secs(5), || {
-        logged_events(dir.path(), &rider).iter().any(|l| {
-            l["center_hz"] == 1_093_000_000
-                && l["event"]["protocol"] == "echo"
-                && l["event"]["length_bytes"] != before["length_bytes"]
-        })
-    })
+    common::until(
+        "the rider's events at the new centre",
+        Duration::from_secs(5),
+        || {
+            logged_events(dir.path(), &rider).iter().any(|l| {
+                l["center_hz"] == 1_093_000_000
+                    && l["event"]["protocol"] == "echo"
+                    && l["event"]["length_bytes"] != before["length_bytes"]
+            })
+        },
+    )
     .await;
 }
 

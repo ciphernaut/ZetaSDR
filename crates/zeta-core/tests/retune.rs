@@ -1777,9 +1777,11 @@ async fn a_packet_rider_of_an_iq_rider_follows_its_parents_retune() {
         r => panic!("wfm_demod start: {r:?}"),
     };
     let iq = attach_row(&node, h::IQ_PACKET_ROW, &parent).await;
-    common::until("the iq rider's packet stream", Duration::from_secs(10), || {
-        record(&node, &iq).state == JobState::Running && node.job_packet_stream(&iq).is_ok()
-    })
+    common::until(
+        "the iq rider's packet stream",
+        Duration::from_secs(10),
+        || record(&node, &iq).state == JobState::Running && node.job_packet_stream(&iq).is_ok(),
+    )
     .await;
     let rider = attach_row(&node, h::ECHO_IQ_ROW, &iq).await;
     let first_iq_stream = node.job_packet_stream(&iq).unwrap();
