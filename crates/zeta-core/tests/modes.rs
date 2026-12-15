@@ -22,7 +22,7 @@ fn stages() -> StageRegistry {
     r
 }
 
-const EMBEDDED: [&str; 37] = [
+const EMBEDDED: [&str; 38] = [
     "acars_decode",
     "adsb_decode",
     "ais_decode",
@@ -38,6 +38,7 @@ const EMBEDDED: [&str; 37] = [
     "fm_demod",
     "gsmr_decode",
     "hfdl_decode",
+    "ism_decode",
     "lorawan_decode",
     "lte_decode",
     "m17_decode",
@@ -969,7 +970,7 @@ fn rows_with_several_ranges_are_tried_in_each_and_not_between() {
 }
 
 #[test]
-fn only_the_pager_digital_voice_and_dsc_rows_are_restricted() {
+fn the_restricted_rows_are_the_pagers_digital_voice_dsc_and_ism_remotes() {
     let reg = ModeRegistry::load(&stages(), None);
     let restricted: Vec<&str> = reg
         .all()
@@ -983,6 +984,7 @@ fn only_the_pager_digital_voice_and_dsc_rows_are_restricted() {
             "dmr_decode",
             "dsc_decode",
             "flex_decode",
+            "ism_decode",
             "p25_decode",
             "pocsag_decode"
         ]
@@ -1082,6 +1084,8 @@ async fn modes_list_and_show_carry_content() {
             true => serde_json::json!("network_traffic"),
             // DVB-T's row says it carries broadcast television.
             false if m["id"] == "dvbt_decode" => serde_json::json!("broadcast"),
+            // ISM remotes name their traffic: rtl_433's rows are one device's.
+            false if m["id"] == "ism_decode" => serde_json::json!("network_traffic"),
             false => serde_json::Value::Null,
         };
         assert_eq!(m["content"], want, "{}", m["id"]);
@@ -2002,7 +2006,7 @@ fn a_joined_field_path_round_trips_and_checks_its_pointers() {
     let p: FieldPath =
         serde_json::from_value(serde_json::json!({"join": ["/model", "/id"], "sep": ":"})).unwrap();
     p.check("key").unwrap();
-    assert_eq!(p.pointers(), ["/model".to_string(), "/id".to_string()]);
+    assert_eq!(p.pointers(), ["/model", "/id"]);
     assert_eq!(
         serde_json::to_value(&p).unwrap(),
         serde_json::json!({"join": ["/model", "/id"], "sep": ":"})
@@ -2023,6 +2027,30 @@ fn a_joined_field_path_round_trips_and_checks_its_pointers() {
             "decoder.output.fields.key",
             "a JSON pointer starts with \"/\""
         )
+    );
+    // A part is one pointer or a list of them, tried in order: the ism_decode device key
+    // is the model and the id, else the model and the channel.
+    let nested: FieldPath = serde_json::from_value(serde_json::json!({
+        "join": ["/model", ["/id", "/channel"]],
+        "sep": " "
+    }))
+    .unwrap();
+    nested.check("key").unwrap();
+    assert_eq!(nested.pointers(), ["/model", "/id", "/channel"]);
+    assert_eq!(
+        serde_json::to_value(&nested).unwrap(),
+        serde_json::json!({"join": ["/model", ["/id", "/channel"]], "sep": " "})
+    );
+    // An empty list among the parts is an empty list, as one at the top is.
+    let empty_part: FieldPath = serde_json::from_value(serde_json::json!({
+        "join": ["/model", []],
+        "sep": " "
+    }))
+    .unwrap();
+    let e = empty_part.check("key").unwrap_err();
+    assert_eq!(
+        (e.field.as_str(), e.error.as_str()),
+        ("decoder.output.fields.key", "an empty list")
     );
 }
 
@@ -6263,4 +6291,163 @@ async fn modes_show_says_per_handler_whether_it_takes_a_sideband() {
         .find(|h| h.id == hf::SB_OWN)
         .expect("the own handler listed");
     assert_eq!(own.sideband, Some(Sideband::Usb));
+}
+
+/// The `device` values (`ism_decode`'s subject key) of the row's first two events, as the
+/// sorted distinct set: one value per subject. The row runs hermetically, rtl_433 replaced
+/// by zeta-ext's `fake_lines`, which writes `lines`, the recorded lines of two events.
+async fn ism_devices(lines: &str) -> Vec<String> {
+    use std::time::Duration;
+    use zeta_core::ops::OpResult;
+    use zeta_core::port::Port;
+    use zeta_core::stream::Payload;
+    use zeta_core::types::{SourceId, StreamKind};
+    use zeta_source_file::{FileOpts, FileSource, fixtures};
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut row: serde_json::Value =
+        serde_json::from_str(include_str!("../../../modes/ism_decode.json")).unwrap();
+    row["decoder"]["programs"] = serde_json::json!([Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../zeta-ext/tests/fake_lines")
+        .display()
+        .to_string()]);
+    let modes = dir.path().join("modes");
+    std::fs::create_dir_all(&modes).unwrap();
+    std::fs::write(modes.join("ism_decode.json"), row.to_string()).unwrap();
+
+    // The tone fixture relabelled at the row's first centre, so the job's centre is one
+    // the row covers (`write_tone` keeps an existing meta).
+    std::fs::write(
+        dir.path().join("tone.sigmf-meta"),
+        r#"{"global":{"core:datatype":"cf32_le","core:sample_rate":48000,"core:version":"1.0.0"},
+"captures":[{"core:sample_start":0,"core:frequency":433920000}],"annotations":[]}"#,
+    )
+    .unwrap();
+    let meta = fixtures::write_tone(dir.path());
+    let src = std::sync::Arc::new(
+        FileSource::open(
+            SourceId("file0".into()),
+            &meta,
+            FileOpts {
+                realtime: false,
+                block_samples: 4800,
+                repeat: true,
+                tune_range: None,
+            },
+        )
+        .unwrap(),
+    );
+    let port: std::sync::Arc<dyn Port> = src.clone();
+    let handle = zeta_ext::ModesHandle::default();
+    let mut stages = StageRegistry::new();
+    zeta_dsp::register_all(&mut stages);
+    stages.register(std::sync::Arc::new(
+        zeta_ext::ExternalDecodeStage::deferred(handle.clone()).with_env([
+            ("FAKE_LINES", lines),
+            ("FAKE_AFTER_BYTES", "0"),
+            ("FAKE_REPEAT_BYTES", "4800"),
+        ]),
+    ));
+    let cfg = NodeConfig {
+        source_positions: Default::default(),
+        sets_dir: None,
+        burst_policy: Default::default(),
+        bursts_dir: None,
+        state_dir: dir.path().join("state"),
+        ring_seconds: 1.0,
+        ring_budget_bytes: 64 << 20,
+        scan_dwell_ms: 20,
+        backends: vec![Backend::Cpu],
+        resume: true,
+        owns_state_dir: true,
+        bank_factory: None,
+        modes_dir: Some(modes),
+        handlers_dir: None,
+    };
+    let node = Node::open_with_handle(cfg, stages, vec![port], handle)
+        .await
+        .unwrap();
+    src.start();
+
+    // The row's first centre (433.92 MHz), a band the 48 kHz tone source can serve.
+    let op: Op = serde_json::from_value(serde_json::json!({
+        "op": "job_start", "kind": "ism_decode", "source": "file0",
+        "center_hz": 433_920_000, "bandwidth_hz": 48_000,
+        "deviation_hz": null, "sideband": null, "elastic": false, "replace": [],
+        "options": {},
+    }))
+    .expect("a job_start op");
+    let job = match node.apply(op).await {
+        Ok(OpResult::Job(job)) => job,
+        other => panic!("expected a job, got {other:?}"),
+    };
+
+    // The two events, each with its own `device`: the subjects.
+    let mut rx = None;
+    let mut devices = Vec::new();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    while devices.len() < 2 {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "no second event from job {job:?}; got {devices:?}"
+        );
+        if rx.is_none()
+            && let Some(s) =
+                node.bus().list().into_iter().find(|s| {
+                    s.kind == StreamKind::Event && s.provenance.job.as_ref() == Some(&job)
+                })
+        {
+            rx = node.bus().subscribe(&s.id);
+        }
+        if let Some(rx) = &mut rx {
+            while let Ok(f) = rx.try_recv() {
+                if let Payload::Event(v) = f.payload
+                    && let Some(d) = v["device"].as_str()
+                {
+                    devices.push(d.to_string());
+                }
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    devices.sort();
+    devices.dedup();
+    devices
+}
+
+/// Plan 56, task 26: the `ism_decode` row's subject key, a field joined from the device's
+/// model and its id or channel (task 23's path). Two recorded-form lines of one model on
+/// channels A and B with no id give two subjects: each line's model and channel join into
+/// its own `device`, the row's subject key. A key of the model alone would give one subject
+/// for both.
+#[tokio::test]
+async fn ism_decode_keys_two_channels_of_one_model_as_two_subjects() {
+    let devices = ism_devices(
+        "{\"model\":\"Acurite-Tower\",\"channel\":\"A\"}\n\
+         {\"model\":\"Acurite-Tower\",\"channel\":\"B\"}",
+    )
+    .await;
+    assert_eq!(
+        devices,
+        vec!["Acurite-Tower A".to_string(), "Acurite-Tower B".to_string()],
+        "{devices:?}"
+    );
+}
+
+/// Plan 56, task 26, review: rtl_433's Proove/Nexa/KlikAanKlikUit decoder gives the
+/// transmitter's fixed `id` and a per-command `channel`, so one multichannel remote's two
+/// presses differ only by channel. They are one device, one subject: the key is the model
+/// and the id when the line has an id.
+#[tokio::test]
+async fn ism_decode_keys_two_channels_of_one_remote_as_one_subject() {
+    let devices = ism_devices(
+        "{\"model\":\"Proove-Security\",\"id\":42,\"channel\":1}\n\
+         {\"model\":\"Proove-Security\",\"id\":42,\"channel\":2}",
+    )
+    .await;
+    assert_eq!(
+        devices,
+        vec!["Proove-Security 42".to_string()],
+        "{devices:?}"
+    );
 }

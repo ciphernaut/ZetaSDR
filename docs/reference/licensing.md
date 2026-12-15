@@ -49,6 +49,7 @@ These decoders are GPL programs:
 - the rs1729 sonde decoders (`rs41mod`, `dfm09mod`, `m20mod`);
 - `dumphfdl`, `dumpvdl2` and `multimon-ng`;
 - Dire Wolf (`direwolf`), AIS-catcher and acarsdec (the f00b4r0 fork);
+- rtl_433 (the ISM remotes and sensors row's own decoder);
 - the operator-built `zeta-mbe` (linking mbelib-neo) and `dvbt-rx` (wrapping SDRangel's DVB
   receiver).
 

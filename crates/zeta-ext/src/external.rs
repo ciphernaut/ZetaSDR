@@ -1747,9 +1747,10 @@ fn write_private_file(path: &Path, body: &str) -> io::Result<()> {
 
 /// The event's fields read out of a parsed `line`: for each key of `map` the first pointer
 /// that resolves to a non-null value, cloned (a string stripped of the path's `trim`
-/// characters at both ends); the joined form's pointers read as text and joined with
-/// `sep` (a missing or null part left out), and with every part missing the field is
-/// `null`, so the event has no subject; a key with none is absent.
+/// characters at both ends); the joined form's parts read as text and joined with `sep`
+/// (a part is its own pointers' first non-null value, and a missing or null part is left
+/// out), and with every part missing the field is `null`, so the event has no subject; a
+/// key with none is absent.
 pub fn apply_fields(map: &BTreeMap<String, FieldPath>, line: &Value) -> Value {
     let mut out = serde_json::Map::new();
     for (key, path) in map {
@@ -1758,8 +1759,12 @@ pub fn apply_fields(map: &BTreeMap<String, FieldPath>, line: &Value) -> Value {
                 let parts: Vec<String> = j
                     .join
                     .iter()
-                    .filter_map(|p| line.pointer(p))
-                    .filter(|v| !v.is_null())
+                    .filter_map(|part| {
+                        part.pointers()
+                            .iter()
+                            .filter_map(|p| line.pointer(p))
+                            .find(|v| !v.is_null())
+                    })
                     .map(joined_part)
                     .collect();
                 if parts.is_empty() {

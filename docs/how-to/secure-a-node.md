@@ -113,6 +113,16 @@ configure:
 | Another node | Its source used as one of yours | `--source-node` |
 | A KiwiSDR | Its receiver used as a source | `--source-kiwi` |
 
+## A program the node serves IQ to
+
+A row whose program reads its IQ through the rtl_tcp bridge (`$iq_port`) is served its band's
+`cu8` IQ on a loopback TCP port. The first local client to connect holds it, and the listener
+closes with the run.
+
+> [!WARNING]
+> Any account on the node's host can read the band from that port. With one account, the node's
+> own, that is the program the row runs. On a shared host, do not run such a row.
+
 ## Troubleshooting
 
 | Symptom | Cause | Fix |

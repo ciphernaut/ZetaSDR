@@ -1,6 +1,8 @@
 # ISM remotes and sensors, decoded live (draft)
 
-Design spec draft, 2026-11-04, written while the operator was away; nothing here is built. The
+Design spec draft, 2026-11-04, written while the operator was away. **Superseded by
+`docs/superpowers/specs/2026-12-07-intercept-coverage-design.md` (plan 56's Task 26, the
+`ism_decode` row)**; kept as the design history. The
 operator's ask (2026-11-04): "the main thing is to be able to decode future signals like this, with
 their frequency shift quirk as it happens", after the first on-air test of plan 19.2 on their 433 MHz
 remote. Questions for the operator are in section 7.

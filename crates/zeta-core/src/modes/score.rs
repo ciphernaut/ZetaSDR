@@ -735,7 +735,7 @@ mod tests {
         // p25 (two_way, by id) at 0.4 with priority -1; wefax then joins the amateur_voice group at 0.4. Then at 0 rs41 (priority 1),
         // then tv (dvbt, outside its range), aviation (acars, adsb, hfdl, vdl2), maritime (ais, dsc),
         // two_way (tetra), cellular_rail (gsmr, lte),
-        // pagers (flex, pocsag), iot (ble, lorawan, thread, wifi, wisun, zigbee, zwave),
+        // pagers (flex, pocsag), iot (ble, ism, lorawan, thread, wifi, wisun, zigbee, zwave),
         // weather_science (dfm, m20), amateur_digital, then the sstv rows (amateur_voice, their fixed centres not matching).
         assert_eq!(
             order,
@@ -762,6 +762,7 @@ mod tests {
                 "flex_decode",
                 "pocsag_decode",
                 "ble_decode",
+                "ism_decode",
                 "lorawan_decode",
                 "thread_decode",
                 "wifi_decode",

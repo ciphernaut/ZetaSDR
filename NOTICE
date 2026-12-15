@@ -76,6 +76,10 @@ External programs
   multimon-ng
              FLEX and POCSAG pagers. https://github.com/EliasOenal/multimon-ng
              Licence: GPL-2.0-or-later (the headers of its sources).
+  rtl_433    ISM remote controls and sensors, the mode row's own
+             decoder. https://github.com/merbanan/rtl_433
+             Licence: GPL-2.0-or-later (its licence file and source
+             headers).
   AIS-catcher
              AIS, through handlers/ais_catcher.json beside the built-in
              decoder. https://github.com/jvde-github/AIS-catcher
