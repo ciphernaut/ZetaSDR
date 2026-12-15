@@ -70,7 +70,8 @@ artefacts.
 - A stopped Meteor job leaves no pictures. A stop gives the program 2 s; a pass needs longer. A
   short Meteor run, and most APT runs, finish in time. Use `timeout_s` to end a pass.
 - A job that ends early, before its timeout, was asked to finish or lost its input.
-  `zeta job context` shows `ran_ms`, how long SatDump ran; it did not see the whole pass.
+  SatDump writes `ran_ms` only when it ends by itself with its input still open; `zeta job context`
+  then shows how long it ran.
 - The node takes its files only when SatDump exits with status 0 (`artefacts.when: exit`).
 - SatDump's automatic product processing is off: its composites need a TLE, and 1.2.2 crashes
   at exit without one. The stored pictures are the channels.
