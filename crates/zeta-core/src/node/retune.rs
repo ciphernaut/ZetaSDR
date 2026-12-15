@@ -1285,7 +1285,7 @@ impl Inner {
             if let Some(mut ended) = ended {
                 let _ = ended.changed().await;
             }
-            let rec = {
+            let (input_stopped, rec) = {
                 let mut jobs = self.jobs.lock().unwrap();
                 let Some(e) = jobs.get_mut(&id).filter(|e| e.run == run) else {
                     continue;
@@ -1298,11 +1298,25 @@ impl Inner {
                 let mut rec = e.record.clone();
                 // The record's copy of its input's band follows a retune of the input
                 // (the launch persists it).
-                if let Some(input) = rec.input.as_ref().and_then(|i| jobs.get(i)) {
+                let input = rec.input.as_ref().and_then(|i| jobs.get(i));
+                if let Some(input) = input {
                     rec.tuning = input.record.tuning;
                 }
-                rec
+                // An input the operator stopped during this walk (a held rider stopped
+                // before its turn): the rider stops with it, as it does when its input
+                // stops on its own.
+                let stopped = input.is_some_and(|e| e.record.state == JobState::Stopped);
+                (stopped, rec)
             };
+            if input_stopped {
+                let mut jobs = self.jobs.lock().unwrap();
+                if let Some(entry) = jobs.get_mut(&id).filter(|e| e.run == run) {
+                    entry.relaunch = false;
+                }
+                drop(jobs);
+                self.finish(&id, run, JobState::Stopped);
+                continue;
+            }
             let tuning = rec.tuning;
             if let Err(e) = self.launch(rec).await {
                 // A launch refused because another relaunch took the id leaves that

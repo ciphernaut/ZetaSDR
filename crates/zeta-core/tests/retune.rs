@@ -1868,3 +1868,52 @@ async fn an_attach_to_a_held_rider_runs_on_the_stream_it_comes_back_on() {
     )
     .await;
 }
+
+/// A rider stopped while the move walks its attached jobs: its held packet rider stops
+/// with it, as a rider does when its input stops, never `failed` as `input job ... not
+/// running`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_rider_stopped_during_the_relaunch_walk_stops_its_packet_rider() {
+    let dir = tempfile::tempdir().unwrap();
+    let (node, _radio, _) = group_node(dir.path(), true).await;
+    let node = Arc::new(node);
+    let parent = match node
+        .apply(h::start_kind_op(
+            JobKind::WfmDemod,
+            HERE.center_hz.0,
+            HERE.bandwidth_hz.0,
+            None,
+            &[],
+        ))
+        .await
+    {
+        Ok(OpResult::Job(id)) => id,
+        r => panic!("wfm_demod start: {r:?}"),
+    };
+    let iq = attach_row(&node, h::IQ_PACKET_ROW, &parent).await;
+    common::until(
+        "the iq rider's packet stream",
+        Duration::from_secs(10),
+        || record(&node, &iq).state == JobState::Running && node.job_packet_stream(&iq).is_ok(),
+    )
+    .await;
+    let rider = attach_row(&node, h::ECHO_IQ_ROW, &iq).await;
+    assert!(event(&node, &rider, "echo", 5000).await.is_some());
+
+    // The IQ rider's relaunch is paused before its run is recorded: the operator stops
+    // it there, so the packet rider's turn finds its input stopped.
+    let (reached, resume) = zeta_core::test_fixtures::pause_at_on("attach_launch", &node);
+    let (n, p) = (node.clone(), parent.clone());
+    let moved = tokio::spawn(async move { retune_to(&n, &p, THERE, &[]).await });
+    reached.await.unwrap();
+    node.apply(Op::JobStop { job: iq.clone() }).await.unwrap();
+    resume.send(()).unwrap();
+    assert_eq!(moved.await.unwrap(), Ok(OpResult::Job(parent.clone())));
+    assert_eq!(record(&node, &iq).state, JobState::Stopped);
+    common::until(
+        "the packet rider stopped with it",
+        Duration::from_secs(10),
+        || record(&node, &rider).state == JobState::Stopped,
+    )
+    .await;
+}
