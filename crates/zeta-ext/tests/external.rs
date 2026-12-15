@@ -1041,9 +1041,7 @@ async fn rtl_tcp_a_replay_ending_ends_the_job_cleanly() {
     let stage = ExternalDecodeStage::new(Arc::new(reg));
     let mut r = start(stage, "fake_rtl_replay");
     send_ramp(&r.tx, 3, 480, 48_000);
-    next_event(&mut r.rx_out, 10)
-        .await
-        .expect("the port line");
+    next_event(&mut r.rx_out, 10).await.expect("the port line");
     next_event(&mut r.rx_out, 10)
         .await
         .expect("the greeting line");
@@ -6439,10 +6437,7 @@ mod finish {
     /// context says so.
     #[tokio::test]
     async fn a_program_asked_to_finish_is_killed_at_its_short_grace() {
-        let rows = [finish_row(
-            json!({"signal": "int", "grace_ms": 2000}),
-            7000,
-        )];
+        let rows = [finish_row(json!({"signal": "int", "grace_ms": 2000}), 7000)];
         let dir = tempfile::tempdir().unwrap();
         let store = arf_store(dir.path());
         let stage = ExternalDecodeStage::new(Arc::new(registry(&rows)))
@@ -6625,10 +6620,7 @@ mod finish {
     /// gone by its grace, not by the reaping a second later.
     #[tokio::test]
     async fn a_program_finishing_just_past_its_grace_is_killed_at_it() {
-        let rows = [finish_row(
-            json!({"signal": "int", "grace_ms": 2000}),
-            2600,
-        )];
+        let rows = [finish_row(json!({"signal": "int", "grace_ms": 2000}), 2600)];
         let dir = tempfile::tempdir().unwrap();
         let store = arf_store(dir.path());
         let stage = ExternalDecodeStage::new(Arc::new(registry(&rows)))
@@ -6740,10 +6732,7 @@ mod finish {
     /// frames behind the blocked write — is the input's loss, counted with the rest.
     #[tokio::test]
     async fn an_input_ending_behind_a_blocked_write_still_sends_its_ask() {
-        let rows = [finish_row(
-            json!({"signal": "int", "grace_ms": 20000}),
-            300,
-        )];
+        let rows = [finish_row(json!({"signal": "int", "grace_ms": 20000}), 300)];
         let dir = tempfile::tempdir().unwrap();
         let store = arf_store(dir.path());
         let stage = ExternalDecodeStage::new(Arc::new(registry(&rows)))
@@ -7074,10 +7063,7 @@ mod finish {
     /// grace beside the first. What it leaves unfinished is not taken.
     #[tokio::test]
     async fn a_stopped_run_past_its_asks_deadline_is_killed_at_once() {
-        let rows = [finish_row(
-            json!({"signal": "int", "grace_ms": 2000}),
-            2500,
-        )];
+        let rows = [finish_row(json!({"signal": "int", "grace_ms": 2000}), 2500)];
         let dir = tempfile::tempdir().unwrap();
         let store = arf_store(dir.path());
         let stage = ExternalDecodeStage::new(Arc::new(registry(&rows)))
@@ -8244,7 +8230,10 @@ while not stop.is_set():
         // The input ends: the row's `finish` ask reaches the stub, which exits 0.
         drop(r.tx);
         let out = result_within(r.handle, 15).await;
-        assert!(matches!(out, Ok(())), "the run did not end cleanly: {out:?}");
+        assert!(
+            matches!(out, Ok(())),
+            "the run did not end cleanly: {out:?}"
+        );
         let cx = r.context.lock().unwrap()["external"]["status"].clone();
         assert_eq!(cx["lock"], false, "{cx}");
         assert!(cx.get("failed").is_none(), "a failed poll: {cx}");

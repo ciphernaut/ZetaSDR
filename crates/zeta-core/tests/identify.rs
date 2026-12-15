@@ -1604,7 +1604,12 @@ async fn a_row_that_proves_nothing_in_a_trial_is_no_candidate() {
     // The row is ready (a proof-none program row parses), but no trial proves it.
     let registry = node.modes();
     let apt = registry.get("apt_trial").expect("apt_trial listed");
-    assert_eq!(apt.state, zeta_core::modes::ModeState::Ready, "{:?}", apt.reason);
+    assert_eq!(
+        apt.state,
+        zeta_core::modes::ModeState::Ready,
+        "{:?}",
+        apt.reason
+    );
     let (id, events) = identify(&node, APRS_HZ).await;
     let events = ended(&node, &id, events, Duration::from_secs(60)).await;
     assert!(

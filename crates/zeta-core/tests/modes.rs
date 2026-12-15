@@ -6534,7 +6534,10 @@ async fn ism_decode_keys_two_models_of_one_id_as_two_subjects() {
     .await;
     assert_eq!(
         devices,
-        vec!["Acurite-Tower 42".to_string(), "Bresser-Thermo 42".to_string()],
+        vec![
+            "Acurite-Tower 42".to_string(),
+            "Bresser-Thermo 42".to_string()
+        ],
         "{devices:?}"
     );
 }
