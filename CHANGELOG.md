@@ -40,8 +40,9 @@
   the state directory's `serve.lock`, and only after reading a whole `index.json`.
   Before, a one-shot that opened the store before `zeta serve` started could unlink a
   picture the live index named, a malformed index read as empty could delete one, and
-  a name outside a ULID's range could be swept. A mutating one-shot now holds the lock
-  while its stores open.
+  a name outside a ULID's range could be swept. A mutating one-shot takes no lock and
+  sweeps nothing; the lock is created with its pid already written, and a guard removes
+  it only while it still holds that guard's pid.
 - An artefact line's `file` can be the full path of the file the program wrote, inside the
   run's output directory. The node reads it as the name under that directory, so the line is
   held and joined to the stored file. A path outside the directory, or one with a `..` part, is

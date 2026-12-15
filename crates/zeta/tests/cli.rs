@@ -1185,6 +1185,54 @@ fn mutating_one_shot_refused_while_serve_lock_held() {
     zeta(dir.path(), &start).assert().success();
 }
 
+/// A mutating one-shot with no serve running leaves a stale `serve.lock` as it found
+/// it: one-shots take no lock, so one can never remove a lock a `serve` that starts
+/// while it runs has taken.
+#[test]
+fn a_mutating_one_shot_leaves_a_stale_lock_as_it_found_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("state");
+    std::fs::create_dir_all(&state).unwrap();
+    std::fs::write(state.join("serve.lock"), "4194305").unwrap();
+    let band = [
+        "--source",
+        "tone",
+        "--center-hz",
+        "100000000",
+        "--bandwidth-hz",
+        "48000",
+    ];
+    let start: Vec<&str> = ["job", "start", "--kind", "passthrough"]
+        .into_iter()
+        .chain(band)
+        .collect();
+    zeta(dir.path(), &start).assert().success();
+    assert_eq!(
+        std::fs::read_to_string(state.join("serve.lock")).unwrap(),
+        "4194305",
+        "a one-shot removed a lock it never took"
+    );
+}
+
+/// A completed one-shot leaves the state dir free: `serve` starts on it afterwards
+/// and answers from it.
+#[test]
+fn serve_starts_after_a_completed_one_shot() {
+    let dir = tempfile::tempdir().unwrap();
+    zeta(
+        dir.path(),
+        &[
+            "station", "set", "--lat", "-27.38", "--lon", "153.12", "--alt-m", "4",
+        ],
+    )
+    .assert()
+    .success();
+    let node = common::ServeProc::start(dir.path(), NODE_SECRET);
+    let mut out = common::zeta_remote(&node.url, NODE_SECRET, &["job", "list"]);
+    let v = json(&out.assert().success().get_output().stdout);
+    assert!(v["value"].is_array(), "{v}");
+}
+
 /// A read-only one-shot beside a running serve lists serve's live packet capture as being
 /// written and leaves its index and its file as they were, though the file has grown past
 /// the index's (throttled) size.

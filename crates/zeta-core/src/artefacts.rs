@@ -154,8 +154,9 @@ fn read_index(dir: &Path) -> (Vec<ArtefactRecord>, bool) {
 }
 
 /// Whether this process owns the state directory: `serve.lock` names its pid, as
-/// `zeta serve` writes it and a mutating one-shot holds it while its stores open.
-/// Only that process may remove a file no record names (see [`ArtefactStore::open`]).
+/// only `zeta serve` writes it, for the whole of its life. Only that process may
+/// remove a file no record names (see [`ArtefactStore::open`]); a one-shot takes
+/// no lock and sweeps nothing.
 fn holds_lock(state_dir: &Path) -> bool {
     std::fs::read_to_string(state_dir.join("serve.lock"))
         .ok()
@@ -176,9 +177,9 @@ impl ArtefactStore {
     /// Open (making it if missing) `state_dir/artefacts`, reading `index.json`. A
     /// record whose file is gone is dropped. A store file no record names (a crash
     /// between the move in and the index write) is removed — but only by the
-    /// process that holds the state directory's `serve.lock`, and only after the
-    /// index was read whole, so a stale snapshot or a malformed index cannot
-    /// delete a live file. Nothing is expired here.
+    /// process that holds the state directory's `serve.lock` for its life, and only
+    /// after the index was read whole, so a one-shot's snapshot or a malformed index
+    /// cannot delete a live file. Nothing is expired here.
     pub fn open(state_dir: &Path, policy: BurstPolicy) -> std::io::Result<Arc<Self>> {
         let dir = state_dir.join(ARTEFACTS_DIR);
         std::fs::create_dir_all(&dir)?;
@@ -719,8 +720,8 @@ mod tests {
     }
 
     /// Take the state directory's ownership for this process, as `zeta serve` does
-    /// and a mutating one-shot holds while its stores open: the store removes what
-    /// no record names only for the process `serve.lock` names.
+    /// for its whole life: the store removes what no record names only for the
+    /// process `serve.lock` names.
     fn own(state: &Path) {
         std::fs::write(state.join("serve.lock"), std::process::id().to_string()).unwrap();
     }
