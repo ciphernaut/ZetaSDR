@@ -6269,13 +6269,14 @@ async fn modes_show_says_per_handler_whether_it_takes_a_sideband() {
     assert_eq!(own.sideband, Some(Sideband::Usb));
 }
 
-/// Plan 56, task 26: the `ism_decode` row's subject key, a field joined from the model
-/// and the id (task 23's path). Two recorded-form lines of different models with one id
-/// give two subjects: the row runs hermetically, rtl_433 replaced by zeta-ext's
-/// `fake_lines`, which writes the two recorded lines, and each line's model and id join
-/// into its own `device`, the row's subject key.
+/// Plan 56, task 26: the `ism_decode` row's subject key, a field joined from the model,
+/// the id and the channel (task 23's path). Two recorded-form lines of one model on
+/// channels A and B with no id give two subjects: the row runs hermetically, rtl_433
+/// replaced by zeta-ext's `fake_lines`, which writes the two recorded lines, and each
+/// line's model and channel join into its own `device`, the row's subject key. A key of
+/// the model alone would give one subject for both.
 #[tokio::test]
-async fn ism_decode_keys_two_models_of_one_id_as_two_subjects() {
+async fn ism_decode_keys_two_channels_of_one_model_as_two_subjects() {
     use std::time::Duration;
     use zeta_core::ops::OpResult;
     use zeta_core::port::Port;
@@ -6324,8 +6325,8 @@ async fn ism_decode_keys_two_models_of_one_id_as_two_subjects() {
         zeta_ext::ExternalDecodeStage::deferred(handle.clone()).with_env([
             (
                 "FAKE_LINES",
-                "{\"model\":\"Generic-Remote\",\"id\":100,\"cmd\":19}\n\
-                 {\"model\":\"Acurite-Tower\",\"id\":100,\"channel\":\"A\"}",
+                "{\"model\":\"Acurite-Tower\",\"channel\":\"A\"}\n\
+                 {\"model\":\"Acurite-Tower\",\"channel\":\"B\"}",
             ),
             ("FAKE_AFTER_BYTES", "0"),
             ("FAKE_REPEAT_BYTES", "4800"),
@@ -6399,8 +6400,8 @@ async fn ism_decode_keys_two_models_of_one_id_as_two_subjects() {
     assert_eq!(
         set,
         vec![
-            "Acurite-Tower 100".to_string(),
-            "Generic-Remote 100".to_string()
+            "Acurite-Tower A".to_string(),
+            "Acurite-Tower B".to_string()
         ],
         "{set:?}"
     );
