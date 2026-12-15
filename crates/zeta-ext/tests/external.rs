@@ -976,8 +976,7 @@ async fn rtl_tcp_serves_the_bands_iq_and_ignores_the_clients_commands() {
             "--rate",
             "2500000",
             "--second",
-            "--read",
-            "7200",
+            "--read-to-eof",
             "--peek",
             "4800",
         ],
@@ -998,6 +997,9 @@ async fn rtl_tcp_serves_the_bands_iq_and_ignores_the_clients_commands() {
         .await
         .expect("the greeting line");
     assert_eq!(v["greeting_hex"], "52544c30000000050000001d", "{v}");
+    // The client reads its IQ to its end, as rtl_433 does; the end of the input is
+    // that close, and the client exits 3 on it.
+    drop(r.tx);
     let v = next_event(&mut r.rx_out, 10)
         .await
         .expect("the report line");
@@ -1008,8 +1010,10 @@ async fn rtl_tcp_serves_the_bands_iq_and_ignores_the_clients_commands() {
     // resampled 48 kHz ramp: a bypassed resample would serve another stream.
     // Bytes 4800..4816 of the served stream, a fixed slice of the resampled ramp.
     assert_eq!(v["peek_hex"], "c1c1c3c3c5c5c7c7c9c9cccccccccfcf", "{v}");
-    drop(r.tx);
-    assert!(matches!(result_within(r.handle, 10).await, Ok(())));
+    assert!(
+        matches!(result_within(r.handle, 10).await, Ok(())),
+        "an exit 3 on the bridge's close is the run's normal end"
+    );
     let cx = r.context.lock().unwrap().clone();
     assert_eq!(
         cx["external"]["rtl_tcp"],
@@ -1022,6 +1026,59 @@ async fn rtl_tcp_serves_the_bands_iq_and_ignores_the_clients_commands() {
         }),
         "{cx}"
     );
+}
+
+/// A replay through the bridge ends cleanly even though the client exits non-zero:
+/// the bridge closes its socket at the input's end, and a real rtl_tcp client reads
+/// that close as an error (rtl_433 exits 3). For `via: rtl_tcp`, that exit is the
+/// run's normal end, whatever its status.
+#[tokio::test]
+async fn rtl_tcp_a_replay_ending_ends_the_job_cleanly() {
+    let reg = registry(&[rtl_row(
+        "fake_rtl_replay",
+        &["--port", "$iq_port", "--read-to-eof"],
+    )]);
+    let stage = ExternalDecodeStage::new(Arc::new(reg));
+    let mut r = start(stage, "fake_rtl_replay");
+    send_ramp(&r.tx, 3, 480, 48_000);
+    next_event(&mut r.rx_out, 10)
+        .await
+        .expect("the port line");
+    next_event(&mut r.rx_out, 10)
+        .await
+        .expect("the greeting line");
+    // The replay finishes: the feed closes the bridge, the client reads its EOF and
+    // exits 3, and none of that fails the job.
+    drop(r.tx);
+    let v = next_event(&mut r.rx_out, 10)
+        .await
+        .expect("the report line");
+    assert_eq!(v["bytes"], 2880, "{v}");
+    assert!(
+        matches!(result_within(r.handle, 10).await, Ok(())),
+        "the client's exit 3 on the bridge's close failed the replay"
+    );
+}
+
+/// An exit while the input is still flowing is not the bridge's end: it stays a
+/// failure, whatever status the client exits with.
+#[tokio::test]
+async fn rtl_tcp_an_exit_while_the_input_flows_stays_a_failure() {
+    let reg = registry(&[rtl_row(
+        "fake_rtl_early",
+        &["--port", "$iq_port", "--read", "960", "--exit", "3"],
+    )]);
+    let stage = ExternalDecodeStage::new(Arc::new(reg));
+    let r = start(stage, "fake_rtl_early");
+    // The input stays open: the source has not ended.
+    send_ramp(&r.tx, 3, 480, 48_000);
+    match result_within(r.handle, 10).await {
+        Err(StageError::Failed(m)) => {
+            assert!(m.contains("exited with 3"), "{m}");
+        }
+        other => panic!("an early exit did not fail the run: {other:?}"),
+    }
+    drop(r.tx);
 }
 
 /// A request that names what is already delivered (the client's own frequency, the
