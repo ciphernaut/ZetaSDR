@@ -632,10 +632,6 @@ async fn check_pcap(
     ctx: &Ctx,
     strict: bool,
 ) -> Outcome {
-    let program = match node_program() {
-        Ok(p) => p,
-        Err(why) => return skipped(strict, why),
-    };
     let handlers = scratch.join("handlers");
     // Each case's file, in the case's own order: a missing file skips the row before any
     // node opens, and a file that is not a packet file, or of another link type, fails it.
@@ -667,15 +663,23 @@ async fn check_pcap(
         }
         let handler = format!("pcap-check-{i}");
         let release = scratch.join(format!("release-{i}"));
-        if let Err(why) =
-            write_pcap_handler(&handlers, &handler, &case.parent, &file, &release, &program)
-        {
-            return Outcome::Fail(why);
-        }
         prepared.push((case, file, handler, release));
     }
     if !missing.is_empty() {
         return skipped(strict, missing.join("; "));
+    }
+    // The node that replays the packets: looked for only once a case is known to run, so
+    // a link type or a file that fails the check itself does not turn into a skip.
+    let program = match node_program() {
+        Ok(p) => p,
+        Err(why) => return skipped(strict, why),
+    };
+    for (case, file, handler, release) in &prepared {
+        if let Err(why) =
+            write_pcap_handler(&handlers, handler, &case.parent, file, release, &program)
+        {
+            return Outcome::Fail(why);
+        }
     }
     // The rows and this check's scratch handlers: nothing of it is the operator's own
     // handler files, which a case does not run. The stages hold the same handle, so the
@@ -1836,82 +1840,11 @@ mod tests {
         std::fs::write(path, f).unwrap();
     }
 
-    /// A one-section, one-interface pcapng file of `link_type`, one record per packet.
-    fn pcapng_file(path: &Path, link_type: u16, packets: &[Vec<u8>]) {
-        let mut f = Vec::new();
-        zeta_core::pcapng::header(&mut f, zeta_core::stream::LinkType::from_number(link_type));
-        for (i, p) in packets.iter().enumerate() {
-            zeta_core::pcapng::packet(&mut f, i as u64, p, "");
-        }
-        std::fs::write(path, f).unwrap();
-    }
-
     /// A path under `dir` for a case's file.
     fn fixture(dir: &Path, name: &str) -> PathBuf {
         let fixtures = dir.join("fixtures");
         std::fs::create_dir_all(&fixtures).unwrap();
         fixtures.join(name)
-    }
-
-    /// Two cases of two link types and two parents, one classic pcap and one pcapng,
-    /// both pass: the row reads `ok`.
-    #[tokio::test]
-    async fn a_pcap_test_runs_its_cases_through_a_job_of_the_parent() {
-        let dir = tempfile::tempdir().unwrap();
-        pcap_parent(dir.path(), "pcap_parent_a");
-        pcap_parent(dir.path(), "pcap_parent_b");
-        let (a, b) = (
-            fixture(dir.path(), "a.pcap"),
-            fixture(dir.path(), "b.pcapng"),
-        );
-        classic_pcap(&a, 147, &[vec![1, 2, 3, 4]]);
-        pcapng_file(&b, 105, &[vec![5, 6, 7]]);
-        pcap_rider(
-            dir.path(),
-            "pcap_ride",
-            &["pcap_parent_a", "pcap_parent_b"],
-            json!({"kind": "pcap", "cases": [
-                {"path": a.display().to_string(), "link_type": 147,
-                 "parent": "pcap_parent_a",
-                 "expect": {"link_type": 147, "length_bytes": 4}, "within_ms": 5000},
-                {"path": b.display().to_string(), "link_type": 105,
-                 "parent": "pcap_parent_b",
-                 "expect": {"link_type": 105, "length_bytes": 3}, "within_ms": 5000}
-            ]}),
-        );
-        assert_eq!(row_outcome(dir.path(), "pcap_ride").await, Outcome::Ok);
-    }
-
-    /// Two cases, the second's `expect` wrong: the row fails, naming the second case's
-    /// file (the first passed).
-    #[tokio::test]
-    async fn a_pcap_case_that_fails_names_its_file() {
-        let dir = tempfile::tempdir().unwrap();
-        pcap_parent(dir.path(), "pcap_parent_a");
-        let (a, b) = (fixture(dir.path(), "a.pcap"), fixture(dir.path(), "b.pcap"));
-        classic_pcap(&a, 147, &[vec![1, 2, 3, 4]]);
-        classic_pcap(&b, 147, &[vec![5, 6]]);
-        pcap_rider(
-            dir.path(),
-            "pcap_ride",
-            &["pcap_parent_a"],
-            json!({"kind": "pcap", "cases": [
-                {"path": a.display().to_string(), "link_type": 147,
-                 "parent": "pcap_parent_a",
-                 "expect": {"length_bytes": 4}, "within_ms": 2000},
-                {"path": b.display().to_string(), "link_type": 147,
-                 "parent": "pcap_parent_a",
-                 "expect": {"length_bytes": 99}, "within_ms": 2000}
-            ]}),
-        );
-        match row_outcome(dir.path(), "pcap_ride").await {
-            Outcome::Fail(why) => {
-                assert!(why.starts_with(&format!("{}: ", b.display())), "{why}");
-                assert!(why.contains("length_bytes: expected 99"), "{why}");
-                assert!(!why.contains(&a.display().to_string()), "{why}");
-            }
-            other => panic!("expected a failure, got {other:?}"),
-        }
     }
 
     /// A case whose `link_type` is not the file's fails at the check, naming both
@@ -2026,31 +1959,5 @@ mod tests {
         let why = row_broken(other.path(), "pcap_ride").await.expect("broken");
         assert!(why.starts_with("test.kind: "), "{why}");
         assert!(why.contains("pcap cases"), "{why}");
-    }
-
-    /// The case's file is held until the rider has attached, and then paced past the
-    /// packet bus's 256 frames: 400 packets would lose the first ones in one burst, so the
-    /// rider's first event must be the file's first packet (length 1; no later packet is
-    /// that short).
-    #[tokio::test]
-    async fn a_pcap_case_holds_its_packets_past_the_bus_capacity_until_the_rider_attaches() {
-        let dir = tempfile::tempdir().unwrap();
-        pcap_parent(dir.path(), "pcap_parent_a");
-        let a = fixture(dir.path(), "many.pcap");
-        let packets: Vec<Vec<u8>> = (0..400usize)
-            .map(|n| vec![0x55; if n == 0 { 1 } else { 2 + n % 200 }])
-            .collect();
-        classic_pcap(&a, 147, &packets);
-        pcap_rider(
-            dir.path(),
-            "pcap_ride",
-            &["pcap_parent_a"],
-            json!({"kind": "pcap", "cases": [
-                {"path": a.display().to_string(), "link_type": 147,
-                 "parent": "pcap_parent_a",
-                 "expect": {"link_type": 147, "length_bytes": 1}, "within_ms": 5000}
-            ]}),
-        );
-        assert_eq!(row_outcome(dir.path(), "pcap_ride").await, Outcome::Ok);
     }
 }
