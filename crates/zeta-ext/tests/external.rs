@@ -3328,7 +3328,7 @@ mod launch {
             LAUNCHER,
         )]));
         let dir = tempfile::tempdir().unwrap();
-        let stage = ExternalDecodeStage::new(reg).with_run_dir(&dir.path().join("run"));
+        let stage = ExternalDecodeStage::new(reg).with_run_dir(dir.path().join("run"));
         let mut r = start(stage, "fake_files");
         send(&r.tx, 1, 480, 48_000);
         next_event(&mut r.rx_out, 10).await.expect("an event");
@@ -3352,8 +3352,8 @@ mod launch {
             "exit 7\n",
         )]));
         let dir = tempfile::tempdir().unwrap();
-        let stage = ExternalDecodeStage::new(reg).with_run_dir(&dir.path().join("run"));
-        let mut r = start(stage, "fake_files");
+        let stage = ExternalDecodeStage::new(reg).with_run_dir(dir.path().join("run"));
+        let r = start(stage, "fake_files");
         send(&r.tx, 1, 480, 48_000);
         match result_within(r.handle, 10).await {
             Err(StageError::Failed(m)) => {
@@ -3374,7 +3374,7 @@ mod launch {
             "\"$$@\"\n",
         )]));
         let dir = tempfile::tempdir().unwrap();
-        let stage = ExternalDecodeStage::new(reg).with_run_dir(&dir.path().join("run"));
+        let stage = ExternalDecodeStage::new(reg).with_run_dir(dir.path().join("run"));
         let mut r = start(stage, "fake_files");
         send(&r.tx, 1, 480, 48_000);
         let v = next_event(&mut r.rx_out, 10).await.expect("an event");
@@ -3401,7 +3401,7 @@ mod launch {
             json!([{"name": "conf", "body": "in\n"}]),
         )]));
         let dir = tempfile::tempdir().unwrap();
-        let stage = ExternalDecodeStage::new(reg).with_run_dir(&dir.path().join("run"));
+        let stage = ExternalDecodeStage::new(reg).with_run_dir(dir.path().join("run"));
         let mut r = start(stage, "fake_files");
         send(&r.tx, 1, 480, 48_000);
         let v = next_event(&mut r.rx_out, 10).await.expect("an event");
@@ -5732,6 +5732,77 @@ mod artefacts {
             dropped.as_u64().is_some_and(|n| n > 0),
             "the input the program dropped was not counted: {dropped}"
         );
+    }
+
+    /// A run of an `ends` row (its `decoder.ends` set) whose program exits before it
+    /// opens its TCP output port, run in `mode`'s mode: the same run as
+    /// [`start_ends`], its events on a port the program never connects to. The
+    /// connect window's answer is the child's own exit, and what that exit makes of
+    /// the run is what the tests below hold it to.
+    async fn start_ends_tcp(
+        mode: &str,
+        ends: bool,
+    ) -> (Running, Arc<ArtefactStore>, tempfile::TempDir) {
+        let args = ["--out", "$out_dir", "--settle-ms", "400", mode];
+        let mut row = artefacts_row(
+            "fake_ends_tcp",
+            &args,
+            json!({"patterns": ["a/*.png"], "settle_ms": 400, "when": "exit"}),
+        );
+        row["decoder"]["ends"] = ends.into();
+        row["decoder"]["output"] = json!({"via": "tcp", "port": "$port", "parser": "json_lines"});
+        let rows = [row];
+        let dir = tempfile::tempdir().unwrap();
+        let store = arf_store(dir.path());
+        let stage = ExternalDecodeStage::new(Arc::new(registry(&rows)))
+            .with_run_dir(dir.path().join("run"));
+        let r = start_artefacts(stage, "fake_ends_tcp", store.clone());
+        (r, store, dir)
+    }
+
+    /// With `ends`, a program that exits 0 before it opens its TCP output port — the
+    /// connect window closed by the child's own exit, the port itself never opened —
+    /// ends its run there too: the run's normal end, the job's context noted `ended`
+    /// and the file the program wrote taken by the final sweep.
+    #[tokio::test]
+    async fn a_program_with_ends_that_exits_0_before_its_tcp_port_opens_ends_its_run() {
+        let (r, store, _dir) = start_ends_tcp("end", true).await;
+        send_job(&r.tx, 400, 480, 48_000);
+        assert!(
+            matches!(result_within(r.handle, 20).await, Ok(())),
+            "the program's exit 0 before its port failed the run"
+        );
+        assert_eq!(
+            r.context.lock().unwrap()["ended"],
+            "the program finished",
+            "the run's end was not noted: {:?}",
+            r.notes.lock().unwrap()
+        );
+        until("the file is stored", || {
+            store.list().iter().any(|rec| rec.file == "a/one.png")
+        })
+        .await;
+    }
+
+    /// With `ends`, a program that exits 3 before it opens its TCP output port still
+    /// fails its run, named with its own exit and not the port it never opened: only
+    /// the clean exit is the run's end.
+    #[tokio::test]
+    async fn a_program_with_ends_that_exits_3_before_its_tcp_port_opens_fails_its_run() {
+        let (r, store, _dir) = start_ends_tcp("exit3", true).await;
+        send_job(&r.tx, 1, 480, 48_000);
+        match result_within(r.handle, 20).await {
+            Err(StageError::Failed(m)) => {
+                assert!(m.contains("exited with 3"), "{m}");
+            }
+            other => panic!("expected Failed, got {other:?}"),
+        }
+        assert!(
+            r.context.lock().unwrap()["ended"].is_null(),
+            "a failed run was noted ended: {:?}",
+            r.notes.lock().unwrap()
+        );
+        assert!(store.list().is_empty());
     }
 }
 

@@ -889,38 +889,48 @@ pub async fn run_row(
                 match connect_for(port, &mut child.child, &cancel, CONNECT_TIMEOUT).await {
                     Ok(s) => Box::new(BufReader::new(s)),
                     Err(cancelled) => {
-                        stop_input(&mut early, &rtl).await;
-                        // A stop here asks the run's program to finish, as the pump's
-                        // own stop does, before the reaping takes it: a clean exit's
-                        // files are swept.
-                        if cancelled {
-                            ask_to_finish(
-                                &mut child,
-                                block.finish.as_ref(),
-                                &child_exited,
-                                &killed,
-                            )
-                            .await;
-                        }
-                        proc::reap(&mut child, id).await;
-                        if let Some(sweep) = &sweep {
-                            sweep
-                                .end(
-                                    child_success(&mut child) && !killed.load(Ordering::SeqCst),
-                                    cancelled,
+                        // A child that has already exited — and not a stop — ended the
+                        // wait itself: the run goes on to its own end, an empty output
+                        // standing in for the port the child never opened, the
+                        // program's recorded exit what that end reads (an `ends`
+                        // program's exit 0 among them, its final sweep still run).
+                        if !cancelled && child.child.try_wait().ok().flatten().is_some() {
+                            Box::new(BufReader::new(tokio::io::empty()))
+                        } else {
+                            stop_input(&mut early, &rtl).await;
+                            // A stop here asks the run's program to finish, as the pump's
+                            // own stop does, before the reaping takes it: a clean exit's
+                            // files are swept.
+                            if cancelled {
+                                ask_to_finish(
+                                    &mut child,
+                                    block.finish.as_ref(),
+                                    &child_exited,
+                                    &killed,
                                 )
                                 .await;
+                            }
+                            proc::reap(&mut child, id).await;
+                            if let Some(sweep) = &sweep {
+                                sweep
+                                    .end(
+                                        child_success(&mut child) && !killed.load(Ordering::SeqCst),
+                                        cancelled,
+                                    )
+                                    .await;
+                            }
+                            if cancelled {
+                                return Err(StageError::Cancelled);
+                            }
+                            // The child is gone: let the copier finish its last lines.
+                            let _ =
+                                tokio::time::timeout(Duration::from_millis(500), stderr_task).await;
+                            return Err(fail(format!(
+                                "{name} did not open its {} port: {}",
+                                parser_name(block.output.parser),
+                                proc::tail_text(&tail)
+                            )));
                         }
-                        if cancelled {
-                            return Err(StageError::Cancelled);
-                        }
-                        // The child is gone: let the copier finish its last lines.
-                        let _ = tokio::time::timeout(Duration::from_millis(500), stderr_task).await;
-                        return Err(fail(format!(
-                            "{name} did not open its {} port: {}",
-                            parser_name(block.output.parser),
-                            proc::tail_text(&tail)
-                        )));
                     }
                 }
             };
