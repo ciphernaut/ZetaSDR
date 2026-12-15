@@ -804,6 +804,13 @@ pub struct ProgramBlock {
     /// with a body that takes the placeholders `args` takes; `[]` for none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<ProgramFile>,
+    /// The name of one of the block's `files`, a shell script the node runs in place
+    /// of the program in the run's own `work` directory, with the program's path and
+    /// the block's arguments as its own (the plan's `exec "$@"` a body writes as
+    /// `exec "$$@"`). The file's body takes no placeholder: everything that varies
+    /// reaches it as an argument, so no value becomes shell text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launch: Option<String>,
     /// The options a `job_start` may set ([`Op::JobStart`]'s `options`), each an
     /// argument or file body names as `$opt.<name>`; `[]` for none.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
@@ -3092,6 +3099,26 @@ fn validate_files(p: &ProgramBlock) -> Result<(), RowError> {
             return Err(RowError::new(
                 format!("decoder.files[{i}].body"),
                 "\"$iq_port\" needs input.via: rtl_tcp",
+            ));
+        }
+    }
+    // The file `launch` names runs wholesale, in a shell: no placeholder at all in its
+    // body, because everything that varies — a path, a port, an option's value —
+    // reaches it as an argument, so no value becomes shell text.
+    if let Some(name) = &p.launch {
+        let Some(f) = p.files.iter().find(|f| &f.name == name) else {
+            return Err(RowError::new(
+                "decoder.launch",
+                format!("\"{name}\" is not one of the block's files"),
+            ));
+        };
+        if let Some(t) = placeholders(&f.body).first() {
+            return Err(RowError::new(
+                "decoder.launch",
+                format!(
+                    "the launcher's body takes no placeholder ({t}): the program and the \
+                     block's arguments reach it as its own"
+                ),
             ));
         }
     }

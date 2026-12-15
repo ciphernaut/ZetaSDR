@@ -50,6 +50,7 @@ async fn listing(path: &Path, flag: &str) -> Result<String, String> {
             stdin: false,
             stdout: true,
         },
+        None,
     )
     .map_err(|e| e.to_string())?;
     let mut output = child.child.stdout.take().unwrap().take(262145);

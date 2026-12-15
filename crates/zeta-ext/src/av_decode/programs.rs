@@ -285,6 +285,7 @@ impl Service {
                 stdin: true,
                 stdout: part == Part::Picture,
             },
+            None,
         )
         .map_err(|e| failed(format!("ffmpeg {}: {e}", part.name())))?;
         let tail = proc::Tail::default();

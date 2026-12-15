@@ -60,7 +60,7 @@ decoder.
 ### `modes`
 
 `modes` maps a mode id to a program block, as a program row's: `args`, `input`, `output`, and the
-optional `packets` and `demod`. It also takes a program row's `files` and `port_max`
+optional `packets` and `demod`. It also takes a program row's `files`, `launch` and `port_max`
 ([program files and the run directory](#program-files-and-the-run-directory)).
 
 - The block's `output.fields` maps the mode row's subject key.
@@ -181,11 +181,22 @@ again, so a path that holds `$out_dir` text reaches the program as it is.
 - A port named only in a file's body (a `KISSPORT $port` line) is allocated as an argument's
   `$port` is.
 
+A block's `launch: "<name>"` names one of its `files`, a POSIX shell script. The node starts it
+in place of the program, in `<run>/work` (mode 0700, dropped with the run), as
+`sh <the file's path> <the program's path> <the block's arguments...>`. A program that needs its
+working directory or its environment prepared (a directory of links, a variable set) then runs
+beside a row. The script ends with `exec "$$@"`, handing the program its arguments.
+
+The launcher's body takes no placeholder at all. Everything that varies (a path, a port, an
+option's value) reaches it as an argument, so no value becomes shell text. `$$` writes a literal
+`$`, as in any file's body. Without `launch`, the command line and the working directory are
+unchanged, and the block's program stays what a failure names.
+
 The run directory is the run's own, made per program job and removed when the run ends, however
 it ends. Its layout is fixed, so no file can meet the pipe, another file or the output
 directory. `<run>/input` is the fifo (a `via: fifo` input), `<run>/files/<name>` a program file,
-`<run>/out` the output directory. [The state directory](../docs/reference/state-directory.md)
-gives where it lives and its lifetime.
+`<run>/work` a launcher's working directory, `<run>/out` the output directory. [The state
+directory](../docs/reference/state-directory.md) gives where it lives and its lifetime.
 
 A row or entry with an `artefacts` block takes the files its program writes under its output
 directory. The block names the files by path glob and says when they are taken. A line's

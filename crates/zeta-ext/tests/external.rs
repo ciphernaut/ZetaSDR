@@ -436,6 +436,17 @@ async fn until(what: &str, mut f: impl FnMut() -> bool) {
     }
 }
 
+/// Whether the process `pid` is still running, as `/proc` says: killed outright it
+/// is gone, a reaped finisher leaves only a zombie, and both count as gone.
+fn alive(pid: u64) -> bool {
+    let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
+        return false;
+    };
+    // The comm field may hold spaces and parens; the state follows the last ')'.
+    stat.rsplit_once(')')
+        .is_some_and(|(_, rest)| !rest.starts_with(" Z"))
+}
+
 /// A program that stops reading (certain, by its gate file) while frames of different
 /// lengths pile up behind it: the frames the input drops are counted in the job's
 /// context, their time from the gap in the frames' own spans.
@@ -3254,8 +3265,156 @@ async fn program_files_are_written_into_the_run_directory() {
     );
 }
 
-/// A port named only in a file's body is allocated, as a port in the arguments is: the
-/// program is given a free port, not 0.
+/// Plan 56, task 28b: a program's block may carry a launcher, one of its files run
+/// through `sh` in place of the program, with the program's path and the block's
+/// arguments as its own. The working directory is the run's own `work`, and the
+/// block's program is what a failure names.
+mod launch {
+    use super::*;
+
+    /// A row `id` running `fake_files` through the launcher `body` carries — the
+    /// block's file `launch` — beside `files`, with `args`.
+    fn launch_row(id: &str, args: &[&str], files: Value, body: &str) -> Value {
+        let mut fs = files.as_array().cloned().unwrap_or_default();
+        fs.push(json!({"name": "launch", "body": body}));
+        let mut r = files_row(id, "stdin", args, json!(fs));
+        r["decoder"]["launch"] = "launch".into();
+        r
+    }
+
+    /// A launcher that writes its `marker`, exports `LAUNCHED` and hands the program
+    /// the arguments it was given.
+    const LAUNCHER: &str = ": > marker\nexport LAUNCHED=1\nexec \"$$@\"\n";
+
+    /// The program runs in the run's own `work` directory, through a launcher that
+    /// wrote its `marker` there and exported its variable, with the block's own
+    /// arguments. The directory is gone when the run ends, with the run's.
+    #[tokio::test]
+    async fn a_launcher_runs_the_program_in_the_runs_own_work_directory() {
+        let reg = Arc::new(registry(&[launch_row(
+            "fake_files",
+            &["--file", "$file.launch", "--out", "$out_dir"],
+            json!([{"name": "conf", "body": "in\n"}]),
+            LAUNCHER,
+        )]));
+        let dir = tempfile::tempdir().unwrap();
+        let run_dir = dir.path().join("run");
+        let stage = ExternalDecodeStage::new(reg).with_run_dir(&run_dir);
+        let mut r = start(stage, "fake_files");
+        send(&r.tx, 1, 480, 48_000);
+        let v = next_event(&mut r.rx_out, 10).await.expect("an event");
+        let run = PathBuf::from(v["run"].as_str().unwrap());
+        assert_eq!(v["cwd"], run.join("work").display().to_string(), "{v}");
+        assert_eq!(v["cwd_mode"], "0700", "{v}");
+        assert_eq!(v["marker"], true, "{v}");
+        assert_eq!(v["launched"], "1", "{v}");
+        drop(r.tx);
+        assert!(matches!(result_within(r.handle, 10).await, Ok(())));
+        assert_eq!(
+            std::fs::read_dir(&run_dir).unwrap().count(),
+            0,
+            "run directory left behind"
+        );
+    }
+
+    /// The program is the fake itself, not `sh`: the failure a fake that exits 3
+    /// makes through a launcher names the fake, as it does without one.
+    #[tokio::test]
+    async fn a_fake_that_exits_3_through_a_launcher_names_the_fake() {
+        let reg = Arc::new(registry(&[launch_row(
+            "fake_files",
+            &["--file", "$file.conf"],
+            json!([{"name": "conf", "body": "exit=3\n"}]),
+            LAUNCHER,
+        )]));
+        let dir = tempfile::tempdir().unwrap();
+        let stage = ExternalDecodeStage::new(reg).with_run_dir(&dir.path().join("run"));
+        let mut r = start(stage, "fake_files");
+        send(&r.tx, 1, 480, 48_000);
+        next_event(&mut r.rx_out, 10).await.expect("an event");
+        drop(r.tx);
+        match result_within(r.handle, 10).await {
+            Err(StageError::Failed(m)) => {
+                assert!(m.contains("fake_files exited with 3"), "{m}");
+                assert!(!m.contains("sh exited"), "{m}");
+            }
+            other => panic!("expected Failed, got {other:?}"),
+        }
+    }
+
+    /// A launcher of `exit 7` fails the job, the status in the text.
+    #[tokio::test]
+    async fn a_launcher_that_exits_fails_the_job() {
+        let reg = Arc::new(registry(&[launch_row(
+            "fake_files",
+            &["--file", "$file.conf"],
+            json!([{"name": "conf", "body": "in\n"}]),
+            "exit 7\n",
+        )]));
+        let dir = tempfile::tempdir().unwrap();
+        let stage = ExternalDecodeStage::new(reg).with_run_dir(&dir.path().join("run"));
+        let mut r = start(stage, "fake_files");
+        send(&r.tx, 1, 480, 48_000);
+        match result_within(r.handle, 10).await {
+            Err(StageError::Failed(m)) => {
+                assert!(m.contains("exited with 7"), "{m}");
+            }
+            other => panic!("expected Failed, got {other:?}"),
+        }
+    }
+
+    /// A launcher that does not `exec` — it starts the program and waits — is still
+    /// stopped with its program, the stop's kill reaching the whole group.
+    #[tokio::test]
+    async fn a_launcher_that_does_not_exec_is_stopped_with_its_program() {
+        let reg = Arc::new(registry(&[launch_row(
+            "fake_files",
+            &["--file", "$file.conf"],
+            json!([{"name": "conf", "body": "in\n"}]),
+            "\"$$@\"\n",
+        )]));
+        let dir = tempfile::tempdir().unwrap();
+        let stage = ExternalDecodeStage::new(reg).with_run_dir(&dir.path().join("run"));
+        let mut r = start(stage, "fake_files");
+        send(&r.tx, 1, 480, 48_000);
+        let v = next_event(&mut r.rx_out, 10).await.expect("an event");
+        let (pid, ppid) = (
+            v["pid"].as_u64().expect("the pid"),
+            v["ppid"].as_u64().expect("the launcher's pid"),
+        );
+        r.cancel.cancel();
+        assert!(matches!(
+            result_within(r.handle, 10).await,
+            Err(StageError::Cancelled)
+        ));
+        until("the launcher is gone", || !alive(ppid)).await;
+        until("the program is gone", || !alive(pid)).await;
+    }
+
+    /// A block without `launch` runs in the node's own working directory, as before.
+    #[tokio::test]
+    async fn a_block_without_launch_runs_in_the_nodes_own_directory() {
+        let reg = Arc::new(registry(&[files_row(
+            "fake_files",
+            "stdin",
+            &["--file", "$file.conf"],
+            json!([{"name": "conf", "body": "in\n"}]),
+        )]));
+        let dir = tempfile::tempdir().unwrap();
+        let stage = ExternalDecodeStage::new(reg).with_run_dir(&dir.path().join("run"));
+        let mut r = start(stage, "fake_files");
+        send(&r.tx, 1, 480, 48_000);
+        let v = next_event(&mut r.rx_out, 10).await.expect("an event");
+        assert_eq!(
+            v["cwd"],
+            std::env::current_dir().unwrap().display().to_string(),
+            "{v}"
+        );
+        drop(r.tx);
+        assert!(matches!(result_within(r.handle, 10).await, Ok(())));
+    }
+}
+
 #[tokio::test]
 async fn a_port_named_only_in_a_file_body_is_allocated() {
     let reg = Arc::new(registry(&[files_row(
@@ -5809,17 +5968,6 @@ mod finish {
             cancel,
             handle,
         }
-    }
-
-    /// Whether the process `pid` is still running, as `/proc` says: killed outright it
-    /// is gone, a reaped finisher leaves only a zombie, and both count as gone.
-    fn alive(pid: u64) -> bool {
-        let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
-            return false;
-        };
-        // The comm field may hold spaces and parens; the state follows the last ')'.
-        stat.rsplit_once(')')
-            .is_some_and(|(_, rest)| !rest.starts_with(" Z"))
     }
 
     /// The input ends, and a program that needs 7 s of its 20 s grace finishes on the

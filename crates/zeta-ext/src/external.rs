@@ -614,14 +614,42 @@ pub async fn run_row(
             return Err(fail(format!("unresolved option token {t}")));
         }
     }
+    // The block's launcher: one of its files, a script run through `sh` in place of
+    // the program, in the run's own `work` directory, with the program's path and
+    // the block's arguments as its own. The block's program stays the program — the
+    // name a failure carries — and a probe never runs the launcher.
+    let (exe, argv, work_dir) = match block.launch.as_deref().and_then(|n| {
+        paths
+            .files
+            .iter()
+            .find(|(f, _)| f == n)
+            .map(|(_, p)| p.clone())
+    }) {
+        Some(script) => {
+            let work = run_guard.as_ref().map(|d| d.path().join("work"));
+            let Some(work) = work else {
+                return Err(fail("a launcher needs a run directory".into()));
+            };
+            private_dir(&work).map_err(|e| fail(format!("cannot make {}: {e}", work.display())))?;
+            let sh = proc::find_handler(&["sh".into()])
+                .ok_or_else(|| fail("no sh found for the launcher".into()))?;
+            let mut argv = vec![script.display().to_string(), program.display().to_string()];
+            argv.extend(args.iter().cloned());
+            (sh, argv, Some(work))
+        }
+        // Without a launcher the command line and the working directory are today's,
+        // to the byte.
+        None => (program.to_path_buf(), args.clone(), None),
+    };
     let mut child = match proc::spawn(
-        program,
-        &args,
+        &exe,
+        &argv,
         env,
         Pipes {
             stdin: block.input.via == InputVia::Stdin,
             stdout: block.output.via == OutputVia::Stdout || packets_via == Some(OutputVia::Stdout),
         },
+        work_dir.as_deref(),
     ) {
         Ok(c) => c,
         Err(e) => {

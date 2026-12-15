@@ -4772,6 +4772,104 @@ fn program_files_are_checked_at_validation() {
     .unwrap();
 }
 
+/// A program block's `launch`: the name of one of its files, a shell script the node runs
+/// in place of the program in the run's own working directory. The block's program stays
+/// the program: what is looked up, probed and named in a failure.
+#[test]
+fn a_program_block_may_launch_through_a_file() {
+    let text = {
+        let mut v: serde_json::Value =
+            serde_json::from_str(include_str!("../../../modes/adsb_decode.json")).unwrap();
+        v["decoder"]["files"] = serde_json::json!([
+            {"name": "direwolf.conf", "body": "KISSPORT $port\n"},
+            {"name": "launch", "body": "exec \"$$@\"\n"}
+        ]);
+        v["decoder"]["launch"] = "launch".into();
+        v.to_string()
+    };
+    let row = parse(&text).unwrap();
+    let Some(zeta_core::modes::Decoder::Program(block)) = &row.decoder else {
+        panic!("a program row");
+    };
+    assert_eq!(block.launch.as_deref(), Some("launch"));
+
+    // A name the block does not declare is refused, at a row and at a handler's entry
+    // alike (there too, at the entry's `launch`).
+    let e = adsb_program(|d| {
+        d["files"] = serde_json::json!([{"name": "conf", "body": "x"}]);
+        d["launch"] = "nope".into();
+    })
+    .unwrap_err();
+    assert_eq!(e.field, "decoder.launch", "{}", e.error);
+
+    let text = adsb_handler_file("alt", |f| {
+        let e = &mut f["modes"]["adsb_decode"];
+        e["files"] = serde_json::json!([{"name": "go", "body": "exec \"$$@\"\n"}]);
+        e["launch"] = "go".into();
+    });
+    let reg = with_handler_files(&[("alt.json", &text)]);
+    let alt = reg.handler("adsb_decode", "alt").unwrap();
+    assert_eq!(
+        alt.state,
+        ModeState::Ready,
+        "{}",
+        alt.reason.clone().unwrap_or_default()
+    );
+    assert_eq!(
+        reg.program_block("adsb_decode", "alt").unwrap().launch,
+        Some("go".into())
+    );
+
+    let text = adsb_handler_file("alt", |f| {
+        let e = &mut f["modes"]["adsb_decode"];
+        e["files"] = serde_json::json!([{"name": "go", "body": "exec \"$$@\"\n"}]);
+        e["launch"] = "nope".into();
+    });
+    let reg = with_handler_files(&[("alt.json", &text)]);
+    let file = reg.handler_files().iter().find(|f| f.id == "alt").unwrap();
+    assert!(
+        file.broken_entries().iter().any(|e| e.contains("launch")),
+        "{:?}",
+        file.broken_entries()
+    );
+}
+
+/// The file `launch` names is a script the node runs wholesale, in a shell, so nothing that
+/// varies may become text of its own: no placeholder at all in its body, because the
+/// program's path and the block's arguments reach it as arguments. Only `$$` passes, as it
+/// does anywhere else a `$` is written. Another file of the same block still takes the
+/// placeholders a program's arguments take, as its own body always has.
+#[test]
+fn a_launcher_body_takes_no_placeholder() {
+    // A placeholder of any kind in the launcher's body is refused (an unknown one, as
+    // any file's body, at the body itself).
+    for body in ["exec $center_hz\n", "exec $opt.x\n"] {
+        let e = adsb_program(|d| {
+            d["options"] = serde_json::json!({"x": {"values": ["a", "b"], "default": "a"}});
+            d["files"] = serde_json::json!([{"name": "launch", "body": body}]);
+            d["launch"] = "launch".into();
+        })
+        .unwrap_err();
+        assert_eq!(e.field, "decoder.launch", "{body}: {}", e.error);
+    }
+    let e = adsb_program(|d| {
+        d["files"] = serde_json::json!([{"name": "launch", "body": "exec $nope\n"}]);
+        d["launch"] = "launch".into();
+    })
+    .unwrap_err();
+    assert_eq!(e.field, "decoder.files[0].body", "{}", e.error);
+
+    // `$$` passes, and another file of the same block still takes a known placeholder.
+    adsb_program(|d| {
+        d["files"] = serde_json::json!([
+            {"name": "conf", "body": "in=$rate_hz\n"},
+            {"name": "launch", "body": "exec \"$$@\"\n"}
+        ]);
+        d["launch"] = "launch".into();
+    })
+    .unwrap();
+}
+
 /// `kiss_frames` reads a socket's binary KISS frames, so only `output.via: tcp` takes it: on
 /// stdout the row is refused at its `output.parser`.
 #[test]

@@ -1541,6 +1541,7 @@ async fn run(
             stdin: true,
             stdout: true,
         },
+        None,
     )
     .map_err(|e| format!("{}: {e}", program.display()))?;
     let pid = p.child.id();
@@ -1724,6 +1725,7 @@ async fn sources(
                     stdin: false,
                     stdout: false,
                 },
+                None,
             ) {
                 Ok(p) => p,
                 Err(e) => {
