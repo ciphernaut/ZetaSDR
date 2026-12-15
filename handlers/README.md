@@ -188,8 +188,9 @@ working directory or its environment prepared (a directory of links, a variable 
 beside a row. The script ends with `exec "$$@"`, handing the program its arguments.
 
 A launcher's exit is read as its program's. One that exits 0 without starting its program
-ends the run as a clean exit does. A launcher either `exec`s its program or runs it and
-waits for it itself.
+ends the run as a clean exit does. On a block that also sets `ends: true`, such an exit ends
+the job `stopped` with `ended: "the program finished"`, not a failure. A launcher either
+`exec`s its program or runs it and waits for it itself.
 
 The launcher's body takes no placeholder at all. Everything that varies (a path, a port, an
 option's value) reaches it as an argument, so no value becomes shell text. `$$` writes a literal
