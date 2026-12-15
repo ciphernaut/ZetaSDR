@@ -24,12 +24,16 @@ use tokio::process::{Child, ChildStderr, Command};
 use tokio::task::JoinHandle;
 
 pub use zeta_core::modes::handlers::{find_handler, find_program, handler_vars};
-pub use zeta_plugin::host::{Group, status_text};
+pub use zeta_plugin::host::{Group, Signal, status_text};
 
 /// Longest stderr or output line handled in one piece.
 pub const LINE_MAX: usize = 4096;
 /// How long the child has to exit once its input has closed.
 pub const EXIT_GRACE: Duration = Duration::from_secs(5);
+/// How long a stop asks a program with a `finish` block to finish before it is
+/// killed: the shorter of the row's grace and this, so no stop is made longer by
+/// the field.
+pub const STOP_GRACE: Duration = Duration::from_secs(2);
 /// How long a killed child has to be reaped.
 pub const REAP: Duration = Duration::from_secs(5);
 /// Stderr lines kept for error messages.
@@ -95,6 +99,11 @@ impl<T> Drop for AbortOnDrop<T> {
 /// Kill the child's group and the child if it is still running, and wait for it, at
 /// most [`REAP`]. `name` prefixes the complaint when it is not reaped.
 pub async fn reap(p: &mut Proc, name: &str) {
+    // The group id is only sent to while the group itself is there: probing first
+    // drops the id of a group already gone (a leader long reaped among them), so
+    // the kills below and the drop reach nothing — an id freed can be another
+    // run's, and a kill sent to it then would reach the wrong one.
+    p.group.gone();
     p.group.kill();
     let _ = p.child.start_kill();
     if tokio::time::timeout(REAP, p.child.wait()).await.is_err() {

@@ -816,6 +816,15 @@ pub struct ProgramBlock {
     /// store keeps once they settle (see [`ProgramArtefacts`]); `null` for none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub artefacts: Option<ProgramArtefacts>,
+    /// The program's status, polled over HTTP while the program runs (see
+    /// [`ProgramStatus`]); `null` for no poll.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<ProgramStatus>,
+    /// How a program that does not treat the end of its input as the end of its work
+    /// is asked to finish (see [`ProgramFinish`]); `null` for today's behaviour: the
+    /// input closed and 5 s given, or a kill on a stop.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finish: Option<ProgramFinish>,
     /// The highest port this block's ports may be, at least 1024. `null` for the default:
     /// zeta picks a port above the kernel's ephemeral range. With a value, every port the
     /// block takes (`$port`, `$packet_port`, `$ts_port`) is picked from `1024..=port_max`
@@ -860,6 +869,64 @@ fn default_artefact_settle_ms() -> u64 {
 
 fn default_artefact_max_bytes() -> u64 {
     crate::artefacts::ARTEFACT_MAX_BYTES
+}
+
+/// A program row's `decoder.status` block: an HTTP address the node polls while the
+/// program runs, mapping the JSON body through `fields` into the job's context under
+/// `external.status` (a pointer that resolves to nothing, or to `null`, maps to `null`),
+/// and publishing an event through the row's protocol when a field named in `events`
+/// changes value (the first value of such a field counts as a change). `via: http`
+/// polls `http://127.0.0.1:$status_port<path>` every `interval_ms`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(deny_unknown_fields)]
+pub struct ProgramStatus {
+    /// `http`: the address is polled over HTTP.
+    pub via: StatusVia,
+    /// The port polled, as the program's argument takes it: `"$status_port"`, the port
+    /// zeta picks under the block's `port_max` as its other ports are.
+    pub port: String,
+    /// The path polled (`/api`), starting with `/`.
+    pub path: String,
+    /// How often the address is polled, in milliseconds.
+    pub interval_ms: u64,
+    /// Context field ← JSON pointer(s) into the polled body, as `output.fields` reads
+    /// the program's lines (the first pointer that resolves to a non-`null` value
+    /// wins): the two Meteor pipelines report the same fields under different modules,
+    /// which the list form reads (decision 23).
+    pub fields: BTreeMap<String, FieldPath>,
+    /// The mapped fields that make an event when they change value, the first value
+    /// counting as a change (so a job's events begin with its status, `lock: false`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub events: Vec<String>,
+}
+
+/// How a program's status is polled.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+#[schemars(rename = "StatusVia")]
+pub enum StatusVia {
+    /// Over HTTP.
+    #[default]
+    Http,
+}
+
+/// A program block's `finish`: how a program that does not treat the end of its input
+/// as the end of its work (it replays its last buffer, or writes its files only once
+/// signalled) is asked to finish. The signal is sent to the program's process group at
+/// the end of its input, and the program has `grace_ms` to exit before it is killed.
+/// On a stop it is given the shorter of that and the stop's own bound (2 s), so no
+/// stop is made longer by the field.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(deny_unknown_fields)]
+pub struct ProgramFinish {
+    /// The signal sent to the program's process group: `term` (SIGTERM) or `int`
+    /// (SIGINT).
+    pub signal: String,
+    /// How long the program is given to exit after the signal, in milliseconds,
+    /// before it is killed: 1000..=600000.
+    pub grace_ms: u64,
 }
 
 /// A raw transport stream served by a handler on loopback.
@@ -1398,7 +1465,13 @@ impl FieldPath {
     /// Check the path of event field `field`: a list is not empty, and every pointer
     /// starts with `/`.
     pub fn check(&self, field: &str) -> Result<(), RowError> {
-        let at = format!("decoder.output.fields.{field}");
+        self.check_at("decoder.output.fields", field)
+    }
+
+    /// [`FieldPath::check`] with the field's place in the row (`decoder.status.fields`
+    /// for a status block's).
+    pub fn check_at(&self, at: &str, field: &str) -> Result<(), RowError> {
+        let at = format!("{at}.{field}");
         if self.pointers().is_empty() {
             return Err(RowError::new(at, "an empty list"));
         }
@@ -1662,11 +1735,12 @@ const STRING_PLACEHOLDERS: [&str; 2] = [
 ];
 /// The placeholders a program's `args` and file bodies may use, beside `$file.<name>` for a
 /// declared file.
-const PROGRAM_PLACEHOLDERS: [&str; 11] = [
+const PROGRAM_PLACEHOLDERS: [&str; 12] = [
     "$ts_port",
     "$width_hz",
     "$port",
     "$packet_port",
+    "$status_port",
     "$rate_hz",
     "$center_hz",
     "$center_khz",
@@ -1678,6 +1752,9 @@ const PROGRAM_PLACEHOLDERS: [&str; 11] = [
 /// The event fields the node adds after a program's `decoder.output.fields` map, exempt
 /// from the rule that the map names every schema property.
 pub const ENVELOPE_FIELDS: [&str; 4] = ["protocol", "summary", "t_ns", "position"];
+/// The least interval a `decoder.status` poll may have, in milliseconds: a shorter one
+/// would ask a program for its state more often than a person reads it.
+pub const STATUS_LEAST_MS: u64 = 500;
 
 /// The in-crate attempts `identify.quick` may name (`frame` on a frame row only).
 pub const QUICK_ATTEMPTS: [&str; 6] = ["aprs", "pocsag", "acars", "rds", "frame", "ais"];
@@ -2069,6 +2146,7 @@ pub fn validate(row: &ModeRow, stages: &StageRegistry) -> Result<(), RowError> {
             fields: Some(fields),
             ..
         },
+        status,
         ..
     })) = &row.decoder
     {
@@ -2081,11 +2159,47 @@ pub fn validate(row: &ModeRow, stages: &StageRegistry) -> Result<(), RowError> {
             }
             path.check(key)?;
         }
-        if let Some(name) = first_unfilled(properties, row, |n| fields.contains_key(n)) {
+        if let Some(name) = first_unfilled(properties, row, |n| {
+            fields.contains_key(n)
+                // A status field covers the schema only while its `events` name
+                // fields: with none named, the poll maps into the job's context
+                // alone, and its reading of a property fills no event.
+                || status
+                    .as_ref()
+                    .is_some_and(|st| !st.events.is_empty() && st.fields.contains_key(n))
+        }) {
             return Err(RowError::new(
                 format!("event.schema.properties.{name}"),
-                "not mapped by decoder.output.fields",
+                "not mapped by decoder.output.fields or decoder.status.fields",
             ));
+        }
+    }
+    // A status poll's events are the row's own, so while its `events` name fields,
+    // every status field is a schema property the poll fills. With none named, the
+    // poll maps its fields into the job's context alone: a field may hold a name
+    // the schema lacks, and lack one the row's own output maps.
+    if let Some(Decoder::Program(ProgramBlock {
+        status: Some(st), ..
+    })) = &row.decoder
+    {
+        for (key, path) in &st.fields {
+            path.check_at("decoder.status.fields", key)?;
+        }
+        if !st.events.is_empty() {
+            for key in st.fields.keys() {
+                if !properties.contains_key(key) {
+                    return Err(RowError::new(
+                        format!("decoder.status.fields.{key}"),
+                        "not in event.schema.properties",
+                    ));
+                }
+            }
+            if let Some(name) = first_unfilled(properties, row, |n| st.fields.contains_key(n)) {
+                return Err(RowError::new(
+                    format!("event.schema.properties.{name}"),
+                    "not mapped by decoder.output.fields or decoder.status.fields",
+                ));
+            }
         }
     }
     let id = &row.identify;
@@ -2644,10 +2758,78 @@ pub(crate) fn validate_program(p: &ProgramBlock, access: Option<&Access>) -> Res
             "$ts_port requires a transport declaration",
         ));
     }
+    let names_status = p.uses("$status_port");
+    match &p.status {
+        Some(st) => {
+            if st.port != "$status_port" || !names_status {
+                return Err(RowError::new(
+                    "decoder.status.port",
+                    "expected $status_port in the declaration and arguments",
+                ));
+            }
+            if st.interval_ms < STATUS_LEAST_MS {
+                return Err(RowError::new(
+                    "decoder.status.interval_ms",
+                    format!(
+                        "{} is below {}: the least interval a poll may have",
+                        st.interval_ms, STATUS_LEAST_MS
+                    ),
+                ));
+            }
+            if !st.path.starts_with('/') {
+                return Err(RowError::new(
+                    "decoder.status.path",
+                    "a path starts with \"/\"",
+                ));
+            }
+            if st.fields.is_empty() {
+                return Err(RowError::new(
+                    "decoder.status.fields",
+                    "names no field: give at least one",
+                ));
+            }
+            for (field, path) in &st.fields {
+                path.check_at("decoder.status.fields", field)?;
+            }
+            for (i, event) in st.events.iter().enumerate() {
+                if !st.fields.contains_key(event) {
+                    return Err(RowError::new(
+                        format!("decoder.status.events[{i}]"),
+                        "not a mapped field of decoder.status.fields",
+                    ));
+                }
+            }
+        }
+        None => {
+            if names_status {
+                return Err(RowError::new(
+                    "decoder.args",
+                    "$status_port requires a status declaration",
+                ));
+            }
+        }
+    }
     match &p.packets {
         Some(packets) => validate_packets(packets, p.output.via, p.uses("$packet_port")),
         None => Ok(()),
     }?;
+    if let Some(f) = &p.finish {
+        if !matches!(f.signal.as_str(), "term" | "int") {
+            return Err(RowError::new(
+                "decoder.finish.signal",
+                format!("{:?} is not one of term, int", f.signal),
+            ));
+        }
+        if !(1000..=600_000).contains(&f.grace_ms) {
+            return Err(RowError::new(
+                "decoder.finish.grace_ms",
+                format!(
+                    "{} is outside 1000..=600000: the least and most grace a program may be given",
+                    f.grace_ms
+                ),
+            ));
+        }
+    }
     validate_artefacts(p, access)
 }
 
@@ -3797,6 +3979,98 @@ mod tests {
         p
     }
 
+    /// `ADSB` with a `decoder.output.fields` map over its schema (as [`with_fields`],
+    /// with `fields` applied to the map) and a `decoder.status` poll of `$status_port`
+    /// (with `status` its JSON, which names its own `fields` and `events`).
+    fn with_status(
+        fields: impl FnOnce(&mut serde_json::Map<String, serde_json::Value>),
+        status: serde_json::Value,
+    ) -> String {
+        let text = with_fields(fields);
+        edited(&text, |v| {
+            v["decoder"]["status"] = status;
+            v["decoder"]["args"]
+                .as_array_mut()
+                .unwrap()
+                .extend(["--status-port".into(), "$status_port".into()]);
+        })
+    }
+
+    /// A status poll with no `events` maps its fields into the job's context alone:
+    /// a field may hold a name the event schema lacks, and lack fields the row's own
+    /// output maps.
+    #[test]
+    fn a_status_with_no_named_events_maps_context_fields_alone() {
+        let text = with_status(
+            |_| {},
+            serde_json::json!({
+                "via": "http",
+                "port": "$status_port",
+                "path": "/api",
+                "interval_ms": 500,
+                "fields": { "demod_state": "/satdump/state" }
+            }),
+        );
+        let row = parse(&text).unwrap();
+        validate(&row, &no_stages()).unwrap();
+    }
+
+    /// The same, with `events` written empty: the shorthand of leaving it out.
+    #[test]
+    fn a_status_with_empty_events_maps_context_fields_alone() {
+        let text = with_status(
+            |_| {},
+            serde_json::json!({
+                "via": "http",
+                "port": "$status_port",
+                "path": "/api",
+                "interval_ms": 500,
+                "fields": { "demod_state": "/satdump/state" },
+                "events": []
+            }),
+        );
+        validate(&parse(&text).unwrap(), &no_stages()).unwrap();
+    }
+
+    /// A status poll with no named events does not cover the schema: a property the
+    /// row's own output left unmapped is an unfilled one, wherever else it is read.
+    #[test]
+    fn a_status_with_no_named_events_does_not_cover_the_schema() {
+        let text = with_status(
+            |m| {
+                m.remove("lat");
+            },
+            serde_json::json!({
+                "via": "http",
+                "port": "$status_port",
+                "path": "/api",
+                "interval_ms": 500,
+                "fields": { "lat": "/satdump/lat" }
+            }),
+        );
+        let e = validate(&parse(&text).unwrap(), &no_stages()).unwrap_err();
+        assert_eq!(e.field, "event.schema.properties.lat", "{e}");
+    }
+
+    /// A status poll with named events is the row's own event source: every schema
+    /// property is one of its fields.
+    #[test]
+    fn a_status_with_named_events_covers_the_schema() {
+        let text = with_status(
+            |_| {},
+            serde_json::json!({
+                "via": "http",
+                "port": "$status_port",
+                "path": "/api",
+                "interval_ms": 500,
+                "fields": { "lat": "/satdump/lat", "lon": "/satdump/lon" },
+                "events": ["lat"]
+            }),
+        );
+        let e = validate(&parse(&text).unwrap(), &no_stages()).unwrap_err();
+        assert_eq!(e.field, "event.schema.properties.altitude_ft", "{e}");
+    }
+
     #[test]
     fn fields_map_round_trips_and_defaults_to_null() {
         let row = parse(ADSB).unwrap();
@@ -3888,7 +4162,7 @@ mod tests {
             e,
             RowError::new(
                 "event.schema.properties.altitude_ft",
-                "not mapped by decoder.output.fields"
+                "not mapped by decoder.output.fields or decoder.status.fields"
             ),
             "{e}"
         );
@@ -4221,7 +4495,7 @@ mod tests {
             e,
             RowError::new(
                 "event.schema.properties.wind",
-                "not mapped by decoder.output.fields"
+                "not mapped by decoder.output.fields or decoder.status.fields"
             ),
             "{e}"
         );

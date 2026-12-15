@@ -4822,6 +4822,111 @@ fn port_max_is_at_least_1024() {
     );
 }
 
+/// A program row's `decoder.finish`: how a program that does not treat the end of its
+/// input as the end of its work is asked to finish — a signal sent to its process
+/// group, and a grace to exit before it is killed. The signal is `term` or `int`, and
+/// `grace_ms` runs from 1000 to 600000.
+#[test]
+fn a_program_block_may_ask_its_program_to_finish() {
+    adsb_program(|d| {
+        d["finish"] = serde_json::json!({"signal": "term", "grace_ms": 20000});
+    })
+    .unwrap();
+    adsb_program(|d| {
+        d["finish"] = serde_json::json!({"signal": "int", "grace_ms": 1000});
+    })
+    .unwrap();
+    // The grace's upper bound, taken.
+    adsb_program(|d| {
+        d["finish"] = serde_json::json!({"signal": "int", "grace_ms": 600000});
+    })
+    .unwrap();
+
+    // The signal is one of the two named.
+    let e = adsb_program(|d| {
+        d["finish"] = serde_json::json!({"signal": "hup", "grace_ms": 20000});
+    })
+    .unwrap_err();
+    assert_eq!(e.field, "decoder.finish.signal", "{}", e.error);
+    assert!(e.error.contains("hup"), "{}", e.error);
+
+    // The grace is bounded, at both ends.
+    let e = adsb_program(|d| {
+        d["finish"] = serde_json::json!({"signal": "term", "grace_ms": 999});
+    })
+    .unwrap_err();
+    assert_eq!(e.field, "decoder.finish.grace_ms", "{}", e.error);
+    assert!(e.error.contains("999"), "{}", e.error);
+    let e = adsb_program(|d| {
+        d["finish"] = serde_json::json!({"signal": "term", "grace_ms": 600001});
+    })
+    .unwrap_err();
+    assert_eq!(e.field, "decoder.finish.grace_ms", "{}", e.error);
+    assert!(e.error.contains("600001"), "{}", e.error);
+
+    // The block is read back whole from the row's own program block.
+    let mut v: serde_json::Value =
+        serde_json::from_str(include_str!("../../../modes/adsb_decode.json")).unwrap();
+    v["decoder"]["finish"] = serde_json::json!({"signal": "int", "grace_ms": 5000});
+    let dir = tempfile::tempdir().unwrap();
+    let modes = dir.path().join("modes");
+    std::fs::create_dir_all(&modes).unwrap();
+    std::fs::write(modes.join("adsb_decode.json"), v.to_string()).unwrap();
+    let reg = ModeRegistry::load_with(&stages(), Some(&modes), None);
+    let block = reg.program_block("adsb_decode", "dump1090").unwrap();
+    let finish = block.finish.expect("the finish block");
+    assert_eq!((finish.signal.as_str(), finish.grace_ms), ("int", 5000));
+}
+
+/// A handler file's entry asks its program to finish the same way: the same block, the
+/// same bounds, read back through the entry's program block.
+#[test]
+fn a_handler_entry_may_ask_its_program_to_finish() {
+    let text = adsb_handler_file("fin", |e| {
+        e["modes"]["adsb_decode"]["finish"] =
+            serde_json::json!({"signal": "term", "grace_ms": 1500});
+    });
+    let reg = with_handler_files(&[("fin.json", &text)]);
+    let fin = reg.handler("adsb_decode", "fin").unwrap();
+    assert_eq!(
+        fin.state,
+        ModeState::Ready,
+        "{}",
+        fin.reason.clone().unwrap_or_default()
+    );
+    let block = reg.program_block("adsb_decode", "fin").unwrap();
+    let finish = block.finish.expect("the finish block");
+    assert_eq!((finish.signal.as_str(), finish.grace_ms), ("term", 1500));
+
+    let text = adsb_handler_file("fin", |e| {
+        e["modes"]["adsb_decode"]["finish"] =
+            serde_json::json!({"signal": "hup", "grace_ms": 1500});
+    });
+    let reg = with_handler_files(&[("fin.json", &text)]);
+    let file = reg.handler_files().iter().find(|f| f.id == "fin").unwrap();
+    assert!(
+        file.broken_entries()
+            .iter()
+            .any(|e| e.contains("finish.signal")),
+        "{:?}",
+        file.broken_entries()
+    );
+
+    let text = adsb_handler_file("fin", |e| {
+        e["modes"]["adsb_decode"]["finish"] =
+            serde_json::json!({"signal": "term", "grace_ms": 600001});
+    });
+    let reg = with_handler_files(&[("fin.json", &text)]);
+    let file = reg.handler_files().iter().find(|f| f.id == "fin").unwrap();
+    assert!(
+        file.broken_entries()
+            .iter()
+            .any(|e| e.contains("finish.grace_ms")),
+        "{:?}",
+        file.broken_entries()
+    );
+}
+
 /// A program row's `decoder.artefacts`: the files its program writes under its output
 /// directory, which the artefact store keeps. `patterns` names them by glob, `when` says
 /// when they are taken, `settle_ms` how long a file must be unchanged for and
@@ -5716,6 +5821,30 @@ fn the_option_check_example_dir_validates() {
         use std::os::unix::fs::PermissionsExt;
         let mode = std::fs::metadata(&script).unwrap().permissions().mode();
         assert!(mode & 0o111 != 0, "the script carries a execute bit");
+    }
+    // The finish check row (plan 56, task 25b) is a valid row of the same directory:
+    // asked to finish by `term` within its 5 s grace, its program the script beside it.
+    let fin = reg.get("finish_check").expect("the finish check example");
+    assert_ne!(fin.state, ModeState::Broken, "{:?}", fin.reason);
+    let Decoder::Program(fin_block) = fin.row.decoder.as_ref().expect("a program row") else {
+        panic!("a program row")
+    };
+    assert_eq!(fin_block.programs, ["finish-check.py"]);
+    let finish = fin_block.finish.as_ref().expect("the finish block");
+    assert_eq!(
+        (finish.signal.as_str(), finish.grace_ms),
+        ("term", 5000),
+        "{:?}",
+        fin_block.finish
+    );
+    let script = dir.join("finish-check.py");
+    let text = std::fs::read_to_string(&script).unwrap();
+    assert!(text.starts_with("#!/usr/bin/env python3\n"), "{text}");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&script).unwrap().permissions().mode();
+        assert!(mode & 0o111 != 0, "the finish script carries a execute bit");
     }
 }
 /// A program block declares the options a `job start` may set (plan 56, task 6): a

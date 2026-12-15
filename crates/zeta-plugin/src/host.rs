@@ -48,7 +48,7 @@ use zeta_core::types::{JobId, Provenance, SourceId, StreamId, StreamKind};
 
 // The child environment and process group every external program the node starts gets
 // live in `zeta-core` (its handler probe needs them too), and are re-exported here.
-pub use zeta_core::child::{Group, PASS_ENV, PLUGIN_ENV_PREFIX, plugin_env};
+pub use zeta_core::child::{Group, PASS_ENV, PLUGIN_ENV_PREFIX, Signal, plugin_env};
 
 use crate::wire::{
     Control, Hello, MAX_CONTROL, Message, OutPort, PROTOCOL_MAX, PROTOCOL_MIN, PortKind, Run,

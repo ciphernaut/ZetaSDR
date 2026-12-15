@@ -603,7 +603,7 @@ fn every_op_variant_denies_unknown_fields_and_requires_all() {
 /// written only on a transient job's record, and `held` only on a held job's, for the
 /// same reason. The host record's pipelines and notes leave out what they have not (a
 /// CPU row's `device`, an `ok` row's `reason`), so the record reads as spec 5.7's.
-const OPTIONAL_MEMBERS: [(&str, &str); 24] = [
+const OPTIONAL_MEMBERS: [(&str, &str); 25] = [
     (".$defs.JobRecord", "replay"),
     (".$defs.JobRecord", "transient"),
     (".$defs.JobRecord", "held"),
@@ -629,6 +629,9 @@ const OPTIONAL_MEMBERS: [(&str, &str); 24] = [
     (".$defs.ProgramArtefacts", "when"),
     (".$defs.ProgramArtefacts", "settle_ms"),
     (".$defs.ProgramArtefacts", "max_bytes"),
+    // A row's `status` block names no event field when only the job's context is
+    // polled, so `events` is left to its default.
+    (".$defs.ProgramStatus", "events"),
     (".$defs.PipelineRecord", "device"),
     (".$defs.PipelineRecord", "reason"),
     (".$defs.PipelineRecord", "output"),

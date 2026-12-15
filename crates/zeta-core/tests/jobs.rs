@@ -2063,6 +2063,91 @@ async fn options_event(node: &Node, job: &JobId, within: Duration) -> String {
     }
 }
 
+/// Plan 56, task 25b: the row of the ask-to-finish test — zeta-ext's `fake_finish`,
+/// which ignores the end of its input and finishes 300 ms after it is asked.
+fn finish_row() -> serde_json::Value {
+    serde_json::json!({
+        "id": OPT_MODE,
+        "name": "opts_decode options row",
+        "family": "general",
+        "band": {"bandwidth_hz": 12_500, "centers_hz": [], "min_hz": null},
+        "modulation": [],
+        "label": "OPTS",
+        "protocol": "opts",
+        "decoder": {
+            "kind": "program",
+            "programs": [
+                Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("../zeta-ext/tests/fake_finish")
+                    .display()
+                    .to_string()
+            ],
+            "args": ["--finish-ms", "300"],
+            "input": {"stream": "iq", "format": "cs16", "rate_hz": 48_000, "via": "stdin"},
+            "output": {"via": "stdout", "port": null, "parser": "json_lines"},
+            "finish": {"signal": "int", "grace_ms": 20_000},
+            "install": {"debian": "fake-dec", "url": "https://example.org/fake-dec"}
+        },
+        "event": {"schema": {"type": "object", "properties": {}}, "summary": "line"},
+        "identify": {"proof": "event", "min_events": 1, "dwell_ms": 1000, "min_span_ms": 1000,
+            "quick": null},
+        "catalogue": []
+    })
+}
+
+/// Plan 56, task 25b: a stop asks its program to finish by a signal (`decoder.finish`):
+/// the program exits 0 soon after the ask, and the stop answers within its bound with
+/// the run ended cleanly — the job `stopped` without the `forced` note, its lease gone,
+/// and a second job on the same band starts at once.
+#[tokio::test]
+async fn a_stopped_job_whose_program_is_asked_to_finish_ends_within_the_stop_bound() {
+    let dir = tempfile::tempdir().unwrap();
+    let node = options_node(dir.path(), finish_row()).await;
+    // Subscribed before the job starts: its events — the pid line first — are on the
+    // source's feed.
+    let bus = node.bus();
+    let feed = bus
+        .feed_of(&SourceId("file0".into()))
+        .expect("the source's feed");
+    let mut rx = bus.subscribe(&feed).expect("subscribe to the feed");
+    let r = node.apply(options_op(serde_json::json!({}))).await;
+    let Ok(OpResult::Job(first)) = r else {
+        panic!("{r:?}")
+    };
+    // The stop asks only a program ready to be asked: its signal handlers are installed
+    // by the time its pid line is on the feed, an ask before them a plain kill.
+    common::until("the program's pid line", Duration::from_secs(10), || {
+        rx.try_recv()
+            .ok()
+            .is_some_and(|f| f.provenance.job.as_ref() == Some(&first))
+    })
+    .await;
+    let t = std::time::Instant::now();
+    tokio::time::timeout(Duration::from_secs(5), node.job_stop(&first))
+        .await
+        .expect("the stop answers within its bound and a margin")
+        .unwrap();
+    assert!(
+        t.elapsed() >= Duration::from_millis(250),
+        "the stop ended at {:?}, without waiting for the program's finish",
+        t.elapsed()
+    );
+    let rec = listed(&node, &first);
+    assert_eq!(rec.state, JobState::Stopped);
+    assert!(
+        rec.context.get("forced").is_none(),
+        "a program that finished was forced: {:?}",
+        rec.context
+    );
+    assert!(node.lease_holders(&SourceId("file0".into())).is_empty());
+    let r = node.apply(options_op(serde_json::json!({}))).await;
+    let Ok(OpResult::Job(second)) = r else {
+        panic!("{r:?}")
+    };
+    until_running(&node, &[&second]).await;
+    let _ = node.job_stop(&second).await;
+}
+
 /// Plan 56, task 14: the option check example (`docs/examples/option-check/`) starts
 /// as its README says, its committed directory on `PATH`: a start with `mark: b`
 /// reads an event with `mark` `b`. Without the directory on `PATH` the row reads

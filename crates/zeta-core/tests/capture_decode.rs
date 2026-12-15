@@ -1607,3 +1607,86 @@ async fn a_bad_option_on_a_replay_is_refused_before_anything_starts() {
         node.job_list()
     );
 }
+
+/// The finish row's id (`fin_decode`), a program row of plan 56's task 25b whose
+/// program finishes only when it is asked to (zeta-ext's `fake_finish`), taking
+/// 12 s once signalled within its row's 14 s grace.
+const FIN_MODE: &str = "fin_decode";
+
+/// A node on `dir` whose modes directory holds the finish row, its program run by the
+/// real `external_decode` (`fake_finish` writing its picture once it has finished).
+async fn finish_node(dir: &Path) -> Node {
+    let modes = dir.join("modes");
+    std::fs::create_dir_all(&modes).unwrap();
+    let row = serde_json::json!({
+        "id": FIN_MODE,
+        "name": "fin_decode finish row",
+        "family": "general",
+        "band": {"bandwidth_hz": 12_500, "centers_hz": [], "min_hz": null},
+        "modulation": [],
+        "label": "FIN",
+        "protocol": "fin",
+        "decoder": {
+            "kind": "program",
+            "programs": [
+                Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("../zeta-ext/tests/fake_finish")
+                    .display()
+                    .to_string()
+            ],
+            "input": {"stream": "iq", "format": "cs16", "rate_hz": 48_000, "via": "stdin"},
+            "output": {"via": "stdout", "port": null, "parser": "json_lines"},
+            "args": ["--out", "$out_dir", "--finish-ms", "12000"],
+            "finish": {"signal": "term", "grace_ms": 14000},
+            "artefacts": {"patterns": ["a/*.png"], "when": "exit"},
+            "install": {"debian": "fake-dec", "url": "https://example.org/fake-dec"}
+        },
+        "event": {"schema": {"type": "object", "properties": {}}, "summary": "line"},
+        "identify": {"proof": "event", "min_events": 1, "dwell_ms": 1000, "min_span_ms": 1000,
+            "quick": null},
+        "catalogue": []
+    });
+    std::fs::write(modes.join(format!("{FIN_MODE}.json")), row.to_string()).unwrap();
+    let handle = zeta_ext::ModesHandle::default();
+    let mut stages = zeta_core::stage::StageRegistry::new();
+    zeta_dsp::register_all(&mut stages);
+    stages.register(Arc::new(
+        zeta_ext::ExternalDecodeStage::deferred(handle.clone()).with_run_dir(dir.join("run")),
+    ));
+    let cfg = zeta_core::node::NodeConfig {
+        modes_dir: Some(modes),
+        ..h::cfg(dir, false)
+    };
+    let ports: Vec<Arc<dyn Port>> = vec![h::Radio::new()];
+    Node::open_with_handle(cfg, stages, ports, handle)
+        .await
+        .unwrap()
+}
+
+/// A replay's decoder is asked to finish its work when its input ends, and its row's
+/// grace — 14 s here, past the drain bound a replay's own stages set and the stop
+/// grace a cancelled stage gives — is the run's own: the job waits out the ask
+/// however long its row gave it, rather than being cancelled under the grace, and
+/// the program's picture is kept.
+#[tokio::test]
+async fn a_draining_replay_outlasts_its_programs_finish_grace() {
+    let dir = tempfile::tempdir().unwrap();
+    let node = finish_node(dir.path()).await;
+    let cap = write_capture(
+        &node,
+        "fin",
+        (APRS_CENTER_HZ, APRS_BAND_HZ, APRS_RATE_HZ),
+        T0_NS,
+        &vec![num_complex::Complex::new(0.0f32, 0.0); APRS_RATE_HZ as usize * 2],
+    );
+    let id = started(decode(&node, &cap, FIN_MODE, None, false).await);
+    until_stopped(&node, &id, Duration::from_secs(45)).await;
+    assert!(
+        node.artefacts()
+            .list()
+            .iter()
+            .any(|rec| rec.job == id && rec.file == "a/done.png"),
+        "the program's picture: {:?}",
+        node.artefacts().list()
+    );
+}
