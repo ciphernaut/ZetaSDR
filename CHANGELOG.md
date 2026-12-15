@@ -23,12 +23,17 @@
   repository; the node ships only the handler file.
   `docs/how-to/decode-with-intercepts-decoders.md` gives what each mode gives, where to put the
   job's centre for each, the recordings the rows' tests use, and the wrapper's measured cost.
-- A program's line that names a file being written under its `<name>.part` name (the
-  handler README's in-progress contract) is published as it stands: no `artefact` field,
-  no error, and in print order. Before, such a line was held for the settle time and the
-  grace, then published with an `artefact_error` naming a file that was still being
-  written. Only a line whose file is neither stored nor being written at its deadline
-  carries the missing-file error.
+- A program's lines are published in print order: a line naming no file, and every
+  later line, waits behind the oldest line still held, so a progress line never arrives
+  before the start line that named the file. A line that names a file being written
+  under its `<name>.part` name (the handler README's in-progress contract) is published
+  as it stands: no `artefact` field, no error. A line whose file was never seen is
+  published as it stands at its deadline too, with no error, whether or not a file or
+  part appears later — a picture's phasing may take longer than the settle and the
+  grace; a file that was seen keeps its line waiting until it settles. A label a line
+  named but the store never took is counted once in the job's context
+  (`external.artefacts.missing`, with `last_missing`), not on an event. A skipped or
+  refused file still carries `artefact_error` saying why.
 - An artefact line's `file` can be the full path of the file the program wrote, inside the
   run's output directory. The node reads it as the name under that directory, so the line is
   held and joined to the stored file. A path outside the directory, or one with a `..` part, is

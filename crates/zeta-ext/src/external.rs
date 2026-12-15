@@ -1968,16 +1968,16 @@ impl Publisher<'_> {
         };
         // The handler's own fields, read from the line before the map keeps only the row's.
         let extra = (!self.extra.is_empty()).then(|| apply_fields(self.extra, &fields));
-        // A line naming a file under the output directory of a row that sweeps
-        // artefacts (see [`artefacts`]) goes to the sweep instead: it holds the
-        // event until the file is stored, then publishes it with the artefact's
-        // id (or `null`, and why, when the file never settles). A `file` is a
-        // label under the output directory, or the full path of a file inside
-        // it, which programs commonly print; one that names a path outside it,
-        // `.` or `..`, names nothing there, and its event is published as it
-        // stands. The label is read from the line as the program wrote it,
-        // before the row's own map keeps only the fields it maps — the map need
-        // not keep `file` for its line to keep its link.
+        // Every line of a row that sweeps artefacts (see [`artefacts`]) goes to
+        // the sweep instead: it queues the event behind the older lines still
+        // held, so they arrive in print order. A line naming a file under the
+        // output directory is joined to that file once it is stored, and its
+        // event carries the artefact's id; a `file` is a label under the
+        // directory, or the full path of a file inside it, which programs
+        // commonly print. One that names a path outside it, `.` or `..`, names
+        // nothing there. The label is read from the line as the program wrote
+        // it, before the row's own map keeps only the fields it maps — the map
+        // need not keep `file` for its line to keep its link.
         let label = fields
             .get("file")
             .and_then(Value::as_str)
@@ -2010,7 +2010,7 @@ impl Publisher<'_> {
             fields,
         );
         zeta_core::modes::summary::mark_replay(&mut ev, self.replay);
-        if let (Some(sweep), Some(label)) = (&self.sweep, label) {
+        if let Some(sweep) = &self.sweep {
             sweep.line(ev, prov, label);
             return;
         }

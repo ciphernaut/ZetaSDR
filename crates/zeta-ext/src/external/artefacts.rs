@@ -16,11 +16,17 @@
 //! names the file by its full path
 //! under the output directory is read as the label it lies at, so a line that
 //! prints `/…/out/picture.png` and a file the sweep lists as `picture.png` are
-//! still one event. A line naming a file that never appears does not
-//! wait for its run to end: past the settle time and [`PENDING_GRACE`] it
-//! publishes itself with `artefact: null` and why, while its program runs —
-//! except in a `when: "exit"` run, which holds its lines until its last sweep,
-//! for the file a line names is taken by that sweep and no earlier one.
+//! still one event. Every line goes out in print order: a line that names no
+//! file, or any later line, waits behind the oldest line still held, and the
+//! added latency is bounded by that hold ([`PENDING_GRACE`] past the settle).
+//! A line naming a file that never appears does not wait for its run to end:
+//! past the settle time and [`PENDING_GRACE`] it publishes itself as it stands,
+//! with no error, whether or not a file or its part appears later — except in a
+//! `when: "exit"` run, which holds its lines until its last sweep, for the file
+//! a line names is taken by that sweep and no earlier one. A line whose file
+//! was seen keeps waiting for it to settle. A label named but never stored by
+//! the end of the run is noted once in the job's context
+//! (`external.artefacts.missing` and `last_missing`), not on an event.
 //!
 //! A file being written is under its in-progress name, `<label>.part`, as
 //! `handlers/README.md` says a program writes it, so a line naming the file
@@ -28,10 +34,10 @@
 //! and no error, for the wrapper's start and progress lines come seconds or
 //! minutes before the rename. A line held when its part appears is published
 //! the same way, in print order, and the line that comes after the rename
-//! still claims the stored file. Only a label with neither the file nor its
-//! part at the deadline is published with the missing-file error. A
-//! `<label>.part` is in progress by contract, so it is not counted among the
-//! files skipped for a name no pattern reaches.
+//! still claims the stored file. A label with neither the file nor its part at
+//! the deadline is published as it stands too, with no error, and counted in
+//! the run's missing note. A `<label>.part` is in progress by contract, so it
+//! is not counted among the files skipped for a name no pattern reaches.
 //!
 //! A symbolic link is refused wherever the sweep meets one — as a linked entry
 //! is, or as the output directory's own root, which a program can swap for a
@@ -79,12 +85,13 @@ const MAX_ENTRIES: usize = 10_000;
 
 /// What a run tells its sweep: one line, or its end. Owned by the sweep.
 enum To {
-    /// A program line naming the file `label` under the output directory: its
-    /// event is held until the file is stored, then published with the id.
+    /// A program line: its event is held while it cannot be published, and goes
+    /// out in print order behind the lines before it. A line naming the file
+    /// `label` under the output directory is joined to it when it is stored.
     Line {
         ev: Value,
         prov: Provenance,
-        label: String,
+        label: Option<String>,
     },
     /// The program has ended; `clean` says it exited with status 0.
     End { clean: bool },
@@ -128,7 +135,7 @@ impl Sweep {
                 tokio::select! {
                     _ = tick.tick() => st.tick(),
                     to = rx.recv() => match to {
-                        Some(To::Line { ev, prov, label }) => st.line(ev, prov, &label),
+                        Some(To::Line { ev, prov, label }) => st.line(ev, prov, label),
                         Some(To::End { clean }) => break Some(clean),
                         // The run was dropped before its tail ended the sweep:
                         // nothing waits for a last pass.
@@ -151,9 +158,8 @@ impl Sweep {
         }
     }
 
-    /// A program line arrived, naming the file `label` under the output
-    /// directory.
-    pub(super) fn line(&self, ev: Value, prov: Provenance, label: String) {
+    /// A program line arrived (naming the file `label`, or no file).
+    pub(super) fn line(&self, ev: Value, prov: Provenance, label: Option<String>) {
         let _ = self.tx.send(To::Line { ev, prov, label });
     }
 
@@ -279,21 +285,23 @@ impl FileState {
     }
 }
 
-/// A stored file's own event, held for its line.
-struct Held {
-    frame: Frame,
-    label: String,
-    at: Instant,
-}
-
-/// A program line naming a file, held until the line's deadline or the file's
-/// resolution: its event publishes with the artefact's id, or without one and
-/// why.
-struct Line {
-    ev: Value,
-    prov: Provenance,
-    label: String,
-    at: Instant,
+/// One event waiting in print order: a stored file's own event, held for a line to
+/// claim it, or a program line, held while its file is unresolved.
+enum Pending {
+    /// The stored file's own event, held for one settle time for a line to come.
+    Own {
+        frame: Frame,
+        label: String,
+        at: Instant,
+    },
+    /// A program line, its event, provenance and (when it names one) label, held
+    /// until it can go out in print order.
+    Line {
+        ev: Value,
+        prov: Provenance,
+        label: Option<String>,
+        at: Instant,
+    },
 }
 
 /// One walk of the output directory: what it read and what it found.
@@ -330,11 +338,14 @@ struct St {
     linked_root: bool,
     /// The last pass stopped over its deadline, noted once.
     deadline: bool,
-    /// The lines naming files, held until their file is resolved: each with
-    /// its event, its provenance and when it arrived.
-    lines: Vec<Line>,
-    /// The stored files' own events, held for one settle time.
-    held: VecDeque<Held>,
+    /// Every event waiting to go out, in print order: a line that cannot publish
+    /// yet holds every event after it.
+    queue: VecDeque<Pending>,
+    /// The labels lines have named, in the order they first named them, for the
+    /// run's missing count.
+    named: Vec<String>,
+    /// The last pass is over: the missing labels are counted in the context.
+    finished: bool,
 }
 
 impl St {
@@ -359,18 +370,19 @@ impl St {
             over: false,
             linked_root: false,
             deadline: false,
-            lines: Vec::new(),
-            held: VecDeque::new(),
+            queue: VecDeque::new(),
+            named: Vec::new(),
+            finished: false,
         }
     }
 
     /// One look at the output directory, and at what is held. An "exit" block
-    /// takes nothing while its program runs, so it only publishes what is held.
+    /// takes nothing while its program runs, so it only publishes what it can.
     fn tick(&mut self) {
-        self.publish_due();
         if !self.when_exit {
             self.scan(false);
         }
+        self.publish_due();
     }
 
     /// How often the output directory is listed: half the settle (at least
@@ -380,38 +392,27 @@ impl St {
     }
 
     /// A program line arrived, naming the file `label` under the output
-    /// directory. What is due to be published goes first — under load a tick
-    /// can be late, and a hold that has expired is published before the line
-    /// that follows it, not dropped for it.
-    fn line(&mut self, ev: Value, prov: Provenance, label: &str) {
+    /// directory or no file at all. What is due to be published goes first —
+    /// under load a tick can be late, and a hold that has expired is published
+    /// before the line that follows it, not dropped for it — and the new line
+    /// queues behind whatever is still held.
+    fn line(&mut self, ev: Value, prov: Provenance, label: Option<String>) {
         self.publish_due();
-        if let Some(f) = self.seen.get(label) {
-            if let Some(id) = f.stored.clone() {
-                self.drop_held(label);
-                self.publish(ev, prov, Some(id), None);
-                return;
+        if let Some(label) = &label {
+            if self.seen.get(label).is_some_and(|f| f.stored.is_some()) {
+                self.drop_own(label);
             }
-            if let Some(why) = f.refused.clone() {
-                self.publish(ev, prov, None, Some(why));
-                return;
-            }
-            if let Some(why) = f.skipped {
-                self.publish(ev, prov, None, Some(skipped_reason(why, label)));
-                return;
+            if !self.named.iter().any(|l| l == label) {
+                self.named.push(label.clone());
             }
         }
-        self.lines.push(Line {
+        self.queue.push_back(Pending::Line {
             ev,
             prov,
-            label: label.to_string(),
+            label,
             at: Instant::now(),
         });
-        // The file is being written under its `.part` name: publish the line as
-        // it stands, with any earlier line of the same picture, so the wrapper's
-        // start and progress lines go out when they are printed.
-        if !self.when_exit && self.part_exists(label) {
-            self.publish_held_for(label);
-        }
+        self.publish_due();
     }
 
     /// Whether the file the line names is being written under its in-progress
@@ -420,21 +421,6 @@ impl St {
     fn part_exists(&self, label: &str) -> bool {
         std::fs::symlink_metadata(self.cfg.out_dir.join(format!("{label}.part")))
             .is_ok_and(|m| m.is_file())
-    }
-
-    /// Publish every line held for `label` as it stands, in print order: its
-    /// file is in progress under `<label>.part`, so its start and progress lines
-    /// carry no `artefact` field, and the latest line once the file is stored
-    /// still claims it.
-    fn publish_held_for(&mut self, label: &str) {
-        let lines = std::mem::take(&mut self.lines);
-        for l in lines {
-            if l.label == label {
-                self.publish_as_it_stands(l.ev, l.prov);
-            } else {
-                self.lines.push(l);
-            }
-        }
     }
 
     /// The program has ended (`clean` as its own exit status reads) and was
@@ -456,8 +442,9 @@ impl St {
         } else {
             self.scan(true);
         }
-        self.resolve_lines();
-        self.publish_all_held();
+        self.finish_lines();
+        self.finished = true;
+        self.note();
     }
 
     /// List the output directory: the labels the patterns name and their
@@ -552,7 +539,6 @@ impl St {
             f.skipped = Some(why);
             *self.skips.entry(why).or_insert(0) += 1;
             self.note();
-            self.resolve_label(&label);
         }
         for (label, path) in files {
             if self.stop.load(Ordering::SeqCst) {
@@ -572,7 +558,6 @@ impl St {
                 f.skipped = Some("bytes");
                 *self.skips.entry("bytes").or_insert(0) += 1;
                 self.note();
-                self.resolve_label(&label);
                 continue;
             }
             let f = self
@@ -593,7 +578,10 @@ impl St {
     /// carry the provenance of the last input frame, from which the job is
     /// read.
     fn take(&mut self, label: &str, path: &Path) {
-        let had_line = self.lines.iter().any(|l| l.label == label);
+        let had_line = self
+            .queue
+            .iter()
+            .any(|p| matches!(p, Pending::Line { label: Some(l), .. } if l == label));
         let prov = provenance(&self.cfg.last_prov, &self.cfg.source);
         let new = NewArtefact {
             job: prov.job.clone().unwrap_or_default(),
@@ -608,10 +596,11 @@ impl St {
                 let id = rec.id;
                 let f = self.seen.get_mut(label).expect("seen before take");
                 f.stored = Some(id.clone());
-                if had_line {
-                    self.resolve_label(label);
-                } else {
-                    self.held.push_back(Held {
+                // A line held for the file claims it when it reaches the front
+                // of the queue; with none, the file's own event waits one
+                // settle time for a line to come.
+                if !had_line {
+                    self.queue.push_back(Pending::Own {
                         frame: self.own_event(&prov, label, &id),
                         label: label.to_string(),
                         at: Instant::now(),
@@ -623,7 +612,6 @@ impl St {
                 if let Some(f) = self.seen.get_mut(label) {
                     f.refused = Some(why);
                 }
-                self.resolve_label(label);
             }
         }
     }
@@ -641,16 +629,48 @@ impl St {
         Frame::new(self.cfg.out.clone(), prov.clone(), Payload::Event(ev))
     }
 
-    /// Publish the lines held for `label`, now that its file was resolved:
-    /// stored (with the id), refused, or skipped. Several lines commonly name
-    /// one file — a wrapper's start, progress and final lines all do — and
-    /// only the latest of them claims it: the others are published as they
-    /// stand, without an `artefact` field, so one stored file makes one event
-    /// carrying its id rather than one per line.
-    fn resolve_label(&mut self, label: &str) {
-        let lines = std::mem::take(&mut self.lines);
-        let f = self.seen.get(label);
-        let (id, why) = match f {
+    /// Publish every event left when the run ends, in print order: a line with
+    /// the id of the file it names, with the reason it was skipped or refused,
+    /// or as it stands when its file never appeared; an own event as it is.
+    /// Several lines commonly name one file, and only the latest of them
+    /// claims it: the others are published as they stand, so one stored file
+    /// makes one event carrying its id rather than one per line.
+    fn finish_lines(&mut self) {
+        while let Some(p) = self.queue.pop_front() {
+            match p {
+                Pending::Own { frame, .. } => self.cfg.bus.publish(frame),
+                Pending::Line {
+                    ev,
+                    prov,
+                    label: None,
+                    ..
+                } => self.publish_as_it_stands(ev, prov),
+                Pending::Line {
+                    ev,
+                    prov,
+                    label: Some(label),
+                    ..
+                } => {
+                    let later = self
+                        .queue
+                        .iter()
+                        .any(|p| matches!(p, Pending::Line { label: Some(l), .. } if *l == label));
+                    let (id, why) = self.line_state(&label);
+                    match (id, why) {
+                        (Some(_), _) if later => self.publish_as_it_stands(ev, prov),
+                        (Some(id), _) => self.publish(ev, prov, Some(id), None),
+                        (None, Some(why)) => self.publish(ev, prov, None, Some(why)),
+                        (None, None) => self.publish_as_it_stands(ev, prov),
+                    }
+                }
+            }
+        }
+    }
+
+    /// What the store knows of the file a line names: its id once stored, and
+    /// the reason it was skipped or refused.
+    fn line_state(&self, label: &str) -> (Option<String>, Option<String>) {
+        match self.seen.get(label) {
             Some(f) => (
                 f.stored.clone(),
                 f.refused
@@ -658,90 +678,98 @@ impl St {
                     .or_else(|| f.skipped.map(|k| skipped_reason(k, label))),
             ),
             None => (None, None),
-        };
-        let last = lines.iter().rposition(|l| l.label == label);
-        for (i, l) in lines.into_iter().enumerate() {
-            if l.label != label {
-                self.lines.push(l);
-            } else if id.is_some() && Some(i) != last {
-                self.publish_as_it_stands(l.ev, l.prov);
-            } else {
-                self.publish(l.ev, l.prov, id.clone(), why.clone());
-            }
         }
     }
 
-    /// Publish the lines still held when their run ends: with the id of the
-    /// file each names, or with `artefact: null` and the reason it was never
-    /// stored.
-    fn resolve_lines(&mut self) {
-        let lines = std::mem::take(&mut self.lines);
-        for l in lines {
-            let f = self.seen.get(&l.label);
-            let (id, why) = match f {
-                Some(f) => (
-                    f.stored.clone(),
-                    f.refused
-                        .clone()
-                        .or_else(|| f.skipped.map(|k| skipped_reason(k, &l.label))),
-                ),
-                None => (None, Some(unknown_reason(&l.label))),
-            };
-            self.publish(l.ev, l.prov, id, why);
-        }
-    }
-
-    /// Publish what is due: the own events that no line claimed within one
-    /// settle time, and the lines whose file is in progress under `<label>.part`
-    /// — published as they stand, without an `artefact` field — or whose file
-    /// neither appeared nor is being written within the settle and
-    /// [`PENDING_GRACE`], published with the reason. A line whose label was
-    /// seen, however unsettled, keeps waiting for it. A `when: "exit"` run's
-    /// lines are held until its last sweep, for `seen` stays empty while its
-    /// program runs (nothing is scanned, so no line would find its file there)
-    /// and the plan holds a line of the program's that names a file until that
-    /// sweep.
+    /// Publish what is due, from the front of the queue only: the own events
+    /// that no line claimed within one settle time, the lines whose file is in
+    /// progress under `<label>.part` (published as they stand, without an
+    /// `artefact` field), and the lines whose label was never seen past the
+    /// settle and [`PENDING_GRACE`] (published as they stand, with no error,
+    /// whether or not a file or its part appears later). A line whose file was
+    /// seen keeps waiting for it to settle. A line that cannot go yet holds
+    /// every later line and every own event behind it, so events arrive in print
+    /// order; its wait is bounded by that hold. A `when: "exit"` run's lines are
+    /// held until its last sweep, for `seen` stays empty while its program runs
+    /// (nothing is scanned, so no line would find its file there) and the plan
+    /// holds a line of the program's that names a file until that sweep.
     fn publish_due(&mut self) {
         let now = Instant::now();
-        while let Some(front) = self.held.front() {
-            if now.duration_since(front.at) < self.settle {
-                break;
+        while let Some(front) = self.queue.front() {
+            match front {
+                Pending::Own { at, .. } => {
+                    if now.duration_since(*at) < self.settle {
+                        break;
+                    }
+                    let Some(Pending::Own { frame, .. }) = self.queue.pop_front() else {
+                        unreachable!("front is an own event")
+                    };
+                    self.cfg.bus.publish(frame);
+                }
+                Pending::Line { label: None, .. } => {
+                    let Some(Pending::Line { ev, prov, .. }) = self.queue.pop_front() else {
+                        unreachable!("front is a line")
+                    };
+                    self.publish_as_it_stands(ev, prov);
+                }
+                Pending::Line {
+                    label: Some(label),
+                    at,
+                    ..
+                } => {
+                    let (label, at) = (label.clone(), *at);
+                    let (id, why) = self.line_state(&label);
+                    if id.is_none() && why.is_none() && self.when_exit {
+                        break;
+                    }
+                    let later =
+                        self.queue.iter().skip(1).any(
+                            |p| matches!(p, Pending::Line { label: Some(l), .. } if *l == label),
+                        );
+                    let Some(Pending::Line { ev, prov, .. }) = self.queue.pop_front() else {
+                        unreachable!("front is a line")
+                    };
+                    if let Some(id) = id {
+                        if later {
+                            self.publish_as_it_stands(ev, prov);
+                        } else {
+                            self.publish(ev, prov, Some(id), None);
+                        }
+                        continue;
+                    }
+                    if let Some(why) = why {
+                        self.publish(ev, prov, None, Some(why));
+                        continue;
+                    }
+                    if !self.when_exit && self.part_exists(&label) {
+                        self.publish_as_it_stands(ev, prov);
+                        continue;
+                    }
+                    if !self.when_exit
+                        && now.duration_since(at) >= self.settle + PENDING_GRACE
+                        && !self.seen.contains_key(&label)
+                    {
+                        self.publish_as_it_stands(ev, prov);
+                        continue;
+                    }
+                    // Still held: put it back at the front, so no later event
+                    // passes it.
+                    self.queue.push_front(Pending::Line {
+                        ev,
+                        prov,
+                        label: Some(label),
+                        at,
+                    });
+                    break;
+                }
             }
-            let h = self.held.pop_front().expect("front held");
-            self.cfg.bus.publish(h.frame);
-        }
-        if self.when_exit {
-            return;
-        }
-        let due = self.settle + PENDING_GRACE;
-        let mut i = 0;
-        while i < self.lines.len() {
-            if self.part_exists(&self.lines[i].label) {
-                let label = self.lines[i].label.clone();
-                self.publish_held_for(&label);
-                continue;
-            }
-            let l = &self.lines[i];
-            if now.duration_since(l.at) < due || self.seen.contains_key(&l.label) {
-                i += 1;
-                continue;
-            }
-            let l = self.lines.remove(i);
-            self.publish(l.ev, l.prov, None, Some(unknown_reason(&l.label)));
-        }
-    }
-
-    /// Publish every own event still held: the run has ended, so no line can
-    /// come to claim one.
-    fn publish_all_held(&mut self) {
-        while let Some(h) = self.held.pop_front() {
-            self.cfg.bus.publish(h.frame);
         }
     }
 
     /// Drop the own event held for `label`, its line having come to claim it.
-    fn drop_held(&mut self, label: &str) {
-        self.held.retain(|h| h.label != label);
+    fn drop_own(&mut self, label: &str) {
+        self.queue
+            .retain(|p| !matches!(p, Pending::Own { label: l, .. } if l == label));
     }
 
     /// Publish the line's event `ev` as it stands, with no `artefact` field:
@@ -777,8 +805,10 @@ impl St {
 
     /// Note the sweep's counts in the job's `external.artefacts`: how many
     /// files were skipped per reason, how many a killed "exit" program left,
-    /// whether the walk stopped over [`MAX_ENTRIES`] entries, and whether the
-    /// last pass stopped past its caller's deadline.
+    /// whether the walk stopped over [`MAX_ENTRIES`] entries, whether the last
+    /// pass stopped past its caller's deadline, and — once the run has ended —
+    /// how many labels a line named but the store never took, and the last of
+    /// them.
     fn note(&mut self) {
         let mut m = serde_json::Map::new();
         if !self.skips.is_empty() {
@@ -798,6 +828,21 @@ impl St {
         if self.deadline {
             m.insert("deadline".into(), json!(true));
         }
+        if self.finished {
+            let missing: Vec<&String> = self
+                .named
+                .iter()
+                .filter(|label| match self.seen.get(*label) {
+                    Some(f) => f.stored.is_none() && f.refused.is_none() && f.skipped.is_none(),
+                    None => true,
+                })
+                .collect();
+            if !missing.is_empty() {
+                m.insert("missing".into(), json!(missing.len()));
+                let last = missing.last().map_or("", |l| l.as_str());
+                m.insert("last_missing".into(), json!(last));
+            }
+        }
         if !m.is_empty() {
             self.cfg.notes.set("artefacts", Value::Object(m));
         }
@@ -811,12 +856,6 @@ fn skipped_reason(why: &'static str, label: &str) -> String {
         "bytes" => format!("the file {label} is over the artefact block's max bytes"),
         _ => format!("no artefact pattern of the block names the file {label}"),
     }
-}
-
-/// Why a file that never appeared could not be stored, as `artefact_error`
-/// reads it.
-fn unknown_reason(label: &str) -> String {
-    format!("the file {label} never appeared under the output directory")
 }
 
 /// Whether `f` names a file under a run's output directory for

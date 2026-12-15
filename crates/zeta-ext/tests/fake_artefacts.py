@@ -21,6 +21,10 @@ does:
              exists, the part written for longer than the settle and the grace,
              a progress line naming it, then the rename and the done line, as a
              wrapper prints a picture it is receiving
+  latepart   the start line naming `picture.png`, two progress lines naming no
+             file, then its `picture.png.part` only after the settle and the grace
+             and two more seconds, the rename and the done line: a picture whose
+             phasing takes longer than a held line's deadline
   wefax      two lines naming one `page.png`, with the `--ioc` and `--lpm` the call
              gave, then the file, then its input to its end
   absparent  the line naming `<out>/../x.png`: a `..` inside the output's path
@@ -221,6 +225,23 @@ def main(argv):
                 if i == 3:
                     print(json.dumps({"event": "progress", "file": name}),
                           flush=True)
+        os.rename(f"{out}/{name}.part", f"{out}/{name}")
+        print(json.dumps({"event": "done", "file": name}), flush=True)
+        sys.stdin.buffer.read()
+        return 0
+    if mode == "latepart":
+        # The wrapper's phasing takes longer than a held line's deadline: the start
+        # names the picture, progress lines name no file, and only later is the
+        # `.part` written and renamed into place.
+        name = "picture.png"
+        print(json.dumps({"event": "start", "file": name}), flush=True)
+        for i in (1, 2):
+            print(json.dumps({"event": f"progress {i}"}), flush=True)
+        time.sleep(settle_ms / 1000.0 + 0.5 + 2.0)
+        with open(f"{out}/{name}.part", "ab") as h:
+            h.write(b"p" * 64)
+            h.flush()
+        time.sleep(settle_ms / 1000.0)
         os.rename(f"{out}/{name}.part", f"{out}/{name}")
         print(json.dumps({"event": "done", "file": name}), flush=True)
         sys.stdin.buffer.read()

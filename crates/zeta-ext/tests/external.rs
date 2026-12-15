@@ -4881,10 +4881,10 @@ mod artefacts {
         assert!(matches!(result_within(r.handle, 10).await, Ok(())));
     }
 
-    /// A line naming a file that never appears is published with `artefact: null` and
-    /// an error saying so.
+    /// A line naming a file that never appears is published as it stands, with no
+    /// `artefact_error`; the run's context notes the label as missing.
     #[tokio::test]
-    async fn a_line_naming_a_file_that_never_appears_is_its_own_event() {
+    async fn a_line_naming_a_file_that_never_appears_is_published_and_noted() {
         let rows = [artefacts_row(
             "fake_artefacts",
             &["--out", "$out_dir", "--settle-ms", "400", "never"],
@@ -4900,9 +4900,12 @@ mod artefacts {
         assert!(matches!(result_within(r.handle, 10).await, Ok(())));
         let ev = next_event(&mut r.rx_out, 10).await.expect("an event");
         assert_eq!(ev["file"], "missing.png");
-        assert!(ev["artefact"].is_null(), "{ev}");
-        assert!(ev["artefact_error"].is_string(), "{ev}");
+        assert!(ev.get("artefact").is_none(), "{ev}");
+        assert!(ev.get("artefact_error").is_none(), "{ev}");
         assert!(store.list().is_empty());
+        let noted = r.context.lock().unwrap()["external"]["artefacts"].clone();
+        assert_eq!(noted["missing"], 1, "{noted}");
+        assert_eq!(noted["last_missing"], "missing.png", "{noted}");
     }
 
     /// A wrapper's start line names the file while only its `.part` exists, and the
@@ -4958,6 +4961,61 @@ mod artefacts {
         );
         drop(r.tx);
         assert!(matches!(result_within(r.handle, 10).await, Ok(())));
+    }
+
+    /// The start line names the file, then file-less progress lines, while its `.part`
+    /// appears only after the settle, the grace and two more seconds: every event is
+    /// in print order, no event carries an `artefact_error`, and the done line, after
+    /// the rename, carries the one id.
+    #[tokio::test]
+    async fn a_late_part_keeps_print_order_and_publishes_no_error() {
+        let rows = [artefacts_row(
+            "fake_artefacts",
+            &["--out", "$out_dir", "--settle-ms", "400", "latepart"],
+            json!({"patterns": ["*.png"], "settle_ms": 400}),
+        )];
+        let dir = tempfile::tempdir().unwrap();
+        let store = arf_store(dir.path());
+        let stage = ExternalDecodeStage::new(Arc::new(registry(&rows)))
+            .with_run_dir(dir.path().join("run"));
+        let mut r = start_artefacts(stage, "fake_artefacts", store.clone());
+        send_job(&r.tx, 1, 480, 48_000);
+        let mut events = Vec::new();
+        for _ in 0..4 {
+            events.push(next_event(&mut r.rx_out, 20).await.expect("an event"));
+        }
+        let texts: Vec<&str> = events.iter().filter_map(|e| e["event"].as_str()).collect();
+        assert_eq!(
+            texts,
+            ["start", "progress 1", "progress 2", "done"],
+            "{events:?}"
+        );
+        for ev in &events {
+            assert!(
+                ev.get("artefact_error").is_none(),
+                "a held line published an error: {ev}"
+            );
+        }
+        for ev in &events[..3] {
+            assert!(ev.get("artefact").is_none(), "published as it stands: {ev}");
+        }
+        until("the file is stored", || store.list().len() == 1).await;
+        let rec = &store.list()[0];
+        assert_eq!(events[3]["artefact"], rec.id, "{}", events[3]);
+        assert_eq!(
+            events
+                .iter()
+                .filter(|e| e["artefact"].as_str() == Some(rec.id.as_str()))
+                .count(),
+            1,
+            "one line claims the id: {events:?}"
+        );
+        assert!(
+            next_event(&mut r.rx_out, 1).await.is_none(),
+            "one event a line"
+        );
+        drop(r.tx);
+        assert!(matches!(result_within(r.handle, 20).await, Ok(())));
     }
 
     /// A killed program's settled file is stored, and a `picture.png.part` beside it
@@ -5196,8 +5254,8 @@ mod artefacts {
     }
 
     /// A line naming a file that never appears does not wait for its run to end:
-    /// past the settle time and a grace it publishes itself, with `artefact: null`
-    /// and why, while its program still runs.
+    /// past the settle time and a grace it publishes itself as it stands, with no
+    /// error, while its program still runs; the run's context notes it missing.
     #[tokio::test]
     async fn a_line_whose_file_never_appears_publishes_while_its_program_runs() {
         let rows = [artefacts_row(
@@ -5213,8 +5271,8 @@ mod artefacts {
         send_job(&r.tx, 1, 480, 48_000);
         let ev = next_event(&mut r.rx_out, 10).await.expect("an event");
         assert_eq!(ev["file"], "missing.png", "{ev}");
-        assert!(ev["artefact"].is_null(), "{ev}");
-        assert!(ev["artefact_error"].is_string(), "{ev}");
+        assert!(ev.get("artefact").is_none(), "{ev}");
+        assert!(ev.get("artefact_error").is_none(), "{ev}");
         assert!(
             !r.handle.is_finished(),
             "the program ended before its line's deadline"
@@ -5222,6 +5280,9 @@ mod artefacts {
         drop(r.tx);
         assert!(matches!(result_within(r.handle, 10).await, Ok(())));
         assert!(store.list().is_empty());
+        let noted = r.context.lock().unwrap()["external"]["artefacts"].clone();
+        assert_eq!(noted["missing"], 1, "{noted}");
+        assert_eq!(noted["last_missing"], "missing.png", "{noted}");
     }
 
     /// A cancelled run's last sweep is bounded: past its caller's deadline it stops
@@ -5352,10 +5413,10 @@ mod artefacts {
     }
 
     /// `when: exit` with a program that prints its line naming `a/one.png`,
-    /// writes the file, then exits 3: nothing is taken, and the line it held
-    /// is published with a null artefact and why.
+    /// writes the file, then exits 3: nothing is taken, so the line is published
+    /// as it stands and the run's context notes the label missing.
     #[tokio::test]
-    async fn when_exit_an_exit_3_publishes_its_held_line_with_a_null_artefact() {
+    async fn when_exit_an_exit_3_publishes_its_held_line_as_it_stands() {
         let rows = [artefacts_row(
             "fake_artefacts",
             &["--out", "$out_dir", "--settle-ms", "400", "exit3line"],
@@ -5369,8 +5430,8 @@ mod artefacts {
         send_job(&r.tx, 1, 480, 48_000);
         let ev = next_event(&mut r.rx_out, 10).await.expect("an event");
         assert_eq!(ev["file"], "a/one.png", "{ev}");
-        assert!(ev["artefact"].is_null(), "{ev}");
-        assert!(ev["artefact_error"].is_string(), "{ev}");
+        assert!(ev.get("artefact").is_none(), "{ev}");
+        assert!(ev.get("artefact_error").is_none(), "{ev}");
         assert!(
             next_event(&mut r.rx_out, 1).await.is_none(),
             "one event, the line's: {ev}"
@@ -5378,6 +5439,9 @@ mod artefacts {
         let out = result_within(r.handle, 10).await;
         assert!(matches!(out, Err(StageError::Failed(_))), "{out:?}");
         assert!(store.list().is_empty());
+        let noted = r.context.lock().unwrap()["external"]["artefacts"].clone();
+        assert_eq!(noted["missing"], 1, "{noted}");
+        assert_eq!(noted["last_missing"], "a/one.png", "{noted}");
     }
 
     #[tokio::test]
