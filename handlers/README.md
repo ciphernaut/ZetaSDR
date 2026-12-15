@@ -203,14 +203,15 @@ A line that names a file whose `<name>.part` exists is published as it stands: n
 no file, or any later line, waits behind the oldest line still held. A picture's start
 and progress lines arrive while it is still being written, so they come as soon as the
 line before them is released. A line held before its part appeared is published the
-same way. At its deadline a line whose file was never seen is published as it
-stands, with no `artefact_error`, whether or not a file or its part appears later; a
-file that was seen keeps its line waiting until it settles. The wait is bounded by
-the settle and the grace. A label a line named but the store never took is counted
-once in the job's context (`external.artefacts.missing`, with the last such label in
-`last_missing`). A line whose file was skipped (a symbolic link, a name no pattern
-reaches, a file over the block's cap) or refused by the store still carries
-`artefact_error` saying why.
+same way.
+
+A line whose file was never seen is published at its deadline as it stands. It carries
+no `artefact_error`, whether or not a file or its part appears later. A file that was
+seen keeps its line waiting until it settles. The wait is bounded by the settle and the
+grace. A label a line named but the store never took is counted once in the job's
+context (`external.artefacts.missing`, with the last such label in `last_missing`). A
+file the sweep skipped (a symbolic link, an unmatched name, an oversized file) or the
+store refused still carries `artefact_error`.
 
 Several lines commonly name one file: a wrapper's start, progress and final lines all
 name the picture it is writing. When a sweep stores that file, only the latest of the
