@@ -91,6 +91,11 @@ External programs
              https://github.com/arancormonk/mbelib-neo
   dvbt-rx    DVB-T, a wrapper around SDRangel's modemdvb receiver.
              https://github.com/ciphernaut/dvbt-rx
+  SatDump    Meteor LRPT and NOAA APT pictures. The operator installs it;
+             the node runs it as a separate process and never links or
+             distributes it.
+             SatDump by the SatDump contributors - https://github.com/SatDump/SatDump
+             Licence: GPL-3.0 (its licence file and source headers).
   intercept-rx
              DSC, Morse, SSTV and WeFax, a wrapper around iNTERCEPT's
              decoders

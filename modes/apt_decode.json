@@ -1,0 +1,154 @@
+{
+  "id": "apt_decode",
+  "name": "NOAA APT (weather pictures)",
+  "family": "satellite",
+  "band": {
+    "bandwidth_hz": 60000,
+    "centers_hz": [
+      137100000,
+      137620000,
+      137912500
+    ],
+    "range_hz": [
+      137000000,
+      138000000
+    ],
+    "min_hz": 60000
+  },
+  "modulation": [
+    "fm"
+  ],
+  "label": "APT",
+  "protocol": "apt",
+  "content": "broadcast",
+  "decoder": {
+    "kind": "program",
+    "programs": [
+      "satdump"
+    ],
+    "args": [
+      "live",
+      "noaa_apt",
+      "$out_dir",
+      "--source",
+      "file",
+      "--file_path",
+      "/dev/stdin",
+      "--samplerate",
+      "$rate_hz",
+      "--frequency",
+      "$center_hz",
+      "--baseband_type",
+      "cf32",
+      "--timeout",
+      "$opt.timeout_s",
+      "--http_server",
+      "127.0.0.1:$status_port"
+    ],
+    "input": {
+      "stream": "iq",
+      "format": "cf32",
+      "rate_hz": 60000,
+      "via": "stdin"
+    },
+    "output": {
+      "via": "stdout",
+      "port": null,
+      "parser": "json_lines"
+    },
+    "install": {
+      "debian": null,
+      "url": "https://github.com/SatDump/SatDump/releases"
+    },
+    "version": {
+      "args": [
+        "version"
+      ],
+      "match": "This is SatDump v(\\d+(?:\\.\\d+)*)",
+      "min": "1.2.2"
+    },
+    "files": [
+      {
+        "name": "satdump-launch",
+        "body": "#!/bin/sh\n# Make ./plugins from SatDump's plugin directory, with links to its real files and\n# without the hardware SDR drivers, so SatDump opens no radio on the host. A plugin\n# is judged by its real name: a link called anything at all that resolves to a\n# *_sdr_support.so is left out. SatDump falls back to its compiled-in plugin\n# directory when ./plugins loads nothing, drivers among them, so a file is staged\n# only when it is a regular, non-empty shared object that exports SatDump's own\n# `loader` entry point. The run stops here unless a loadable plugin of this row's\n# pipeline is staged.\n#\n# Then run SatDump with a config home of this run's own: its settings.json turns\n# automatic product processing off (the composites need a TLE, and 1.2.2 crashes at\n# exit without one), keeps its log out of the operator's home, and never updates the\n# TLEs. The operator's settings.json cannot turn any of that back on, for it is not\n# read. The operator's TLE cache is copied in, so a warm host fetches nothing.\nprog=\"$$1\"\nreal() {\n  p=$$(readlink -f \"$$1\" 2>/dev/null) && [ -n \"$$p\" ] && { printf '%s\\n' \"$$p\"; return 0; }\n  p=$$(realpath \"$$1\" 2>/dev/null) && [ -n \"$$p\" ] && { printf '%s\\n' \"$$p\"; return 0; }\n  return 1\n}\n# A staged link resolves to a plugin SatDump's own loader can open: a regular,\n# non-empty ELF shared object whose dynamic section parses and which exports\n# `loader`. readelf, objdump and ldd are Linux tools; without an ELF reader no\n# plugin is staged, so SatDump is never left to its compiled-in set.\nloadable() (\n  f=\"$$1\"\n  [ -f \"$$f\" ] && [ -s \"$$f\" ] || exit 1\n  magic=$$(dd if=\"$$f\" bs=1 count=4 2>/dev/null | od -An -tx1 | tr -d ' \\n')\n  [ \"$$magic\" = \"7f454c46\" ] || exit 1\n  if command -v readelf >/dev/null 2>&1; then\n    [ -z \"$$(readelf -d \"$$f\" 2>&1 >/dev/null)\" ] || exit 1\n  fi\n  if command -v objdump >/dev/null 2>&1; then\n    objdump -p \"$$f\" >/dev/null 2>&1 || exit 1\n  fi\n  if command -v readelf >/dev/null 2>&1; then\n    readelf -Ws \"$$f\" 2>/dev/null | grep -q ' loader$$' || exit 1\n  elif command -v objdump >/dev/null 2>&1; then\n    objdump -T \"$$f\" 2>/dev/null | grep -q ' loader$$' || exit 1\n  elif command -v nm >/dev/null 2>&1; then\n    nm -D \"$$f\" 2>/dev/null | grep -q ' loader$$' || exit 1\n  else\n    exit 1\n  fi\n  if command -v ldd >/dev/null 2>&1; then\n    LD_LIBRARY_PATH=\"$$libdir$${LD_LIBRARY_PATH:+:$$LD_LIBRARY_PATH}\" ldd \"$$f\" >/dev/null 2>&1 || exit 1\n  fi\n  exit 0\n)\nsatdump=$$(real \"$$prog\") || {\n  echo \"satdump-launch: cannot resolve the program $$prog\" >&2\n  exit 1\n}\nlibdir=$$(dirname \"$$satdump\")/../lib\ndir=\nfor d in \"$$(dirname \"$$satdump\")/../lib/satdump/plugins\" /usr/lib/satdump/plugins /usr/local/lib/satdump/plugins /opt/satdump/lib/satdump/plugins; do\n  if [ -d \"$$d\" ]; then dir=\"$$d\"; break; fi\ndone\nif [ -z \"$$dir\" ]; then\n  echo \"satdump-launch: no SatDump plugin directory found\" >&2\n  exit 1\nfi\nmkdir -p plugins\nn=0\nskipped=0\nfor f in \"$$dir\"/*.so; do\n  [ -e \"$$f\" ] || [ -L \"$$f\" ] || continue\n  p=$$(real \"$$f\") || continue\n  case \"$$(basename \"$$p\")\" in\n    *_sdr_support.so) continue ;;\n  esac\n  if ! loadable \"$$p\"; then\n    skipped=$$((skipped + 1))\n    continue\n  fi\n  ln -sf \"$$p\" \"plugins/$$(basename \"$$p\")\"\n  n=$$((n + 1))\ndone\nif [ \"$$n\" -eq 0 ]; then\n  if [ \"$$skipped\" -gt 0 ]; then\n    echo \"satdump-launch: $$dir holds no loadable plugin to stage (every non-driver file is not a regular, non-empty shared object)\" >&2\n  else\n    echo \"satdump-launch: $$dir holds no plugin to stage (only the SDR drivers?)\" >&2\n  fi\n  exit 1\nfi\nfor want in libanalog_support.so; do\n  if [ ! -f \"plugins/$$want\" ]; then\n    if [ -e \"$$dir/$$want\" ] || [ -L \"$$dir/$$want\" ]; then\n      echo \"satdump-launch: $$dir/$$want is not a regular, non-empty, loadable shared object, so SatDump could fall back to its compiled-in plugins\" >&2\n    else\n      echo \"satdump-launch: $$dir has no $$want, which this row's pipeline needs\" >&2\n    fi\n    exit 1\n  fi\ndone\nop_home=$$HOME\nhome=\"$$PWD/satdump-home\"\ncfg=\"$$home/.config/satdump\"\nmkdir -p \"$$cfg\" || {\n  echo \"satdump-launch: cannot make $$cfg\" >&2\n  exit 1\n}\nif [ -n \"$$op_home\" ] && [ -f \"$$op_home/.config/satdump/satdump_tles.txt\" ]; then\n  cp \"$$op_home/.config/satdump/satdump_tles.txt\" \"$$cfg/satdump_tles.txt\" || {\n    echo \"satdump-launch: cannot copy the TLE cache into $$cfg\" >&2\n    exit 1\n  }\nfi\ncat > \"$$cfg/settings.json\" <<'JSON'\n{\n    \"satdump_general\": {\n        \"auto_process_products\": {\"value\": false},\n        \"log_to_file\": {\"value\": false},\n        \"tle_update_interval\": {\"value\": \"Never\"}\n    }\n}\nJSON\nif ! grep -q '\"auto_process_products\": {\"value\": false}' \"$$cfg/settings.json\"; then\n  echo \"satdump-launch: cannot write $$cfg/settings.json\" >&2\n  exit 1\nfi\nHOME=\"$$home\"\nexport HOME\nexec \"$$@\"\n"
+      }
+    ],
+    "launch": "satdump-launch",
+    "options": {
+      "timeout_s": {
+        "default": 900,
+        "min": 10,
+        "max": 3600
+      }
+    },
+    "artefacts": {
+      "patterns": [
+        "*.png",
+        "product.cbor",
+        "dataset.json"
+      ],
+      "when": "exit"
+    },
+    "status": {
+      "via": "http",
+      "port": "$status_port",
+      "path": "/api",
+      "interval_ms": 1000,
+      "fields": {
+        "unsynced_lines": "/noaa_apt_decoder/unsynced_lines",
+        "remaining_s": "/timeout_left"
+      },
+      "events": []
+    },
+    "finish": {
+      "signal": "term",
+      "grace_ms": 5000
+    },
+    "ends": true
+  },
+  "event": {
+    "schema": {
+      "type": "object",
+      "properties": {
+        "unsynced_lines": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "remaining_s": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      }
+    },
+    "summary": "NOAA APT \u00b7 {unsynced lines unsynced_lines?}"
+  },
+  "identify": {
+    "proof": "event",
+    "min_events": 1,
+    "dwell_ms": 30000,
+    "min_span_ms": 0,
+    "quick": null,
+    "priority": 0,
+    "as_asked": true,
+    "when_named": true
+  },
+  "catalogue": [],
+  "notes": "NOAA-15, 18 and 19's APT, the weather satellites' analogue picture downlink, decoded by SatDump's `noaa_apt` pipeline. SatDump is a separate program the operator installs (GPL-3.0). The node feeds it IQ on stdin and never links or ships it. The row runs SatDump 1.2.x.\n\nOne job produces the pass's pictures. Set `timeout_s` to the pass. SatDump reads for that long, ends by itself, and writes its products at the top of its output directory. The job stores `APT-A.png`, `APT-B.png`, `raw_sync.png`, `raw_unsync.png`, `product.cbor` and `dataset.json` when it exits.\n\nStart it on 137.1, 137.62 or 137.9125 MHz with a 60 kHz band, the row's minimum. SatDump's decoder resamples to 50 kHz and refuses less: 50 kHz is its internal floor, not the row's minimum. The 60 kHz band leaves room for the carrier's drift.\n\nThe APT row passes SatDump no `--finish_processing`. Version 1.2.2 adds APT composites for it and then crashes at exit (SIGSEGV) after writing them. Without it the products are whole at the exit.\n\nNOAA-15, 18 and 19 were decommissioned in 2025. A live pass is unlikely; the row is proved by its fixture and by a recording. It is offered on the three centres only.\n\n`unsynced_lines` counts the lines the decoder could not phase. It makes no event. The status is polled every second. `remaining_s` is SatDump's countdown to its timeout. There is no lock field: the APT decoder reports none.\n\nThe row starts SatDump through a launcher. The launcher links the installed plugins into the run's own directory, from their real paths. It stages only regular, non-empty shared objects that export SatDump's `loader` entry point. It leaves out the hardware SDR drivers, so SatDump opens none of the host's radios. A set with no loadable plugin, or without `libanalog_support`, stops the run.\n\nThe launcher also gives SatDump a config home of the run's own. Its settings turn automatic product processing off and the log file off, and set `tle_update_interval` to `Never`. The operator's `settings.json` is not read, so it cannot turn any of them back on. The operator's TLE cache is copied in when there is one. Without one, every run fetches and discards the download.\n\nIts files are taken only when it has exited (`artefacts.when: exit`). A stopped job leaves no picture, a pass being longer than the stop's 2 s. `timeout_s` is the proper end.\n\nSatDump still asks celestrak on every run with no TLE cache, even with `Never`: the download lands in the run's home and is discarded. It retries while a network-denied node refuses it; `docs/how-to/secure-a-node.md` says how to pre-seed the cache. The how-to `receive-weather-satellite-pictures.md` covers a pass end to end.",
+  "test": {
+    "kind": "fixture",
+    "path": "fixtures/apt-noaa-137100k.sigmf-meta",
+    "expect": {
+      "file": "APT-A.png"
+    },
+    "until": {
+      "present": [
+        "artefact"
+      ]
+    },
+    "within_ms": 90000
+  }
+}

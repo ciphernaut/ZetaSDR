@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- A program block can poll its own status over HTTP while it runs: `decoder.status` names
+  `$status_port`, a path, an interval and the JSON pointers that fill the job's
+  `external.status`, and publishes an event when a named field changes value (the first value
+  counts). A failed poll is noted once and never fails the job.
+- Two mode rows run [SatDump](https://github.com/SatDump/SatDump) 1.2.x, the operator's own
+  GPL-3.0 program, as a separate process on the job's IQ: `lrpt_decode` (Meteor-M LRPT, 72k and
+  80k pipelines, 137.9 and 137.1 MHz) and `apt_decode` (NOAA APT, 137.1, 137.62 and 137.9125
+  MHz). A job ends on its `timeout_s` option (10 to 3600 s, 900 by default), stores the pictures
+  SatDump writes, and reports `lock`, BER and SNR from its status port. A launcher links the
+  installed plugins without the hardware drivers, so SatDump opens none of the host's radios, and
+  gives it a config copy with automatic product processing off (its composites need a TLE, and
+  1.2.2 crashes without one). `modes check` plays an `ends` row's fixture once, so a program that
+  finishes on its input's end can be checked. `docs/how-to/receive-weather-satellite-pictures.md`
+  covers a pass and a replay.
 - A new mode row `ism_decode` decodes the ISM remotes and sensors of one whole band by running
   rtl_433 (`rtl-433`, GPL-2.0-or-later, installed by the operator) over the node's IQ, on-off
   keying or frequency shift, centred on 315, 433.92, 868.3 or 915 MHz. One event is one decoded

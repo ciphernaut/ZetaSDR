@@ -12,6 +12,7 @@ Start with the [README](../README.md) and the tutorial. [SUMMARY.md](SUMMARY.md)
 
 - [Install a node](how-to/install.md): build `zeta` from source on Debian or Ubuntu, add the optional parts, and remove it.
 - [Attach a radio](how-to/attach-a-radio.md): a KiwiSDR, or a SoapySDR radio with the build that drives it.
+- [Receive weather satellite pictures](how-to/receive-weather-satellite-pictures.md): Meteor LRPT and NOAA APT through SatDump, and the files a pass stores.
 - [Transcribe a channel](how-to/transcribe-a-channel.md): the speech chain, a Whisper server, and transcribing only the channels in use.
 - [Set up a speech backend](how-to/set-up-a-speech-backend.md): install `local-voice` on a node's host, run your own daemon, or share one between nodes.
 - [Start a named set](how-to/start-a-set.md): a daily setup of several jobs as one operation.

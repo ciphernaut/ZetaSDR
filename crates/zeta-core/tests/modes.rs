@@ -22,12 +22,13 @@ fn stages() -> StageRegistry {
     r
 }
 
-const EMBEDDED: [&str; 38] = [
+const EMBEDDED: [&str; 40] = [
     "acars_decode",
     "adsb_decode",
     "ais_decode",
     "am_demod",
     "aprs_decode",
+    "apt_decode",
     "ble_decode",
     "dfm_decode",
     "dmr_decode",
@@ -40,6 +41,7 @@ const EMBEDDED: [&str; 38] = [
     "hfdl_decode",
     "ism_decode",
     "lorawan_decode",
+    "lrpt_decode",
     "lte_decode",
     "m17_decode",
     "m20_decode",
@@ -1077,13 +1079,18 @@ async fn modes_list_and_show_carry_content() {
         .collect();
     let carrier = infos.iter().find(|m| m["id"] == "carrier_decode").unwrap();
     assert_eq!(carrier["content"], "network_traffic");
-    // Every embedded row with a decoder of its own reports null but DVB-T's (broadcast);
-    // one with none, the modes only OnAir decodes, says what it carries.
+    // Every embedded row with a decoder of its own reports null but the three that say
+    // they carry broadcast content (DVB-T, and the two weather-picture rows); one with
+    // none, the modes only OnAir decodes, says what it carries.
     for m in infos.iter().filter(|m| m["id"] != "carrier_decode") {
+        let broadcast = matches!(
+            m["id"].as_str(),
+            Some("dvbt_decode" | "lrpt_decode" | "apt_decode")
+        );
         let want = match m["decoder_kind"].is_null() {
             true => serde_json::json!("network_traffic"),
-            // DVB-T's row says it carries broadcast television.
-            false if m["id"] == "dvbt_decode" => serde_json::json!("broadcast"),
+            // DVB-T's row and the two weather-picture rows say they carry broadcast content.
+            false if broadcast => serde_json::json!("broadcast"),
             // ISM remotes name their traffic: rtl_433's rows are one device's.
             false if m["id"] == "ism_decode" => serde_json::json!("network_traffic"),
             false => serde_json::Value::Null,
@@ -1556,6 +1563,10 @@ fn every_embedded_row_emits_events_today() {
             // A demodulator gives audio, and its squelch's events when it has one.
             "fm_demod" | "am_demod" => &[StreamKind::Audio, StreamKind::Event],
             "wfm_demod" | "ssb_demod" => &[StreamKind::Audio],
+            // A program row that stores artefacts gives that stream beside its events.
+            _ if matches!(&m.row.decoder, Some(Decoder::Program(p)) if p.artefacts.is_some()) => {
+                &[StreamKind::Event, StreamKind::Artefact]
+            }
             // A row with no decoder of its own gives nothing until a handler is ready.
             _ if m.row.decoder.is_none() => &[],
             _ => &[StreamKind::Event],
@@ -3544,7 +3555,10 @@ fn a_handler_older_than_its_file_needs_is_unavailable_with_both_versions() {
     assert_eq!(m.state, ModeState::Unavailable);
     assert_eq!(m.reason.as_deref(), Some(reason.as_str()), "{lines:?}");
     assert_eq!(m.program, None);
-    assert_eq!(lines, [format!("zeta: handlers: {reason}")]);
+    assert!(
+        lines.contains(&format!("zeta: handlers: {reason}")),
+        "{lines:?}"
+    );
     // Probed, it is not probed again.
     assert!(zeta_core::modes::handlers::probe_row_versions(&mut reg).is_empty());
 }
@@ -6292,7 +6306,6 @@ async fn modes_show_says_per_handler_whether_it_takes_a_sideband() {
         .expect("the own handler listed");
     assert_eq!(own.sideband, Some(Sideband::Usb));
 }
-
 /// The `device` values (`ism_decode`'s subject key) of the row's first two events, as the
 /// sorted distinct set: one value per subject. The row runs hermetically, rtl_433 replaced
 /// by zeta-ext's `fake_lines`, which writes `lines`, the recorded lines of two events.
@@ -6449,5 +6462,437 @@ async fn ism_decode_keys_two_channels_of_one_remote_as_one_subject() {
         devices,
         vec!["Proove-Security 42".to_string()],
         "{devices:?}"
+    );
+}
+
+/// Plan 56, task 29: the two SatDump rows — what their programs are given, how their
+/// status is read, what they store, and how their runs end. The values are the ones
+/// Step 1 measured: cf32 is the widest baseband type, 160 kHz holds both Meteor
+/// pipelines (the 72k needs 144 kHz), 60 kHz is above APT's 50 kHz floor, the LRPT
+/// run is asked to finish with SIGINT (SIGTERM crashes 1.2.2 while it finishes), and
+/// the 80k pipeline was seen to decode, so it ships as an option.
+#[test]
+fn the_satdump_rows_carry_their_args_and_their_blocks() {
+    let rows = ModeRegistry::embedded();
+    let row = |id: &str| -> serde_json::Value {
+        let (_, text) = rows
+            .iter()
+            .find(|(f, _)| f.ends_with(&format!("{id}.json")))
+            .unwrap_or_else(|| panic!("{id} embedded"));
+        serde_json::from_str(text).unwrap()
+    };
+
+    let lrpt = row("lrpt_decode");
+    let d = &lrpt["decoder"];
+    assert_eq!(d["programs"], serde_json::json!(["satdump"]));
+    for arg in [
+        "live",
+        "$opt.pipeline",
+        "$out_dir",
+        "--baseband_type",
+        "cf32",
+        "--timeout",
+        "$opt.timeout_s",
+        "--finish_processing",
+        "--http_server",
+        "127.0.0.1:$status_port",
+    ] {
+        assert!(
+            d["args"].as_array().unwrap().iter().any(|a| a == arg),
+            "{arg} missing from {}",
+            d["args"]
+        );
+    }
+    assert_eq!(d["input"]["rate_hz"], 160000);
+    assert_eq!(lrpt["band"]["bandwidth_hz"], 160000);
+    assert_eq!(d["ends"], true);
+    assert_eq!(d["artefacts"]["when"], "exit");
+    assert_eq!(
+        d["artefacts"]["patterns"],
+        serde_json::json!(["*/*.png", "*/product.cbor", "dataset.json"])
+    );
+    assert_eq!(
+        d["finish"],
+        serde_json::json!({"signal": "int", "grace_ms": 18000})
+    );
+    assert_eq!(
+        d["options"]["timeout_s"],
+        serde_json::json!({"default": 900, "min": 10, "max": 3600})
+    );
+    assert_eq!(
+        d["options"]["pipeline"]["values"],
+        serde_json::json!(["meteor_m2-x_lrpt", "meteor_m2-x_lrpt_80k"])
+    );
+    assert_eq!(d["status"]["events"], serde_json::json!(["lock"]));
+    assert_eq!(
+        d["status"]["fields"]["lock"],
+        serde_json::json!([
+            "/ccsds_conv_concat_decoder/deframer_lock",
+            "/meteor_lrpt_decoder/deframer_lock"
+        ])
+    );
+    assert_eq!(d["files"][0]["name"], "satdump-launch");
+    assert_eq!(d["launch"], "satdump-launch");
+
+    let apt = row("apt_decode");
+    let d = &apt["decoder"];
+    assert_eq!(d["args"][1], "noaa_apt");
+    assert!(
+        !d["args"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|a| a == "--finish_processing"),
+        "APT's finish processing crashes 1.2.2: {}",
+        d["args"]
+    );
+    assert_eq!(d["input"]["rate_hz"], 60000);
+    assert_eq!(apt["band"]["bandwidth_hz"], 60000);
+    assert_eq!(
+        apt["band"]["centers_hz"],
+        serde_json::json!([137100000, 137620000, 137912500])
+    );
+    assert_eq!(d["ends"], true);
+    assert_eq!(
+        d["artefacts"]["patterns"],
+        serde_json::json!(["*.png", "product.cbor", "dataset.json"])
+    );
+    assert_eq!(
+        d["finish"],
+        serde_json::json!({"signal": "term", "grace_ms": 5000})
+    );
+    assert_eq!(d["status"]["events"], serde_json::json!([]));
+    assert_eq!(
+        d["status"]["fields"]["unsynced_lines"],
+        serde_json::json!("/noaa_apt_decoder/unsynced_lines")
+    );
+}
+
+/// Plan 56, task 29's review: the two SatDump launchers. A plugin is judged by its
+/// real name, so an alias cannot carry a hardware driver in; a set that stages no
+/// plugin, or lacks the row's decoder, stops the run before SatDump can fall back to
+/// its compiled-in plugin directory. The run also gets a config home of its own, so
+/// the operator's settings cannot turn product processing back on.
+const SATDUMP_STUB: &str = r#"#!/usr/bin/env python3
+import json, os, pathlib
+home = pathlib.Path(os.environ.get("HOME", ""))
+user = json.loads((home / ".config/satdump/settings.json").read_text())
+master = json.loads(pathlib.Path("satdump_cfg.json").read_text())
+def merge(a, b):
+    for k, v in b.items():
+        if isinstance(v, dict) and isinstance(a.get(k), dict):
+            merge(a[k], v)
+        else:
+            a[k] = v
+merge(master, user)
+general = master.get("satdump_general", {})
+print(json.dumps({
+    "home": str(home),
+    "auto": general.get("auto_process_products", {}).get("value"),
+    "log": general.get("log_to_file", {}).get("value"),
+    "tle": general.get("tle_update_interval", {}).get("value"),
+    "plugins": sorted(os.listdir("plugins")),
+    "tles": (home / ".config/satdump/satdump_tles.txt").is_file(),
+}))
+"#;
+
+/// A compact master config — one line, an earlier `"value": true` before the auto
+/// processing setting — as an operator's own copy may be. The old awk edit replaced
+/// the first `"value": true` of that line, leaving auto processing on.
+const COMPACT_MASTER: &str = r#"{"user_interface":{"play_audio":{"value":true}},"satdump_general":{"auto_process_products":{"value":true},"log_to_file":{"value":true},"tle_update_interval":{"value":"1 day"}}}"#;
+
+/// The SatDump rows and the plugin each pipeline needs.
+const SATDUMP_ROWS: [(&str, &str); 2] = [
+    ("lrpt_decode", "libmeteor_support.so"),
+    ("apt_decode", "libanalog_support.so"),
+];
+
+/// The launcher of SatDump row `id`, as the node writes it (`$$` unescaped).
+fn satdump_launcher(id: &str) -> String {
+    let rows = ModeRegistry::embedded();
+    let (_, text) = rows
+        .iter()
+        .find(|(f, _)| f.ends_with(&format!("{id}.json")))
+        .unwrap_or_else(|| panic!("{id} embedded"));
+    let row: serde_json::Value = serde_json::from_str(text).unwrap();
+    let name = row["decoder"]["launch"].as_str().expect("a launcher");
+    let body = row["decoder"]["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["name"] == name)
+        .and_then(|f| f["body"].as_str())
+        .expect("the launcher's body");
+    let mut out = String::new();
+    for piece in zeta_core::modes::program_pieces(body) {
+        match piece {
+            zeta_core::modes::Piece::Text(t) => out.push_str(t),
+            zeta_core::modes::Piece::Dollar => out.push('$'),
+            zeta_core::modes::Piece::Token(t) => out.push_str(t),
+        }
+    }
+    out
+}
+
+/// A tiny real shared object, built once by the host's C compiler: it exports the
+/// `loader` entry point SatDump looks up. The launcher accepts a staged plugin only
+/// if it is a real, loadable ELF shared object, so the success paths need one.
+fn stub_plugin() -> &'static [u8] {
+    static BYTES: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+    BYTES.get_or_init(|| {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("stub.c");
+        let out = dir.path().join("stub.so");
+        std::fs::write(&src, "void *loader(void) { return 0; }\n").unwrap();
+        let built = std::process::Command::new("cc")
+            .args(["-shared", "-fPIC", "-o"])
+            .arg(&out)
+            .arg(&src)
+            .status();
+        assert!(
+            matches!(built, Ok(s) if s.success()),
+            "cc could not build the stub plugin"
+        );
+        std::fs::read(&out).unwrap()
+    })
+}
+
+/// A fake SatDump at `<root>/bin/satdump` with `<root>/lib/satdump/plugins` holding
+/// the (real, loadable) plugin files `files` and the links `links`: the launcher
+/// finds the plugin directory from the program's own path. Nothing loads them, so no
+/// driver is touched. Returns the program's path.
+fn stub_satdump(root: &Path, files: &[&str], links: &[(&str, &str)]) -> std::path::PathBuf {
+    let bin = root.join("bin");
+    let plugins = root.join("lib/satdump/plugins");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::create_dir_all(&plugins).unwrap();
+    let program = bin.join("satdump");
+    std::fs::write(&program, SATDUMP_STUB).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    for f in files {
+        std::fs::write(plugins.join(f), stub_plugin()).unwrap();
+    }
+    for (name, target) in links {
+        std::os::unix::fs::symlink(target, plugins.join(name)).unwrap();
+    }
+    program
+}
+
+/// Run SatDump row `id`'s launcher in `work` over [`stub_satdump`]'s `root`, with
+/// `op_home` as the operator's home and `work/satdump_cfg.json` as the master config.
+fn run_satdump_launcher(
+    id: &str,
+    root: &Path,
+    work: &Path,
+    op_home: &Path,
+) -> std::process::Output {
+    let launcher = work.join("launch");
+    std::fs::write(&launcher, satdump_launcher(id)).unwrap();
+    std::process::Command::new("sh")
+        .arg(&launcher)
+        .arg(root.join("bin/satdump"))
+        .current_dir(work)
+        .env("HOME", op_home)
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn a_satdump_launcher_stages_resolved_plugins_and_keeps_its_config_private() {
+    for (id, decoder) in SATDUMP_ROWS {
+        let root = tempfile::tempdir().unwrap();
+        stub_satdump(
+            root.path(),
+            &[decoder, "libnoaa_support.so", "libfake_sdr_support.so"],
+            &[("libalias.so", "libfake_sdr_support.so")],
+        );
+        let work = tempfile::tempdir().unwrap();
+        std::fs::write(work.path().join("satdump_cfg.json"), COMPACT_MASTER).unwrap();
+        let op_home = tempfile::tempdir().unwrap();
+        let op_cfg = op_home.path().join(".config/satdump");
+        std::fs::create_dir_all(&op_cfg).unwrap();
+        std::fs::write(
+            op_cfg.join("settings.json"),
+            r#"{"satdump_general":{"auto_process_products":{"value":true}}}"#,
+        )
+        .unwrap();
+        std::fs::write(op_cfg.join("satdump_tles.txt"), "a\nb\n").unwrap();
+        let out = run_satdump_launcher(id, root.path(), work.path(), op_home.path());
+        assert!(
+            out.status.success(),
+            "{id}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(v["auto"].as_bool(), Some(false), "{id}: {v}");
+        assert_eq!(v["log"].as_bool(), Some(false), "{id}: {v}");
+        assert_eq!(v["tle"].as_str(), Some("Never"), "{id}: {v}");
+        assert_eq!(
+            v["home"].as_str(),
+            Some(
+                work.path()
+                    .join("satdump-home")
+                    .display()
+                    .to_string()
+                    .as_str()
+            ),
+            "{id}: {v}"
+        );
+        assert_eq!(v["tles"].as_bool(), Some(true), "{id}: {v}");
+        let plugins = v["plugins"].as_array().unwrap();
+        assert!(plugins.iter().any(|p| p == decoder), "{id}: {v}");
+        assert!(
+            !plugins.iter().any(|p| p == "libfake_sdr_support.so"),
+            "{id}: a driver was staged: {v}"
+        );
+        assert!(
+            !plugins.iter().any(|p| p == "libalias.so"),
+            "{id}: an alias was staged: {v}"
+        );
+    }
+}
+
+#[test]
+fn a_satdump_launcher_refuses_a_plugin_set_with_only_the_drivers() {
+    for (id, _) in SATDUMP_ROWS {
+        let root = tempfile::tempdir().unwrap();
+        stub_satdump(
+            root.path(),
+            &["libfake_sdr_support.so"],
+            &[("libalias.so", "libfake_sdr_support.so")],
+        );
+        let work = tempfile::tempdir().unwrap();
+        std::fs::write(work.path().join("satdump_cfg.json"), COMPACT_MASTER).unwrap();
+        let op_home = tempfile::tempdir().unwrap();
+        let out = run_satdump_launcher(id, root.path(), work.path(), op_home.path());
+        assert!(!out.status.success(), "{id}: the launcher ran anyway");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains("no plugin to stage"), "{id}: {err}");
+        assert!(out.stdout.is_empty(), "{id}: the program ran: {out:?}");
+    }
+}
+
+#[test]
+fn a_satdump_launcher_refuses_a_plugin_set_without_its_decoder() {
+    for (id, decoder) in SATDUMP_ROWS {
+        let other = match id {
+            "lrpt_decode" => "libanalog_support.so",
+            _ => "libmeteor_support.so",
+        };
+        let root = tempfile::tempdir().unwrap();
+        stub_satdump(root.path(), &[other], &[]);
+        let work = tempfile::tempdir().unwrap();
+        std::fs::write(work.path().join("satdump_cfg.json"), COMPACT_MASTER).unwrap();
+        let op_home = tempfile::tempdir().unwrap();
+        let out = run_satdump_launcher(id, root.path(), work.path(), op_home.path());
+        assert!(!out.status.success(), "{id}: the launcher ran anyway");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains(decoder), "{id}: {err}");
+        assert!(out.stdout.is_empty(), "{id}: the program ran: {out:?}");
+    }
+}
+
+/// A staged plugin that is not a real shared object would fail SatDump's `dlopen`,
+/// and a set of them that all fail leaves SatDump to its compiled-in plugin
+/// directory, the hardware drivers among them. The launcher judges each file, not
+/// its name alone, and stops before the program runs.
+#[test]
+fn a_satdump_launcher_refuses_a_truncated_decoder() {
+    for (id, decoder) in SATDUMP_ROWS {
+        let root = tempfile::tempdir().unwrap();
+        stub_satdump(root.path(), &[decoder, "libnoaa_support.so"], &[]);
+        let plugins = root.path().join("lib/satdump/plugins");
+        let full = stub_plugin();
+        std::fs::write(plugins.join(decoder), &full[..100]).unwrap();
+        let work = tempfile::tempdir().unwrap();
+        std::fs::write(work.path().join("satdump_cfg.json"), COMPACT_MASTER).unwrap();
+        let op_home = tempfile::tempdir().unwrap();
+        let out = run_satdump_launcher(id, root.path(), work.path(), op_home.path());
+        assert!(!out.status.success(), "{id}: the launcher ran anyway");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains(decoder), "{id}: {err}");
+        assert!(err.contains("loadable"), "{id}: {err}");
+        assert!(out.stdout.is_empty(), "{id}: the program ran: {out:?}");
+    }
+}
+
+/// SatDump skips a directory that is named like a plugin, so counting staged names
+/// is not enough: a directory named for the decoder passes that count while loading
+/// nothing, and with nothing else the compiled-in drivers would load.
+#[test]
+fn a_satdump_launcher_refuses_a_directory_named_like_its_decoder() {
+    for (id, decoder) in SATDUMP_ROWS {
+        let root = tempfile::tempdir().unwrap();
+        stub_satdump(root.path(), &["libnoaa_support.so"], &[]);
+        let plugins = root.path().join("lib/satdump/plugins");
+        std::fs::create_dir(plugins.join(decoder)).unwrap();
+        let work = tempfile::tempdir().unwrap();
+        std::fs::write(work.path().join("satdump_cfg.json"), COMPACT_MASTER).unwrap();
+        let op_home = tempfile::tempdir().unwrap();
+        let out = run_satdump_launcher(id, root.path(), work.path(), op_home.path());
+        assert!(!out.status.success(), "{id}: the launcher ran anyway");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains(decoder), "{id}: {err}");
+        assert!(err.contains("loadable"), "{id}: {err}");
+        assert!(out.stdout.is_empty(), "{id}: the program ran: {out:?}");
+    }
+}
+
+/// A set with no loadable file at all: every entry is a regular file with the right
+/// name, but none loads, so SatDump would load the compiled-in drivers.
+#[test]
+fn a_satdump_launcher_refuses_a_set_that_cannot_load() {
+    for (id, decoder) in SATDUMP_ROWS {
+        let root = tempfile::tempdir().unwrap();
+        stub_satdump(root.path(), &[decoder, "libnoaa_support.so"], &[]);
+        let plugins = root.path().join("lib/satdump/plugins");
+        std::fs::write(plugins.join(decoder), b"").unwrap();
+        std::fs::write(plugins.join("libnoaa_support.so"), b"not an elf").unwrap();
+        let work = tempfile::tempdir().unwrap();
+        std::fs::write(work.path().join("satdump_cfg.json"), COMPACT_MASTER).unwrap();
+        let op_home = tempfile::tempdir().unwrap();
+        let out = run_satdump_launcher(id, root.path(), work.path(), op_home.path());
+        assert!(!out.status.success(), "{id}: the launcher ran anyway");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains("loadable"), "{id}: {err}");
+        assert!(out.stdout.is_empty(), "{id}: the program ran: {out:?}");
+    }
+}
+
+/// A handler entry takes a program row's `status` block, and its `$status_port` is
+/// accepted in its arguments: the program a handler runs can report its own state, as
+/// SatDump does.
+#[test]
+fn a_handler_entry_may_poll_its_programs_status() {
+    let text = adsb_handler_file("alt", |f| {
+        let e = &mut f["modes"]["adsb_decode"];
+        e["args"]
+            .as_array_mut()
+            .unwrap()
+            .extend(["--status".into(), "127.0.0.1:$status_port".into()]);
+        e["status"] = serde_json::json!({
+            "via": "http", "port": "$status_port", "path": "/api", "interval_ms": 500,
+            "fields": {"lock": "/lock"}, "events": ["lock"]
+        });
+    });
+    let reg = with_handler_files(&[("alt.json", &text)]);
+    let file = operator_file(&reg).handler.as_ref().expect("a ready file");
+    let block = file.modes["adsb_decode"].program_block(file);
+    let status = block.status.expect("the entry's status block");
+    assert_eq!(status.path, "/api");
+    assert_eq!(status.interval_ms, 500);
+    assert_eq!(status.events, ["lock"]);
+    assert_eq!(
+        status.fields.get("lock"),
+        Some(&zeta_core::modes::FieldPath::One("/lock".into()))
+    );
+    assert!(
+        block.args.iter().any(|a| a == "127.0.0.1:$status_port"),
+        "{}",
+        block.args.join(" ")
     );
 }

@@ -634,3 +634,208 @@ async fn an_ends_record_is_not_recovered_after_a_source_fault() {
         node.bus().list()
     );
 }
+
+/// Plan 56, task 29: the two SatDump rows on copies of their shipped `modes/*.json`,
+/// their program replaced by `fake_artefacts`' SatDump-shaped modes. A program that
+/// ends its own run (`ends`) stops the job normally, its products stored under their
+/// paths, its source's lease released, and a restart resumes the record without
+/// running it again — the row's blocks, not a stand-in's.
+mod weather_picture_rows {
+    use super::*;
+
+    /// A capture 288 kHz wide with a tone at 100 MHz, for a row whose band is wider
+    /// than the tone fixture's 48 kHz capture.
+    fn wide_source(dir: &Path) -> (Arc<FileSource>, Arc<dyn Port>) {
+        const RATE: u64 = 288_000;
+        let meta = dir.join("wide.sigmf-meta");
+        let data = dir.join("wide.sigmf-data");
+        let mut bytes = Vec::with_capacity(RATE as usize * 8);
+        for n in 0..RATE as usize {
+            let phase = 2.0 * std::f64::consts::PI * 1000.0 * n as f64 / RATE as f64;
+            bytes.extend_from_slice(&((0.5 * phase.cos()) as f32).to_le_bytes());
+            bytes.extend_from_slice(&((0.5 * phase.sin()) as f32).to_le_bytes());
+        }
+        std::fs::write(&data, bytes).unwrap();
+        std::fs::write(
+            &meta,
+            r#"{"global":{"core:datatype":"cf32_le","core:sample_rate":288000,"core:version":"1.0.0"},
+"captures":[{"core:sample_start":0,"core:frequency":100000000}],"annotations":[]}"#,
+        )
+        .unwrap();
+        let src = Arc::new(
+            FileSource::open(
+                SourceId("file0".into()),
+                &meta,
+                FileOpts {
+                    realtime: false,
+                    block_samples: 4800,
+                    repeat: true,
+                    tune_range: None,
+                },
+            )
+            .unwrap(),
+        );
+        (src.clone(), src)
+    }
+
+    /// A node on [`wide_source`] whose modes directory holds `rows`, running the real
+    /// `external_decode` stage, as [`arf_node`] builds one.
+    async fn picture_node(dir: &Path, rows: &[Value], resume: bool) -> Node {
+        let modes = dir.join("modes");
+        std::fs::create_dir_all(&modes).unwrap();
+        for r in rows {
+            std::fs::write(
+                modes.join(format!("{}.json", r["id"].as_str().unwrap())),
+                r.to_string(),
+            )
+            .unwrap();
+        }
+        let (src, port) = wide_source(dir);
+        let run = dir.join("state").join("run");
+        zeta_ext::prepare_run_dir(&run).unwrap();
+        let handle = zeta_ext::ModesHandle::default();
+        let mut stages = StageRegistry::new();
+        zeta_dsp::register_all(&mut stages);
+        stages.register(Arc::new(
+            zeta_ext::ExternalDecodeStage::deferred(handle.clone()).with_run_dir(run),
+        ));
+        let cfg = NodeConfig {
+            modes_dir: Some(modes),
+            resume,
+            owns_state_dir: true,
+            ..base_cfg(dir)
+        };
+        let node = Node::open_with_handle(cfg, stages, vec![port], handle)
+            .await
+            .unwrap();
+        src.start();
+        node
+    }
+
+    /// The shipped row `id` running `fake_artefacts` in `mode`, the row's `artefacts`
+    /// (its patterns included) and `ends` kept; its SatDump-only blocks dropped.
+    fn shipped(id: &str, mode: &str) -> Value {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../modes")
+            .join(format!("{id}.json"));
+        let mut r: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        r["decoder"]["programs"] = json!([program().display().to_string()]);
+        r["decoder"]["args"] = json!(["--out", "$out_dir", "--settle-ms", "200", mode]);
+        let d = r["decoder"].as_object_mut().unwrap();
+        for k in ["version", "launch", "files", "options", "status"] {
+            d.remove(k);
+        }
+        r
+    }
+
+    /// A `job_start` of `kind` on the tone source at 100 MHz, `band_width_hz` wide.
+    fn start_kind(kind: &str, band_width_hz: u64) -> Op {
+        let op = json!({
+            "op": "job_start", "kind": kind, "source": "file0",
+            "center_hz": 100_000_000, "bandwidth_hz": band_width_hz,
+            "deviation_hz": null, "sideband": null, "elastic": false, "replace": [],
+        });
+        serde_json::from_value(op).expect("a job_start op")
+    }
+
+    /// The files a row's fake writes, by their record's `file`.
+    fn stored(node: &Node) -> Vec<String> {
+        node.artefacts()
+            .list()
+            .iter()
+            .map(|r| r.file.clone())
+            .collect()
+    }
+
+    /// One row's run: the job ends by itself, its record `stopped` with the end noted,
+    /// its files stored under their paths, its lease gone; a reopen of the same state
+    /// keeps it stopped and notes its end again.
+    async fn ends_stores_and_stays_stopped(id: &str, mode: &str, want: &[&str]) {
+        let dir = tempfile::tempdir().unwrap();
+        let row = shipped(id, mode);
+        let width = row["band"]["bandwidth_hz"].as_u64().unwrap();
+        let job = {
+            let node = picture_node(dir.path(), std::slice::from_ref(&row), false).await;
+            let Ok(OpResult::Job(job)) = node.apply(start_kind(id, width)).await else {
+                panic!("{id} start");
+            };
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+            while node
+                .job_list()
+                .iter()
+                .find(|j| j.id == job)
+                .map(|j| j.state.clone())
+                != Some(zeta_core::job::JobState::Stopped)
+            {
+                assert!(
+                    tokio::time::Instant::now() < deadline,
+                    "{id}: the job did not stop by itself: {:?}",
+                    node.job_list().into_iter().find(|j| j.id == job)
+                );
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            assert_eq!(
+                node.job_context(&job).unwrap()["ended"],
+                "the program finished",
+                "{:?}",
+                node.job_context(&job)
+            );
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+            loop {
+                let got = stored(&node);
+                if want.iter().all(|w| got.iter().any(|g| g == w)) {
+                    break;
+                }
+                assert!(
+                    tokio::time::Instant::now() < deadline,
+                    "{id}: the files are not stored: {got:?}"
+                );
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            assert!(
+                node.lease_holders(&SourceId("file0".into())).is_empty(),
+                "{id}: the lease outlived the run: {:?}",
+                node.lease_holders(&SourceId("file0".into()))
+            );
+            job
+        };
+        let node = picture_node(dir.path(), std::slice::from_ref(&row), true).await;
+        assert_eq!(
+            node.job_list()
+                .iter()
+                .find(|j| j.id == job)
+                .map(|j| j.state.clone()),
+            Some(zeta_core::job::JobState::Stopped),
+            "{id}: the ended record was resumed: {:?}",
+            node.job_list()
+        );
+        assert_eq!(
+            node.job_context(&job).unwrap()["ended"],
+            "the program finished"
+        );
+        assert!(
+            node.lease_holders(&SourceId("file0".into())).is_empty(),
+            "{id}: a lease after the reopen"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_lrpt_row_that_ends_stores_its_products_and_stays_stopped() {
+        ends_stores_and_stays_stopped(
+            "lrpt_decode",
+            "satdump-end",
+            &["MSU-MR/MSU-MR-1.png", "dataset.json"],
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn an_apt_row_that_ends_stores_its_products_and_stays_stopped() {
+        ends_stores_and_stays_stopped(
+            "apt_decode",
+            "satdump-apt-end",
+            &["APT-A.png", "product.cbor", "dataset.json"],
+        )
+        .await;
+    }
+}

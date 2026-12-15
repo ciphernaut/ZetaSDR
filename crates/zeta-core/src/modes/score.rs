@@ -707,12 +707,19 @@ mod tests {
         assert!(passed_over(marked, None));
         assert!(passed_over(marked, Some(&["rds_decode".to_string()])));
         assert!(!passed_over(marked, Some(&["dvbs_ip_decode".to_string()])));
+        // The two weather-picture rows are offered only when named, as DVB-S IP is.
+        for id in ["apt_decode", "lrpt_decode"] {
+            let m = modes.get(id).unwrap();
+            assert!(m.row.identify.when_named, "{id}");
+            assert!(passed_over(m, None), "{id}");
+        }
         // Every other embedded row is offered as before.
-        for m in modes
-            .all()
-            .iter()
-            .filter(|m| !matches!(m.row.id.0.as_str(), "dvbs_ip_decode" | "morse_decode"))
-        {
+        for m in modes.all().iter().filter(|m| {
+            !matches!(
+                m.row.id.0.as_str(),
+                "dvbs_ip_decode" | "morse_decode" | "apt_decode" | "lrpt_decode"
+            )
+        }) {
             assert!(!passed_over(m, None), "{}", m.row.id.0);
         }
     }
@@ -734,7 +741,7 @@ mod tests {
         // video, rds, dvbs_ip, m17 and morse at 0.4 (tv, broadcast, satellite, then amateur_voice by id), then dmr and
         // p25 (two_way, by id) at 0.4 with priority -1; wefax then joins the amateur_voice group at 0.4. Then at 0 rs41 (priority 1),
         // then tv (dvbt, outside its range), aviation (acars, adsb, hfdl, vdl2), maritime (ais, dsc),
-        // two_way (tetra), cellular_rail (gsmr, lte),
+        // satellite (apt, lrpt, their centres off the 1 Hz asked), two_way (tetra), cellular_rail (gsmr, lte),
         // pagers (flex, pocsag), iot (ble, ism, lorawan, thread, wifi, wisun, zigbee, zwave),
         // weather_science (dfm, m20), amateur_digital, then the sstv rows (amateur_voice, their fixed centres not matching).
         assert_eq!(
@@ -756,6 +763,8 @@ mod tests {
                 "vdl2_decode",
                 "ais_decode",
                 "dsc_decode",
+                "apt_decode",
+                "lrpt_decode",
                 "tetra_decode",
                 "gsmr_decode",
                 "lte_decode",

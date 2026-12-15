@@ -2,7 +2,7 @@
 
 ## Modes: intercept's coverage as more handlers and more modes (plan 56)
 
-From the operator, 2026-12-07, after a comparison of the node with iNTERCEPT: cover as many of its signal types as possible, breadth first. Spec `docs/superpowers/specs/2026-12-07-intercept-coverage-design.md` (the operator's eight rulings are at its top), plan `docs/superpowers/plans/2026-12-09-intercept-coverage.md` (revision 7: after two outside reviews, the operator's answers of 2026-12-09, and the SatDump and LoRa trial runs of 2026-12-10). **Phases 56.1 to 56.4 are built; the table below has each file's standing.** A task "lands" as a reviewed local commit; the operator pushes once at the end. Its last section holds every decision with its reason. No question is open. The operator ruled on revision 7 on 2026-12-10: the launcher a block carries is accepted; a stop keeps its 5 s bound, so a SatDump row's `timeout_s` is set to the pass length; and SatDump's own daily fetch of orbital elements and its log in the home directory are accepted and listed in `docs/how-to/secure-a-node.md`. The licence is settled (the operator, 2026-12-09): intercept's `LICENSE` is Apache-2.0 in effect, its one odd sentence sits in the appendix after the terms, and the wrapper goes ahead; the plan's Task 10 confirms the comparison and records it in the wrapper's `UPSTREAM.md` before any code is copied. Live checks are drafted in `UAT.md`, plan 56.
+From the operator, 2026-12-07, after a comparison of the node with iNTERCEPT: cover as many of its signal types as possible, breadth first. Spec `docs/superpowers/specs/2026-12-07-intercept-coverage-design.md` (the operator's eight rulings are at its top), plan `docs/superpowers/plans/2026-12-09-intercept-coverage.md` (revision 7: after two outside reviews, the operator's answers of 2026-12-09, and the SatDump and LoRa trial runs of 2026-12-10). **Phases 56.1 to 56.5 are built; the table below has each file's standing.** A task "lands" as a reviewed local commit; the operator pushes once at the end. Its last section holds every decision with its reason. No question is open. The operator ruled on revision 7 on 2026-12-10: the launcher a block carries is accepted; a stop keeps its 5 s bound, so a SatDump row's `timeout_s` is set to the pass length; and SatDump's own daily fetch of orbital elements and its log in the home directory are accepted and listed in `docs/how-to/secure-a-node.md`. The licence is settled (the operator, 2026-12-09): intercept's `LICENSE` is Apache-2.0 in effect, its one odd sentence sits in the appendix after the terms, and the wrapper goes ahead; the plan's Task 10 confirms the comparison and records it in the wrapper's `UPSTREAM.md` before any code is copied. Live checks are drafted in `UAT.md`, plan 56.
 
 Each row and handler file is proved at three levels (the plan's "Three levels of proof"): the node's mechanism with a fake; the real program on a known fixture through the shipped row (`zeta modes check ... --strict` reading `ok`); live reception. A file lands with the second, with one exception. The status column below is filled in as phases land: `landed`; `deferred` (the program was never run, or ran and did not decode, so the file is not in the build); or `unverified` (in the build: the program decoded by hand on a recording, and the only thing missing is a fixture too large to keep, as with plan 45's HFDL and DFM entries).
 
@@ -15,7 +15,7 @@ Each row and handler file is proved at three levels (the plan's "Three levels of
 | 56.3 | `sstv_decode` (SSB), `sstv_fm_decode` (FM), `wefax_decode` (`intercept-rx` 0.2.2) | landed: `intercept-rx` 0.2.2 on the build host, each row's own synthesised fixture through the shipped handler, strict checks `ok`. The pictures are stored, all three rows open. The three picture recordings are over 1 MB, so they live under `$ZETA_FIXTURES_DIR` with their scripts in `modes/fixtures/`; the small DSC and Morse recordings are tracked in `modes/fixtures/`, and one `$ZETA_FIXTURES_DIR` must hold them too |
 | 56.4 | `ism_decode` (rtl_433) | landed: rtl_433 debian/25.12-1 on the build host, the row's own synthesised EV1527 press (a made-up id, 21490) through the shipped row, strict check `ok`. The row is `restricted`, its subject key `device` a joined field path, and its `input.gain` an AGC at -6 dBFS; `docs/how-to/decode-ism-sensors.md` holds the input-gain comparison |
 | 56.4 | `meters_decode` (rtlamr) | deferred: rtlamr is not on the build host (its source needs a Go toolchain the host has not) and the plan bars installing software, so the row was never written. It lands only when rtlamr can be run through the bridge and the plan's Step 3 numbers are written down: the rate rtlamr requests, the band the job leased, and the rate the bridge delivers |
-| 56.5 | `lrpt_decode`, `apt_decode` (SatDump) | not built; the trial run is done (SatDump 1.2.2 decodes both from generated signals) and the plan is revised to it; each row lands on its own strict check of a generated fixture, and only if a run through the row opens none of the host's radios |
+| 56.5 | `lrpt_decode`, `apt_decode` (SatDump) | built; each row passes its own strict check on a generated fixture, and a run through each row, both at the same moment, opened none of the host's radios |
 | 56.6 | `remote_id_decode` | not built; needs `onair-rx`; open |
 | 56.7 | `meshtastic_decode` | parked (2026-12-10): `onair-rx` cannot give Meshtastic's frames, and no new `onair-rx` mode is written or asked for; the phase is closed with nothing built |
 
@@ -905,56 +905,61 @@ Antenna caveat: the field host's 2 m / 70 cm vertical hears strong LEO passes on
 
 ## Feature: SatDump as an external decoder
 
-From the operator, 2026-11-15. SatDump is the satellite data suite: a few hundred pipelines (weather imagery, Inmarsat, Orbcomm) defined as JSON, GPL-3.0, C++ only with no C API or bindings. It fits as an operator-installed program a row feeds live IQ on stdin, as `dvbt_decode` runs `dvbt-rx`; it is never linked or shipped (`docs/reference/licensing.md`). Plan 56's phase 56.5 builds the first two rows, `lrpt_decode` and `apt_decode`. SatDump 1.2.2 was run for it on 2026-12-10 (the plan's Task 27); what it did is below, and what the other projects do was read from their sources.
+From the operator, 2026-11-15. SatDump is the satellite data suite: a few hundred pipelines
+(weather imagery, Inmarsat, Orbcomm) defined as JSON, GPL-3.0, C++ only with no C API or
+bindings. It fits as an operator-installed program a row feeds live IQ on stdin, as
+`dvbt_decode` runs `dvbt-rx`; it is never linked or shipped (`docs/reference/licensing.md`).
+Plan 56's phase 56.5 built the first two rows, `lrpt_decode` and `apt_decode`, on SatDump 1.2.x.
+The trial run of 2026-12-10 and the measurements of 2026-12-15 are recorded in the plan and in
+the rows' notes. What is left:
 
-What the others did:
-
-- **OpenWebRX+** pipes live cf32 into `satdump live <pipeline> <dir> --source file --file_path /dev/stdin --samplerate N --frequency F --baseband_format f32`, for Meteor LRPT (150 kS/s), Elektro LRIT (400 kS/s) and NOAA APT, labelled for experts only. This is the form a program row runs, but for the sample type's flag (below).
-- **SatNOGS stations and Ground Station** record the pass as IQ and run the offline pipeline on the file afterwards (`satdump <pipeline> baseband <file> <dir> --samplerate N --baseband_format s16`).
-- **raspberry-noaa-v2 and autotrack stations** let SatDump own the radio, with its own TLEs, schedule, Doppler and rotator control. The lease model rules this out here.
-- **SDR++ and SDRangel** have their own decoders and do not call SatDump. Nobody links it as a library.
-- SatDump also takes live IQ over rtl_tcp, SpyServer and raw cf32 on UDP or nng (`net_source`); no third-party server was found feeding it so, and the node serves none of these.
-
-What SatDump 1.2.2 does (the trial run, 2026-12-10). It ran on the build host from the release package. Every input was synthesised (an APT signal, and a Meteor-M2-x 72k LRPT signal with a test pattern, coded as the satellite codes it); nothing was taken off the air. Its source was read at the tag 1.2.2. The evidence is kept outside the repository: the status bodies as served, the product listings, two logs and the generator scripts. The plan's Task 28 copies the status bodies into its tests, and Task 29 makes the fixture scripts from the generators.
-
-- **Input.** `satdump live <pipeline> <dir> --source file --file_path /dev/stdin --samplerate N --frequency F --baseband_type <t>` reads a pipe in real time, pacing itself at the sample rate.
-  - `--baseband_format` is ignored in live mode. The sample type is `--baseband_type`.
-  - A wrong type gives no error: only an SNR of 0 and a null `freq` in the status.
-  - **At the end of its input it does not exit.** It replays its last buffer.
-  - Stdout is empty. The log is on stderr, with colour codes.
-  - Each run writes a log under `~/.config/satdump`, and once a day SatDump fetches orbital elements from celestrak. With no network it still runs. The operator accepts both (2026-12-10, the plan's decision 29), and the row's docs list them in `docs/how-to/secure-a-node.md`.
-- **The timeout and the exit.** `--timeout N` stops the reading at N seconds, and SatDump exits 0 by itself.
-  - APT's products are whole at the exit: 30.4 s for N of 30.
-  - LRPT writes pictures only with `--finish_processing`. It finished about 6 s after N on 30 s of signal, and in that time it holds its input open and reads nothing. A whole pass takes longer; how long is not measured yet (the plan's Task 29 Step 1).
-  - **SIGTERM does what the timeout does** and exits 0: after 0.13 s for APT, and 4.6 s for LRPT on 20 s of signal.
-  - The node's runner stops a program with a kill, and gives it 5 s after its input closes. So, as the node stands, a job the operator stops, or whose source ends, leaves no pictures. The plan's `finish` block (Task 25b) sends the signal: with the block's whole grace at the end of the input, and with 2 s on a stop. A stopped Meteor pass still leaves none (the plan's decision 28).
-- **Status.** `--http_server host:port` binds exactly the address it is given. A bare port aborts the program. A port already taken is not reported. `GET /api` returns JSON keyed by module, with `timeout_left` beside the modules.
-  - LRPT at 72k: `psk_demod.{snr, peak_snr, freq}` and `ccsds_conv_concat_decoder.{deframer_lock, viterbi_lock, viterbi_ber, rs_avg}`.
-  - LRPT at 80k: the same fields under `meteor_lrpt_decoder`. The trial ran this pipeline on noise only; it was not seen to decode.
-  - APT: `noaa_apt_decoder.unsynced_lines` and nothing else.
-  - **Lock is `deframer_lock`**, a boolean, true only on frames. `viterbi_lock` is 0 or 1 and reads 1 on garbage.
-  - There is no frame count. It is the `.cadu`'s size over 1024.
-  - The values stop moving while the pictures are written.
-- **Products.**
-  - `noaa_apt` writes everything at the top of its directory, at the end: `APT-A.png`, `APT-B.png`, `raw_sync.png`, `raw_unsync.png`, `dataset.json`, `product.cbor`.
-  - `meteor_m2-x_lrpt` writes its pictures and `product.cbor` into `MSU-MR/` (`MSU-MR (Filled)/` with `--fill_missing`): three channel pictures and nine composites on the test signal, about 4 MB. `dataset.json`, `telemetry.json` and the `.cadu` are at the top.
-  - Only the `.cadu` is appended to during the run. The others are written once, under their final names and through no temporary name, and SatDump loads its channel pictures and `product.cbor` again to make the composites. So nothing may be moved out while it runs (the plan's `artefacts.when: exit`).
-- **Radios.** SatDump opens every SDR attached to the host at each start, even with `--source file`. On the build host it reached the running node's B210 and LimeSDR, and two starts at once hung. A `plugins/` directory in SatDump's working directory replaces the system's set, so one that links every plugin but the `*_sdr_support` ones stops it. The plan's rows start SatDump through a launcher that makes that directory (Task 28b), and a row that opens a radio does not land.
-
-What is left after plan 56:
-
-- **Passes.** No TLEs, pass prediction or Doppler following exist: layer 1 of the SatNOGS gist above. The rows end on a `timeout_s` option the operator sets to the pass. A job a pass starts would set it itself, and would never need a stop.
-- **Pictures from a stopped run.** A stop keeps the node's 5 s bound (the operator, 2026-12-10), and SatDump needs longer than that to turn a Meteor pass into pictures, so a stopped job leaves none. The idea kept here, beside pass prediction: a job that goes on finishing after its stop, its lease released at once and its program given its `finish` grace. It is a new state for the job's record, the page, `replace`, a retune and the shutdown. See also the `.cadu` line under plan 56's entry.
-- **Versions.** 1.2.2 (2024-11) is the last stable release, and the one proved. The 2.0 alpha moved live mode to `satdump legacy live` and marks its stats and timeout partly broken; the offline form became `satdump pipeline ...`. The rows keep the arguments in the row and say 1.2.x in their notes.
-- **The 80k Meteor pipeline**, unless the plan's Task 29 sees it decode: a generated 80k signal, or a public recording decoded by hand.
-- **A real downlink.** The fixtures are generated, so fading, Doppler and a weak pass are proved only by the field check (`UAT.md`, 56.5).
-- **The L-band rows.** GOES and Elektro write deeper directories than one for each instrument; the patterns take four parts.
-- **Rows from SatDump's own list.** The pipeline files carry names, frequencies and default sample rates, so rows could be generated from them; many of the files hold comments a strict JSON parser refuses. Each pipeline reports under its own module names, so each row's status fields must be read from a run.
+- **Passes and Doppler.** No TLEs, pass prediction or Doppler following exist: layer 1 of the
+  SatNOGS gist's station stack. The rows end on a `timeout_s` option the operator sets to the
+  pass; a job a pass starts would set it itself, and would never need a stop.
+- **Pictures from a stopped run.** A stop keeps the node's 5 s bound, and SatDump needs longer
+  than that to turn a Meteor pass into pictures, so a stopped job leaves none. The idea kept
+  here, beside pass prediction: a job that goes on finishing after its stop, its lease released
+  at once and its program given its `finish` grace. It is a new state for the job's record, the
+  page, `replace`, a retune and the shutdown.
+- **A clean decoder exit with a downstream stage.** A live job on a source whose decoder has an
+  outgoing edge and no `finish` block does not drain (`launch.rs`, `drains`). The decoder's own
+  exit cancels the job at once and the consumer is cut off mid-buffer. No shipped SatDump row
+  has a downstream edge; a `graph put` of one shows it. The fix is to drain when a program has
+  a downstream edge, not only on a leaseless job or a declared finish.
+- **The LRPT composites.** SatDump 1.2.2 segfaults while making the false-colour composites when
+  no TLE is cached (2026-12-15). The rows' launcher gives SatDump a config copy with automatic
+  product processing off, so the job stores the channel pictures and no composites. A row that
+  keeps the composites needs a TLE before the run, or a SatDump release that survives without
+  one. The config copy is the first row that changes a program's own settings; a general way to
+  name one belongs here if another needs it.
+- **Versions.** 1.2.2 (2024-11) is the last stable release, and the one proved. The 2.0 alpha
+  moved live mode to `satdump legacy live`, and its stats and timeout are partly broken. A block
+  has no version ceiling, so the rows say 1.2.x in their notes; a ceiling in the schema is a
+  line here.
+- **The 80k Meteor pipeline.** It was built as the `pipeline` option after a generated 80k
+  signal decoded (deframer lock, RS clean, pictures; 2026-12-15). Its 36-branch interleaver needs
+  about 16 s of signal before the first picture, and no real 80k pass has been seen.
+- **A real downlink.** The fixtures are generated, so fading, Doppler and a weak pass are proved
+  only by the field check (`UAT.md`, 56.5).
+- **The L-band rows.** GOES and Elektro write deeper directories than one for each instrument;
+  the patterns take four parts.
+- **Rows from SatDump's own list.** The pipeline files carry names, frequencies and default
+  sample rates, so rows could be generated from them; many of the files hold comments a strict
+  JSON parser refuses. Each pipeline reports under its own module names, so each row's status
+  fields must be read from a run.
+- **The `.cadu`, telemetry and a frame count.** The store takes no `.cadu`, so a stopped run's
+  frames are lost with its run directory. A `.cadu` kept would let the pictures be made
+  afterwards with SatDump's offline form (`satdump meteor_m2-x_lrpt cadu <file> <dir>`). A frame
+  count is the `.cadu`'s size over 1024; the status has none, and a mechanism to read one would
+  serve this program only.
 
 What is on air in 2026, to order the rows:
 
-- **137 MHz:** Meteor-M N2-3 and N2-4 LRPT only. NOAA-15, 18 and 19 were decommissioned in 2025, so APT is over and the APT entries in the digital-modes and SatNOGS gists serve recordings only.
-- **L-band with a patch antenna:** Inmarsat STD-C and Aero. Their output is text, so these rows need no image path.
+- **137 MHz:** Meteor-M N2-3 and N2-4 LRPT only. NOAA-15, 18 and 19 were decommissioned in 2025,
+  so APT is over and the APT entries in the digital-modes and SatNOGS gists serve recordings
+  only.
+- **L-band with a patch antenna:** Inmarsat STD-C and Aero. Their output is text, so these rows
+  need no image path.
 - **L-band with a dish:** GOES and Elektro HRIT, then Meteor and Metop HRPT, which need tracking.
 
 ## Feature: GEO DVB-S2 reception and measurement

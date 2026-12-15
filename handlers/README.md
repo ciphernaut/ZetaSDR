@@ -60,8 +60,9 @@ decoder.
 ### `modes`
 
 `modes` maps a mode id to a program block, as a program row's: `args`, `input`, `output`, and the
-optional `packets` and `demod`. It also takes a program row's `files`, `launch` and `port_max`
-([program files and the run directory](#program-files-and-the-run-directory)).
+optional `packets`, `demod` and `status`. It also takes a program row's `files`, `launch`,
+`artefacts`, `finish` and `port_max` ([program files and the run directory](#program-files-and-the-run-directory),
+[an entry's finish](#an-entrys-finish) and [an entry's status](#an-entrys-status)).
 
 - The block's `output.fields` maps the mode row's subject key.
 - `extra`: fields the handler adds that the mode row's event schema lacks.
@@ -166,6 +167,26 @@ a program row's own `decoder.demod`:
   installed ends the program at once.
 - The signal goes to the program's process group, so it reaches the program's children too.
 - A stop gives the program at most 2 s to finish, inside the node's stop bound.
+
+### An entry's `status`
+
+- A program that reports its own state over HTTP is polled while it runs. The block is a
+  program row's `decoder.status`: `via: http`, `port: "$status_port"`, a `path`, an
+  `interval_ms`, `fields` and `events`.
+- The port is picked as the block's other ports are. An argument names it as
+  `127.0.0.1:$status_port`; SatDump aborts on a bare port.
+- A field maps a context field to one JSON pointer. A list form tries pointers in order; the
+  first non-null value wins. A pointer that resolves to nothing, or to `null`, maps to `null`;
+  that is not a failure.
+- The mapped fields are kept under the job's `external.status`, with `at`, the time of the last
+  answer. An event is published through the entry's protocol when a field named in `events`
+  changes value. The first value counts as a change.
+- Each request is bounded at 2 s to connect and 2 s for the whole answer. It follows no
+  redirect, reads at most 64 KiB and waits for the previous request. A failed poll is noted once and
+  retried at the next interval; it never fails the job. A response in which no declared field
+  resolves is noted once (`external.status.unmatched`).
+- A poll cannot tell a stale value from a steady one. SatDump's values stop moving while it
+  writes its pictures; the context's `at` says when the last answer came.
 
 ### The `kiss_frames` parser
 

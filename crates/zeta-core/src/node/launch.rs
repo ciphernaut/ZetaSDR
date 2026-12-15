@@ -96,6 +96,9 @@ pub(super) struct Ending {
     /// an identify's) is not among them: its end stops the jobs it started, which it is
     /// left to finish.
     pub(super) bounded: Bounded,
+    /// The graph's stage tasks with a downstream edge: their outputs feed another stage,
+    /// which must read what they wrote before it ends (see [`supervise_run`]).
+    pub(super) downstream: HashSet<tokio::task::Id>,
 }
 
 impl Ending {
@@ -108,6 +111,7 @@ impl Ending {
             watchers: Vec::new(),
             tally: None,
             bounded: HashMap::new(),
+            downstream: HashSet::new(),
         }
     }
 }
@@ -413,13 +417,21 @@ impl Inner {
         let watch =
             (rec.kind == JobKind::Watch.name()).then(|| (watch::Seed::of(&rec), rec.tuning));
         let attached = rec.input.is_some();
-        // A job on no radio and no input job drains when a stage ends (see `supervise`).
-        let drains = rec.leaseless() && !attached;
+        // A job whose program has a finish grace drains when a stage ends, as does one
+        // on no radio and no input job (see `supervise`): a source that ends closes a
+        // stage on a job that may still hold a source's lease, and the program it feeds
+        // must be given the ask its row declares before the run is cancelled under it.
+        // The scope stops there: a live job on a source whose program has a downstream
+        // edge but no `finish` block does not drain. Its clean exit has no drain map,
+        // so `supervise` cancels at once and the consumer is cut off mid-buffer
+        // (TODO.md keeps it).
+        let finish_bound = finish_drain_ms(&rec.graph, &modes);
+        let drains = !attached && (rec.leaseless() || finish_bound.is_some());
         let drain_ms = match rec.replay {
             Some(_) => REPLAY_DRAIN_TIMEOUT_MS,
             None => DRAIN_TIMEOUT_MS,
         }
-        .max(finish_drain_ms(&rec.graph, &modes).unwrap_or(0));
+        .max(finish_bound.unwrap_or(0));
         // A replay counts what it decodes, for the note it ends with; a job attached to
         // one (a replay by its input's mark) replays nothing itself and notes nothing.
         let mut tally = (rec.replay.is_some() && !attached).then(ReplayTally::default);
@@ -512,6 +524,7 @@ impl Inner {
             .collect();
         let mut set = JoinSet::new();
         let mut drain: Drain = HashMap::new();
+        let mut downstream: HashSet<tokio::task::Id> = HashSet::new();
         let mut bounded: Bounded = HashMap::new();
         // The proposal watchers, awaited by `supervise` before the session record.
         let mut watchers = Vec::new();
@@ -585,6 +598,7 @@ impl Inner {
             if let Some(tally) = &mut tally {
                 self.tee_replay(tally, &pairs(&job_outputs[first_output..]), &token);
             }
+            let fed = graph.edges.iter().any(|e| e.from == n.id);
             let ids: Vec<StreamId> = outputs.into_iter().map(|(_, s)| s).collect();
             let own = ids.clone();
             let (params, bus, cancel) = (n.params.clone(), self.bus.clone(), token.clone());
@@ -595,6 +609,9 @@ impl Inner {
                 stage.run(params, inputs, ids, bus, cancel, ctx).await
             });
             drain.insert(task.id(), own);
+            if fed {
+                downstream.insert(task.id());
+            }
             bounded.insert(task.id(), (n.kind.clone(), task));
         }
         if let (Some((seed, tuning)), Some(port)) = (watch, &port) {
@@ -643,6 +660,7 @@ impl Inner {
                 streams,
                 drain: drains.then_some((drain, drain_ms)),
                 watchers,
+                downstream,
                 tally,
                 bounded,
             },
@@ -1545,6 +1563,7 @@ async fn supervise_run(
         watchers,
         tally,
         mut bounded,
+        downstream,
     }: Ending,
     hold: super::ShutdownHold,
 ) {
@@ -1614,7 +1633,7 @@ async fn supervise_run(
             Ok((task, _)) => *task,
             Err(e) => e.id(),
         };
-        bounded.remove(&task);
+        let ended_kind = bounded.remove(&task).map(|(kind, _)| kind);
         // An abandoned stage's end (its abort, as a rule) is no part of the run's.
         if abandoned.remove(&task) {
             continue;
@@ -1623,7 +1642,18 @@ async fn supervise_run(
             Ok((_, Err(StageError::Cancelled))) => {}
             Ok((task, Ok(()))) => {
                 stage_ended |= !token.is_cancelled();
-                match drain.as_mut().filter(|_| !token.is_cancelled()) {
+                // A program stage's own end needs no drain when nothing reads what it
+                // wrote: the ask its row declares waits for an upstream stage's end,
+                // not for this one. With a downstream edge the program's output
+                // closes instead and the consumer reads what it wrote before its exit
+                // (a replay's transport stream into `av_decode`, its last frames): the
+                // job's end there cuts the consumer off mid-buffer.
+                let program_ended =
+                    ended_kind.as_deref() == Some("external_decode") && !downstream.contains(&task);
+                match drain
+                    .as_mut()
+                    .filter(|_| !token.is_cancelled() && !program_ended)
+                {
                     // Its consumers see their input close, flush and end in turn.
                     Some(outputs) => {
                         for s in outputs.remove(&task).unwrap_or_default() {

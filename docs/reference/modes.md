@@ -65,6 +65,34 @@ APRS packet radio. Bandwidth: 12.5 kHz.
 
 APRS at 145 175 000 Hz in AU, 144 800 000 Hz in EU and 144 390 000 Hz in the US. Its band is 12 500 Hz, and one job hears every station on the channel. Identify tries it on 2 m only from half a channel below the lowest centre to half a channel above the highest. On 70 cm it tries the catalogue's 430.3375-434.6625 MHz; these ranges are its `band.range_hz`. Positions in the three common formats (uncompressed, compressed, Mic-E) land on the map. Objects and items are named, not placed.
 
+### apt_decode
+
+NOAA APT (weather pictures). Bandwidth: 60 kHz.
+
+| Handler | Runs as | Program it needs | How to get it |
+|---|---|---|---|
+| `satdump` | an external program | `satdump` 1.2.2 or later | <https://github.com/SatDump/SatDump/releases> |
+
+NOAA-15, 18 and 19's APT, the weather satellites' analogue picture downlink, decoded by SatDump's `noaa_apt` pipeline. SatDump is a separate program the operator installs (GPL-3.0). The node feeds it IQ on stdin and never links or ships it. The row runs SatDump 1.2.x.
+
+One job produces the pass's pictures. Set `timeout_s` to the pass. SatDump reads for that long, ends by itself, and writes its products at the top of its output directory. The job stores `APT-A.png`, `APT-B.png`, `raw_sync.png`, `raw_unsync.png`, `product.cbor` and `dataset.json` when it exits.
+
+Start it on 137.1, 137.62 or 137.9125 MHz with a 60 kHz band, the row's minimum. SatDump's decoder resamples to 50 kHz and refuses less: 50 kHz is its internal floor, not the row's minimum. The 60 kHz band leaves room for the carrier's drift.
+
+The APT row passes SatDump no `--finish_processing`. Version 1.2.2 adds APT composites for it and then crashes at exit (SIGSEGV) after writing them. Without it the products are whole at the exit.
+
+NOAA-15, 18 and 19 were decommissioned in 2025. A live pass is unlikely; the row is proved by its fixture and by a recording. It is offered on the three centres only.
+
+`unsynced_lines` counts the lines the decoder could not phase. It makes no event. The status is polled every second. `remaining_s` is SatDump's countdown to its timeout. There is no lock field: the APT decoder reports none.
+
+The row starts SatDump through a launcher. The launcher links the installed plugins into the run's own directory, from their real paths. It stages only regular, non-empty shared objects that export SatDump's `loader` entry point. It leaves out the hardware SDR drivers, so SatDump opens none of the host's radios. A set with no loadable plugin, or without `libanalog_support`, stops the run.
+
+The launcher also gives SatDump a config home of the run's own. Its settings turn automatic product processing off and the log file off, and set `tle_update_interval` to `Never`. The operator's `settings.json` is not read, so it cannot turn any of them back on. The operator's TLE cache is copied in when there is one. Without one, every run fetches and discards the download.
+
+Its files are taken only when it has exited (`artefacts.when: exit`). A stopped job leaves no picture, a pass being longer than the stop's 2 s. `timeout_s` is the proper end.
+
+SatDump still asks celestrak on every run with no TLE cache, even with `Never`: the download lands in the run's home and is discarded. It retries while a network-denied node refuses it; `docs/how-to/secure-a-node.md` says how to pre-seed the cache. The how-to `receive-weather-satellite-pictures.md` covers a pass end to end.
+
 ### ble_decode
 
 Bluetooth LE advertising. Bandwidth: 2 MHz. The mode row has no decoder of its own: a handler file's handler runs it.
@@ -241,6 +269,36 @@ LoRaWAN, decoded by OnAir's receiver through the onair-rx handler. The row has n
 Each event is a frame with a good CRC, or a downlink that OnAir reads as LoRaWAN. `devaddr` is eight lower-case hex digits on a data frame; a join request has none, and its EUIs are in `hex`. `hex` is the PHY payload as OnAir's bus spells it, upper-case byte pairs separated by spaces. `kind` is always `lorawan`, and `modulation` is `lora` or `fsk`. `sf` is the spreading factor, 0 for an FSK frame. `snr_db` is in the LoRa bandwidth, and `freq_hz` is the channel's centre.
 
 Nothing is decrypted and no MIC is checked. The PHY payloads go to a packet file behind a LoRaTap header (link type 270). Ranges and bands: the regional plans OnAir decodes are EU868, US915, AU915, AS923-1 to 4 and EU433. Their ranges, 433.05 to 434.79, 863 to 870 and 902 to 928 MHz, are the LoRa Alliance's Regional Parameters (RP002). The channels are 125, 250 and 500 kHz wide, so a job can be as narrow as one 125 kHz channel. A regional plan the receiver does not carry (IN865, KR920) is not decoded.
+
+### lrpt_decode
+
+Meteor-M LRPT (weather pictures). Bandwidth: 160 kHz.
+
+| Handler | Runs as | Program it needs | How to get it |
+|---|---|---|---|
+| `satdump` | an external program | `satdump` 1.2.2 or later | <https://github.com/SatDump/SatDump/releases> |
+
+Meteor-M N2-3 and N2-4's LRPT downlink, decoded by SatDump's `meteor_m2-x_lrpt` pipeline. SatDump is a separate program the operator installs (GPL-3.0). The node feeds it IQ on stdin and never links or ships it. The row runs SatDump 1.2.x. Version 2.0 moved the live command line to `satdump legacy live`. TODO.md holds the version ceiling.
+
+One job produces the pass's pictures. Set `timeout_s` to the pass. SatDump reads for that long, ends by itself, and writes its products. The job stores the channel pictures under `MSU-MR/`, `product.cbor` and `dataset.json` when it exits.
+
+Start it on 137.9 MHz (primary) or 137.1 MHz (backup) with a 160 kHz band. The 72k pipeline needs at least 144 kHz of IQ. The 80k pipeline's 120 kHz fits the same band. `pipeline` picks `meteor_m2-x_lrpt` (72k) or `meteor_m2-x_lrpt_80k`.
+
+The 80k mode interleaves its coded stream over 36 branches. Its first pictures come about 16 s after the start. A real downlink is continuous, so a pass loses nothing to that.
+
+`lock` is `deframer_lock`: frames are being deframed. `ber` is the Viterbi decoder's bit error rate. `snr_db` and `peak_snr_db` are the demodulator's. There is no frame count. The `.cadu`'s size would be one, and the store keeps no `.cadu`.
+
+An event comes when `lock` changes. The status is polled every second. The values stop moving while SatDump writes its pictures after its timeout. It reads no input then.
+
+The row starts SatDump through a launcher. The launcher links the installed plugins into the run's own directory, from their real paths. It stages only regular, non-empty shared objects that export SatDump's `loader` entry point. It leaves out the hardware SDR drivers, so SatDump opens none of the host's radios. A set with no loadable plugin, or without `libmeteor_support`, stops the run.
+
+The launcher also gives SatDump a config home of the run's own. Its settings turn automatic product processing off and the log file off, and set `tle_update_interval` to `Never`. The operator's `settings.json` is not read, so it cannot turn any of them back on. The operator's TLE cache is copied in when there is one. Without one, every run fetches and discards the download.
+
+The false-colour composites need a TLE, and 1.2.2 crashes at exit without one. The channel pictures need no TLE. The pictures are written once, under their final names. SatDump reads its channel pictures back to make the composites. So the row takes its files only when the program has exited (`artefacts.when: exit`).
+
+A stopped Meteor job leaves no pictures. A stop gives SatDump 2 s, and a pass takes longer. `timeout_s` is the proper end; stop only to abandon a run.
+
+SatDump still asks celestrak on every run with no TLE cache, even with `Never`: the download lands in the run's home and is discarded. It retries while a network-denied node refuses it; `docs/how-to/secure-a-node.md` says how to pre-seed the cache. The how-to `receive-weather-satellite-pictures.md` covers a pass end to end.
 
 ### lte_decode
 

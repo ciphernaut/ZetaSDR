@@ -159,9 +159,10 @@ fn an_unknown_id_lists_the_known_ones() {
     assert!(
         err.contains(
             "unknown mode nope (known: acars_decode, adsb_decode, ais_decode, am_demod, \
-             aprs_decode, ble_decode, dfm_decode, dmr_decode, dsc_decode, dvbs_ip_decode, dvbt_decode, \
-             flex_decode, fm_demod, gsmr_decode, hfdl_decode, ism_decode, lorawan_decode, lte_decode, \
-             m17_decode, m20_decode, morse_decode, p25_decode, pocsag_decode, rds_decode, rs41_decode, \
+             aprs_decode, apt_decode, ble_decode, dfm_decode, dmr_decode, dsc_decode, \
+             dvbs_ip_decode, dvbt_decode, flex_decode, fm_demod, gsmr_decode, hfdl_decode, \
+             ism_decode, lorawan_decode, lrpt_decode, lte_decode, m17_decode, m20_decode, \
+             morse_decode, p25_decode, pocsag_decode, rds_decode, rs41_decode, \
              ssb_demod, sstv_decode, sstv_fm_decode, tetra_decode, thread_decode, vdl2_decode"
         ),
         "{err}"
@@ -867,6 +868,52 @@ fn the_hfdl_row_decodes_an_uplink_through_the_fake_program() {
     );
     let (out, code) = stdout(&mut check(dir.path(), &["hfdl_fake"]));
     assert_eq!(out.trim(), "hfdl_fake: ok", "{out}");
+    assert_eq!(code, 0);
+}
+
+/// A handler entry whose program reads its input to the end and exits, with the entry's
+/// `finish` ask: the mode's fixture is played once, as an `ends` row's is, so the
+/// program's input ends and it answers. Played in a loop the program never reads its
+/// input's end, and the check waits out its `within_ms` and fails.
+#[test]
+fn a_handler_that_finishes_on_its_inputs_end_is_checked_on_a_capture_played_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let script = dir.path().join("drainy");
+    std::fs::write(
+        &script,
+        "#!/bin/sh\n# The row's event when the run is asked to finish, or its input ends.\n\
+         event() { printf '{\"icao\": \"7C6B28\"}\\n'; exit 0; }\n\
+         trap event TERM\ncat > /dev/null\nevent\n",
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let handlers = dir.path().join("handlers");
+    std::fs::create_dir_all(&handlers).unwrap();
+    let file = serde_json::json!({
+        "id": "drainy",
+        "name": "Drainy",
+        "programs": [script.display().to_string()],
+        "install": {"url": "https://example.invalid/drainy"},
+        "modes": {
+            "adsb_decode": {
+                "args": [],
+                "input": {"stream": "iq", "format": "cs16", "rate_hz": 2400000, "via": "stdin"},
+                "output": {"via": "stdout", "port": null, "parser": "json_lines"},
+                "finish": {"signal": "term", "grace_ms": 5000}
+            }
+        }
+    });
+    std::fs::write(handlers.join("drainy.json"), file.to_string()).unwrap();
+    let (out, code) = stdout(
+        check(dir.path(), &["adsb_decode", "--handler", "drainy"])
+            .arg("--handlers-dir")
+            .arg(&handlers),
+    );
+    assert_eq!(out.trim(), "adsb_decode@drainy: ok", "{out}");
     assert_eq!(code, 0);
 }
 

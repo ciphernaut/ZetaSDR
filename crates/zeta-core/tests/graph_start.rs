@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 use async_trait::async_trait;
 use serde_json::json;
 use tokio::sync::broadcast;
+use tokio_util::sync::CancellationToken;
 
 use zeta_core::bursts::NewCapture;
 use zeta_core::graph::Graph;
@@ -16,8 +17,11 @@ use zeta_core::job::{JobRecord, JobState};
 use zeta_core::node::{Node, NodeConfig};
 use zeta_core::ops::{JobKind, Op, OpError, OpResult};
 use zeta_core::port::{IqBlock, IqReceiver, Port, PortError, Tuning};
-use zeta_core::stage::{Backend, PassthroughStage, StageRegistry};
-use zeta_core::types::{Capabilities, Claim, Hz, JobId, SampleFormat, SourceId, StreamKind};
+use zeta_core::stage::{Backend, PassthroughStage, Stage, StageContext, StageError, StageRegistry};
+use zeta_core::stream::{Frame, StreamBus};
+use zeta_core::types::{
+    Capabilities, Claim, Hz, JobId, SampleFormat, SourceId, StreamId, StreamKind,
+};
 
 const RATE_HZ: u32 = 48_000;
 const CENTER_HZ: u64 = 433_920_000;
@@ -94,8 +98,108 @@ async fn open(dir: &Path) -> Node {
     };
     let mut registry = StageRegistry::new();
     registry.register(Arc::new(PassthroughStage::new()));
+    registry.register(Arc::new(EndingProducer));
+    registry.register(Arc::new(ClosingSink));
     zeta_dsp::register_all(&mut registry);
     Node::open(cfg, registry, vec![Radio::new()]).await.unwrap()
+}
+
+/// Stands in for `external_decode` in the drain test: it reads its input to its end,
+/// then publishes the last frame it read and returns `Ok` — a program that ends its
+/// own run with output its consumer has not read yet.
+struct EndingProducer;
+
+#[async_trait]
+impl Stage for EndingProducer {
+    fn spec(&self) -> &zeta_core::stage::StageSpec {
+        static SPEC: std::sync::OnceLock<zeta_core::stage::StageSpec> = std::sync::OnceLock::new();
+        SPEC.get_or_init(|| zeta_core::stage::StageSpec {
+            kind: "external_decode",
+            inputs: vec![StreamKind::Iq],
+            outputs: vec![StreamKind::Iq],
+            params_schema: schemars::json_schema!({"type": "object"}),
+        })
+    }
+    fn backend(&self) -> Backend {
+        Backend::Cpu
+    }
+    async fn run(
+        &self,
+        _params: serde_json::Value,
+        mut inputs: Vec<broadcast::Receiver<Frame>>,
+        outputs: Vec<StreamId>,
+        bus: Arc<StreamBus>,
+        cancel: CancellationToken,
+        _ctx: StageContext,
+    ) -> Result<(), StageError> {
+        let (Some(rx), Some(out)) = (inputs.first_mut(), outputs.first()) else {
+            return Err(StageError::Failed("expected 1 input and 1 output".into()));
+        };
+        let mut last = None;
+        loop {
+            tokio::select! {
+                biased;
+                _ = cancel.cancelled() => return Err(StageError::Cancelled),
+                r = rx.recv() => match r {
+                    Ok(f) => last = Some(f),
+                    Err(broadcast::error::RecvError::Closed) => break,
+                    Err(broadcast::error::RecvError::Lagged(_)) => {}
+                }
+            }
+        }
+        if let Some(f) = last {
+            bus.publish(Frame::new(out.clone(), f.provenance, f.payload));
+        }
+        Ok(())
+    }
+}
+
+/// A consumer that publishes nothing until its input closes, then notes how many
+/// frames it flushed: what `av_decode` does with the last transport-stream frames, it
+/// writes them when its input ends and not when the job is cancelled.
+struct ClosingSink;
+
+#[async_trait]
+impl Stage for ClosingSink {
+    fn spec(&self) -> &zeta_core::stage::StageSpec {
+        static SPEC: std::sync::OnceLock<zeta_core::stage::StageSpec> = std::sync::OnceLock::new();
+        SPEC.get_or_init(|| zeta_core::stage::StageSpec {
+            kind: "closing_sink",
+            inputs: vec![StreamKind::Iq],
+            outputs: vec![],
+            params_schema: schemars::json_schema!({"type": "object"}),
+        })
+    }
+    fn backend(&self) -> Backend {
+        Backend::Cpu
+    }
+    async fn run(
+        &self,
+        _params: serde_json::Value,
+        mut inputs: Vec<broadcast::Receiver<Frame>>,
+        _outputs: Vec<StreamId>,
+        _bus: Arc<StreamBus>,
+        cancel: CancellationToken,
+        ctx: StageContext,
+    ) -> Result<(), StageError> {
+        let Some(rx) = inputs.first_mut() else {
+            return Err(StageError::Failed("expected 1 input".into()));
+        };
+        let mut flushed = 0u64;
+        loop {
+            tokio::select! {
+                biased;
+                _ = cancel.cancelled() => return Err(StageError::Cancelled),
+                r = rx.recv() => match r {
+                    Ok(_) => flushed += 1,
+                    Err(broadcast::error::RecvError::Closed) => break,
+                    Err(broadcast::error::RecvError::Lagged(_)) => {}
+                }
+            }
+        }
+        ctx.note(json!({ "flushed": flushed }));
+        Ok(())
+    }
 }
 
 /// 200 ms of 2-FSK at 4800 Bd, written to the node's burst store; its id.
@@ -201,6 +305,39 @@ async fn graph_start_runs_a_capture_in_chain_to_its_end() {
     assert!(kinds.contains(&StreamKind::Event), "{kinds:?}");
     let rec = ended(&node, &id, Duration::from_secs(3)).await;
     assert_eq!(rec.state, JobState::Stopped);
+}
+
+/// A program that ends its own run (`external_decode`) with a downstream consumer is
+/// not the job's end: its output closes, and the consumer reads what the program
+/// wrote before its exit and finishes on that close. The consumer here notes the
+/// frames it flushed only when its input closes, as `av_decode` writes its last
+/// frames at the transport stream's end.
+#[tokio::test]
+async fn a_program_that_ends_its_run_lets_its_consumer_drain_what_it_wrote() {
+    let dir = tempfile::tempdir().unwrap();
+    let node = open(dir.path()).await;
+    let cap = write_fsk(&node);
+    let g = graph(json!({
+        "id": "g",
+        "nodes": [
+            {"id": "src", "kind": "capture_in",
+             "params": {"captures": [cap], "loop": false, "realtime": false}},
+            {"id": "ext", "kind": "external_decode", "params": {}},
+            {"id": "sink", "kind": "closing_sink", "params": {}},
+        ],
+        "edges": [
+            {"from": "src", "to": "ext", "kind": "iq"},
+            {"from": "ext", "to": "sink", "kind": "iq"},
+        ],
+    }));
+    let id = start(&node, g).await.unwrap();
+    let rec = ended(&node, &id, Duration::from_secs(10)).await;
+    assert_eq!(rec.state, JobState::Stopped);
+    assert!(
+        rec.context["flushed"].as_u64().is_some_and(|n| n > 0),
+        "the consumer did not read what the program wrote: {:?}",
+        rec.context
+    );
 }
 
 #[tokio::test]
