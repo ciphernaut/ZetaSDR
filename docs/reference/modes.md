@@ -81,7 +81,7 @@ Start it on 137.1, 137.62 or 137.9125 MHz with a 60 kHz band, the row's minimum.
 
 The APT row passes SatDump no `--finish_processing`. Version 1.2.2 adds APT composites for it and then crashes at exit (SIGSEGV) after writing them. Without it the products are whole at the exit.
 
-NOAA-15, 18 and 19 were decommissioned in 2025. A live pass is unlikely; the row is proved by its fixture and by a recording. It is offered on the three centres only.
+NOAA-15, 18 and 19 were decommissioned in 2025. A live pass is unlikely; the row is proved by its fixture and by a recording. Identify cannot prove it in a trial: its pictures come when the run ends, after any 30 s dwell. It is offered on the three centres only.
 
 `unsynced_lines` counts the lines the decoder could not phase. It makes no event. The status is polled every second. `remaining_s` is SatDump's countdown to its timeout. There is no lock field: the APT decoder reports none.
 

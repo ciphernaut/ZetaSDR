@@ -2,7 +2,7 @@
 //! `identify` try the modes in.
 
 use super::weights::Weights;
-use super::{LoadedMode, ModeRegistry, ModeState};
+use super::{LoadedMode, ModeRegistry, ModeState, Proof};
 use crate::knowledge::Allocation;
 
 /// An assignment's bandwidth fits a row's within these factors of `band.bandwidth_hz`.
@@ -215,8 +215,12 @@ pub fn allocation_term(row: &LoadedMode, allocs: &[Allocation], weights: &Weight
 
 /// Whether identify's, classify's or a watch's own choice of rows passes over `mode`:
 /// its row says `identify.when_named` and `named` (the caller's list, `None` for none)
-/// does not hold it.
+/// does not hold it, or its row says it cannot be proved in a trial
+/// (`identify.proof: none`), which no trial of any name can prove.
 pub fn passed_over(mode: &LoadedMode, named: Option<&[String]>) -> bool {
+    if mode.row.identify.proof == Proof::None {
+        return true;
+    }
     mode.row.identify.when_named && !named.is_some_and(|n| n.contains(&mode.row.id.0))
 }
 
@@ -713,12 +717,18 @@ mod tests {
             assert!(m.row.identify.when_named, "{id}");
             assert!(passed_over(m, None), "{id}");
         }
-        // Every other embedded row is offered as before.
+        // A row that says it cannot be proved in a trial is passed over even when
+        // named: no trial of it can end it. APT's pictures come only at its exit.
+        let apt = modes.get("apt_decode").unwrap();
+        assert_eq!(apt.row.identify.proof, Proof::None);
+        assert!(passed_over(apt, Some(&["apt_decode".to_string()])));
+        // Every other embedded row is offered as before, but for the demodulators,
+        // which prove nothing and are no decoder row of a trial either.
         for m in modes.all().iter().filter(|m| {
             !matches!(
                 m.row.id.0.as_str(),
                 "dvbs_ip_decode" | "morse_decode" | "apt_decode" | "lrpt_decode"
-            )
+            ) && m.row.identify.proof != Proof::None
         }) {
             assert!(!passed_over(m, None), "{}", m.row.id.0);
         }

@@ -3312,13 +3312,28 @@ fn a_builtin_row_must_prove_nothing() {
     assert!(reason.starts_with("identify.proof"), "{reason}");
 }
 
+/// A program row may say it cannot be proved in a trial (`identify.proof: none`),
+/// as `apt_decode` does: nothing it produces during a dwell proves it. It is then
+/// no candidate of identify, classify or a watch's choice, and no quick test can
+/// claim to prove it.
 #[test]
-fn proof_none_is_for_a_builtin_row_only() {
-    let mut row = embedded_row("pocsag_decode");
-    row["id"] = "my_pager".into();
+fn a_program_row_may_prove_nothing_in_a_trial() {
+    let mut row = embedded_row("acars_decode");
+    row["id"] = "my_program".into();
     row["identify"]["proof"] = "none".into();
-    let reason = broken_reason("my_pager", row);
-    assert!(reason.starts_with("identify.proof"), "{reason}");
+    row["identify"]["quick"] = serde_json::Value::Null;
+    let reg = registry_with(&[("ap", row.clone())]);
+    let m = reg
+        .all()
+        .iter()
+        .find(|m| m.row.id.0 == "my_program")
+        .expect("my_program listed");
+    assert_ne!(m.state, ModeState::Broken, "{:?}", m.reason);
+
+    // A quick test on it would be a proof the row says it does not have.
+    row["identify"]["quick"] = "acars".into();
+    let reason = broken_reason("my_program", row);
+    assert!(reason.starts_with("identify.quick"), "{reason}");
 }
 
 #[test]
