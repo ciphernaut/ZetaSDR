@@ -10,7 +10,9 @@ tries a second connection to the same port when `--second` is
 given (the bridge serves one client, so the attempt is refused), sleeps 600 s
 after the greeting when `--sleep-after-greet` is given (a client that has
 stopped reading), reads exactly N bytes of the IQ stream after `--read N`
-(default 0), to its EOF after `--read-to-eof`, or a slow `--read-slowly CHUNK MS`
+(default 0), to its EOF after `--read-to-eof` (a real rtl_tcp client reads the
+bridge's close as a reset and exits non-zero, so that mode's status defaults to 3
+unless `--exit` names one), or a slow `--read-slowly CHUNK MS`
 (a reader that only sips, so the socket stays full), then either closes its socket
 and keeps running (`--hold-open`: a program that stopped reading and does not
 exit), or sends its lines — the port and the process id, the greeting, then
@@ -35,6 +37,13 @@ import time
 
 def opt(args, name, default=None):
     return args[args.index(name) + 1] if name in args else default
+
+
+def exit_code(args):
+    # A real client treats the bridge closing its socket as an error: rtl_433 prints
+    # "rtl_tcp: Connection reset by peer" and exits 3. Reading to the EOF is that
+    # close, so this fake exits 3 there unless `--exit` names another status.
+    return "3" if "--read-to-eof" in args else "0"
 
 
 def recv_exact(conn, n):
@@ -165,8 +174,8 @@ def main() -> int:
             # while the node takes its last lines, as a program that ends after its
             # report does, then exits.
             time.sleep(float(opt(args, "--hold-after-answer", "0")))
-            return int(opt(args, "--exit", "0"))
-    return int(opt(args, "--exit", "0"))
+            return int(opt(args, "--exit", exit_code(args)))
+    return int(opt(args, "--exit", exit_code(args)))
 
 
 if __name__ == "__main__":

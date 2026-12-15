@@ -976,8 +976,7 @@ async fn rtl_tcp_serves_the_bands_iq_and_ignores_the_clients_commands() {
             "--rate",
             "2500000",
             "--second",
-            "--read",
-            "7200",
+            "--read-to-eof",
             "--peek",
             "4800",
         ],
@@ -998,6 +997,9 @@ async fn rtl_tcp_serves_the_bands_iq_and_ignores_the_clients_commands() {
         .await
         .expect("the greeting line");
     assert_eq!(v["greeting_hex"], "52544c30000000050000001d", "{v}");
+    // The client reads its IQ to its end, as rtl_433 does; the end of the input is
+    // that close, and the client exits 3 on it.
+    drop(r.tx);
     let v = next_event(&mut r.rx_out, 10)
         .await
         .expect("the report line");
@@ -1008,8 +1010,10 @@ async fn rtl_tcp_serves_the_bands_iq_and_ignores_the_clients_commands() {
     // resampled 48 kHz ramp: a bypassed resample would serve another stream.
     // Bytes 4800..4816 of the served stream, a fixed slice of the resampled ramp.
     assert_eq!(v["peek_hex"], "c1c1c3c3c5c5c7c7c9c9cccccccccfcf", "{v}");
-    drop(r.tx);
-    assert!(matches!(result_within(r.handle, 10).await, Ok(())));
+    assert!(
+        matches!(result_within(r.handle, 10).await, Ok(())),
+        "an exit 3 on the bridge's close is the run's normal end"
+    );
     let cx = r.context.lock().unwrap().clone();
     assert_eq!(
         cx["external"]["rtl_tcp"],
@@ -1022,6 +1026,57 @@ async fn rtl_tcp_serves_the_bands_iq_and_ignores_the_clients_commands() {
         }),
         "{cx}"
     );
+}
+
+/// A replay through the bridge ends cleanly even though the client exits non-zero:
+/// the bridge closes its socket at the input's end, and a real rtl_tcp client reads
+/// that close as an error (rtl_433 exits 3). For `via: rtl_tcp`, that exit is the
+/// run's normal end, whatever its status.
+#[tokio::test]
+async fn rtl_tcp_a_replay_ending_ends_the_job_cleanly() {
+    let reg = registry(&[rtl_row(
+        "fake_rtl_replay",
+        &["--port", "$iq_port", "--read-to-eof"],
+    )]);
+    let stage = ExternalDecodeStage::new(Arc::new(reg));
+    let mut r = start(stage, "fake_rtl_replay");
+    send_ramp(&r.tx, 3, 480, 48_000);
+    next_event(&mut r.rx_out, 10).await.expect("the port line");
+    next_event(&mut r.rx_out, 10)
+        .await
+        .expect("the greeting line");
+    // The replay finishes: the feed closes the bridge, the client reads its EOF and
+    // exits 3, and none of that fails the job.
+    drop(r.tx);
+    let v = next_event(&mut r.rx_out, 10)
+        .await
+        .expect("the report line");
+    assert_eq!(v["bytes"], 2880, "{v}");
+    assert!(
+        matches!(result_within(r.handle, 10).await, Ok(())),
+        "the client's exit 3 on the bridge's close failed the replay"
+    );
+}
+
+/// An exit while the input is still flowing is not the bridge's end: it stays a
+/// failure, whatever status the client exits with.
+#[tokio::test]
+async fn rtl_tcp_an_exit_while_the_input_flows_stays_a_failure() {
+    let reg = registry(&[rtl_row(
+        "fake_rtl_early",
+        &["--port", "$iq_port", "--read", "960", "--exit", "3"],
+    )]);
+    let stage = ExternalDecodeStage::new(Arc::new(reg));
+    let r = start(stage, "fake_rtl_early");
+    // The input stays open: the source has not ended.
+    send_ramp(&r.tx, 3, 480, 48_000);
+    match result_within(r.handle, 10).await {
+        Err(StageError::Failed(m)) => {
+            assert!(m.contains("exited with 3"), "{m}");
+        }
+        other => panic!("an early exit did not fail the run: {other:?}"),
+    }
+    drop(r.tx);
 }
 
 /// A request that names what is already delivered (the client's own frequency, the
@@ -6287,7 +6342,7 @@ mod finish {
     #[tokio::test]
     async fn a_program_asked_to_finish_takes_its_grace_and_stores_its_picture() {
         let rows = [finish_row(
-            json!({"signal": "term", "grace_ms": 20000}),
+            json!({"signal": "int", "grace_ms": 20000}),
             7000,
         )];
         let dir = tempfile::tempdir().unwrap();
@@ -6318,6 +6373,35 @@ mod finish {
             store.list().iter().any(|rec| rec.file == "a/done.png")
         })
         .await;
+    }
+
+    /// A `term` ask cannot finish this program: SatDump 1.2.2 segfaults while it
+    /// finishes on SIGTERM, and the fake does the same. The run fails with the
+    /// signal and stores nothing; the rows that need a finish ask SIGINT.
+    #[tokio::test]
+    async fn a_term_ask_crashes_the_fake_and_stores_nothing() {
+        let rows = [finish_row(
+            json!({"signal": "term", "grace_ms": 20000}),
+            300,
+        )];
+        let dir = tempfile::tempdir().unwrap();
+        let store = arf_store(dir.path());
+        let stage = ExternalDecodeStage::new(Arc::new(registry(&rows)))
+            .with_run_dir(dir.path().join("run"));
+        let mut r = start_finish(stage, "fake_finish", store.clone());
+        send(&r.tx, 1, 480, 48_000);
+        next_event(&mut r.rx_out, 10).await.expect("the pid line");
+        drop(r.tx);
+        match result_within(r.handle, 10).await {
+            Err(StageError::Failed(m)) => {
+                assert!(
+                    m.contains("signal") || m.contains("11"),
+                    "the crash is not named: {m}"
+                );
+            }
+            other => panic!("a SIGTERM crash did not fail the run: {other:?}"),
+        }
+        assert!(store.list().is_empty(), "{:?}", store.list());
     }
 
     /// The same program, its picture 7 s away, without a `finish` ask: killed at
@@ -6353,10 +6437,7 @@ mod finish {
     /// context says so.
     #[tokio::test]
     async fn a_program_asked_to_finish_is_killed_at_its_short_grace() {
-        let rows = [finish_row(
-            json!({"signal": "term", "grace_ms": 2000}),
-            7000,
-        )];
+        let rows = [finish_row(json!({"signal": "int", "grace_ms": 2000}), 7000)];
         let dir = tempfile::tempdir().unwrap();
         let store = arf_store(dir.path());
         let stage = ExternalDecodeStage::new(Arc::new(registry(&rows)))
@@ -6412,7 +6493,7 @@ mod finish {
     #[tokio::test]
     async fn a_stopped_program_past_the_stop_grace_is_killed_within_the_bound() {
         let rows = [finish_row(
-            json!({"signal": "term", "grace_ms": 20000}),
+            json!({"signal": "int", "grace_ms": 20000}),
             10000,
         )];
         let dir = tempfile::tempdir().unwrap();
@@ -6442,7 +6523,7 @@ mod finish {
     async fn a_stop_past_an_ask_already_sent_does_not_ask_again() {
         let rows = [row_with_args(
             &["--out", "$out_dir", "--finish-ms", "10000", "twice"],
-            json!({"signal": "term", "grace_ms": 1000}),
+            json!({"signal": "int", "grace_ms": 1000}),
         )];
         let dir = tempfile::tempdir().unwrap();
         let store = arf_store(dir.path());
@@ -6495,7 +6576,7 @@ mod finish {
                 "1200",
                 "child",
             ],
-            json!({"signal": "term", "grace_ms": 20000}),
+            json!({"signal": "int", "grace_ms": 20000}),
         )];
         let dir = tempfile::tempdir().unwrap();
         let store = arf_store(dir.path());
@@ -6539,10 +6620,7 @@ mod finish {
     /// gone by its grace, not by the reaping a second later.
     #[tokio::test]
     async fn a_program_finishing_just_past_its_grace_is_killed_at_it() {
-        let rows = [finish_row(
-            json!({"signal": "term", "grace_ms": 2000}),
-            2600,
-        )];
+        let rows = [finish_row(json!({"signal": "int", "grace_ms": 2000}), 2600)];
         let dir = tempfile::tempdir().unwrap();
         let store = arf_store(dir.path());
         let stage = ExternalDecodeStage::new(Arc::new(registry(&rows)))
@@ -6584,7 +6662,7 @@ mod finish {
     #[tokio::test]
     async fn a_stopped_program_ignoring_its_ask_is_killed_within_the_bound() {
         let rows = [finish_row_ignoring(
-            json!({"signal": "term", "grace_ms": 20000}),
+            json!({"signal": "int", "grace_ms": 20000}),
         )];
         let dir = tempfile::tempdir().unwrap();
         let store = arf_store(dir.path());
@@ -6612,7 +6690,7 @@ mod finish {
     #[tokio::test]
     async fn a_child_of_the_program_is_reached_by_the_ask_too() {
         let rows = [finish_row_with_child(
-            json!({"signal": "term", "grace_ms": 20000}),
+            json!({"signal": "int", "grace_ms": 20000}),
         )];
         let dir = tempfile::tempdir().unwrap();
         let store = arf_store(dir.path());
@@ -6654,10 +6732,7 @@ mod finish {
     /// frames behind the blocked write — is the input's loss, counted with the rest.
     #[tokio::test]
     async fn an_input_ending_behind_a_blocked_write_still_sends_its_ask() {
-        let rows = [finish_row(
-            json!({"signal": "term", "grace_ms": 20000}),
-            300,
-        )];
+        let rows = [finish_row(json!({"signal": "int", "grace_ms": 20000}), 300)];
         let dir = tempfile::tempdir().unwrap();
         let store = arf_store(dir.path());
         let stage = ExternalDecodeStage::new(Arc::new(registry(&rows)))
@@ -6714,7 +6789,7 @@ mod finish {
                 "2000",
                 "child",
             ],
-            json!({"signal": "term", "grace_ms": 20000}),
+            json!({"signal": "int", "grace_ms": 20000}),
         )];
         let dir = tempfile::tempdir().unwrap();
         let store = arf_store(dir.path());
@@ -6760,7 +6835,7 @@ mod finish {
     async fn a_stop_before_the_output_connected_asks_its_program_to_finish() {
         let mut rows = [row_with_args(
             &["--out", "$out_dir", "--finish-ms", "300"],
-            json!({"signal": "term", "grace_ms": 20000}),
+            json!({"signal": "int", "grace_ms": 20000}),
         )];
         // The output connects over TCP, a port the program never opens: the run waits
         // on its connect, and the stop catches it there.
@@ -6807,7 +6882,7 @@ mod finish {
                 "5000",
                 "child",
             ],
-            json!({"signal": "term", "grace_ms": 20000}),
+            json!({"signal": "int", "grace_ms": 20000}),
         )];
         // The output connects over TCP, a port the program never opens: the run waits
         // on its connect, and the stop catches it there.
@@ -6886,7 +6961,7 @@ mod finish {
     async fn a_program_flooding_its_output_ends_at_its_deadline() {
         let rows = [row_with_args(
             &["--out", "$out_dir", "flood"],
-            json!({"signal": "term", "grace_ms": 2000}),
+            json!({"signal": "int", "grace_ms": 2000}),
         )];
         let dir = tempfile::tempdir().unwrap();
         let store = arf_store(dir.path());
@@ -6949,7 +7024,7 @@ mod finish {
                 "500",
                 "child",
             ],
-            json!({"signal": "term", "grace_ms": 2000}),
+            json!({"signal": "int", "grace_ms": 2000}),
         )];
         let dir = tempfile::tempdir().unwrap();
         let store = arf_store(dir.path());
@@ -6988,10 +7063,7 @@ mod finish {
     /// grace beside the first. What it leaves unfinished is not taken.
     #[tokio::test]
     async fn a_stopped_run_past_its_asks_deadline_is_killed_at_once() {
-        let rows = [finish_row(
-            json!({"signal": "term", "grace_ms": 2000}),
-            2500,
-        )];
+        let rows = [finish_row(json!({"signal": "int", "grace_ms": 2000}), 2500)];
         let dir = tempfile::tempdir().unwrap();
         let store = arf_store(dir.path());
         let stage = ExternalDecodeStage::new(Arc::new(registry(&rows)))
@@ -7036,7 +7108,7 @@ mod finish {
     async fn a_program_closing_its_input_while_it_runs_is_still_asked_to_finish() {
         let rows = [row_with_args(
             &["--out", "$out_dir", "--finish-ms", "300", "close0"],
-            json!({"signal": "term", "grace_ms": 20000}),
+            json!({"signal": "int", "grace_ms": 20000}),
         )];
         let dir = tempfile::tempdir().unwrap();
         let store = arf_store(dir.path());
@@ -7643,6 +7715,48 @@ mod status {
         ));
     }
 
+    /// A refused poll that is then answered clears the failure: SatDump starts a
+    /// second or more after its launcher staged the plugins, and it loads its own
+    /// plugins before it opens its port, so the first polls are refused. Once a poll
+    /// answers, `external.status.failed` reads null (with the time it recovered), so
+    /// a refused-then-good run does not stay marked as a failure. A run that never
+    /// answers keeps its failure.
+    #[tokio::test]
+    async fn a_refused_poll_that_then_answers_clears_the_failure() {
+        let mut row = status_row(
+            "fake_status",
+            &["no-lock"],
+            meteor_fields(),
+            json!(["lock"]),
+            meteor_schema(),
+            "{lock}",
+        );
+        // The program binds its port after two seconds: the first polls are refused.
+        row["decoder"]["args"]
+            .as_array_mut()
+            .unwrap()
+            .extend(["--bind-after".into(), "2000".into()]);
+        let rows = [row];
+        let mut r = start_status(&rows);
+        send(&r.tx, 1, 480, 48_000);
+        until("the refused poll is noted", || {
+            status_context(&r)["failed"]["refused"] == json!(true)
+        })
+        .await;
+        let first = next_event(&mut r.rx_out, 10)
+            .await
+            .expect("the first good answer's event");
+        assert_eq!(first["lock"], false, "{first}");
+        let cx = status_context(&r);
+        assert_eq!(cx["failed"], Value::Null, "the failure stayed: {cx}");
+        assert!(cx["recovered_at"].is_u64(), "no recovery time: {cx}");
+        r.cancel.cancel();
+        assert!(matches!(
+            result_within(r.handle, 10).await,
+            Err(StageError::Cancelled)
+        ));
+    }
+
     /// A server that accepts the connection and never answers: the poll times out in
     /// 2 s, is noted once, the job runs on, and a stop ends within the stop bound.
     #[tokio::test]
@@ -8004,6 +8118,127 @@ mod satdump_rows {
         )
     }
 
+    /// A tiny real shared object exporting the `loader` entry point SatDump's
+    /// launcher looks for, built once by the host's C compiler.
+    fn stub_plugin() -> &'static [u8] {
+        static BYTES: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+        BYTES.get_or_init(|| {
+            let dir = tempfile::tempdir().unwrap();
+            let src = dir.path().join("stub.c");
+            let out = dir.path().join("stub.so");
+            std::fs::write(&src, "void *loader(void) { return 0; }\n").unwrap();
+            let built = std::process::Command::new("cc")
+                .args(["-shared", "-fPIC", "-o"])
+                .arg(&out)
+                .arg(&src)
+                .status();
+            assert!(
+                matches!(built, Ok(s) if s.success()),
+                "cc could not build the stub plugin"
+            );
+            std::fs::read(&out).unwrap()
+        })
+    }
+
+    /// The stub SatDump: serves the LRPT status body on the address its
+    /// `--http_server` names, ignores its input, and exits 0 when the row's finish
+    /// ask (SIGINT) arrives. It prints nothing, as SatDump does on stdout.
+    const SATDUMP_STUB: &str = r#"#!/usr/bin/env python3
+import http.server, json, signal, socket, sys, threading, time
+host, port = "127.0.0.1", 0
+for i, a in enumerate(sys.argv):
+    if a == "--http_server":
+        host, _, port = sys.argv[i + 1].rpartition(":")
+body = json.dumps({
+    "timeout_left": 100,
+    "ccsds_conv_concat_decoder": {"deframer_lock": False, "viterbi_ber": 0.1},
+    "psk_demod": {"snr": 10.0, "peak_snr": 12.0},
+}).encode()
+class H(http.server.BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    def log_message(self, *a): pass
+    def do_GET(self):
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+listener = socket.socket()
+listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+listener.bind((host or "127.0.0.1", int(port)))
+listener.listen(16)
+server = http.server.ThreadingHTTPServer((host or "127.0.0.1", int(port)), H, bind_and_activate=False)
+server.socket.close()
+server.socket = listener
+threading.Thread(target=server.serve_forever, daemon=True).start()
+stop = threading.Event()
+signal.signal(signal.SIGINT, lambda *_: stop.set())
+signal.signal(signal.SIGTERM, lambda *_: stop.set())
+while not stop.is_set():
+    time.sleep(0.05)
+"#;
+
+    /// A stub SatDump at `<root>/bin/satdump`, with `<root>/lib/satdump/plugins`
+    /// holding a loadable `libmeteor_support.so` and a hardware driver the launcher
+    /// must leave out. Returns the program's path.
+    fn stub_satdump(root: &Path) -> PathBuf {
+        let bin = root.join("bin");
+        let plugins = root.join("lib/satdump/plugins");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::create_dir_all(&plugins).unwrap();
+        let program = bin.join("satdump");
+        std::fs::write(&program, SATDUMP_STUB).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        for f in ["libmeteor_support.so", "libfake_sdr_support.so"] {
+            std::fs::write(plugins.join(f), stub_plugin()).unwrap();
+        }
+        program
+    }
+
+    /// The shipped LRPT row run through its shipped launcher, over the stub SatDump
+    /// and its stub plugins: the launcher stages the plugins, the status poll reads
+    /// the stub's answer, and the row's finish ask (SIGINT) ends the stub cleanly.
+    /// This is the mechanism the other coloured tests here replace with fakes,
+    /// exercised together rather than one at a time.
+    #[tokio::test]
+    async fn the_shipped_launcher_runs_with_the_status_poll_and_the_finish_ask() {
+        let root = tempfile::tempdir().unwrap();
+        let program = stub_satdump(root.path());
+        let mut row = shipped("lrpt_decode");
+        row["decoder"]["programs"] = json!([program.display().to_string()]);
+        row["decoder"]["args"] = json!(["--http_server", "127.0.0.1:$status_port"]);
+        // The launcher and its file are kept; the real program's probe, options and
+        // artefact patterns are not used by the stub.
+        for k in ["version", "options", "artefacts"] {
+            row["decoder"].as_object_mut().unwrap().remove(k);
+        }
+        let rows = [row];
+        let dir = tempfile::tempdir().unwrap();
+        let stage = ExternalDecodeStage::new(Arc::new(registry(&rows)))
+            .with_run_dir(dir.path().join("run"));
+        let mut r = start(stage, "lrpt_decode");
+        send(&r.tx, 1, 480, 48_000);
+        let ev = next_event(&mut r.rx_out, 10)
+            .await
+            .expect("the status poll's first event");
+        assert_eq!(ev["protocol"], "lrpt", "{ev}");
+        assert_eq!(ev["lock"], false, "{ev}");
+        // The input ends: the row's `finish` ask reaches the stub, which exits 0.
+        drop(r.tx);
+        let out = result_within(r.handle, 15).await;
+        assert!(
+            matches!(out, Ok(())),
+            "the run did not end cleanly: {out:?}"
+        );
+        let cx = r.context.lock().unwrap()["external"]["status"].clone();
+        assert_eq!(cx["lock"], false, "{cx}");
+        assert!(cx.get("failed").is_none(), "a failed poll: {cx}");
+    }
+
     /// The LRPT row's status: `lock` false then true from SatDump's saved bodies, as
     /// the row's own `fields` (the list form over both pipelines) and `events` read
     /// them.
@@ -8160,12 +8395,46 @@ mod satdump_rows {
         .await;
     }
 
+    /// The same row with its finish ask changed to `term`: SatDump 1.2.2 segfaults
+    /// while it finishes on SIGTERM (the fake does too), so the run fails and stores
+    /// nothing. The shipped row asks `int` for this reason.
+    #[tokio::test]
+    async fn the_lrpt_rows_input_ending_with_a_term_ask_fails() {
+        let mut row = fake_row(
+            "lrpt_decode",
+            &fake("fake_finish"),
+            &["--out", "$out_dir", "--finish-ms", "300", "eof"],
+            &["artefacts", "finish", "ends"],
+        );
+        row["decoder"]["finish"]["signal"] = json!("term");
+        row["decoder"]["artefacts"]["patterns"] = json!(["a/*.png"]);
+        let rows = [row];
+        let (r, store, _dir) = start_stored(&rows);
+        send(&r.tx, 1, 480, 48_000);
+        drop(r.tx);
+        match result_within(r.handle, 10).await {
+            Err(StageError::Failed(m)) => {
+                assert!(
+                    m.contains("signal") || m.contains("11"),
+                    "the crash is not named: {m}"
+                );
+            }
+            other => panic!("the term ask did not crash the fake: {other:?}"),
+        }
+        assert!(store.list().is_empty(), "{:?}", store.list());
+    }
+
     /// A stop while the program needs longer than the stop allows: the job stops
     /// within the stop's bound, nothing is stored (its `when: exit` block takes
     /// nothing of a stopped program), and its context counts the files it left.
     #[tokio::test]
     async fn a_stopped_satdump_row_stores_nothing_and_counts_the_files_left() {
-        let rows = [picture_row("lrpt_decode", "satdump-stop", None)];
+        // The shipped stop path: the row's own `finish` ask (SIGINT), then the
+        // stop's 2 s grace. The fake takes the signal and goes on working, so the
+        // grace runs out and the kill takes what it left.
+        let mut row = picture_row("lrpt_decode", "satdump-stop", None);
+        row["decoder"]["finish"] = shipped("lrpt_decode")["decoder"]["finish"].clone();
+        let rows = [row];
         let (r, store, _dir) = start_stored(&rows);
         send(&r.tx, 1, 480, 48_000);
         tokio::time::sleep(Duration::from_millis(700)).await;

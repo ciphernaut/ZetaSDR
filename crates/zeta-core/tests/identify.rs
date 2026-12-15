@@ -1564,6 +1564,66 @@ async fn a_row_marked_when_named_is_tried_only_when_named() {
     assert_eq!(listed, [true, false]);
 }
 
+/// A row that cannot be proved in a trial (`identify.proof: none`, as `apt_decode`
+/// says) is no candidate of identify: no trial of it can prove it, so none is started
+/// and it is never reported as a `no_frame` negative. Only a run started by name
+/// decodes it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_row_that_proves_nothing_in_a_trial_is_no_candidate() {
+    let _one = SERIAL.lock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let modes = dir.path().join("modes");
+    std::fs::create_dir_all(&modes).unwrap();
+    let (_, text) = zeta_core::modes::ModeRegistry::embedded()
+        .into_iter()
+        .find(|(f, _)| f.ends_with("apt_decode.json"))
+        .unwrap();
+    let mut row: Value = serde_json::from_str(text).unwrap();
+    row["id"] = "apt_trial".into();
+    // The row's own program and blocks would run SatDump: a sleeper stands in, so
+    // the trial would run to its dwell and report `no apt event` without the rule.
+    row["decoder"] = serde_json::json!({
+        "kind": "program",
+        "programs": ["/bin/sleep"],
+        "args": ["60"],
+        "input": {"stream": "iq", "format": "cs16", "rate_hz": 48000, "via": "stdin"},
+        "output": {"via": "stdout", "port": null, "parser": "json_lines"},
+        "install": {"debian": null, "url": "https://example.org/sleeper"},
+    });
+    row["identify"]["when_named"] = false.into();
+    row["identify"]["dwell_ms"] = 500.into();
+    row["band"] = serde_json::json!({
+        "bandwidth_hz": BANDWIDTH_HZ, "centers_hz": [APRS_HZ], "min_hz": null,
+        "range_hz": [APRS_HZ - 100_000, APRS_HZ + 100_000]
+    });
+    row["test"] = Value::Null;
+    row["catalogue"] = serde_json::json!([]);
+    std::fs::write(modes.join("apt_trial.json"), row.to_string()).unwrap();
+    let (node, src) = node_unstarted_with(dir.path(), &fixtures().tone, |p| p, Some(modes)).await;
+    src.start();
+    // The row is ready (a proof-none program row parses), but no trial proves it.
+    let registry = node.modes();
+    let apt = registry.get("apt_trial").expect("apt_trial listed");
+    assert_eq!(
+        apt.state,
+        zeta_core::modes::ModeState::Ready,
+        "{:?}",
+        apt.reason
+    );
+    let (id, events) = identify(&node, APRS_HZ).await;
+    let events = ended(&node, &id, events, Duration::from_secs(60)).await;
+    assert!(
+        outcome(&events, "apt_trial").is_none(),
+        "a row that proves nothing was reported: {events:#?}"
+    );
+    let ctx = node.job_context(&id).unwrap();
+    assert!(
+        !ctx.to_string().contains("no apt event"),
+        "identify reported the row as a negative: {ctx}"
+    );
+    stop_all(&node).await;
+}
+
 /// Plan 47: a row with no decoder of its own and no handler for it, fitting the band,
 /// is passed over as `unavailable` with the row's reason, and never started.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

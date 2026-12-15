@@ -2321,10 +2321,15 @@ pub fn validate(row: &ModeRow, stages: &StageRegistry) -> Result<(), RowError> {
                 format!("{:?} must be {want:?} for {}", row.protocol, b.builtin),
             ));
         }
-    } else if id.proof == Proof::None {
+    }
+    // A row that cannot be proved in a trial says so: none. A builtin row (a
+    // demodulator) always does; a program row may too when nothing it produces
+    // during an identify dwell proves it (APT's pictures come only at its exit).
+    // A quick test would be a proof it does not have.
+    if id.proof == Proof::None && id.quick.is_some() {
         return Err(RowError::new(
-            "identify.proof",
-            "none is for a builtin row (a decoder proves by an event or a field)",
+            "identify.quick",
+            "a row that proves nothing in a trial has no quick test: null",
         ));
     }
     if id.proof == Proof::Field && id.field.is_none() {
