@@ -374,7 +374,7 @@ async fn a_retune_whose_caller_is_dropped_after_its_holds_still_settles() {
     let fm = start(&node, JobKind::FmDemod, t(100_100_000, 12_500)).await;
     let tr = attach(&node, &fm).await;
     let far = t(433_000_000, 12_500);
-    let (reached, resume) = zeta_core::test_fixtures::pause_at("move_held");
+    let (reached, resume) = zeta_core::test_fixtures::pause_at_on("move_held", &node);
     let retuning = node.apply(Op::JobRetune {
         job: fm.clone(),
         center_hz: far.center_hz,

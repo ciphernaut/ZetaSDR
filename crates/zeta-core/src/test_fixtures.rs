@@ -541,9 +541,11 @@ pub(crate) async fn pause_on(point: &str, key: u64) {
 async fn wait_for(point: &str, key: Option<u64>) {
     let armed = {
         let mut pauses = PAUSES.lock().unwrap();
+        // A keyed wait matches its own node's arm, else a global one (a test of any
+        // node); an unkeyed wait matches only a global arm.
         let at = pauses
             .iter()
-            .position(|(p, k, _, _)| *p == point && *k == key);
+            .position(|(p, k, _, _)| *p == point && (*k == key || (key.is_some() && k.is_none())));
         at.map(|i| pauses.remove(i))
     };
     if let Some((_, _, reached, resume)) = armed {

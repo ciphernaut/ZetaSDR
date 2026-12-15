@@ -165,7 +165,7 @@ impl Node {
                 ..rec
             };
             // Before the run stops: its attached jobs' supervisors keep them `Running`.
-            held_pause(holds.hold(&id)).await;
+            held_pause(holds.hold(&id), &inner).await;
             let (r, after) = inner.relaunch_in_place(new, Some(&guard)).await;
             let (afters, released) = marks.settle(&guard).await;
             // Under the gate still: a rider attached to a held rider waits for its
@@ -583,7 +583,7 @@ impl Node {
                     continue;
                 };
                 // Before the run stops: its attached jobs' supervisors keep them `Running`.
-                held_pause(holds.hold(id)).await;
+                held_pause(holds.hold(id), &inner).await;
                 let (r, after) = inner.relaunch_in_place(rec, Some(&guard)).await;
                 failed |= r.is_err();
                 afters.push(after);
@@ -1139,15 +1139,15 @@ impl Inner {
     }
 }
 
-/// The `move_held` pause point ([`crate::test_fixtures::pause_at`]) when `held`, the
+/// The `move_held` pause point ([`crate::test_fixtures::pause_at_on`]) when `held`, the
 /// move having just held a job's attached jobs; nothing without `test-fixtures`.
-async fn held_pause(held: bool) {
+async fn held_pause(held: bool, inner: &Arc<Inner>) {
     #[cfg(feature = "test-fixtures")]
     if held {
-        crate::test_fixtures::pause("move_held").await;
+        crate::test_fixtures::pause_on("move_held", inner.pause_key).await;
     }
     #[cfg(not(feature = "test-fixtures"))]
-    let _ = held;
+    let _ = (held, inner);
 }
 
 /// What a capture move holds for after its gate: the attached jobs it held
