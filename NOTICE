@@ -76,6 +76,10 @@ External programs
   multimon-ng
              FLEX and POCSAG pagers. https://github.com/EliasOenal/multimon-ng
              Licence: GPL-2.0-or-later (the headers of its sources).
+  rtl_433    ISM remote controls and sensors, the mode row's own
+             decoder. https://github.com/merbanan/rtl_433
+             Licence: GPL-2.0-or-later (its licence file and source
+             headers).
   AIS-catcher
              AIS, through handlers/ais_catcher.json beside the built-in
              decoder. https://github.com/jvde-github/AIS-catcher
@@ -87,6 +91,11 @@ External programs
              https://github.com/arancormonk/mbelib-neo
   dvbt-rx    DVB-T, a wrapper around SDRangel's modemdvb receiver.
              https://github.com/ciphernaut/dvbt-rx
+  SatDump    Meteor LRPT and NOAA APT pictures. The operator installs it;
+             the node runs it as a separate process and never links or
+             distributes it.
+             SatDump by the SatDump contributors - https://github.com/SatDump/SatDump
+             Licence: GPL-3.0 (its licence file and source headers).
   intercept-rx
              DSC, Morse, SSTV and WeFax, a wrapper around iNTERCEPT's
              decoders

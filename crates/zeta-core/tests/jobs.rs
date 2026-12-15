@@ -1155,6 +1155,142 @@ async fn a_node_opened_without_the_cli_probes_its_handler_files() {
     assert!(node.job_list().is_empty(), "nothing started");
 }
 
+/// Set in the re-run of [`a_launcher_row_with_no_sh_is_unavailable`] whose environment
+/// pins `sh` absent.
+const NO_SH_CHILD: &str = "ZETA_JOBS_NO_SH_CHILD";
+
+/// A row whose block names a launcher (plan 56, task 28b: `decoder.launch`, a file the
+/// node runs through `sh` in place of the program) is only as ready as the shell it
+/// needs: with no `sh` on the host the row is `unavailable` saying so, its program
+/// found or not, and a start naming it is refused rather than failing at the run. The
+/// lookup reads the process's environment, so the test re-runs itself in a child whose
+/// `ZETA_HANDLER_SH` names no program (no `set_var` in a threaded test): whatever the
+/// developer's shell or `PATH` has, the shell is missing.
+#[tokio::test]
+async fn a_launcher_row_with_no_sh_is_unavailable() {
+    if std::env::var_os(NO_SH_CHILD).is_none() {
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "a_launcher_row_with_no_sh_is_unavailable",
+                "--test-threads=1",
+                "--nocapture",
+            ])
+            .env(NO_SH_CHILD, "1")
+            .env("ZETA_HANDLER_SH", "/nonexistent/zeta-test/sh")
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            out.status.success(),
+            "{text}\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(text.contains("1 passed"), "{text}");
+        return;
+    }
+    // The row under test: `adsb_decode` under an id of its own, its program a script
+    // the test writes (found on every host) and its decoder launching through a file.
+    let dir = tempfile::tempdir().unwrap();
+    let row = |id: &str, version: bool| {
+        let (_, text) = zeta_core::modes::ModeRegistry::embedded()
+            .into_iter()
+            .find(|(f, _)| f.ends_with("adsb_decode.json"))
+            .expect("embedded adsb_decode");
+        let mut row: serde_json::Value = serde_json::from_str(text).unwrap();
+        row["id"] = id.into();
+        let bin = dir.path().join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let program = bin.join("zeta-launch-decoder");
+        std::fs::write(&program, "#!/bin/sh\nexec \"$$@\"\n").unwrap();
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        row["decoder"]["programs"] = serde_json::json!([program.display().to_string()]);
+        row["decoder"]["files"] = serde_json::json!([{"name": "launch", "body": "exec \"$$@\"\n"}]);
+        row["decoder"]["launch"] = "launch".into();
+        if version {
+            // A row its open probes (never ran: the shell is probed first).
+            row["decoder"]["version"] = serde_json::json!({
+                "args": ["--version"],
+                "match": "^zeta-launch-decoder (\\d+(?:\\.\\d+)*)",
+                "min": "0",
+            });
+        }
+        row.to_string()
+    };
+    let modes = dir.path().join("modes");
+    std::fs::create_dir_all(&modes).unwrap();
+    std::fs::write(modes.join("launch_decode.json"), row("launch_decode", true)).unwrap();
+    // A row without a version block, its probe left to a `modes_reload`'s own.
+    std::fs::write(
+        modes.join("launch_plain_decode.json"),
+        row("launch_plain_decode", false),
+    )
+    .unwrap();
+    let mut cfg = common::cfg(dir.path(), true);
+    cfg.modes_dir = Some(modes);
+
+    let ports: Vec<Arc<dyn Port>> = vec![h::Radio::new()];
+    let node = Node::open(cfg, h::stages(None), ports).await.unwrap();
+    let modes = node.modes();
+    let own = modes
+        .all()
+        .iter()
+        .find(|m| m.row.id.0 == "launch_decode")
+        .expect("the launcher row")
+        .handler(None)
+        .expect("the row's own handler");
+    assert_eq!(
+        own.state,
+        zeta_core::modes::ModeState::Unavailable,
+        "{own:?}"
+    );
+    assert_eq!(
+        own.reason.as_deref(),
+        Some("sh: missing (a launcher's shell) — modes: launch_decode"),
+        "{own:?}"
+    );
+
+    // A start naming it is refused, the reason in the text, rather than run: no
+    // handler of the row is ready.
+    let op = serde_json::json!({
+        "op": "job_start", "kind": "launch_decode", "source": h::RADIO,
+        "center_hz": 1_090_000_000u64, "bandwidth_hz": 2_400_000u64,
+        "deviation_hz": null, "sideband": null, "elastic": false, "replace": [],
+    });
+    let e = node
+        .apply(serde_json::from_value(op).unwrap())
+        .await
+        .expect_err("a start of an unavailable row ran");
+    let msg = e.to_string();
+    assert!(msg.contains("sh: missing (a launcher's shell)"), "{msg}");
+    assert!(node.job_list().is_empty(), "nothing started");
+
+    // The row without a version block, left as loaded at the open, is probed by a
+    // reload: unavailable with the same reason.
+    node.modes_reload().await.expect("the reload");
+    let own = node
+        .modes()
+        .all()
+        .iter()
+        .find(|m| m.row.id.0 == "launch_plain_decode")
+        .expect("the plain launcher row")
+        .handler(None)
+        .expect("the row's own handler");
+    assert_eq!(
+        own.state,
+        zeta_core::modes::ModeState::Unavailable,
+        "{own:?}"
+    );
+    assert_eq!(
+        own.reason.as_deref(),
+        Some("sh: missing (a launcher's shell) — modes: launch_plain_decode"),
+        "{own:?}"
+    );
+}
+
 #[tokio::test]
 async fn an_unknown_handler_names_the_known_ones() {
     let dir = tempfile::tempdir().unwrap();

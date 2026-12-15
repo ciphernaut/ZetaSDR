@@ -2282,7 +2282,10 @@ async fn every_checked_row_still_proves_through_a_cut_slice() {
             .debug_capture_decode_at(&rec.id, id, band)
             .await
             .unwrap_or_else(|e| panic!("{id}: the replay: {e}"));
-        let within = Duration::from_millis(test.within_ms) + Duration::from_secs(5);
+        let within = Duration::from_millis(
+            test.within_ms
+                .expect("a synth test names how long its check waits"),
+        ) + Duration::from_secs(5);
         let deadline = tokio::time::Instant::now() + within;
         let event = loop {
             let f = match tokio::time::timeout_at(deadline, events.recv()).await {
@@ -2295,7 +2298,12 @@ async fn every_checked_row_still_proves_through_a_cut_slice() {
             }
             if let Payload::Event(v) = f.payload
                 && v["protocol"] == row.protocol.as_str()
-                && matches_expect(&test.expect, &v)
+                && matches_expect(
+                    test.expect
+                        .as_ref()
+                        .expect("a synth test names the event it expects"),
+                    &v,
+                )
             {
                 break v;
             }

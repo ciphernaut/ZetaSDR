@@ -43,7 +43,17 @@ program's own clean exit.
      --center-hz 100000000 --bandwidth-hz 12500 --option mark=b
    ```
 
-5. Read the events back from the node. `zeta stream list` names the source's feed, the
+5. Or start it with the row's second option, `stop_after_s`, and watch the run end
+   by itself:
+
+   ```bash
+   zeta job start --kind option_check --source tone \
+     --center-hz 100000000 --bandwidth-hz 12500 --option mark=b \
+     --option stop_after_s=5
+   zeta job list
+   ```
+
+6. Read the events back from the node. `zeta stream list` names the source's feed, the
    `event` stream whose `source` is `tone`; `zeta stream tail` collects its next frames
    (`--then-tail` is not supported with `--node`):
 
@@ -61,6 +71,10 @@ instead: `ZETA_HANDLER_OPTION_CHECK_PY="$PWD/docs/examples/option-check/option-c
 - The job's events read `mark` `b`, one a second.
 - A second start with the same options is refused as a duplicate. A start with
   `mark: c` runs as a second job.
+- A start with `stop_after_s: 5` stops by itself once its second count is reached:
+  `zeta job list` shows the record `stopped`, its context noting the run's end. The
+  program exits 0 with its input still open, and the row's `ends` reads that exit as
+  the run's own normal end, not a failure.
 
 ## What the example holds
 

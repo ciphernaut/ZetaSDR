@@ -20,10 +20,14 @@
       "match": "^option-check (\\d+(?:\\.\\d+)*)",
       "min": "1.0"
     },
-    "args": ["--mark", "$opt.mark"],
-    "options": {"mark": {"default": "a", "values": ["a", "b", "c"]}},
+    "args": ["--mark", "$opt.mark", "--stop-after-s", "$opt.stop_after_s"],
+    "options": {
+      "mark": {"default": "a", "values": ["a", "b", "c"]},
+      "stop_after_s": {"default": 0, "min": 0, "max": 3600}
+    },
     "input": {"stream": "iq", "format": "cs16", "rate_hz": 48000, "via": "stdin"},
-    "output": {"via": "stdout", "port": null, "parser": "json_lines"}
+    "output": {"via": "stdout", "port": null, "parser": "json_lines"},
+    "ends": true
   },
   "event": {
     "schema": {

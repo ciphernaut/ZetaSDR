@@ -43,13 +43,13 @@ pub use row::{
     Access, AltUnit, Band, BuiltinBlock, CenterRule, Container, Content, DEMOD_KINDS, Decoder,
     DecoderKind, Demod, Derive, ENVELOPE_FIELDS, Event, Extractor, FRAME_PARSERS, Family,
     FieldPath, FrameBlock, FrameDemod, Handler, HandlerBlock, IDENTITY_REGISTERS, IDENTITY_STRIPS,
-    Identify, Identity, InputGain, InputStream, InputVia, Install, JoinedPaths, Missing, ModeId,
-    ModeRow, OutputVia, PacketParserKind, Parser, Piece, PositionMap, ProgramArtefacts,
-    ProgramBlock, ProgramFinish, ProgramInput, ProgramOption, ProgramOutput, ProgramPackets, Proof,
-    QUICK_ATTEMPTS, Ranges, RideStream, Rides, Role, RowError, RowTest, SampleFormat, Station,
-    Subject, SubjectColumn, SubjectUnit, SubjectWaterfall, TestSpec, Until, VersionProbe,
-    WidthRule, center_khz_text, file_name_problem, is_mode_id, is_program_file_name, parse,
-    program_pieces, validate,
+    Identify, Identity, InputGain, InputStream, InputVia, Install, JoinedPart, JoinedPaths,
+    Missing, ModeId, ModeRow, OutputVia, PacketParserKind, Parser, PcapCase, Piece, PositionMap,
+    ProgramArtefacts, ProgramBlock, ProgramFinish, ProgramInput, ProgramOption, ProgramOutput,
+    ProgramPackets, Proof, QUICK_ATTEMPTS, Ranges, RideStream, Rides, Role, RowError, RowTest,
+    SampleFormat, Station, Subject, SubjectColumn, SubjectUnit, SubjectWaterfall, TestSpec, Until,
+    VersionProbe, WidthRule, center_khz_text, file_name_problem, is_mode_id, is_program_file_name,
+    parse, program_pieces, validate,
 };
 pub(crate) use row::{FRAME_DECODE_STAGE, exact_i128, require_all, require_all_but_options};
 
@@ -312,7 +312,7 @@ pub(crate) fn nullable_enum<T: JsonSchema>(g: &mut schemars::SchemaGenerator) ->
 }
 
 /// The embedded rows, one file each under `modes/` in the repo.
-const EMBEDDED: [(&str, &str); 37] = [
+const EMBEDDED: [(&str, &str); 40] = [
     (
         "modes/acars_decode.json",
         include_str!("../../../../modes/acars_decode.json"),
@@ -332,6 +332,10 @@ const EMBEDDED: [(&str, &str); 37] = [
     (
         "modes/aprs_decode.json",
         include_str!("../../../../modes/aprs_decode.json"),
+    ),
+    (
+        "modes/apt_decode.json",
+        include_str!("../../../../modes/apt_decode.json"),
     ),
     (
         "modes/ble_decode.json",
@@ -374,8 +378,16 @@ const EMBEDDED: [(&str, &str); 37] = [
         include_str!("../../../../modes/hfdl_decode.json"),
     ),
     (
+        "modes/ism_decode.json",
+        include_str!("../../../../modes/ism_decode.json"),
+    ),
+    (
         "modes/lorawan_decode.json",
         include_str!("../../../../modes/lorawan_decode.json"),
+    ),
+    (
+        "modes/lrpt_decode.json",
+        include_str!("../../../../modes/lrpt_decode.json"),
     ),
     (
         "modes/lte_decode.json",

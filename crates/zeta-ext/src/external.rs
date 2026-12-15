@@ -592,8 +592,9 @@ pub async fn run_row(
             p.options,
         );
         // The last guard: an option token the run's `options` left unresolved would
-        // reach the program's stdin as the token itself.
-        if let Some(t) = unresolved_opt(&body) {
+        // reach the program's stdin as the token itself. The row's own body is
+        // scanned, before it is filled: a `$$` is a literal `$`, never a token.
+        if let Some(t) = unresolved_opt(&f.body, p.options) {
             return Err(fail(format!("unresolved option token {t}")));
         }
         write_private_file(path, &body)
@@ -608,20 +609,60 @@ pub async fn run_row(
         p.options,
     );
     // The last guard: an option token the run's `options` left unresolved would
-    // reach the program as the token itself.
-    for a in &args {
-        if let Some(t) = unresolved_opt(a) {
+    // reach the program as the token itself. The row's own argument is scanned,
+    // after it is filled: a `$$` is a literal `$`, never a token.
+    for a in &block.args {
+        if let Some(t) = unresolved_opt(a, p.options) {
             return Err(fail(format!("unresolved option token {t}")));
         }
     }
+    // The block's launcher: one of its files, a script run through `sh` in place of
+    // the program, in the run's own `work` directory, with the program's path and
+    // the block's arguments as its own. The block's program stays the program — the
+    // name a failure carries — and a probe never runs the launcher.
+    let (exe, argv, work_dir) = match block.launch.as_deref().and_then(|n| {
+        paths
+            .files
+            .iter()
+            .find(|(f, _)| f == n)
+            .map(|(_, p)| p.clone())
+    }) {
+        Some(script) => {
+            let work = run_guard.as_ref().map(|d| d.path().join("work"));
+            let Some(work) = work else {
+                return Err(fail("a launcher needs a run directory".into()));
+            };
+            private_dir(&work).map_err(|e| fail(format!("cannot make {}: {e}", work.display())))?;
+            let sh = proc::find_handler(&["sh".into()])
+                .ok_or_else(|| fail("no sh found for the launcher".into()))?;
+            // The program is made absolute for the launcher, against the node's own
+            // directory: a relative path (a `PATH` entry relative to it) would name
+            // nothing in the run's `work` directory the launcher runs in.
+            let program = match program.is_absolute() {
+                true => program.to_path_buf(),
+                false => {
+                    let cwd = std::env::current_dir()
+                        .map_err(|e| fail(format!("cannot resolve {}: {e}", program.display())))?;
+                    cwd.join(program)
+                }
+            };
+            let mut argv = vec![script.display().to_string(), program.display().to_string()];
+            argv.extend(args.iter().cloned());
+            (sh, argv, Some(work))
+        }
+        // Without a launcher the command line and the working directory are today's,
+        // to the byte.
+        None => (program.to_path_buf(), args.clone(), None),
+    };
     let mut child = match proc::spawn(
-        program,
-        &args,
+        &exe,
+        &argv,
         env,
         Pipes {
             stdin: block.input.via == InputVia::Stdin,
             stdout: block.output.via == OutputVia::Stdout || packets_via == Some(OutputVia::Stdout),
         },
+        work_dir.as_deref(),
     ) {
         Ok(c) => c,
         Err(e) => {
@@ -755,20 +796,23 @@ pub async fn run_row(
         block.artefacts.as_ref(),
         paths.out_dir.as_ref(),
     ) {
-        (Some(store), Some(art), Some(out_dir)) => Some(artefacts::Sweep::start(artefacts::Cfg {
-            art: art.clone(),
-            out_dir: out_dir.clone(),
-            store: store.clone(),
-            row: p.row.clone(),
-            handler: p.handler.to_string(),
-            out: out.clone(),
-            bus: bus.clone(),
-            source: ctx.source.clone(),
-            replay: ctx.replay.clone(),
-            last_prov: last_prov.clone(),
-            centre: centre.clone(),
-            notes: notes.clone(),
-        })),
+        (Some(store), Some(art), Some(out_dir)) => Some(artefacts::Sweep::start(
+            artefacts::Cfg {
+                art: art.clone(),
+                out_dir: out_dir.clone(),
+                store: store.clone(),
+                row: p.row.clone(),
+                handler: p.handler.to_string(),
+                out: out.clone(),
+                bus: bus.clone(),
+                source: ctx.source.clone(),
+                replay: ctx.replay.clone(),
+                last_prov: last_prov.clone(),
+                centre: centre.clone(),
+                notes: notes.clone(),
+            },
+            cancel.clone(),
+        )),
         _ => None,
     };
 
@@ -861,38 +905,48 @@ pub async fn run_row(
                 match connect_for(port, &mut child.child, &cancel, CONNECT_TIMEOUT).await {
                     Ok(s) => Box::new(BufReader::new(s)),
                     Err(cancelled) => {
-                        stop_input(&mut early, &rtl).await;
-                        // A stop here asks the run's program to finish, as the pump's
-                        // own stop does, before the reaping takes it: a clean exit's
-                        // files are swept.
-                        if cancelled {
-                            ask_to_finish(
-                                &mut child,
-                                block.finish.as_ref(),
-                                &child_exited,
-                                &killed,
-                            )
-                            .await;
-                        }
-                        proc::reap(&mut child, id).await;
-                        if let Some(sweep) = &sweep {
-                            sweep
-                                .end(
-                                    child_success(&mut child) && !killed.load(Ordering::SeqCst),
-                                    cancelled,
+                        // A child that has already exited — and not a stop — ended the
+                        // wait itself: the run goes on to its own end, an empty output
+                        // standing in for the port the child never opened, the
+                        // program's recorded exit what that end reads (an `ends`
+                        // program's exit 0 among them, its final sweep still run).
+                        if !cancelled && child.child.try_wait().ok().flatten().is_some() {
+                            Box::new(BufReader::new(tokio::io::empty()))
+                        } else {
+                            stop_input(&mut early, &rtl).await;
+                            // A stop here asks the run's program to finish, as the pump's
+                            // own stop does, before the reaping takes it: a clean exit's
+                            // files are swept.
+                            if cancelled {
+                                ask_to_finish(
+                                    &mut child,
+                                    block.finish.as_ref(),
+                                    &child_exited,
+                                    &killed,
                                 )
                                 .await;
+                            }
+                            proc::reap(&mut child, id).await;
+                            if let Some(sweep) = &sweep {
+                                sweep
+                                    .end(
+                                        child_success(&mut child) && !killed.load(Ordering::SeqCst),
+                                        cancelled,
+                                    )
+                                    .await;
+                            }
+                            if cancelled {
+                                return Err(StageError::Cancelled);
+                            }
+                            // The child is gone: let the copier finish its last lines.
+                            let _ =
+                                tokio::time::timeout(Duration::from_millis(500), stderr_task).await;
+                            return Err(fail(format!(
+                                "{name} did not open its {} port: {}",
+                                parser_name(block.output.parser),
+                                proc::tail_text(&tail)
+                            )));
                         }
-                        if cancelled {
-                            return Err(StageError::Cancelled);
-                        }
-                        // The child is gone: let the copier finish its last lines.
-                        let _ = tokio::time::timeout(Duration::from_millis(500), stderr_task).await;
-                        return Err(fail(format!(
-                            "{name} did not open its {} port: {}",
-                            parser_name(block.output.parser),
-                            proc::tail_text(&tail)
-                        )));
                     }
                 }
             };
@@ -982,8 +1036,10 @@ pub async fn run_row(
         tail: &tail,
         fail: &fail,
         finish: block.finish.as_ref(),
+        ends: block.ends,
         closed: block.finish.as_ref().map(|_| closed_rx),
         killed: &killed,
+        started: Instant::now(),
     };
     let result = pump(&mut output, &mut writer, &mut child, &publisher, ends).await;
     publisher.note_unparsed(true);
@@ -1081,6 +1137,9 @@ struct Ends<'a> {
     /// `None` for today's behaviour: the input closed and [`EXIT_GRACE`] given, or a
     /// kill on a stop.
     finish: Option<&'a ProgramFinish>,
+    /// Whether the program ends its own run (its row's `decoder.ends`): its exit 0
+    /// with its input still open is the run's normal end, not a failure.
+    ends: bool,
     /// Fired when the input has closed behind a write still waiting on the program:
     /// the feed sends it once, from wherever it learns of the close, and the run's
     /// ask waits on it, not on the write's own end, for a finisher may never let a
@@ -1090,6 +1149,9 @@ struct Ends<'a> {
     /// past a stop's own bound): the exit sweep takes nothing then, for the kill
     /// leaves files half-written however the leader's own exit reads.
     killed: &'a AtomicBool,
+    /// When the program was started: how long the run took, for the context of one
+    /// that ends by itself.
+    started: Instant,
 }
 
 /// Wait for the rtl_tcp client's disconnect signal, when the run has one.
@@ -1440,7 +1502,21 @@ async fn program_ended(
     let name = e.name;
     let input_closed = input_closed || e.input_done.load(Ordering::SeqCst);
     match status {
-        Ok(s) if input_closed && s.success() => Ok(()),
+        // A program that ends its own run (`ends`): its exit 0 with its input
+        // still open is the run's normal end, not a failure, and the job's
+        // context says it ended and how long it ran. Only the clean exit is:
+        // anything else the program did with its input open still fails the run
+        // below.
+        Ok(s) if (input_closed || e.ends) && s.success() => {
+            if !input_closed {
+                let ran_ms = u64::try_from(e.started.elapsed().as_millis()).unwrap_or(u64::MAX);
+                publisher.notes.ctx.note(serde_json::json!({
+                    "ended": "the program finished",
+                    "ran_ms": ran_ms,
+                }));
+            }
+            Ok(())
+        }
         Ok(s) => {
             // Let the copier take the child's last stderr lines.
             tokio::time::sleep(Duration::from_millis(50)).await;
@@ -1478,17 +1554,24 @@ fn substitute(
         .collect()
 }
 
-/// The `$opt.<name>` token a filled string (an argument, a file body) still holds when
-/// the run's `options` left it unresolved — the last guard before the program runs,
-/// which fails rather than hand it the token itself. An option's value takes letters,
-/// digits and `_.+-` only, so what the filler left is one.
-fn unresolved_opt(s: &str) -> Option<String> {
-    let i = s.find("$opt.")?;
-    let name: String = s[i + "$opt.".len()..]
-        .chars()
-        .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '+' | '-'))
-        .collect();
-    Some(format!("$opt.{name}"))
+/// The `$opt.<name>` token the run's `options` left unresolved in `text` — the last
+/// guard before the program runs, which fails rather than hand it the token itself.
+/// The row's own text is scanned, not its filled form: a `$$` stands for a literal `$`
+/// the row asks for (`$$opt.x` is never an option token), and a filled value is
+/// written out and never scanned again.
+fn unresolved_opt(
+    text: &str,
+    options: &std::collections::BTreeMap<String, serde_json::Value>,
+) -> Option<String> {
+    program_pieces(text)
+        .into_iter()
+        .find_map(|piece| match piece {
+            Piece::Token(t) => t
+                .strip_prefix("$opt.")
+                .filter(|name| !options.contains_key(*name))
+                .map(|_| t.to_string()),
+            _ => None,
+        })
 }
 
 /// `text` with its placeholders filled, in one pass over its pieces (see
@@ -1670,9 +1753,10 @@ fn write_private_file(path: &Path, body: &str) -> io::Result<()> {
 
 /// The event's fields read out of a parsed `line`: for each key of `map` the first pointer
 /// that resolves to a non-null value, cloned (a string stripped of the path's `trim`
-/// characters at both ends); the joined form's pointers read as text and joined with
-/// `sep` (a missing or null part left out), and with every part missing the field is
-/// `null`, so the event has no subject; a key with none is absent.
+/// characters at both ends); the joined form's parts read as text and joined with `sep`
+/// (a part is its own pointers' first non-null value, and a missing or null part is left
+/// out), and with every part missing the field is `null`, so the event has no subject; a
+/// key with none is absent.
 pub fn apply_fields(map: &BTreeMap<String, FieldPath>, line: &Value) -> Value {
     let mut out = serde_json::Map::new();
     for (key, path) in map {
@@ -1681,8 +1765,12 @@ pub fn apply_fields(map: &BTreeMap<String, FieldPath>, line: &Value) -> Value {
                 let parts: Vec<String> = j
                     .join
                     .iter()
-                    .filter_map(|p| line.pointer(p))
-                    .filter(|v| !v.is_null())
+                    .filter_map(|part| {
+                        part.pointers()
+                            .iter()
+                            .filter_map(|p| line.pointer(p))
+                            .find(|v| !v.is_null())
+                    })
                     .map(joined_part)
                     .collect();
                 if parts.is_empty() {
@@ -3748,17 +3836,28 @@ mod tests {
     }
 
     /// The `$opt.<name>` token the run's `options` left unresolved: the token itself,
-    /// named whole, wherever it stands in the filled string (`run_row` fails on it,
-    /// the last guard before the program runs).
+    /// named whole, wherever it stands in the row's own text (`run_row` fails on it,
+    /// the last guard before the program runs). A `$$` stands for a literal `$`, and
+    /// an option the run does resolve is not unresolved.
     #[test]
     fn an_unresolved_option_token_is_named_whole() {
-        assert_eq!(unresolved_opt("--gain high"), None);
-        assert_eq!(unresolved_opt("no options here"), None);
-        assert_eq!(unresolved_opt("--gain $opt.gain"), Some("$opt.gain".into()));
+        use std::collections::BTreeMap;
+        let none = BTreeMap::new();
+        assert_eq!(unresolved_opt("--gain high", &none), None);
+        assert_eq!(unresolved_opt("no options here", &none), None);
         assert_eq!(
-            unresolved_opt("x=$opt.baud_9k6!"),
+            unresolved_opt("--gain $opt.gain", &none),
+            Some("$opt.gain".into())
+        );
+        assert_eq!(
+            unresolved_opt("x=$opt.baud_9k6!", &none),
             Some("$opt.baud_9k6".into())
         );
+        // `$$` is a literal `$`, even the one before `opt.`.
+        assert_eq!(unresolved_opt("$$opt.gain", &none), None);
+        let mut gain = BTreeMap::new();
+        gain.insert("gain".to_string(), serde_json::json!("49"));
+        assert_eq!(unresolved_opt("$opt.gain", &gain), None);
     }
 
     #[test]

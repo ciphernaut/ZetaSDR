@@ -25,6 +25,7 @@ use zeta_core::types::{StreamId, StreamKind, Timestamp};
 #[cfg(feature = "test-fake")]
 mod echo;
 mod remote_id;
+pub mod replay;
 
 /// The stage kind, as a rider's graph names it (the node builds it, in `zeta-core`).
 pub const PACKET_RIDER_KIND: &str = zeta_core::ops::PACKET_RIDER_KIND;

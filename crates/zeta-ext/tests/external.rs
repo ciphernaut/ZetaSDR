@@ -436,6 +436,17 @@ async fn until(what: &str, mut f: impl FnMut() -> bool) {
     }
 }
 
+/// Whether the process `pid` is still running, as `/proc` says: killed outright it
+/// is gone, a reaped finisher leaves only a zombie, and both count as gone.
+fn alive(pid: u64) -> bool {
+    let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
+        return false;
+    };
+    // The comm field may hold spaces and parens; the state follows the last ')'.
+    stat.rsplit_once(')')
+        .is_some_and(|(_, rest)| !rest.starts_with(" Z"))
+}
+
 /// A program that stops reading (certain, by its gate file) while frames of different
 /// lengths pile up behind it: the frames the input drops are counted in the job's
 /// context, their time from the gap in the frames' own spans.
@@ -3062,6 +3073,46 @@ fn joined_field_paths_join_their_parts_as_text() {
 }
 
 #[test]
+fn a_joined_part_takes_the_first_pointer_that_resolves() {
+    // An entry of `join` is one pointer or a list of them, the first that resolves to a
+    // non-null value giving that part: `ism_decode`'s device key, the model and the id,
+    // else the model and the channel.
+    let map = field_map(json!({"key": {"join": ["/model", ["/id", "/channel"]], "sep": " "}}));
+    // An id wins over the channel, so one multichannel remote is one device.
+    let ev = zeta_ext::apply_fields(
+        &map,
+        &json!({"model": "Proove-Security", "id": 42, "channel": 2}),
+    );
+    assert_eq!(ev["key"], "Proove-Security 42", "{ev}");
+    let ev = zeta_ext::apply_fields(
+        &map,
+        &json!({"model": "Proove-Security", "id": 42, "channel": 1}),
+    );
+    assert_eq!(ev["key"], "Proove-Security 42", "{ev}");
+    // No id: the channel is the device's second part.
+    let ev = zeta_ext::apply_fields(&map, &json!({"model": "Acurite-Tower", "channel": "B"}));
+    assert_eq!(ev["key"], "Acurite-Tower B", "{ev}");
+    // A null id falls through to the channel, as a null part is left out.
+    let ev = zeta_ext::apply_fields(
+        &map,
+        &json!({"model": "Acurite-Tower", "id": null, "channel": 3}),
+    );
+    assert_eq!(ev["key"], "Acurite-Tower 3", "{ev}");
+    // Neither: the model alone.
+    let ev = zeta_ext::apply_fields(&map, &json!({"model": "Acurite-Tower"}));
+    assert_eq!(ev["key"], "Acurite-Tower", "{ev}");
+    // Plain-string parts read exactly as before.
+    let map = field_map(json!({"key": {"join": ["/model", "/id"], "sep": " "}}));
+    let ev = zeta_ext::apply_fields(
+        &map,
+        &json!({"model": "Proove-Security", "id": 42, "channel": 2}),
+    );
+    assert_eq!(ev["key"], "Proove-Security 42", "{ev}");
+    let ev = zeta_ext::apply_fields(&map, &json!({"model": "Acurite-Tower", "channel": 2}));
+    assert_eq!(ev["key"], "Acurite-Tower", "{ev}");
+}
+
+#[test]
 fn a_mapped_line_without_the_listed_tag_has_no_position() {
     let reg = registry(&[mapped_row("m_xid", "dumpvdl2-xid.json", Some(vdl2_map()))]);
     let fields = zeta_ext::apply_fields(&field_map(vdl2_map()), &vector("dumpvdl2-xid.json"));
@@ -3254,8 +3305,239 @@ async fn program_files_are_written_into_the_run_directory() {
     );
 }
 
-/// A port named only in a file's body is allocated, as a port in the arguments is: the
-/// program is given a free port, not 0.
+/// Plan 56, task 28b: a program's block may carry a launcher, one of its files run
+/// through `sh` in place of the program, with the program's path and the block's
+/// arguments as its own. The working directory is the run's own `work`, and the
+/// block's program is what a failure names.
+mod launch {
+    use super::*;
+
+    /// A row `id` running `fake_files` through the launcher `body` carries — the
+    /// block's file `launch` — beside `files`, with `args`.
+    fn launch_row(id: &str, args: &[&str], files: Value, body: &str) -> Value {
+        let mut fs = files.as_array().cloned().unwrap_or_default();
+        fs.push(json!({"name": "launch", "body": body}));
+        let mut r = files_row(id, "stdin", args, json!(fs));
+        r["decoder"]["launch"] = "launch".into();
+        r
+    }
+
+    /// A launcher that writes its `marker`, exports `LAUNCHED` and hands the program
+    /// the arguments it was given.
+    const LAUNCHER: &str = ": > marker\nexport LAUNCHED=1\nexec \"$$@\"\n";
+
+    /// The program runs in the run's own `work` directory, through a launcher that
+    /// wrote its `marker` there and exported its variable, with the block's own
+    /// arguments. The directory is gone when the run ends, with the run's.
+    #[tokio::test]
+    async fn a_launcher_runs_the_program_in_the_runs_own_work_directory() {
+        let reg = Arc::new(registry(&[launch_row(
+            "fake_files",
+            &["--file", "$file.launch", "--out", "$out_dir"],
+            json!([{"name": "conf", "body": "in\n"}]),
+            LAUNCHER,
+        )]));
+        let dir = tempfile::tempdir().unwrap();
+        let run_dir = dir.path().join("run");
+        let stage = ExternalDecodeStage::new(reg).with_run_dir(&run_dir);
+        let mut r = start(stage, "fake_files");
+        send(&r.tx, 1, 480, 48_000);
+        let v = next_event(&mut r.rx_out, 10).await.expect("an event");
+        let run = PathBuf::from(v["run"].as_str().unwrap());
+        assert_eq!(v["cwd"], run.join("work").display().to_string(), "{v}");
+        assert_eq!(v["cwd_mode"], "0700", "{v}");
+        assert_eq!(v["marker"], true, "{v}");
+        assert_eq!(v["launched"], "1", "{v}");
+        drop(r.tx);
+        assert!(matches!(result_within(r.handle, 10).await, Ok(())));
+        assert_eq!(
+            std::fs::read_dir(&run_dir).unwrap().count(),
+            0,
+            "run directory left behind"
+        );
+    }
+
+    /// A launcher's `$$` is a literal `$` the row asks for: `$$opt.x` in its body is
+    /// the text `$opt.x` its program takes, never the run's unresolved `$opt.x`
+    /// token, so the run is not failed on it.
+    #[tokio::test]
+    async fn a_launchers_escaped_dollar_is_not_an_unresolved_option() {
+        let reg = Arc::new(registry(&[launch_row(
+            "fake_files",
+            &["--file", "$file.launch"],
+            json!([]),
+            "text=$$opt.x\nexec \"$$@\"\n",
+        )]));
+        let dir = tempfile::tempdir().unwrap();
+        let stage = ExternalDecodeStage::new(reg).with_run_dir(dir.path().join("run"));
+        let mut r = start(stage, "fake_files");
+        send(&r.tx, 1, 480, 48_000);
+        let v = next_event(&mut r.rx_out, 10).await.expect("an event");
+        assert_eq!(v["text"], "text=$opt.x\nexec \"$@\"\n", "{v}");
+        drop(r.tx);
+        assert!(matches!(result_within(r.handle, 10).await, Ok(())));
+    }
+
+    /// The program is the fake itself, not `sh`: the failure a fake that exits 3
+    /// makes through a launcher names the fake, as it does without one.
+    #[tokio::test]
+    async fn a_fake_that_exits_3_through_a_launcher_names_the_fake() {
+        let reg = Arc::new(registry(&[launch_row(
+            "fake_files",
+            &["--file", "$file.conf"],
+            json!([{"name": "conf", "body": "exit=3\n"}]),
+            LAUNCHER,
+        )]));
+        let dir = tempfile::tempdir().unwrap();
+        let stage = ExternalDecodeStage::new(reg).with_run_dir(dir.path().join("run"));
+        let mut r = start(stage, "fake_files");
+        send(&r.tx, 1, 480, 48_000);
+        next_event(&mut r.rx_out, 10).await.expect("an event");
+        drop(r.tx);
+        match result_within(r.handle, 10).await {
+            Err(StageError::Failed(m)) => {
+                assert!(m.contains("fake_files exited with 3"), "{m}");
+                assert!(!m.contains("sh exited"), "{m}");
+            }
+            other => panic!("expected Failed, got {other:?}"),
+        }
+    }
+
+    /// A launcher of `exit 7` fails the job, the status in the text.
+    #[tokio::test]
+    async fn a_launcher_that_exits_fails_the_job() {
+        let reg = Arc::new(registry(&[launch_row(
+            "fake_files",
+            &["--file", "$file.conf"],
+            json!([{"name": "conf", "body": "in\n"}]),
+            "exit 7\n",
+        )]));
+        let dir = tempfile::tempdir().unwrap();
+        let stage = ExternalDecodeStage::new(reg).with_run_dir(dir.path().join("run"));
+        let r = start(stage, "fake_files");
+        send(&r.tx, 1, 480, 48_000);
+        match result_within(r.handle, 10).await {
+            Err(StageError::Failed(m)) => {
+                assert!(m.contains("exited with 7"), "{m}");
+            }
+            other => panic!("expected Failed, got {other:?}"),
+        }
+    }
+
+    /// A launcher that does not `exec` — it starts the program and waits — is still
+    /// stopped with its program, the stop's kill reaching the whole group.
+    #[tokio::test]
+    async fn a_launcher_that_does_not_exec_is_stopped_with_its_program() {
+        let reg = Arc::new(registry(&[launch_row(
+            "fake_files",
+            &["--file", "$file.conf"],
+            json!([{"name": "conf", "body": "in\n"}]),
+            "\"$$@\"\n",
+        )]));
+        let dir = tempfile::tempdir().unwrap();
+        let stage = ExternalDecodeStage::new(reg).with_run_dir(dir.path().join("run"));
+        let mut r = start(stage, "fake_files");
+        send(&r.tx, 1, 480, 48_000);
+        let v = next_event(&mut r.rx_out, 10).await.expect("an event");
+        let (pid, ppid) = (
+            v["pid"].as_u64().expect("the pid"),
+            v["ppid"].as_u64().expect("the launcher's pid"),
+        );
+        r.cancel.cancel();
+        assert!(matches!(
+            result_within(r.handle, 10).await,
+            Err(StageError::Cancelled)
+        ));
+        until("the launcher is gone", || !alive(ppid)).await;
+        until("the program is gone", || !alive(pid)).await;
+    }
+
+    /// Set in the re-run of [`a_program_found_through_a_relative_path_entry`] whose
+    /// working directory holds the program its `PATH` names relative.
+    const RELATIVE_CHILD: &str = "ZETA_EXTERNAL_RELATIVE_PATH_CHILD";
+
+    /// A program found through a relative `PATH` entry — `.` on it, the entry won by a
+    /// program in the node's own directory — runs through its launcher: the path the
+    /// node hands the launcher is absolute, so it still names the program in the run's
+    /// `work` directory the launcher runs in. The re-run is the child itself, whose
+    /// `PATH` and working directory the parent set (no `set_var` in a threaded test).
+    #[tokio::test]
+    async fn a_program_found_through_a_relative_path_entry() {
+        if std::env::var_os(RELATIVE_CHILD).is_none() {
+            let dir = tempfile::tempdir().unwrap();
+            for f in ["fake_files", "fake_files.py"] {
+                std::fs::copy(fake(f), dir.path().join(f)).unwrap();
+            }
+            let path = std::env::var_os("PATH").unwrap_or_default();
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "launch::a_program_found_through_a_relative_path_entry",
+                    "--test-threads=1",
+                    "--nocapture",
+                ])
+                .env(RELATIVE_CHILD, "1")
+                .env("PATH", format!(".:{path}", path = path.to_string_lossy()))
+                .current_dir(dir.path())
+                .output()
+                .unwrap();
+            let text = String::from_utf8_lossy(&out.stdout).to_string();
+            assert!(
+                out.status.success(),
+                "{text}\n{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            assert!(text.contains("1 passed"), "{text}");
+            return;
+        }
+        // The child: its own directory on `PATH` first, so the row's program — a
+        // name, not a path — is found in it, relatively.
+        let mut row = launch_row(
+            "fake_files",
+            &["--file", "$file.conf"],
+            json!([{"name": "conf", "body": "in\n"}]),
+            LAUNCHER,
+        );
+        row["decoder"]["programs"] = json!(["fake_files"]);
+        let reg = Arc::new(registry(&[row]));
+        let dir = tempfile::tempdir().unwrap();
+        let stage = ExternalDecodeStage::new(reg).with_run_dir(dir.path().join("run"));
+        let mut r = start(stage, "fake_files");
+        send(&r.tx, 1, 480, 48_000);
+        let v = next_event(&mut r.rx_out, 10).await.expect("an event");
+        assert!(
+            v["cwd"].as_str().unwrap().ends_with("work"),
+            "the program runs in its work directory: {v}"
+        );
+        assert_eq!(v["launched"], "1", "{v}");
+        drop(r.tx);
+        assert!(matches!(result_within(r.handle, 10).await, Ok(())));
+    }
+
+    /// A block without `launch` runs in the node's own working directory, as before.
+    #[tokio::test]
+    async fn a_block_without_launch_runs_in_the_nodes_own_directory() {
+        let reg = Arc::new(registry(&[files_row(
+            "fake_files",
+            "stdin",
+            &["--file", "$file.conf"],
+            json!([{"name": "conf", "body": "in\n"}]),
+        )]));
+        let dir = tempfile::tempdir().unwrap();
+        let stage = ExternalDecodeStage::new(reg).with_run_dir(dir.path().join("run"));
+        let mut r = start(stage, "fake_files");
+        send(&r.tx, 1, 480, 48_000);
+        let v = next_event(&mut r.rx_out, 10).await.expect("an event");
+        assert_eq!(
+            v["cwd"],
+            std::env::current_dir().unwrap().display().to_string(),
+            "{v}"
+        );
+        drop(r.tx);
+        assert!(matches!(result_within(r.handle, 10).await, Ok(())));
+    }
+}
+
 #[tokio::test]
 async fn a_port_named_only_in_a_file_body_is_allocated() {
     let reg = Arc::new(registry(&[files_row(
@@ -5580,6 +5862,188 @@ mod artefacts {
         }
         n
     }
+
+    /// A program that ends its own run (`decoder.ends`, plan 56 task 25): its exit 0
+    /// while its input is open is the run's normal end, not a failure — the run's
+    /// output drained, its last artefact sweep run and the job's context noted
+    /// `ended`. The tests below run `fake_artefacts`, whose `end` mode exits 0 a
+    /// second in without reading its input.
+    ///
+    /// A run of an `ends` row (its `decoder.ends` set to `ends`), its program run in
+    /// `mode`'s mode, and the store keeping what it sweeps. The run's directory is
+    /// returned too, for it must outlive the run: dropped early, it takes the
+    /// program's output directory with it.
+    async fn start_ends(
+        mode: &str,
+        ends: bool,
+    ) -> (Running, Arc<ArtefactStore>, tempfile::TempDir) {
+        let args = ["--out", "$out_dir", "--settle-ms", "400", mode];
+        let mut row = artefacts_row(
+            "fake_ends",
+            &args,
+            json!({"patterns": ["a/*.png"], "settle_ms": 400, "when": "exit"}),
+        );
+        row["decoder"]["ends"] = ends.into();
+        let rows = [row];
+        let dir = tempfile::tempdir().unwrap();
+        let store = arf_store(dir.path());
+        let stage = ExternalDecodeStage::new(Arc::new(registry(&rows)))
+            .with_run_dir(dir.path().join("run"));
+        let r = start_artefacts(stage, "fake_ends", store.clone());
+        (r, store, dir)
+    }
+
+    /// With `ends`, a program that exits 0 while its input is open ends its own run:
+    /// the run ends cleanly, its context notes `ended` and the file it wrote is
+    /// stored by the last sweep. Its input stays open throughout: the sender is
+    /// held, never dropped, so the exit is the program's own ending and not the
+    /// input's.
+    #[tokio::test]
+    async fn a_program_with_ends_that_exits_0_with_its_input_open_ends_its_run() {
+        let (r, store, _dir) = start_ends("end", true).await;
+        send_job(&r.tx, 400, 480, 48_000);
+        assert!(
+            matches!(result_within(r.handle, 10).await, Ok(())),
+            "the program's exit 0 failed the run"
+        );
+        assert_eq!(
+            r.context.lock().unwrap()["ended"],
+            "the program finished",
+            "the run's end was not noted: {:?}",
+            r.notes.lock().unwrap()
+        );
+        until("the file is stored", || {
+            store.list().iter().any(|rec| rec.file == "a/one.png")
+        })
+        .await;
+    }
+
+    /// With `ends`, a program that exits 3 with its input open still fails the run:
+    /// only the clean exit is the run's end.
+    #[tokio::test]
+    async fn a_program_with_ends_that_exits_3_with_its_input_open_fails_its_run() {
+        let (r, store, _dir) = start_ends("exit3", true).await;
+        send_job(&r.tx, 1, 480, 48_000);
+        let out = result_within(r.handle, 10).await;
+        assert!(matches!(out, Err(StageError::Failed(_))), "{out:?}");
+        assert!(
+            r.context.lock().unwrap()["ended"].is_null(),
+            "a failed run was noted ended: {:?}",
+            r.notes.lock().unwrap()
+        );
+        assert!(store.list().is_empty());
+    }
+
+    /// Without `ends`, a program that exits 0 with its input open fails the run, as
+    /// it always has (see the `when: exit` tests above).
+    #[tokio::test]
+    async fn a_program_without_ends_that_exits_0_with_its_input_open_fails_its_run() {
+        let (r, _store, _dir) = start_ends("end", false).await;
+        send_job(&r.tx, 400, 480, 48_000);
+        let out = result_within(r.handle, 10).await;
+        assert!(matches!(out, Err(StageError::Failed(_))), "{out:?}");
+        assert!(
+            r.context.lock().unwrap()["ended"].is_null(),
+            "clean exit was noted ended: {:?}",
+            r.notes.lock().unwrap()
+        );
+    }
+
+    /// With `ends`, a program that stops reading its input for eight seconds before
+    /// it exits 0 — its own timeout (SatDump's among them), outlasting the grace the
+    /// run gives an end — ends its run the same way, and the context counts the
+    /// input it dropped.
+    #[tokio::test]
+    async fn a_program_with_ends_that_stops_reading_ends_counting_the_input_it_dropped() {
+        let (r, _store, _dir) = start_ends("endhold", true).await;
+        send_job(&r.tx, 400, 480, 48_000);
+        assert!(
+            matches!(result_within(r.handle, 20).await, Ok(())),
+            "the program's held exit 0 failed the run"
+        );
+        assert_eq!(
+            r.context.lock().unwrap()["ended"],
+            "the program finished",
+            "the run's end was not noted: {:?}",
+            r.notes.lock().unwrap()
+        );
+        let dropped = r.context.lock().unwrap()["input"]["skipped_frames"].clone();
+        assert!(
+            dropped.as_u64().is_some_and(|n| n > 0),
+            "the input the program dropped was not counted: {dropped}"
+        );
+    }
+
+    /// A run of an `ends` row (its `decoder.ends` set) whose program exits before it
+    /// opens its TCP output port, run in `mode`'s mode: the same run as
+    /// [`start_ends`], its events on a port the program never connects to. The
+    /// connect window's answer is the child's own exit, and what that exit makes of
+    /// the run is what the tests below hold it to.
+    async fn start_ends_tcp(
+        mode: &str,
+        ends: bool,
+    ) -> (Running, Arc<ArtefactStore>, tempfile::TempDir) {
+        let args = ["--out", "$out_dir", "--settle-ms", "400", mode];
+        let mut row = artefacts_row(
+            "fake_ends_tcp",
+            &args,
+            json!({"patterns": ["a/*.png"], "settle_ms": 400, "when": "exit"}),
+        );
+        row["decoder"]["ends"] = ends.into();
+        row["decoder"]["output"] = json!({"via": "tcp", "port": "$port", "parser": "json_lines"});
+        let rows = [row];
+        let dir = tempfile::tempdir().unwrap();
+        let store = arf_store(dir.path());
+        let stage = ExternalDecodeStage::new(Arc::new(registry(&rows)))
+            .with_run_dir(dir.path().join("run"));
+        let r = start_artefacts(stage, "fake_ends_tcp", store.clone());
+        (r, store, dir)
+    }
+
+    /// With `ends`, a program that exits 0 before it opens its TCP output port — the
+    /// connect window closed by the child's own exit, the port itself never opened —
+    /// ends its run there too: the run's normal end, the job's context noted `ended`
+    /// and the file the program wrote taken by the final sweep.
+    #[tokio::test]
+    async fn a_program_with_ends_that_exits_0_before_its_tcp_port_opens_ends_its_run() {
+        let (r, store, _dir) = start_ends_tcp("end", true).await;
+        send_job(&r.tx, 400, 480, 48_000);
+        assert!(
+            matches!(result_within(r.handle, 20).await, Ok(())),
+            "the program's exit 0 before its port failed the run"
+        );
+        assert_eq!(
+            r.context.lock().unwrap()["ended"],
+            "the program finished",
+            "the run's end was not noted: {:?}",
+            r.notes.lock().unwrap()
+        );
+        until("the file is stored", || {
+            store.list().iter().any(|rec| rec.file == "a/one.png")
+        })
+        .await;
+    }
+
+    /// With `ends`, a program that exits 3 before it opens its TCP output port still
+    /// fails its run, named with its own exit and not the port it never opened: only
+    /// the clean exit is the run's end.
+    #[tokio::test]
+    async fn a_program_with_ends_that_exits_3_before_its_tcp_port_opens_fails_its_run() {
+        let (r, store, _dir) = start_ends_tcp("exit3", true).await;
+        send_job(&r.tx, 1, 480, 48_000);
+        match result_within(r.handle, 20).await {
+            Err(StageError::Failed(m)) => {
+                assert!(m.contains("exited with 3"), "{m}");
+            }
+            other => panic!("expected Failed, got {other:?}"),
+        }
+        assert!(
+            r.context.lock().unwrap()["ended"].is_null(),
+            "a failed run was noted ended: {:?}",
+            r.notes.lock().unwrap()
+        );
+        assert!(store.list().is_empty());
+    }
 }
 
 /// intercept-rx 0.2.0's line for the `dsc_decode` row's own synthesised individual call,
@@ -5815,17 +6279,6 @@ mod finish {
             cancel,
             handle,
         }
-    }
-
-    /// Whether the process `pid` is still running, as `/proc` says: killed outright it
-    /// is gone, a reaped finisher leaves only a zombie, and both count as gone.
-    fn alive(pid: u64) -> bool {
-        let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
-            return false;
-        };
-        // The comm field may hold spaces and parens; the state follows the last ')'.
-        stat.rsplit_once(')')
-            .is_some_and(|(_, rest)| !rest.starts_with(" Z"))
     }
 
     /// The input ends, and a program that needs 7 s of its 20 s grace finishes on the
@@ -7426,5 +7879,309 @@ mod status {
             result_within(r.handle, 10).await,
             Err(StageError::Cancelled)
         ));
+    }
+}
+
+/// Plan 56, task 29: the two SatDump rows (`lrpt_decode`, `apt_decode`) on copies of
+/// their shipped `modes/*.json`, their program replaced by the fakes. The rows' own
+/// blocks are kept — the status fields and events, the `artefacts` block with
+/// `when: exit`, the `finish` ask and `ends` — so these tests hold those rows'
+/// mechanisms, not a stand-in's, to what the fakes do.
+mod satdump_rows {
+    use super::*;
+
+    /// The shipped row `id`, as a copy the fake can run.
+    fn shipped(id: &str) -> Value {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../modes")
+            .join(format!("{id}.json"));
+        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+    }
+
+    /// `id`'s row with `program` and `args` in place of SatDump's, the rest of the
+    /// `keep` blocks left as shipped (its `version`, `launch`, `files` and `options`
+    /// always dropped: they name the real program).
+    fn fake_row(id: &str, program: &Path, args: &[&str], keep: &[&str]) -> Value {
+        let mut r = shipped(id);
+        r["decoder"]["programs"] = json!([program.display().to_string()]);
+        r["decoder"]["args"] = json!(args);
+        let d = r["decoder"].as_object_mut().unwrap();
+        for k in [
+            "version",
+            "launch",
+            "files",
+            "options",
+            "status",
+            "artefacts",
+            "finish",
+        ] {
+            if !keep.contains(&k) {
+                d.remove(k);
+            }
+        }
+        r
+    }
+
+    /// The row `id` running `fake_status` with `order`'s bodies, its shipped status
+    /// block kept.
+    fn status_row(id: &str, order: &[&str]) -> Value {
+        let mut args = vec!["--http_server", "127.0.0.1:$status_port"];
+        args.extend(order);
+        fake_row(id, &fake("fake_status"), &args, &["status"])
+    }
+
+    /// The row `id` running `fake_artefacts` in `mode`, its shipped `artefacts` and
+    /// `ends` kept; `patterns` replaces the row's patterns when given.
+    fn picture_row(id: &str, mode: &str, patterns: Option<Value>) -> Value {
+        let mut r = fake_row(
+            id,
+            &fake("fake_artefacts"),
+            &["--out", "$out_dir", "--settle-ms", "400", mode],
+            &["artefacts", "ends"],
+        );
+        if let Some(p) = patterns {
+            r["decoder"]["artefacts"]["patterns"] = p;
+        }
+        r
+    }
+
+    fn store_at(dir: &Path) -> Arc<ArtefactStore> {
+        ArtefactStore::open(dir, BurstPolicy::default()).unwrap()
+    }
+
+    /// A run of the single row `rows[0]` with the artefact store `store`, as
+    /// `artefacts`' module runs one.
+    fn start_stored(rows: &[Value]) -> (Running, Arc<ArtefactStore>, tempfile::TempDir) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store_at(dir.path());
+        let stage =
+            ExternalDecodeStage::new(Arc::new(registry(rows))).with_run_dir(dir.path().join("run"));
+        let mode = rows[0]["id"].as_str().unwrap().to_string();
+        let bus = Arc::new(StreamBus::new(64));
+        let out = bus.register(StreamKind::Event, prov());
+        let rx_out = bus.subscribe(&out).unwrap();
+        let (tx, rx_in) = broadcast::channel(64);
+        let context = Arc::new(Mutex::new(json!({})));
+        let notes = Arc::new(Mutex::new(Vec::new()));
+        let (c, n) = (context.clone(), notes.clone());
+        let cancel = CancellationToken::new();
+        let run_cancel = cancel.clone();
+        let ctx = StageContext::new(SourceId("s".into()))
+            .with_note(Arc::new(move |v: Value| {
+                let mut cx = c.lock().unwrap();
+                for (k, x) in v.as_object().unwrap() {
+                    cx[k] = x.clone();
+                }
+                n.lock().unwrap().push(v);
+            }))
+            .with_artefacts(store.clone());
+        let b = bus.clone();
+        let handle = tokio::spawn(async move {
+            stage
+                .run(
+                    json!({ "mode": mode }),
+                    vec![rx_in],
+                    vec![out],
+                    b,
+                    run_cancel,
+                    ctx,
+                )
+                .await
+        });
+        (
+            Running {
+                tx,
+                rx_out,
+                context,
+                notes,
+                bus,
+                packets: None,
+                cancel,
+                handle,
+            },
+            store,
+            dir,
+        )
+    }
+
+    /// The LRPT row's status: `lock` false then true from SatDump's saved bodies, as
+    /// the row's own `fields` (the list form over both pipelines) and `events` read
+    /// them.
+    #[tokio::test]
+    async fn the_lrpt_row_locks_from_the_saved_bodies() {
+        let rows = [status_row("lrpt_decode", &["no-lock", "locked"])];
+        let stage = ExternalDecodeStage::new(Arc::new(registry(&rows)));
+        let mut r = start(stage, "lrpt_decode");
+        send(&r.tx, 1, 480, 48_000);
+        let first = next_event(&mut r.rx_out, 5).await.expect("a first event");
+        assert_eq!(first["protocol"], "lrpt", "{first}");
+        assert_eq!(first["handler"], "fake_status", "{first}");
+        assert_eq!(first["lock"], false, "{first}");
+        assert_eq!(first["ber"], 0.306396484375, "{first}");
+        let second = next_event(&mut r.rx_out, 5).await.expect("a lock event");
+        assert_eq!(second["lock"], true, "{second}");
+        assert_eq!(
+            second["summary"], "LRPT lock true · BER 0.010 · SNR 24.2 dB",
+            "{second}"
+        );
+        r.cancel.cancel();
+        let cx = r.context.lock().unwrap()["external"]["status"].clone();
+        assert_eq!(cx["lock"], true, "{cx}");
+        assert!(matches!(
+            result_within(r.handle, 10).await,
+            Err(StageError::Cancelled)
+        ));
+    }
+
+    /// The APT row's status: `unsynced_lines` under `noaa_apt_decoder`, and no event
+    /// (the row names none).
+    #[tokio::test]
+    async fn the_apt_row_reads_its_unsynced_lines() {
+        let rows = [status_row("apt_decode", &["apt"])];
+        let stage = ExternalDecodeStage::new(Arc::new(registry(&rows)));
+        let mut r = start(stage, "apt_decode");
+        send(&r.tx, 1, 480, 48_000);
+        until("the poll reads the APT body", || {
+            r.context.lock().unwrap()["external"]["status"]["unsynced_lines"] == json!(52)
+        })
+        .await;
+        assert!(
+            next_event(&mut r.rx_out, 1).await.is_none(),
+            "the APT row names no event, so a poll makes none"
+        );
+        r.cancel.cancel();
+        assert!(matches!(
+            result_within(r.handle, 10).await,
+            Err(StageError::Cancelled)
+        ));
+    }
+
+    /// A row whose program ends its own run (`ends`): the LRPT copy's fake writes its
+    /// channel picture and dataset, exits 0 a second in with its input still open, and
+    /// the run ends cleanly — the files stored under their paths with `when: exit`,
+    /// the context noting the early end. The run's length is far under the row's 900 s
+    /// timeout, which is what the how-to tells an operator to read.
+    #[tokio::test]
+    async fn the_lrpt_row_ending_early_stores_its_products() {
+        let rows = [picture_row("lrpt_decode", "satdump-end", None)];
+        let (r, store, _dir) = start_stored(&rows);
+        let started = std::time::Instant::now();
+        send(&r.tx, 1, 480, 48_000);
+        assert!(
+            matches!(result_within(r.handle, 10).await, Ok(())),
+            "the fake's early exit 0 failed the run"
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "{:?}",
+            started.elapsed()
+        );
+        assert_eq!(
+            r.context.lock().unwrap()["ended"],
+            "the program finished",
+            "{:?}",
+            r.notes.lock().unwrap()
+        );
+        // The fake sleeps a second before its exit: the job's context says how long
+        // the run took, which is what the how-to tells an operator of an early end
+        // to read.
+        let ran_ms = r.context.lock().unwrap()["ran_ms"].clone();
+        assert!(
+            ran_ms.as_u64().is_some_and(|n| (900..10_000).contains(&n)),
+            "the run's length was not noted: {ran_ms}"
+        );
+        let stored: Vec<String> = store.list().iter().map(|rec| rec.file.clone()).collect();
+        assert!(
+            stored.contains(&"MSU-MR/MSU-MR-1.png".to_string()),
+            "{stored:?}"
+        );
+        assert!(stored.contains(&"dataset.json".to_string()), "{stored:?}");
+    }
+
+    /// The APT copy's early end: `APT-A.png`, `product.cbor` and `dataset.json` are
+    /// stored at the top of its output directory.
+    #[tokio::test]
+    async fn the_apt_row_ending_early_stores_its_products() {
+        let rows = [picture_row("apt_decode", "satdump-apt-end", None)];
+        let (r, store, _dir) = start_stored(&rows);
+        send(&r.tx, 1, 480, 48_000);
+        assert!(matches!(result_within(r.handle, 10).await, Ok(())));
+        assert_eq!(r.context.lock().unwrap()["ended"], "the program finished");
+        let stored: Vec<String> = store.list().iter().map(|rec| rec.file.clone()).collect();
+        for want in ["APT-A.png", "product.cbor", "dataset.json"] {
+            assert!(stored.contains(&want.to_string()), "{want}: {stored:?}");
+        }
+    }
+
+    /// A non-zero exit is a failed run, nothing stored, and the failure's text holds
+    /// no escape code although the fake's stderr carried colour ones.
+    #[tokio::test]
+    async fn a_satdump_row_whose_program_exits_3_fails_without_escape_codes() {
+        let rows = [picture_row("lrpt_decode", "satdump-exit3", None)];
+        let (r, store, _dir) = start_stored(&rows);
+        send(&r.tx, 1, 480, 48_000);
+        let out = result_within(r.handle, 10).await;
+        let Err(StageError::Failed(m)) = out else {
+            panic!("a non-zero exit did not fail the run: {out:?}");
+        };
+        assert!(!m.contains('\u{1b}'), "escape codes in the failure: {m:?}");
+        assert!(store.list().is_empty(), "{:?}", store.list());
+        assert!(r.context.lock().unwrap()["ended"].is_null());
+    }
+
+    /// The input's end: the row's `finish` ask (its `term`/`int`) reaches the program,
+    /// which finishes its work, writes its picture and exits 0 — a clean end whose
+    /// files are stored. The frames are sent over a second so the fake has installed
+    /// its handler before its input ends, as a real program's long input does.
+    #[tokio::test]
+    async fn the_lrpt_rows_input_ending_asks_its_program_to_finish() {
+        let mut row = fake_row(
+            "lrpt_decode",
+            &fake("fake_finish"),
+            &["--out", "$out_dir", "--finish-ms", "300", "eof"],
+            &["artefacts", "finish", "ends"],
+        );
+        row["decoder"]["artefacts"]["patterns"] = json!(["a/*.png"]);
+        let rows = [row];
+        let (r, store, _dir) = start_stored(&rows);
+        for _ in 0..10 {
+            send(&r.tx, 1, 480, 48_000);
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        drop(r.tx);
+        let out = result_within(r.handle, 10).await;
+        assert!(
+            matches!(out, Ok(())),
+            "the input's end did not finish the run cleanly: {out:?}"
+        );
+        until("the finished picture is stored", || {
+            store.list().iter().any(|rec| rec.file == "a/done.png")
+        })
+        .await;
+    }
+
+    /// A stop while the program needs longer than the stop allows: the job stops
+    /// within the stop's bound, nothing is stored (its `when: exit` block takes
+    /// nothing of a stopped program), and its context counts the files it left.
+    #[tokio::test]
+    async fn a_stopped_satdump_row_stores_nothing_and_counts_the_files_left() {
+        let rows = [picture_row("lrpt_decode", "satdump-stop", None)];
+        let (r, store, _dir) = start_stored(&rows);
+        send(&r.tx, 1, 480, 48_000);
+        tokio::time::sleep(Duration::from_millis(700)).await;
+        let started = std::time::Instant::now();
+        r.cancel.cancel();
+        assert!(matches!(
+            result_within(r.handle, 10).await,
+            Err(StageError::Cancelled)
+        ));
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "{:?}",
+            started.elapsed()
+        );
+        assert!(store.list().is_empty(), "{:?}", store.list());
+        let left = r.context.lock().unwrap()["external"]["artefacts"]["left"].clone();
+        assert_eq!(left, json!(3), "the files left: {left}");
     }
 }

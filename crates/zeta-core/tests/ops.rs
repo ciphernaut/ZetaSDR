@@ -799,7 +799,9 @@ fn check_units(v: &Value, defs: &Value, path: &str, seen: &mut UnitsSeen) {
                         // `plan_start`'s `started` lists the channels it started, and
                         // `set_stop`'s `ended` the jobs that had already ended.
                         && name != "started"
+                        // A program block's `ends` is a yes/no, not a time.
                         && name != "ended"
+                        && name != "ends"
                         // A worker record's `starting` is what its start is doing.
                         && name != "starting"
                         // A register link's `far_end` is the site at its other end.

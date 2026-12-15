@@ -630,6 +630,7 @@ impl Decoder {
                 programs: &p.programs,
                 install: &p.install,
                 optional: false,
+                launch: p.launch.is_some(),
             }],
             Decoder::Graph { handlers, .. } => handlers
                 .iter()
@@ -637,6 +638,7 @@ impl Decoder {
                     programs: &h.programs,
                     install: &h.install,
                     optional: h.optional,
+                    launch: false,
                 })
                 .collect(),
             Decoder::Frame(_) | Decoder::Builtin(_) | Decoder::Packets(_) => vec![],
@@ -674,6 +676,9 @@ pub struct HandlerBlock<'a> {
     pub install: &'a Install,
     /// The row runs without it (a stage then does without what it gives).
     pub optional: bool,
+    /// The block runs its program through a launcher (`launch`: a file the node runs
+    /// in place of the program), so the shell it needs (`sh`) is probed with it.
+    pub launch: bool,
 }
 
 /// A program a stage of a graph row needs on the host.
@@ -824,6 +829,13 @@ pub struct ProgramBlock {
     /// with a body that takes the placeholders `args` takes; `[]` for none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<ProgramFile>,
+    /// The name of one of the block's `files`, a shell script the node runs in place
+    /// of the program in the run's own `work` directory, with the program's path and
+    /// the block's arguments as its own (the plan's `exec "$@"` a body writes as
+    /// `exec "$$@"`). The file's body takes no placeholder: everything that varies
+    /// reaches it as an argument, so no value becomes shell text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launch: Option<String>,
     /// The options a `job_start` may set ([`Op::JobStart`]'s `options`), each an
     /// argument or file body names as `$opt.<name>`; `[]` for none.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
@@ -845,6 +857,12 @@ pub struct ProgramBlock {
     /// input closed and 5 s given, or a kill on a stop.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub finish: Option<ProgramFinish>,
+    /// Whether the program ends its own run: its exit 0 with its input still open is
+    /// the run's normal end, not a failure. The run's output is drained, its last
+    /// artefact sweep runs, and the job's context notes the end (`ended`). A non-zero
+    /// exit fails the run either way. `false` when absent.
+    #[serde(default)]
+    pub ends: bool,
     /// The highest port this block's ports may be, at least 1024. `null` for the default:
     /// zeta picks a port above the kernel's ephemeral range. With a value, every port the
     /// block takes (`$port`, `$packet_port`, `$ts_port`) is picked from `1024..=port_max`
@@ -1427,7 +1445,8 @@ pub struct ProgramOutput {
 /// - a list of pointers tried in order;
 /// - an object `{"pointers": [...], "trim": "."}`: the list, with the characters of `trim`
 ///   stripped from both ends of a string result.
-/// - an object `{"join": [...], "sep": ":"}`: the pointers' values as text, joined.
+/// - an object `{"join": [...], "sep": ":"}`: the pointers' values as text, joined, where
+///   an entry is one pointer or a list of pointers tried in order.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(untagged)]
 pub enum FieldPath {
@@ -1439,6 +1458,8 @@ pub enum FieldPath {
     Trimmed(TrimmedPaths),
     /// The pointers' values as text, joined with `sep` (a number without a trailing
     /// `.0`): a program whose identity is split over fields, such as a model and an id.
+    /// An entry of the join list is one pointer, or a list of pointers of which the
+    /// first resolving to a non-null value gives that part.
     Joined(JoinedPaths),
 }
 
@@ -1457,20 +1478,47 @@ pub struct TrimmedPaths {
 #[serde(deny_unknown_fields)]
 #[schemars(deny_unknown_fields)]
 pub struct JoinedPaths {
-    /// The pointers whose values are joined, in order.
-    pub join: Vec<String>,
+    /// The parts whose values are joined, in order: each one pointer, or a list of
+    /// pointers tried in order, the first resolving to a non-null value giving that part.
+    pub join: Vec<JoinedPart>,
     /// The text between the joined values.
     pub sep: String,
 }
 
-impl FieldPath {
-    /// The pointer, or the pointers in the order they are tried.
+/// One part of a joined field's `join` list: one pointer, or a list of pointers tried in
+/// order, as [`FieldPath::First`] tries them.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum JoinedPart {
+    /// One JSON pointer (`/model`).
+    One(String),
+    /// JSON pointers tried in order, the first resolving to a non-null value winning.
+    First(Vec<String>),
+}
+
+impl JoinedPart {
+    /// The pointers, or the pointers in the order they are tried.
     pub fn pointers(&self) -> &[String] {
         match self {
-            FieldPath::One(p) => std::slice::from_ref(p),
-            FieldPath::First(ps) => ps,
-            FieldPath::Trimmed(t) => &t.pointers,
-            FieldPath::Joined(j) => &j.join,
+            JoinedPart::One(p) => std::slice::from_ref(p),
+            JoinedPart::First(ps) => ps,
+        }
+    }
+}
+
+impl FieldPath {
+    /// The pointer, or the pointers in the order they are tried (a joined path's parts
+    /// flattened).
+    pub fn pointers(&self) -> Vec<&str> {
+        match self {
+            FieldPath::One(p) => vec![p.as_str()],
+            FieldPath::First(ps) => ps.iter().map(String::as_str).collect(),
+            FieldPath::Trimmed(t) => t.pointers.iter().map(String::as_str).collect(),
+            FieldPath::Joined(j) => j
+                .join
+                .iter()
+                .flat_map(|p| p.pointers().iter().map(String::as_str))
+                .collect(),
         }
     }
 
@@ -1492,7 +1540,11 @@ impl FieldPath {
     /// for a status block's).
     pub fn check_at(&self, at: &str, field: &str) -> Result<(), RowError> {
         let at = format!("{at}.{field}");
-        if self.pointers().is_empty() {
+        // A joined path's parts are lists of their own: an empty first-of there is an
+        // empty list too.
+        let empty_part =
+            matches!(self, FieldPath::Joined(j) if j.join.iter().any(|p| p.pointers().is_empty()));
+        if empty_part || self.pointers().is_empty() {
             return Err(RowError::new(at, "an empty list"));
         }
         if self.pointers().iter().any(|p| !p.starts_with('/')) {
@@ -1595,16 +1647,24 @@ impl Install {
     }
 }
 
-/// A row's check: the signal (`kind`) plus the event it must produce.
+/// A row's check: the signal (`kind`) plus the event it must produce, or a packet
+/// rider's pcap cases.
 /// JSON: `{"kind": "synth"|"fixture", ..., "expect": {...}, "within_ms": N,
-/// "until": {"present": ["<field>", ...]}}`.
+/// "until": {"present": ["<field>", ...]}}`, or
+/// `{"kind": "pcap", "cases": [{"path": ..., "link_type": N, "parent": ..., "expect": {...},
+/// "within_ms": N}, ...]}`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct RowTest {
     #[serde(flatten)]
     pub kind: TestSpec,
-    /// The event (or the subset of its fields) the decoder must emit.
-    pub expect: serde_json::Value,
-    pub within_ms: u64,
+    /// The event (or the subset of its fields) the decoder must emit; `null` for a pcap
+    /// test, whose cases carry theirs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expect: Option<serde_json::Value>,
+    /// How long the check waits for the event; `null` for a pcap test, whose cases carry
+    /// theirs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub within_ms: Option<u64>,
     /// The fields of the completing event: the one the checker compares with
     /// `expect`, the first presenting every field non-null; `null` compares
     /// the first, as before.
@@ -1614,6 +1674,11 @@ pub struct RowTest {
     /// the signal to synthesise (a video row's 24 MHz band, an 8 MHz carrier).
     #[serde(default)]
     pub bandwidth_hz: Option<u64>,
+    /// The centre a synthesised check runs at, when it must not be the row's first
+    /// `band.centers_hz` (a row whose decoder needs the job's centre to say where a
+    /// signal is); `null` for the first centre.
+    #[serde(default)]
+    pub center_hz: Option<u64>,
 }
 
 /// A test's completion condition: the fields a completing event carries
@@ -1685,11 +1750,12 @@ pub(crate) fn require_all_but_gain(schema: &mut schemars::Schema) {
 }
 
 /// Schema of `ModeRow.test`: an object (`kind`, the signal's parameters, `expect`,
-/// `within_ms`) whose parameters depend on the mode, or `null`.
+/// `within_ms`, or a packet rider's `cases`) whose parameters depend on the mode, or
+/// `null`.
 fn row_test_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
     schemars::json_schema!({
         "type": ["object", "null"],
-        "description": "How the row is checked: `{\"kind\": \"synth\"|\"fixture\", ..., \"expect\": {...}, \"within_ms\": N}`; `null` for none."
+        "description": "How the row is checked: `{\"kind\": \"synth\"|\"fixture\", ..., \"expect\": {...}, \"within_ms\": N}`, or a packet rider's `{\"kind\": \"pcap\", \"cases\": [{\"path\", \"link_type\", \"parent\", \"expect\", \"within_ms\"]}`; `null` for none."
     })
 }
 
@@ -1701,6 +1767,29 @@ pub enum TestSpec {
     Synth(serde_json::Map<String, serde_json::Value>),
     /// A SigMF pair: under the repo's fixtures for embedded rows, absolute for operator rows.
     Fixture { path: String },
+    /// A packet rider's packet files, one case each: its job runs the case's parent mode
+    /// and the rider attaches to it.
+    Pcap { cases: Vec<PcapCase> },
+}
+
+/// One case of a `pcap` test: a packet file, the link type its header must carry, the
+/// parent mode its job runs, and the event its rider must produce.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PcapCase {
+    /// A classic pcap or one-section, one-interface pcapng file: under the repo's
+    /// fixtures for embedded rows (relative to `$ZETA_FIXTURES_DIR` or `./modes`),
+    /// absolute for operator rows.
+    pub path: String,
+    /// The link-type number the file's own header must carry; a mismatch fails the case.
+    pub link_type: u16,
+    /// The mode a job of the case's file runs, one of the row's `rides.with`; the rider
+    /// attaches to that job.
+    pub parent: String,
+    /// The event (or the subset of its fields) the rider must emit for the file.
+    pub expect: serde_json::Value,
+    /// How long the check waits for that event.
+    pub within_ms: u64,
 }
 
 /// Why a row is broken: the offending field and what is wrong with it.
@@ -1955,6 +2044,9 @@ pub fn validate(row: &ModeRow, stages: &StageRegistry) -> Result<(), RowError> {
     }
     if let Some(r) = &row.rides {
         validate_rides(row, r)?;
+    }
+    if let Some(t) = &row.test {
+        validate_test(row, t)?;
     }
     // The placeholder and the row's default come together: a row naming one without the
     // other is a mistake, not a row that takes no speech level.
@@ -2314,6 +2406,16 @@ pub fn validate(row: &ModeRow, stages: &StageRegistry) -> Result<(), RowError> {
         }
         return Ok(());
     };
+    // A row that rides a job's packets has no in-process trial of its own: `job_attach`
+    // proves it, on a job that gives packets. A quick test on it would let `classify`
+    // prove a row no `job_start` can run.
+    if matches!(decoder, Decoder::Packets(_)) && id.quick.is_some() {
+        return Err(RowError::new(
+            "identify.quick",
+            "a row that rides a job's packets has no quick test: job_attach proves it, \
+             on a job that gives packets",
+        ));
+    }
     let frame_row = matches!(decoder, Decoder::Frame(_));
     match id.quick.as_deref() {
         Some("frame") if !frame_row => {
@@ -2448,6 +2550,89 @@ fn validate_rides(row: &ModeRow, r: &Rides) -> Result<(), RowError> {
             "rides",
             "a riding row needs an in-process graph decoder",
         )),
+    }
+}
+
+/// The rules of a row's `test`. A capture test (`synth` or `fixture`) carries its own
+/// `expect` and `within_ms`; a packet rider's `pcap` test carries a list of cases, each
+/// with its own file, link type, parent and event, and never the row's own. Whether a
+/// case's file is there, and what link type it carries, is the checker's to say: row
+/// validation never opens a fixture, so a missing or wrong one cannot break the row.
+fn validate_test(row: &ModeRow, t: &RowTest) -> Result<(), RowError> {
+    let packets = matches!(row.decoder, Some(Decoder::Packets(_)));
+    match &t.kind {
+        TestSpec::Pcap { cases } => {
+            if !packets {
+                return Err(RowError::new(
+                    "test.kind",
+                    "a pcap test needs the `packets` decoder (a row that rides a job's packets)",
+                ));
+            }
+            if cases.is_empty() {
+                return Err(RowError::new("test.cases", "must name at least one case"));
+            }
+            for (field, named) in [
+                ("expect", t.expect.is_some()),
+                ("within_ms", t.within_ms.is_some()),
+                ("until", t.until.is_some()),
+                ("bandwidth_hz", t.bandwidth_hz.is_some()),
+                ("center_hz", t.center_hz.is_some()),
+            ] {
+                if named {
+                    return Err(RowError::new(
+                        format!("test.{field}"),
+                        "a pcap test names its cases' expect and within_ms, not the row's",
+                    ));
+                }
+            }
+            let with = row
+                .rides
+                .as_ref()
+                .map(|r| r.with.as_slice())
+                .unwrap_or_default();
+            for (i, c) in cases.iter().enumerate() {
+                if c.path.trim().is_empty() {
+                    return Err(RowError::new(
+                        format!("test.cases[{i}].path"),
+                        "must name a packet file",
+                    ));
+                }
+                if !with.contains(&c.parent) {
+                    return Err(RowError::new(
+                        format!("test.cases[{i}].parent"),
+                        format!(
+                            "{:?} is not one of rides.with ({}): a case runs a job of the \
+                             parent it names",
+                            c.parent,
+                            with.join(", ")
+                        ),
+                    ));
+                }
+            }
+            Ok(())
+        }
+        TestSpec::Synth(_) | TestSpec::Fixture { .. } => {
+            if packets {
+                return Err(RowError::new(
+                    "test.kind",
+                    "a row that rides a job's packets is checked by pcap cases, never synth \
+                     or fixture",
+                ));
+            }
+            if t.expect.is_none() {
+                return Err(RowError::new(
+                    "test.expect",
+                    "required (the event the decoder must emit)",
+                ));
+            }
+            if t.within_ms.is_none() {
+                return Err(RowError::new(
+                    "test.within_ms",
+                    "required (how long the check waits for the event)",
+                ));
+            }
+            Ok(())
+        }
     }
 }
 
@@ -3164,6 +3349,26 @@ fn validate_files(p: &ProgramBlock) -> Result<(), RowError> {
             return Err(RowError::new(
                 format!("decoder.files[{i}].body"),
                 "\"$iq_port\" needs input.via: rtl_tcp",
+            ));
+        }
+    }
+    // The file `launch` names runs wholesale, in a shell: no placeholder at all in its
+    // body, because everything that varies — a path, a port, an option's value —
+    // reaches it as an argument, so no value becomes shell text.
+    if let Some(name) = &p.launch {
+        let Some(f) = p.files.iter().find(|f| &f.name == name) else {
+            return Err(RowError::new(
+                "decoder.launch",
+                format!("\"{name}\" is not one of the block's files"),
+            ));
+        };
+        if let Some(t) = placeholders(&f.body).first() {
+            return Err(RowError::new(
+                "decoder.launch",
+                format!(
+                    "the launcher's body takes no placeholder ({t}): the program and the \
+                     block's arguments reach it as its own"
+                ),
             ));
         }
     }
@@ -4167,11 +4372,8 @@ mod tests {
             fields["lat"],
             FieldPath::First(vec!["/x".into(), "/y".into()])
         );
-        assert_eq!(fields["icao"].pointers(), ["/a/b".to_string()]);
-        assert_eq!(
-            fields["lat"].pointers(),
-            ["/x".to_string(), "/y".to_string()]
-        );
+        assert_eq!(fields["icao"].pointers(), ["/a/b"]);
+        assert_eq!(fields["lat"].pointers(), ["/x", "/y"]);
         let v = serde_json::to_value(&row).unwrap();
         assert_eq!(v["decoder"]["output"]["fields"]["icao"], "/a/b");
         assert_eq!(
@@ -4193,7 +4395,7 @@ mod tests {
                 trim: ".".into()
             })
         );
-        assert_eq!(p.pointers(), ["/a/reg".to_string()]);
+        assert_eq!(p.pointers(), ["/a/reg"]);
         assert_eq!(p.trim(), Some("."));
         p.check("reg").unwrap();
         assert_eq!(

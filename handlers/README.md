@@ -60,8 +60,9 @@ decoder.
 ### `modes`
 
 `modes` maps a mode id to a program block, as a program row's: `args`, `input`, `output`, and the
-optional `packets` and `demod`. It also takes a program row's `files` and `port_max`
-([program files and the run directory](#program-files-and-the-run-directory)).
+optional `packets`, `demod` and `status`. It also takes a program row's `files`, `launch`,
+`artefacts`, `finish` and `port_max` ([program files and the run directory](#program-files-and-the-run-directory),
+[an entry's finish](#an-entrys-finish) and [an entry's status](#an-entrys-status)).
 
 - The block's `output.fields` maps the mode row's subject key.
 - `extra`: fields the handler adds that the mode row's event schema lacks.
@@ -71,13 +72,17 @@ optional `packets` and `demod`. It also takes a program row's `files` and `port_
 - A `const` field is not a key the event envelope sets (`protocol`, `handler`, `summary`, `t_ns`,
   `position`, `access`). It is not the subject key, nor a field the program also gives.
 
-A field's path in `output.fields` or `extra` is one of three forms:
+A field's path in `output.fields` or `extra` is one of four forms:
 
 - one JSON pointer (`/mmsi`);
 - a list of pointers tried in order (`["/shipname", "/name"]`), the first that resolves to a
   non-null value winning;
 - `{"pointers": [...], "trim": "."}`: the list, with the characters of `trim` stripped from
-  both ends of a string result.
+  both ends of a string result;
+- `{"join": [...], "sep": " "}`: the pointers' values as text, joined on `sep`, for a program
+  whose device is split over fields (a model and an id). An entry of the list is one pointer, or
+  a list tried in order (`["/id", "/channel"]`). The first pointer resolving to a non-null value
+  gives that part.
 
 Two rules read a handler's event as the row's own decoder would:
 
@@ -114,6 +119,25 @@ An entry's block, as a program row's, can declare the options a `job_start` take
   option are two jobs, and the lease decides whether both fit. A start that names an option's
   default explicitly duplicates one that named nothing.
 
+### An entry's `input`
+
+An entry's `input` is a program row's. Two of its fields need their own words:
+
+- `input.gain` scales the samples before the program's converter clips them at full scale, as
+  a fixed `{"db": N}`. An AGC is `{"agc": {...}}`: it holds the input's level at
+  `target_dbfs` in dBFS. `attack_ms` is its time constant when the gain must fall, `release_ms`
+  when it must rise. On silence (a level under -120 dBFS) the gain is frozen where it is, so
+  noise is not raised to the target. The job's context carries it as
+  `external.gain`. Its members are the gain in force, the samples over full scale after it
+  (`clipped`), and the input's own level (`level_dbfs`, `null` on silence).
+- `input.via: "rtl_tcp"` serves the band's IQ on a free loopback TCP port the way `rtl_tcp`
+  does: the 12-byte greeting, then `cu8` samples. One client holds it, the first to connect,
+  and the listener closes with the run. The port reaches the entry's `args` as `$iq_port`, and
+  an argument must name it. The job's context carries the bridge's rates as `external.rtl_tcp`:
+  the band the lease gave the job and the rate it writes. The client's own requests are beside
+  them, the rate and centre it asked for. [Secure a
+  node](../docs/how-to/secure-a-node.md) says who can read the port.
+
 ### An entry's `demodulators` and the job's `sideband`
 
 An audio-input entry's `demod` names the demodulator its channel runs through. The kinds, each as
@@ -143,6 +167,26 @@ a program row's own `decoder.demod`:
   installed ends the program at once.
 - The signal goes to the program's process group, so it reaches the program's children too.
 - A stop gives the program at most 2 s to finish, inside the node's stop bound.
+
+### An entry's `status`
+
+- A program that reports its own state over HTTP is polled while it runs. The block is a
+  program row's `decoder.status`: `via: http`, `port: "$status_port"`, a `path`, an
+  `interval_ms`, `fields` and `events`.
+- The port is picked as the block's other ports are. An argument names it as
+  `127.0.0.1:$status_port`; SatDump aborts on a bare port.
+- A field maps a context field to one JSON pointer. A list form tries pointers in order; the
+  first non-null value wins. A pointer that resolves to nothing, or to `null`, maps to `null`;
+  that is not a failure.
+- The mapped fields are kept under the job's `external.status`, with `at`, the time of the last
+  answer. An event is published through the entry's protocol when a field named in `events`
+  changes value. The first value counts as a change.
+- Each request is bounded at 2 s to connect and 2 s for the whole answer. It follows no
+  redirect, reads at most 64 KiB and waits for the previous request. A failed poll is noted once and
+  retried at the next interval; it never fails the job. A response in which no declared field
+  resolves is noted once (`external.status.unmatched`).
+- A poll cannot tell a stale value from a steady one. SatDump's values stop moving while it
+  writes its pictures; the context's `at` says when the last answer came.
 
 ### The `kiss_frames` parser
 
@@ -181,11 +225,27 @@ again, so a path that holds `$out_dir` text reaches the program as it is.
 - A port named only in a file's body (a `KISSPORT $port` line) is allocated as an argument's
   `$port` is.
 
+A block's `launch: "<name>"` names one of its `files`, a POSIX shell script. The node starts it
+in place of the program, in `<run>/work` (mode 0700, dropped with the run), as
+`sh <the file's path> <the program's path> <the block's arguments...>`. A program that needs its
+working directory or its environment prepared (a directory of links, a variable set) then runs
+beside a row. The script ends with `exec "$$@"`, handing the program its arguments.
+
+A launcher's exit is read as its program's. One that exits 0 without starting its program
+ends the run as a clean exit does. On a block that also sets `ends: true`, such an exit ends
+the job `stopped` with `ended: "the program finished"`, not a failure. A launcher either
+`exec`s its program or runs it and waits for it itself.
+
+The launcher's body takes no placeholder at all. Everything that varies (a path, a port, an
+option's value) reaches it as an argument, so no value becomes shell text. `$$` writes a literal
+`$`, as in any file's body. Without `launch`, the command line and the working directory are
+unchanged, and the block's program stays what a failure names.
+
 The run directory is the run's own, made per program job and removed when the run ends, however
 it ends. Its layout is fixed, so no file can meet the pipe, another file or the output
 directory. `<run>/input` is the fifo (a `via: fifo` input), `<run>/files/<name>` a program file,
-`<run>/out` the output directory. [The state directory](../docs/reference/state-directory.md)
-gives where it lives and its lifetime.
+`<run>/work` a launcher's working directory, `<run>/out` the output directory. [The state
+directory](../docs/reference/state-directory.md) gives where it lives and its lifetime.
 
 A row or entry with an `artefacts` block takes the files its program writes under its output
 directory. The block names the files by path glob and says when they are taken. A line's
@@ -279,6 +339,37 @@ A mode row can have no decoder of its own (`"decoder": null`). Only a handler fi
 - Its `test` is a fixture, which `zeta modes check <id>` runs through the handler the policy picks
   (`<id>@<handler>: ok`). With none ready, it prints
   `<id>: skipped: no decoder of its own and no handler ready`.
+
+## A packet rider's test
+
+A row whose decoder is `{"kind": "packets", "parser": <name>}` does not run on its own: it is
+attached to a job that gives packets (`job_attach`). Its `test` is therefore a list of packet
+files, one case each, not a capture:
+
+```json
+"test": {"kind": "pcap", "cases": [
+  {"path": "fixtures/wifi.pcap", "link_type": 127, "parent": "wifi_decode",
+   "expect": {"icao": "ABC123"}, "within_ms": 5000}
+]}
+```
+
+- A case's `path` is a classic pcap, or pcapng of one section and one interface. The checker tells
+  them apart by the first four bytes; anything else fails that case with the reason.
+- `parent` is one of the row's `rides.with`: the mode whose job runs while the rider is attached.
+  A case naming another mode breaks the row at load (`test.cases[<n>].parent`).
+- `link_type` is the number the file's own header must carry. It is checked when `zeta modes
+  check` opens the file, never at row validation, so a missing or wrong fixture only fails or
+  skips the check. A mismatch fails that case, naming both numbers.
+- `path` is relative to `$ZETA_FIXTURES_DIR` (else `./modes`) for an embedded row, and absolute
+  for an operator's. A file that is not there is `skipped`, a failure with `--strict`.
+- Each case runs through the path a live job uses. The checker starts a scratch node and a
+  scratch handler for `parent`, whose program is the node's own `zeta pcap-replay`. That
+  replayer serves the file's packets as the handler's packet output, held until the rider has
+  attached and reads its stream. The checker attaches the row with `job_attach` and compares
+  the rider's event with `expect`.
+- Every case must pass for the row to read `ok`. A failure names the case's file.
+- `expect` and `within_ms` belong to each case. A pcap test on any other decoder kind is refused,
+  and so is a `synth` or `fixture` test on a packets row.
 
 ## What a handler job outputs
 

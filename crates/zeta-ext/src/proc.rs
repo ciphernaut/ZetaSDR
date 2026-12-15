@@ -63,12 +63,14 @@ pub struct Pipes {
 
 /// Spawn `program` with `args` and the [`cleared_env`] plus `extra`: stdin and stdout
 /// piped when `pipes` says so (else null), stderr always piped, `kill_on_drop`, its own
-/// process group on Unix.
+/// process group on Unix, and the working directory `dir` when one is given (the
+/// spawning process's own when not).
 pub fn spawn(
     program: &Path,
     args: &[String],
     extra: &[(OsString, OsString)],
     pipes: Pipes,
+    dir: Option<&Path>,
 ) -> io::Result<Proc> {
     let pipe = |p: bool| if p { Stdio::piped() } else { Stdio::null() };
     let mut c = Command::new(program);
@@ -79,6 +81,9 @@ pub fn spawn(
         .stdout(pipe(pipes.stdout))
         .stderr(Stdio::piped())
         .kill_on_drop(true);
+    if let Some(dir) = dir {
+        c.current_dir(dir);
+    }
     #[cfg(unix)]
     c.process_group(0);
     let child = c.spawn()?;
@@ -175,8 +180,40 @@ pub fn tail_text(tail: &Mutex<VecDeque<String>>) -> String {
     if t.is_empty() {
         "no output on stderr".into()
     } else {
-        t.iter().cloned().collect::<Vec<_>>().join("; ")
+        // A program's log may colour its lines (SatDump's does): the tail is plain
+        // text, with no escape sequence and no other control character, for a
+        // failure read by a page, a log or a model.
+        t.iter()
+            .map(|line| plain(line))
+            .collect::<Vec<_>>()
+            .join("; ")
     }
+}
+
+/// `line` with its control characters, and the ANSI escape sequences they introduce,
+/// removed.
+fn plain(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut chars = line.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\u{1b}' {
+            // A CSI sequence (`ESC [`, parameters, a final byte in `@..=~`); anything
+            // else after the escape is dropped with it.
+            if chars.peek() == Some(&'[') {
+                chars.next();
+                for d in chars.by_ref() {
+                    if ('@'..='~').contains(&d) {
+                        break;
+                    }
+                }
+            }
+            continue;
+        }
+        if !c.is_control() {
+            out.push(c);
+        }
+    }
+    out
 }
 
 pub(crate) fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {

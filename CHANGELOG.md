@@ -8,6 +8,30 @@
   mode whose handler gives packets. `job_start` of such a row is refused, naming
   `job_attach`. The rider ends with its parent, and follows it under its id through a
   retune and a source's recovery.
+- A program block can poll its own status over HTTP while it runs: `decoder.status` names
+  `$status_port`, a path, an interval and the JSON pointers that fill the job's
+  `external.status`, and publishes an event when a named field changes value (the first value
+  counts). A failed poll is noted once and never fails the job.
+- Two mode rows run [SatDump](https://github.com/SatDump/SatDump) 1.2.x, the operator's own
+  GPL-3.0 program, as a separate process on the job's IQ: `lrpt_decode` (Meteor-M LRPT, 72k and
+  80k pipelines, 137.9 and 137.1 MHz) and `apt_decode` (NOAA APT, 137.1, 137.62 and 137.9125
+  MHz). A job ends on its `timeout_s` option (10 to 3600 s, 900 by default), stores the pictures
+  SatDump writes, and reports `lock`, BER and SNR from its status port. A launcher links the
+  installed plugins without the hardware drivers, so SatDump opens none of the host's radios, and
+  gives it a config copy with automatic product processing off (its composites need a TLE, and
+  1.2.2 crashes without one). `modes check` plays an `ends` row's fixture once, so a program that
+  finishes on its input's end can be checked. `docs/how-to/receive-weather-satellite-pictures.md`
+  covers a pass and a replay.
+- A new mode row `ism_decode` decodes the ISM remotes and sensors of one whole band by running
+  rtl_433 (`rtl-433`, GPL-2.0-or-later, installed by the operator) over the node's IQ, on-off
+  keying or frequency shift, centred on 315, 433.92, 868.3 or 915 MHz. One event is one decoded
+  row of one device; its subject key `device` joins the program's `/model` and `/id` with the
+  joined field path, so every remote, doorbell and sensor keeps one entry in the Subjects tab.
+  The row's input carries an AGC holding the level at -6 dBFS (attack 200 ms, release 2 s), and
+  its events carry `access: "restricted"`. `docs/how-to/decode-ism-sensors.md` gives the
+  centres, the check against the row's own synthesised press, the input-gain comparison and
+  the licence terms. Its sister row `meters_decode` (rtlamr) is deferred: rtlamr is not on the
+  build host, so the row is not written until its bridge check is run and recorded.
 - Four handler files ship in `handlers/`, each a second decoder of a mode the node decodes
   itself: `direwolf.json` (Dire Wolf 1.7 or later, APRS), `multimon.json` (multimon-ng 1.5.0
   or later, POCSAG), `ais_catcher.json` (AIS-catcher 0.71 or later, AIS, built from its
@@ -80,6 +104,19 @@
   `$out_dir` (the run's output directory); `$$` writes a literal `$`. A run directory whose
   absolute path holds a character outside `A-Za-z0-9/._+-` is refused, naming the path, and
   `zeta serve` warns of such a run directory at startup.
+- A program block (a mode row's) can set `ends: true`: the program's exit 0 while its input
+  is still open is then the run's normal end, not a failure. The run's output is drained,
+  its last artefact sweep runs, the job's record becomes `stopped` with its context noting
+  the end (`ended`), and its lease is released. Without `ends`, or on a non-zero exit, the
+  job fails with the program's exit text, as before. A `stopped` record is neither resumed
+  at a restart nor recovered after a source fault.
+- A program block (a mode row's or a handler entry's) can set `launch: "<name>"`, naming one of
+  its `files`, a POSIX shell script: the node starts `sh <the file's path> <the program's path>
+  <the block's arguments...>` in place of the program, in the run's own `work` directory (mode
+  0700, dropped with the run). The script does its preparation and ends with `exec "$$@"`. Its
+  body takes no placeholder: everything that varies reaches it as an argument. Without `launch`,
+  the command line and the working directory are unchanged, and the block's program stays what a
+  failure names.
 - A program block can set `port_max` (at least 1024): its ports are then picked from
   `1024..=port_max`, below the kernel's ephemeral range, and must bind on every interface.
   A block with no free port in that range fails its run.

@@ -187,7 +187,12 @@ pub fn choose_now(
         .tried
         .iter()
         .find(|t| t.outcome == Outcome::Proved)
-        .and_then(|t| modes.get(&t.mode));
+        .and_then(|t| modes.get(&t.mode))
+        // A row that rides a job's packets has no trial of its own: `job_attach`
+        // proves it, on a job that gives packets. Row validation refuses its
+        // `identify.quick`; this keeps a registry that holds one anyway (an older
+        // row, a reload) from settling the choice on a row no `job_start` runs.
+        .filter(|m| !crate::ops::rides_packets(m));
     // The decoder rows a later step could prove: they fit the label (except for
     // `unknown`, below) and the width, and are not the row already proved.
     let at = (center_hz, bandwidth_hz, label);
@@ -921,6 +926,47 @@ mod tests {
         assert_eq!(held.row.as_deref(), Some("vdl2_decode"), "{held:?}");
     }
 
+    /// A row that rides a job's packets is never answered `proved`, even when a
+    /// classification says its trial proved it: `job_attach` proves it, on a job that
+    /// gives packets, and a `job_start` of it is refused. Row validation refuses its
+    /// `identify.quick`; this holds the choice for a registry that has one anyway
+    /// (the task 30 review).
+    #[test]
+    fn a_proved_packet_rider_does_not_settle_the_choice() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut row: serde_json::Value =
+            serde_json::from_str(include_str!("../../../modes/rds_decode.json")).unwrap();
+        row["id"] = "packet_ride".into();
+        row["decoder"] = serde_json::json!({"kind": "packets", "parser": "echo"});
+        row["rides"] = serde_json::json!({"with": ["adsb_decode"], "stream": "packet"});
+        row["identify"]["quick"] = serde_json::Value::Null;
+        row["test"] = serde_json::Value::Null;
+        row["catalogue"] = serde_json::json!([]);
+        std::fs::write(dir.path().join("packet_ride.json"), row.to_string()).unwrap();
+        let modes = ModeRegistry::load(&StageRegistry::new(), Some(dir.path()));
+        let rider = modes.get("packet_ride").expect("the row");
+        assert_ne!(rider.state, crate::modes::ModeState::Broken, "{rider:?}");
+        let c = Classification {
+            measurement: Some(measured("fm", CB_HZ, 100_000, None)),
+            labels: vec![Label {
+                layer: 2,
+                name: "RDS".into(),
+                confidence: 1.0,
+                evidence: "decode packet_ride: PI 1234".into(),
+            }],
+            tried: vec![crate::classify::Tried {
+                mode: "packet_ride".into(),
+                score: 1.0,
+                outcome: crate::classify::Outcome::Proved,
+            }],
+            ..Classification::default()
+        };
+        let sel = box_at(CB_HZ, 100_000);
+        let choice = choose_now(&modes, modes.weights(), &c, &sel, "AU", None);
+        assert_ne!(choice.settled, Settled::Proved, "{choice:?}");
+        assert_ne!(choice.row.as_deref(), Some("packet_ride"), "{choice:?}");
+    }
+
     /// A band touching the capture's edge is held; one hertz past it is not.
     #[test]
     fn a_capture_holds_a_band_up_to_its_edges() {
@@ -1150,6 +1196,9 @@ mod tests {
     fn packet_rider(row: &mut Value) {
         row["decoder"] = serde_json::json!({"kind": "packets", "parser": "echo"});
         row["rides"] = serde_json::json!({"with": ["adsb_decode"], "stream": "packet"});
+        // A row that rides packets has no quick test, and its test is a pcap one or none.
+        row["identify"]["quick"] = Value::Null;
+        row["test"] = Value::Null;
     }
 
     /// A packet rider has no trial to prove it: `job_attach` proves it, on a job that

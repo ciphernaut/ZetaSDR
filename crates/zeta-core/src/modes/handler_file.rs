@@ -15,8 +15,8 @@ use serde::{Deserialize, Serialize};
 
 use super::row::{
     Demod, FieldPath, Install, ModeRow, ProgramArtefacts, ProgramBlock, ProgramFile, ProgramFinish,
-    ProgramInput, ProgramOption, ProgramOutput, ProgramPackets, ProgramTransport, RowError,
-    VersionProbe, check_opt_beside_block, validate_program, validate_version,
+    ProgramInput, ProgramOption, ProgramOutput, ProgramPackets, ProgramStatus, ProgramTransport,
+    RowError, VersionProbe, check_opt_beside_block, validate_program, validate_version,
 };
 
 /// The id a graph or frame row's own decoder goes by; never a handler file's.
@@ -88,6 +88,9 @@ struct EntryFields {
     /// Files the program is given, as a program row's `files` are; empty for none.
     #[serde(default)]
     files: Vec<ProgramFile>,
+    /// The file `launch` names, as a program row's `launch` is; `null` for none.
+    #[serde(default)]
+    launch: Option<String>,
     /// Event fields this handler adds that the row's schema does not have, each read as
     /// `output.fields` reads; empty for none.
     #[serde(default)]
@@ -108,6 +111,10 @@ struct EntryFields {
     /// none.
     #[serde(default)]
     options: BTreeMap<String, ProgramOption>,
+    /// The program's status, polled over HTTP, as a program row's `status`; `null` for
+    /// no poll.
+    #[serde(default)]
+    status: Option<ProgramStatus>,
 }
 
 impl From<EntryFields> for HandlerEntry {
@@ -121,10 +128,12 @@ impl From<EntryFields> for HandlerEntry {
                 transport: e.transport,
                 demod: e.demod,
                 files: e.files,
+                launch: e.launch,
                 options: e.options,
                 artefacts: e.artefacts,
                 port_max: e.port_max,
                 finish: e.finish,
+                status: e.status,
             },
             extra: e.extra,
             consts: e.consts,
@@ -154,6 +163,9 @@ pub struct HandlerBlockSpec {
     /// The files the program is given, as a program row's `files` are; `[]` for none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<ProgramFile>,
+    /// The file `launch` names, as a program row's `launch` is; `null` for none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launch: Option<String>,
     /// The options a `job_start` may set, as a program row's `options` are; `[]` for
     /// none.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -166,12 +178,16 @@ pub struct HandlerBlockSpec {
     /// today's behaviour.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub finish: Option<ProgramFinish>,
+    /// The program's status, polled over HTTP, as a program row's `status`; `null` for
+    /// no poll.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<ProgramStatus>,
 }
 
 impl HandlerEntry {
     /// The program block that runs this entry: `file`'s `programs`, `install` and
     /// `version`, the entry's `args`, `input`, `output`, `packets`, `demod`, `files`,
-    /// `artefacts` and `options`.
+    /// `artefacts`, `options` and `status`.
     pub fn program_block(&self, file: &HandlerFile) -> ProgramBlock {
         let b = &self.block;
         ProgramBlock {
@@ -184,12 +200,16 @@ impl HandlerEntry {
             packets: b.packets.clone(),
             transport: b.transport.clone(),
             files: b.files.clone(),
+            launch: b.launch.clone(),
             options: b.options.clone(),
             artefacts: b.artefacts.clone(),
-            status: None,
+            status: b.status.clone(),
             version: file.version.clone(),
             port_max: b.port_max,
             finish: b.finish.clone(),
+            // A handler's program does not end its run by itself: the job it runs
+            // in ends with the operator's stop, not the program's own exit.
+            ends: false,
         }
     }
 }
@@ -604,10 +624,12 @@ mod tests {
                 "files",
                 "finish",
                 "input",
+                "launch",
                 "options",
                 "output",
                 "packets",
                 "port_max",
+                "status",
                 "transport"
             ]
         );

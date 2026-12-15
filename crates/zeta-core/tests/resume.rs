@@ -852,6 +852,46 @@ async fn a_replay_found_running_is_stopped_with_a_note_and_not_resumed() {
     );
 }
 
+/// A run its program ended (`ends`, plan 56 task 25) and a node shutdown caught
+/// inside its final sweep: the run's end is noted in the job's context before the
+/// sweep starts, its terminal state written only after the stage ends, so the
+/// shutdown between the two leaves the record `running` with its run already over.
+/// A reopen must not resume it into a second run of a program that finished: the
+/// record is stopped, its end note kept.
+#[tokio::test]
+async fn an_ends_run_left_running_by_a_shutdown_is_stopped_not_resumed() {
+    let dir = tempfile::tempdir().unwrap();
+    let id = JobId::new();
+    let rec = JobRecord {
+        context: serde_json::json!({"ended": "the program finished"}),
+        ..running(&id, "passthrough", band(48_000), 1)
+    };
+    write_records(dir.path(), &[rec]);
+    let (_src, port) = source_with(dir.path(), true);
+    let node = Node::open(cfg(dir.path()), registry(), vec![port])
+        .await
+        .unwrap();
+    let rec = record(&node, &id);
+    assert_eq!(
+        rec.state,
+        JobState::Stopped,
+        "a run its program ended was resumed: {rec:?}"
+    );
+    assert_eq!(
+        rec.context["ended"], "the program finished",
+        "{}",
+        rec.context
+    );
+    assert_eq!(on_disk(dir.path(), &id).state, JobState::Stopped);
+    assert!(
+        node.bus()
+            .list()
+            .iter()
+            .all(|s| s.provenance.job.as_ref() != Some(&id)),
+        "no stream of a run that ended"
+    );
+}
+
 // Plan 42: a relaunch keeps the job's handler, or decides it again.
 
 use common::handlers::{self as h, ALT, MODE, OWN};

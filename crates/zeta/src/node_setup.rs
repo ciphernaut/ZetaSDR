@@ -377,6 +377,8 @@ pub async fn open(
         handlers_dir,
         sets_dir.or_else(zeta_core::sets::default_operator_dir),
         sources,
+        // A file source a serve or one-shot drives loops, as a radio's would.
+        true,
         source_positions,
         resume,
         owns_state_dir,
@@ -539,6 +541,9 @@ pub async fn open_with(
     handlers_dir: Option<PathBuf>,
     sets_dir: Option<PathBuf>,
     sources: &[SourceSpec],
+    // Whether a file source loops its recording (`zeta serve`'s file sources do; a
+    // row check's does not, so a program that ends on its input's end can be checked).
+    file_repeat: bool,
     source_positions: BTreeMap<SourceId, SourcePosition>,
     resume: bool,
     owns_state_dir: bool,
@@ -555,6 +560,7 @@ pub async fn open_with(
         handlers_dir,
         sets_dir,
         sources,
+        file_repeat,
         source_positions,
         resume,
         owns_state_dir,
@@ -584,6 +590,7 @@ async fn open_into(
     handlers_dir: Option<PathBuf>,
     sets_dir: Option<PathBuf>,
     sources: &[SourceSpec],
+    file_repeat: bool,
     source_positions: BTreeMap<SourceId, SourcePosition>,
     resume: bool,
     owns_state_dir: bool,
@@ -595,7 +602,7 @@ async fn open_into(
     let opts = FileOpts {
         realtime: true,
         block_samples: 4800,
-        repeat: true,
+        repeat: file_repeat,
         tune_range: None,
     };
     let mut files = Vec::new();

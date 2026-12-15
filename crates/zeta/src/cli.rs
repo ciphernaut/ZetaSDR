@@ -538,6 +538,25 @@ pub enum Command {
     /// (the node's own child; not an operator command)
     #[command(hide = true)]
     SoapyWorker(SoapyWorkerArgs),
+    /// Serve a packet file as a live job's packet output, for `zeta modes check`'s
+    /// `pcap` cases (not an operator command)
+    #[command(hide = true)]
+    PcapReplay(PcapReplayArgs),
+}
+
+/// `zeta pcap-replay`: the replayer a pcap check's parent handler runs.
+#[derive(Debug, Clone, Args)]
+pub struct PcapReplayArgs {
+    /// The packet file: classic pcap, or pcapng of one section and one interface
+    #[arg(long)]
+    pub file: PathBuf,
+    /// The loopback port the node reads the job's packet stream from
+    #[arg(long)]
+    pub packet_port: u16,
+    /// The file the check writes once the rider has attached; the packets are held
+    /// until it exists
+    #[arg(long)]
+    pub release: PathBuf,
 }
 
 /// `zeta soapy-worker`: the device a node's `--source-soapy` names, served to that node.
@@ -2703,6 +2722,7 @@ impl Command {
             | Command::Ask(_)
             | Command::Soapy(_)
             | Command::SoapyWorker(_)
+            | Command::PcapReplay(_)
             | Command::Ops(_)
             | Command::Modes(ModesCmd::Check { .. })
             | Command::Handlers(HandlersCmd::List)

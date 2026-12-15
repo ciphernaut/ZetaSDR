@@ -100,8 +100,8 @@ The first prints `401` and the second `200`. Add `--cacert` with Caddy's root ce
 
 ## What the node sends outside
 
-The node sends nothing to outside services you have not configured. These are the ones you can
-configure:
+The node sends nothing to outside services you have not configured. A row's program can send
+traffic of its own; the table names each such destination.
 
 | Destination | When | Set by |
 |---|---|---|
@@ -112,6 +112,28 @@ configure:
 | A language model | `zeta ask`, and `POST /ask` on `zeta serve` | `--llm-url` |
 | Another node | Its source used as one of yours | `--source-node` |
 | A KiwiSDR | Its receiver used as a source | `--source-kiwi` |
+| Celestrak | Every `lrpt_decode` or `apt_decode` job with no TLE cache in your home, even with `tle_update_interval` at `Never`: the download lands in the run's temporary home and is discarded | The row's launcher copies `~/.config/satdump/satdump_tles.txt` in when it exists; pre-seed it to stop the fetch |
+
+Every run with no TLE cache asks celestrak at SatDump's launch, even with `tle_update_interval`
+at `Never`, and retries while the network refuses it. The downloaded copy lives in the run's
+temporary home and is discarded, so the next run fetches again. A node with no egress spends that
+time before its decoder starts. Pre-seed the cache: copy a `satdump_tles.txt` from another
+SatDump host into `~/.config/satdump/satdump_tles.txt`.
+
+Both rows start SatDump with a config home of the run's own and copy that cache in. The run
+turns `log_to_file` and automatic product processing off, and sets `tle_update_interval` to
+`Never`. The operator's settings then neither write a log nor update the elements. SatDump is the
+operator's own program: the node starts it as a separate process and never links it.
+
+## A program the node serves IQ to
+
+A row whose program reads its IQ through the rtl_tcp bridge (`$iq_port`) is served its band's
+`cu8` IQ on a loopback TCP port. The first local client to connect holds it, and the listener
+closes with the run.
+
+> [!WARNING]
+> Any account on the node's host can read the band from that port. With one account, the node's
+> own, that is the program the row runs. On a shared host, do not run such a row.
 
 ## Troubleshooting
 
