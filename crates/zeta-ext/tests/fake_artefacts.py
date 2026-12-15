@@ -32,6 +32,9 @@ does:
              shares the output directory's prefix
   abselsewhere  the line naming `/elsewhere/x.png`: an absolute path outside the run
   never      a line naming a `missing.png` that is never written
+  vanished   `disappears.png` kept changing until the sweep has seen it, then removed
+             before its line's deadline, then `second.png` and the line naming it: a
+             seen file that vanished must not hold the lines behind it
   progress   a start line, three progress lines, then `picture.png` and the line
              naming it
   progressnever  the same start and progress lines, then a line naming a
@@ -266,6 +269,23 @@ def main(argv):
         return 0
     if mode == "never":
         line("missing.png")
+        sys.stdin.buffer.read()
+        return 0
+    if mode == "vanished":
+        # The line names a file the sweep sees, but never takes: it keeps changing
+        # past the settle, then is removed before the line's deadline. The second
+        # picture and its done line must not be held behind it.
+        name = "disappears.png"
+        write(f"{out}/{name}", b"d" * 8)
+        print(json.dumps({"text": "start", "file": name}), flush=True)
+        for _ in range(8):
+            with open(f"{out}/{name}", "ab") as h:
+                h.write(b"d")
+                h.flush()
+            time.sleep(settle_ms / 4000.0)
+        os.remove(f"{out}/{name}")
+        write(f"{out}/second.png", png_bytes(2, 2, (1, 2, 3)))
+        print(json.dumps({"text": "done", "file": "second.png"}), flush=True)
         sys.stdin.buffer.read()
         return 0
     if mode == "progress":

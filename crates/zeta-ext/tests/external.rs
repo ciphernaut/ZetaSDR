@@ -5285,6 +5285,59 @@ mod artefacts {
         assert_eq!(noted["last_missing"], "missing.png", "{noted}");
     }
 
+    /// A line naming a file the sweep saw, which then vanished before it settled,
+    /// does not hold its line (and the lines behind it) until the run ends: at its
+    /// deadline it publishes as it stands, and a second picture's line publishes
+    /// after it, in print order, with its own artefact's id.
+    #[tokio::test]
+    async fn a_line_whose_seen_file_vanished_publishes_in_order_and_frees_the_rest() {
+        let rows = [artefacts_row(
+            "fake_artefacts",
+            &["--out", "$out_dir", "--settle-ms", "400", "vanished"],
+            json!({"patterns": ["*.png"], "settle_ms": 400}),
+        )];
+        let dir = tempfile::tempdir().unwrap();
+        let store = arf_store(dir.path());
+        let stage = ExternalDecodeStage::new(Arc::new(registry(&rows)))
+            .with_run_dir(dir.path().join("run"));
+        let mut r = start_artefacts(stage, "fake_artefacts", store.clone());
+        send_job(&r.tx, 1, 480, 48_000);
+        let first = next_event(&mut r.rx_out, 10)
+            .await
+            .expect("the vanished file's line");
+        let second = next_event(&mut r.rx_out, 10)
+            .await
+            .expect("the second picture's line");
+        assert_eq!(first["file"], "disappears.png", "{first}");
+        assert_eq!(first["text"], "start", "{first}");
+        assert!(
+            first.get("artefact").is_none(),
+            "published as it stands: {first}"
+        );
+        assert!(first.get("artefact_error").is_none(), "{first}");
+        assert_eq!(second["file"], "second.png", "{second}");
+        assert_eq!(second["text"], "done", "{second}");
+        let id = second["artefact"]
+            .as_str()
+            .unwrap_or_else(|| panic!("the second picture's id: {second}"));
+        assert!(
+            store
+                .list()
+                .iter()
+                .any(|rec| rec.id == id && rec.file == "second.png"),
+            "the done line names the stored second picture: {second}"
+        );
+        assert!(
+            !r.handle.is_finished(),
+            "both lines published while the program still ran"
+        );
+        drop(r.tx);
+        assert!(matches!(result_within(r.handle, 10).await, Ok(())));
+        let noted = r.context.lock().unwrap()["external"]["artefacts"].clone();
+        assert_eq!(noted["missing"], 1, "{noted}");
+        assert_eq!(noted["last_missing"], "disappears.png", "{noted}");
+    }
+
     /// A cancelled run's last sweep is bounded: past its caller's deadline it stops
     /// between files, notes in its job's context that it stopped, and the run ends
     /// with what was stored by then.

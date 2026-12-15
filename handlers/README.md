@@ -207,8 +207,9 @@ same way.
 
 A line whose file was never seen is published at its deadline as it stands. It carries
 no `artefact_error`, whether or not a file or its part appears later. A file that was
-seen keeps its line waiting until it settles. The wait is bounded by the settle and the
-grace. A label a line named but the store never took is counted once in the job's
+seen keeps its line waiting until it settles. A file that was seen and then removed
+publishes as it stands at that deadline, and no held line waits past 30 seconds. A
+label a line named but the store never took is counted once in the job's
 context (`external.artefacts.missing`, with the last such label in `last_missing`). A
 file the sweep skipped (a symbolic link, an unmatched name, an oversized file) or the
 store refused still carries `artefact_error`.

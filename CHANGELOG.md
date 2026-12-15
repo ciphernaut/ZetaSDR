@@ -30,8 +30,10 @@
   as it stands: no `artefact` field, no error. A line whose file was never seen is
   published as it stands at its deadline too, with no error, whether or not a file or
   part appears later — a picture's phasing may take longer than the settle and the
-  grace; a file that was seen keeps its line waiting until it settles. A label a line
-  named but the store never took is counted once in the job's context
+  grace; a file that was seen keeps its line waiting until it settles, a file seen and
+  then removed publishes as it stands at that deadline, and no held line waits past
+  30 seconds. A label a line named but the store never took is counted once in the
+  job's context
   (`external.artefacts.missing`, with `last_missing`), not on an event. A skipped or
   refused file still carries `artefact_error` saying why.
 - The artefact store removes a file no record names only in the process that holds

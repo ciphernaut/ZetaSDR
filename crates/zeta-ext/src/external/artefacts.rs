@@ -24,8 +24,10 @@
 //! with no error, whether or not a file or its part appears later — except in a
 //! `when: "exit"` run, which holds its lines until its last sweep, for the file
 //! a line names is taken by that sweep and no earlier one. A line whose file
-//! was seen keeps waiting for it to settle. A label named but never stored by
-//! the end of the run is noted once in the job's context
+//! was seen keeps waiting for it to settle, unless at its deadline the file is
+//! no longer there (it vanished, so it publishes as it stands), and no held line
+//! waits past [`HELD_LINE_CAP`] even while its file keeps changing. A label
+//! named but never stored by the end of the run is noted once in the job's context
 //! (`external.artefacts.missing` and `last_missing`), not on an event.
 //!
 //! A file being written is under its in-progress name, `<label>.part`, as
@@ -104,6 +106,13 @@ enum To {
 /// `when: "exit"` run's lines are held until its last sweep whatever this,
 /// for nothing is taken while its program runs.
 const PENDING_GRACE: Duration = Duration::from_millis(500);
+
+/// The longest a held line waits, whatever its file is doing: the last pass's own
+/// bound ([`last_pass_bound`], 30 s when no stop waits), so a line never outlives
+/// the run that held it. Past it the line publishes as it stands even when the file
+/// it names was seen and is still changing — a program that keeps rewriting one
+/// file can hold neither its line nor the events behind it for longer.
+const HELD_LINE_CAP: Duration = Duration::from_secs(30);
 
 /// A run's artefact sweep, started by [`run_row`](super::run_row) when the row
 /// declares `decoder.artefacts` and the context carries a store, and ended by
@@ -423,6 +432,11 @@ impl St {
             .is_ok_and(|m| m.is_file())
     }
 
+    /// Whether the file the line names is still there, under the output directory.
+    fn file_present(&self, label: &str) -> bool {
+        std::fs::symlink_metadata(self.cfg.out_dir.join(label)).is_ok_and(|m| m.is_file())
+    }
+
     /// The program has ended (`clean` as its own exit status reads) and was
     /// reaped. Every matching file is taken, whatever its age — the program is
     /// dead, so its files are as whole as they will be — except on an "exit"
@@ -684,12 +698,14 @@ impl St {
     /// Publish what is due, from the front of the queue only: the own events
     /// that no line claimed within one settle time, the lines whose file is in
     /// progress under `<label>.part` (published as they stand, without an
-    /// `artefact` field), and the lines whose label was never seen past the
-    /// settle and [`PENDING_GRACE`] (published as they stand, with no error,
-    /// whether or not a file or its part appears later). A line whose file was
-    /// seen keeps waiting for it to settle. A line that cannot go yet holds
-    /// every later line and every own event behind it, so events arrive in print
-    /// order; its wait is bounded by that hold. A `when: "exit"` run's lines are
+    /// `artefact` field), and past the settle and [`PENDING_GRACE`] the lines
+    /// whose label was never seen, or was seen and is no longer there (published
+    /// as they stand, with no error, whether or not a file or its part appears
+    /// later). A line whose file was seen and is still there keeps waiting for it
+    /// to settle, but no held line waits past [`HELD_LINE_CAP`]. A line that
+    /// cannot go yet holds every later line and every own event behind it, so
+    /// events arrive in print order; its wait is bounded by that hold. A
+    /// `when: "exit"` run's lines are
     /// held until its last sweep, for `seen` stays empty while its program runs
     /// (nothing is scanned, so no line would find its file there) and the plan
     /// holds a line of the program's that names a file until that sweep.
@@ -747,8 +763,14 @@ impl St {
                     }
                     if !self.when_exit
                         && now.duration_since(at) >= self.settle + PENDING_GRACE
-                        && !self.seen.contains_key(&label)
+                        && (!self.seen.contains_key(&label) || !self.file_present(&label))
                     {
+                        self.publish_as_it_stands(ev, prov);
+                        continue;
+                    }
+                    // A held line has a hard deadline whatever its file is doing,
+                    // so one that keeps changing cannot hold its run's events.
+                    if !self.when_exit && now.duration_since(at) >= HELD_LINE_CAP {
                         self.publish_as_it_stands(ev, prov);
                         continue;
                     }
