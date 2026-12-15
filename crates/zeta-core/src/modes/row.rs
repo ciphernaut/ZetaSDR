@@ -610,6 +610,7 @@ impl Decoder {
                 programs: &p.programs,
                 install: &p.install,
                 optional: false,
+                launch: p.launch.is_some(),
             }],
             Decoder::Graph { handlers, .. } => handlers
                 .iter()
@@ -617,6 +618,7 @@ impl Decoder {
                     programs: &h.programs,
                     install: &h.install,
                     optional: h.optional,
+                    launch: false,
                 })
                 .collect(),
             Decoder::Frame(_) | Decoder::Builtin(_) => vec![],
@@ -654,6 +656,9 @@ pub struct HandlerBlock<'a> {
     pub install: &'a Install,
     /// The row runs without it (a stage then does without what it gives).
     pub optional: bool,
+    /// The block runs its program through a launcher (`launch`: a file the node runs
+    /// in place of the program), so the shell it needs (`sh`) is probed with it.
+    pub launch: bool,
 }
 
 /// A program a stage of a graph row needs on the host.
