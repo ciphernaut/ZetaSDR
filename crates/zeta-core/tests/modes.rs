@@ -6293,14 +6293,10 @@ async fn modes_show_says_per_handler_whether_it_takes_a_sideband() {
     assert_eq!(own.sideband, Some(Sideband::Usb));
 }
 
-/// Plan 56, task 26: the `ism_decode` row's subject key, a field joined from the model,
-/// the id and the channel (task 23's path). Two recorded-form lines of one model on
-/// channels A and B with no id give two subjects: the row runs hermetically, rtl_433
-/// replaced by zeta-ext's `fake_lines`, which writes the two recorded lines, and each
-/// line's model and channel join into its own `device`, the row's subject key. A key of
-/// the model alone would give one subject for both.
-#[tokio::test]
-async fn ism_decode_keys_two_channels_of_one_model_as_two_subjects() {
+/// The `device` values (`ism_decode`'s subject key) of the row's first two events, as the
+/// sorted distinct set: one value per subject. The row runs hermetically, rtl_433 replaced
+/// by zeta-ext's `fake_lines`, which writes `lines`, the recorded lines of two events.
+async fn ism_devices(lines: &str) -> Vec<String> {
     use std::time::Duration;
     use zeta_core::ops::OpResult;
     use zeta_core::port::Port;
@@ -6347,11 +6343,7 @@ async fn ism_decode_keys_two_channels_of_one_model_as_two_subjects() {
     zeta_dsp::register_all(&mut stages);
     stages.register(std::sync::Arc::new(
         zeta_ext::ExternalDecodeStage::deferred(handle.clone()).with_env([
-            (
-                "FAKE_LINES",
-                "{\"model\":\"Acurite-Tower\",\"channel\":\"A\"}\n\
-                 {\"model\":\"Acurite-Tower\",\"channel\":\"B\"}",
-            ),
+            ("FAKE_LINES", lines),
             ("FAKE_AFTER_BYTES", "0"),
             ("FAKE_REPEAT_BYTES", "4800"),
         ]),
@@ -6390,7 +6382,7 @@ async fn ism_decode_keys_two_channels_of_one_model_as_two_subjects() {
         other => panic!("expected a job, got {other:?}"),
     };
 
-    // The two events, each with its own `device`: the two subjects.
+    // The two events, each with its own `device`: the subjects.
     let mut rx = None;
     let mut devices = Vec::new();
     let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
@@ -6418,12 +6410,44 @@ async fn ism_decode_keys_two_channels_of_one_model_as_two_subjects() {
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    let mut set = devices;
-    set.sort();
-    set.dedup();
+    devices.sort();
+    devices.dedup();
+    devices
+}
+
+/// Plan 56, task 26: the `ism_decode` row's subject key, a field joined from the device's
+/// model and its id or channel (task 23's path). Two recorded-form lines of one model on
+/// channels A and B with no id give two subjects: each line's model and channel join into
+/// its own `device`, the row's subject key. A key of the model alone would give one subject
+/// for both.
+#[tokio::test]
+async fn ism_decode_keys_two_channels_of_one_model_as_two_subjects() {
+    let devices = ism_devices(
+        "{\"model\":\"Acurite-Tower\",\"channel\":\"A\"}\n\
+         {\"model\":\"Acurite-Tower\",\"channel\":\"B\"}",
+    )
+    .await;
     assert_eq!(
-        set,
+        devices,
         vec!["Acurite-Tower A".to_string(), "Acurite-Tower B".to_string()],
-        "{set:?}"
+        "{devices:?}"
+    );
+}
+
+/// Plan 56, task 26, review: rtl_433's Proove/Nexa/KlikAanKlikUit decoder gives the
+/// transmitter's fixed `id` and a per-command `channel`, so one multichannel remote's two
+/// presses differ only by channel. They are one device, one subject: the key is the model
+/// and the id when the line has an id.
+#[tokio::test]
+async fn ism_decode_keys_two_channels_of_one_remote_as_one_subject() {
+    let devices = ism_devices(
+        "{\"model\":\"Proove-Security\",\"id\":42,\"channel\":1}\n\
+         {\"model\":\"Proove-Security\",\"id\":42,\"channel\":2}",
+    )
+    .await;
+    assert_eq!(
+        devices,
+        vec!["Proove-Security 42".to_string()],
+        "{devices:?}"
     );
 }

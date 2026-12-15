@@ -19,7 +19,7 @@ event is one decoded row of one device, with the level measured (`freq`, `rssi`,
 
 | Field | What it is |
 |---|---|
-| `device` | the subject: `model` and `id` joined into one name, one row per device in the Subjects tab |
+| `device` | the subject: `model` and `id` joined into one name, or `model` and `channel` when the line has no id; one row per device in the Subjects tab |
 | `model`, `id` | the decoder's own names for the device |
 | `channel`, `button`, `code` | the controls a remote carries |
 | `data`, `rows`, `mic` | the raw code, its rows, and the message integrity check where one exists |
