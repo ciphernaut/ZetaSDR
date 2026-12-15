@@ -6522,6 +6522,23 @@ async fn ism_decode_keys_two_channels_of_one_model_as_two_subjects() {
     );
 }
 
+/// Plan 56, task 26 (a): two different models with one id are two subjects through
+/// the shipped `device` key, which joins the model and the id. A key of the id alone
+/// would fold two devices of different kinds into one.
+#[tokio::test]
+async fn ism_decode_keys_two_models_of_one_id_as_two_subjects() {
+    let devices = ism_devices(
+        "{\"model\":\"Acurite-Tower\",\"id\":42}\n\
+         {\"model\":\"Bresser-Thermo\",\"id\":42}",
+    )
+    .await;
+    assert_eq!(
+        devices,
+        vec!["Acurite-Tower 42".to_string(), "Bresser-Thermo 42".to_string()],
+        "{devices:?}"
+    );
+}
+
 /// Plan 56, task 26, review: rtl_433's Proove/Nexa/KlikAanKlikUit decoder gives the
 /// transmitter's fixed `id` and a per-command `channel`, so one multichannel remote's two
 /// presses differ only by channel. They are one device, one subject: the key is the model
