@@ -6,7 +6,7 @@ This page attaches `remote_id_decode` to a Wi-Fi or Bluetooth LE job, and reads 
 messages of the drones in reach.
 
 `remote_id_decode` is a packet rider. It has no receiver and no decoder on the air. It reads the
-packets of a parent job of `wifi_decode` or `ble_decode`, the two mode rows in its `rides.with`.
+packets of a parent job of `wifi_decode` or `ble_decode`, the two mode rows in its `rides` list.
 Both parents run only through OnAir, by `onair-rx`.
 
 Each drone's messages become one subject. Basic ID names the drone; Location, System and Operator
@@ -14,9 +14,9 @@ ID give its position, its operator and its flight.
 
 ## Before you start
 
-- `onair-rx` 0.5.0 or later on the node's `PATH`. `zeta handlers list` reads `onair` `ready`.
-- A source whose capture window can reach 2.4 GHz.
-- `zeta modes show remote_id_decode`: `rides.with` lists `wifi_decode` and `ble_decode`.
+- `onair-rx` 0.5.0 or later on the node's `PATH`. `zeta handlers list` shows OnAir `ready`.
+- A source that can tune to 2.4 GHz.
+- `zeta modes show remote_id_decode`: `rides` lists `wifi_decode` and `ble_decode` in `with`.
 
 ## Steps
 
@@ -99,7 +99,7 @@ by a `pcap` case.
 | The rider is refused `job <id> runs handler <h>, which gives no packets` | The parent runs a handler that gives events only | Start the parent with `needs: ["packet"]`, or attach to a parent that gives packets |
 | `job_attach` is refused as a duplicate | One rider of a mode row per parent | Use the running rider, or stop it first |
 | `job_start` of `remote_id_decode` is refused, naming `job_attach` | A row that rides packets cannot start on its own | Attach it to a parent |
-| The mode row is `unavailable` | `onair-rx` is missing, or older than 0.5.0 | Install it, then run `zeta modes reload` |
+| The parent mode row is `unavailable` | `onair-rx` is missing, or older than 0.5.0 | Install it, then run `zeta modes reload` |
 | The parent gives packets and the rider gives no event | No Remote ID is on the air, or the parent's packets lack it | Open the parent's packet file in Wireshark, and look for the vendor element |
 
 ## Related

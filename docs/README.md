@@ -77,6 +77,7 @@ Start with the [README](../README.md) and the tutorial. [SUMMARY.md](SUMMARY.md)
 - [Run a second decoder beside a job](how-to/run-a-second-decoder.md): OnAir beside a job of the same mode.
 - [Decode the modes only OnAir runs](how-to/decode-modes-only-onair-runs.md): the eleven network and cell modes.
 - [Decode APRS on 2 m](how-to/decode-aprs-on-2-m.md): stations as subjects, positions on the map.
+- [Track drones with Remote ID](how-to/track-drone-remote-id.md): a drone's Remote ID from a Wi-Fi or Bluetooth LE job.
 - [Track vessels with AIS](how-to/track-vessels-with-ais.md): both AIS channels in one capture.
 - [Sweep a span wider than one capture](how-to/sweep-a-span-with-a-scan.md): a scan wider than one capture window.
 
