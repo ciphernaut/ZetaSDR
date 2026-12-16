@@ -114,7 +114,7 @@ have installed them, and never ships:
 | dumphfdl | HFDL |
 | dumpvdl2 | VDL Mode 2 |
 | [Dire Wolf](https://github.com/wb2osz/direwolf) | APRS, through the shipped `handlers/direwolf.json` beside the row's own decoder |
-| multimon-ng | FLEX and POCSAG pagers, through the shipped `handlers/multimon.json` beside the row's own decoder |
+| multimon-ng | POCSAG pagers, through the shipped `handlers/multimon.json` beside the row's own decoder; FLEX pagers, as the `flex_decode` row's own decoder |
 | [rtl_433](https://github.com/merbanan/rtl_433) | ISM remote controls and sensors, as the `ism_decode` mode row's own decoder |
 | [AIS-catcher](https://github.com/jvde-github/AIS-catcher) | AIS, through the shipped `handlers/ais_catcher.json` beside the row's own decoder |
 | [acarsdec](https://github.com/f00b4r0/acarsdec), the f00b4r0 fork | ACARS, through the shipped `handlers/acarsdec.json` beside the row's own decoder |
