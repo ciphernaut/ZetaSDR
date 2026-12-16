@@ -43,8 +43,9 @@ attribute's body (its three header bytes are not counted), then the attribute. T
 Drone ID payload sits in a Service Descriptor Attribute (id 3) whose service id is the
 first six bytes of SHA-256 of "org.opendroneid.remoteid": the descriptor's service
 control sets bit 0x10 for the service info, a one-byte message counter and then a
-message pack, after the matching filter and service response filter when their bits
-0x04 and 0x08 are set. Each Wi-Fi record is a radiotap header with no fields, then the
+message pack, after the binding bitmap when bit 0x40 is set (two bytes, with no length
+byte), and then the matching filter and service response filter when their bits 0x04
+and 0x08 are set. Each Wi-Fi record is a radiotap header with no fields, then the
 802.11 management frame.
 
 The Bluetooth file holds legacy advertising packets. Each record is the bare link layer

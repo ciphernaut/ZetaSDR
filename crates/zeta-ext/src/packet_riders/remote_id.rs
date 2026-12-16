@@ -148,12 +148,15 @@ const OSD_SERVICE_ID: [u8; 6] = [0x88, 0x69, 0x19, 0x9D, 0x92, 0x09];
 /// A service descriptor's fixed fields, to its service info's length: the service id
 /// (6), the instance id, the requestor instance id and the service control.
 const SERVICE_DESCRIPTOR_FIXED: usize = 9;
-/// The service control bits that say an optional field is present: the matching filter,
-/// the service response filter and the service info. The fields follow the control in
-/// that order.
+/// The service control bits that say an optional field is present: the binding bitmap,
+/// the matching filter, the service response filter and the service info. The fields
+/// follow the control in that order.
+const BINDING_BITMAP_PRESENT: u8 = 0x40;
 const MATCHING_FILTER_PRESENT: u8 = 0x04;
 const SERVICE_RESPONSE_FILTER_PRESENT: u8 = 0x08;
 const SERVICE_INFO_PRESENT: u8 = 0x10;
+/// The binding bitmap is two bytes and has no length byte of its own.
+const BINDING_BITMAP_LEN: usize = 2;
 
 /// The advertising channels' access address, as it sits in a packet.
 const ACCESS_ADDRESS: [u8; 4] = [0xD6, 0xBE, 0x89, 0x8E];
@@ -444,16 +447,21 @@ fn attributes(mut rest: &[u8]) -> Vec<(u8, &[u8])> {
 
 /// A service descriptor's service info: the service id (6 bytes), the instance id, the
 /// requestor instance id, the service control, then the optional fields the control
-/// names in order — the matching filter and the service response filter, each a
-/// one-byte length and its bytes — and finally the service info's one-byte length and
-/// its bytes. Service info is present only when the control's `0x10` bit is set. A body
-/// too short, or one whose service id is not Open Drone ID's, answers nothing.
+/// names in order — the binding bitmap (two bytes, no length byte), the matching filter
+/// and the service response filter, each a one-byte length and its bytes — and finally
+/// the service info's one-byte length and its bytes. Service info is present only when
+/// the control's `0x10` bit is set. A body too short, or one whose service id is not
+/// Open Drone ID's, answers nothing.
 fn service_info(attribute: &[u8]) -> Option<&[u8]> {
     if attribute.get(..OSD_SERVICE_ID.len())? != OSD_SERVICE_ID {
         return None;
     }
     let control = *attribute.get(SERVICE_DESCRIPTOR_FIXED - 1)?;
     let mut at = SERVICE_DESCRIPTOR_FIXED;
+    if control & BINDING_BITMAP_PRESENT != 0 {
+        at = at.checked_add(BINDING_BITMAP_LEN)?;
+        attribute.get(..at)?;
+    }
     if control & MATCHING_FILTER_PRESENT != 0 {
         at = optional_field(attribute, at)?;
     }
@@ -918,17 +926,22 @@ mod tests {
     }
 
     /// A service descriptor's body: Open Drone ID's service id, the instance id, the
-    /// requestor instance id, the service control, then the matching filter, the service
-    /// response filter and the service info, each as a length and bytes, when its control
-    /// bit says it is present.
+    /// requestor instance id, the service control, then the binding bitmap, the matching
+    /// filter, the service response filter and the service info, each when its control
+    /// bit says it is present. The bitmap is its two bytes; the other fields are each a
+    /// length and bytes.
     fn service_descriptor_with(
         control: u8,
+        binding: &[u8],
         matching: &[u8],
         response: &[u8],
         info: &[u8],
     ) -> Vec<u8> {
         let mut body = OSD_SERVICE_ID.to_vec();
         body.extend_from_slice(&[0x00, 0x00, control]);
+        if control & 0x40 != 0 {
+            body.extend_from_slice(binding);
+        }
         if control & 0x04 != 0 {
             body.push(matching.len() as u8);
             body.extend_from_slice(matching);
@@ -948,7 +961,7 @@ mod tests {
     /// requestor instance id, the service control with the service info present, then the
     /// service info.
     fn service_descriptor(info: &[u8]) -> Vec<u8> {
-        service_descriptor_with(0x10, &[], &[], info)
+        service_descriptor_with(0x10, &[], &[], &[], info)
     }
 
     /// The attributes of an Open Drone ID NAN frame: `payload` in the service descriptor's
@@ -1162,16 +1175,52 @@ mod tests {
         let info = counted(&pack(&[basic_id(), location()]));
         // Matching filter present (0x04) and service info present (0x10): the filter is a
         // length and bytes before the service info.
-        let body = service_descriptor_with(0x14, &[0x02, 0x01, 0x42], &[], &info);
+        let body = service_descriptor_with(0x14, &[], &[0x02, 0x01, 0x42], &[], &info);
         let got = events(WIFI, &nan(&[attribute(SERVICE_DESCRIPTOR, &body)]));
         assert_eq!(got.len(), 2, "{got:?}");
         assert_eq!(got[0]["uas_id"], UAS_ID);
         assert_eq!(got[1]["message_type"], "location");
 
         // The service response filter (0x08) comes between them too.
-        let body = service_descriptor_with(0x1C, &[0x02, 0x01, 0x42], &[0x00], &info);
+        let body = service_descriptor_with(0x1C, &[], &[0x02, 0x01, 0x42], &[0x00], &info);
         let got = events(WIFI, &nan(&[attribute(SERVICE_DESCRIPTOR, &body)]));
         assert_eq!(got.len(), 2, "{got:?}");
+    }
+
+    #[test]
+    fn a_nan_service_descriptor_steps_over_its_binding_bitmap() {
+        let info = counted(&pack(&[basic_id(), location()]));
+        // Binding bitmap present (0x40) comes before every other optional field: two
+        // bytes, with no length byte of its own.
+        let binding = [0x01, 0x00];
+        for (control, matching, response) in [
+            (0x50, &[][..], &[][..]),
+            (0x54, &[0x02, 0x01, 0x42][..], &[][..]),
+            (0x5C, &[0x02, 0x01, 0x42][..], &[0x00][..]),
+        ] {
+            let body = service_descriptor_with(control, &binding, matching, response, &info);
+            let got = events(WIFI, &nan(&[attribute(SERVICE_DESCRIPTOR, &body)]));
+            assert_eq!(got.len(), 2, "{control:#04x}: {got:?}");
+            assert_eq!(got[0]["message_type"], "basic_id", "{control:#04x}");
+            assert_eq!(got[0]["uas_id"], UAS_ID, "{control:#04x}");
+            assert_eq!(got[1]["message_type"], "location", "{control:#04x}");
+        }
+
+        // The bitmap alone names no service info, so there is no pack.
+        let body = service_descriptor_with(0x40, &binding, &[], &[], &[]);
+        assert!(events(WIFI, &nan(&[attribute(SERVICE_DESCRIPTOR, &body)])).is_empty());
+    }
+
+    #[test]
+    fn a_nan_service_descriptor_with_a_truncated_binding_bitmap_gives_nothing() {
+        // Control 0x50 says two bitmap bytes follow, but the body ends inside them.
+        for bitmap in [&[][..], &[0x01][..]] {
+            let mut body = OSD_SERVICE_ID.to_vec();
+            body.extend_from_slice(&[0x00, 0x00, 0x50]);
+            body.extend_from_slice(bitmap);
+            let got = events(WIFI, &nan(&[attribute(SERVICE_DESCRIPTOR, &body)]));
+            assert!(got.is_empty(), "{bitmap:?}: {got:?}");
+        }
     }
 
     #[test]
