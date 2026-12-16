@@ -75,7 +75,7 @@ UAS_ID = "ZETA-UAS-0001"  # made up: no registration holds it
 OPERATOR_ID = "ZETA-OPERATOR-01"  # made up
 ID_TYPE_SERIAL = 1
 UA_TYPE_MULTIROTOR = 2
-OPERATOR_ID_TYPE = 1  # an operator ID, not a CAA registration number
+OPERATOR_ID_TYPE = 0  # the operator's own ID
 
 # The demo station, Brisbane Airport.
 LAT = -27.3842

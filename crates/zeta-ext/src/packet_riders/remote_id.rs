@@ -46,7 +46,8 @@
 //! # The messages read
 //!
 //! A Remote ID message is 25 bytes, whatever its type. The first byte is the message
-//! type in its high nibble and the protocol version in its low nibble:
+//! type in its high nibble and the protocol version in its low nibble, and every event
+//! carries that version as `protocol_version`:
 //!
 //! - `0x0` Basic ID: byte 1 is the UAS ID type (high nibble) and the UA type (low
 //!   nibble); bytes 2 to 21 are the 20-byte ASCII UAS ID, NUL padded.
@@ -65,10 +66,10 @@
 //!   are not read. The altitudes keep their half metre, as metres (see [`altitude`]).
 //! - `0x4` System: bytes 2 to 5 the operator's latitude and 6 to 9 the longitude, as
 //!   the Location message writes a position; bytes 10 to 11 the area count, byte 12
-//!   the area radius in metres, bytes 13 to 14 the area ceiling and 15 to 16 the
+//!   the area radius in 10 m steps, bytes 13 to 14 the area ceiling and 15 to 16 the
 //!   area floor, as the altitudes above are written.
-//! - `0x5` Operator ID: byte 1 is the operator ID type, bytes 2 to 21 the 20-byte
-//!   ASCII operator ID, NUL padded.
+//! - `0x5` Operator ID: byte 1 is the operator ID type (0 for the operator's own ID),
+//!   bytes 2 to 21 the 20-byte ASCII operator ID, NUL padded.
 //! - `0xF` Message pack: a header byte whose type nibble is `0xF`, then a one-byte
 //!   message size (25), a one-byte message count (1 to 9), then that many messages. A
 //!   pack whose size, count or length is not the spec's is refused whole.
@@ -456,6 +457,7 @@ fn message(m: &[u8], known: Option<&str>) -> Option<Value> {
     if kind != 0x0 {
         event["uas_id"] = known.map_or(Value::Null, Value::from);
     }
+    event["protocol_version"] = Value::from(m[0] & 0x0F);
     Some(event)
 }
 
@@ -520,13 +522,16 @@ fn location(m: &[u8]) -> Value {
 }
 
 /// System: where the operator is and the area the drone flies in.
+///
+/// The area's radius is a byte in 10 m steps; its ceiling and floor use the same half
+/// metre altitude encoding as a Location message's.
 fn system(m: &[u8]) -> Value {
     json!({
         "message_type": "system",
         "operator_lat": position(&m[2..6]),
         "operator_lon": position(&m[6..10]),
         "area_count": u16::from_le_bytes([m[10], m[11]]),
-        "area_radius_m": m[12],
+        "area_radius_m": u32::from(m[12]) * 10,
         "area_ceiling_m": altitude(&m[13..15]),
         "area_floor_m": altitude(&m[15..17]),
     })
@@ -720,11 +725,11 @@ mod tests {
         m
     }
 
-    /// An Operator ID message.
+    /// An Operator ID message: the operator's own ID, type 0.
     fn operator_id() -> Vec<u8> {
         let mut m = vec![0u8; 25];
         m[0] = header(0x5);
-        m[1] = 1; // operator ID, not a CAA registration number
+        m[1] = 0;
         m[2..2 + OPERATOR_ID.len()].copy_from_slice(OPERATOR_ID.as_bytes());
         m
     }
@@ -914,7 +919,7 @@ mod tests {
         assert_eq!(got[2]["message_type"], "system");
         assert!((got[2]["operator_lat"].as_f64().unwrap() - LAT).abs() < 1e-6);
         assert_eq!(got[2]["area_count"], json!(1));
-        assert_eq!(got[2]["area_radius_m"], json!(20));
+        assert_eq!(got[2]["area_radius_m"], json!(200));
         assert_eq!(got[2]["area_ceiling_m"], json!(120.0));
         assert_eq!(got[2]["area_floor_m"], json!(0.0));
     }
@@ -1352,6 +1357,50 @@ mod tests {
             1000,
         );
         assert_eq!(got[0]["uas_id"], UAS_ID);
+    }
+
+    #[test]
+    fn a_system_message_reads_its_area_in_ten_metre_steps() {
+        let mut m = system();
+        m[12] = 20; // 200 m, not 20 m
+        m[13..15].copy_from_slice(&altitude_wire(120.5));
+        m[15..17].copy_from_slice(&altitude_wire(-999.5));
+        let got = events(WIFI, &beacon(&element(&pack(&[m]))));
+        assert_eq!(got[0]["message_type"], "system");
+        assert_eq!(got[0]["area_count"], json!(1));
+        assert_eq!(got[0]["area_radius_m"], json!(200));
+        assert_eq!(got[0]["area_ceiling_m"], json!(120.5));
+        assert_eq!(got[0]["area_floor_m"], json!(-999.5));
+    }
+
+    #[test]
+    fn an_operator_id_message_reads_its_type_and_its_text() {
+        let got = events(WIFI, &beacon(&element(&pack(&[operator_id()]))));
+        assert_eq!(got[0]["message_type"], "operator_id");
+        assert_eq!(got[0]["operator_id"], OPERATOR_ID);
+        assert_eq!(got[0]["operator_id_type"], json!(0));
+    }
+
+    #[test]
+    fn every_message_carries_its_protocol_version() {
+        let got = events(
+            WIFI,
+            &beacon(&element(&pack(&[
+                basic_id(),
+                location(),
+                system(),
+                operator_id(),
+            ]))),
+        );
+        for event in &got {
+            assert_eq!(event["protocol_version"], json!(2), "{event}");
+        }
+        // The low nibble is the version, not part of the type.
+        let mut m = location();
+        m[0] = (0x1 << 4) | 1;
+        let got = events(WIFI, &beacon(&element(&pack(&[m]))));
+        assert_eq!(got[0]["message_type"], "location");
+        assert_eq!(got[0]["protocol_version"], json!(1));
     }
 
     #[test]
