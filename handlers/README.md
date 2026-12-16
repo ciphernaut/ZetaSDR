@@ -399,8 +399,8 @@ files, one case each, not a capture:
 
 ```json
 "test": {"kind": "pcap", "cases": [
-  {"path": "fixtures/wifi.pcap", "link_type": 127, "parent": "wifi_decode",
-   "expect": {"icao": "ABC123"}, "within_ms": 5000}
+  {"path": "fixtures/remote-id-wifi.pcap", "link_type": 127, "parent": "wifi_decode",
+   "expect": {"message_type": "basic_id", "uas_id": "ZETA-UAS-0001"}, "within_ms": 10000}
 ]}
 ```
 
@@ -421,11 +421,13 @@ files, one case each, not a capture:
 - The pacing keeps the node's 256-frame packet bus from overflowing. A rider that falls behind
   skips the frames it could not hold, so an unpaced file would lose its first packets.
 - The feed's length is known when the file is opened. A case whose packets take longer to replay
-  than its `within_ms`, or than the checker's 30 s cap on that wait, fails at once. It names the
-  packet count, the seconds and the limit.
+  than its `within_ms`, or than the checker's 30 s cap on that wait, fails at once:
+  `<file>: <packets> packets take <seconds> s to replay at 5 ms each, beyond within_ms <ms>`. Past
+  the cap the last part reads `beyond the 30000 ms cap (within_ms <ms>)`.
 - A case whose rider lagged compared nothing, because its first event is a later packet. It runs
-  once more in a fresh scratch node. If it lags again the case fails, naming the frames it
-  skipped, and the row does not read `ok`.
+  once more in a fresh scratch node. If it lags again the case fails as `<file>: the rider fell
+  behind and skipped <frames> packets: the check is not conclusive`, and the row does not read
+  `ok`.
 - Every case must pass for the row to read `ok`. A failure names the case's file.
 - `expect` and `within_ms` belong to each case. A pcap test on any other decoder kind is refused,
   and so is a `synth` or `fixture` test on a packets row.
