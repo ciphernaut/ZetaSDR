@@ -7,10 +7,13 @@
   `wifi_decode` or `ble_decode` job, whose handler must give packets (`onair-rx` runs both, so
   the row needs it too). A Wi-Fi beacon or probe response's vendor element, a NAN service
   discovery frame and a Bluetooth LE legacy advertisement each carry Basic ID, Location, System
-  or Operator ID messages. One event is one message; the rider remembers each transmitter's
-  Basic ID for a minute, so each drone is one subject. The row is checked on three `pcap`
-  fixtures (`zeta modes check remote_id_decode --strict`) and is unverified against a real
-  parent: `onair-rx` is not on the build host, so no real parent packet has gone through it.
+  or Operator ID messages. One event is one message, and the rider remembers each
+  transmitter's Basic ID for a minute, so a drone's messages share one subject. A session-ID
+  Basic ID seen before the serial-number one keys that first event by the session ID, and a
+  parent retune or recovery leaves Location messages without a `uas_id` until the next Basic ID.
+  The row is checked on three `pcap` fixtures (`zeta modes check remote_id_decode --strict`) and
+  is unverified against a real parent: `onair-rx` is not on the build host, so no real parent
+  packet has gone through it.
 - A row that rides a job's packets now proves it with `test: {"kind": "pcap", "cases": [...]}`:
   each case names a packet file, its link type, the parent mode and the event it expects. The
   checker runs a scratch parent whose handler is the node's own `zeta pcap-replay`, attaches

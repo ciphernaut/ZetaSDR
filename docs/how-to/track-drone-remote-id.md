@@ -61,12 +61,16 @@ message after its service data's UUID 0xFFFA and app code 0x0D.
 
 One drone is one subject. A Location, System or Operator ID message carries no UAS ID of its own.
 The rider remembers each transmitter's Basic ID for a minute, so every message from one drone
-names its `uas_id`. A message from a transmitter with no Basic ID yet has `uas_id` null.
+names its `uas_id`. A message from a transmitter with no Basic ID yet has `uas_id` null. A
+session-ID Basic ID that arrives before the serial-number one keys that first event by the
+session ID; later messages key on the serial. A parent retune or recovery restarts the rider's
+cache, so Location messages carry no `uas_id` until the next Basic ID.
 
 ## Check the result
 
 - The rider's record names the parent job in `input`, reads `running`, and holds no lease.
-- Each drone is one subject, keyed by `uas_id`, and a Location message puts it on the map.
+- Each drone is one subject, keyed by `uas_id`. A Location message with that key puts the drone
+  on the map; one after a retune waits for the next Basic ID.
 - A retune of the parent moves the rider with it, under the same id.
 - A stop of the parent stops the rider.
 
