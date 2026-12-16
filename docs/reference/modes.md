@@ -73,7 +73,7 @@ NOAA APT (weather pictures). Bandwidth: 60 kHz.
 |---|---|---|---|
 | `satdump` | an external program | `satdump` 1.2.2 or later | <https://github.com/SatDump/SatDump/releases> |
 
-NOAA-15, 18 and 19's APT, the weather satellites' analogue picture downlink, decoded by SatDump's `noaa_apt` pipeline. SatDump is a separate program the operator installs (GPL-3.0). The node feeds it IQ on stdin and never links or ships it. The row runs SatDump 1.2.x.
+NOAA-15, 18 and 19's APT, the weather satellites' analogue picture downlink, decoded by SatDump's `noaa_apt` pipeline. SatDump is a separate program the operator installs (GPL-3.0-or-later). The node feeds it IQ on stdin and never links or ships it. The row runs SatDump 1.2.x.
 
 One job produces the pass's pictures. Set `timeout_s` to the pass. SatDump reads for that long, ends by itself, and writes its products at the top of its output directory. The job stores `APT-A.png`, `APT-B.png`, `raw_sync.png`, `raw_unsync.png`, `product.cbor` and `dataset.json` when it exits.
 
@@ -280,7 +280,7 @@ Meteor-M LRPT (weather pictures). Bandwidth: 160 kHz.
 |---|---|---|---|
 | `satdump` | an external program | `satdump` 1.2.2 or later | <https://github.com/SatDump/SatDump/releases> |
 
-Meteor-M N2-3 and N2-4's LRPT downlink, decoded by SatDump's `meteor_m2-x_lrpt` pipeline. SatDump is a separate program the operator installs (GPL-3.0). The node feeds it IQ on stdin and never links or ships it. The row runs SatDump 1.2.x. Version 2.0 moved the live command line to `satdump legacy live`. TODO.md holds the version ceiling.
+Meteor-M N2-3 and N2-4's LRPT downlink, decoded by SatDump's `meteor_m2-x_lrpt` pipeline. SatDump is a separate program the operator installs (GPL-3.0-or-later). The node feeds it IQ on stdin and never links or ships it. The row runs SatDump 1.2.x. Version 2.0 moved the live command line to `satdump legacy live`. TODO.md holds the version ceiling.
 
 One job produces the pass's pictures. Set `timeout_s` to the pass. SatDump reads for that long, ends by itself, and writes its products. The job stores the channel pictures under `MSU-MR/`, `product.cbor` and `dataset.json` when it exits.
 

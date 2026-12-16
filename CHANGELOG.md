@@ -7,17 +7,24 @@
   `wifi_decode` or `ble_decode` job, whose handler must give packets (`onair-rx` runs both, so
   the row needs it too). A Wi-Fi beacon or probe response's vendor element, a NAN service
   discovery frame and a Bluetooth LE legacy advertisement each carry Basic ID, Location, System
-  or Operator ID messages. One event is one message; the rider remembers each transmitter's
-  Basic ID for a minute, so each drone is one subject. The row is checked on three `pcap`
-  fixtures (`zeta modes check remote_id_decode --strict`) and is unverified against a real
-  parent: `onair-rx` is not on the build host, so no real parent packet has gone through it.
+  or Operator ID messages. One event is one message. A Basic ID event carries the ID in its own
+  message, so a drone that alternates a session-ID and a serial-number Basic ID gives events
+  under both. A Location, System or Operator ID event takes the cached ID, a drone's serial
+  number once it has sent one. A map point needs a valid position, and a Location sent with no
+  ID after a parent retune or recovery is not added to its drone's track when the next Basic ID
+  arrives. The row is checked on three `pcap` fixtures (`zeta modes check remote_id_decode
+  --strict`) and is unverified against a real parent: `onair-rx` is not on the build host, so no
+  real parent packet has gone through it.
 - A row that rides a job's packets now proves it with `test: {"kind": "pcap", "cases": [...]}`:
   each case names a packet file, its link type, the parent mode and the event it expects. The
   checker runs a scratch parent whose handler is the node's own `zeta pcap-replay`, attaches
-  the rider with `job_attach` and compares its event. The replay is paced at 5 ms a packet, so
-  the 256-frame packet bus cannot overflow; a feed too long for the case's `within_ms` (or the
-  checker's 30 s cap) fails at once, naming the packet count and the limit; and a case whose
-  rider lagged runs again once, then fails naming the frames it skipped. A `pcap` test on
+  the rider with `job_attach` and compares its event. The replay is paced at 5 ms a packet, which
+  keeps a normal run inside the node's 256-frame packet bus; a rider stalled for about 1.3 s can
+  still lose frames. A case whose rider lagged is retried once: it passes if the retry keeps up
+  and matches, and fails naming the frames it skipped if it lags again. The lag is read only
+  once an event has arrived, so a lost packet that was the case's only event times it out with
+  no retry. A feed too long for the case's `within_ms` (or the
+  checker's 30 s cap) fails at once, naming the packet count and the limit. A `pcap` test on
   another decoder kind, or a `synth` or `fixture` test on a packets row, is refused.
 - A mode row may ride a job's packets: `rides.stream: packet` names the modes it attaches
   to, and its decoder is `{"kind": "packets", "parser": <name>}`, an in-process parser of
@@ -30,8 +37,8 @@
   `external.status`, and publishes an event when a named field changes value (the first value
   counts). A failed poll is noted once and never fails the job.
 - Two mode rows run [SatDump](https://github.com/SatDump/SatDump) 1.2.x, the operator's own
-  GPL-3.0 program, as a separate process on the job's IQ: `lrpt_decode` (Meteor-M LRPT, 72k and
-  80k pipelines, 137.9 and 137.1 MHz) and `apt_decode` (NOAA APT, 137.1, 137.62 and 137.9125
+  GPL-3.0-or-later program, as a separate process on the job's IQ: `lrpt_decode` (Meteor-M LRPT,
+  72k and 80k pipelines, 137.9 and 137.1 MHz) and `apt_decode` (NOAA APT, 137.1, 137.62 and 137.9125
   MHz). A job ends on its `timeout_s` option (10 to 3600 s, 900 by default), stores the pictures
   SatDump writes, and reports `lock`, BER and SNR from its status port. A launcher links the
   installed plugins without the hardware drivers, so SatDump opens none of the host's radios, and

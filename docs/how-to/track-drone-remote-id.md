@@ -16,6 +16,8 @@ ID give its position, its operator and its flight.
 
 - `onair-rx` 0.5.0 or later on the node's `PATH`. `zeta handlers list` shows OnAir `ready`.
 - A source that can tune to 2.4 GHz.
+- A running `zeta serve` (`zeta serve --listen 127.0.0.1:7979`): give each command `--node` with
+  `http://127.0.0.1:7979`, or set `ZETA_NODE`. Both need the same `ZETA_SECRET`.
 - `zeta modes show remote_id_decode`: `rides` lists `wifi_decode` and `ble_decode` in `with`.
 
 ## Steps
@@ -28,15 +30,15 @@ ID give its position, its operator and its flight.
 
    For Bluetooth LE, give one advertising channel, 2 MHz wide: 2402, 2426 or 2480 MHz.
 
-   On the CLI: `zeta job start --kind wifi_decode --source <source> --center-hz 2437000000 --bandwidth-hz 20000000 --needs packet`.
+   On the CLI: `zeta --node http://127.0.0.1:7979 job start --kind wifi_decode --source <source> --center-hz 2437000000 --bandwidth-hz 20000000 --needs packet`.
 
-2. Attach the rider to the parent's id from `job_list`.
+2. Attach the rider to the parent's id from `job_list` on the same node.
 
    ```json
    {"op":"job_attach","kind":"remote_id_decode","job":"<parent job id>","language":null,"stream":null}
    ```
 
-   On the CLI: `zeta job attach --kind remote_id_decode --job <id>`.
+   On the CLI: `zeta --node http://127.0.0.1:7979 job attach --kind remote_id_decode --job <id>`.
 
 3. Read the rider's events, or the Subjects tab's `drones` subject.
 
@@ -57,14 +59,20 @@ FA-0B-BC and type 0x0D. A NAN service discovery frame carries them in a service 
 Open Drone ID's service id, 88-69-19-9D-92-09. A Bluetooth LE legacy advertisement carries one
 message after its service data's UUID 0xFFFA and app code 0x0D.
 
-One drone is one subject. A Location, System or Operator ID message carries no UAS ID of its own.
-The rider remembers each transmitter's Basic ID for a minute, so every message from one drone
-names its `uas_id`. A message from a transmitter with no Basic ID yet has `uas_id` null.
+A Basic ID event carries the ID in its own message. A drone that alternates a session-ID and a
+serial-number Basic ID gives events under both. A Location, System or Operator ID event takes the
+cached ID, a drone's serial number once it has sent one. A transmitter with no Basic ID yet gives
+those events a null `uas_id`.
+
+A parent retune or recovery starts the cache again. A Location sent with no `uas_id` after a
+retune or recovery is not added to the drone's track when the next Basic ID arrives. A map point
+needs a valid position: a Location whose latitude and longitude are both zero has none.
 
 ## Check the result
 
 - The rider's record names the parent job in `input`, reads `running`, and holds no lease.
-- Each drone is one subject, keyed by `uas_id`, and a Location message puts it on the map.
+- A Basic ID event names the ID its message carries. A Location message with a valid position
+  and a `uas_id` puts that drone on the map.
 - A retune of the parent moves the rider with it, under the same id.
 - A stop of the parent stops the rider.
 
@@ -100,7 +108,7 @@ by a `pcap` case.
 | `job_attach` is refused as a duplicate | One rider of a mode row per parent | Use the running rider, or stop it first |
 | `job_start` of `remote_id_decode` is refused, naming `job_attach` | A row that rides packets cannot start on its own | Attach it to a parent |
 | The parent mode row is `unavailable` | `onair-rx` is missing, or older than 0.5.0 | Install it, then run `zeta modes reload` |
-| The parent gives packets and the rider gives no event | No Remote ID is on the air, or the parent's packets lack it | Open the parent's packet file in Wireshark, and look for the vendor element |
+| The parent gives packets and the rider gives no event | No Remote ID is on the air, or the parent's packets lack it | Open [the parent's packet file](capture-packets-for-wireshark.md) in Wireshark, and look for the Wi-Fi vendor element, the NAN service descriptor or the BLE service data |
 
 ## Related
 

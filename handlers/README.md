@@ -418,16 +418,18 @@ files, one case each, not a capture:
   replayer serves the file's packets as the handler's packet output. It holds them until the
   rider has attached and reads its stream, then writes one record every 5 ms. The checker
   attaches the row with `job_attach` and compares its event with `expect`.
-- The pacing keeps the node's 256-frame packet bus from overflowing. A rider that falls behind
-  skips the frames it could not hold, so an unpaced file would lose its first packets.
+- The pacing lowers the risk of overflow, but does not remove it. Packet loss is a risk once a
+  file holds more than the 256-frame buffer. A rider stalled for about 1.3 s can fall that far
+  behind, and it skips the frames the bus could not hold.
 - The feed's length is known when the file is opened. A case whose packets take longer to replay
   than its `within_ms`, or than the checker's 30 s cap on that wait, fails at once:
   `<file>: <packets> packets take <seconds> s to replay at 5 ms each, beyond within_ms <ms>`. Past
   the cap the last part reads `beyond the 30000 ms cap (within_ms <ms>)`.
 - A case whose rider lagged compared nothing, because its first event is a later packet. It runs
-  once more in a fresh scratch node. If it lags again the case fails as `<file>: the rider fell
-  behind and skipped <frames> packets: the check is not conclusive`, and the row does not read
-  `ok`.
+  once more in a fresh scratch node; it passes if that run keeps up and matches. If it lags again
+  the case fails as `<file>: the rider fell behind and skipped <frames> packets: the check is
+  not conclusive`, and the row does not read `ok`. The lag is read only after an event arrives.
+  A lost packet that was the case's only event then times the case out, with no retry.
 - Every case must pass for the row to read `ok`. A failure names the case's file.
 - `expect` and `within_ms` belong to each case. A pcap test on any other decoder kind is refused,
   and so is a `synth` or `fixture` test on a packets row.

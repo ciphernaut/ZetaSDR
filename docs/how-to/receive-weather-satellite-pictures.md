@@ -121,4 +121,4 @@ downlink is continuous, so a pass loses nothing to that.
 - [Replay a stored capture](replay-a-stored-capture.md): the replay form of a decode.
 - [Attach a radio](attach-a-radio.md): a source for the 137 MHz band.
 - [Secure a node](secure-a-node.md): SatDump's fetch of orbital elements.
-- [Licensing](../reference/licensing.md): SatDump's GPL-3.0 and how it stays separate.
+- [Licensing](../reference/licensing.md): SatDump's GPL-3.0-or-later and how it stays separate.

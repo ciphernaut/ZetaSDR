@@ -7637,17 +7637,17 @@ async fn a_watch_refuses_a_packet_rider_in_attach() {
     let dir = tempfile::tempdir().unwrap();
     let (node, _port, _answered) = choice_node(dir.path(), &cb_voice()).await;
     let asked = serde_json::json!({"modes": ["fm_demod"], "attach": ["remote_id_decode"]});
-    let answered = match start_watch_over(&node, asked).await {
-        Err(e) => e.to_string(),
+    let reason = match start_watch_over(&node, asked).await {
+        Err(NodeError::Graph(zeta_core::graph::GraphError::BadParams { reason, .. })) => reason,
+        Err(e) => panic!("refused with another error: {e}"),
         Ok(id) => panic!("started {id:?}"),
     };
-    // The whole sentence is asserted: an accepted watch is the bug, since the rider
-    // would never run.
-    assert!(
-        answered.contains("attach[0]: remote_id_decode is a packet rider"),
-        "{answered}"
+    // The whole reason is asserted: an accepted watch is the bug, since the rider would
+    // never run.
+    assert_eq!(
+        reason,
+        "attach[0]: remote_id_decode is a packet rider: attach it with job_attach to a running job, not in a watch"
     );
-    assert!(answered.contains("job_attach"), "{answered}");
     stop_all(&node).await;
 }
 
