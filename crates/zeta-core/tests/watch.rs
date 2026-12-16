@@ -7628,6 +7628,29 @@ async fn a_restart_lifts_a_hold_whose_choose_is_gone() {
     stop_all(&node).await;
 }
 
+/// A packet rider is attached with `job_attach` to a running job, never by a watch
+/// (plan 56 phase 56.6): `remote_id_decode` rides a job's packets, which a watch's
+/// `attach` can neither start nor find a demodulator for.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_watch_refuses_a_packet_rider_in_attach() {
+    let _one = SERIAL.lock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let (node, _port, _answered) = choice_node(dir.path(), &cb_voice()).await;
+    let asked = serde_json::json!({"modes": ["fm_demod"], "attach": ["remote_id_decode"]});
+    let answered = match start_watch_over(&node, asked).await {
+        Err(e) => e.to_string(),
+        Ok(id) => panic!("started {id:?}"),
+    };
+    // The whole sentence is asserted: an accepted watch is the bug, since the rider
+    // would never run.
+    assert!(
+        answered.contains("attach[0]: remote_id_decode is a packet rider"),
+        "{answered}"
+    );
+    assert!(answered.contains("job_attach"), "{answered}");
+    stop_all(&node).await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn check_modes_list_accepts_a_demodulator_row() {
     let _one = SERIAL.lock().await;
