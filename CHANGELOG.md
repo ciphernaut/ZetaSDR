@@ -17,10 +17,12 @@
 - A row that rides a job's packets now proves it with `test: {"kind": "pcap", "cases": [...]}`:
   each case names a packet file, its link type, the parent mode and the event it expects. The
   checker runs a scratch parent whose handler is the node's own `zeta pcap-replay`, attaches
-  the rider with `job_attach` and compares its event. The replay is paced at 5 ms a packet, so
-  the 256-frame packet bus cannot overflow; a feed too long for the case's `within_ms` (or the
-  checker's 30 s cap) fails at once, naming the packet count and the limit; and a case whose
-  rider lagged runs again once, then fails naming the frames it skipped. A `pcap` test on
+  the rider with `job_attach` and compares its event. The replay is paced at 5 ms a packet, which
+  keeps a normal run inside the node's 256-frame packet bus; a rider stalled for about 1.3 s can
+  still lose frames. A case whose rider lagged runs again once, and fails naming the frames it
+  skipped. The lag is read only once an event has arrived, so a lost packet that was the case's
+  only event times it out with no retry. A feed too long for the case's `within_ms` (or the
+  checker's 30 s cap) fails at once, naming the packet count and the limit. A `pcap` test on
   another decoder kind, or a `synth` or `fixture` test on a packets row, is refused.
 - A mode row may ride a job's packets: `rides.stream: packet` names the modes it attaches
   to, and its decoder is `{"kind": "packets", "parser": <name>}`, an in-process parser of
