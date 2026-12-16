@@ -22,6 +22,7 @@ use zeta_core::modes::{
 use zeta_core::ops::{JobKind, Op, OpResult};
 use zeta_core::stream::{Frame, Payload};
 use zeta_core::types::{Hz, JobId, SourceId, StreamKind, Timestamp};
+use zeta_ext::packet_riders::replay::PACE;
 
 use crate::node_setup;
 use crate::sources::{PluginSpec, SourceSpec};
@@ -666,7 +667,7 @@ impl From<&str> for CaseError {
     }
 }
 
-/// Check a packet rider's `pcap` cases: each file's format and link type at
+/// Check a packet rider's `pcap` cases: each file's format, link type and feed time at
 /// the check, a checked copy staged in the scratch directory, then a scratch node whose
 /// parent job runs a scratch handler (the node's `pcap-replay` over that copy), the row
 /// attached to it, and its event compared with the case's. The copy binds the header
@@ -684,7 +685,8 @@ async fn check_pcap(
 ) -> Outcome {
     let handlers = scratch.join("handlers");
     // Each case's file, in the case's own order: a missing file skips the row before any
-    // node opens, and a file that is not a packet file, or of another link type, fails it.
+    // node opens, and a file that is not a packet file, of another link type, or too long
+    // to replay in its wait, fails it.
     let mut prepared = Vec::new();
     let mut missing = Vec::new();
     for (i, case) in cases.iter().enumerate() {
@@ -709,6 +711,28 @@ async fn check_pcap(
                 file.display(),
                 capture.link_type,
                 case.link_type
+            ));
+        }
+        // The feed is paced, so its length is known when the file is opened: a case whose
+        // replay would outlast its wait (or the wait's cap) fails here, naming both,
+        // rather than timing out with no word on the file's size.
+        let gap_ms = PACE.as_millis() as u64;
+        let packets = capture.packets.len() as u64;
+        let replay_ms = packets * gap_ms;
+        let wait_ms = case.within_ms.min(TAIL_MAX_MS);
+        if replay_ms > wait_ms {
+            let beyond = if case.within_ms > TAIL_MAX_MS {
+                format!(
+                    "beyond the {TAIL_MAX_MS} ms cap (within_ms {})",
+                    case.within_ms
+                )
+            } else {
+                format!("beyond within_ms {}", case.within_ms)
+            };
+            return Outcome::Fail(format!(
+                "{}: {packets} packets take {} s to replay at {gap_ms} ms each, {beyond}",
+                file.display(),
+                replay_ms / 1000
             ));
         }
         // The bytes just checked are the bytes replayed: stage them in the scratch
@@ -2056,6 +2080,67 @@ mod tests {
         }
         match row_outcome_with(dir.path(), "pcap_ride", true).await {
             Outcome::Fail(why) => assert!(why.contains("gone.pcap"), "{why}"),
+            other => panic!("expected a failure, got {other:?}"),
+        }
+    }
+
+    /// A case whose file takes longer to replay than its `within_ms` fails when the file
+    /// is opened, naming the file, the packets, the pace and the wait, rather than timing
+    /// out after the wait with no word on why.
+    #[tokio::test]
+    async fn a_pcap_case_too_long_for_its_wait_fails_naming_both() {
+        let dir = tempfile::tempdir().unwrap();
+        pcap_parent(dir.path(), "pcap_parent_a");
+        let a = fixture(dir.path(), "long.pcap");
+        classic_pcap(&a, 147, &vec![vec![1]; 7001]);
+        pcap_rider(
+            dir.path(),
+            "pcap_ride",
+            &["pcap_parent_a"],
+            json!({"kind": "pcap", "cases": [
+                {"path": a.display().to_string(), "link_type": 147,
+                 "parent": "pcap_parent_a",
+                 "expect": {"link_type": 147}, "within_ms": 30000}
+            ]}),
+        );
+        match row_outcome(dir.path(), "pcap_ride").await {
+            Outcome::Fail(why) => {
+                assert!(why.starts_with(&format!("{}: ", a.display())), "{why}");
+                assert!(
+                    why.contains(
+                        "7001 packets take 35 s to replay at 5 ms each, beyond within_ms 30000"
+                    ),
+                    "{why}"
+                );
+            }
+            other => panic!("expected a failure, got {other:?}"),
+        }
+    }
+
+    /// The wait is capped at [`TAIL_MAX_MS`] even when a case names more: a file that
+    /// would need longer than the cap fails, naming the cap and the case's own wait.
+    #[tokio::test]
+    async fn a_pcap_case_beyond_the_wait_cap_fails_naming_the_cap() {
+        let dir = tempfile::tempdir().unwrap();
+        pcap_parent(dir.path(), "pcap_parent_a");
+        let a = fixture(dir.path(), "longer.pcap");
+        classic_pcap(&a, 147, &vec![vec![1]; 7001]);
+        pcap_rider(
+            dir.path(),
+            "pcap_ride",
+            &["pcap_parent_a"],
+            json!({"kind": "pcap", "cases": [
+                {"path": a.display().to_string(), "link_type": 147,
+                 "parent": "pcap_parent_a",
+                 "expect": {"link_type": 147}, "within_ms": 60000}
+            ]}),
+        );
+        match row_outcome(dir.path(), "pcap_ride").await {
+            Outcome::Fail(why) => assert!(
+                why.contains("7001 packets take 35 s to replay at 5 ms each")
+                    && why.contains("beyond the 30000 ms cap (within_ms 60000)"),
+                "{why}"
+            ),
             other => panic!("expected a failure, got {other:?}"),
         }
     }

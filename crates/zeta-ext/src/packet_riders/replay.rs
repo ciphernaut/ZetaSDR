@@ -29,7 +29,11 @@ const POLL: Duration = Duration::from_millis(5);
 /// overflows — far longer than any scheduling stall on the two-CPU host the tests run on,
 /// where the rider's own wait for its first event gives it every turn — so the first event
 /// is the file's first packet.
-const PACE: Duration = Duration::from_millis(5);
+///
+/// It is also how long a case's feed takes: `modes check` reads the packet count when it
+/// opens the file and refuses a case whose replay would outlast its `within_ms`
+/// (`zeta::modes_check`).
+pub const PACE: Duration = Duration::from_millis(5);
 
 /// The classic pcap link type field's snaplen, as a program's packet output reads it.
 const SNAPLEN: u32 = 262_144;
