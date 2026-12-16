@@ -17,12 +17,19 @@ const ZETA: &str = env!("CARGO_BIN_EXE_zeta");
 /// `zeta --state-dir <dir>/state --modes-dir <dir>/modes modes check <id>`, with this
 /// build's node named for the replayer and no developer shell's fixture directory.
 fn check(dir: &Path, id: &str) -> std::process::Output {
+    check_with(dir, id, &[])
+}
+
+/// [`check`] with `envs` set for the checker: the rider delay hook (`test-fake`) and the
+/// rider's row it is keyed to.
+fn check_with(dir: &Path, id: &str, envs: &[(&str, &str)]) -> std::process::Output {
     std::fs::create_dir_all(dir.join("modes")).unwrap();
     Command::new(ZETA)
         .env("ZETA_BIN", ZETA)
         .env_remove("ZETA_FIXTURES_DIR")
         .env_remove("ZETA_NODE")
         .env_remove("ZETA_SECRET")
+        .envs(envs.iter().copied())
         .env("XDG_CONFIG_HOME", common::no_xdg_config())
         .arg("--state-dir")
         .arg(dir.join("state"))
@@ -220,6 +227,89 @@ fn a_pcap_case_holds_its_packets_past_the_bus_capacity_until_the_rider_attaches(
         ]}),
     );
     let out = check(dir.path(), "pcap_ride");
+    let text = stdout(&out);
+    assert_eq!(out.status.code(), Some(0), "{text}");
+    assert!(text.lines().any(|l| l == "pcap_ride: ok"), "{text}");
+}
+
+/// A rider whose first read is delayed past the packet bus's 256 frames skips the file's
+/// first packets. Every run lags here, so the case fails with the skip count instead of
+/// comparing a later packet: the event it gives has a length no expectation names.
+#[test]
+fn a_lagging_rider_fails_naming_the_packets_it_skipped() {
+    let dir = tempfile::tempdir().unwrap();
+    pcap_parent(dir.path(), "pcap_parent_a");
+    let a = fixture(dir.path(), "lag.pcap");
+    let packets: Vec<Vec<u8>> = (0..300usize)
+        .map(|n| vec![0x55; if n == 0 { 1 } else { 2 + n % 200 }])
+        .collect();
+    classic_pcap(&a, 147, &packets);
+    pcap_rider(
+        dir.path(),
+        "pcap_ride",
+        &["pcap_parent_a"],
+        json!({"kind": "pcap", "cases": [
+            {"path": a.display().to_string(), "link_type": 147,
+             "parent": "pcap_parent_a",
+             "expect": {"link_type": 147, "length_bytes": 1}, "within_ms": 8000}
+        ]}),
+    );
+    let out = check_with(
+        dir.path(),
+        "pcap_ride",
+        &[
+            ("ZETA_TEST_RIDER_DELAY_ROW", "pcap_ride"),
+            ("ZETA_TEST_RIDER_DELAY_MS", "3500"),
+        ],
+    );
+    let text = stdout(&out);
+    assert_eq!(out.status.code(), Some(1), "{text}");
+    let line = text
+        .lines()
+        .find(|l| l.starts_with("pcap_ride: fail: "))
+        .unwrap_or_else(|| panic!("no failure line in {text}"));
+    let why = line.trim_start_matches("pcap_ride: fail: ");
+    assert!(why.starts_with(&format!("{}: ", a.display())), "{why}");
+    assert!(
+        why.contains("the rider fell behind and skipped")
+            && why.contains("packets: the check is not conclusive"),
+        "{why}"
+    );
+    // The later packet's event was never compared.
+    assert!(!why.contains("length_bytes: expected"), "{why}");
+}
+
+/// One run's delay is a stall of the check's own, not a property of the fixture: the case
+/// runs again from a fresh scratch node, where the rider keeps up, and passes on the file's
+/// first packet.
+#[test]
+fn a_lagging_rider_passes_on_a_retry_that_keeps_up() {
+    let dir = tempfile::tempdir().unwrap();
+    pcap_parent(dir.path(), "pcap_parent_a");
+    let a = fixture(dir.path(), "lag-once.pcap");
+    let packets: Vec<Vec<u8>> = (0..300usize)
+        .map(|n| vec![0x55; if n == 0 { 1 } else { 2 + n % 200 }])
+        .collect();
+    classic_pcap(&a, 147, &packets);
+    pcap_rider(
+        dir.path(),
+        "pcap_ride",
+        &["pcap_parent_a"],
+        json!({"kind": "pcap", "cases": [
+            {"path": a.display().to_string(), "link_type": 147,
+             "parent": "pcap_parent_a",
+             "expect": {"link_type": 147, "length_bytes": 1}, "within_ms": 8000}
+        ]}),
+    );
+    let out = check_with(
+        dir.path(),
+        "pcap_ride",
+        &[
+            ("ZETA_TEST_RIDER_DELAY_ROW", "pcap_ride"),
+            ("ZETA_TEST_RIDER_DELAY_MS", "3500"),
+            ("ZETA_TEST_RIDER_DELAY_RUNS", "1"),
+        ],
+    );
     let text = stdout(&out);
     assert_eq!(out.status.code(), Some(0), "{text}");
     assert!(text.lines().any(|l| l == "pcap_ride: ok"), "{text}");

@@ -8,6 +8,7 @@
 //! (`ops::packet_rider_graph`).
 
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use schemars::JsonSchema;
@@ -25,6 +26,47 @@ use zeta_core::types::{StreamId, StreamKind, Timestamp};
 #[cfg(feature = "test-fake")]
 mod echo;
 pub mod replay;
+
+/// Under `test-fake`, a pause before a rider's first read, so a test can make the rider
+/// fall behind its input on purpose. The checker runs in its own process, so the control
+/// is the environment: `ZETA_TEST_RIDER_DELAY_ROW` names the rider's row,
+/// `ZETA_TEST_RIDER_DELAY_MS` the pause, and `ZETA_TEST_RIDER_DELAY_RUNS` how many of
+/// that row's runs take it (all of them when unset).
+#[cfg(feature = "test-fake")]
+mod test_delay {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    use std::time::Duration;
+
+    fn runs() -> &'static Mutex<HashMap<String, u32>> {
+        static RUNS: OnceLock<Mutex<HashMap<String, u32>>> = OnceLock::new();
+        RUNS.get_or_init(|| Mutex::new(HashMap::new()))
+    }
+
+    /// The pause this run of `row` takes before its first read: `None` when the hook
+    /// does not name the row, or its runs are used up.
+    pub fn take(row: &str) -> Option<Duration> {
+        let want = std::env::var("ZETA_TEST_RIDER_DELAY_ROW").ok()?;
+        if want != row {
+            return None;
+        }
+        let ms: u64 = std::env::var("ZETA_TEST_RIDER_DELAY_MS")
+            .ok()?
+            .parse()
+            .ok()?;
+        let limit: u32 = match std::env::var("ZETA_TEST_RIDER_DELAY_RUNS") {
+            Ok(v) => v.parse().ok()?,
+            Err(_) => u32::MAX,
+        };
+        let mut seen = runs().lock().unwrap();
+        let count = seen.entry(want).or_default();
+        if *count >= limit {
+            return None;
+        }
+        *count += 1;
+        Some(Duration::from_millis(ms))
+    }
+}
 
 /// The stage kind, as a rider's graph names it (the node builds it, in `zeta-core`).
 pub const PACKET_RIDER_KIND: &str = zeta_core::ops::PACKET_RIDER_KIND;
@@ -69,6 +111,12 @@ pub struct PacketRiderParams {
 /// `Cancelled`. Without the job's row it fails at once (only a mode row's job rides
 /// packets), and so does a parser this build has not got. A packet frame that is not a
 /// packet (which the edge's kind forbids) is skipped.
+///
+/// A reader slower than its input loses the frames the bus could not hold: it goes on
+/// with the next one, so its events carry a gap. The frames lost are noted in the job's
+/// context as `packet_rider.lagged_frames` (the first lag at once, then at most once a
+/// second, and once more as it ends), so a check can tell that a later event is not the
+/// one a reader that kept up would have seen.
 pub struct PacketRiderStage {
     spec: StageSpec,
 }
@@ -137,15 +185,48 @@ impl Stage for PacketRiderStage {
         let Some(out) = outputs.into_iter().next() else {
             return Err(StageError::Failed("packet_rider needs one output".into()));
         };
+        #[cfg(feature = "test-fake")]
+        if let Some(delay) = test_delay::take(&row.id.0) {
+            tokio::time::sleep(delay).await;
+        }
+        // The frames lost to lags so far, the count last noted and when.
+        let mut lagged: u64 = 0;
+        let mut noted: u64 = 0;
+        let mut last_note: Option<Instant> = None;
+        let note = |ctx: &StageContext, lagged: u64| {
+            ctx.note(serde_json::json!({"packet_rider": {"lagged_frames": lagged}}));
+        };
         loop {
             let frame = tokio::select! {
-                _ = cancel.cancelled() => return Err(StageError::Cancelled),
+                _ = cancel.cancelled() => {
+                    if lagged > noted {
+                        note(&ctx, lagged);
+                    }
+                    return Err(StageError::Cancelled);
+                }
                 f = rx.recv() => match f {
                     Ok(f) => f,
                     // A slow reader loses the packets the bus could not hold, as any
-                    // stage reading another job's stream does.
-                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
-                    Err(broadcast::error::RecvError::Closed) => return Ok(()),
+                    // stage reading another job's stream does. The count is noted at once
+                    // for the first lag (so a check reading its event can see it), then at
+                    // most once a second.
+                    Err(broadcast::error::RecvError::Lagged(n)) => {
+                        lagged += n;
+                        let due = last_note
+                            .is_none_or(|t: Instant| t.elapsed() >= Duration::from_secs(1));
+                        if due {
+                            note(&ctx, lagged);
+                            noted = lagged;
+                            last_note = Some(Instant::now());
+                        }
+                        continue;
+                    }
+                    Err(broadcast::error::RecvError::Closed) => {
+                        if lagged > noted {
+                            note(&ctx, lagged);
+                        }
+                        return Ok(());
+                    }
                 },
             };
             let Payload::Packet { link_type, data } = &frame.payload else {

@@ -21,7 +21,7 @@ use zeta_core::modes::{
 };
 use zeta_core::ops::{JobKind, Op, OpResult};
 use zeta_core::stream::{Frame, Payload};
-use zeta_core::types::{Hz, SourceId, StreamKind, Timestamp};
+use zeta_core::types::{Hz, JobId, SourceId, StreamKind, Timestamp};
 
 use crate::node_setup;
 use crate::sources::{PluginSpec, SourceSpec};
@@ -39,6 +39,11 @@ const STREAM_WAIT: Duration = Duration::from_secs(2);
 /// Longest a pcap case waits for its rider to attach and read the parent's packet
 /// stream, before the replayer's packets are released.
 const READY_WAIT: Duration = Duration::from_secs(10);
+
+/// How many runs one pcap case gets. A case whose rider lagged compared nothing (its
+/// first event is a later packet than the file's first): it runs again in a fresh scratch
+/// node, so a stall of the check's own does not become a silent wrong comparison.
+const CASE_ATTEMPTS: u32 = 2;
 
 /// The longest a check waits for its event. The wait ends at the first matching event, so a
 /// row that passes costs no more than its decode takes; the cap only bounds a row that fails,
@@ -626,12 +631,50 @@ fn write_pcap_handler(
         .map_err(|e| format!("{}: {e}", handlers.display()))
 }
 
-/// Check a packet rider's `pcap` cases: each file's format and link type at the check, a
-/// checked copy staged in the scratch directory, then a scratch node whose parent job runs
-/// a scratch handler (the node's `pcap-replay` over that copy), the row attached to it, and
-/// its event compared with the case's. The copy binds the header check to the bytes the
-/// replayer sends, even if the fixture changes under it. Every case must pass; a missing
-/// file is `skipped` (a failure with `strict`), and a failure names the case's file.
+/// One prepared run of a pcap case: its staged bytes, the scratch handler that serves
+/// them, and the release file that starts them.
+struct PcapRun {
+    staged: PathBuf,
+    handler: String,
+    release: PathBuf,
+}
+
+/// A pcap case whose file and link type the check has read: the case, its file, and its
+/// runs (one per attempt).
+struct PcapPrepared {
+    case: PcapCase,
+    file: PathBuf,
+    runs: Vec<PcapRun>,
+}
+
+/// Why a pcap case ended: its rider lagged (so the event it produced is a later packet,
+/// not the one to compare), or any other failure.
+enum CaseError {
+    Lagged(u64),
+    Failed(String),
+}
+
+impl From<String> for CaseError {
+    fn from(why: String) -> Self {
+        CaseError::Failed(why)
+    }
+}
+
+impl From<&str> for CaseError {
+    fn from(why: &str) -> Self {
+        CaseError::Failed(why.into())
+    }
+}
+
+/// Check a packet rider's `pcap` cases: each file's format and link type at
+/// the check, a checked copy staged in the scratch directory, then a scratch node whose
+/// parent job runs a scratch handler (the node's `pcap-replay` over that copy), the row
+/// attached to it, and its event compared with the case's. The copy binds the header
+/// check to the bytes the replayer sends, even if the fixture changes under it. Every
+/// case must pass; a missing file is `skipped` (a failure with `strict`), and a failure
+/// names the case's file. A case whose rider lagged is run once more in a fresh scratch
+/// node; if it lags again the case fails, naming the frames it skipped, because no event
+/// it produced can be taken for the file's first.
 async fn check_pcap(
     m: &LoadedMode,
     cases: &[PcapCase],
@@ -669,14 +712,25 @@ async fn check_pcap(
             ));
         }
         // The bytes just checked are the bytes replayed: stage them in the scratch
-        // directory rather than hand the replayer the fixture's path.
-        let staged = scratch.join(format!("case-{i}.packets"));
-        if let Err(e) = std::fs::write(&staged, &bytes) {
-            return Outcome::Fail(format!("{}: {e}", staged.display()));
+        // directory rather than hand the replayer the fixture's path. Each attempt has
+        // its own copy, handler and release, so a retry starts fresh.
+        let mut runs = Vec::new();
+        for attempt in 0..CASE_ATTEMPTS {
+            let staged = scratch.join(format!("case-{i}-{attempt}.packets"));
+            if let Err(e) = std::fs::write(&staged, &bytes) {
+                return Outcome::Fail(format!("{}: {e}", staged.display()));
+            }
+            runs.push(PcapRun {
+                staged,
+                handler: format!("pcap-check-{i}-{attempt}"),
+                release: scratch.join(format!("release-{i}-{attempt}")),
+            });
         }
-        let handler = format!("pcap-check-{i}");
-        let release = scratch.join(format!("release-{i}"));
-        prepared.push((case, file, staged, handler, release));
+        prepared.push(PcapPrepared {
+            case: case.clone(),
+            file,
+            runs,
+        });
     }
     if !missing.is_empty() {
         return skipped(strict, missing.join("; "));
@@ -687,11 +741,18 @@ async fn check_pcap(
         Ok(p) => p,
         Err(why) => return skipped(strict, why),
     };
-    for (case, _file, staged, handler, release) in &prepared {
-        if let Err(why) =
-            write_pcap_handler(&handlers, handler, &case.parent, staged, release, &program)
-        {
-            return Outcome::Fail(why);
+    for p in &prepared {
+        for run in &p.runs {
+            if let Err(why) = write_pcap_handler(
+                &handlers,
+                &run.handler,
+                &p.case.parent,
+                &run.staged,
+                &run.release,
+                &program,
+            ) {
+                return Outcome::Fail(why);
+            }
         }
     }
     // The rows and this check's scratch handlers: nothing of it is the operator's own
@@ -701,13 +762,41 @@ async fn check_pcap(
     let modes: ModesHandle = std::sync::Arc::new(loaded).into();
     let registry = node_setup::registry(None, &modes, None);
     let mut failures = Vec::new();
-    for (i, (case, file, _staged, handler, release)) in prepared.iter().enumerate() {
-        if let Err(why) = run_pcap_case(
-            m, case, handler, release, i, scratch, &registry, ctx, &modes,
-        )
-        .await
-        {
-            failures.push(format!("{}: {why}", file.display()));
+    for (i, p) in prepared.iter().enumerate() {
+        let mut lagged = None;
+        let mut done = false;
+        for (attempt, run) in p.runs.iter().enumerate() {
+            match run_pcap_case(
+                m,
+                &p.case,
+                &run.handler,
+                &run.release,
+                i,
+                attempt,
+                scratch,
+                &registry,
+                ctx,
+                &modes,
+            )
+            .await
+            {
+                Ok(()) => {
+                    done = true;
+                    break;
+                }
+                Err(CaseError::Lagged(n)) => lagged = Some(n),
+                Err(CaseError::Failed(why)) => {
+                    failures.push(format!("{}: {why}", p.file.display()));
+                    done = true;
+                    break;
+                }
+            }
+        }
+        if !done && let Some(n) = lagged {
+            failures.push(format!(
+                "{}: the rider fell behind and skipped {n} packets: the check is not conclusive",
+                p.file.display()
+            ));
         }
     }
     match failures.is_empty() {
@@ -726,11 +815,12 @@ async fn run_pcap_case(
     handler: &str,
     release: &Path,
     i: usize,
+    attempt: usize,
     scratch: &Path,
     registry: &zeta_core::stage::StageRegistry,
     ctx: &Ctx,
     modes: &ModesHandle,
-) -> Result<(), String> {
+) -> Result<(), CaseError> {
     let parent = modes
         .get()
         .and_then(|modes| modes.get(&case.parent).map(|p| p.row.clone()))
@@ -753,7 +843,7 @@ async fn run_pcap_case(
         annotations: Vec::new(),
     };
     let iq = vec![Default::default(); samples];
-    let capture = write_cf32(scratch, &format!("capture-{i}"), &meta, &iq)
+    let capture = write_cf32(scratch, &format!("capture-{i}-{attempt}"), &meta, &iq)
         .map_err(|e| format!("{}: {e}", scratch.display()))?;
     let source = SourceSpec::File {
         id: SOURCE.into(),
@@ -761,7 +851,7 @@ async fn run_pcap_case(
         tune_range: None,
     };
     let opened = node_setup::open_with(
-        scratch.join(format!("state-{i}")),
+        scratch.join(format!("state-{i}-{attempt}")),
         registry.clone(),
         modes.clone(),
         ctx.modes_dir.clone(),
@@ -804,8 +894,8 @@ async fn run_pcap_case(
     };
     let parent_job = match node.apply(start).await {
         Ok(OpResult::Job(id)) => id,
-        Ok(other) => return Err(format!("job_start answered {other:?}")),
-        Err(e) => return Err(serde_json::to_string(&e).unwrap_or_default()),
+        Ok(other) => return Err(format!("job_start answered {other:?}").into()),
+        Err(e) => return Err(serde_json::to_string(&e).unwrap_or_default().into()),
     };
     let result = attach_and_read(&node, m, &parent_job, release, case).await;
     let _ = node.apply(Op::JobStop { job: parent_job }).await;
@@ -813,14 +903,15 @@ async fn run_pcap_case(
 }
 
 /// Attach the rider to `parent`, wait until it reads the parent's packet stream, release
-/// the replayer and compare its event with the case's `expect`.
+/// the replayer and compare its event with the case's `expect`. A rider that skipped
+/// frames is a lag, not a comparison: the event it gives is a later packet.
 async fn attach_and_read(
     node: &zeta_core::node::Node,
     m: &LoadedMode,
     parent: &zeta_core::types::JobId,
     release: &Path,
     case: &PcapCase,
-) -> Result<(), String> {
+) -> Result<(), CaseError> {
     let attach = Op::JobAttach {
         kind: JobKind::Mode(ModeId(m.row.id.0.clone())),
         job: parent.clone(),
@@ -832,13 +923,10 @@ async fn attach_and_read(
     };
     let rider = match node.apply(attach).await {
         Ok(OpResult::Job(id)) => id,
-        Ok(other) => return Err(format!("job_attach answered {other:?}")),
+        Ok(other) => return Err(format!("job_attach answered {other:?}").into()),
         Err(e) => {
             let why = failure(node, parent).unwrap_or_else(|| "parent is not running".into());
-            return Err(format!(
-                "{}; {why}",
-                serde_json::to_string(&e).unwrap_or_default()
-            ));
+            return Err(format!("{}; {why}", serde_json::to_string(&e).unwrap_or_default()).into());
         }
     };
     let deadline = tokio::time::Instant::now() + READY_WAIT;
@@ -860,13 +948,14 @@ async fn attach_and_read(
             break events;
         }
         if let Some(why) = failure(node, &rider).or_else(|| failure(node, parent)) {
-            return Err(why);
+            return Err(why.into());
         }
         if tokio::time::Instant::now() >= deadline {
             return Err(format!(
                 "the rider did not read the parent's packets within {} s",
                 READY_WAIT.as_secs()
-            ));
+            )
+            .into());
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
     };
@@ -876,11 +965,33 @@ async fn attach_and_read(
     };
     std::fs::write(release, b"").map_err(|e| format!("{}: {e}", release.display()))?;
     let event = wait_for_event(node, &rider, rx, &m.row.protocol, case.within_ms, None).await?;
+    // A lag is not a comparison: the rider skipped frames, so the event it produced is a
+    // later packet than the file's first. Say so instead of comparing it silently.
+    let lagged = lagged_frames(node, &rider);
+    if lagged > 0 {
+        return Err(CaseError::Lagged(lagged));
+    }
     match compare(&case.expect, &event) {
         Outcome::Ok => Ok(()),
-        Outcome::Fail(why) => Err(why),
-        Outcome::Skipped(why) => Err(why),
+        Outcome::Fail(why) => Err(CaseError::Failed(why)),
+        Outcome::Skipped(why) => Err(CaseError::Failed(why)),
     }
+}
+
+/// The frames `job`'s rider skipped so far: the two counts its graph notes in the job's
+/// context (`stream_in.lagged_frames`, frames lost before the rider's own stage, and
+/// `packet_rider.lagged_frames`, frames its parser could not take). 0 when it kept up.
+fn lagged_frames(node: &zeta_core::node::Node, job: &JobId) -> u64 {
+    let Some(ctx) = node.job_context(job) else {
+        return 0;
+    };
+    let count = |stage: &str| {
+        ctx.get(stage)
+            .and_then(|v| v.get("lagged_frames"))
+            .and_then(Value::as_u64)
+            .unwrap_or(0)
+    };
+    count("stream_in") + count("packet_rider")
 }
 
 /// The state of `job`, if the node lists it.
