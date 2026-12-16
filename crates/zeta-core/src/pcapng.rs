@@ -253,6 +253,15 @@ mod tests {
         assert_eq!(p[1].comment, None);
     }
 
+    /// An option laid out big-endian, as the section header's byte order says it is:
+    /// code, length, value, padded to four bytes.
+    fn put_option_be(out: &mut Vec<u8>, code: u16, value: &[u8]) {
+        out.extend_from_slice(&code.to_be_bytes());
+        out.extend_from_slice(&(value.len() as u16).to_be_bytes());
+        out.extend_from_slice(value);
+        out.resize(out.len() + pad4(value.len()) - value.len(), 0);
+    }
+
     /// One block laid out big-endian: type, total length, body, total length.
     fn be_block(out: &mut Vec<u8>, kind: u32, body: impl FnOnce(&mut Vec<u8>)) {
         let start = out.len();
@@ -265,9 +274,11 @@ mod tests {
     }
 
     /// A section header says `0x1A2B3C4D` in its own byte order; written big-endian at
-    /// byte 8 it is `1a 2b 3c 4d`, and every field after it reads big-endian too.
+    /// byte 8 it is `1a 2b 3c 4d`, and every field after it reads big-endian too,
+    /// options among them. The packet's `opt_comment` is non-zero, so a reader that
+    /// takes an option's code or length little-endian cannot find it.
     #[test]
-    fn a_big_endian_section_reads_its_interface_and_packet() {
+    fn a_big_endian_section_reads_its_interface_options_and_packet() {
         let mut f = Vec::new();
         be_block(&mut f, SHB, |o| {
             o.extend_from_slice(&0x1A2B_3C4Du32.to_be_bytes());
@@ -280,7 +291,7 @@ mod tests {
             o.extend_from_slice(&105u16.to_be_bytes());
             o.extend_from_slice(&0u16.to_be_bytes());
             o.extend_from_slice(&0u32.to_be_bytes());
-            put_option(o, 9, &[9]);
+            put_option_be(o, 9, &[9]);
             end_options(o);
         });
         be_block(&mut f, EPB, |o| {
@@ -291,6 +302,7 @@ mod tests {
             o.extend_from_slice(&3u32.to_be_bytes());
             o.extend_from_slice(&[7, 8, 9]);
             o.extend_from_slice(&[0]);
+            put_option_be(o, 1, b"big endian");
             end_options(o);
         });
         let (link, packets) = read(&f).unwrap();
@@ -298,7 +310,7 @@ mod tests {
         assert_eq!(packets.len(), 1);
         assert_eq!(packets[0].t_ns, 0x0000_0001_2345_6789);
         assert_eq!(packets[0].data, [7, 8, 9]);
-        assert_eq!(packets[0].comment, None);
+        assert_eq!(packets[0].comment.as_deref(), Some("big endian"));
     }
 
     #[test]
