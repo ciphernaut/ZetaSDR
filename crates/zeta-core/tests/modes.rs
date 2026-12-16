@@ -3313,13 +3313,28 @@ fn a_builtin_row_must_prove_nothing() {
     assert!(reason.starts_with("identify.proof"), "{reason}");
 }
 
+/// A program row may say it cannot be proved in a trial (`identify.proof: none`),
+/// as `apt_decode` does: nothing it produces during a dwell proves it. It is then
+/// no candidate of identify, classify or a watch's choice, and no quick test can
+/// claim to prove it.
 #[test]
-fn proof_none_is_for_a_builtin_row_only() {
-    let mut row = embedded_row("pocsag_decode");
-    row["id"] = "my_pager".into();
+fn a_program_row_may_prove_nothing_in_a_trial() {
+    let mut row = embedded_row("acars_decode");
+    row["id"] = "my_program".into();
     row["identify"]["proof"] = "none".into();
-    let reason = broken_reason("my_pager", row);
-    assert!(reason.starts_with("identify.proof"), "{reason}");
+    row["identify"]["quick"] = serde_json::Value::Null;
+    let reg = registry_with(&[("ap", row.clone())]);
+    let m = reg
+        .all()
+        .iter()
+        .find(|m| m.row.id.0 == "my_program")
+        .expect("my_program listed");
+    assert_ne!(m.state, ModeState::Broken, "{:?}", m.reason);
+
+    // A quick test on it would be a proof the row says it does not have.
+    row["identify"]["quick"] = "acars".into();
+    let reason = broken_reason("my_program", row);
+    assert!(reason.starts_with("identify.quick"), "{reason}");
 }
 
 #[test]
@@ -6528,6 +6543,26 @@ async fn ism_decode_keys_two_channels_of_one_model_as_two_subjects() {
     );
 }
 
+/// Plan 56, task 26 (a): two different models with one id are two subjects through
+/// the shipped `device` key, which joins the model and the id. A key of the id alone
+/// would fold two devices of different kinds into one.
+#[tokio::test]
+async fn ism_decode_keys_two_models_of_one_id_as_two_subjects() {
+    let devices = ism_devices(
+        "{\"model\":\"Acurite-Tower\",\"id\":42}\n\
+         {\"model\":\"Bresser-Thermo\",\"id\":42}",
+    )
+    .await;
+    assert_eq!(
+        devices,
+        vec![
+            "Acurite-Tower 42".to_string(),
+            "Bresser-Thermo 42".to_string()
+        ],
+        "{devices:?}"
+    );
+}
+
 /// Plan 56, task 26, review: rtl_433's Proove/Nexa/KlikAanKlikUit decoder gives the
 /// transmitter's fixed `id` and a per-command `channel`, so one multichannel remote's two
 /// presses differ only by channel. They are one device, one subject: the key is the model
@@ -6550,8 +6585,8 @@ async fn ism_decode_keys_two_channels_of_one_remote_as_one_subject() {
 /// status is read, what they store, and how their runs end. The values are the ones
 /// Step 1 measured: cf32 is the widest baseband type, 160 kHz holds both Meteor
 /// pipelines (the 72k needs 144 kHz), 60 kHz is above APT's 50 kHz floor, the LRPT
-/// run is asked to finish with SIGINT (SIGTERM crashes 1.2.2 while it finishes), and
-/// the 80k pipeline was seen to decode, so it ships as an option.
+/// run is asked to finish with SIGINT (1.2.2 crashed on SIGTERM when a run was stopped
+/// mid-run), and the 80k pipeline was seen to decode, so it ships as an option.
 #[test]
 fn the_satdump_rows_carry_their_args_and_their_blocks() {
     let rows = ModeRegistry::embedded();
@@ -6941,6 +6976,99 @@ fn a_satdump_launcher_refuses_a_set_that_cannot_load() {
         let err = String::from_utf8_lossy(&out.stderr);
         assert!(err.contains("loadable"), "{id}: {err}");
         assert!(out.stdout.is_empty(), "{id}: the program ran: {out:?}");
+    }
+}
+
+/// Run SatDump row `id`'s launcher as [`run_satdump_launcher`] does, in its own
+/// process group, and send `signal` to that group after `after_ms`: the finish ask
+/// arriving while the launcher stages its plugins. `slow` is put first on `PATH`.
+fn run_satdump_launcher_signalled(
+    id: &str,
+    root: &Path,
+    work: &Path,
+    op_home: &Path,
+    slow: &Path,
+    signal: &str,
+    after_ms: u64,
+) -> std::process::Output {
+    use std::os::unix::process::CommandExt;
+
+    let launcher = work.join("launch");
+    std::fs::write(&launcher, satdump_launcher(id)).unwrap();
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let mut cmd = std::process::Command::new("sh");
+    cmd.arg(&launcher)
+        .arg(root.join("bin/satdump"))
+        .current_dir(work)
+        .env("HOME", op_home)
+        .env(
+            "PATH",
+            format!("{}:{}", slow.display(), path.to_string_lossy()),
+        )
+        .process_group(0);
+    let child = cmd.spawn().unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(after_ms));
+    let group = format!("-{}", child.id());
+    let sent = std::process::Command::new("kill")
+        .args(["-s", signal, "--", &group])
+        .status()
+        .unwrap();
+    assert!(sent.success(), "{id}: kill {signal} to {group} failed");
+    child.wait_with_output().unwrap()
+}
+
+/// A finish signal that arrives while the launcher stages its plugins ends the run
+/// cleanly: the program is not started, so there is nothing to finish, and the
+/// launcher exits 0 rather than dying by the signal. A recording trap is used, not
+/// an ignored signal, which would stay ignored across `exec` and leave SatDump
+/// unable to see its own ask.
+#[test]
+fn a_finish_signal_during_the_launchers_staging_ends_it_cleanly() {
+    for (id, decoder, signal) in [
+        ("lrpt_decode", "libmeteor_support.so", "INT"),
+        ("apt_decode", "libanalog_support.so", "TERM"),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        stub_satdump(root.path(), &[decoder, "libnoaa_support.so"], &[]);
+        let work = tempfile::tempdir().unwrap();
+        std::fs::write(work.path().join("satdump_cfg.json"), COMPACT_MASTER).unwrap();
+        let op_home = tempfile::tempdir().unwrap();
+        // A readelf that takes its time, so staging is still running when the ask
+        // arrives; its `-Ws` answer names the `loader` symbol the launcher needs.
+        let slow = tempfile::tempdir().unwrap();
+        let readelf = slow.path().join("readelf");
+        std::fs::write(
+            &readelf,
+            "#!/bin/sh\nsleep 0.4\nif [ \"$1\" = \"-Ws\" ]; then\n  \
+             echo '     1: 0000000000000000     0 FUNC    GLOBAL DEFAULT    1 loader'\n\
+             fi\nexit 0\n",
+        )
+        .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&readelf, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let out = run_satdump_launcher_signalled(
+            id,
+            root.path(),
+            work.path(),
+            op_home.path(),
+            slow.path(),
+            signal,
+            200,
+        );
+        assert!(
+            out.status.success(),
+            "{id}: the launcher did not end cleanly on {signal}: {:?} {}",
+            out.status,
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(
+            out.stdout.is_empty(),
+            "{id}: SatDump ran although the ask came while staging: {}",
+            String::from_utf8_lossy(&out.stdout)
+        );
     }
 }
 

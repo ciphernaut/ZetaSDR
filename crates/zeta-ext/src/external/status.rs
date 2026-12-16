@@ -13,6 +13,8 @@
 //! exited), a timeout, a body cut short by a read error, a body that is not a JSON
 //! object, a body over the cap and a non-200 answer — is noted once per kind under
 //! `external.status.failed` and retried at the next interval; it never fails the job.
+//! The first good answer clears the note (`failed: null`, with `recovered_at`): a
+//! program slow to open its port is not a failed run once it answers.
 //! A response in which no mapped pointer resolves is noted once
 //! (`external.status.unmatched`) and polling goes on: a program may fail to bind its
 //! port and say nothing, or a later version may have renamed its modules, and the
@@ -154,13 +156,28 @@ impl StatusPoller {
                 continue;
             }
             let (fields, any_resolved) = self.map_fields(&value);
+            let at = now().0;
+            // The first good answer clears the failures the program's start left:
+            // SatDump's launcher stages its plugins for a second or more, and the
+            // program then loads its own before it opens its port, so the first
+            // polls are refused. A refused-then-good run is not a failed one; the
+            // recovery keeps its time. A run that never answers keeps its failure.
+            if !noted.is_empty() {
+                noted.clear();
+                let mut members = serde_json::Map::new();
+                members.insert("failed".into(), Value::Null);
+                members.insert("recovered_at".into(), Value::from(at));
+                self.notes.merge("status", members);
+            }
+            // The `unmatched` note below cannot fire for the shipped SatDump rows:
+            // every SatDump answer carries `/timeout_left`, which each row maps as
+            // `remaining_s`, so at least one declared pointer always resolves.
             if !any_resolved && !unmatched {
                 unmatched = true;
                 let mut members = serde_json::Map::new();
                 members.insert("unmatched".into(), Value::Bool(true));
                 self.notes.merge("status", members);
             }
-            let at = now().0;
             let changed = match &prior {
                 None => self.events.iter().any(|e| !fields[e].is_null()),
                 Some(p) => self.events.iter().any(|e| p.get(e) != fields.get(e)),

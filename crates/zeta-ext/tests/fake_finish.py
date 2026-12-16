@@ -14,8 +14,10 @@ never reads stdin, runs until it is signalled, and finishes then. Takes
 
 and a mode that picks what it does:
 
-  (none)     on SIGTERM or SIGINT sleeps `--finish-ms`, writes `a/done.png` and
-             exits 0
+  (none)     on SIGINT sleeps `--finish-ms`, writes `a/done.png` and exits 0; on
+             SIGTERM it crashes (SIGSEGV), as SatDump 1.2.2 was seen to when an
+             LRPT run was stopped mid-run, so a row whose ask is `term` cannot
+             complete its work
   ignore     both signals ignored: only a kill ends it
   child      the same, beside a child of its own (holding the output directory
              open) that writes `a/child.png` on the signal after `--child-ms`
@@ -63,7 +65,9 @@ def finish(_signum, _frame):
         else:
             h.write(b"c" * 64)
     sys.exit(0)
-signal.signal(signal.SIGTERM, finish)
+def crash(_signum, _frame):
+    os.kill(os.getpid(), signal.SIGSEGV)
+signal.signal(signal.SIGTERM, crash)
 signal.signal(signal.SIGINT, finish)
 print(json.dumps({"text": "pid", "n": os.getpid()}), flush=True)
 while True:
@@ -103,9 +107,18 @@ def main(argv):
             sys.exit(0)
         state["asked"] = True
 
+    def crash(_signum, _frame):
+        # The one measurement of SatDump 1.2.2 on SIGTERM: an LRPT run stopped
+        # mid-run segfaulted. At the input's end a real run through the shipped
+        # launcher with --finish_processing did not crash here. The row asks SIGINT,
+        # the measured path; this fake keeps the crash to hold the `term` case.
+        os.kill(os.getpid(), signal.SIGSEGV)
+
     for sig in (signal.SIGTERM, signal.SIGINT):
         if mode == "ignore":
             signal.signal(sig, signal.SIG_IGN)
+        elif sig == signal.SIGTERM:
+            signal.signal(sig, crash)
         else:
             signal.signal(sig, finish)
     if mode == "close0":

@@ -22,7 +22,9 @@ Beside the bodies, these say what the server does instead:
 
 `GET` is served only at `/api`, the path every row's `decoder.status` block
 polls: any other is answered 404. `--port-file` names a file the bound port is
-written to, where a test reads it.
+written to, where a test reads it. `--bind-after MS` waits that long before it
+binds, so the node's first polls are refused: a program slow to open its port,
+as SatDump is while it starts.
 
 The bodies are SatDump 1.2.2's own answers from the Task 27 trial, copied under
 `data/status/`. Standard library only; run under `python3 -I`.
@@ -53,13 +55,19 @@ PATH = "/api"
 
 
 def parse(argv):
-    bind, order, portfile = ("127.0.0.1", 0), [], None
+    bind, order, portfile, bind_after = ("127.0.0.1", 0), [], None, 0
     i = 0
     while i < len(argv):
         a = argv[i]
         if a == "--http_server":
             host, _, port = argv[i + 1].rpartition(":")
             bind = (host or "127.0.0.1", int(port))
+            i += 2
+            continue
+        if a == "--bind-after":
+            # A program slow to bind its port: the node's first polls are refused,
+            # and the failure they note must not outlive the first good answer.
+            bind_after = float(argv[i + 1]) / 1000.0
             i += 2
             continue
         if a == "--pcap-port":
@@ -81,7 +89,7 @@ def parse(argv):
             continue
         order.append(a)
         i += 1
-    return bind, order, portfile
+    return bind, order, portfile, bind_after
 
 
 class State:
@@ -97,9 +105,11 @@ class State:
             return self.order[i]
 
 
-def serve(bind, order, portfile):
+def serve(bind, order, portfile, bind_after=0):
     state = State(order)
     mode = order[-1] if order else "no-lock"
+    if bind_after:
+        time.sleep(bind_after)
 
     # The listening socket is bound before `http.server` is imported — the
     # import takes longer than the bind does, several times over — so a poll
@@ -206,7 +216,7 @@ def serve(bind, order, portfile):
 
 
 def main(argv):
-    bind, order, portfile = parse(argv)
+    bind, order, portfile, bind_after = parse(argv)
     if "nobind" in order:
         # Binds nothing: the node's poll meets a refused connection.
         threading.Event().wait()
@@ -215,7 +225,7 @@ def main(argv):
         # A program reads its input to the end, then finishes: the feed closing is its
         # exit, the status server going with it.
         threading.Thread(target=finish, daemon=True).start()
-    serve(bind, order, portfile)
+    serve(bind, order, portfile, bind_after)
     return 0
 
 

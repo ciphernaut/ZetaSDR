@@ -1037,6 +1037,7 @@ pub async fn run_row(
         fail: &fail,
         finish: block.finish.as_ref(),
         ends: block.ends,
+        bridge: block.input.via == InputVia::RtlTcp,
         closed: block.finish.as_ref().map(|_| closed_rx),
         killed: &killed,
         started: Instant::now(),
@@ -1140,6 +1141,12 @@ struct Ends<'a> {
     /// Whether the program ends its own run (its row's `decoder.ends`): its exit 0
     /// with its input still open is the run's normal end, not a failure.
     ends: bool,
+    /// Whether the input is the rtl_tcp bridge (`input.via: rtl_tcp`). The bridge
+    /// closes its socket at the input's end, which a real rtl_tcp client reads as
+    /// an error (rtl_433 prints "Connection reset by peer" and exits 3; rtlamr
+    /// exits 1). So for the bridge, an exit after that close is the run's normal
+    /// end, whatever its status. An exit while the input still flows is not.
+    bridge: bool,
     /// Fired when the input has closed behind a write still waiting on the program:
     /// the feed sends it once, from wherever it learns of the close, and the run's
     /// ask waits on it, not on the write's own end, for a finisher may never let a
@@ -1506,8 +1513,11 @@ async fn program_ended(
         // still open is the run's normal end, not a failure, and the job's
         // context says it ended and how long it ran. Only the clean exit is:
         // anything else the program did with its input open still fails the run
-        // below.
-        Ok(s) if (input_closed || e.ends) && s.success() => {
+        // below. For the rtl_tcp bridge, an exit after the bridge closed at the
+        // input's end is normal whatever its status: a real client reads that
+        // close as a reset (rtl_433 exits 3, rtlamr 1). An exit while the input
+        // still flows fails as it always has.
+        Ok(s) if (input_closed && e.bridge) || ((input_closed || e.ends) && s.success()) => {
             if !input_closed {
                 let ran_ms = u64::try_from(e.started.elapsed().as_millis()).unwrap_or(u64::MAX);
                 publisher.notes.ctx.note(serde_json::json!({

@@ -83,7 +83,8 @@ does:
   satdump-apt  the APT row's shape: `APT-A.png`, `product.cbor` and `dataset.json`,
              then its input to its end and exit 0
   satdump-apt-end  the same files, then exit 0 a second in without reading its input
-  satdump-stop  the LRPT row's files, then sleeps: a run stopped with files left
+  satdump-stop  the LRPT row's files, then sleeps; it takes the row's SIGINT and goes
+             on sleeping ten more seconds, so a stop's 2 s grace runs out and kills it
 
 A line is one JSON object on stdout, as a program row's parser takes. The modes that
 read their input use only its end, as the run's end.
@@ -92,6 +93,7 @@ read their input use only its end, as the run's end.
 import json
 import os
 import select
+import signal
 import struct
 import sys
 import time
@@ -468,6 +470,10 @@ def main(argv):
             time.sleep(1.0)
             return 0
         if mode == "satdump-stop":
+            # The row's finish ask reaches it, and its finishing is longer than a
+            # stop's grace: the stop kills it, and what it left is not stored.
+            signal.signal(signal.SIGINT, lambda *_: time.sleep(10))
+            signal.signal(signal.SIGTERM, lambda *_: time.sleep(10))
             time.sleep(60)
             return 0
         sys.stdin.buffer.read()

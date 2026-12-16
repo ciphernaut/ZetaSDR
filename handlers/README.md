@@ -94,9 +94,9 @@ Two rules read a handler's event as the row's own decoder would:
   A value the message marks unavailable publishes no position of its own. A `position` the
   line carries is dropped when the row's own map writes none.
 
-An entry's `args` take the placeholders of a program row's: `$port`, `$packet_port`, `$rate_hz`,
-`$center_hz`, `$center_khz`, `$fifo`. They also take `$bandwidth_hz`: the job's band width in Hz, a
-whole number. A retune to a new width relaunches the program with the new one.
+An entry's `args` take the placeholders of a program row's: `$port`, `$packet_port`, `$iq_port`,
+`$rate_hz`, `$center_hz`, `$center_khz`, `$fifo`. They also take `$bandwidth_hz`: the job's band
+width in Hz, a whole number. A retune to a new width relaunches the program with the new one.
 
 ### An entry's `options`
 
@@ -126,8 +126,8 @@ An entry's `input` is a program row's. Two of its fields need their own words:
 - `input.gain` scales the samples before the program's converter clips them at full scale, as
   a fixed `{"db": N}`. An AGC is `{"agc": {...}}`: it holds the input's level at
   `target_dbfs` in dBFS. `attack_ms` is its time constant when the gain must fall, `release_ms`
-  when it must rise. On silence (a level under -120 dBFS) the gain is frozen where it is, so
-  noise is not raised to the target. The job's context carries it as
+  when it must rise. On silence (a level under -120 dBFS) the gain is frozen where it is. The
+  job's context carries it as
   `external.gain`. Its members are the gain in force, the samples over full scale after it
   (`clipped`), and the input's own level (`level_dbfs`, `null` on silence).
 - `input.via: "rtl_tcp"` serves the band's IQ on a free loopback TCP port the way `rtl_tcp`
@@ -137,6 +137,9 @@ An entry's `input` is a program row's. Two of its fields need their own words:
   the band the lease gave the job and the rate it writes. The client's own requests are beside
   them, the rate and centre it asked for. [Secure a
   node](../docs/how-to/secure-a-node.md) says who can read the port.
+- When the input ends, the bridge closes its socket. A client that exits non-zero on that
+  close, as rtl_433 (3) and rtlamr (1) do, still ends the run normally, whatever its status. An
+  exit while the input still flows fails the run.
 
 ### An entry's `demodulators` and the job's `sideband`
 
@@ -165,8 +168,30 @@ a program row's own `decoder.demod`:
 - The program must install its handler for the signal as its first act. The input's end can
   arrive while the program is still starting. A signal that lands before the handler is
   installed ends the program at once.
+- A row's launcher file can hold the signal itself. The SatDump launcher records INT and TERM
+  while it stages its plugins, and ends cleanly if one arrived. After it resets the traps, and
+  before SatDump installs its own handler, a brief window remains.
 - The signal goes to the program's process group, so it reaches the program's children too.
 - A stop gives the program at most 2 s to finish, inside the node's stop bound.
+- At a node shutdown the node waits 3 s in all for a run to end. A program still finishing then
+  is killed with its stage, and its files are lost.
+
+### An entry's `ends`
+
+A program block's `ends: true` makes the program's exit 0, while its input is still open, the
+run's normal end. The run's output is drained, its last artefact sweep runs, the job's record
+becomes `stopped` with its context noting `ended: "the program finished"`, and its lease is
+released. A non-zero exit fails the job, unless the input had ended behind the rtl_tcp bridge
+(see `input` above). Without `ends`, an exit 0 with the input open fails the job, as before. A
+`stopped` record is not resumed at a restart, nor recovered after a source fault.
+
+A program that ends at the end of its input, or on its `finish` signal, needs no `ends`: that is
+the run's normal end already. `ends` is for a program whose own limit ends the run while its
+input is still open, such as a program's `--timeout`.
+
+A handler entry's block takes no `ends`: its program runs with `ends: false`, and an entry that
+names `ends` is refused at load. A handler's job ends on the operator's stop, not the program's
+own exit.
 
 ### An entry's `status`
 
@@ -183,8 +208,9 @@ a program row's own `decoder.demod`:
   changes value. The first value counts as a change.
 - Each request is bounded at 2 s to connect and 2 s for the whole answer. It follows no
   redirect, reads at most 64 KiB and waits for the previous request. A failed poll is noted once and
-  retried at the next interval; it never fails the job. A response in which no declared field
-  resolves is noted once (`external.status.unmatched`).
+  retried at the next interval; it never fails the job. The first good answer clears that note:
+  `failed` reads `null`, with `recovered_at`. A run that never answers keeps it. A response in
+  which no declared field resolves is noted once (`external.status.unmatched`).
 - A poll cannot tell a stale value from a steady one. SatDump's values stop moving while it
   writes its pictures; the context's `at` says when the last answer came.
 

@@ -22,6 +22,16 @@
   1.2.2 crashes without one). `modes check` plays an `ends` row's fixture once, so a program that
   finishes on its input's end can be checked. `docs/how-to/receive-weather-satellite-pictures.md`
   covers a pass and a replay.
+- A program block's input can carry a gain before its sample conversion: `input.gain` is a fixed
+  `{"db": N}` or an AGC (`target_dbfs`, `attack_ms`, `release_ms`) that holds each block's level
+  at the target. It applies to every input format, IQ and audio. The job's context carries
+  `external.gain` (`db`, `clipped`, `level_dbfs`), and a level the program reports is after it.
+- A program block whose input is IQ can be served its band on a loopback TCP port the way
+  `rtl_tcp` serves one: `input.via: "rtl_tcp"` writes the 12-byte greeting and then `cu8`
+  samples, and reaches the block's `args` as `$iq_port`. One client holds it; a client that does
+  not connect within 10 s fails the job. The job's context carries `external.rtl_tcp`: the band
+  the lease gave the job, the rate the bridge writes, and the client's own requests, with those
+  ignored.
 - A new mode row `ism_decode` decodes the ISM remotes and sensors of one whole band by running
   rtl_433 (`rtl-433`, GPL-2.0-or-later, installed by the operator) over the node's IQ, on-off
   keying or frequency shift, centred on 315, 433.92, 868.3 or 915 MHz. One event is one decoded

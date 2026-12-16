@@ -492,7 +492,7 @@ On a KiwiSDR, a sweep takes one more user slot while it runs (its waterfall sock
 
 #### Identify
 
-`identify` is the thorough answer to "what is this?". Start it like a decoder: `job_start` with `kind: identify` on the box's centre and band. It holds a rigid lease on that band, and measures it for 1000 ms (layer 1). It scores every mode row against the band. It tries each ready row that fits, one at a time in score order, as an ordinary child job on the same band. `job_list` shows the child, and `source_list.holders` shows both while it runs.
+`identify` is the thorough answer to "what is this?": start it like a decoder, `job_start` with `kind: identify` on the box's centre and band. It holds a rigid lease on that band, and measures it for 1000 ms (layer 1). It scores every mode row against the band. It tries each row that fits and that can be proved in a trial, one at a time. Each trial is an ordinary child job on the same band, in score order. `job_list` shows the child, and `source_list.holders` shows both while it runs.
 
 Each try lasts the row's `identify.dwell_ms`. That is 5000 ms for APRS, POCSAG and the sonde rows, and 10000 for RDS and ACARS. It is 15000 for ADS-B and VDL2, and 40000 for HFDL. Each row it considers publishes one `candidate` event on its event stream: `mode`, `score`, `outcome`, `evidence`, `summary` (`<mode>: <outcome>`) and `job`. `job` is the child's id, `null` when none ran. `outcome` is `proved`, `no_frame`, `skipped_band` (a row wider than the band) or `unavailable` (a row whose program is missing, or whose job would not start).
 
@@ -1358,6 +1358,14 @@ JSON: `{"op":"job_context","job":"<id>"}`
 
 CLI: `zeta job context --job <id>`
 
+A program row's job also carries its program's record under `external`:
+- `external.gain`: `db` (the gain in force), `clipped` (samples over full scale after it) and `level_dbfs` (`null` on silence). A level a row reports from its program is after this gain, never at the antenna.
+- `external.rtl_tcp`: `leased_hz`, `delivered_hz`, the client's `requested_hz` and `requested_center_hz`, and `ignored` for a request the bridge did not follow. The bridge serves one client on a loopback port (`$iq_port`). When the input ends the bridge closes its socket. A client that exits on that close still ends the run normally, whatever its status.
+- `external.status`: the mapped fields of the last poll and `at`, the time it answered. A failed poll is noted once and never fails the job. The first good answer clears the note (`failed: null`, with `recovered_at`); a run that never answers keeps it.
+- `external.artefacts`: `missing` and `last_missing` for files a line named but the store never took, and `left` when a sweep was cut short and files remain.
+
+A job that stops by itself reads `stopped`, with `ended: "the program finished"` in its context, when its block sets `ends: true`. Its lease is released, and it is neither resumed at a restart nor recovered after a source fault. Report that as the program's own end, not a fault. A non-zero exit is still `failed`, but for a client that exits after the rtl_tcp bridge closed.
+
 ### iq_read
 
 Save a selection into the burst store. It writes the whole ring bandwidth over the span as a SigMF pair. It also writes a `capture_list` record (`capture` in the answer), whose band is the selection's. So `capture_classify` and `capture_decode` read the selection from it. It expires under the burst policy (`--bursts-keep-mb`, `--bursts-keep-days`) unless pinned. The file is labelled with the ring's centre, and the selection band must lie inside the ring's band.
@@ -2001,6 +2009,8 @@ Layer 2 first sweeps the decoder modes (`modes_list`) as decode-to-identify; the
 
 The best 5 are considered in score order; ties go by `identify.priority` (highest first), then `family`, then `id`. A graph row with no quick attempt (`m17_decode`) is not considered at all, since only `identify` can try it. A row whose `identify.when_named` is true (`dvbs_ip_decode`) is passed over unless the caller names it. That holds for this sweep, for `identify`'s own choice of rows, and for a `watch` with default modes. A caller names it in a `watch`'s `modes`, a set or plan member, or the `candidates` a watch hands its identify run. A job started by hand is unchanged.
 
+A row that cannot be proved in a trial (`identify.proof: none`, as `apt_decode` says) is passed over always, and naming it changes nothing.
+
 `tried` lists those 5 as `{mode, score, outcome}`. `outcome` is one of these:
 
 | `outcome` | Meaning |
@@ -2529,11 +2539,13 @@ The built-in decoder rows with notes (`modes_show` has every row in full; an ope
 
   The APT row passes SatDump no `--finish_processing`. Version 1.2.2 adds APT composites for it and then crashes at exit (SIGSEGV) after writing them. Without it the products are whole at the exit.
 
-  NOAA-15, 18 and 19 were decommissioned in 2025. A live pass is unlikely; the row is proved by its fixture and by a recording. It is offered on the three centres only.
+  NOAA-15, 18 and 19 were decommissioned in 2025. A live pass is unlikely; the row is proved by its fixture and by a recording. Identify cannot prove it in a trial: its pictures come when the run ends, after any 30 s dwell. It is offered on the three centres only.
 
   `unsynced_lines` counts the lines the decoder could not phase. It makes no event. The status is polled every second. `remaining_s` is SatDump's countdown to its timeout. There is no lock field: the APT decoder reports none.
 
   The row starts SatDump through a launcher. The launcher links the installed plugins into the run's own directory, from their real paths. It stages only regular, non-empty shared objects that export SatDump's `loader` entry point. It leaves out the hardware SDR drivers, so SatDump opens none of the host's radios. A set with no loadable plugin, or without `libanalog_support`, stops the run.
+
+  IQ that arrives while the launcher stages (1 to 4 s) is dropped, and the job's context counts it.
 
   The launcher also gives SatDump a config home of the run's own. Its settings turn automatic product processing off and the log file off, and set `tle_update_interval` to `Never`. The operator's `settings.json` is not read, so it cannot turn any of them back on. The operator's TLE cache is copied in when there is one. Without one, every run fetches and discards the download.
 
@@ -2594,11 +2606,11 @@ The built-in decoder rows with notes (`modes_show` has every row in full; an ope
   Neither dumpvdl2 nor dumphfdl is in Debian or Ubuntu. The OpenWebRX+ apt repository packages dumpvdl2, dumphfdl and libacars2, and both build from source (libacars first).
 - `ism_decode`: ISM remotes and sensors on 315, 433.92, 868.3 and 915 MHz, decoded by rtl_433 (253 of its 290 protocols on by default). One job reads a whole band: start it on a centre with the row's 250 kHz. The decoder demodulates the envelope (OOK) or the discriminator (FSK) across its whole input band. A SAW fob's frequency drift inside the band changes nothing. With `-M level` each event carries its measured frequency, RSSI and SNR, so the drift is reported per press rather than fought.
 
-  Each event is one decoded row of one device: a remote press, a sensor reading, a meter's report. The subject is the device: the model and the id joined, or the model and the channel when the line carries no id. A multichannel remote stays one row as it moves channel. Two sensors of one model on different channels stay apart even when they carry no id. Every remote, doorbell and sensor keeps one row in the Subjects tab, whatever it says on its case.
+  Each event is one decoded row of one remote or sensor: a remote press, a sensor reading, a meter's report. The subject is that remote or sensor: the model and the id joined, or the model and the channel when the line carries no id. A multichannel remote stays one row as it moves channel. Two sensors of one model on different channels stay apart even when they carry no id. Every remote, doorbell and sensor keeps one row in the Subjects tab, whatever it says on its case. A decoder such as TPMS gives `id` as a hex string, so the field takes a string or an integer.
 
-  The row's input carries an AGC holding the level at -6 dBFS. A fob at the edge of the radio's reach is scaled up to where the demodulator sees it; the quantisation noise is not. With no gain a weak remote spans a few counts of cs16 and decodes nothing.
+  The row's input carries an AGC holding the level at -6 dBFS. A fob at the edge of the radio's reach is scaled up to where the demodulator sees it; the quantisation noise is not. `rssi` and `snr` are measured after this gain, so they describe the level the demodulator saw, not the antenna. On a real radio the AGC raises the noise between presses to about -6 dBFS. Its silence freeze engages only on an input of exact zeros. With no gain a weak remote spans a few counts of cs16 and decodes nothing.
 
-  Identify proves the row on any two events of its protocol in one trial, whatever devices they come from. A fixed-code remote's only proof is its own repetition; rtl_433's own sync and timing checks have passed twice.
+  Identify proves the row on any two events of its protocol in one trial, whatever remotes or sensors they come from. A fixed-code remote's only proof is its own repetition; rtl_433's own sync and timing checks have passed twice.
 - `lorawan_decode`: LoRaWAN, decoded by OnAir's receiver through the onair-rx handler. The row has no decoder of its own, so only a handler runs it. One job reads every channel of one regional plan that lies inside its band. Start it with a band of 2 MHz on the plan's channels; the handler takes 2 MHz of IQ. The handler exits at start when no regional plan has a channel inside the band. The plan used is the one with the most channels inside.
 
   Each event is a frame with a good CRC, or a downlink that OnAir reads as LoRaWAN. `devaddr` is eight lower-case hex digits on a data frame; a join request has none, and its EUIs are in `hex`. `hex` is the PHY payload as OnAir's bus spells it, upper-case byte pairs separated by spaces. `kind` is always `lorawan`, and `modulation` is `lora` or `fsk`. `sf` is the spreading factor, 0 for an FSK frame. `snr_db` is in the LoRa bandwidth, and `freq_hz` is the channel's centre.
@@ -2618,9 +2630,11 @@ The built-in decoder rows with notes (`modes_show` has every row in full; an ope
 
   The row starts SatDump through a launcher. The launcher links the installed plugins into the run's own directory, from their real paths. It stages only regular, non-empty shared objects that export SatDump's `loader` entry point. It leaves out the hardware SDR drivers, so SatDump opens none of the host's radios. A set with no loadable plugin, or without `libmeteor_support`, stops the run.
 
+  IQ that arrives while the launcher stages (1 to 4 s) is dropped, and the job's context counts it.
+
   The launcher also gives SatDump a config home of the run's own. Its settings turn automatic product processing off and the log file off, and set `tle_update_interval` to `Never`. The operator's `settings.json` is not read, so it cannot turn any of them back on. The operator's TLE cache is copied in when there is one. Without one, every run fetches and discards the download.
 
-  The false-colour composites need a TLE, and 1.2.2 crashes at exit without one. The channel pictures need no TLE. The pictures are written once, under their final names. SatDump reads its channel pictures back to make the composites. So the row takes its files only when the program has exited (`artefacts.when: exit`).
+  Automatic product processing is off, so no composites are made and no TLE is needed. SatDump writes its channel pictures and `product.cbor` in place as it finishes, some only at its exit. So the row takes its files only when the program has exited (`artefacts.when: exit`).
 
   A stopped Meteor job leaves no pictures. A stop gives SatDump 2 s, and a pass takes longer. `timeout_s` is the proper end; stop only to abandon a run.
 
@@ -3526,7 +3540,7 @@ Stop the packet file with `job_stop` on the packets job. The packet store keeps 
 
 A signal nobody has named goes up a ladder. Stop at the first rung that answers, and report what each rung found.
 
-1. Direct: layer 1 measures the band (`measure`, `classify`) and labels it. Layer 2 scores the catalogue, the seed signatures and every mode row. `classify` tries the quick rows. `identify` runs each fitting row for its dwell, in score order, and publishes a `candidate` event as it reaches each row. A proof (a CRC-clean decode) ends the ladder, and leaves the decoder running under `verdict.job`.
+1. Direct: layer 1 measures the band (`measure`, `classify`) and labels it. Layer 2 scores the catalogue, the seed signatures and every mode row. `classify` tries the quick rows. `identify` runs each fitting row a trial can prove for its dwell, in score order, and publishes a `candidate` event as it reaches each row. A proof (a CRC-clean decode) ends the ladder, and leaves the decoder running under `verdict.job`.
 2. The register, and the decoders it suggests. With the register attached, `knowledge_lookup`, `classify` and `identify` list the licensed assignments overlapping the band, nearest first. A row whose width fits the licensed channel scores 0.2 higher, so the decoder that fits is tried before one that does not. The allocations ride along in the result, whatever happens next. The answer's `reach` (`km`, `class`, `antenna`, `note`) says how far a site can plausibly be heard on the station's antenna. Skywave is not cut, while tropo and UHF are: give the reach when the register is empty, or the nearest site is out of reach.
 3. Features and the register, as an `unknown`. With no proof the answer is `unknown`, never a guess: `verdict.mode` is `null`, and the verdict carries the layer-1 features and `allocations`. The watch's `unknown` summary pairs the measurement with the register as `register says <EMISSION> (<bw> kHz <modulation> <info>) <licensee>, <site>, <d> km`. Report both together, as in `unknown at 412.5875 MHz: burst fsk, 12 kHz, 2400 Bd, 2 % duty every 5.0 s; the register says 12K0F1D (12 kHz FM data) Example Water Authority, Example Hill site, 12 km`. Say which numbers were measured over the bursts (a low `duty`). A match between the measurement and the register's emission is a coincidence of features, not a decode: say "consistent with", never "is".
 

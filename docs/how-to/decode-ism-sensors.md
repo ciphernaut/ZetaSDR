@@ -15,17 +15,18 @@ This page starts `ism_decode` on a radio: rtl_433 decoding one whole ISM band of
 
 One job reads one band, 250 kHz wide. rtl_433 demodulates across the whole band at once, both
 on-off keying and frequency shift. A fob's frequency drift inside the band changes nothing. Each
-event is one decoded row of one device, with the level measured (`freq`, `rssi`, `snr`).
+event is one decoded row of one remote or sensor, with its level measured (`freq`,
+`rssi`, `snr`).
 
 | Field | What it is |
 |---|---|
-| `device` | the subject: `model` and `id` joined into one name, or `model` and `channel` when the line has no id; one row per device in the Subjects tab |
-| `model`, `id` | the decoder's own names for the device |
+| `device` | the subject: `model` and `id` joined into one name, or `model` and `channel` when the line has no id; one row per remote or sensor in the Subjects tab |
+| `model`, `id` | the decoder's own names for the remote or sensor |
 | `channel`, `button`, `code` | the controls a remote carries |
 | `data`, `rows`, `mic` | the raw code, its rows, and the message integrity check where one exists |
-| `freq`, `rssi`, `snr` | the measurement of that event |
+| `freq`, `rssi`, `snr` | the measurement of that event, after the row's input gain |
 
-The event's `summary` reads the device and its button. Each event carries
+The event's `summary` reads the remote or sensor and its button. Each event carries
 `access: "restricted"`, so treat it as you would pager text.
 
 ## Where to centre the job
@@ -56,15 +57,14 @@ The event's `summary` reads the device and its button. Each event carries
 
    ```bash
    zeta job list
-   zeta stream tail --stream <stream>
+   zeta stream tail --stream <stream> --max-frames 20 --timeout-ms 5000
    ```
 
 ## Check the result
 
-- Each press of one remote is one event naming its device, such as
+- Each press of one remote is one event naming that remote, such as
   `Generic-Remote 21490` pressing button 3.
-- The same device keeps one row in the Subjects tab, whatever it transmits.
-- A device held at arm's length of the antenna reads a signal-to-noise ratio over 30 dB.
+- The same remote or sensor keeps one row in the Subjects tab, whatever it transmits.
 
 ## Check the mode row against its recording
 
@@ -81,14 +81,21 @@ this repository for it, so the check needs no `$ZETA_FIXTURES_DIR`.
 ## The input gain
 
 The row's `input.gain` is an AGC holding the level at -6 dBFS, with an attack of 200 ms and a
-release of 2 s. On silence the gain is frozen, so a press between quiet spells is met at the level
-the last one left. A remote at the edge of the radio's reach is scaled to where the demodulator
-sees it. Without the gain the same press spans a few counts of the converter and decodes nothing.
+release of 2 s. `rssi` and `snr` are measured after that gain, so they describe the level the
+demodulator saw, not the antenna. A remote at the edge of the radio's reach is scaled to where
+the demodulator sees it. Without the gain the same press spans a few counts of the converter and
+decodes nothing.
 
-The table was measured on the build host, with rtl_433 debian/25.12-1. One recording of the test
-remote was scaled by 20, 40 and 60 dB. Each copy was replayed through a copy of the row in a
-scratch `--modes-dir`, once as the row stands and once with `input.gain` removed. At full scale
-both read `ok`, the whole recording's 42 rows decoded.
+On a real radio the AGC raises the noise between presses to about -6 dBFS, so its silence freeze
+never engages. The freeze needs an input under -120 dBFS, which an exact-zero test recording
+gives. For about the first second of a press the gain is still settling, so `snr` reads low. Both
+effects change the levels, not the decode.
+
+The table was measured on the build host, with rtl_433 debian/25.12-1, on a noiseless input:
+`make-ism-test.py` writes exact zeros between presses. One recording of the test remote was
+scaled by 20, 40 and 60 dB. Each copy was replayed through a copy of the row in a scratch
+`--modes-dir`, once as the row stands and once with `input.gain` removed. At full scale both read
+`ok`, the whole recording's 42 rows decoded.
 
 | Recording level | Row as it stands | `input.gain` removed |
 |---|---|---|

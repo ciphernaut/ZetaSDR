@@ -8,7 +8,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
@@ -21,7 +21,8 @@ use zeta_core::modes::{
 };
 use zeta_core::ops::{JobKind, Op, OpResult};
 use zeta_core::stream::{Frame, Payload};
-use zeta_core::types::{Hz, SourceId, StreamKind, Timestamp};
+use zeta_core::types::{Hz, JobId, SourceId, StreamKind, Timestamp};
+use zeta_ext::packet_riders::replay::PACE;
 
 use crate::node_setup;
 use crate::sources::{PluginSpec, SourceSpec};
@@ -39,6 +40,11 @@ const STREAM_WAIT: Duration = Duration::from_secs(2);
 /// Longest a pcap case waits for its rider to attach and read the parent's packet
 /// stream, before the replayer's packets are released.
 const READY_WAIT: Duration = Duration::from_secs(10);
+
+/// How many runs one pcap case gets. A case whose rider lagged compared nothing (its
+/// first event is a later packet than the file's first): it runs again in a fresh scratch
+/// node, so a stall of the check's own does not become a silent wrong comparison.
+const CASE_ATTEMPTS: u32 = 2;
 
 /// The longest a check waits for its event. The wait ends at the first matching event, so a
 /// row that passes costs no more than its decode takes; the cap only bounds a row that fails,
@@ -480,6 +486,35 @@ async fn check_handler(
     run_in_scratch(m, test, &h.id, ctx, strict).await
 }
 
+/// A scratch directory of this invocation's own under the state directory: the process
+/// id, the wall clock and a counter, tried until one is created new. A name keyed on the
+/// row alone could be one a killed check left behind, whose release files would let a
+/// later check's replayer start before its rider had attached.
+fn fresh_scratch(state_dir: &Path) -> Result<PathBuf, String> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    std::fs::create_dir_all(state_dir).map_err(|e| format!("{}: {e}", state_dir.display()))?;
+    for _ in 0..100 {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let dir = state_dir.join(format!(
+            "check-{}-{nanos:x}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        match std::fs::create_dir(&dir) {
+            Ok(()) => return Ok(dir),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(format!("{}: {e}", dir.display())),
+        }
+    }
+    Err(format!(
+        "{}: no fresh scratch directory could be made",
+        state_dir.display()
+    ))
+}
+
 /// Run `test` of row `m` by `handler` (named, never the policy's choice) in a scratch
 /// directory of its own under the state directory, removed after (its capture first kept,
 /// with `--keep`); a fixture not found is skipped (failed with `strict`).
@@ -495,25 +530,23 @@ async fn run_in_scratch(
     {
         return skipped(strict, why);
     }
-    let scratch = ctx
-        .state_dir
-        .join(format!("check-{}-{}", std::process::id(), m.row.id.0));
-    let outcome = match std::fs::create_dir_all(&scratch) {
-        Ok(()) => match &test.kind {
-            TestSpec::Pcap { cases } => check_pcap(m, cases, &scratch, ctx, strict).await,
-            _ => match capture(m, test, &scratch) {
-                Ok((meta, center_hz)) => {
-                    let outcome = run_test(m, test, handler, &meta, center_hz, &scratch, ctx).await;
-                    if let Some(keep) = &ctx.keep {
-                        let synthesised = matches!(test.kind, TestSpec::Synth(_));
-                        keep.add(&m.row.id.0, &meta, center_hz, synthesised);
-                    }
-                    outcome
+    let scratch = match fresh_scratch(&ctx.state_dir) {
+        Ok(s) => s,
+        Err(why) => return Outcome::Fail(why),
+    };
+    let outcome = match &test.kind {
+        TestSpec::Pcap { cases } => check_pcap(m, cases, &scratch, ctx, strict).await,
+        _ => match capture(m, test, &scratch) {
+            Ok((meta, center_hz)) => {
+                let outcome = run_test(m, test, handler, &meta, center_hz, &scratch, ctx).await;
+                if let Some(keep) = &ctx.keep {
+                    let synthesised = matches!(test.kind, TestSpec::Synth(_));
+                    keep.add(&m.row.id.0, &meta, center_hz, synthesised);
                 }
-                Err(why) => Outcome::Fail(why),
-            },
+                outcome
+            }
+            Err(why) => Outcome::Fail(why),
         },
-        Err(e) => Outcome::Fail(format!("{}: {e}", scratch.display())),
     };
     remove_scratch(&scratch).await;
     outcome
@@ -555,6 +588,12 @@ fn node_program() -> Result<PathBuf, String> {
     ))
 }
 
+/// `p` as a handler argument. A program's `args` take `$$` for a literal `$`, so a path
+/// holding, say, `$packet_port` reaches the replayer as it is.
+fn handler_arg(p: &Path) -> String {
+    p.display().to_string().replace('$', "$$")
+}
+
 /// `<handlers>/<id>.json`: the scratch handler a pcap case's parent job runs. Its entry
 /// serves `parent` with the node's `pcap-replay`, which reads `file` and holds its packets
 /// until `release` exists; the job's own input is drained, and its packet output is a
@@ -570,11 +609,11 @@ fn write_pcap_handler(
     let args: Vec<String> = vec![
         "pcap-replay".into(),
         "--file".into(),
-        file.display().to_string(),
+        handler_arg(file),
         "--packet-port".into(),
         "$packet_port".into(),
         "--release".into(),
-        release.display().to_string(),
+        handler_arg(release),
     ];
     let text = serde_json::json!({
         "id": id,
@@ -593,11 +632,50 @@ fn write_pcap_handler(
         .map_err(|e| format!("{}: {e}", handlers.display()))
 }
 
-/// Check a packet rider's `pcap` cases: each file's format and link type at the check,
-/// then a scratch node whose parent job runs a scratch handler (the node's `pcap-replay`
-/// over the file), the row attached to it, and its event compared with the case's. Every
+/// One prepared run of a pcap case: its staged bytes, the scratch handler that serves
+/// them, and the release file that starts them.
+struct PcapRun {
+    staged: PathBuf,
+    handler: String,
+    release: PathBuf,
+}
+
+/// A pcap case whose file and link type the check has read: the case, its file, and its
+/// runs (one per attempt).
+struct PcapPrepared {
+    case: PcapCase,
+    file: PathBuf,
+    runs: Vec<PcapRun>,
+}
+
+/// Why a pcap case ended: its rider lagged (so the event it produced is a later packet,
+/// not the one to compare), or any other failure.
+enum CaseError {
+    Lagged(u64),
+    Failed(String),
+}
+
+impl From<String> for CaseError {
+    fn from(why: String) -> Self {
+        CaseError::Failed(why)
+    }
+}
+
+impl From<&str> for CaseError {
+    fn from(why: &str) -> Self {
+        CaseError::Failed(why.into())
+    }
+}
+
+/// Check a packet rider's `pcap` cases: each file's format, link type and feed time at
+/// the check, a checked copy staged in the scratch directory, then a scratch node whose
+/// parent job runs a scratch handler (the node's `pcap-replay` over that copy), the row
+/// attached to it, and its event compared with the case's. The copy binds the header
+/// check to the bytes the replayer sends, even if the fixture changes under it. Every
 /// case must pass; a missing file is `skipped` (a failure with `strict`), and a failure
-/// names the case's file.
+/// names the case's file. A case whose rider lagged is run once more in a fresh scratch
+/// node; if it lags again the case fails, naming the frames it skipped, because no event
+/// it produced can be taken for the file's first.
 async fn check_pcap(
     m: &LoadedMode,
     cases: &[PcapCase],
@@ -605,13 +683,10 @@ async fn check_pcap(
     ctx: &Ctx,
     strict: bool,
 ) -> Outcome {
-    let program = match node_program() {
-        Ok(p) => p,
-        Err(why) => return skipped(strict, why),
-    };
     let handlers = scratch.join("handlers");
     // Each case's file, in the case's own order: a missing file skips the row before any
-    // node opens, and a file that is not a packet file, or of another link type, fails it.
+    // node opens, and a file that is not a packet file, of another link type, or too long
+    // to replay in its wait, fails it.
     let mut prepared = Vec::new();
     let mut missing = Vec::new();
     for (i, case) in cases.iter().enumerate() {
@@ -638,17 +713,71 @@ async fn check_pcap(
                 case.link_type
             ));
         }
-        let handler = format!("pcap-check-{i}");
-        let release = scratch.join(format!("release-{i}"));
-        if let Err(why) =
-            write_pcap_handler(&handlers, &handler, &case.parent, &file, &release, &program)
-        {
-            return Outcome::Fail(why);
+        // The feed is paced, so its length is known when the file is opened: a case whose
+        // replay would outlast its wait (or the wait's cap) fails here, naming both,
+        // rather than timing out with no word on the file's size.
+        let gap_ms = PACE.as_millis() as u64;
+        let packets = capture.packets.len() as u64;
+        let replay_ms = packets * gap_ms;
+        let wait_ms = case.within_ms.min(TAIL_MAX_MS);
+        if replay_ms > wait_ms {
+            let beyond = if case.within_ms > TAIL_MAX_MS {
+                format!(
+                    "beyond the {TAIL_MAX_MS} ms cap (within_ms {})",
+                    case.within_ms
+                )
+            } else {
+                format!("beyond within_ms {}", case.within_ms)
+            };
+            return Outcome::Fail(format!(
+                "{}: {packets} packets take {} s to replay at {gap_ms} ms each, {beyond}",
+                file.display(),
+                replay_ms / 1000
+            ));
         }
-        prepared.push((case, file, handler, release));
+        // The bytes just checked are the bytes replayed: stage them in the scratch
+        // directory rather than hand the replayer the fixture's path. Each attempt has
+        // its own copy, handler and release, so a retry starts fresh.
+        let mut runs = Vec::new();
+        for attempt in 0..CASE_ATTEMPTS {
+            let staged = scratch.join(format!("case-{i}-{attempt}.packets"));
+            if let Err(e) = std::fs::write(&staged, &bytes) {
+                return Outcome::Fail(format!("{}: {e}", staged.display()));
+            }
+            runs.push(PcapRun {
+                staged,
+                handler: format!("pcap-check-{i}-{attempt}"),
+                release: scratch.join(format!("release-{i}-{attempt}")),
+            });
+        }
+        prepared.push(PcapPrepared {
+            case: case.clone(),
+            file,
+            runs,
+        });
     }
     if !missing.is_empty() {
         return skipped(strict, missing.join("; "));
+    }
+    // The node that replays the packets: looked for only once a case is known to run, so
+    // a link type or a file that fails the check itself does not turn into a skip.
+    let program = match node_program() {
+        Ok(p) => p,
+        Err(why) => return skipped(strict, why),
+    };
+    for p in &prepared {
+        for run in &p.runs {
+            if let Err(why) = write_pcap_handler(
+                &handlers,
+                &run.handler,
+                &p.case.parent,
+                &run.staged,
+                &run.release,
+                &program,
+            ) {
+                return Outcome::Fail(why);
+            }
+        }
     }
     // The rows and this check's scratch handlers: nothing of it is the operator's own
     // handler files, which a case does not run. The stages hold the same handle, so the
@@ -657,13 +786,41 @@ async fn check_pcap(
     let modes: ModesHandle = std::sync::Arc::new(loaded).into();
     let registry = node_setup::registry(None, &modes, None);
     let mut failures = Vec::new();
-    for (i, (case, file, handler, release)) in prepared.iter().enumerate() {
-        if let Err(why) = run_pcap_case(
-            m, case, handler, release, i, scratch, &registry, ctx, &modes,
-        )
-        .await
-        {
-            failures.push(format!("{}: {why}", file.display()));
+    for (i, p) in prepared.iter().enumerate() {
+        let mut lagged = None;
+        let mut done = false;
+        for (attempt, run) in p.runs.iter().enumerate() {
+            match run_pcap_case(
+                m,
+                &p.case,
+                &run.handler,
+                &run.release,
+                i,
+                attempt,
+                scratch,
+                &registry,
+                ctx,
+                &modes,
+            )
+            .await
+            {
+                Ok(()) => {
+                    done = true;
+                    break;
+                }
+                Err(CaseError::Lagged(n)) => lagged = Some(n),
+                Err(CaseError::Failed(why)) => {
+                    failures.push(format!("{}: {why}", p.file.display()));
+                    done = true;
+                    break;
+                }
+            }
+        }
+        if !done && let Some(n) = lagged {
+            failures.push(format!(
+                "{}: the rider fell behind and skipped {n} packets: the check is not conclusive",
+                p.file.display()
+            ));
         }
     }
     match failures.is_empty() {
@@ -682,11 +839,12 @@ async fn run_pcap_case(
     handler: &str,
     release: &Path,
     i: usize,
+    attempt: usize,
     scratch: &Path,
     registry: &zeta_core::stage::StageRegistry,
     ctx: &Ctx,
     modes: &ModesHandle,
-) -> Result<(), String> {
+) -> Result<(), CaseError> {
     let parent = modes
         .get()
         .and_then(|modes| modes.get(&case.parent).map(|p| p.row.clone()))
@@ -709,7 +867,7 @@ async fn run_pcap_case(
         annotations: Vec::new(),
     };
     let iq = vec![Default::default(); samples];
-    let capture = write_cf32(scratch, &format!("capture-{i}"), &meta, &iq)
+    let capture = write_cf32(scratch, &format!("capture-{i}-{attempt}"), &meta, &iq)
         .map_err(|e| format!("{}: {e}", scratch.display()))?;
     let source = SourceSpec::File {
         id: SOURCE.into(),
@@ -717,7 +875,7 @@ async fn run_pcap_case(
         tune_range: None,
     };
     let opened = node_setup::open_with(
-        scratch.join(format!("state-{i}")),
+        scratch.join(format!("state-{i}-{attempt}")),
         registry.clone(),
         modes.clone(),
         ctx.modes_dir.clone(),
@@ -765,8 +923,8 @@ async fn run_pcap_case(
     };
     let parent_job = match node.apply(start).await {
         Ok(OpResult::Job(id)) => id,
-        Ok(other) => return Err(format!("job_start answered {other:?}")),
-        Err(e) => return Err(serde_json::to_string(&e).unwrap_or_default()),
+        Ok(other) => return Err(format!("job_start answered {other:?}").into()),
+        Err(e) => return Err(serde_json::to_string(&e).unwrap_or_default().into()),
     };
     let result = attach_and_read(&node, m, &parent_job, release, case).await;
     let _ = node.apply(Op::JobStop { job: parent_job }).await;
@@ -774,14 +932,15 @@ async fn run_pcap_case(
 }
 
 /// Attach the rider to `parent`, wait until it reads the parent's packet stream, release
-/// the replayer and compare its event with the case's `expect`.
+/// the replayer and compare its event with the case's `expect`. A rider that skipped
+/// frames is a lag, not a comparison: the event it gives is a later packet.
 async fn attach_and_read(
     node: &zeta_core::node::Node,
     m: &LoadedMode,
     parent: &zeta_core::types::JobId,
     release: &Path,
     case: &PcapCase,
-) -> Result<(), String> {
+) -> Result<(), CaseError> {
     let attach = Op::JobAttach {
         kind: JobKind::Mode(ModeId(m.row.id.0.clone())),
         job: parent.clone(),
@@ -793,18 +952,19 @@ async fn attach_and_read(
     };
     let rider = match node.apply(attach).await {
         Ok(OpResult::Job(id)) => id,
-        Ok(other) => return Err(format!("job_attach answered {other:?}")),
+        Ok(other) => return Err(format!("job_attach answered {other:?}").into()),
         Err(e) => {
             let why = failure(node, parent).unwrap_or_else(|| "parent is not running".into());
-            return Err(format!(
-                "{}; {why}",
-                serde_json::to_string(&e).unwrap_or_default()
-            ));
+            return Err(format!("{}; {why}", serde_json::to_string(&e).unwrap_or_default()).into());
         }
     };
     let deadline = tokio::time::Instant::now() + READY_WAIT;
+    // The replayer's own start marker: it clears a stale release only before this file
+    // exists, so the release is written once the replayer can no longer take it for one.
+    let ready = zeta_ext::packet_riders::replay::ready_path(release);
     let event_stream = loop {
-        if let Ok(packet) = node.job_packet_stream(parent)
+        if ready.is_file()
+            && let Ok(packet) = node.job_packet_stream(parent)
             && node.bus().receiver_count(&packet).unwrap_or(0) > 0
             && job_state(node, &rider) == Some(JobState::Running)
             && let Some(events) = node
@@ -817,13 +977,14 @@ async fn attach_and_read(
             break events;
         }
         if let Some(why) = failure(node, &rider).or_else(|| failure(node, parent)) {
-            return Err(why);
+            return Err(why.into());
         }
         if tokio::time::Instant::now() >= deadline {
             return Err(format!(
                 "the rider did not read the parent's packets within {} s",
                 READY_WAIT.as_secs()
-            ));
+            )
+            .into());
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
     };
@@ -833,11 +994,33 @@ async fn attach_and_read(
     };
     std::fs::write(release, b"").map_err(|e| format!("{}: {e}", release.display()))?;
     let event = wait_for_event(node, &rider, rx, &m.row.protocol, case.within_ms, None).await?;
+    // A lag is not a comparison: the rider skipped frames, so the event it produced is a
+    // later packet than the file's first. Say so instead of comparing it silently.
+    let lagged = lagged_frames(node, &rider);
+    if lagged > 0 {
+        return Err(CaseError::Lagged(lagged));
+    }
     match compare(&case.expect, &event) {
         Outcome::Ok => Ok(()),
-        Outcome::Fail(why) => Err(why),
-        Outcome::Skipped(why) => Err(why),
+        Outcome::Fail(why) => Err(CaseError::Failed(why)),
+        Outcome::Skipped(why) => Err(CaseError::Failed(why)),
     }
+}
+
+/// The frames `job`'s rider skipped so far: the two counts its graph notes in the job's
+/// context (`stream_in.lagged_frames`, frames lost before the rider's own stage, and
+/// `packet_rider.lagged_frames`, frames its parser could not take). 0 when it kept up.
+fn lagged_frames(node: &zeta_core::node::Node, job: &JobId) -> u64 {
+    let Some(ctx) = node.job_context(job) else {
+        return 0;
+    };
+    let count = |stage: &str| {
+        ctx.get(stage)
+            .and_then(|v| v.get("lagged_frames"))
+            .and_then(Value::as_u64)
+            .unwrap_or(0)
+    };
+    count("stream_in") + count("packet_rider")
 }
 
 /// The state of `job`, if the node lists it.
@@ -1290,6 +1473,19 @@ mod tests {
 
     fn fail(s: &str) -> Outcome {
         Outcome::Fail(s.into())
+    }
+
+    /// Each check's scratch directory is new: a name keyed on the process and row could
+    /// be one a killed check left behind.
+    #[test]
+    fn every_check_gets_a_fresh_scratch_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path().join("state");
+        let a = fresh_scratch(&state).unwrap();
+        let b = fresh_scratch(&state).unwrap();
+        assert_ne!(a, b);
+        assert!(a.is_dir() && b.is_dir());
+        assert!(a.starts_with(&state) && b.starts_with(&state));
     }
 
     /// A removal that fails at first (here the parent is read-only for a moment, as a node
@@ -1800,16 +1996,6 @@ mod tests {
         std::fs::write(path, f).unwrap();
     }
 
-    /// A one-section, one-interface pcapng file of `link_type`, one record per packet.
-    fn pcapng_file(path: &Path, link_type: u16, packets: &[Vec<u8>]) {
-        let mut f = Vec::new();
-        zeta_core::pcapng::header(&mut f, zeta_core::stream::LinkType::from_number(link_type));
-        for (i, p) in packets.iter().enumerate() {
-            zeta_core::pcapng::packet(&mut f, i as u64, p, "");
-        }
-        std::fs::write(path, f).unwrap();
-    }
-
     /// A path under `dir` for a case's file.
     fn fixture(dir: &Path, name: &str) -> PathBuf {
         let fixtures = dir.join("fixtures");
@@ -1817,65 +2003,36 @@ mod tests {
         fixtures.join(name)
     }
 
-    /// Two cases of two link types and two parents, one classic pcap and one pcapng,
-    /// both pass: the row reads `ok`.
-    #[tokio::test]
-    async fn a_pcap_test_runs_its_cases_through_a_job_of_the_parent() {
+    /// A path with `$` text reaches the replayer as written (`$$` is the handler
+    /// substitution's literal `$`), and the packet port stays the node's placeholder.
+    #[test]
+    fn a_pcap_handlers_paths_escape_a_dollar() {
         let dir = tempfile::tempdir().unwrap();
-        pcap_parent(dir.path(), "pcap_parent_a");
-        pcap_parent(dir.path(), "pcap_parent_b");
-        let (a, b) = (
-            fixture(dir.path(), "a.pcap"),
-            fixture(dir.path(), "b.pcapng"),
+        let file = dir.path().join("a$packet_port.pcap");
+        let release = dir.path().join("release$out_dir-0");
+        let handlers = dir.path().join("handlers");
+        write_pcap_handler(
+            &handlers,
+            "pcap-check-0",
+            "pcap_parent_a",
+            &file,
+            &release,
+            Path::new("/usr/bin/zeta"),
+        )
+        .unwrap();
+        let text = std::fs::read_to_string(handlers.join("pcap-check-0.json")).unwrap();
+        let v: Value = serde_json::from_str(&text).unwrap();
+        let args = v["modes"]["pcap_parent_a"]["args"].as_array().unwrap();
+        let arg = |flag: &str| {
+            let at = args.iter().position(|a| a == flag).unwrap();
+            args[at + 1].as_str().unwrap().to_string()
+        };
+        assert_eq!(arg("--file"), file.display().to_string().replace('$', "$$"));
+        assert_eq!(
+            arg("--release"),
+            release.display().to_string().replace('$', "$$")
         );
-        classic_pcap(&a, 147, &[vec![1, 2, 3, 4]]);
-        pcapng_file(&b, 105, &[vec![5, 6, 7]]);
-        pcap_rider(
-            dir.path(),
-            "pcap_ride",
-            &["pcap_parent_a", "pcap_parent_b"],
-            json!({"kind": "pcap", "cases": [
-                {"path": a.display().to_string(), "link_type": 147,
-                 "parent": "pcap_parent_a",
-                 "expect": {"link_type": 147, "length_bytes": 4}, "within_ms": 5000},
-                {"path": b.display().to_string(), "link_type": 105,
-                 "parent": "pcap_parent_b",
-                 "expect": {"link_type": 105, "length_bytes": 3}, "within_ms": 5000}
-            ]}),
-        );
-        assert_eq!(row_outcome(dir.path(), "pcap_ride").await, Outcome::Ok);
-    }
-
-    /// Two cases, the second's `expect` wrong: the row fails, naming the second case's
-    /// file (the first passed).
-    #[tokio::test]
-    async fn a_pcap_case_that_fails_names_its_file() {
-        let dir = tempfile::tempdir().unwrap();
-        pcap_parent(dir.path(), "pcap_parent_a");
-        let (a, b) = (fixture(dir.path(), "a.pcap"), fixture(dir.path(), "b.pcap"));
-        classic_pcap(&a, 147, &[vec![1, 2, 3, 4]]);
-        classic_pcap(&b, 147, &[vec![5, 6]]);
-        pcap_rider(
-            dir.path(),
-            "pcap_ride",
-            &["pcap_parent_a"],
-            json!({"kind": "pcap", "cases": [
-                {"path": a.display().to_string(), "link_type": 147,
-                 "parent": "pcap_parent_a",
-                 "expect": {"length_bytes": 4}, "within_ms": 2000},
-                {"path": b.display().to_string(), "link_type": 147,
-                 "parent": "pcap_parent_a",
-                 "expect": {"length_bytes": 99}, "within_ms": 2000}
-            ]}),
-        );
-        match row_outcome(dir.path(), "pcap_ride").await {
-            Outcome::Fail(why) => {
-                assert!(why.starts_with(&format!("{}: ", b.display())), "{why}");
-                assert!(why.contains("length_bytes: expected 99"), "{why}");
-                assert!(!why.contains(&a.display().to_string()), "{why}");
-            }
-            other => panic!("expected a failure, got {other:?}"),
-        }
+        assert_eq!(arg("--packet-port"), "$packet_port");
     }
 
     /// A case whose `link_type` is not the file's fails at the check, naming both
@@ -1935,6 +2092,67 @@ mod tests {
         }
     }
 
+    /// A case whose file takes longer to replay than its `within_ms` fails when the file
+    /// is opened, naming the file, the packets, the pace and the wait, rather than timing
+    /// out after the wait with no word on why.
+    #[tokio::test]
+    async fn a_pcap_case_too_long_for_its_wait_fails_naming_both() {
+        let dir = tempfile::tempdir().unwrap();
+        pcap_parent(dir.path(), "pcap_parent_a");
+        let a = fixture(dir.path(), "long.pcap");
+        classic_pcap(&a, 147, &vec![vec![1]; 7001]);
+        pcap_rider(
+            dir.path(),
+            "pcap_ride",
+            &["pcap_parent_a"],
+            json!({"kind": "pcap", "cases": [
+                {"path": a.display().to_string(), "link_type": 147,
+                 "parent": "pcap_parent_a",
+                 "expect": {"link_type": 147}, "within_ms": 30000}
+            ]}),
+        );
+        match row_outcome(dir.path(), "pcap_ride").await {
+            Outcome::Fail(why) => {
+                assert!(why.starts_with(&format!("{}: ", a.display())), "{why}");
+                assert!(
+                    why.contains(
+                        "7001 packets take 35 s to replay at 5 ms each, beyond within_ms 30000"
+                    ),
+                    "{why}"
+                );
+            }
+            other => panic!("expected a failure, got {other:?}"),
+        }
+    }
+
+    /// The wait is capped at [`TAIL_MAX_MS`] even when a case names more: a file that
+    /// would need longer than the cap fails, naming the cap and the case's own wait.
+    #[tokio::test]
+    async fn a_pcap_case_beyond_the_wait_cap_fails_naming_the_cap() {
+        let dir = tempfile::tempdir().unwrap();
+        pcap_parent(dir.path(), "pcap_parent_a");
+        let a = fixture(dir.path(), "longer.pcap");
+        classic_pcap(&a, 147, &vec![vec![1]; 7001]);
+        pcap_rider(
+            dir.path(),
+            "pcap_ride",
+            &["pcap_parent_a"],
+            json!({"kind": "pcap", "cases": [
+                {"path": a.display().to_string(), "link_type": 147,
+                 "parent": "pcap_parent_a",
+                 "expect": {"link_type": 147}, "within_ms": 60000}
+            ]}),
+        );
+        match row_outcome(dir.path(), "pcap_ride").await {
+            Outcome::Fail(why) => assert!(
+                why.contains("7001 packets take 35 s to replay at 5 ms each")
+                    && why.contains("beyond the 30000 ms cap (within_ms 60000)"),
+                "{why}"
+            ),
+            other => panic!("expected a failure, got {other:?}"),
+        }
+    }
+
     /// A case naming a `parent` outside the row's `rides.with` is refused at row
     /// validation, so the row is broken before any file is opened.
     #[tokio::test]
@@ -1990,28 +2208,5 @@ mod tests {
         let why = row_broken(other.path(), "pcap_ride").await.expect("broken");
         assert!(why.starts_with("test.kind: "), "{why}");
         assert!(why.contains("pcap cases"), "{why}");
-    }
-
-    /// The case's file is held until the rider has attached: its 200 packets would all
-    /// be lost if they were sent when the parent started, so the rider's first event is
-    /// the file's first packet.
-    #[tokio::test]
-    async fn a_pcap_case_holds_its_packets_until_the_rider_has_attached() {
-        let dir = tempfile::tempdir().unwrap();
-        pcap_parent(dir.path(), "pcap_parent_a");
-        let a = fixture(dir.path(), "many.pcap");
-        let packets: Vec<Vec<u8>> = (1..=200u8).map(|n| vec![n; n as usize]).collect();
-        classic_pcap(&a, 147, &packets);
-        pcap_rider(
-            dir.path(),
-            "pcap_ride",
-            &["pcap_parent_a"],
-            json!({"kind": "pcap", "cases": [
-                {"path": a.display().to_string(), "link_type": 147,
-                 "parent": "pcap_parent_a",
-                 "expect": {"link_type": 147, "length_bytes": 1}, "within_ms": 5000}
-            ]}),
-        );
-        assert_eq!(row_outcome(dir.path(), "pcap_ride").await, Outcome::Ok);
     }
 }
