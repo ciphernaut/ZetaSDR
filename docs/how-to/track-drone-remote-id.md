@@ -106,7 +106,7 @@ by a `pcap` case.
 | `job_attach` is refused as a duplicate | One rider of a mode row per parent | Use the running rider, or stop it first |
 | `job_start` of `remote_id_decode` is refused, naming `job_attach` | A row that rides packets cannot start on its own | Attach it to a parent |
 | The parent mode row is `unavailable` | `onair-rx` is missing, or older than 0.5.0 | Install it, then run `zeta modes reload` |
-| The parent gives packets and the rider gives no event | No Remote ID is on the air, or the parent's packets lack it | Open the parent's packet file in Wireshark, and look for the vendor element |
+| The parent gives packets and the rider gives no event | No Remote ID is on the air, or the parent's packets lack it | Open [the parent's packet file](capture-packets-for-wireshark.md) in Wireshark, and look for the Wi-Fi vendor element, the NAN service descriptor or the BLE service data |
 
 ## Related
 
