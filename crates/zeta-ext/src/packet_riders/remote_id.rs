@@ -30,16 +30,18 @@
 //!     attribute's declared length.
 //!
 //!   Neither walk looks for the OUI across an element's or an attribute's boundary.
-//! - **Link type 251** (`LINKTYPE_BLUETOOTH_LE_LL_WITH_PHDR`): the 10-byte
-//!   pseudo-header (channel, signal, noise, access-address offenses, reference
-//!   access address, flags), the advertising access address `0x8E89BED6`, then the
-//!   LE PDU. A legacy advertising PDU's header is two bytes (its type in the low
-//!   nibble, its length in the second) and, for ADV_IND, ADV_NONCONN_IND,
-//!   ADV_SCAN_IND and ADV_SCAN_RSP, a 6-byte advertiser address and then the
-//!   advertising data. The data is a list of `length, type, value` structures; the
-//!   Remote ID is a Service Data 16-bit UUID structure (`0x16`) with UUID `0xFFFA`
-//!   (little endian on the wire) and app code `0x0D`. A whitened payload is not
-//!   read; OnAir's packets are dewhitened.
+//! - **Link type 251** (`LINKTYPE_BLUETOOTH_LE_LL`): the bare link layer, an access
+//!   address and then the LE PDU. **Link type 256**
+//!   (`LINKTYPE_BLUETOOTH_LE_LL_WITH_PHDR`) puts the 10-byte pseudo-header (channel,
+//!   signal, noise, access-address offenses, reference access address, flags) before
+//!   the same. The advertising access address is `0x8E89BED6`. A legacy advertising
+//!   PDU's header is two bytes (its type in the low nibble, its length in the second)
+//!   and, for ADV_IND, ADV_NONCONN_IND, ADV_SCAN_IND and ADV_SCAN_RSP, a 6-byte
+//!   advertiser address and then the advertising data, bounded by the declared length.
+//!   The data is a list of `length, type, value` structures; the Remote ID is a Service
+//!   Data 16-bit UUID structure (`0x16`) with UUID `0xFFFA` (little endian on the wire),
+//!   app code `0x0D`, a one-byte message counter and then exactly one 25-byte message.
+//!   A whitened payload is not read; OnAir's packets are dewhitened.
 //!
 //! # The messages read
 //!
@@ -85,8 +87,10 @@ pub const NAME: &str = "remote_id";
 
 /// The pcap link type of the Wi-Fi packets: a radiotap header, then 802.11.
 pub const LINK_TYPE_WIFI: u16 = 127;
-/// The pcap link type of the Bluetooth LE packets: a pseudo-header, then the PDU.
+/// The pcap link type of the Bluetooth LE packets: the bare link layer, then the PDU.
 pub const LINK_TYPE_BLE: u16 = 251;
+/// The pcap link type of the Bluetooth LE packets with a pseudo-header before them.
+pub const LINK_TYPE_BLE_WITH_PHDR: u16 = 256;
 
 /// The ASTM F3411 vendor element's OUI and the byte after it that names Remote ID.
 const ASTM_OUI: [u8; 3] = [0xFA, 0x0B, 0xBC];
@@ -137,7 +141,8 @@ impl PacketRider for RemoteId {
     fn push(&mut self, link_type: u16, bytes: &[u8], _t: Timestamp) -> Vec<Value> {
         match link_type {
             LINK_TYPE_WIFI => wifi(bytes),
-            LINK_TYPE_BLE => ble(bytes),
+            LINK_TYPE_BLE => ble(bytes, false),
+            LINK_TYPE_BLE_WITH_PHDR => ble(bytes, true),
             _ => Vec::new(),
         }
     }
@@ -425,9 +430,10 @@ fn vertical_speed(value: u8) -> Option<f64> {
     (value != 0).then(|| f64::from(value) * 0.5 - 62.5)
 }
 
-/// The messages of one Bluetooth LE packet: its advertising data's service data.
-fn ble(bytes: &[u8]) -> Vec<Value> {
-    let Some(data) = advertising_data(bytes) else {
+/// The messages of one Bluetooth LE packet: the advertising data's service data, which
+/// is one message after its counter.
+fn ble(bytes: &[u8], pseudo_header: bool) -> Vec<Value> {
+    let Some(data) = advertising_data(bytes, pseudo_header) else {
         return Vec::new();
     };
     let mut events = Vec::new();
@@ -442,28 +448,26 @@ fn ble(bytes: &[u8]) -> Vec<Value> {
         ) else {
             break;
         };
-        // Service Data, 16-bit UUID: the UUID 0xFFFA and the app code 0x0D, then the
-        // messages.
-        if ad.len() >= 4 && ad[0] == 0x16 && ad[1] == 0xFA && ad[2] == 0xFF && ad[3] == 0x0D {
-            events.extend(one_message(&ad[4..]).and_then(message));
+        // Service Data, 16-bit UUID: the UUID 0xFFFA and the app code 0x0D, then a
+        // one-byte message counter and one whole message.
+        if ad.len() >= 5 && ad[0] == 0x16 && ad[1] == 0xFA && ad[2] == 0xFF && ad[3] == 0x0D {
+            events.extend(one_message(&ad[5..]).and_then(message));
         }
         at = next;
     }
     events
 }
 
-/// The advertising data of a legacy advertising PDU: the pseudo-header, the access
-/// address, the PDU's two header bytes and its 6-byte advertiser address, then the
-/// data. A packet without the pseudo-header (the bare link-layer packet) is read too.
-fn advertising_data(bytes: &[u8]) -> Option<&[u8]> {
-    let pdu = if bytes.get(PSEUDO_HEADER..PSEUDO_HEADER + 4) == Some(&ACCESS_ADDRESS) {
-        bytes.get(PSEUDO_HEADER + 4..)?
-    } else if bytes.get(..4) == Some(&ACCESS_ADDRESS) {
-        bytes.get(4..)?
-    } else {
+/// The advertising data of a legacy advertising PDU: an access address, the PDU's two
+/// header bytes and its 6-byte advertiser address, then the data, bounded by the PDU's
+/// declared length. Link type 251 is the bare link layer; 256 puts a 10-byte
+/// pseudo-header before it.
+fn advertising_data(bytes: &[u8], pseudo_header: bool) -> Option<&[u8]> {
+    let at = if pseudo_header { PSEUDO_HEADER } else { 0 };
+    if bytes.get(at..at + 4) != Some(&ACCESS_ADDRESS[..]) {
         return None;
-    };
-    legacy_advertising_data(pdu)
+    }
+    legacy_advertising_data(bytes.get(at + 4..)?)
 }
 
 /// The data of a legacy advertising PDU: ADV_IND (0), ADV_NONCONN_IND (2),
@@ -648,30 +652,37 @@ mod tests {
         management(13, &body)
     }
 
-    /// The Service Data structure around `payload`: UUID 0xFFFA, app code 0x0D.
-    fn service_data(payload: &[u8]) -> Vec<u8> {
-        let mut ad = vec![0x16, 0xFA, 0xFF, 0x0D];
-        ad.extend_from_slice(payload);
+    /// The Service Data structure around one message: UUID 0xFFFA, app code 0x0D, the
+    /// message counter, then the message.
+    fn service_data(message: &[u8]) -> Vec<u8> {
+        let mut ad = vec![0x16, 0xFA, 0xFF, 0x0D, COUNTER];
+        ad.extend_from_slice(message);
         let mut out = vec![ad.len() as u8];
         out.extend_from_slice(&ad);
         out
     }
 
-    /// A Bluetooth LE legacy advertisement: the pseudo-header, the access address, an
-    /// ADV_IND PDU with a random advertiser address, then `data`.
-    fn advertisement(data: &[u8]) -> Vec<u8> {
-        let mut p = vec![37, 0xD8, 0xA6, 0x00]; // channel 37, signal, noise, offenses
-        p.extend_from_slice(&[0xD6, 0xBE, 0x89, 0x8E]); // reference access address
-        p.extend_from_slice(&[0x06, 0x00]); // dewhitened, advertising
+    /// A Bluetooth LE legacy advertisement: the access address, an ADV_IND PDU with a
+    /// random advertiser address, then `data` and the PDU's CRC. `pseudo_header` puts
+    /// link type 256's 10-byte pseudo-header before it, leaving 251's bare layout.
+    fn advertisement(data: &[u8], pseudo_header: bool) -> Vec<u8> {
+        let mut p = Vec::new();
+        if pseudo_header {
+            p.extend_from_slice(&[37, 0xD8, 0xA6, 0x00]); // channel, signal, noise, offenses
+            p.extend_from_slice(&[0xD6, 0xBE, 0x89, 0x8E]); // reference access address
+            p.extend_from_slice(&[0x06, 0x00]); // dewhitened, advertising
+        }
         p.extend_from_slice(&[0xD6, 0xBE, 0x89, 0x8E]); // access address
         p.extend_from_slice(&[0x40, 6 + data.len() as u8]); // ADV_IND, length
         p.extend_from_slice(&[0xD2, 0x5A, 0x1E, 0x00, 0x00, 0x01]); // the advertiser
         p.extend_from_slice(data);
+        p.extend_from_slice(&[0xAA, 0xBB, 0xCC]); // the PDU's CRC
         p
     }
 
     const WIFI: u16 = 127;
     const BLE: u16 = 251;
+    const BLE_WITH_PHDR: u16 = 256;
 
     fn events(link_type: u16, packet: &[u8]) -> Vec<Value> {
         RemoteId.push(link_type, packet, Timestamp(0))
@@ -815,13 +826,42 @@ mod tests {
 
     #[test]
     fn a_ble_advertisement_gives_the_basic_id_and_the_location() {
-        let got = events(BLE, &advertisement(&service_data(&basic_id())));
+        let got = events(BLE, &advertisement(&service_data(&basic_id()), false));
         assert_eq!(got.len(), 1, "{got:?}");
         assert_eq!(got[0]["uas_id"], UAS_ID);
-        let got = events(BLE, &advertisement(&service_data(&location())));
+        let got = events(BLE, &advertisement(&service_data(&location()), false));
         assert_eq!(got.len(), 1, "{got:?}");
         assert_eq!(got[0]["message_type"], "location");
         assert_eq!(got[0]["altitude_m"], json!(120));
+    }
+
+    #[test]
+    fn a_ble_service_data_holds_one_message_after_its_counter() {
+        // UUID 0xFFFA, app code 0x0D, the counter, then exactly one message.
+        let mut ad = vec![0x16, 0xFA, 0xFF, 0x0D];
+        ad.extend_from_slice(&location());
+        let mut without_counter = vec![ad.len() as u8];
+        without_counter.extend_from_slice(&ad);
+        assert!(events(BLE, &advertisement(&without_counter, false)).is_empty());
+
+        // A message pack is not the form an advertisement carries.
+        let mut packed = vec![0x16, 0xFA, 0xFF, 0x0D, COUNTER];
+        packed.extend_from_slice(&pack(&[basic_id()]));
+        let mut ad = vec![packed.len() as u8];
+        ad.extend_from_slice(&packed);
+        assert!(events(BLE, &advertisement(&ad, false)).is_empty());
+    }
+
+    #[test]
+    fn link_type_251_is_the_bare_link_layer_and_256_has_the_pseudo_header() {
+        let data = service_data(&location());
+        let bare = advertisement(&data, false);
+        let with_pseudo_header = advertisement(&data, true);
+        assert_eq!(events(BLE, &bare).len(), 1);
+        assert_eq!(events(BLE_WITH_PHDR, &with_pseudo_header).len(), 1);
+        // The same bytes under the other link type are not the layout it names.
+        assert!(events(BLE_WITH_PHDR, &bare).is_empty());
+        assert!(events(BLE, &with_pseudo_header).is_empty());
     }
 
     #[test]
@@ -841,9 +881,9 @@ mod tests {
         assert!(events(WIFI, &data_frame).is_empty());
         // A manufacturer specific advertisement is not the service data.
         let mut other = vec![0x07, 0xFF, 0x34, 0x12, 1, 2, 3, 4];
-        assert!(events(BLE, &advertisement(&other)).is_empty());
+        assert!(events(BLE, &advertisement(&other, false)).is_empty());
         other.clear();
-        assert!(events(BLE, &advertisement(&other)).is_empty());
+        assert!(events(BLE, &advertisement(&other, false)).is_empty());
     }
 
     #[test]
@@ -891,11 +931,20 @@ mod tests {
 
     #[test]
     fn a_truncated_ble_packet_gives_nothing_at_every_length() {
-        let packet = advertisement(&service_data(&location()));
-        for len in 0..packet.len() {
+        let packet = advertisement(&service_data(&location()), false);
+        // The AD structure ends before the CRC: cut anywhere in it, or in the PDU before
+        // it, and nothing is whole. A cut that keeps the AD data whole only loses CRC.
+        let end = 4 + 2 + 6 + service_data(&location()).len();
+        for len in 0..end {
             let got = events(BLE, &packet[..len]);
             assert!(got.is_empty(), "{len} of {} gave {got:?}", packet.len());
         }
-        assert_eq!(events(BLE, &packet).len(), 1);
+        for len in end..=packet.len() {
+            assert_eq!(events(BLE, &packet[..len]).len(), 1, "{len}");
+        }
+        let with_pseudo_header = advertisement(&service_data(&location()), true);
+        for len in 0..with_pseudo_header.len() {
+            let _ = events(BLE_WITH_PHDR, &with_pseudo_header[..len]);
+        }
     }
 }

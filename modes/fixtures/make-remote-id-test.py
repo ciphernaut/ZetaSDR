@@ -99,7 +99,7 @@ BROADCAST = bytes([0xFF] * 6)
 ACCESS_POINT = bytes([0x02, 0x5A, 0x1E, 0x00, 0x00, 0x01])  # a local address
 ADVERTISER = bytes([0xD2, 0x5A, 0x1E, 0x00, 0x00, 0x01])  # a local address
 ACCESS_ADDRESS = bytes([0xD6, 0xBE, 0x89, 0x8E])  # the advertising channels'
-BLE_CHANNEL = 37
+BLE_CRC = bytes([0x5A, 0x00, 0x00])  # a fixed CRC; the parser does not check it
 FIRST_TIMESTAMP = 1766000000  # a fixed second, for a reproducible file
 
 
@@ -223,20 +223,18 @@ def nan(counter, payload):
     return management_frame(ACTION_SUBTYPE, body)
 
 
-def service_data(payload):
-    """The Service Data structure around one message: UUID 0xFFFA, app code 0x0D."""
-    ad = bytes([0x16, 0xFA, 0xFF, 0x0D]) + payload
+def service_data(counter, message):
+    """The Service Data structure around one message: UUID 0xFFFA, app code 0x0D, the
+    message counter, then the message."""
+    ad = bytes([0x16, 0xFA, 0xFF, 0x0D, counter]) + message
     return bytes([len(ad)]) + ad
 
 
 def advertisement(data):
-    """A Bluetooth LE legacy advertisement: the pseudo-header, the access address,
-    an ADV_IND PDU and `data`."""
-    pseudo = bytes([BLE_CHANNEL, 0xD8, 0xA6, 0x00])  # signal -40, noise -90 dBm
-    pseudo += ACCESS_ADDRESS  # the reference access address
-    pseudo += struct.pack("<H", 0x0006)  # dewhitened, advertising channel
+    """A Bluetooth LE legacy advertisement, as link type 251 carries it: the bare link
+    layer — the access address, an ADV_IND PDU and its CRC."""
     pdu = bytes([ADV_IND | ADV_TXADD_RANDOM, 6 + len(data)]) + ADVERTISER + data
-    return pseudo + ACCESS_ADDRESS + pdu
+    return ACCESS_ADDRESS + pdu + BLE_CRC
 
 
 def write_pcap(path, link_type, packets):
@@ -264,10 +262,10 @@ def main():
         out_dir / "remote-id-ble.pcap",
         BLE_LINK_TYPE,
         [
-            advertisement(service_data(basic_id())),
-            advertisement(service_data(location())),
-            advertisement(service_data(system())),
-            advertisement(service_data(operator_id())),
+            advertisement(service_data(0, basic_id())),
+            advertisement(service_data(1, location())),
+            advertisement(service_data(2, system())),
+            advertisement(service_data(3, operator_id())),
         ],
     )
 
