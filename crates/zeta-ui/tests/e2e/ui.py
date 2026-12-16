@@ -12730,15 +12730,17 @@ def scenario_a_jobs_pane_shows_its_newest_picture(page, url, secret):
 
 
 def scenario_handler_named_on_job_row(page, url, secret):
-    # `aprs_decode` has two handlers on the suite's node: its own (`builtin`) and `alt`, a
-    # handler file running fake_lines with no packet output (ui.rs `fake_handlers`). A job of
-    # each on `aprs`: each row names the handler it runs, and only the built-in job's menu
-    # offers Capture packets, though the mode's `outputs` (the union) list `packet` for both.
+    # `aprs_decode` has two handlers the scenario runs on the suite's node: its own
+    # (`builtin`) and `alt`, a handler file running fake_lines with no packet output (ui.rs
+    # `fake_handlers`). The node also lists the embedded handler files, so the two are
+    # asserted present rather than the list's whole. A job of each on `aprs`: each row names
+    # the handler it runs, and only the built-in job's menu offers Capture packets, though the
+    # mode's `outputs` (the union) list `packet` for both.
     modes = http_json(url, secret, "/op", {"op": "modes_list", "family": None,
                                            "state": None})["value"]["modes"]
     aprs = next(m for m in modes if m["id"] == "aprs_decode")
     handlers = {h["id"]: h for h in aprs["handlers"]}
-    assert sorted(handlers) == ["alt", "builtin"], aprs["handlers"]
+    assert "alt" in handlers and "builtin" in handlers, aprs["handlers"]
     assert "packet" in aprs["outputs"], aprs["outputs"]
     assert "packet" not in handlers["alt"]["outputs"], handlers["alt"]
     select_source(page, url, secret, "aprs")
