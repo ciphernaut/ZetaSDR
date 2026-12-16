@@ -102,7 +102,15 @@ fn node_provenance(span: Span) -> Provenance {
 /// Ring history in seconds for a source at `rate_hz` within `budget_bytes`
 /// (`Complex<f32>`, 8 bytes per sample): `budget / (rate * 8)` clamped to
 /// `1..=max_seconds`.
+///
+/// A node whose `ring_seconds` is 0 retains no IQ at all and the answer is 0: a node
+/// whose jobs never read a capture back (a `modes check` pcap case's scratch node,
+/// whose replayer consumes no samples) keeps no ring, rather than the clamped minimum.
+/// Every other node's minimum stays one second.
 pub fn ring_seconds_for(budget_bytes: u64, rate_hz: u64, max_seconds: f64) -> f64 {
+    if max_seconds <= 0.0 {
+        return 0.0;
+    }
     let s = budget_bytes as f64 / (rate_hz.max(1) as f64 * 8.0);
     s.max(1.0).min(max_seconds)
 }
@@ -123,6 +131,7 @@ fn kept_note(mode: &str) -> String {
 pub struct NodeConfig {
     pub state_dir: PathBuf,
     /// Longest ring history in seconds; a fast source gets less, see [`ring_seconds_for`].
+    /// 0 keeps no IQ history: no ring is made (see [`Node::ring`]).
     pub ring_seconds: f64,
     /// Memory budget for one source's IQ ring (8 bytes per sample).
     pub ring_budget_bytes: u64,
@@ -5338,6 +5347,125 @@ impl Inner {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_zero_history_node_sizes_the_ring_to_nothing() {
+        // A pcap check's scratch node asks for no ring: a whole number of 0 seconds,
+        // not the one-second clamp every other node gets.
+        assert_eq!(ring_seconds_for(4 << 30, 320_000_000, 0.0), 0.0);
+        let kept = ring_seconds_for(4 << 30, 320_000_000, 10.0);
+        assert!(kept > 0.0 && kept <= 10.0, "{kept}");
+    }
+
+    /// A port that publishes the blocks the test hands it, as a source does.
+    struct Emitting {
+        id: SourceId,
+        caps: crate::types::Capabilities,
+        tx: tokio::sync::broadcast::Sender<crate::port::IqBlock>,
+    }
+
+    impl Emitting {
+        fn new(id: &str) -> Arc<Self> {
+            use crate::types::{Claim, SampleFormat};
+            Arc::new(Self {
+                id: SourceId(id.into()),
+                caps: crate::types::Capabilities {
+                    tune_min_hz: Claim::Asserted(Hz(0)),
+                    tune_max_hz: Claim::Asserted(Hz(6_000_000_000)),
+                    max_bandwidth_hz: Claim::Asserted(Hz(2_000_000)),
+                    formats: vec![SampleFormat::Cf32],
+                    channels: 1,
+                    rx: true,
+                    tx: false,
+                    remote: false,
+                    push: false,
+                    usable_fraction: Claim::Asserted(1.0),
+                    depths: vec![],
+                    sweep: None,
+                },
+                tx: tokio::sync::broadcast::channel(8).0,
+            })
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl Port for Emitting {
+        fn id(&self) -> &SourceId {
+            &self.id
+        }
+        fn capabilities(&self) -> &crate::types::Capabilities {
+            &self.caps
+        }
+        async fn tune(&self, t: Tuning) -> Result<Tuning, PortError> {
+            Ok(t)
+        }
+        fn current(&self) -> Option<Tuning> {
+            None
+        }
+        fn subscribe(&self) -> crate::port::IqReceiver {
+            self.tx.subscribe()
+        }
+    }
+
+    /// A node on `dir` with `seconds` of ring history and one [`Emitting`] port.
+    async fn node_on(dir: &Path, seconds: f64, port: Arc<Emitting>) -> Node {
+        let cfg = NodeConfig {
+            source_positions: Default::default(),
+            burst_policy: Default::default(),
+            bursts_dir: None,
+            state_dir: dir.join("state"),
+            ring_seconds: seconds,
+            ring_budget_bytes: u64::MAX,
+            scan_dwell_ms: 20,
+            backends: vec![crate::stage::Backend::Cpu],
+            resume: false,
+            owns_state_dir: true,
+            bank_factory: None,
+            modes_dir: None,
+            handlers_dir: None,
+            sets_dir: None,
+        };
+        Node::open(cfg, crate::stage::StageRegistry::new(), vec![port])
+            .await
+            .unwrap()
+    }
+
+    /// A block of silent samples at 2.4 MHz.
+    fn silent_block() -> crate::port::IqBlock {
+        crate::port::IqBlock {
+            t0: Timestamp(0),
+            sample_rate_hz: Hz(2_400_000),
+            center_hz: Hz(100_000_000),
+            samples: vec![Default::default(); 4800].into(),
+        }
+    }
+
+    /// A node with no history keeps no IQ where one with history keeps some: the same
+    /// blocks, the same feed, one ring and no ring.
+    #[tokio::test]
+    async fn a_zero_history_node_keeps_no_iq_where_one_with_history_keeps_some() {
+        let (kept_dir, none_dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let kept = Emitting::new("a");
+        let none = Emitting::new("a");
+        let kept_node = node_on(kept_dir.path(), 10.0, kept.clone()).await;
+        let none_node = node_on(none_dir.path(), 0.0, none.clone()).await;
+        let source = SourceId("a".into());
+        for _ in 0..3 {
+            kept.tx.send(silent_block()).unwrap();
+            none.tx.send(silent_block()).unwrap();
+        }
+        // The budgeted node's ring appearing is the proof the blocks reached the feed.
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+        while kept_node.ring(&source).is_none() {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the blocks never reached a ring"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        assert!(none_node.ring(&source).is_none());
+    }
 
     fn rec(kind: &str, input: Option<JobId>, owner: Option<JobId>) -> JobRecord {
         JobRecord {

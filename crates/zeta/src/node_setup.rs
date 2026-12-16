@@ -383,6 +383,8 @@ pub async fn open(
         resume,
         owns_state_dir,
         ring_budget_mb,
+        // A served node keeps its history: `iq read` and `classify` need it.
+        true,
         burst_policy,
         bursts_dir,
     )
@@ -548,6 +550,9 @@ pub async fn open_with(
     resume: bool,
     owns_state_dir: bool,
     ring_budget_mb: Option<u64>,
+    // Whether the node keeps an IQ ring at all: `false` for a check whose jobs never
+    // read a capture back (a pcap case's scratch node, whose replayer consumes no IQ).
+    retain_iq: bool,
     burst_policy: BurstPolicy,
     bursts_dir: Option<PathBuf>,
 ) -> Result<(Node, RemotePorts), String> {
@@ -565,6 +570,7 @@ pub async fn open_with(
         resume,
         owns_state_dir,
         ring_budget_mb,
+        retain_iq,
         burst_policy,
         bursts_dir,
         &mut remotes,
@@ -595,6 +601,7 @@ async fn open_into(
     resume: bool,
     owns_state_dir: bool,
     ring_budget_mb: Option<u64>,
+    retain_iq: bool,
     burst_policy: BurstPolicy,
     bursts_dir: Option<PathBuf>,
     remotes: &mut RemotePorts,
@@ -677,7 +684,7 @@ async fn open_into(
         burst_policy,
         bursts_dir,
         state_dir,
-        ring_seconds: 10.0,
+        ring_seconds: if retain_iq { 10.0 } else { 0.0 },
         ring_budget_bytes: ring_budget_mb
             .map_or_else(default_ring_budget, |mb| mb.saturating_mul(1 << 20)),
         backends,
