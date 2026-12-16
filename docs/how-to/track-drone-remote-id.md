@@ -16,6 +16,8 @@ ID give its position, its operator and its flight.
 
 - `onair-rx` 0.5.0 or later on the node's `PATH`. `zeta handlers list` shows OnAir `ready`.
 - A source that can tune to 2.4 GHz.
+- A running `zeta serve` (`zeta serve --listen 127.0.0.1:7979`): give each command `--node` with
+  `http://127.0.0.1:7979`, or set `ZETA_NODE`. Both need the same `ZETA_SECRET`.
 - `zeta modes show remote_id_decode`: `rides` lists `wifi_decode` and `ble_decode` in `with`.
 
 ## Steps
@@ -28,15 +30,15 @@ ID give its position, its operator and its flight.
 
    For Bluetooth LE, give one advertising channel, 2 MHz wide: 2402, 2426 or 2480 MHz.
 
-   On the CLI: `zeta job start --kind wifi_decode --source <source> --center-hz 2437000000 --bandwidth-hz 20000000 --needs packet`.
+   On the CLI: `zeta --node http://127.0.0.1:7979 job start --kind wifi_decode --source <source> --center-hz 2437000000 --bandwidth-hz 20000000 --needs packet`.
 
-2. Attach the rider to the parent's id from `job_list`.
+2. Attach the rider to the parent's id from `job_list` on the same node.
 
    ```json
    {"op":"job_attach","kind":"remote_id_decode","job":"<parent job id>","language":null,"stream":null}
    ```
 
-   On the CLI: `zeta job attach --kind remote_id_decode --job <id>`.
+   On the CLI: `zeta --node http://127.0.0.1:7979 job attach --kind remote_id_decode --job <id>`.
 
 3. Read the rider's events, or the Subjects tab's `drones` subject.
 
