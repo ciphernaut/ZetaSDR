@@ -21,30 +21,37 @@ first byte's high nibble and the protocol version (2) in the low nibble:
                      the altitudes above.
   0x5 Operator ID    byte 1: the operator ID type; bytes 2-21: the 20-byte ASCII
                      operator ID, NUL padded.
-  0xF Message pack   byte 1: the size of one message (25); byte 2's low nibble: the
-                     number of them; the messages follow from byte 3.
+  0xF Message pack   byte 1: the size of one message (25); byte 2: the number of them
+                     (1 to 9); the messages follow from byte 3. A pack of any other
+                     size, count or length is not a pack.
 
-The Wi-Fi file holds beacons and one NAN service discovery frame. A beacon carries
-the messages in a vendor specific element: element id 221, its length, the OUI
-FA-0B-BC and OUI type 0x0D, then one message or one message pack. A NAN frame is a
-public action frame whose vendor specific attribute carries the same element, so
-both frames are read by finding that OUI in the frame body. Each record is a
+The Wi-Fi file holds beacons and one NAN service discovery frame. A beacon's body is
+twelve fixed bytes (timestamp, beacon interval, capability), then information elements:
+an id, a length and that many bytes. A vendor specific element (id 221) whose first
+four bytes are the OUI FA-0B-BC and the OUI type 0x0D carries a one-byte message
+counter, then a message pack. A NAN service discovery frame is a public action frame
+(management subtype 13, category 4, action 9) whose body is the Wi-Fi Alliance's OUI
+50-6F-9A and the NAN type 0x13, then NAN attributes: an id, a two-byte length that
+counts its own three-byte header, then the attribute. The Open Drone ID payload sits in
+a Service Descriptor Attribute (id 3) whose service id is the first six bytes of
+SHA-256 of "org.opendroneid.remoteid": the service info after the descriptor's fixed
+fields is a one-byte message counter and then a message pack. Each Wi-Fi record is a
 radiotap header with no fields, then the 802.11 management frame.
 
-The Bluetooth file holds legacy advertising packets. Each record is the
-LINKTYPE_BLUETOOTH_LE_LL_WITH_PHDR pseudo-header (channel, signal, noise,
-access-address offenses, reference access address, flags), the advertising access
-address 0x8E89BED6, then an ADV_IND PDU: its type, its length, the 6-byte
-advertiser address and the advertising data. The data is one Service Data 16-bit
-UUID structure: length, type 0x16, the UUID 0xFFFA (little endian) and app code
-0x0D, then one whole message — 25 bytes beside those four is all the 31 bytes of
-legacy advertising data hold.
+The Bluetooth file holds legacy advertising packets. Each record is the bare link layer
+the pcap link type 251 carries: the advertising access address 0x8E89BED6, then an
+ADV_IND PDU (its header, its length, the 6-byte advertiser address and the advertising
+data) and the PDU's three CRC bytes. The data is one Service Data 16-bit UUID
+structure: length, type 0x16, the UUID 0xFFFA (little endian), app code 0x0D, a
+one-byte message counter and one whole message — 25 bytes beside those four is all the
+31 bytes of legacy advertising data hold.
 
 The serial and the operator ID are made up, and every position is the demo
 station, Brisbane Airport (-27.3842, 153.1175, 4 m). The timestamps are fixed, so
 the files are the same on every run. They are written beside this script:
 fixtures/remote-id-wifi.pcap and fixtures/remote-id-ble.pcap.
 """
+import hashlib
 import struct
 import sys
 from pathlib import Path
@@ -53,6 +60,12 @@ MESSAGE_LEN = 25
 ASTM_OUI = bytes([0xFA, 0x0B, 0xBC])
 ASTM_TYPE = 0x0D
 VERSION = 2
+
+# NAN: the Wi-Fi Alliance's OUI, the NAN OUI type and Open Drone ID's service id.
+WFA_OUI = bytes([0x50, 0x6F, 0x9A])
+NAN_OUI_TYPE = 0x13
+SERVICE_DESCRIPTOR_ATTRIBUTE = 0x03
+OSD_SERVICE_ID = hashlib.sha256(b"org.opendroneid.remoteid").digest()[:6]
 
 UAS_ID = "ZETA-UAS-0001"  # made up: no registration holds it
 OPERATOR_ID = "ZETA-OPERATOR-01"  # made up
@@ -155,13 +168,15 @@ def operator_id():
 
 def message_pack(messages):
     """The pack: a size, a count and the messages."""
-    assert 1 <= len(messages) <= 15, len(messages)
+    assert 1 <= len(messages) <= 9, len(messages)
     return bytes([header(0xF), MESSAGE_LEN, len(messages)]) + b"".join(messages)
 
 
-def element(payload):
-    """The ASTM vendor element: element id 221, its length, the OUI and type."""
-    return bytes([221, len(payload) + 4]) + ASTM_OUI + bytes([ASTM_TYPE]) + payload
+def element(counter, payload):
+    """The ASTM vendor element: element id 221, its length, the OUI, the type, the
+    message counter and the payload."""
+    value = bytes([counter]) + payload
+    return bytes([221, len(value) + 4]) + ASTM_OUI + bytes([ASTM_TYPE]) + value
 
 
 def radiotap():
@@ -178,18 +193,33 @@ def management_frame(subtype, body):
     return radiotap() + mac + body
 
 
-def beacon(payload):
-    """A beacon: its fixed parameters, then the ASTM vendor element."""
+def beacon(counter, payload):
+    """A beacon: its twelve fixed bytes, then the ASTM vendor element."""
     fixed = bytes(8) + struct.pack("<HH", 100, 0x0411)  # timestamp, interval, capability
-    return management_frame(BEACON_SUBTYPE, fixed + element(payload))
+    return management_frame(BEACON_SUBTYPE, fixed + element(counter, payload))
 
 
-def nan(payload):
-    """A NAN service discovery frame: a public action frame, the Wi-Fi Alliance's
-    OUI and NAN OUI type, then the ASTM vendor element as its vendor attribute."""
-    body = bytes([0x04, 0x09])  # public action, vendor specific
-    body += bytes([0x50, 0x6F, 0x9A, 0x13])  # the WFA's OUI and the NAN OUI type
-    body += element(payload)
+def nan_attribute(attribute_id, body):
+    """A NAN attribute: its id, a two-byte length that counts the header, the body."""
+    return bytes([attribute_id]) + struct.pack("<H", len(body) + 3) + body
+
+
+def service_descriptor(service_info):
+    """A service descriptor's body: the service id, the instance id, the requestor
+    instance id, the service control, then the service info's length and the info."""
+    body = OSD_SERVICE_ID
+    body += bytes([0x00, 0x00, 0x00])  # instance id, requestor instance id, control
+    body += bytes([len(service_info)]) + service_info
+    return body
+
+
+def nan(counter, payload):
+    """A NAN service discovery frame: a public action frame, the Wi-Fi Alliance's OUI
+    and the NAN OUI type, then one service descriptor attribute around the messages."""
+    body = bytes([0x04, 0x09])  # public action, NAN service discovery frame
+    body += WFA_OUI + bytes([NAN_OUI_TYPE])
+    info = bytes([counter]) + payload
+    body += nan_attribute(SERVICE_DESCRIPTOR_ATTRIBUTE, service_descriptor(info))
     return management_frame(ACTION_SUBTYPE, body)
 
 
@@ -225,9 +255,9 @@ def main():
         out_dir / "remote-id-wifi.pcap",
         WIFI_LINK_TYPE,
         [
-            beacon(message_pack([basic_id(), location(), system()])),
-            beacon(operator_id()),
-            nan(message_pack([basic_id(), location(), system()])),
+            beacon(0, message_pack([basic_id(), location(), system()])),
+            beacon(1, message_pack([operator_id()])),
+            nan(2, message_pack([basic_id(), location(), system(), operator_id()])),
         ],
     )
     write_pcap(

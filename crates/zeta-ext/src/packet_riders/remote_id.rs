@@ -9,11 +9,27 @@
 //! - **Link type 127** (`LINKTYPE_IEEE802_11_RADIOTAP`): a radiotap header, then the
 //!   802.11 frame. The radiotap header's length is its `it_len`, bytes 2 to 3, little
 //!   endian. Only management frames are read (frame control's type 0); the 802.11
-//!   header is 24 bytes, 28 when its Order bit is set. In the body, the Remote ID
-//!   messages sit in a vendor specific element: element id 221 (`0xDD`), its length,
-//!   the OUI `FA-0B-BC` and OUI type `0x0D`. A NAN service discovery frame is a
-//!   public action frame whose vendor specific attribute carries the same element,
-//!   so the body is searched for the OUI and type wherever they sit.
+//!   header is 24 bytes, 28 when its Order bit is set. Two management frames carry
+//!   Remote ID:
+//!
+//!   - A beacon (subtype 8) or a probe response (5): twelve fixed bytes (timestamp,
+//!     beacon interval, capability), then the information elements, walked by their
+//!     declared lengths (an id, a length, then that many bytes). A vendor specific
+//!     element (id 221) whose first four bytes are the OUI `FA-0B-BC` and the OUI type
+//!     `0x0D` carries a one-byte message counter and then a message pack.
+//!   - A NAN service discovery frame: a public action frame (management subtype 13,
+//!     category 4, action 9) whose body is the Wi-Fi Alliance's OUI `50-6F-9A` and the
+//!     NAN type `0x13`, then NAN attributes walked by their declared lengths (an id, a
+//!     two-byte little-endian length that includes the three-byte header, then the
+//!     attribute's bytes). The Open Drone ID payload sits in a Service Descriptor
+//!     Attribute (id 3) whose service id is the first six bytes of SHA-256's digest of
+//!     `"org.opendroneid.remoteid"` (`88-69-19-9D-92-09`): its service info is a
+//!     one-byte message counter and then a message pack. A vendor specific attribute
+//!     (id 221) with the same OUI and type carries the same, which some stacks emit
+//!     instead of the service descriptor; both are read, each bounded by its own
+//!     attribute's declared length.
+//!
+//!   Neither walk looks for the OUI across an element's or an attribute's boundary.
 //! - **Link type 251** (`LINKTYPE_BLUETOOTH_LE_LL_WITH_PHDR`): the 10-byte
 //!   pseudo-header (channel, signal, noise, access-address offenses, reference
 //!   access address, flags), the advertising access address `0x8E89BED6`, then the
@@ -47,15 +63,15 @@
 //!   area floor, as the altitudes above are written.
 //! - `0x5` Operator ID: byte 1 is the operator ID type, bytes 2 to 21 the 20-byte
 //!   ASCII operator ID, NUL padded.
-//! - `0xF` Message pack: byte 1 is the size of one message (25) and byte 2's low
-//!   nibble the number of them (its high nibble numbers the pack); the messages
-//!   follow from byte 3.
+//! - `0xF` Message pack: a header byte whose type nibble is `0xF`, then a one-byte
+//!   message size (25), a one-byte message count (1 to 9), then that many messages. A
+//!   pack whose size, count or length is not the spec's is refused whole.
 //!
 //! Authentication and Self-ID messages are not read, and neither is a message type
-//! this build does not know. A truncated element, message or frame answers nothing:
-//! every read is bounds checked.
+//! this build does not know. A truncated element, attribute, pack, message or frame
+//! answers nothing: every read is bounds checked.
 //!
-//! A Wi-Fi beacon and a NAN frame may carry a message pack; a Bluetooth legacy
+//! A Wi-Fi beacon and a NAN frame carry a message pack; a Bluetooth legacy
 //! advertisement carries one message, since its 31 bytes of advertising data hold no
 //! more than the 25-byte message beside the service data structure.
 
@@ -80,6 +96,31 @@ const ASTM_TYPE: u8 = 0x0D;
 const MESSAGE_LEN: usize = 25;
 /// The message type, in the header byte's high nibble, of a message pack.
 const MESSAGE_PACK: u8 = 0xF;
+/// The most messages a pack carries (the spec allows 1 to 9).
+const PACK_MAX: usize = 9;
+
+/// A beacon's or probe response's fixed parameters, before its information elements.
+const BEACON_FIXED: usize = 12;
+/// The information element that holds a vendor's own data.
+const VENDOR_ELEMENT: u8 = 221;
+
+/// The Wi-Fi Alliance's OUI and the NAN OUI type, as a public action frame writes them.
+const WFA_OUI: [u8; 3] = [0x50, 0x6F, 0x9A];
+const NAN_OUI_TYPE: u8 = 0x13;
+/// A NAN service discovery frame's category and action.
+const PUBLIC_ACTION: u8 = 4;
+const NAN_SDF: u8 = 9;
+/// The attribute ids read: a service descriptor and a vendor specific attribute.
+const SERVICE_DESCRIPTOR: u8 = 0x03;
+const VENDOR_ATTRIBUTE: u8 = 0xDD;
+/// A NAN attribute's id and two-byte length, which counts itself.
+const ATTRIBUTE_HEADER: usize = 3;
+/// Open Drone ID's NAN service id: the first six bytes of SHA-256 of
+/// `"org.opendroneid.remoteid"`.
+const OSD_SERVICE_ID: [u8; 6] = [0x88, 0x69, 0x19, 0x9D, 0x92, 0x09];
+/// A service descriptor's fixed fields, to its service info's length: the service id
+/// (6), the instance id, the requestor instance id and the service control.
+const SERVICE_DESCRIPTOR_FIXED: usize = 9;
 
 /// The advertising channels' access address, as it sits in a packet.
 const ACCESS_ADDRESS: [u8; 4] = [0xD6, 0xBE, 0x89, 0x8E];
@@ -103,7 +144,7 @@ impl PacketRider for RemoteId {
 }
 
 /// The messages of one Wi-Fi frame: its radiotap header, a management frame's header,
-/// then every ASTM vendor element in the body.
+/// then a beacon's information elements or a NAN frame's attributes.
 fn wifi(bytes: &[u8]) -> Vec<Value> {
     let Some(frame) = after_radiotap(bytes) else {
         return Vec::new();
@@ -112,8 +153,7 @@ fn wifi(bytes: &[u8]) -> Vec<Value> {
         return Vec::new();
     };
     let control = u16::from_le_bytes([control[0], control[1]]);
-    // Management frames only (frame control's type 0): a beacon, a probe response,
-    // an action frame, which is what a NAN service discovery frame is.
+    // Management frames only (frame control's type 0).
     if (control >> 2) & 0x3 != 0 {
         return Vec::new();
     }
@@ -121,11 +161,23 @@ fn wifi(bytes: &[u8]) -> Vec<Value> {
     let Some(body) = frame.get(header..) else {
         return Vec::new();
     };
-    let mut events = Vec::new();
-    for payload in vendor_elements(body) {
-        events.extend(messages(payload));
-    }
-    events
+    let found = match (control >> 4) & 0x0F {
+        // A beacon (8) and a probe response (5) put the elements after their fixed
+        // parameters.
+        8 | 5 => match body.get(BEACON_FIXED..) {
+            Some(elements) => vendor_elements(elements),
+            None => Vec::new(),
+        },
+        // A NAN service discovery frame is a public action frame.
+        13 => nan(body),
+        _ => Vec::new(),
+    };
+    found
+        .iter()
+        .filter_map(|payload| payload.get(1..)) // past the message counter
+        .flat_map(pack)
+        .filter_map(message)
+        .collect()
 }
 
 /// The 802.11 frame after `bytes`' radiotap header: its `it_len` (bytes 2 to 3,
@@ -139,50 +191,140 @@ fn after_radiotap(bytes: &[u8]) -> Option<&[u8]> {
     bytes.get(len..)
 }
 
-/// The payload after each `FA-0B-BC 0D` in a frame body, in the order they appear.
+/// The payloads of the vendor specific elements that carry Remote ID, in the order they
+/// appear, each after its OUI and type (so starting at the message counter).
 ///
-/// A beacon puts the messages in a vendor specific element (id 221) and a NAN frame in
-/// a vendor specific attribute; both hold the OUI and type first, so the body is
-/// searched rather than walked element by element.
-fn vendor_elements(body: &[u8]) -> Vec<&[u8]> {
+/// An element is an id, a length and that many bytes: the walk uses the declared length,
+/// so an OUI that runs across two elements is never seen, and a length past the body's
+/// end ends the walk.
+fn vendor_elements(elements: &[u8]) -> Vec<&[u8]> {
     let mut out = Vec::new();
-    for (at, window) in body.windows(4).enumerate() {
-        if window[..3] == ASTM_OUI && window[3] == ASTM_TYPE {
-            out.push(&body[at + 4..]);
+    let mut at = 0;
+    while let Some(&id) = elements.get(at) {
+        let Some(length) = elements.get(at + 1) else {
+            break;
+        };
+        let length = usize::from(*length);
+        let Some(end) = at.checked_add(2 + length) else {
+            break;
+        };
+        let Some(element) = elements.get(at + 2..end) else {
+            break;
+        };
+        if id == VENDOR_ELEMENT
+            && element.len() >= 4
+            && element[..3] == ASTM_OUI
+            && element[3] == ASTM_TYPE
+        {
+            out.push(&element[4..]);
+        }
+        at = end;
+    }
+    out
+}
+
+/// The payloads of the NAN attributes of a public action frame that carry Remote ID: a
+/// service descriptor with Open Drone ID's service id, or a vendor specific attribute
+/// with the Wi-Fi Alliance's OUI and the NAN type. Each payload starts at its message
+/// counter.
+///
+/// The body's first six bytes are the frame's own fields: the category, the action, the
+/// Wi-Fi Alliance's OUI and the NAN OUI type.
+fn nan(body: &[u8]) -> Vec<&[u8]> {
+    let Some(fields) = body.get(..6) else {
+        return Vec::new();
+    };
+    if fields[0] != PUBLIC_ACTION
+        || fields[1] != NAN_SDF
+        || fields[2..5] != WFA_OUI
+        || fields[5] != NAN_OUI_TYPE
+    {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for (id, attribute) in attributes(&body[6..]) {
+        let payload = match id {
+            SERVICE_DESCRIPTOR => service_info(attribute),
+            VENDOR_ATTRIBUTE => attribute
+                .get(..4)
+                .filter(|f| f[..3] == WFA_OUI && f[3] == NAN_OUI_TYPE)
+                .and_then(|_| attribute.get(4..)),
+            _ => None,
+        };
+        if let Some(payload) = payload {
+            out.push(payload);
         }
     }
     out
 }
 
-/// The events of one ASTM payload: one message, or the messages of a message pack.
-fn messages(payload: &[u8]) -> Vec<Value> {
+/// A NAN frame's attributes: each is an id, a two-byte little-endian length that counts
+/// its own three-byte header, then the attribute's bytes. A length shorter than the
+/// header or longer than what is left ends the walk.
+fn attributes(mut rest: &[u8]) -> Vec<(u8, &[u8])> {
     let mut out = Vec::new();
-    let Some(&first) = payload.first() else {
-        return out;
-    };
-    if first >> 4 != MESSAGE_PACK {
-        if let Some(m) = payload.get(..MESSAGE_LEN) {
-            out.extend(message(m));
-        }
-        return out;
-    }
-    // A pack: one message's size, then the number of them in the low nibble, then the
-    // messages themselves. A truncated pack gives the messages that are whole.
-    let (Some(&size), Some(&count)) = (payload.get(1), payload.get(2)) else {
-        return out;
-    };
-    let size = usize::from(size);
-    if size < MESSAGE_LEN {
-        return out;
-    }
-    for i in 0..usize::from(count & 0x0F) {
-        let at = 3 + i * size;
-        let Some(m) = payload.get(at..at + MESSAGE_LEN) else {
+    while let Some(&id) = rest.first() {
+        let Some(length) = rest.get(1..3) else {
             break;
         };
-        out.extend(message(m));
+        let length = usize::from(u16::from_le_bytes([length[0], length[1]]));
+        if length < ATTRIBUTE_HEADER {
+            break;
+        }
+        let Some(attribute) = rest.get(ATTRIBUTE_HEADER..length) else {
+            break;
+        };
+        out.push((id, attribute));
+        rest = &rest[length..];
     }
     out
+}
+
+/// A service descriptor's service info: the service id (6 bytes), the instance id, the
+/// requestor instance id, the service control, the service info's length and the info.
+/// A body too short, or one whose service id is not Open Drone ID's, answers nothing.
+///
+/// The optional matching filter and service response filter that may follow the service
+/// info are not read: the info's own length is what bounds this parser's read.
+fn service_info(attribute: &[u8]) -> Option<&[u8]> {
+    if attribute.get(..OSD_SERVICE_ID.len())? != OSD_SERVICE_ID {
+        return None;
+    }
+    let length = usize::from(*attribute.get(SERVICE_DESCRIPTOR_FIXED)?);
+    attribute.get(SERVICE_DESCRIPTOR_FIXED + 1..SERVICE_DESCRIPTOR_FIXED + 1 + length)
+}
+
+/// The messages of one message pack: a header byte whose type nibble is `0xF`, a
+/// one-byte message size (25), a one-byte message count (1 to 9), then that many
+/// messages. A pack whose size, count or length is not the spec's is refused whole.
+fn pack(payload: &[u8]) -> Vec<&[u8]> {
+    let Some(&first) = payload.first() else {
+        return Vec::new();
+    };
+    if first >> 4 != MESSAGE_PACK {
+        return Vec::new();
+    }
+    let (Some(&size), Some(&count)) = (payload.get(1), payload.get(2)) else {
+        return Vec::new();
+    };
+    let count = usize::from(count);
+    if usize::from(size) != MESSAGE_LEN || !(1..=PACK_MAX).contains(&count) {
+        return Vec::new();
+    }
+    let Some(pack) = payload.get(3..3 + count * MESSAGE_LEN) else {
+        return Vec::new();
+    };
+    (0..count)
+        .map(|i| &pack[i * MESSAGE_LEN..(i + 1) * MESSAGE_LEN])
+        .collect()
+}
+
+/// One whole Remote ID message, as a Bluetooth advertisement's service info carries: a
+/// message pack is not one, so its header answers nothing.
+fn one_message(payload: &[u8]) -> Option<&[u8]> {
+    payload
+        .get(..MESSAGE_LEN)
+        .filter(|m| m[0] >> 4 != MESSAGE_PACK)
 }
 
 /// The event of one message, or none for a type this build does not read.
@@ -303,7 +445,7 @@ fn ble(bytes: &[u8]) -> Vec<Value> {
         // Service Data, 16-bit UUID: the UUID 0xFFFA and the app code 0x0D, then the
         // messages.
         if ad.len() >= 4 && ad[0] == 0x16 && ad[1] == 0xFA && ad[2] == 0xFF && ad[3] == 0x0D {
-            events.extend(messages(&ad[4..]));
+            events.extend(one_message(&ad[4..]).and_then(message));
         }
         at = next;
     }
@@ -431,10 +573,22 @@ mod tests {
         p
     }
 
-    /// The ASTM vendor element around `payload`: 0xDD, length, FA-0B-BC, type 0x0D.
+    /// The message counter the wire puts before a payload.
+    const COUNTER: u8 = 7;
+
+    /// A payload as the wire carries it: a one-byte message counter, then `messages`.
+    fn counted(messages: &[u8]) -> Vec<u8> {
+        let mut out = vec![COUNTER];
+        out.extend_from_slice(messages);
+        out
+    }
+
+    /// The ASTM vendor element around `payload`: 0xDD, length, FA-0B-BC, type 0x0D, the
+    /// message counter, then `payload`.
     fn element(payload: &[u8]) -> Vec<u8> {
+        let payload = counted(payload);
         let mut e = vec![0xDD, (payload.len() + 4) as u8, 0xFA, 0x0B, 0xBC, 0x0D];
-        e.extend_from_slice(payload);
+        e.extend_from_slice(&payload);
         e
     }
 
@@ -451,17 +605,46 @@ mod tests {
         f
     }
 
-    /// A beacon: its fixed parameters, then `element`.
-    fn beacon(element: &[u8]) -> Vec<u8> {
-        let mut body = vec![0u8; 12]; // timestamp, beacon interval, capability
-        body.extend_from_slice(element);
+    /// A beacon: its fixed parameters, then `elements`.
+    fn beacon(elements: &[u8]) -> Vec<u8> {
+        let mut body = vec![0u8; BEACON_FIXED]; // timestamp, interval, capability
+        body.extend_from_slice(elements);
         management(8, &body)
     }
 
-    /// A NAN service discovery frame: a public action frame carrying `element`.
-    fn nan(element: &[u8]) -> Vec<u8> {
-        let mut body = vec![0x04, 0x09, 0x50, 0x6F, 0x9A, 0x13, 0x00];
-        body.extend_from_slice(element);
+    /// A NAN attribute: its id, a two-byte length that counts the header, then `body`.
+    fn attribute(id: u8, body: &[u8]) -> Vec<u8> {
+        let mut a = vec![id];
+        a.extend_from_slice(&((body.len() + ATTRIBUTE_HEADER) as u16).to_le_bytes());
+        a.extend_from_slice(body);
+        a
+    }
+
+    /// A service descriptor's body: Open Drone ID's service id, the instance id, the
+    /// requestor instance id, the service control, then the service info.
+    fn service_descriptor(info: &[u8]) -> Vec<u8> {
+        let mut body = OSD_SERVICE_ID.to_vec();
+        body.extend_from_slice(&[0x00, 0x00, 0x00]);
+        body.push(info.len() as u8);
+        body.extend_from_slice(info);
+        body
+    }
+
+    /// The attributes of an Open Drone ID NAN frame: `payload` in the service descriptor's
+    /// service info.
+    fn nan_attributes(payload: &[u8]) -> Vec<Vec<u8>> {
+        vec![attribute(
+            SERVICE_DESCRIPTOR,
+            &service_descriptor(&counted(payload)),
+        )]
+    }
+
+    /// A NAN service discovery frame: a public action frame, then `attributes`.
+    fn nan(attributes: &[Vec<u8>]) -> Vec<u8> {
+        let mut body = vec![PUBLIC_ACTION, NAN_SDF, 0x50, 0x6F, 0x9A, NAN_OUI_TYPE];
+        for a in attributes {
+            body.extend_from_slice(a);
+        }
         management(13, &body)
     }
 
@@ -526,6 +709,53 @@ mod tests {
     }
 
     #[test]
+    fn a_beacon_walks_its_information_elements_by_their_lengths() {
+        let mut elements = vec![0x00, 4, 1, 2, 3, 4]; // an SSID
+        elements.extend_from_slice(&[0x03, 1, 6]); // a channel
+        elements.extend_from_slice(&element(&pack(&[basic_id(), location()])));
+        elements.extend_from_slice(&[0x00, 0]); // the SSID of a hidden network
+        let got = events(WIFI, &beacon(&elements));
+        assert_eq!(got.len(), 2, "{got:?}");
+        assert_eq!(got[0]["uas_id"], UAS_ID);
+        assert_eq!(got[1]["message_type"], "location");
+    }
+
+    #[test]
+    fn a_vendor_element_ends_at_its_declared_length() {
+        // An OUI split by an element boundary, then a pack's bytes in a later element:
+        // a search for the OUI across elements would read the pack as a message.
+        let mut elements = vec![VENDOR_ELEMENT, 2, 0xFA, 0x0B];
+        elements.extend_from_slice(&[0x00, 2, 0xBC, ASTM_TYPE]);
+        elements.extend_from_slice(&[0x00, 30]);
+        elements.extend_from_slice(&pack(&[basic_id()]));
+        assert!(events(WIFI, &beacon(&elements)).is_empty());
+
+        // A vendor element that ends right after the OUI and its type holds no counter
+        // and no messages, and the element after it is still read whole.
+        let mut elements = vec![VENDOR_ELEMENT, 4, 0xFA, 0x0B, 0xBC, ASTM_TYPE];
+        elements.extend_from_slice(&element(&pack(&[basic_id()])));
+        let got = events(WIFI, &beacon(&elements));
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert_eq!(got[0]["uas_id"], UAS_ID);
+    }
+
+    #[test]
+    fn an_element_whose_length_passes_the_body_ends_the_walk() {
+        let mut body = vec![0u8; BEACON_FIXED];
+        body.extend_from_slice(&[VENDOR_ELEMENT, 200]); // longer than the body
+        body.extend_from_slice(&counted(&pack(&[basic_id()])));
+        assert!(events(WIFI, &management(8, &body)).is_empty());
+    }
+
+    #[test]
+    fn an_element_that_is_not_a_message_pack_gives_nothing() {
+        // The wire's payload is a message pack; one bare message is the Bluetooth
+        // advertisement's form, not a beacon's.
+        assert!(events(WIFI, &beacon(&element(&operator_id()))).is_empty());
+        assert!(events(WIFI, &beacon(&element(b""))).is_empty());
+    }
+
+    #[test]
     fn a_message_pack_gives_each_message_it_holds() {
         let got = events(
             WIFI,
@@ -539,20 +769,48 @@ mod tests {
     }
 
     #[test]
-    fn an_element_holding_one_message_gives_that_message() {
-        let got = events(WIFI, &beacon(&element(&operator_id())));
-        assert_eq!(got.len(), 1, "{got:?}");
-        assert_eq!(got[0]["message_type"], "operator_id");
-        assert_eq!(got[0]["operator_id"], OPERATOR_ID);
-        assert_eq!(got[0]["operator_id_type"], json!(1));
-    }
-
-    #[test]
-    fn a_nan_action_frame_gives_the_messages_it_carries() {
-        let got = events(WIFI, &nan(&element(&pack(&[basic_id(), location()]))));
+    fn a_nan_service_descriptor_gives_the_pack_in_its_service_info() {
+        let got = events(
+            WIFI,
+            &nan(&nan_attributes(&pack(&[basic_id(), location()]))),
+        );
         assert_eq!(got.len(), 2, "{got:?}");
         assert_eq!(got[0]["uas_id"], UAS_ID);
         assert_eq!(got[1]["message_type"], "location");
+    }
+
+    #[test]
+    fn a_nan_frame_walks_its_attributes_by_their_lengths() {
+        // A vendor attribute before the service descriptor, and one after it: the walk
+        // reads every attribute whole and none past its declared length.
+        let mut vendor = vec![0x50, 0x6F, 0x9A, NAN_OUI_TYPE];
+        vendor.extend_from_slice(&counted(&pack(&[operator_id()])));
+        let mut attributes = vec![attribute(VENDOR_ATTRIBUTE, &vendor)];
+        attributes.extend(nan_attributes(&pack(&[basic_id()])));
+        attributes.push(attribute(0x00, &[1, 2, 3]));
+        let got = events(WIFI, &nan(&attributes));
+        assert_eq!(got.len(), 2, "{got:?}");
+        assert_eq!(got[0]["message_type"], "operator_id");
+        assert_eq!(got[1]["uas_id"], UAS_ID);
+
+        // A truncated attribute ends the walk, and one whose length is shorter than its
+        // header is not read.
+        assert!(events(WIFI, &nan(&[vec![SERVICE_DESCRIPTOR, 2, 0]])).is_empty());
+        let mut short = attribute(
+            SERVICE_DESCRIPTOR,
+            &service_descriptor(&counted(&pack(&[basic_id()]))),
+        );
+        short.truncate(short.len() - 1);
+        assert!(events(WIFI, &nan(&[short])).is_empty());
+    }
+
+    #[test]
+    fn a_nan_frame_with_a_vendor_element_instead_of_an_attribute_gives_nothing() {
+        // The layout this rider first shipped: the ASTM element appended to the public
+        // action frame's own fields, with no NAN attribute around it.
+        let mut body = vec![PUBLIC_ACTION, NAN_SDF, 0x50, 0x6F, 0x9A, NAN_OUI_TYPE];
+        body.extend_from_slice(&element(&pack(&[basic_id(), location()])));
+        assert!(events(WIFI, &management(13, &body)).is_empty());
     }
 
     #[test]
@@ -589,8 +847,31 @@ mod tests {
     }
 
     #[test]
+    fn a_message_pack_out_of_its_bounds_gives_nothing() {
+        // The count is the whole byte (1 to 9): its high nibble is not a pack number.
+        let full = pack(&[basic_id(), location()]);
+        let mut count_eighteen = full.clone();
+        count_eighteen[2] = 0x12;
+        assert!(events(WIFI, &beacon(&element(&count_eighteen))).is_empty());
+        let mut count_ten = full.clone();
+        count_ten[2] = 10;
+        assert!(events(WIFI, &beacon(&element(&count_ten))).is_empty());
+        let mut count_zero = full.clone();
+        count_zero[2] = 0;
+        assert!(events(WIFI, &beacon(&element(&count_zero))).is_empty());
+        // A size that is not 25: the stride the messages would be read at is wrong.
+        let mut size = full.clone();
+        size[1] = 26;
+        assert!(events(WIFI, &beacon(&element(&size))).is_empty());
+        // A pack shorter than the count it declares is refused whole, not in part.
+        let mut short = full.clone();
+        short.truncate(3 + MESSAGE_LEN);
+        assert!(events(WIFI, &beacon(&element(&short))).is_empty());
+    }
+
+    #[test]
     fn a_truncated_wi_fi_frame_gives_nothing_at_every_length() {
-        let frame = beacon(&element(&location()));
+        let frame = beacon(&element(&pack(&[location()])));
         for len in 0..frame.len() {
             let got = events(WIFI, &frame[..len]);
             assert!(got.is_empty(), "{len} of {} gave {got:?}", frame.len());
@@ -599,22 +880,13 @@ mod tests {
     }
 
     #[test]
-    fn a_message_pack_cut_short_gives_only_the_messages_that_are_whole() {
-        let full = pack(&[basic_id(), location(), operator_id()]);
-        let frame = beacon(&element(&full));
-        // Up to the end of the first message, one event; between messages, the same
-        // one; only the whole pack gives three.
-        let whole = events(WIFI, &frame);
-        assert_eq!(whole.len(), 3);
+    fn a_truncated_nan_frame_gives_nothing_at_every_length() {
+        let frame = nan(&nan_attributes(&pack(&[basic_id(), location()])));
         for len in 0..frame.len() {
             let got = events(WIFI, &frame[..len]);
-            assert!(
-                got.len() <= whole.len(),
-                "{len} of {} gave {got:?}",
-                frame.len()
-            );
-            assert_eq!(got, whole[..got.len()].to_vec(), "{len} of {}", frame.len());
+            assert!(got.is_empty(), "{len} of {} gave {got:?}", frame.len());
         }
+        assert_eq!(events(WIFI, &frame).len(), 2);
     }
 
     #[test]
