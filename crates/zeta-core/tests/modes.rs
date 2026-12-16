@@ -6564,8 +6564,8 @@ async fn ism_decode_keys_two_channels_of_one_remote_as_one_subject() {
 /// status is read, what they store, and how their runs end. The values are the ones
 /// Step 1 measured: cf32 is the widest baseband type, 160 kHz holds both Meteor
 /// pipelines (the 72k needs 144 kHz), 60 kHz is above APT's 50 kHz floor, the LRPT
-/// run is asked to finish with SIGINT (SIGTERM crashes 1.2.2 while it finishes), and
-/// the 80k pipeline was seen to decode, so it ships as an option.
+/// run is asked to finish with SIGINT (1.2.2 crashed on SIGTERM when a run was stopped
+/// mid-run), and the 80k pipeline was seen to decode, so it ships as an option.
 #[test]
 fn the_satdump_rows_carry_their_args_and_their_blocks() {
     let rows = ModeRegistry::embedded();

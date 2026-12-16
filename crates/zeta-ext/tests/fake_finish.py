@@ -15,8 +15,9 @@ never reads stdin, runs until it is signalled, and finishes then. Takes
 and a mode that picks what it does:
 
   (none)     on SIGINT sleeps `--finish-ms`, writes `a/done.png` and exits 0; on
-             SIGTERM it crashes (SIGSEGV), as SatDump 1.2.2 does while it finishes,
-             so a row whose ask is `term` cannot complete its work
+             SIGTERM it crashes (SIGSEGV), as SatDump 1.2.2 was seen to when an
+             LRPT run was stopped mid-run, so a row whose ask is `term` cannot
+             complete its work
   ignore     both signals ignored: only a kill ends it
   child      the same, beside a child of its own (holding the output directory
              open) that writes `a/child.png` on the signal after `--child-ms`
@@ -107,8 +108,10 @@ def main(argv):
         state["asked"] = True
 
     def crash(_signum, _frame):
-        # SatDump 1.2.2 segfaults while it finishes when asked with SIGTERM; its
-        # cleanup must be asked with SIGINT instead. This fake does the same.
+        # The one measurement of SatDump 1.2.2 on SIGTERM: an LRPT run stopped
+        # mid-run segfaulted. At the input's end a real run through the shipped
+        # launcher with --finish_processing did not crash here. The row asks SIGINT,
+        # the measured path; this fake keeps the crash to hold the `term` case.
         os.kill(os.getpid(), signal.SIGSEGV)
 
     for sig in (signal.SIGTERM, signal.SIGINT):

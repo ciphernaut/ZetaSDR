@@ -6375,9 +6375,10 @@ mod finish {
         .await;
     }
 
-    /// A `term` ask cannot finish this program: SatDump 1.2.2 segfaults while it
-    /// finishes on SIGTERM, and the fake does the same. The run fails with the
-    /// signal and stores nothing; the rows that need a finish ask SIGINT.
+    /// A `term` ask cannot finish this program: the fake segfaults on SIGTERM, as
+    /// SatDump 1.2.2 did when an LRPT run was stopped mid-run (task 29's
+    /// measurement). The run fails with the signal and stores nothing; the rows that
+    /// need a finish ask SIGINT.
     #[tokio::test]
     async fn a_term_ask_crashes_the_fake_and_stores_nothing() {
         let rows = [finish_row(
@@ -8395,9 +8396,11 @@ while not stop.is_set():
         .await;
     }
 
-    /// The same row with its finish ask changed to `term`: SatDump 1.2.2 segfaults
-    /// while it finishes on SIGTERM (the fake does too), so the run fails and stores
-    /// nothing. The shipped row asks `int` for this reason.
+    /// The same row with its finish ask changed to `term`: the fake segfaults on
+    /// SIGTERM, so the run fails and stores nothing. The fake follows the one
+    /// measurement of 1.2.2 on SIGTERM, a stop of an LRPT run mid-run. At the
+    /// input's end, through the shipped launcher with `--finish_processing`, a real
+    /// run did not crash here. The shipped row asks `int` for the measured path.
     #[tokio::test]
     async fn the_lrpt_rows_input_ending_with_a_term_ask_fails() {
         let mut row = fake_row(
@@ -8409,8 +8412,12 @@ while not stop.is_set():
         row["decoder"]["finish"]["signal"] = json!("term");
         row["decoder"]["artefacts"]["patterns"] = json!(["a/*.png"]);
         let rows = [row];
-        let (r, store, _dir) = start_stored(&rows);
+        let (mut r, store, _dir) = start_stored(&rows);
         send(&r.tx, 1, 480, 48_000);
+        // The pid line says the fake's handlers are in place. An ask that lands before
+        // them is a plain kill, not the crash this test is about, and the run would
+        // fail for the wrong reason.
+        next_event(&mut r.rx_out, 10).await.expect("the pid line");
         drop(r.tx);
         match result_within(r.handle, 10).await {
             Err(StageError::Failed(m)) => {
