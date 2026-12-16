@@ -366,6 +366,31 @@ A mode row can have no decoder of its own (`"decoder": null`). Only a handler fi
   (`<id>@<handler>: ok`). With none ready, it prints
   `<id>: skipped: no decoder of its own and no handler ready`.
 
+## A row that rides a job's packets
+
+A mode row can read a job's packets instead of the radio. Its `rides` names the modes it attaches
+to, and its decoder is an in-process parser:
+
+```json
+"rides": {"with": ["wifi_decode", "ble_decode"], "stream": "packet"},
+"decoder": {"kind": "packets", "parser": "remote_id"}
+```
+
+- It starts no parent and holds no lease. Attach it with `job_attach` to a running job of one of
+  its `rides.with` modes. `job_start` of it is refused, naming `job_attach`.
+- The attach reads the running parent's handler, not its mode's union of outputs. A parent of a
+  listed mode whose handler gives no packets is refused: `job <id> runs handler <h>, which gives
+  no packets`.
+- One rider of a mode row per parent. Two attaches sent at once make one rider, and the other is
+  refused as a duplicate. A rider and a `packets` capture of one parent can run together.
+- The rider follows its parent, as an IQ rider does. It is `stopped` with the parent's stop, and
+  relaunched under its own id on the parent's new packets after a retune or a recovery. A
+  relaunched parent on a handler with no packets fails the rider with the sentence above.
+- A packet rider on a restricted parent is refused as a `packets` job is. The rider's own `access`
+  goes on its events.
+- A set cannot attach one: its members are `job_start` and `plan_start`. Attach the rider once its
+  parent runs.
+
 ## A packet rider's test
 
 A row whose decoder is `{"kind": "packets", "parser": <name>}` does not run on its own: it is
@@ -390,9 +415,17 @@ files, one case each, not a capture:
   for an operator's. A file that is not there is `skipped`, a failure with `--strict`.
 - Each case runs through the path a live job uses. The checker starts a scratch node and a
   scratch handler for `parent`, whose program is the node's own `zeta pcap-replay`. That
-  replayer serves the file's packets as the handler's packet output, held until the rider has
-  attached and reads its stream. The checker attaches the row with `job_attach` and compares
-  the rider's event with `expect`.
+  replayer serves the file's packets as the handler's packet output. It holds them until the
+  rider has attached and reads its stream, then writes one record every 5 ms. The checker
+  attaches the row with `job_attach` and compares its event with `expect`.
+- The pacing keeps the node's 256-frame packet bus from overflowing. A rider that falls behind
+  skips the frames it could not hold, so an unpaced file would lose its first packets.
+- The feed's length is known when the file is opened. A case whose packets take longer to replay
+  than its `within_ms`, or than the checker's 30 s cap on that wait, fails at once. It names the
+  packet count, the seconds and the limit.
+- A case whose rider lagged compared nothing, because its first event is a later packet. It runs
+  once more in a fresh scratch node. If it lags again the case fails, naming the frames it
+  skipped, and the row does not read `ok`.
 - Every case must pass for the row to read `ok`. A failure names the case's file.
 - `expect` and `within_ms` belong to each case. A pcap test on any other decoder kind is refused,
   and so is a `synth` or `fixture` test on a packets row.
