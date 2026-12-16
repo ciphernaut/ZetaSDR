@@ -137,6 +137,9 @@ An entry's `input` is a program row's. Two of its fields need their own words:
   the band the lease gave the job and the rate it writes. The client's own requests are beside
   them, the rate and centre it asked for. [Secure a
   node](../docs/how-to/secure-a-node.md) says who can read the port.
+- When the input ends, the bridge closes its socket. A client that exits non-zero on that
+  close, as rtl_433 (3) and rtlamr (1) do, still ends the run normally, whatever its status. An
+  exit while the input still flows fails the run.
 
 ### An entry's `demodulators` and the job's `sideband`
 
@@ -165,6 +168,9 @@ a program row's own `decoder.demod`:
 - The program must install its handler for the signal as its first act. The input's end can
   arrive while the program is still starting. A signal that lands before the handler is
   installed ends the program at once.
+- A row's launcher file can hold the signal itself. The SatDump launcher records INT and TERM
+  while it stages its plugins, and ends cleanly if one arrived. After it resets the traps, and
+  before SatDump installs its own handler, a brief window remains.
 - The signal goes to the program's process group, so it reaches the program's children too.
 - A stop gives the program at most 2 s to finish, inside the node's stop bound.
 - At a node shutdown the node waits 3 s in all for a run to end. A program still finishing then
@@ -175,9 +181,9 @@ a program row's own `decoder.demod`:
 A program block's `ends: true` makes the program's exit 0, while its input is still open, the
 run's normal end. The run's output is drained, its last artefact sweep runs, the job's record
 becomes `stopped` with its context noting `ended: "the program finished"`, and its lease is
-released. A non-zero exit still fails the job. Without `ends`, an exit 0 with the input open
-fails the job, as before. A `stopped` record is not resumed at a restart, nor recovered after a
-source fault.
+released. A non-zero exit fails the job, unless the input had ended behind the rtl_tcp bridge
+(see `input` above). Without `ends`, an exit 0 with the input open fails the job, as before. A
+`stopped` record is not resumed at a restart, nor recovered after a source fault.
 
 A program that ends at the end of its input, or on its `finish` signal, needs no `ends`: that is
 the run's normal end already. `ends` is for a program whose own limit ends the run while its
@@ -202,8 +208,9 @@ own exit.
   changes value. The first value counts as a change.
 - Each request is bounded at 2 s to connect and 2 s for the whole answer. It follows no
   redirect, reads at most 64 KiB and waits for the previous request. A failed poll is noted once and
-  retried at the next interval; it never fails the job. A response in which no declared field
-  resolves is noted once (`external.status.unmatched`).
+  retried at the next interval; it never fails the job. The first good answer clears that note:
+  `failed` reads `null`, with `recovered_at`. A run that never answers keeps it. A response in
+  which no declared field resolves is noted once (`external.status.unmatched`).
 - A poll cannot tell a stale value from a steady one. SatDump's values stop moving while it
   writes its pictures; the context's `at` says when the last answer came.
 

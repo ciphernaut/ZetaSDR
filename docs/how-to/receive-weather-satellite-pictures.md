@@ -51,7 +51,8 @@ artefacts.
    ```
 
    The replay needs no option: its input ends, the node asks SatDump to finish, and the
-   pictures are stored.
+   pictures are stored. A recording shorter than the launcher's staging ends the job with no
+   picture, because SatDump never started. [Limits](#limits) gives the staging time.
 
 ## Check the result
 
@@ -67,6 +68,9 @@ artefacts.
 - The pictures come at the end of the run, not during it. SatDump writes the products once it
   has stopped reading, and the node stores them when the program exits.
 - The status stops moving while SatDump writes the pictures. Its input counts as dropped then.
+- SatDump starts 1 to 4 s after the job, while the launcher stages the plugins. IQ in that time
+  is dropped, and `job_context.input` counts it (`skipped_frames`, `skipped_ms`). A recording
+  that ends in that time ends the job stopped with no pictures, because SatDump never started.
 - A stopped Meteor job leaves no pictures. A stop gives the program 2 s; a pass needs longer. A
   short Meteor run, and most APT runs, finish in time. Use `timeout_s` to end a pass.
 - A node shutdown waits 3 s for a run to end. A SatDump run still writing its pictures is killed

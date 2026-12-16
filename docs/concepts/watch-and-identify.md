@@ -1,8 +1,8 @@
 # Watches and identify
 
-An identify job works out what one signal is: it tries each decoder that could fit the signal until one of them decodes it. A watch job keeps an eye on a band, runs identify on each new signal there and keeps the decoder that works.
+An identify job works out what one signal is: it tries each decoder that fits, and that a trial can prove, until one decodes it. A watch job keeps an eye on a band, runs identify on each new signal there and keeps the decoder that works.
 
-![A watch and its children over time: the detect stage reports a new signal, the watch starts an identify job on it, identify tries each fitting mode row as a child job, the row that proves keeps running, the watch keeps that decoder, and stops it once the signal has gone and the decoder stays silent.](../diagrams/watch.svg)
+![A watch and its children over time: the detect stage reports a new signal, the watch starts an identify job on it, identify tries each fitting mode row a trial can prove as a child job, the row that proves keeps running, the watch keeps that decoder, and stops it once the signal has gone and the decoder stays silent.](../diagrams/watch.svg)
 
 ## Identify: try the decoders that fit
 
@@ -15,7 +15,7 @@ An identify job works out what one signal is: it tries each decoder that could f
 
 1. It measures the band for 1 s: the occupied width, the SNR and a modulation label.
 2. It scores every mode row against the measurement.
-3. It tries each row that fits as a child job, one at a time, in score order.
+3. It starts each row that fits and a trial can prove as a child job, in score order.
 4. It publishes a `candidate` event for each row it considers, with the outcome.
 
 A row proves the signal when its decoder gives the event that its row counts as proof. That
@@ -27,11 +27,14 @@ Identify tunes each trial on the measured centre, not the one it was asked for. 
 when the shifted band still fits inside the capture window and the label is not `noise`. The
 verdict carries `recentred`. A row with `identify.as_asked` is tried on the band as asked.
 
+A row that says it cannot be proved in a trial (`identify.proof: none`, `apt_decode`) is never
+tried, and naming it does not help.
+
 ### How long each row gets
 
-Each row tries for its own `identify.dwell_ms`. `--dwell-scale N` (1-6) makes each dwell N
-times as long. A scaled dwell stops at 60 s, unless the row's own is longer. Use it for a signal
-whose frames come only now and then.
+Each row tries for its own `identify.dwell_ms`, and the trials run one at a time. `--dwell-scale N`
+(1-6) makes each dwell N times as long. A scaled dwell stops at 60 s, unless the row's own is
+longer. Use it for a signal whose frames come only now and then.
 
 A row's `band.range_hz` bounds where identify and classify try it. It is one span `[lo, hi]`,
 a list of spans `[[lo, hi], ...]` or `null` for anywhere. The POCSAG row lists 138-175,

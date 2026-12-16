@@ -15,17 +15,18 @@ This page starts `ism_decode` on a radio: rtl_433 decoding one whole ISM band of
 
 One job reads one band, 250 kHz wide. rtl_433 demodulates across the whole band at once, both
 on-off keying and frequency shift. A fob's frequency drift inside the band changes nothing. Each
-event is one decoded row of one device, with the level measured (`freq`, `rssi`, `snr`).
+event is one decoded row of one remote or sensor, with its level measured (`freq`,
+`rssi`, `snr`).
 
 | Field | What it is |
 |---|---|
-| `device` | the subject: `model` and `id` joined into one name, or `model` and `channel` when the line has no id; one row per device in the Subjects tab |
-| `model`, `id` | the decoder's own names for the device |
+| `device` | the subject: `model` and `id` joined into one name, or `model` and `channel` when the line has no id; one row per remote or sensor in the Subjects tab |
+| `model`, `id` | the decoder's own names for the remote or sensor |
 | `channel`, `button`, `code` | the controls a remote carries |
 | `data`, `rows`, `mic` | the raw code, its rows, and the message integrity check where one exists |
 | `freq`, `rssi`, `snr` | the measurement of that event, after the row's input gain |
 
-The event's `summary` reads the device and its button. Each event carries
+The event's `summary` reads the remote or sensor and its button. Each event carries
 `access: "restricted"`, so treat it as you would pager text.
 
 ## Where to centre the job
@@ -61,9 +62,9 @@ The event's `summary` reads the device and its button. Each event carries
 
 ## Check the result
 
-- Each press of one remote is one event naming its device, such as
+- Each press of one remote is one event naming that remote, such as
   `Generic-Remote 21490` pressing button 3.
-- The same device keeps one row in the Subjects tab, whatever it transmits.
+- The same remote or sensor keeps one row in the Subjects tab, whatever it transmits.
 
 ## Check the mode row against its recording
 

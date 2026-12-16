@@ -43,8 +43,9 @@ The SoapySDR device behind a radio: the hardware and its driver.
 API names: the device arguments of `--source-soapy ID=ARGS`, such as `driver=hackrf`; `zeta soapy
 find`, which lists the devices.
 
-Not for: the source. A source has an id; a device has driver arguments. Not for an ISM remote
-or sensor, which the `device` field of an ISM event names: write "remote or sensor" for one.
+Not for: the source. A source has an id; a device has driver arguments. In prose, not for an ISM
+remote or sensor either: write "remote or sensor" for one. The `device` field of an ISM event is
+a field name, and keeps it.
 
 ### capture window
 
