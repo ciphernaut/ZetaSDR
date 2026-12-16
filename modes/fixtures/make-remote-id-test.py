@@ -35,12 +35,12 @@ an id, a length and that many bytes. A vendor specific element (id 221) whose fi
 four bytes are the OUI FA-0B-BC and the OUI type 0x0D carries a one-byte message
 counter, then a message pack. A NAN service discovery frame is a public action frame
 (management subtype 13, category 4, action 9) whose body is the Wi-Fi Alliance's OUI
-50-6F-9A and the NAN type 0x13, then NAN attributes: an id, a two-byte length that
-counts its own three-byte header, then the attribute. The Open Drone ID payload sits in
-a Service Descriptor Attribute (id 3) whose service id is the first six bytes of
-SHA-256 of "org.opendroneid.remoteid": the service info after the descriptor's fixed
-fields is a one-byte message counter and then a message pack. Each Wi-Fi record is a
-radiotap header with no fields, then the 802.11 management frame.
+50-6F-9A and the NAN type 0x13, then NAN attributes: an id, a two-byte length of the
+attribute's body (its three header bytes are not counted), then the attribute. The Open
+Drone ID payload sits in a Service Descriptor Attribute (id 3) whose service id is the
+first six bytes of SHA-256 of "org.opendroneid.remoteid": the service info after the
+descriptor's fixed fields is a one-byte message counter and then a message pack. Each
+Wi-Fi record is a radiotap header with no fields, then the 802.11 management frame.
 
 The Bluetooth file holds legacy advertising packets. Each record is the bare link layer
 the pcap link type 251 carries: the advertising access address 0x8E89BED6, then an
@@ -211,8 +211,9 @@ def beacon(counter, payload):
 
 
 def nan_attribute(attribute_id, body):
-    """A NAN attribute: its id, a two-byte length that counts the header, the body."""
-    return bytes([attribute_id]) + struct.pack("<H", len(body) + 3) + body
+    """A NAN attribute: its id, a two-byte length of the body (the three-byte header is
+    not counted), the body."""
+    return bytes([attribute_id]) + struct.pack("<H", len(body)) + body
 
 
 def service_descriptor(service_info):

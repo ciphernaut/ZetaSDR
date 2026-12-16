@@ -20,8 +20,8 @@
 //!   - A NAN service discovery frame: a public action frame (management subtype 13,
 //!     category 4, action 9) whose body is the Wi-Fi Alliance's OUI `50-6F-9A` and the
 //!     NAN type `0x13`, then NAN attributes walked by their declared lengths (an id, a
-//!     two-byte little-endian length that includes the three-byte header, then the
-//!     attribute's bytes). The Open Drone ID payload sits in a Service Descriptor
+//!     two-byte little-endian length of the attribute's body, then the attribute's
+//!     bytes). The Open Drone ID payload sits in a Service Descriptor
 //!     Attribute (id 3) whose service id is the first six bytes of SHA-256's digest of
 //!     `"org.opendroneid.remoteid"` (`88-69-19-9D-92-09`): its service info is a
 //!     one-byte message counter and then a message pack. A vendor specific attribute
@@ -134,7 +134,7 @@ const NAN_SDF: u8 = 9;
 /// The attribute ids read: a service descriptor and a vendor specific attribute.
 const SERVICE_DESCRIPTOR: u8 = 0x03;
 const VENDOR_ATTRIBUTE: u8 = 0xDD;
-/// A NAN attribute's id and two-byte length, which counts itself.
+/// A NAN attribute's id and two-byte length, which counts the body only.
 const ATTRIBUTE_HEADER: usize = 3;
 /// Open Drone ID's NAN service id: the first six bytes of SHA-256 of
 /// `"org.opendroneid.remoteid"`.
@@ -371,9 +371,9 @@ fn nan(body: &[u8]) -> Vec<&[u8]> {
     out
 }
 
-/// A NAN frame's attributes: each is an id, a two-byte little-endian length that counts
-/// its own three-byte header, then the attribute's bytes. A length shorter than the
-/// header or longer than what is left ends the walk.
+/// A NAN frame's attributes: each is an id, a two-byte little-endian length of the
+/// attribute's body (the three-byte header is not counted), then the body's bytes. A
+/// length longer than what is left ends the walk.
 fn attributes(mut rest: &[u8]) -> Vec<(u8, &[u8])> {
     let mut out = Vec::new();
     while let Some(&id) = rest.first() {
@@ -381,14 +381,14 @@ fn attributes(mut rest: &[u8]) -> Vec<(u8, &[u8])> {
             break;
         };
         let length = usize::from(u16::from_le_bytes([length[0], length[1]]));
-        if length < ATTRIBUTE_HEADER {
+        let Some(end) = ATTRIBUTE_HEADER.checked_add(length) else {
             break;
-        }
-        let Some(attribute) = rest.get(ATTRIBUTE_HEADER..length) else {
+        };
+        let Some(attribute) = rest.get(ATTRIBUTE_HEADER..end) else {
             break;
         };
         out.push((id, attribute));
-        rest = &rest[length..];
+        rest = &rest[end..];
     }
     out
 }
@@ -801,10 +801,11 @@ mod tests {
         management(8, &beacon_body(elements))
     }
 
-    /// A NAN attribute: its id, a two-byte length that counts the header, then `body`.
+    /// A NAN attribute: its id, a two-byte length of the body (the header is not
+    /// counted), then `body`.
     fn attribute(id: u8, body: &[u8]) -> Vec<u8> {
         let mut a = vec![id];
-        a.extend_from_slice(&((body.len() + ATTRIBUTE_HEADER) as u16).to_le_bytes());
+        a.extend_from_slice(&(body.len() as u16).to_le_bytes());
         a.extend_from_slice(body);
         a
     }
@@ -990,6 +991,24 @@ mod tests {
             WIFI,
             &nan(&nan_attributes(&pack(&[basic_id(), location()]))),
         );
+        assert_eq!(got.len(), 2, "{got:?}");
+        assert_eq!(got[0]["uas_id"], UAS_ID);
+        assert_eq!(got[1]["message_type"], "location");
+    }
+
+    #[test]
+    fn a_nan_attribute_length_counts_its_body_not_its_header() {
+        // The length field is the body's own length; its three header bytes are not
+        // counted, so the walk steps over the header and then the body.
+        let info = counted(&pack(&[basic_id(), location()]));
+        let mut body = OSD_SERVICE_ID.to_vec();
+        body.extend_from_slice(&[0x00, 0x00, 0x10]); // instance, requestor, control
+        body.push(info.len() as u8);
+        body.extend_from_slice(&info);
+        let mut attribute = vec![SERVICE_DESCRIPTOR];
+        attribute.extend_from_slice(&(body.len() as u16).to_le_bytes());
+        attribute.extend_from_slice(&body);
+        let got = events(WIFI, &nan(&[attribute]));
         assert_eq!(got.len(), 2, "{got:?}");
         assert_eq!(got[0]["uas_id"], UAS_ID);
         assert_eq!(got[1]["message_type"], "location");
