@@ -43,7 +43,7 @@ pub fn rider(name: &str) -> Option<Box<dyn PacketRider>> {
     match name {
         #[cfg(feature = "test-fake")]
         "echo" => Some(Box::new(echo::Echo)),
-        remote_id::NAME => Some(Box::new(remote_id::RemoteId)),
+        remote_id::NAME => Some(Box::new(remote_id::RemoteId::default())),
         _ => None,
     }
 }

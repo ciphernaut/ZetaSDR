@@ -80,6 +80,18 @@
 //! A Wi-Fi beacon and a NAN frame carry a message pack; a Bluetooth legacy
 //! advertisement carries one message, since its 31 bytes of advertising data hold no
 //! more than the 25-byte message beside the service data structure.
+//!
+//! # One drone, one subject
+//!
+//! A Location, System or Operator ID message carries no UAS ID of its own, and a
+//! Bluetooth advertisement carries only one message, so a drone's Basic ID often
+//! arrives in another packet. The rider keeps the Basic ID it heard from each
+//! transmitter — a Wi-Fi frame's source address or a Bluetooth advertiser's — for a
+//! minute after it was last seen, at most 256 of them: a Wi-Fi frame resolves a Basic
+//! ID anywhere in its own pack before emitting that pack's events, and any later
+//! message takes its transmitter's remembered ID. One drone's messages therefore all
+//! name its UAS ID, two drones on one band stay two subjects, and a message whose
+//! transmitter has no known Basic ID yet stays unidentified (`uas_id` null).
 
 use serde_json::{Value, json};
 use zeta_core::types::Timestamp;
@@ -138,37 +150,122 @@ const PSEUDO_HEADER: usize = 10;
 const LEGACY_ADVERTISING_MAX: usize = 6 + 31;
 
 /// The parser: one event per Remote ID message, in the order the packets carry them.
+///
+/// The rider also holds one drone's Basic ID for the transmitters it has heard, so a
+/// Location, System or Operator ID message that arrives without a Basic ID of its own
+/// still names its drone. A Wi-Fi frame resolves its own pack before it emits anything;
+/// a Bluetooth advertisement carries one message, so the Basic ID comes from an earlier
+/// advertisement of the same advertiser.
 #[derive(Default)]
-pub struct RemoteId;
+pub struct RemoteId {
+    ids: Vec<KnownId>,
+}
+
+/// A transmitter whose Basic ID the rider remembers: the address is the Bluetooth
+/// advertiser's or the Wi-Fi frame's source, and the link type keeps the two address
+/// spaces apart.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Transmitter {
+    link_type: u16,
+    address: [u8; 6],
+}
+
+/// One remembered Basic ID and when its transmitter was last seen.
+struct KnownId {
+    transmitter: Transmitter,
+    uas_id: String,
+    seen_ns: Timestamp,
+}
+
+/// How long a Basic ID is remembered without being seen again.
+const ID_MEMORY_NS: u64 = 60_000_000_000;
+/// The most transmitters whose Basic ID a rider remembers at once.
+const ID_MEMORY_MAX: usize = 256;
+
+impl RemoteId {
+    /// The events of one frame's messages, with the transmitter's UAS ID resolved first:
+    /// a Basic ID anywhere in the frame names every message in it, and one remembered
+    /// from an earlier frame names the rest. A message whose transmitter has no known ID
+    /// yet stays unidentified.
+    fn events(&mut self, tx: Transmitter, messages: &[&[u8]], t: Timestamp) -> Vec<Value> {
+        if let Some(uas_id) = messages.iter().rev().find_map(|m| basic_id_text(m)) {
+            self.remember(tx, &uas_id, t);
+        }
+        let known = self.known(tx, t);
+        messages
+            .iter()
+            .filter_map(|m| message(m, known.as_deref()))
+            .collect()
+    }
+
+    /// Remember `uas_id` for `tx`, forgetting the entries the memory cannot hold.
+    fn remember(&mut self, tx: Transmitter, uas_id: &str, t: Timestamp) {
+        self.ids.retain(|k| k.transmitter != tx && !k.expired(t));
+        self.ids.push(KnownId {
+            transmitter: tx,
+            uas_id: uas_id.to_string(),
+            seen_ns: t,
+        });
+        while self.ids.len() > ID_MEMORY_MAX {
+            // The oldest goes: a rider on a busy band keeps the newest drones.
+            if let Some((at, _)) = self.ids.iter().enumerate().min_by_key(|(_, k)| k.seen_ns.0) {
+                self.ids.remove(at);
+            }
+        }
+    }
+
+    /// The UAS ID `tx` was last seen with, if it is still remembered.
+    fn known(&mut self, tx: Transmitter, t: Timestamp) -> Option<String> {
+        self.ids.retain(|k| !k.expired(t));
+        self.ids.iter_mut().find(|k| k.transmitter == tx).map(|k| {
+            k.seen_ns = t;
+            k.uas_id.clone()
+        })
+    }
+}
+
+impl KnownId {
+    /// Whether this ID has not been seen for the whole span the rider remembers.
+    fn expired(&self, t: Timestamp) -> bool {
+        t.0.saturating_sub(self.seen_ns.0) >= ID_MEMORY_NS
+    }
+}
 
 impl PacketRider for RemoteId {
-    fn push(&mut self, link_type: u16, bytes: &[u8], _t: Timestamp) -> Vec<Value> {
-        match link_type {
+    fn push(&mut self, link_type: u16, bytes: &[u8], t: Timestamp) -> Vec<Value> {
+        let (tx, messages) = match link_type {
             LINK_TYPE_WIFI => wifi(bytes),
             LINK_TYPE_BLE => ble(bytes, false),
             LINK_TYPE_BLE_WITH_PHDR => ble(bytes, true),
-            _ => Vec::new(),
+            _ => return Vec::new(),
+        };
+        match tx {
+            Some(tx) => self.events(tx, &messages, t),
+            // A frame with no transmitter address cannot name a drone: its messages stay
+            // unidentified rather than borrowing another transmitter's ID.
+            None => messages.iter().filter_map(|m| message(m, None)).collect(),
         }
     }
 }
 
-/// The messages of one Wi-Fi frame: its radiotap header, a management frame's header,
-/// then a beacon's information elements or a NAN frame's attributes.
-fn wifi(bytes: &[u8]) -> Vec<Value> {
+/// The transmitter and messages of one Wi-Fi frame: its radiotap header, a management
+/// frame's header (the transmitter is its second address), then a beacon's information
+/// elements or a NAN frame's attributes.
+fn wifi(bytes: &[u8]) -> (Option<Transmitter>, Vec<&[u8]>) {
+    let none = (None, Vec::new());
     let Some(frame) = after_radiotap(bytes) else {
-        return Vec::new();
+        return none;
     };
-    let Some(control) = frame.get(..2) else {
-        return Vec::new();
+    let Some(control) = frame.get(..2).map(|c| u16::from_le_bytes([c[0], c[1]])) else {
+        return none;
     };
-    let control = u16::from_le_bytes([control[0], control[1]]);
     // Management frames only (frame control's type 0).
     if (control >> 2) & 0x3 != 0 {
-        return Vec::new();
+        return none;
     }
     let header = if control & 0x8000 != 0 { 28 } else { 24 };
     let Some(body) = frame.get(header..) else {
-        return Vec::new();
+        return none;
     };
     let found = match (control >> 4) & 0x0F {
         // A beacon (8) and a probe response (5) put the elements after their fixed
@@ -181,12 +278,18 @@ fn wifi(bytes: &[u8]) -> Vec<Value> {
         13 => nan(body),
         _ => Vec::new(),
     };
-    found
+    let messages: Vec<&[u8]> = found
         .iter()
         .filter_map(|payload| payload.get(1..)) // past the message counter
         .flat_map(pack)
-        .filter_map(message)
-        .collect()
+        .collect();
+    (transmitter(LINK_TYPE_WIFI, frame, 10), messages)
+}
+
+/// A management frame's transmitter address, its second address, as a [`Transmitter`].
+fn transmitter(link_type: u16, frame: &[u8], at: usize) -> Option<Transmitter> {
+    let address: [u8; 6] = frame.get(at..at + 6)?.try_into().ok()?;
+    Some(Transmitter { link_type, address })
 }
 
 /// The 802.11 frame after `bytes`' radiotap header: its `it_len` (bytes 2 to 3,
@@ -337,22 +440,44 @@ fn one_message(payload: &[u8]) -> Option<&[u8]> {
 }
 
 /// The event of one message, or none for a type this build does not read.
-fn message(m: &[u8]) -> Option<Value> {
+///
+/// A Basic ID names its own drone; every other message takes the UAS ID its transmitter
+/// has been heard with, and is unidentified (`uas_id` null) until one is known.
+fn message(m: &[u8], known: Option<&str>) -> Option<Value> {
     let m = m.get(..MESSAGE_LEN)?;
-    match m[0] >> 4 {
-        0x0 => Some(basic_id(m)),
-        0x1 => Some(location(m)),
-        0x4 => Some(system(m)),
-        0x5 => Some(operator_id(m)),
-        _ => None,
+    let kind = m[0] >> 4;
+    let mut event = match kind {
+        0x0 => basic_id(m),
+        0x1 => location(m),
+        0x4 => system(m),
+        0x5 => operator_id(m),
+        _ => return None,
+    };
+    if kind != 0x0 {
+        event["uas_id"] = known.map_or(Value::Null, Value::from);
     }
+    Some(event)
+}
+
+/// The UAS ID a Basic ID message carries, when the message is one and the field is not
+/// empty.
+fn basic_id_text(m: &[u8]) -> Option<String> {
+    let m = m.get(..MESSAGE_LEN)?;
+    if m[0] >> 4 != 0x0 {
+        return None;
+    }
+    let uas_id = text(&m[2..22]);
+    (!uas_id.is_empty()).then_some(uas_id)
 }
 
 /// Basic ID: the UAS ID type, the UA type and the UAS ID.
 fn basic_id(m: &[u8]) -> Value {
     json!({
         "message_type": "basic_id",
-        "uas_id": text(&m[2..22]),
+        "uas_id": match text(&m[2..22]) {
+            uas_id if uas_id.is_empty() => Value::Null,
+            uas_id => Value::from(uas_id),
+        },
         "id_type": m[1] >> 4,
         "ua_type": m[1] & 0x0F,
     })
@@ -468,13 +593,13 @@ fn vertical_speed(raw: u8) -> Option<f64> {
     Some(f64::from(raw as i8) * 0.5)
 }
 
-/// The messages of one Bluetooth LE packet: the advertising data's service data, which
-/// is one message after its counter.
-fn ble(bytes: &[u8], pseudo_header: bool) -> Vec<Value> {
-    let Some(data) = advertising_data(bytes, pseudo_header) else {
-        return Vec::new();
+/// The advertiser and messages of one Bluetooth LE packet: the advertising data's
+/// service data, which is one message after its counter.
+fn ble(bytes: &[u8], pseudo_header: bool) -> (Option<Transmitter>, Vec<&[u8]>) {
+    let Some((address, data)) = advertising_data(bytes, pseudo_header) else {
+        return (None, Vec::new());
     };
-    let mut events = Vec::new();
+    let mut messages = Vec::new();
     let mut at = 0;
     while let Some(&len) = data.get(at) {
         if len == 0 {
@@ -489,38 +614,38 @@ fn ble(bytes: &[u8], pseudo_header: bool) -> Vec<Value> {
         // Service Data, 16-bit UUID: the UUID 0xFFFA and the app code 0x0D, then a
         // one-byte message counter and one whole message.
         if ad.len() >= 5 && ad[0] == 0x16 && ad[1] == 0xFA && ad[2] == 0xFF && ad[3] == 0x0D {
-            events.extend(one_message(&ad[5..]).and_then(message));
+            messages.extend(one_message(&ad[5..]));
         }
         at = next;
     }
-    events
+    (
+        Some(Transmitter {
+            link_type: LINK_TYPE_BLE,
+            address,
+        }),
+        messages,
+    )
 }
 
-/// The advertising data of a legacy advertising PDU: an access address, the PDU's two
-/// header bytes and its 6-byte advertiser address, then the data, bounded by the PDU's
-/// declared length. Link type 251 is the bare link layer; 256 puts a 10-byte
-/// pseudo-header before it.
-fn advertising_data(bytes: &[u8], pseudo_header: bool) -> Option<&[u8]> {
+/// A legacy advertising PDU's advertiser address and its advertising data: an access
+/// address, the PDU's two header bytes and its 6-byte advertiser address, then the data,
+/// bounded by the PDU's declared length. Link type 251 is the bare link layer; 256 puts
+/// a 10-byte pseudo-header before it. ADV_IND (0), ADV_NONCONN_IND (2), ADV_SCAN_IND (3)
+/// and ADV_SCAN_RSP (5) carry the address and the data, at most 31 bytes; an extended
+/// advertisement is not read.
+fn advertising_data(bytes: &[u8], pseudo_header: bool) -> Option<([u8; 6], &[u8])> {
     let at = if pseudo_header { PSEUDO_HEADER } else { 0 };
     if bytes.get(at..at + 4) != Some(&ACCESS_ADDRESS[..]) {
         return None;
     }
-    legacy_advertising_data(bytes.get(at + 4..)?)
-}
-
-/// The data of a legacy advertising PDU: ADV_IND (0), ADV_NONCONN_IND (2),
-/// ADV_SCAN_IND (3) and ADV_SCAN_RSP (5) carry an advertiser address and the data,
-/// which is at most 31 bytes. An extended advertisement is not read.
-fn legacy_advertising_data(pdu: &[u8]) -> Option<&[u8]> {
+    let pdu = bytes.get(at + 4..)?;
     let header = *pdu.first()?;
     let length = usize::from(*pdu.get(1)?);
-    if !(6..=LEGACY_ADVERTISING_MAX).contains(&length) {
+    if !(6..=LEGACY_ADVERTISING_MAX).contains(&length) || !matches!(header & 0x0F, 0 | 2 | 3 | 5) {
         return None;
     }
-    match header & 0x0F {
-        0 | 2 | 3 | 5 => pdu.get(2 + 6..2 + length),
-        _ => None,
-    }
+    let address: [u8; 6] = pdu.get(2..8)?.try_into().ok()?;
+    Some((address, pdu.get(2 + 6..2 + length)?))
 }
 
 #[cfg(test)]
@@ -552,10 +677,15 @@ mod tests {
 
     /// A Basic ID: a serial-number id on a multirotor.
     fn basic_id() -> Vec<u8> {
+        basic_id_of(UAS_ID)
+    }
+
+    /// A Basic ID carrying `uas_id`.
+    fn basic_id_of(uas_id: &str) -> Vec<u8> {
         let mut m = vec![0u8; 25];
         m[0] = header(0x0);
         m[1] = (1 << 4) | 2; // serial number, multirotor
-        m[2..2 + UAS_ID.len()].copy_from_slice(UAS_ID.as_bytes());
+        m[2..2 + uas_id.len()].copy_from_slice(uas_id.as_bytes());
         m
     }
 
@@ -639,21 +769,31 @@ mod tests {
     /// A radiotap header with no fields, then an 802.11 management frame of `subtype`
     /// with broadcast destination and one access point address.
     fn management(subtype: u8, body: &[u8]) -> Vec<u8> {
+        management_from(SENDER, subtype, body)
+    }
+
+    /// A management frame sent by `sender`.
+    fn management_from(sender: [u8; 6], subtype: u8, body: &[u8]) -> Vec<u8> {
         let mut f = vec![0u8, 0, 8, 0, 0, 0, 0, 0]; // radiotap: version 0, length 8
         f.extend_from_slice(&[subtype << 4, 0, 0, 0]); // frame control, duration
         f.extend_from_slice(&[0xFF; 6]); // the destination, broadcast
-        f.extend_from_slice(&[0x02, 0x5A, 0x1E, 0x00, 0x00, 0x01]); // the sender
-        f.extend_from_slice(&[0x02, 0x5A, 0x1E, 0x00, 0x00, 0x01]); // the BSSID
+        f.extend_from_slice(&sender);
+        f.extend_from_slice(&sender); // the BSSID
         f.extend_from_slice(&[0x00, 0x00]); // sequence control
         f.extend_from_slice(body);
         f
     }
 
-    /// A beacon: its fixed parameters, then `elements`.
-    fn beacon(elements: &[u8]) -> Vec<u8> {
+    /// A beacon's body: its fixed parameters, then `elements`.
+    fn beacon_body(elements: &[u8]) -> Vec<u8> {
         let mut body = vec![0u8; BEACON_FIXED]; // timestamp, interval, capability
         body.extend_from_slice(elements);
-        management(8, &body)
+        body
+    }
+
+    /// A beacon: its fixed parameters, then `elements`.
+    fn beacon(elements: &[u8]) -> Vec<u8> {
+        management(8, &beacon_body(elements))
     }
 
     /// A NAN attribute: its id, a two-byte length that counts the header, then `body`.
@@ -706,6 +846,11 @@ mod tests {
     /// random advertiser address, then `data` and the PDU's CRC. `pseudo_header` puts
     /// link type 256's 10-byte pseudo-header before it, leaving 251's bare layout.
     fn advertisement(data: &[u8], pseudo_header: bool) -> Vec<u8> {
+        advertisement_from(ADVERTISER, data, pseudo_header)
+    }
+
+    /// An advertisement from `advertiser`.
+    fn advertisement_from(advertiser: [u8; 6], data: &[u8], pseudo_header: bool) -> Vec<u8> {
         let mut p = Vec::new();
         if pseudo_header {
             p.extend_from_slice(&[37, 0xD8, 0xA6, 0x00]); // channel, signal, noise, offenses
@@ -714,7 +859,7 @@ mod tests {
         }
         p.extend_from_slice(&[0xD6, 0xBE, 0x89, 0x8E]); // access address
         p.extend_from_slice(&[0x40, 6 + data.len() as u8]); // ADV_IND, length
-        p.extend_from_slice(&[0xD2, 0x5A, 0x1E, 0x00, 0x00, 0x01]); // the advertiser
+        p.extend_from_slice(&advertiser);
         p.extend_from_slice(data);
         p.extend_from_slice(&[0xAA, 0xBB, 0xCC]); // the PDU's CRC
         p
@@ -725,8 +870,22 @@ mod tests {
     const BLE_WITH_PHDR: u16 = 256;
 
     fn events(link_type: u16, packet: &[u8]) -> Vec<Value> {
-        RemoteId.push(link_type, packet, Timestamp(0))
+        RemoteId::default().push(link_type, packet, Timestamp(0))
     }
+
+    /// One rider across several packets, as a job's rider reads a stream.
+    fn push(rider: &mut RemoteId, link_type: u16, packet: &[u8], t: u64) -> Vec<Value> {
+        rider.push(link_type, packet, Timestamp(t))
+    }
+
+    /// The sender of the test frames, a local address (the demo station's own).
+    const SENDER: [u8; 6] = [0x02, 0x5A, 0x1E, 0x00, 0x00, 0x01];
+    /// Another sender: a second drone's access point.
+    const OTHER_SENDER: [u8; 6] = [0x02, 0x5A, 0x1E, 0x00, 0x00, 0x02];
+    /// The advertiser of the test advertisements.
+    const ADVERTISER: [u8; 6] = [0xD2, 0x5A, 0x1E, 0x00, 0x00, 0x01];
+    /// A second advertiser.
+    const OTHER_ADVERTISER: [u8; 6] = [0xD2, 0x5A, 0x1E, 0x00, 0x00, 0x02];
 
     #[test]
     fn a_beacon_gives_basic_id_location_and_system() {
@@ -1008,6 +1167,191 @@ mod tests {
         for field in ["lat", "lon", "baro_altitude_m", "altitude_m", "height_m"] {
             assert_eq!(got[0][field], Value::Null, "{field}");
         }
+    }
+
+    #[test]
+    fn a_pack_names_every_message_it_carries_from_anywhere_in_it() {
+        // The Basic ID sits last: the messages before it still name the same drone.
+        let got = events(
+            WIFI,
+            &beacon(&element(&pack(&[location(), system(), basic_id()]))),
+        );
+        assert_eq!(got.len(), 3, "{got:?}");
+        assert_eq!(got[0]["message_type"], "location");
+        assert_eq!(got[0]["uas_id"], UAS_ID);
+        assert_eq!(got[1]["uas_id"], UAS_ID);
+        assert_eq!(got[2]["uas_id"], UAS_ID);
+    }
+
+    #[test]
+    fn a_ble_location_before_any_basic_id_stays_unidentified() {
+        let got = events(BLE, &advertisement(&service_data(&location()), false));
+        assert_eq!(got[0]["message_type"], "location");
+        assert_eq!(got[0]["uas_id"], Value::Null);
+    }
+
+    #[test]
+    fn a_ble_basic_id_names_the_next_advertisements_of_its_drone() {
+        let mut rider = RemoteId::default();
+        let got = push(
+            &mut rider,
+            BLE,
+            &advertisement(&service_data(&basic_id()), false),
+            0,
+        );
+        assert_eq!(got[0]["message_type"], "basic_id");
+        for (t, packet) in [
+            (1, advertisement(&service_data(&location()), false)),
+            (2, advertisement(&service_data(&system()), false)),
+            (3, advertisement(&service_data(&operator_id()), false)),
+        ] {
+            let got = push(&mut rider, BLE, &packet, t);
+            assert_eq!(got[0]["uas_id"], UAS_ID, "{t}: {got:?}");
+        }
+        // Link type 256 names the same advertiser as 251.
+        let got = push(
+            &mut rider,
+            BLE_WITH_PHDR,
+            &advertisement(&service_data(&location()), true),
+            5,
+        );
+        assert_eq!(got[0]["uas_id"], UAS_ID);
+        // Another advertiser is another drone, and has no ID yet.
+        let got = push(
+            &mut rider,
+            BLE,
+            &advertisement_from(OTHER_ADVERTISER, &service_data(&location()), false),
+            6,
+        );
+        assert_eq!(got[0]["uas_id"], Value::Null);
+    }
+
+    #[test]
+    fn two_drones_alternating_locations_keep_two_subjects() {
+        const DRONE_A: &str = "ZETA-UAS-0001";
+        const DRONE_B: &str = "ZETA-UAS-0002";
+        let mut rider = RemoteId::default();
+        push(
+            &mut rider,
+            BLE,
+            &advertisement_from(ADVERTISER, &service_data(&basic_id_of(DRONE_A)), false),
+            0,
+        );
+        push(
+            &mut rider,
+            BLE,
+            &advertisement_from(
+                OTHER_ADVERTISER,
+                &service_data(&basic_id_of(DRONE_B)),
+                false,
+            ),
+            0,
+        );
+        let mut named = Vec::new();
+        for t in 1..=6u64 {
+            // The two drones alternate, as two advertisers on one band do.
+            let (address, uas_id) = match t % 2 {
+                0 => (ADVERTISER, DRONE_A),
+                _ => (OTHER_ADVERTISER, DRONE_B),
+            };
+            let got = push(
+                &mut rider,
+                BLE,
+                &advertisement_from(address, &service_data(&location()), false),
+                t * 1_000_000_000,
+            );
+            assert_eq!(got[0]["uas_id"], uas_id, "{t}: {got:?}");
+            named.push(got[0]["uas_id"].as_str().unwrap().to_string());
+        }
+        assert!(named.contains(&DRONE_A.to_string()));
+        assert!(named.contains(&DRONE_B.to_string()));
+    }
+
+    #[test]
+    fn a_wifi_beacon_names_its_messages_from_an_earlier_frame() {
+        let mut rider = RemoteId::default();
+        let basic = beacon(&element(&pack(&[basic_id()])));
+        push(&mut rider, WIFI, &basic, 0);
+        let location_only =
+            management_from(SENDER, 8, &beacon_body(&element(&pack(&[location()]))));
+        let got = push(&mut rider, WIFI, &location_only, 1);
+        assert_eq!(got[0]["uas_id"], UAS_ID);
+        // A location on another access point is another drone, unidentified until its
+        // own Basic ID.
+        let other = management_from(
+            OTHER_SENDER,
+            8,
+            &beacon_body(&element(&pack(&[location()]))),
+        );
+        let got = push(&mut rider, WIFI, &other, 1);
+        assert_eq!(got[0]["uas_id"], Value::Null);
+    }
+
+    #[test]
+    fn a_remembered_id_expires_after_a_minute_unseen() {
+        let mut rider = RemoteId::default();
+        push(
+            &mut rider,
+            BLE,
+            &advertisement(&service_data(&basic_id()), false),
+            0,
+        );
+        let got = push(
+            &mut rider,
+            BLE,
+            &advertisement(&service_data(&location()), false),
+            59_000_000_000,
+        );
+        assert_eq!(got[0]["uas_id"], UAS_ID);
+        let got = push(
+            &mut rider,
+            BLE,
+            &advertisement(&service_data(&location()), false),
+            118_000_000_000,
+        );
+        assert_eq!(got[0]["uas_id"], UAS_ID, "seen again within the minute");
+        let got = push(
+            &mut rider,
+            BLE,
+            &advertisement(&service_data(&location()), false),
+            179_000_000_000,
+        );
+        assert_eq!(got[0]["uas_id"], Value::Null, "unseen for a whole minute");
+    }
+
+    #[test]
+    fn a_rider_remembers_at_most_256_transmitters() {
+        let mut rider = RemoteId::default();
+        let address = |n: u16| {
+            let mut a = [0u8; 6];
+            a[..2].copy_from_slice(&n.to_le_bytes());
+            a
+        };
+        for n in 0..=ID_MEMORY_MAX as u16 {
+            push(
+                &mut rider,
+                BLE,
+                &advertisement_from(address(n), &service_data(&basic_id()), false),
+                u64::from(n),
+            );
+        }
+        assert_eq!(rider.ids.len(), ID_MEMORY_MAX);
+        // The oldest transmitter was let go; the newest is still known.
+        let got = push(
+            &mut rider,
+            BLE,
+            &advertisement_from(address(0), &service_data(&location()), false),
+            1000,
+        );
+        assert_eq!(got[0]["uas_id"], Value::Null);
+        let newest = address(ID_MEMORY_MAX as u16);
+        let got = push(
+            &mut rider,
+            BLE,
+            &advertisement_from(newest, &service_data(&location()), false),
+            1000,
+        );
+        assert_eq!(got[0]["uas_id"], UAS_ID);
     }
 
     #[test]
