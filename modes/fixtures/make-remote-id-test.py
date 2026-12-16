@@ -7,18 +7,22 @@ first byte's high nibble and the protocol version (2) in the low nibble:
   0x0 Basic ID       byte 1: the UAS ID type (high nibble) and the UA type (low
                      nibble); bytes 2-21: the 20-byte ASCII UAS ID, NUL padded.
   0x1 Location       byte 1: the status (high nibble: 0 undeclared, 1 ground, 2
-                     airborne, 3 emergency) and the direction (low nibble: one of
-                     16 compass points of 22.5 degrees); byte 2: the horizontal
-                     speed in 0.25 m/s steps (0 unknown); byte 3: the vertical
-                     speed in 0.5 m/s steps from -62.5 m/s (0 unknown); bytes 4-7
-                     and 8-11: latitude and longitude, signed little endian in
-                     1e-7 degrees; bytes 12-13, 14-15 and 16-17: the barometric
-                     altitude, the geodetic altitude and the height above takeoff,
-                     unsigned little endian in 0.5 m steps from -1000 m (0 unknown).
+                     airborne, 3 emergency); its low nibble: bit 2 the height's
+                     type (0 above takeoff, 1 above ground), bit 1 the direction's
+                     east/west segment and bit 0 the speed multiplier. Byte 2:
+                     the direction of travel, below 180 degrees. Byte 3: the
+                     horizontal speed, in 0.25 m/s steps without the multiplier
+                     and as 63.75 m/s plus 0.75 m/s a step with it (255 unknown).
+                     Byte 4: the vertical speed, a signed byte in 0.5 m/s steps
+                     (63 unknown). Bytes 5-8 and 9-12: latitude and longitude,
+                     signed little endian in 1e-7 degrees (0 unknown). Bytes 13-14,
+                     15-16 and 17-18: the barometric altitude, the geodetic altitude
+                     and the height, unsigned little endian in 0.5 m steps from
+                     -1000 m (0 unknown).
   0x4 System         bytes 2-5 and 6-9: the operator's latitude and longitude;
                      bytes 10-11: the area count; byte 12: the area radius in
-                     metres; bytes 13-14 and 15-16: the area ceiling and floor, as
-                     the altitudes above.
+                     10 m steps; bytes 13-14 and 15-16: the area ceiling and floor,
+                     as the altitudes above.
   0x5 Operator ID    byte 1: the operator ID type; bytes 2-21: the 20-byte ASCII
                      operator ID, NUL padded.
   0xF Message pack   byte 1: the size of one message (25); byte 2: the number of them
@@ -82,9 +86,12 @@ HEIGHT_M = 116.0
 SPEED_MPS = 12.5
 VERTICAL_SPEED_MPS = 0.5
 STATUS_AIRBORNE = 2
-DIRECTION = 8  # 180 degrees, the eighth of 16 compass points
+HEIGHT_ABOVE_TAKEOFF = 0
+NO_EAST_WEST = 0
+SINGLE_STEP_SPEED = 0
+DIRECTION_DEG = 90
 
-AREA_RADIUS_M = 20
+AREA_RADIUS_UNITS = 20  # 10 m steps: 200 m
 AREA_CEILING_M = 120.0
 AREA_FLOOR_M = 0.0
 
@@ -134,14 +141,16 @@ def basic_id():
 def location():
     m = bytearray(MESSAGE_LEN)
     m[0] = header(0x1)
-    m[1] = (STATUS_AIRBORNE << 4) | DIRECTION
-    m[2] = round(SPEED_MPS * 4)  # 0.25 m/s steps
-    m[3] = round((VERTICAL_SPEED_MPS + 62.5) * 2)  # 0.5 m/s steps from -62.5
-    m[4:8] = position(LAT)
-    m[8:12] = position(LON)
-    m[12:14] = altitude(BARO_ALTITUDE_M)
-    m[14:16] = altitude(ALTITUDE_M)
-    m[16:18] = altitude(HEIGHT_M)
+    flags = (HEIGHT_ABOVE_TAKEOFF << 2) | (NO_EAST_WEST << 1) | SINGLE_STEP_SPEED
+    m[1] = (STATUS_AIRBORNE << 4) | flags
+    m[2] = DIRECTION_DEG  # the direction of travel, below 180 degrees
+    m[3] = round(SPEED_MPS * 4)  # 0.25 m/s steps
+    m[4] = round(VERTICAL_SPEED_MPS * 2)  # a signed byte in 0.5 m/s steps
+    m[5:9] = position(LAT)
+    m[9:13] = position(LON)
+    m[13:15] = altitude(BARO_ALTITUDE_M)
+    m[15:17] = altitude(ALTITUDE_M)
+    m[17:19] = altitude(HEIGHT_M)
     return bytes(m)
 
 
@@ -152,7 +161,7 @@ def system():
     m[2:6] = position(LAT)
     m[6:10] = position(LON)
     m[10:12] = struct.pack("<H", 1)  # one area
-    m[12] = AREA_RADIUS_M
+    m[12] = AREA_RADIUS_UNITS
     m[13:15] = altitude(AREA_CEILING_M)
     m[15:17] = altitude(AREA_FLOOR_M)
     return bytes(m)

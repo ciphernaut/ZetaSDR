@@ -50,15 +50,19 @@
 //!
 //! - `0x0` Basic ID: byte 1 is the UAS ID type (high nibble) and the UA type (low
 //!   nibble); bytes 2 to 21 are the 20-byte ASCII UAS ID, NUL padded.
-//! - `0x1` Location/Vector: byte 1 is the status (high nibble: 0 undeclared, 1 ground,
-//!   2 airborne, 3 emergency) and the direction (low nibble, one of 16 compass points
-//!   of 22.5 degrees, 0 for north); byte 2 is the horizontal speed in 0.25 m/s steps
-//!   (0 for not known); byte 3 the vertical speed in 0.5 m/s steps from -62.5 m/s (0
-//!   for not known); bytes 4 to 7 the latitude and 8 to 11 the longitude, signed
-//!   little-endian in 1e-7 degrees; bytes 12 to 13 the barometric altitude, 14 to 15
-//!   the geodetic altitude and 16 to 17 the height above takeoff, each unsigned
-//!   little-endian in 0.5 m steps from -1000 m (0 for not known). The accuracies,
-//!   timestamp and reserved bytes are not read.
+//! - `0x1` Location/Vector: byte 1's high nibble is the status (0 undeclared, 1 ground,
+//!   2 airborne, 3 emergency); its low nibble's bit 2 is the height's type (0 above the
+//!   takeoff point, 1 above the ground), bit 1 the direction's east/west segment and
+//!   bit 0 the speed's multiplier. Byte 2 is the direction of travel below 180 degrees,
+//!   plus 180 when the segment bit is set. Byte 3 is the horizontal speed: quarter
+//!   metres per second, or, with the multiplier, 63.75 m/s plus three quarters a step;
+//!   0 is a speed and 255 is "not known". Byte 4 is the vertical speed, a signed byte in
+//!   half metres per second; 63 is "not known". Bytes 5 to 8 are the latitude and 9 to
+//!   12 the longitude, signed little endian in 1e-7 degrees, 0 for "not known". Bytes
+//!   13 to 14, 15 to 16 and 17 to 18 are the pressure altitude, the geodetic altitude
+//!   and the height above takeoff or ground, unsigned little endian in half metres from
+//!   -1000 m, 0 for "not known". The accuracies, the timestamp and the reserved bytes
+//!   are not read. The altitudes keep their half metre, as metres (see [`altitude`]).
 //! - `0x4` System: bytes 2 to 5 the operator's latitude and 6 to 9 the longitude, as
 //!   the Location message writes a position; bytes 10 to 11 the area count, byte 12
 //!   the area radius in metres, bytes 13 to 14 the area ceiling and 15 to 16 the
@@ -355,6 +359,13 @@ fn basic_id(m: &[u8]) -> Value {
 }
 
 /// Location/Vector: where the drone is, how it moves and what it is doing.
+///
+/// The message's bytes, the header at 0: 1 is the status in its high nibble and the
+/// flags in its low nibble (bit 2 the height's type, bit 1 the direction's E/W segment,
+/// bit 0 the speed's multiplier), 2 the direction, 3 the horizontal speed, 4 the
+/// vertical speed, 5 to 8 the latitude, 9 to 12 the longitude, 13 to 14 the pressure
+/// altitude, 15 to 16 the geodetic altitude and 17 to 18 the height. The accuracies, the
+/// timestamp and the reserved bytes after 18 are not read.
 fn location(m: &[u8]) -> Value {
     let status = match m[1] >> 4 {
         0 => "undeclared",
@@ -363,18 +374,23 @@ fn location(m: &[u8]) -> Value {
         3 => "emergency",
         _ => "other",
     };
+    let flags = m[1] & 0x0F;
     json!({
         "message_type": "location",
         "status": status,
-        // One of 16 compass points: 0 is north, each step 22.5 degrees.
-        "heading_deg": f64::from(m[1] & 0x0F) * 22.5,
-        "speed_mps": speed(m[2]),
-        "vertical_speed_mps": vertical_speed(m[3]),
-        "lat": position(&m[4..8]),
-        "lon": position(&m[8..12]),
-        "baro_altitude_m": altitude(&m[12..14]),
-        "altitude_m": altitude(&m[14..16]),
-        "height_m": altitude(&m[16..18]),
+        // Bit 2: the height is above the ground (1) or above the takeoff point (0).
+        "height_type": if flags & 0x04 != 0 { "ground" } else { "takeoff" },
+        // Byte 2: degrees of travel below 180, plus 180 for the E/W segment.
+        "heading_deg": direction(m[2], flags & 0x02 != 0),
+        // Byte 3: quarter metres per second, or 63.75 m/s plus three quarters each step.
+        "speed_mps": speed(m[3], flags & 0x01 != 0),
+        // Byte 4: a signed byte in half metres per second.
+        "vertical_speed_mps": vertical_speed(m[4]),
+        "lat": position(&m[5..9]),
+        "lon": position(&m[9..13]),
+        "baro_altitude_m": altitude(&m[13..15]),
+        "altitude_m": altitude(&m[15..17]),
+        "height_m": altitude(&m[17..19]),
     })
 }
 
@@ -406,28 +422,50 @@ fn text(bytes: &[u8]) -> String {
     String::from_utf8_lossy(&bytes[..end]).trim().to_string()
 }
 
-/// A latitude or longitude: signed little endian, 1e-7 degrees.
+/// A latitude or longitude: signed little endian, 1e-7 degrees, 0 for "not known".
 fn position(bytes: &[u8]) -> Option<f64> {
     let b: [u8; 4] = bytes.get(..4)?.try_into().ok()?;
-    Some(f64::from(i32::from_le_bytes(b)) / 1e7)
+    let value = i32::from_le_bytes(b);
+    (value != 0).then(|| f64::from(value) / 1e7)
 }
 
-/// An altitude, ceiling or floor: unsigned little endian, 0.5 m steps from -1000 m,
-/// 0 for "not known". Read as whole metres.
-fn altitude(bytes: &[u8]) -> Option<i64> {
+/// An altitude, ceiling or floor: unsigned little endian in half-metre steps from
+/// -1000 m, 0 for "not known". The half metre is kept, as a number of metres (a whole
+/// metre would lose it, and every half metre is exact in binary floating point).
+fn altitude(bytes: &[u8]) -> Option<f64> {
     let b: [u8; 2] = bytes.get(..2)?.try_into().ok()?;
     let value = u16::from_le_bytes(b);
-    (value != 0).then(|| (f64::from(value) * 0.5 - 1000.0).round() as i64)
+    (value != 0).then(|| f64::from(value) * 0.5 - 1000.0)
 }
 
-/// The horizontal speed: 0.25 m/s steps, 0 for "not known".
-fn speed(value: u8) -> Option<f64> {
-    (value != 0).then(|| f64::from(value) * 0.25)
+/// The direction of travel: byte `raw` below 180 degrees, plus 180 when the E/W segment
+/// bit is set, so 0 to 359. The spec writes "unknown" as 361, which the byte cannot hold:
+/// no raw value above 179 is used, so every one of them means unknown here.
+fn direction(raw: u8, east: bool) -> Option<f64> {
+    (raw <= 179).then(|| f64::from(raw) + if east { 180.0 } else { 0.0 })
 }
 
-/// The vertical speed: 0.5 m/s steps from -62.5 m/s, 0 for "not known".
-fn vertical_speed(value: u8) -> Option<f64> {
-    (value != 0).then(|| f64::from(value) * 0.5 - 62.5)
+/// The horizontal speed: quarter metres per second up to 63.75, then, with the speed
+/// multiplier set, 63.75 m/s plus three quarters for each raw value up to 255 m/s. Zero
+/// is a speed; 255 is "not known".
+fn speed(raw: u8, multiplied: bool) -> Option<f64> {
+    if raw == 255 {
+        return None;
+    }
+    let value = f64::from(raw);
+    Some(match multiplied {
+        true => 63.75 + value * 0.75,
+        false => value * 0.25,
+    })
+}
+
+/// The vertical speed: a signed byte in half metres per second, which reaches -62.5 to
+/// 31.5 m/s. 63 is "not known"; -63 (a climb of 31.5 m/s) is a speed.
+fn vertical_speed(raw: u8) -> Option<f64> {
+    if raw == 63 {
+        return None;
+    }
+    Some(f64::from(raw as i8) * 0.5)
 }
 
 /// The messages of one Bluetooth LE packet: the advertising data's service data, which
@@ -521,18 +559,20 @@ mod tests {
         m
     }
 
-    /// A Location/Vector message: airborne at the demo station, heading 180.
+    /// A Location/Vector message: airborne at the demo station, 90 degrees of travel and
+    /// 12.5 m/s forward while climbing at 0.5 m/s.
     fn location() -> Vec<u8> {
         let mut m = vec![0u8; 25];
         m[0] = header(0x1);
-        m[1] = (2 << 4) | 8; // airborne, direction 8 of 16
-        m[2] = 50; // 12.5 m/s
-        m[3] = 126; // 0.5 m/s
-        m[4..8].copy_from_slice(&position_wire(LAT));
-        m[8..12].copy_from_slice(&position_wire(LON));
-        m[12..14].copy_from_slice(&altitude_wire(118.0));
-        m[14..16].copy_from_slice(&altitude_wire(120.0));
-        m[16..18].copy_from_slice(&altitude_wire(116.0));
+        m[1] = 2 << 4; // airborne; height above takeoff, no E/W segment, no multiplier
+        m[2] = 90; // 90 degrees
+        m[3] = 50; // 12.5 m/s in quarter-metre steps
+        m[4] = 1; // 0.5 m/s, a signed byte in half metres
+        m[5..9].copy_from_slice(&position_wire(LAT));
+        m[9..13].copy_from_slice(&position_wire(LON));
+        m[13..15].copy_from_slice(&altitude_wire(118.5));
+        m[15..17].copy_from_slice(&altitude_wire(120.5));
+        m[17..19].copy_from_slice(&altitude_wire(116.0));
         m
     }
 
@@ -701,22 +741,23 @@ mod tests {
         assert_eq!(got[0]["ua_type"], json!(2));
         assert_eq!(got[1]["message_type"], "location");
         assert_eq!(got[1]["status"], "airborne");
-        assert_eq!(got[1]["heading_deg"], json!(180.0));
+        assert_eq!(got[1]["height_type"], "takeoff");
+        assert_eq!(got[1]["heading_deg"], json!(90.0));
         assert_eq!(got[1]["speed_mps"], json!(12.5));
         assert_eq!(got[1]["vertical_speed_mps"], json!(0.5));
         let lat = got[1]["lat"].as_f64().unwrap();
         let lon = got[1]["lon"].as_f64().unwrap();
         assert!((lat - LAT).abs() < 1e-6, "{lat}");
         assert!((lon - LON).abs() < 1e-6, "{lon}");
-        assert_eq!(got[1]["baro_altitude_m"], json!(118));
-        assert_eq!(got[1]["altitude_m"], json!(120));
-        assert_eq!(got[1]["height_m"], json!(116));
+        assert_eq!(got[1]["baro_altitude_m"], json!(118.5));
+        assert_eq!(got[1]["altitude_m"], json!(120.5));
+        assert_eq!(got[1]["height_m"], json!(116.0));
         assert_eq!(got[2]["message_type"], "system");
         assert!((got[2]["operator_lat"].as_f64().unwrap() - LAT).abs() < 1e-6);
         assert_eq!(got[2]["area_count"], json!(1));
         assert_eq!(got[2]["area_radius_m"], json!(20));
-        assert_eq!(got[2]["area_ceiling_m"], json!(120));
-        assert_eq!(got[2]["area_floor_m"], json!(0));
+        assert_eq!(got[2]["area_ceiling_m"], json!(120.0));
+        assert_eq!(got[2]["area_floor_m"], json!(0.0));
     }
 
     #[test]
@@ -832,7 +873,7 @@ mod tests {
         let got = events(BLE, &advertisement(&service_data(&location()), false));
         assert_eq!(got.len(), 1, "{got:?}");
         assert_eq!(got[0]["message_type"], "location");
-        assert_eq!(got[0]["altitude_m"], json!(120));
+        assert_eq!(got[0]["altitude_m"], json!(120.5));
     }
 
     #[test]
@@ -862,6 +903,111 @@ mod tests {
         // The same bytes under the other link type are not the layout it names.
         assert!(events(BLE_WITH_PHDR, &bare).is_empty());
         assert!(events(BLE, &with_pseudo_header).is_empty());
+    }
+
+    #[test]
+    fn a_location_message_reads_its_status_height_type_and_direction() {
+        // Byte 1's high nibble is the status; its low nibble's bits 2, 1 and 0 are the
+        // height's type, the direction's E/W segment and the speed's multiplier. Byte 2
+        // is the direction: below 180 degrees, plus 180 for the E/W segment.
+        let mut m = location();
+        m[1] = (3 << 4) | 0x02; // emergency, above takeoff, east/west bit set
+        m[2] = 90;
+        let got = events(WIFI, &beacon(&element(&pack(&[m.clone()]))));
+        assert_eq!(got[0]["status"], "emergency");
+        assert_eq!(got[0]["height_type"], "takeoff");
+        assert_eq!(got[0]["heading_deg"], json!(270.0));
+
+        m[1] = (1 << 4) | 0x04; // on the ground, the height above the ground
+        let got = events(WIFI, &beacon(&element(&pack(&[m.clone()]))));
+        assert_eq!(got[0]["status"], "ground");
+        assert_eq!(got[0]["height_type"], "ground");
+        assert_eq!(got[0]["heading_deg"], json!(90.0));
+
+        m[1] = 4 << 4; // a status this build does not name
+        let got = events(WIFI, &beacon(&element(&pack(&[m.clone()]))));
+        assert_eq!(got[0]["status"], "other");
+
+        // No raw direction above 179 is used: all of them mean "not known".
+        m[1] = 2 << 4;
+        for raw in 180..=255u8 {
+            m[2] = raw;
+            let got = events(WIFI, &beacon(&element(&pack(&[m.clone()]))));
+            assert_eq!(got[0]["heading_deg"], Value::Null, "{raw}");
+        }
+        m[2] = 179;
+        m[1] = (2 << 4) | 0x02;
+        let got = events(WIFI, &beacon(&element(&pack(&[m]))));
+        assert_eq!(got[0]["heading_deg"], json!(359.0));
+    }
+
+    #[test]
+    fn a_location_message_reads_both_horizontal_speed_scales() {
+        let mut m = location();
+        // Zero is a speed, and 255 is "not known" in either scale.
+        m[3] = 0;
+        let got = events(WIFI, &beacon(&element(&pack(&[m.clone()]))));
+        assert_eq!(got[0]["speed_mps"], json!(0.0));
+        for multiplied in [false, true] {
+            m[1] = (2 << 4) | u8::from(multiplied);
+            m[3] = 255;
+            let got = events(WIFI, &beacon(&element(&pack(&[m.clone()]))));
+            assert_eq!(got[0]["speed_mps"], Value::Null, "{multiplied}");
+        }
+        // The multiplier's scale starts where the quarter-metre one ends.
+        m[1] = 2 << 4;
+        m[3] = 254;
+        let got = events(WIFI, &beacon(&element(&pack(&[m.clone()]))));
+        assert_eq!(got[0]["speed_mps"], json!(63.5));
+        m[1] = (2 << 4) | 0x01;
+        m[3] = 0;
+        let got = events(WIFI, &beacon(&element(&pack(&[m.clone()]))));
+        assert_eq!(got[0]["speed_mps"], json!(63.75));
+        m[3] = 2;
+        let got = events(WIFI, &beacon(&element(&pack(&[m]))));
+        assert_eq!(got[0]["speed_mps"], json!(65.25));
+    }
+
+    #[test]
+    fn a_location_message_reads_a_signed_vertical_speed() {
+        let mut m = location();
+        // A signed byte in half metres: 0 is level flight, and 63 is "not known".
+        m[4] = 0;
+        let got = events(WIFI, &beacon(&element(&pack(&[m.clone()]))));
+        assert_eq!(got[0]["vertical_speed_mps"], json!(0.0));
+        m[4] = 0xCE; // -50, a descent of 25 m/s
+        let got = events(WIFI, &beacon(&element(&pack(&[m.clone()]))));
+        assert_eq!(got[0]["vertical_speed_mps"], json!(-25.0));
+        m[4] = 62; // 31 m/s up, the fastest the field holds
+        let got = events(WIFI, &beacon(&element(&pack(&[m.clone()]))));
+        assert_eq!(got[0]["vertical_speed_mps"], json!(31.0));
+        m[4] = 63;
+        let got = events(WIFI, &beacon(&element(&pack(&[m]))));
+        assert_eq!(got[0]["vertical_speed_mps"], Value::Null);
+    }
+
+    #[test]
+    fn a_location_message_keeps_the_half_metre_and_knows_a_missing_fix() {
+        let mut m = location();
+        // The lowest altitude the field holds: -1000 m's own code is 0, "not known".
+        m[13..15].copy_from_slice(&altitude_wire(-999.5));
+        m[15..17].copy_from_slice(&altitude_wire(0.5));
+        m[17..19].copy_from_slice(&altitude_wire(116.5));
+        let got = events(WIFI, &beacon(&element(&pack(&[m.clone()]))));
+        assert_eq!(got[0]["baro_altitude_m"], json!(-999.5));
+        assert_eq!(got[0]["altitude_m"], json!(0.5));
+        assert_eq!(got[0]["height_m"], json!(116.5));
+
+        // Zero is "not known" for an altitude, a height and a position.
+        m[5..9].copy_from_slice(&[0; 4]);
+        m[9..13].copy_from_slice(&[0; 4]);
+        m[13..15].copy_from_slice(&[0; 2]);
+        m[15..17].copy_from_slice(&[0; 2]);
+        m[17..19].copy_from_slice(&[0; 2]);
+        let got = events(WIFI, &beacon(&element(&pack(&[m]))));
+        for field in ["lat", "lon", "baro_altitude_m", "altitude_m", "height_m"] {
+            assert_eq!(got[0][field], Value::Null, "{field}");
+        }
     }
 
     #[test]
