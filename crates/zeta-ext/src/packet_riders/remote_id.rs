@@ -89,12 +89,16 @@
 //! A Location, System or Operator ID message carries no UAS ID of its own, and a
 //! Bluetooth advertisement carries only one message, so a drone's Basic ID often
 //! arrives in another packet. The rider keeps the Basic ID it heard from each
-//! transmitter — a Wi-Fi frame's source address or a Bluetooth advertiser's — for a
-//! minute after it was last seen, at most 256 of them: a Wi-Fi frame resolves a Basic
-//! ID anywhere in its own pack before emitting that pack's events, and any later
-//! message takes its transmitter's remembered ID. One drone's messages therefore all
-//! name its UAS ID, two drones on one band stay two subjects, and a message whose
-//! transmitter has no known Basic ID yet stays unidentified (`uas_id` null).
+//! transmitter — a Wi-Fi frame's source address, or a Bluetooth advertiser's address
+//! with its TxAdd bit (public or random) — for a minute after a frame last gave a
+//! Remote ID message, at most 256 of them: a Wi-Fi frame resolves a Basic ID anywhere in
+//! its own pack before emitting that pack's events, and any later message takes its
+//! transmitter's remembered ID. A frame that reads no message does not refresh the
+//! memory. The subject is the first Basic ID the transmitter gave, except that a serial
+//! number (UAS ID type 1) replaces a session ID once seen and is then kept. One drone's
+//! messages therefore all name its UAS ID, two drones on one band stay two subjects,
+//! and a message whose transmitter has no known Basic ID yet stays unidentified
+//! (`uas_id` null).
 
 use serde_json::{Value, json};
 use zeta_core::types::Timestamp;
@@ -171,23 +175,30 @@ pub struct RemoteId {
 }
 
 /// A transmitter whose Basic ID the rider remembers: the address is the Bluetooth
-/// advertiser's or the Wi-Fi frame's source, and the link type keeps the two address
-/// spaces apart.
+/// advertiser's or the Wi-Fi frame's source, the link type keeps the two address spaces
+/// apart, and `random` is the Bluetooth PDU's TxAdd bit (a random address rather than a
+/// public one), which keeps the same six bytes distinct.
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Transmitter {
     link_type: u16,
     address: [u8; 6],
+    random: bool,
 }
 
 /// One remembered Basic ID and when its transmitter was last seen.
 struct KnownId {
     transmitter: Transmitter,
     uas_id: String,
+    /// Whether the ID is a serial number (UAS ID type 1), which outranks a session ID.
+    serial: bool,
     seen_ns: Timestamp,
 }
 
 /// How long a Basic ID is remembered without being seen again.
 const ID_MEMORY_NS: u64 = 60_000_000_000;
+/// The Basic ID's UAS ID type for a serial number, the ID a drone keeps as its subject
+/// once it has been seen.
+const SERIAL_ID_TYPE: u8 = 1;
 /// The most transmitters whose Basic ID a rider remembers at once.
 const ID_MEMORY_MAX: usize = 256;
 
@@ -197,22 +208,40 @@ impl RemoteId {
     /// from an earlier frame names the rest. A message whose transmitter has no known ID
     /// yet stays unidentified.
     fn events(&mut self, tx: Transmitter, messages: &[&[u8]], t: Timestamp) -> Vec<Value> {
-        if let Some(uas_id) = messages.iter().rev().find_map(|m| basic_id_text(m)) {
-            self.remember(tx, &uas_id, t);
+        if let Some((uas_id, serial)) = subject(messages) {
+            self.remember(tx, &uas_id, serial, t);
         }
         let known = self.known(tx, t);
-        messages
+        let events: Vec<Value> = messages
             .iter()
             .filter_map(|m| message(m, known.as_deref()))
-            .collect()
+            .collect();
+        // Only a frame that read a Remote ID message says the transmitter was seen: an
+        // empty frame, or one this parser reads nothing from, does not keep its ID alive.
+        if !events.is_empty() {
+            self.touch(tx, t);
+        }
+        events
     }
 
-    /// Remember `uas_id` for `tx`, forgetting the entries the memory cannot hold.
-    fn remember(&mut self, tx: Transmitter, uas_id: &str, t: Timestamp) {
-        self.ids.retain(|k| k.transmitter != tx && !k.expired(t));
+    /// Remember `uas_id` for `tx`, forgetting the entries the memory cannot hold. The
+    /// first Basic ID a transmitter gives stays its subject, except that a serial number
+    /// replaces a session ID once seen and is then kept; a later ID never flips back.
+    fn remember(&mut self, tx: Transmitter, uas_id: &str, serial: bool, t: Timestamp) {
+        self.ids.retain(|k| !k.expired(t));
+        if let Some(k) = self.ids.iter_mut().find(|k| k.transmitter == tx) {
+            if k.serial || !serial {
+                return;
+            }
+            k.uas_id = uas_id.to_string();
+            k.serial = serial;
+            k.seen_ns = t;
+            return;
+        }
         self.ids.push(KnownId {
             transmitter: tx,
             uas_id: uas_id.to_string(),
+            serial,
             seen_ns: t,
         });
         while self.ids.len() > ID_MEMORY_MAX {
@@ -223,13 +252,21 @@ impl RemoteId {
         }
     }
 
-    /// The UAS ID `tx` was last seen with, if it is still remembered.
+    /// The UAS ID `tx` was last seen with, if it is still remembered. Reading it does not
+    /// count as seeing the transmitter again.
     fn known(&mut self, tx: Transmitter, t: Timestamp) -> Option<String> {
         self.ids.retain(|k| !k.expired(t));
-        self.ids.iter_mut().find(|k| k.transmitter == tx).map(|k| {
+        self.ids
+            .iter()
+            .find(|k| k.transmitter == tx)
+            .map(|k| k.uas_id.clone())
+    }
+
+    /// Refresh `tx`'s entry after a frame that read at least one Remote ID message.
+    fn touch(&mut self, tx: Transmitter, t: Timestamp) {
+        if let Some(k) = self.ids.iter_mut().find(|k| k.transmitter == tx) {
             k.seen_ns = t;
-            k.uas_id.clone()
-        })
+        }
     }
 }
 
@@ -298,7 +335,11 @@ fn wifi(bytes: &[u8]) -> (Option<Transmitter>, Vec<&[u8]>) {
 /// A management frame's transmitter address, its second address, as a [`Transmitter`].
 fn transmitter(link_type: u16, frame: &[u8], at: usize) -> Option<Transmitter> {
     let address: [u8; 6] = frame.get(at..at + 6)?.try_into().ok()?;
-    Some(Transmitter { link_type, address })
+    Some(Transmitter {
+        link_type,
+        address,
+        random: false,
+    })
 }
 
 /// The 802.11 frame after `bytes`' radiotap header: its `it_len` (bytes 2 to 3,
@@ -490,15 +531,29 @@ fn message(m: &[u8], known: Option<&str>) -> Option<Value> {
     Some(event)
 }
 
-/// The UAS ID a Basic ID message carries, when the message is one and the field is not
-/// empty.
-fn basic_id_text(m: &[u8]) -> Option<String> {
+/// The subject a frame's Basic ID messages name: a serial number if any is present,
+/// otherwise the first Basic ID, with whether it is a serial number. A frame with no
+/// Basic ID names no subject.
+fn subject(messages: &[&[u8]]) -> Option<(String, bool)> {
+    let mut first = None;
+    for (uas_id, id_type) in messages.iter().filter_map(|m| basic_id_entry(m)) {
+        if id_type == SERIAL_ID_TYPE {
+            return Some((uas_id, true));
+        }
+        first.get_or_insert((uas_id, false));
+    }
+    first
+}
+
+/// The UAS ID a Basic ID message carries and its UAS ID type, when the message is one
+/// and the field is not empty.
+fn basic_id_entry(m: &[u8]) -> Option<(String, u8)> {
     let m = m.get(..MESSAGE_LEN)?;
     if m[0] >> 4 != 0x0 {
         return None;
     }
     let uas_id = text(&m[2..22]);
-    (!uas_id.is_empty()).then_some(uas_id)
+    (!uas_id.is_empty()).then(|| (uas_id, m[1] >> 4))
 }
 
 /// Basic ID: the UAS ID type, the UA type and the UAS ID.
@@ -643,7 +698,7 @@ fn vertical_speed(raw: u8) -> Option<f64> {
 /// The advertiser and messages of one Bluetooth LE packet: the advertising data's
 /// service data, which is one message after its counter.
 fn ble(bytes: &[u8], pseudo_header: bool) -> (Option<Transmitter>, Vec<&[u8]>) {
-    let Some((address, data)) = advertising_data(bytes, pseudo_header) else {
+    let Some((address, random, data)) = advertising_data(bytes, pseudo_header) else {
         return (None, Vec::new());
     };
     let mut messages = Vec::new();
@@ -669,18 +724,19 @@ fn ble(bytes: &[u8], pseudo_header: bool) -> (Option<Transmitter>, Vec<&[u8]>) {
         Some(Transmitter {
             link_type: LINK_TYPE_BLE,
             address,
+            random,
         }),
         messages,
     )
 }
 
-/// A legacy advertising PDU's advertiser address and its advertising data: an access
-/// address, the PDU's two header bytes and its 6-byte advertiser address, then the data,
-/// bounded by the PDU's declared length. Link type 251 is the bare link layer; 256 puts
-/// a 10-byte pseudo-header before it. ADV_IND (0), ADV_NONCONN_IND (2), ADV_SCAN_IND (3)
-/// and ADV_SCAN_RSP (5) carry the address and the data, at most 31 bytes; an extended
-/// advertisement is not read.
-fn advertising_data(bytes: &[u8], pseudo_header: bool) -> Option<([u8; 6], &[u8])> {
+/// A legacy advertising PDU's advertiser address, its TxAdd bit and its advertising
+/// data: an access address, the PDU's two header bytes and its 6-byte advertiser
+/// address, then the data, bounded by the PDU's declared length. Link type 251 is the
+/// bare link layer; 256 puts a 10-byte pseudo-header before it. ADV_IND (0),
+/// ADV_NONCONN_IND (2), ADV_SCAN_IND (3) and ADV_SCAN_RSP (5) carry the address and the
+/// data, at most 31 bytes; an extended advertisement is not read.
+fn advertising_data(bytes: &[u8], pseudo_header: bool) -> Option<([u8; 6], bool, &[u8])> {
     let at = if pseudo_header { PSEUDO_HEADER } else { 0 };
     if bytes.get(at..at + 4) != Some(&ACCESS_ADDRESS[..]) {
         return None;
@@ -692,7 +748,9 @@ fn advertising_data(bytes: &[u8], pseudo_header: bool) -> Option<([u8; 6], &[u8]
         return None;
     }
     let address: [u8; 6] = pdu.get(2..8)?.try_into().ok()?;
-    Some((address, pdu.get(2 + 6..2 + length)?))
+    // TxAdd, bit 6: the address is random (1) or public (0).
+    let random = header & 0x40 != 0;
+    Some((address, random, pdu.get(2 + 6..2 + length)?))
 }
 
 #[cfg(test)]
@@ -733,6 +791,13 @@ mod tests {
         m[0] = header(0x0);
         m[1] = (1 << 4) | 2; // serial number, multirotor
         m[2..2 + uas_id.len()].copy_from_slice(uas_id.as_bytes());
+        m
+    }
+
+    /// A Basic ID carrying `uas_id` with UAS ID type `id_type` (1 serial, 4 session ID).
+    fn basic_id_of_type(uas_id: &str, id_type: u8) -> Vec<u8> {
+        let mut m = basic_id_of(uas_id);
+        m[1] = (id_type << 4) | 2;
         m
     }
 
@@ -918,11 +983,23 @@ mod tests {
     /// random advertiser address, then `data` and the PDU's CRC. `pseudo_header` puts
     /// link type 256's 10-byte pseudo-header before it, leaving 251's bare layout.
     fn advertisement(data: &[u8], pseudo_header: bool) -> Vec<u8> {
-        advertisement_from(ADVERTISER, data, pseudo_header)
+        advertisement_from_with(ADVERTISER, data, pseudo_header, true)
     }
 
-    /// An advertisement from `advertiser`.
+    /// An advertisement from `advertiser`, whose address is random (`TxAdd` set) or
+    /// public.
     fn advertisement_from(advertiser: [u8; 6], data: &[u8], pseudo_header: bool) -> Vec<u8> {
+        advertisement_from_with(advertiser, data, pseudo_header, true)
+    }
+
+    /// An advertisement from `advertiser`, with the PDU header's TxAdd bit set when
+    /// `random` is (a random address) and clear otherwise (a public one).
+    fn advertisement_from_with(
+        advertiser: [u8; 6],
+        data: &[u8],
+        pseudo_header: bool,
+        random: bool,
+    ) -> Vec<u8> {
         let mut p = Vec::new();
         if pseudo_header {
             p.extend_from_slice(&[37, 0xD8, 0xA6, 0x00]); // channel, signal, noise, offenses
@@ -930,7 +1007,7 @@ mod tests {
             p.extend_from_slice(&[0x06, 0x00]); // dewhitened, advertising
         }
         p.extend_from_slice(&[0xD6, 0xBE, 0x89, 0x8E]); // access address
-        p.extend_from_slice(&[0x40, 6 + data.len() as u8]); // ADV_IND, length
+        p.extend_from_slice(&[0x40 * u8::from(random), 6 + data.len() as u8]); // ADV_IND, length
         p.extend_from_slice(&advertiser);
         p.extend_from_slice(data);
         p.extend_from_slice(&[0xAA, 0xBB, 0xCC]); // the PDU's CRC
@@ -1370,6 +1447,133 @@ mod tests {
             6,
         );
         assert_eq!(got[0]["uas_id"], Value::Null);
+    }
+
+    #[test]
+    fn the_bluetooth_txadd_bit_is_part_of_the_transmitter() {
+        let mut rider = RemoteId::default();
+        push(
+            &mut rider,
+            BLE,
+            &advertisement_from_with(ADVERTISER, &service_data(&basic_id()), false, true),
+            0,
+        );
+        // The same six bytes as a public address are another transmitter, with no ID.
+        let got = push(
+            &mut rider,
+            BLE,
+            &advertisement_from_with(ADVERTISER, &service_data(&location()), false, false),
+            1,
+        );
+        assert_eq!(got[0]["uas_id"], Value::Null);
+        // The random address still names its drone.
+        let got = push(
+            &mut rider,
+            BLE,
+            &advertisement_from_with(ADVERTISER, &service_data(&location()), false, true),
+            2,
+        );
+        assert_eq!(got[0]["uas_id"], UAS_ID);
+    }
+
+    #[test]
+    fn a_frame_with_no_remote_id_messages_does_not_refresh_the_id() {
+        let mut rider = RemoteId::default();
+        push(
+            &mut rider,
+            BLE,
+            &advertisement(&service_data(&basic_id()), false),
+            0,
+        );
+        // An advertisement with no service data carries no Remote ID message: it does
+        // not count as seeing the transmitter again.
+        let got = push(&mut rider, BLE, &advertisement(&[], false), 50_000_000_000);
+        assert!(got.is_empty(), "{got:?}");
+        // A minute after the Basic ID, but only eleven seconds after the empty frame.
+        let got = push(
+            &mut rider,
+            BLE,
+            &advertisement(&service_data(&location()), false),
+            61_000_000_000,
+        );
+        assert_eq!(got[0]["uas_id"], Value::Null);
+    }
+
+    #[test]
+    fn a_drone_sending_a_serial_and_a_session_id_keeps_one_subject() {
+        const SERIAL: &str = "ZETA-UAS-0001";
+        const SESSION: &str = "ZETA-SESSION-09";
+        let mut rider = RemoteId::default();
+        push(
+            &mut rider,
+            BLE,
+            &advertisement(&service_data(&basic_id_of_type(SERIAL, 1)), false),
+            0,
+        );
+        push(
+            &mut rider,
+            BLE,
+            &advertisement(&service_data(&basic_id_of_type(SESSION, 4)), false),
+            1,
+        );
+        // The two Basic IDs alternate with locations: every location names the serial,
+        // so the drone's track stays on one subject.
+        let mut track = Vec::new();
+        for t in 2..=7u64 {
+            let message = match t % 2 {
+                0 => location(),
+                _ => basic_id_of_type(SESSION, 4),
+            };
+            let got = push(
+                &mut rider,
+                BLE,
+                &advertisement(&service_data(&message), false),
+                t,
+            );
+            if message[0] >> 4 == 0x1 {
+                track.push(got[0]["uas_id"].as_str().unwrap_or("").to_string());
+            }
+        }
+        assert!(track.len() >= 3, "{track:?}");
+        assert!(track.iter().all(|id| id == SERIAL), "{track:?}");
+
+        // A session ID seen first is replaced once a serial number arrives, and the
+        // serial is kept from then on.
+        let mut rider = RemoteId::default();
+        push(
+            &mut rider,
+            BLE,
+            &advertisement(&service_data(&basic_id_of_type(SESSION, 4)), false),
+            0,
+        );
+        let got = push(
+            &mut rider,
+            BLE,
+            &advertisement(&service_data(&location()), false),
+            1,
+        );
+        assert_eq!(got[0]["uas_id"], SESSION);
+        push(
+            &mut rider,
+            BLE,
+            &advertisement(&service_data(&basic_id_of_type(SERIAL, 1)), false),
+            2,
+        );
+        for t in 3..=5u64 {
+            let message = match t % 2 {
+                0 => basic_id_of_type(SESSION, 4),
+                _ => location(),
+            };
+            let got = push(
+                &mut rider,
+                BLE,
+                &advertisement(&service_data(&message), false),
+                t,
+            );
+            if message[0] >> 4 == 0x1 {
+                assert_eq!(got[0]["uas_id"], SERIAL, "{t}");
+            }
+        }
     }
 
     #[test]
