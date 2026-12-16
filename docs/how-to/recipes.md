@@ -28,6 +28,7 @@ can be `zeta ask`, the MCP tools, or a Claude Code session.
 - [Run a second decoder beside a job](run-a-second-decoder.md)
 - [Decode the modes only OnAir runs](decode-modes-only-onair-runs.md)
 - [Decode APRS on 2 m](decode-aprs-on-2-m.md)
+- [Track drones with Remote ID](track-drone-remote-id.md)
 - [Track vessels with AIS](track-vessels-with-ais.md)
 - [Sweep a span wider than one capture](sweep-a-span-with-a-scan.md)
 
