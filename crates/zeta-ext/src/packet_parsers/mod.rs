@@ -3,6 +3,7 @@
 //! as they arrive, in any split; each call answers the packets that completed.
 
 pub mod beast;
+pub mod capture;
 pub mod pcap;
 
 use std::collections::BTreeMap;

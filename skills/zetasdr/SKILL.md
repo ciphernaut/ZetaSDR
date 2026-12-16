@@ -1724,14 +1724,18 @@ A row that rides IQ needs an in-process graph whose root `channel` node has one 
 
 An IQ riding row's proof answers the demodulator, with the row in `choice.job.attach`. A job of it attaches to a running demodulator (`job_attach`). An IQ riding row started by hand runs as its own job, as before. 
 
-A packet riding row has no proof of its own: `rides.stream: packet` gives it no demodulator to answer for, so a choice never proves it. It is proved only by attaching it to a running job with `job_attach`. A `job_start` of it by hand is refused, naming `job_attach`. Its handler files never ride.
+A packet riding row has no proof of its own: `rides.stream: packet` gives it no demodulator to answer for, so a choice never proves it. It is proved only by attaching it to a running job with `job_attach`. A `job_start` of it by hand is refused, naming `job_attach`. Its handler files never ride. It takes no `identify.quick`: a quick test would prove a row no `job_start` can run.
+
+Its `test` is a list of packet files, `{"kind": "pcap", "cases": [{"path": "<file>", "link_type": 127, "parent": "wifi_decode", "expect": {...}, "within_ms": N}]}`. A case's file is a classic pcap, or pcapng of one section and one interface. `parent` is one of `rides.with`. `zeta modes check` runs each case through a job of its `parent`, with the rider attached. The file's packets are held until the rider reads them, and the rider's event is compared with `expect`. Every case must pass, and a failure names the case's file.
+
+A file that is not there is skipped (a failure with `--strict`). A file whose link type is not the case's fails, naming both numbers.
 
 `content` says what the row carries. Nothing reads it yet, and it is not put on events. A job of such a row has `content` in its `job_context` from launch, and a packet file of its job records it.
 
 On the CLI:
 - `--family` and `--state` narrow the list.
 - `zeta handlers list` prints one line per handler of each mode, `<mode> <id> <state> <outputs>`, then `checked=<UNIX seconds>` when a check passed it. It lists this machine's rows and handler files, or with `--node` the serving node's (its programs and checks).
-- `zeta modes check [ID] [--strict] [--handler H] [--keep DIR]` runs each row's test on a node, over a synthesised capture. It is local only, not with `--node`. It prints `<id>: ok`, `<id>: fail: <reason>` or `<id>: skipped: <reason>`. A row with no test, or with its program missing, is skipped; `--strict` makes that a fail. It exits 0 when no row failed.
+- `zeta modes check [ID] [--strict] [--handler H] [--keep DIR]` runs each row's test on a node, over a synthesised capture (a packet rider's over its pcap cases). It is local only, not with `--node`. It prints `<id>: ok`, `<id>: fail: <reason>` or `<id>: skipped: <reason>`. A row with no test, or with its program missing, is skipped; `--strict` makes that a fail. It exits 0 when no row failed.
 - `--keep DIR` leaves each capture a test ran on in `DIR`, passed or failed, as `<id>.sigmf-data` and `<id>.sigmf-meta`, listed in `DIR/kept.json`.
 - With `--handler H`, it runs the test of each mode that has handler `H` (of `ID` only, when given), by a job of that handler. A handler file's result is printed and recorded as `<id>@<H>`.
 - A row with no decoder of its own is checked by the handler the policy picks, printed and recorded the same way. It is `<id>: skipped: no decoder of its own and no handler ready` when none is ready.

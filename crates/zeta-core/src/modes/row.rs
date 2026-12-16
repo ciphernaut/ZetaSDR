@@ -1647,16 +1647,24 @@ impl Install {
     }
 }
 
-/// A row's check: the signal (`kind`) plus the event it must produce.
+/// A row's check: the signal (`kind`) plus the event it must produce, or a packet
+/// rider's pcap cases.
 /// JSON: `{"kind": "synth"|"fixture", ..., "expect": {...}, "within_ms": N,
-/// "until": {"present": ["<field>", ...]}}`.
+/// "until": {"present": ["<field>", ...]}}`, or
+/// `{"kind": "pcap", "cases": [{"path": ..., "link_type": N, "parent": ..., "expect": {...},
+/// "within_ms": N}, ...]}`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct RowTest {
     #[serde(flatten)]
     pub kind: TestSpec,
-    /// The event (or the subset of its fields) the decoder must emit.
-    pub expect: serde_json::Value,
-    pub within_ms: u64,
+    /// The event (or the subset of its fields) the decoder must emit; `null` for a pcap
+    /// test, whose cases carry theirs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expect: Option<serde_json::Value>,
+    /// How long the check waits for the event; `null` for a pcap test, whose cases carry
+    /// theirs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub within_ms: Option<u64>,
     /// The fields of the completing event: the one the checker compares with
     /// `expect`, the first presenting every field non-null; `null` compares
     /// the first, as before.
@@ -1742,11 +1750,12 @@ pub(crate) fn require_all_but_gain(schema: &mut schemars::Schema) {
 }
 
 /// Schema of `ModeRow.test`: an object (`kind`, the signal's parameters, `expect`,
-/// `within_ms`) whose parameters depend on the mode, or `null`.
+/// `within_ms`, or a packet rider's `cases`) whose parameters depend on the mode, or
+/// `null`.
 fn row_test_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
     schemars::json_schema!({
         "type": ["object", "null"],
-        "description": "How the row is checked: `{\"kind\": \"synth\"|\"fixture\", ..., \"expect\": {...}, \"within_ms\": N}`; `null` for none."
+        "description": "How the row is checked: `{\"kind\": \"synth\"|\"fixture\", ..., \"expect\": {...}, \"within_ms\": N}`, or a packet rider's `{\"kind\": \"pcap\", \"cases\": [{\"path\", \"link_type\", \"parent\", \"expect\", \"within_ms\"]}`; `null` for none."
     })
 }
 
@@ -1758,6 +1767,29 @@ pub enum TestSpec {
     Synth(serde_json::Map<String, serde_json::Value>),
     /// A SigMF pair: under the repo's fixtures for embedded rows, absolute for operator rows.
     Fixture { path: String },
+    /// A packet rider's packet files, one case each: its job runs the case's parent mode
+    /// and the rider attaches to it.
+    Pcap { cases: Vec<PcapCase> },
+}
+
+/// One case of a `pcap` test: a packet file, the link type its header must carry, the
+/// parent mode its job runs, and the event its rider must produce.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PcapCase {
+    /// A classic pcap or one-section, one-interface pcapng file: under the repo's
+    /// fixtures for embedded rows (relative to `$ZETA_FIXTURES_DIR` or `./modes`),
+    /// absolute for operator rows.
+    pub path: String,
+    /// The link-type number the file's own header must carry; a mismatch fails the case.
+    pub link_type: u16,
+    /// The mode a job of the case's file runs, one of the row's `rides.with`; the rider
+    /// attaches to that job.
+    pub parent: String,
+    /// The event (or the subset of its fields) the rider must emit for the file.
+    pub expect: serde_json::Value,
+    /// How long the check waits for that event.
+    pub within_ms: u64,
 }
 
 /// Why a row is broken: the offending field and what is wrong with it.
@@ -2012,6 +2044,9 @@ pub fn validate(row: &ModeRow, stages: &StageRegistry) -> Result<(), RowError> {
     }
     if let Some(r) = &row.rides {
         validate_rides(row, r)?;
+    }
+    if let Some(t) = &row.test {
+        validate_test(row, t)?;
     }
     // The placeholder and the row's default come together: a row naming one without the
     // other is a mistake, not a row that takes no speech level.
@@ -2376,6 +2411,16 @@ pub fn validate(row: &ModeRow, stages: &StageRegistry) -> Result<(), RowError> {
         }
         return Ok(());
     };
+    // A row that rides a job's packets has no in-process trial of its own: `job_attach`
+    // proves it, on a job that gives packets. A quick test on it would let `classify`
+    // prove a row no `job_start` can run.
+    if matches!(decoder, Decoder::Packets(_)) && id.quick.is_some() {
+        return Err(RowError::new(
+            "identify.quick",
+            "a row that rides a job's packets has no quick test: job_attach proves it, \
+             on a job that gives packets",
+        ));
+    }
     let frame_row = matches!(decoder, Decoder::Frame(_));
     match id.quick.as_deref() {
         Some("frame") if !frame_row => {
@@ -2510,6 +2555,89 @@ fn validate_rides(row: &ModeRow, r: &Rides) -> Result<(), RowError> {
             "rides",
             "a riding row needs an in-process graph decoder",
         )),
+    }
+}
+
+/// The rules of a row's `test`. A capture test (`synth` or `fixture`) carries its own
+/// `expect` and `within_ms`; a packet rider's `pcap` test carries a list of cases, each
+/// with its own file, link type, parent and event, and never the row's own. Whether a
+/// case's file is there, and what link type it carries, is the checker's to say: row
+/// validation never opens a fixture, so a missing or wrong one cannot break the row.
+fn validate_test(row: &ModeRow, t: &RowTest) -> Result<(), RowError> {
+    let packets = matches!(row.decoder, Some(Decoder::Packets(_)));
+    match &t.kind {
+        TestSpec::Pcap { cases } => {
+            if !packets {
+                return Err(RowError::new(
+                    "test.kind",
+                    "a pcap test needs the `packets` decoder (a row that rides a job's packets)",
+                ));
+            }
+            if cases.is_empty() {
+                return Err(RowError::new("test.cases", "must name at least one case"));
+            }
+            for (field, named) in [
+                ("expect", t.expect.is_some()),
+                ("within_ms", t.within_ms.is_some()),
+                ("until", t.until.is_some()),
+                ("bandwidth_hz", t.bandwidth_hz.is_some()),
+                ("center_hz", t.center_hz.is_some()),
+            ] {
+                if named {
+                    return Err(RowError::new(
+                        format!("test.{field}"),
+                        "a pcap test names its cases' expect and within_ms, not the row's",
+                    ));
+                }
+            }
+            let with = row
+                .rides
+                .as_ref()
+                .map(|r| r.with.as_slice())
+                .unwrap_or_default();
+            for (i, c) in cases.iter().enumerate() {
+                if c.path.trim().is_empty() {
+                    return Err(RowError::new(
+                        format!("test.cases[{i}].path"),
+                        "must name a packet file",
+                    ));
+                }
+                if !with.contains(&c.parent) {
+                    return Err(RowError::new(
+                        format!("test.cases[{i}].parent"),
+                        format!(
+                            "{:?} is not one of rides.with ({}): a case runs a job of the \
+                             parent it names",
+                            c.parent,
+                            with.join(", ")
+                        ),
+                    ));
+                }
+            }
+            Ok(())
+        }
+        TestSpec::Synth(_) | TestSpec::Fixture { .. } => {
+            if packets {
+                return Err(RowError::new(
+                    "test.kind",
+                    "a row that rides a job's packets is checked by pcap cases, never synth \
+                     or fixture",
+                ));
+            }
+            if t.expect.is_none() {
+                return Err(RowError::new(
+                    "test.expect",
+                    "required (the event the decoder must emit)",
+                ));
+            }
+            if t.within_ms.is_none() {
+                return Err(RowError::new(
+                    "test.within_ms",
+                    "required (how long the check waits for the event)",
+                ));
+            }
+            Ok(())
+        }
     }
 }
 
