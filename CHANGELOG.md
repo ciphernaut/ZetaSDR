@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **Rollback barrier:** A job started with options keeps them in its record (`options`,
+  `options_given`), and an older build refuses a record with a field it does not know. A job of
+  a mode row or handler new in this build also has nothing to run it there. Before rolling back,
+  stop and clear the jobs that carry `options` and the jobs of those rows and handlers. A job
+  with no options writes neither field, so it rolls back.
 - A new mode row `remote_id_decode` reads the drone Remote ID (ASTM F3411) of the Wi-Fi and
   Bluetooth LE packets a job gives. It is a packet rider: `job_attach` it to a running
   `wifi_decode` or `ble_decode` job, whose handler must give packets (`onair-rx` runs both, so
