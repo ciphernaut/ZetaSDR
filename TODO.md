@@ -91,6 +91,10 @@ Each row and handler file is proved at three levels (the plan's "Three levels of
   - A `pcap` check killed before its replayer's TCP accept leaves its scratch directory behind and an orphan replayer blocked in that accept: the 60 s hold starts only after the accept, so nothing bounds the wait. A later check is not confused by it (each scratch directory's name is fresh, so its release files are not the old run's), but the directory and the process remain until the replayer is killed (the task 31 review, 2026-12-16).
   - A `pcap` case reads its rider's cumulative lag count after the event wait (`crates/zeta/src/modes_check.rs` ~994), so a lag that fell after the first matching event was already compared: a stall over about 1.28 s retries a case that passed, and two such stalls report it as not conclusive. The count noted at the event's publication would separate them (the task 31 review, 2026-12-16).
   - The `pcap` case's feed-length message truncates seconds (`crates/zeta/src/modes_check.rs` ~733): 6001 packets at 5 ms each print as taking 30 s, beyond a `within_ms` of 30001. Milliseconds would read right (the task 31 review, 2026-12-16).
+  - Remote ID from a real parent is unverified: `onair-rx` is not installed on the build host, so no real Wi-Fi beacon, NAN frame or Bluetooth LE advertisement has gone through `remote_id_decode`. The fixtures follow the spec and TShark decodes them cleanly, but the parser and the fixture writer are the same author's reading of it (plan 56 task 32, 2026-12-16).
+  - A NAN fixture made independently of the parser, a real OpenDroneID capture, carrying a service info and at least one optional field (plan 56 task 32, 2026-12-16).
+  - Which of the two the OpenDroneID reference stack sends, the service descriptor or the vendor attribute: both are read, and no capture says which one its packets carry (plan 56 task 32, 2026-12-16).
+  - A Location message's direction reads every raw value above 179 as unknown, and its vertical speed cannot encode a climb of 31.5 m/s, since raw 63 means unknown (plan 56 task 32, 2026-12-16).
 
 ## Models: a bench across models, guide wordings and decision modes (plan 55)
 
