@@ -35,8 +35,8 @@
   `external.status`, and publishes an event when a named field changes value (the first value
   counts). A failed poll is noted once and never fails the job.
 - Two mode rows run [SatDump](https://github.com/SatDump/SatDump) 1.2.x, the operator's own
-  GPL-3.0 program, as a separate process on the job's IQ: `lrpt_decode` (Meteor-M LRPT, 72k and
-  80k pipelines, 137.9 and 137.1 MHz) and `apt_decode` (NOAA APT, 137.1, 137.62 and 137.9125
+  GPL-3.0-or-later program, as a separate process on the job's IQ: `lrpt_decode` (Meteor-M LRPT,
+  72k and 80k pipelines, 137.9 and 137.1 MHz) and `apt_decode` (NOAA APT, 137.1, 137.62 and 137.9125
   MHz). A job ends on its `timeout_s` option (10 to 3600 s, 900 by default), stores the pictures
   SatDump writes, and reports `lock`, BER and SNR from its status port. A launcher links the
   installed plugins without the hardware drivers, so SatDump opens none of the host's radios, and

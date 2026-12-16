@@ -68,8 +68,9 @@ General Public License version 2. The handler files
 ([`handlers/README.md`](../../handlers/README.md)) ship; the programs never do.
 
 rtl_433 is GPL-2.0-or-later, and it is the `ism_decode` mode row's own decoder. SatDump is
-GPL-3.0, and the `lrpt_decode` and `apt_decode` mode rows run it. Each licence is read from the
-project's licence file and the headers of its sources. The mode rows ship; the programs never do.
+GPL-3.0-or-later, and the `lrpt_decode` and `apt_decode` mode rows run it. Each licence is read
+from the project's licence file and the headers of its sources. The mode rows ship; the programs
+never do.
 
 A new decoder under the GPL follows the same rule: a program row that the operator installs, not
 code in this repository. So does one under the LGPL, such as Codec 2 (LGPL-2.1). The M17 row runs

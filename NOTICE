@@ -95,7 +95,8 @@ External programs
              the node runs it as a separate process and never links or
              distributes it.
              SatDump by the SatDump contributors - https://github.com/SatDump/SatDump
-             Licence: GPL-3.0 (its licence file and source headers).
+             Licence: GPL-3.0-or-later (its appdata, licence file and
+             source headers).
   intercept-rx
              DSC, Morse, SSTV and WeFax, a wrapper around iNTERCEPT's
              decoders
