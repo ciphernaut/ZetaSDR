@@ -38,9 +38,11 @@ counter, then a message pack. A NAN service discovery frame is a public action f
 50-6F-9A and the NAN type 0x13, then NAN attributes: an id, a two-byte length of the
 attribute's body (its three header bytes are not counted), then the attribute. The Open
 Drone ID payload sits in a Service Descriptor Attribute (id 3) whose service id is the
-first six bytes of SHA-256 of "org.opendroneid.remoteid": the service info after the
-descriptor's fixed fields is a one-byte message counter and then a message pack. Each
-Wi-Fi record is a radiotap header with no fields, then the 802.11 management frame.
+first six bytes of SHA-256 of "org.opendroneid.remoteid": the descriptor's service
+control sets bit 0x10 for the service info, a one-byte message counter and then a
+message pack, after the matching filter and service response filter when their bits
+0x04 and 0x08 are set. Each Wi-Fi record is a radiotap header with no fields, then the
+802.11 management frame.
 
 The Bluetooth file holds legacy advertising packets. Each record is the bare link layer
 the pcap link type 251 carries: the advertising access address 0x8E89BED6, then an
@@ -218,9 +220,10 @@ def nan_attribute(attribute_id, body):
 
 def service_descriptor(service_info):
     """A service descriptor's body: the service id, the instance id, the requestor
-    instance id, the service control, then the service info's length and the info."""
+    instance id, the service control with the service info present (0x10), then the
+    service info's length and the info."""
     body = OSD_SERVICE_ID
-    body += bytes([0x00, 0x00, 0x00])  # instance id, requestor instance id, control
+    body += bytes([0x00, 0x00, 0x10])  # instance id, requestor instance id, control
     body += bytes([len(service_info)]) + service_info
     return body
 
