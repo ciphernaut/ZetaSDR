@@ -121,7 +121,7 @@ use crate::graph::{self, Graph, Node as GraphNode};
 use crate::job::{Hold, JOB_RECORD_FORMAT, JobRecord, JobState};
 use crate::knowledge::{Allocation, DEFAULT_REGION, band_assignments};
 use crate::modes::score::{passed_over, score_rows};
-use crate::modes::{ModeRegistry, ModeState, Role};
+use crate::modes::{ModeRegistry, ModeState, RideStream, Role};
 use crate::ops::{
     ATTACH_LANGUAGE_DEFAULT, DETECT_GONE_MS_DEFAULT, DETECT_STAGE, DETECT_WIDTH_HZ_DEFAULT,
     IDENTIFY_DWELL_SCALES, JobKind, SONDEHUB_STAGE, Sideband, WATCH_CONFIRM_MS_DEFAULT,
@@ -797,16 +797,32 @@ pub(crate) fn check_modes_list(
 
 /// Check a watch's `attach` (in its `detect` params `p`) against `modes`: each entry
 /// `transcribe` or a row that rides with a demodulator ([`crate::ops::rider_row`],
-/// whatever its state: one not ready is noted when it would attach). The reason names
-/// the entry: `attach[<i>]: <kind> is not attached by a watch (only transcribe and rows
-/// that ride with a demodulator)`.
+/// whatever its state: one not ready is noted when it would attach). A row that rides a
+/// job's packets is refused: only `job_attach` on a running job attaches one. The reason
+/// names the entry: `attach[<i>]: <kind> is not attached by a watch (only transcribe and
+/// rows that ride with a demodulator)`, or `attach[<i>]: <kind> is a packet rider: attach
+/// it with job_attach to a running job, not in a watch`.
 pub(crate) fn check_attach(modes: &ModeRegistry, p: &serde_json::Value) -> Result<(), String> {
     let list = p.get("attach").and_then(|a| a.as_array());
     for (i, kind) in list.into_iter().flatten().enumerate() {
         let name = kind.as_str().unwrap_or_default();
         let fits = match JobKind::from_name(name) {
             Some(JobKind::Transcribe) => true,
-            Some(k) => crate::ops::rider_row(modes, &k).is_some(),
+            Some(k) => match crate::ops::rider_row(modes, &k) {
+                Some(m) => {
+                    if m.row
+                        .rides
+                        .as_ref()
+                        .is_some_and(|r| r.stream == RideStream::Packet)
+                    {
+                        return Err(format!(
+                            "attach[{i}]: {name} is a packet rider: attach it with job_attach to a running job, not in a watch"
+                        ));
+                    }
+                    true
+                }
+                None => false,
+            },
             None => false,
         };
         if !fits {

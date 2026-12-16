@@ -2676,6 +2676,8 @@ The built-in decoder rows with notes (`modes_show` has every row in full; an ope
 
   One drone is one subject. A Location, System or Operator ID message carries no UAS ID of its own. So the rider resolves a Basic ID anywhere in a Wi-Fi frame before emitting that frame's events. It remembers each transmitter's Basic ID: a Wi-Fi frame's source address or a Bluetooth advertiser's. An entry lasts a minute after its transmitter was last seen, and the rider keeps at most 256. Every message from one drone then names its `uas_id`: two drones' tracks stay two, and an unknown transmitter's message has none.
 
+  The cache lives in the rider's stage, so a parent retune or recovery starts it empty. That drone's Location messages then carry no `uas_id` until its next Basic ID.
+
   A NAN frame alone is `fixtures/remote-id-nan.pcap`, and the row's test has a case on it. So NAN is covered by a pcap case. Whether `wifi_decode` and `ble_decode`'s real packets carry NAN action frames is unverified. `onair-rx` is not on the build host, and `UAT.md` 56.6 carries the check. Whole beacons with vendor elements and BLE advertising data are unverified too.
 
   Authentication and Self-ID messages are not read, and neither is an unknown message type. The node never guesses a Remote ID message it cannot parse.

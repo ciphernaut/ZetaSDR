@@ -4379,7 +4379,9 @@ impl Node {
     /// (`bad params on node <id>: prefer[<i>]: unknown source <id>` otherwise), its
     /// `modes`, when not `null`, only loaded, ready rows no wider than the watch's band
     /// `tuning` (see [`watch::check_modes_list`]), and in `attach` only `transcribe` and
-    /// rows that ride with a demodulator, whatever their state ([`watch::check_attach`]).
+    /// rows that ride with a demodulator, whatever their state ([`watch::check_attach`];
+    /// a row that rides a job's packets is refused, since only `job_attach` on a running
+    /// job attaches it).
     /// Checked at `job_start` and `graph_put` only, so a resume on a node started without
     /// one of them still runs (the watch then skips it).
     pub(crate) fn check_watch_policy(
