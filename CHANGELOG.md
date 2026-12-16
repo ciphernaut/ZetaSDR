@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+- A new mode row `remote_id_decode` reads the drone Remote ID (ASTM F3411) of the Wi-Fi and
+  Bluetooth LE packets a job gives. It is a packet rider: `job_attach` it to a running
+  `wifi_decode` or `ble_decode` job, whose handler must give packets (`onair-rx` runs both, so
+  the row needs it too). A Wi-Fi beacon or probe response's vendor element, a NAN service
+  discovery frame and a Bluetooth LE legacy advertisement each carry Basic ID, Location, System
+  or Operator ID messages. One event is one message; the rider remembers each transmitter's
+  Basic ID for a minute, so each drone is one subject. The row is checked on three `pcap`
+  fixtures (`zeta modes check remote_id_decode --strict`) and is unverified against a real
+  parent: `onair-rx` is not on the build host, so no real parent packet has gone through it.
+- A row that rides a job's packets now proves it with `test: {"kind": "pcap", "cases": [...]}`:
+  each case names a packet file, its link type, the parent mode and the event it expects. The
+  checker runs a scratch parent whose handler is the node's own `zeta pcap-replay`, attaches
+  the rider with `job_attach` and compares its event. The replay is paced at 5 ms a packet, so
+  the 256-frame packet bus cannot overflow; a feed too long for the case's `within_ms` (or the
+  checker's 30 s cap) fails at once, naming the packet count and the limit; and a case whose
+  rider lagged runs again once, then fails naming the frames it skipped. A `pcap` test on
+  another decoder kind, or a `synth` or `fixture` test on a packets row, is refused.
 - A mode row may ride a job's packets: `rides.stream: packet` names the modes it attaches
   to, and its decoder is `{"kind": "packets", "parser": <name>}`, an in-process parser of
   the parent's packet stream. Attach it with `job_attach` to a running job of a listed
@@ -63,6 +80,20 @@
   repository; the node ships only the handler file.
   `docs/how-to/decode-with-intercepts-decoders.md` gives what each mode gives, where to put the
   job's centre for each, the recordings the rows' tests use, and the wrapper's measured cost.
+- A program row or handler entry can declare `artefacts`, and the node then stores the files its
+  program writes under the run's output directory: `artefacts_list`, `artefacts_delete`,
+  `GET /artefacts/<id>.<ext>`, and a row in the page's Explore pane with a thumbnail, a download
+  and a delete. The block names the files by path glob and says when they are taken: a settled
+  file (`when: settled`, the default) or one at the program's clean exit (`when: exit`). A
+  picture is stored once, and the latest line that names it carries its id. `artefact` is an
+  output kind, so `job_start` with `needs: ["artefact"]` asks for the files a row stores. The
+  store keeps `--artefacts-keep-bytes` (1 GiB by default) and the burst store's keep days,
+  longest-stored first; one file is at most 64 MiB by default. A restricted row stores none: its
+  files stay in the run directory until it is dropped.
+- A row's `test` can name a completing event (`until`): the check then waits up to 300 s for an
+  event that carries the named fields, and reads the stored artefact when `until.present` names
+  `artefact`. A picture's test therefore passes on the event that carries its stored file, not
+  on a start line. A test without `until` ends at its first event, as before.
 - A program's lines are published in print order: a line naming no file, and every
   later line, waits behind the oldest line still held, so a progress line never arrives
   before the start line that named the file. A line that names a file being written
@@ -120,6 +151,12 @@
   the end (`ended`), and its lease is released. Without `ends`, or on a non-zero exit, the
   job fails with the program's exit text, as before. A `stopped` record is neither resumed
   at a restart nor recovered after a source fault.
+- A program block can carry `finish`, `{"signal": "term", "grace_ms": N}` (or `"int"`): when its
+  input ends, the node sends that signal to the program's whole process group and gives it
+  `grace_ms` (1000 to 600000) to end by itself, then kills it. A row's launcher can trap the
+  signal while it prepares the run, and the SatDump launchers do. A stop still gives its program
+  at most 2 s, and a node shutdown waits 3 s in all. Without `finish`, a program that writes its
+  last files only once signalled is killed as before.
 - A program block (a mode row's or a handler entry's) can set `launch: "<name>"`, naming one of
   its `files`, a POSIX shell script: the node starts `sh <the file's path> <the program's path>
   <the block's arguments...>` in place of the program, in the run's own `work` directory (mode
