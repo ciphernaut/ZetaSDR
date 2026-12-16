@@ -53,7 +53,9 @@ one-byte message counter and one whole message — 25 bytes beside those four is
 The serial and the operator ID are made up, and every position is the demo
 station, Brisbane Airport (-27.3842, 153.1175, 4 m). The timestamps are fixed, so
 the files are the same on every run. They are written beside this script:
-fixtures/remote-id-wifi.pcap and fixtures/remote-id-ble.pcap.
+fixtures/remote-id-wifi.pcap (beacons and a NAN frame),
+fixtures/remote-id-nan.pcap (a NAN frame alone, so a pcap case covers that
+layout on its own) and fixtures/remote-id-ble.pcap.
 """
 import hashlib
 import struct
@@ -266,6 +268,11 @@ def main():
             beacon(1, message_pack([operator_id()])),
             nan(2, message_pack([basic_id(), location(), system(), operator_id()])),
         ],
+    )
+    write_pcap(
+        out_dir / "remote-id-nan.pcap",
+        WIFI_LINK_TYPE,
+        [nan(2, message_pack([basic_id(), location()]))],
     )
     write_pcap(
         out_dir / "remote-id-ble.pcap",

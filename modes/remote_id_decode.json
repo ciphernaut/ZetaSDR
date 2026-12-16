@@ -25,6 +25,7 @@
           "type": "string",
           "enum": ["basic_id", "location", "system", "operator_id"]
         },
+        "protocol_version": { "type": "integer", "minimum": 0, "maximum": 15 },
         "uas_id": { "type": ["string", "null"] },
         "id_type": { "type": ["integer", "null"], "minimum": 0, "maximum": 15 },
         "ua_type": { "type": ["integer", "null"], "minimum": 0, "maximum": 15 },
@@ -37,7 +38,11 @@
           "minimum": 0,
           "exclusiveMaximum": 360
         },
-        "speed_mps": { "type": ["number", "null"], "minimum": 0 },
+        "height_type": {
+          "type": ["string", "null"],
+          "enum": ["takeoff", "ground", null]
+        },
+        "speed_mps": { "type": ["number", "null"], "minimum": 0, "maximum": 255 },
         "vertical_speed_mps": { "type": ["number", "null"] },
         "lat": {
           "type": ["number", "null"],
@@ -49,9 +54,9 @@
           "minimum": -180,
           "maximum": 180
         },
-        "baro_altitude_m": { "type": ["integer", "null"] },
-        "altitude_m": { "type": ["integer", "null"] },
-        "height_m": { "type": ["integer", "null"] },
+        "baro_altitude_m": { "type": ["number", "null"] },
+        "altitude_m": { "type": ["number", "null"] },
+        "height_m": { "type": ["number", "null"] },
         "operator_lat": {
           "type": ["number", "null"],
           "minimum": -90,
@@ -64,8 +69,8 @@
         },
         "area_count": { "type": ["integer", "null"], "minimum": 0 },
         "area_radius_m": { "type": ["integer", "null"], "minimum": 0 },
-        "area_ceiling_m": { "type": ["integer", "null"] },
-        "area_floor_m": { "type": ["integer", "null"] },
+        "area_ceiling_m": { "type": ["number", "null"] },
+        "area_floor_m": { "type": ["number", "null"] },
         "operator_id": { "type": ["string", "null"] },
         "operator_id_type": { "type": ["integer", "null"] }
       }
@@ -99,12 +104,19 @@
     "track_points": 100,
     "track_min_m": 10
   },
-  "notes": "Drone Remote ID (ASTM F3411), read from the packets of a Wi-Fi or Bluetooth LE job. The row has no decoder and no receiver of its own: start `wifi_decode` or `ble_decode`, then attach it with `job_attach`. It needs `onair-rx`, which runs both parents; without it no parent job gives packets to attach to. The rider holds no lease, follows a retune and stops with its parent.\n\nA Wi-Fi beacon, a NAN service discovery frame and a Bluetooth LE legacy advertisement carry Remote ID messages. A message is 25 bytes: Basic ID, Location, System or Operator ID, alone or in a message pack. `message_type` names the message, and each message type's fields are its own, null on the others.\n\nBasic ID gives `uas_id`, `id_type` and `ua_type`. Location gives `status`, `heading_deg`, the speeds, `lat`, `lon` and the three altitudes. System gives the operator's position, the area count, radius, ceiling and floor. Operator ID gives `operator_id` and `operator_id_type`. `heading_deg` is one of 16 compass points, in 22.5 degree steps. The altitudes are whole metres, and the speeds are the message's own fractions.\n\nOnly a Basic ID event names the subject: `uas_id` is null on the other three messages. The Subjects pane therefore lists a drone from its Basic ID events. A Location event still maps its position, which the page draws as the job's track. It also carries `heading_deg` for the drone's direction.\n\nWhether `wifi_decode` and `ble_decode`'s real packets carry NAN action frames is unverified. Whole beacons with vendor elements and BLE advertising data are unverified too. `onair-rx` is not on the build host, and `UAT.md` 56.6 carries the check. The Wi-Fi fixture's third record is a NAN frame, read through the same path as a beacon. The row's test compares the first event of each file, a Basic ID. The parser's own tests cover the NAN frame, a message pack and truncated elements.\n\nAuthentication and Self-ID messages are not read, and neither is an unknown message type. The node never guesses a Remote ID message it cannot parse.",
+  "notes": "Drone Remote ID (ASTM F3411), read from the packets of a Wi-Fi or Bluetooth LE job. The row has no decoder and no receiver of its own: start `wifi_decode` or `ble_decode`, then attach it with `job_attach`. It needs `onair-rx`, which runs both parents; without it no parent job gives packets to attach to. The rider holds no lease, follows a retune and stops with its parent.\n\nA Wi-Fi beacon or probe response walks its information elements by their declared lengths and carries the messages in a vendor specific element (OUI FA-0B-BC, type 0x0D) after a one-byte message counter. A NAN service discovery frame (public action, category 4, action 9, OUI 50-6F-9A, type 0x13) walks its NAN attributes: the messages sit in a service descriptor attribute for Open Drone ID's service id (88-69-19-9D-92-09), its service info a counter and then the messages. A Bluetooth LE legacy advertisement carries one message in the service data for UUID 0xFFFA, app code 0x0D, after its counter. A message is 25 bytes, of Basic ID, Location, System or Operator ID, alone or in a message pack of one to nine. Each event names its message in `message_type` and carries the message's `protocol_version`; the other message types' fields are absent.\n\nBasic ID gives `uas_id`, `id_type` and `ua_type`. Location gives `status`, `height_type` (above takeoff or above ground), `heading_deg` (the direction of travel, 0 to 359 degrees), `speed_mps` (0 to 255 m/s, in 0.25 m/s steps or, above 63.75 m/s, 0.75 m/s steps), `vertical_speed_mps`, `lat`, `lon` and the pressure altitude, altitude and height in metres to 0.5 m. System gives the operator's position, the area count, the radius in metres (the wire's 10 m steps multiplied out) and the ceiling and floor in metres. Operator ID gives `operator_id` and `operator_id_type`.\n\nOne drone is one subject. A Location, System or Operator ID message carries no UAS ID, so the rider resolves a Basic ID anywhere in a Wi-Fi frame before emitting that frame's events, and remembers each transmitter's Basic ID (a Wi-Fi frame's source address, a Bluetooth advertiser's) for a minute after it was last seen, at most 256 of them. Every message from one drone then names its `uas_id`, two drones' tracks stay two, and a message whose transmitter has no known Basic ID yet has `uas_id` null.\n\nThe Wi-Fi fixture's third record is a NAN frame in its real layout, and the row's test has a case on `fixtures/remote-id-nan.pcap`, a NAN frame alone: NAN is covered by a pcap case. Whether `wifi_decode` and `ble_decode`'s real packets carry NAN action frames is unverified: `onair-rx` is not on the build host, and `UAT.md` 56.6 carries the check. Whole beacons with vendor elements and BLE advertising data are unverified too.\n\nAuthentication and Self-ID messages are not read, and neither is an unknown message type. The node never guesses a Remote ID message it cannot parse.",
   "test": {
     "kind": "pcap",
     "cases": [
       {
         "path": "fixtures/remote-id-wifi.pcap",
+        "link_type": 127,
+        "parent": "wifi_decode",
+        "expect": {"message_type": "basic_id", "uas_id": "ZETA-UAS-0001"},
+        "within_ms": 10000
+      },
+      {
+        "path": "fixtures/remote-id-nan.pcap",
         "link_type": 127,
         "parent": "wifi_decode",
         "expect": {"message_type": "basic_id", "uas_id": "ZETA-UAS-0001"},
