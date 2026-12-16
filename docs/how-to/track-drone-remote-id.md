@@ -59,18 +59,20 @@ FA-0B-BC and type 0x0D. A NAN service discovery frame carries them in a service 
 Open Drone ID's service id, 88-69-19-9D-92-09. A Bluetooth LE legacy advertisement carries one
 message after its service data's UUID 0xFFFA and app code 0x0D.
 
-One drone is one subject. A Location, System or Operator ID message carries no UAS ID of its own.
-The rider remembers each transmitter's Basic ID for a minute, so every message from one drone
-names its `uas_id`. A message from a transmitter with no Basic ID yet has `uas_id` null. A
-session-ID Basic ID that arrives before the serial-number one keys that first event by the
-session ID; later messages key on the serial. A parent retune or recovery restarts the rider's
-cache, so Location messages carry no `uas_id` until the next Basic ID.
+A Basic ID event carries the ID in its own message. A drone that alternates a session-ID and a
+serial-number Basic ID gives events under both. A Location, System or Operator ID event takes the
+cached ID, a drone's serial number once it has sent one. A transmitter with no Basic ID yet gives
+those events a null `uas_id`.
+
+A parent retune or recovery starts the cache again. A Location sent with no `uas_id` after a
+retune or recovery is not added to the drone's track when the next Basic ID arrives. A map point
+needs a valid position: a Location whose latitude and longitude are both zero has none.
 
 ## Check the result
 
 - The rider's record names the parent job in `input`, reads `running`, and holds no lease.
-- Each drone is one subject, keyed by `uas_id`. A Location message with that key puts the drone
-  on the map; one after a retune waits for the next Basic ID.
+- A Basic ID event names the ID its message carries. A Location message with a valid position
+  and a `uas_id` puts that drone on the map.
 - A retune of the parent moves the rider with it, under the same id.
 - A stop of the parent stops the rider.
 

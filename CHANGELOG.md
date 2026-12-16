@@ -7,21 +7,23 @@
   `wifi_decode` or `ble_decode` job, whose handler must give packets (`onair-rx` runs both, so
   the row needs it too). A Wi-Fi beacon or probe response's vendor element, a NAN service
   discovery frame and a Bluetooth LE legacy advertisement each carry Basic ID, Location, System
-  or Operator ID messages. One event is one message, and the rider remembers each
-  transmitter's Basic ID for a minute, so a drone's messages share one subject. A session-ID
-  Basic ID seen before the serial-number one keys that first event by the session ID, and a
-  parent retune or recovery leaves Location messages without a `uas_id` until the next Basic ID.
-  The row is checked on three `pcap` fixtures (`zeta modes check remote_id_decode --strict`) and
-  is unverified against a real parent: `onair-rx` is not on the build host, so no real parent
-  packet has gone through it.
+  or Operator ID messages. One event is one message. A Basic ID event carries the ID in its own
+  message, so a drone that alternates a session-ID and a serial-number Basic ID gives events
+  under both. A Location, System or Operator ID event takes the cached ID, a drone's serial
+  number once it has sent one. A map point needs a valid position, and a Location sent with no
+  ID after a parent retune or recovery is not added to its drone's track when the next Basic ID
+  arrives. The row is checked on three `pcap` fixtures (`zeta modes check remote_id_decode
+  --strict`) and is unverified against a real parent: `onair-rx` is not on the build host, so no
+  real parent packet has gone through it.
 - A row that rides a job's packets now proves it with `test: {"kind": "pcap", "cases": [...]}`:
   each case names a packet file, its link type, the parent mode and the event it expects. The
   checker runs a scratch parent whose handler is the node's own `zeta pcap-replay`, attaches
   the rider with `job_attach` and compares its event. The replay is paced at 5 ms a packet, which
   keeps a normal run inside the node's 256-frame packet bus; a rider stalled for about 1.3 s can
-  still lose frames. A case whose rider lagged runs again once, and fails naming the frames it
-  skipped. The lag is read only once an event has arrived, so a lost packet that was the case's
-  only event times it out with no retry. A feed too long for the case's `within_ms` (or the
+  still lose frames. A case whose rider lagged is retried once: it passes if the retry keeps up
+  and matches, and fails naming the frames it skipped if it lags again. The lag is read only
+  once an event has arrived, so a lost packet that was the case's only event times it out with
+  no retry. A feed too long for the case's `within_ms` (or the
   checker's 30 s cap) fails at once, naming the packet count and the limit. A `pcap` test on
   another decoder kind, or a `synth` or `fixture` test on a packets row, is refused.
 - A mode row may ride a job's packets: `rides.stream: packet` names the modes it attaches
