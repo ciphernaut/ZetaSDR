@@ -887,6 +887,11 @@ async fn run_pcap_case(
         false,
         true,
         None,
+        // No ring: `pcap-replay` consumes no IQ, so the parent job's samples are never
+        // read back. At 4× a wide row's bandwidth (wifi_decode's 80 MHz gives 320 MHz)
+        // a ring would take up to the whole quarter-of-RAM budget, 4 GiB, for a capture
+        // no stage of this check reads.
+        false,
         Default::default(),
         None,
     )
@@ -1086,6 +1091,9 @@ async fn run_test(
         // Its own scratch state dir.
         true,
         None,
+        // A row's own test may read its capture back (`iq read` on a replay); keep
+        // the ring this node has always had.
+        true,
         Default::default(),
         None,
     )

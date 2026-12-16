@@ -22,7 +22,7 @@ fn stages() -> StageRegistry {
     r
 }
 
-const EMBEDDED: [&str; 40] = [
+const EMBEDDED: [&str; 41] = [
     "acars_decode",
     "adsb_decode",
     "ais_decode",
@@ -49,6 +49,7 @@ const EMBEDDED: [&str; 40] = [
     "p25_decode",
     "pocsag_decode",
     "rds_decode",
+    "remote_id_decode",
     "rs41_decode",
     "ssb_demod",
     "sstv_decode",

@@ -396,6 +396,30 @@ RDS broadcast data. Bandwidth: 200 kHz.
 | `builtin` | stages inside the node | none | |
 | `onair` (OnAir) | an external program | `onair-rx` 0.5.0 or later | <https://github.com/ciphernaut/onair-rx> |
 
+### remote_id_decode
+
+Drone Remote ID. Bandwidth: 20 MHz.
+
+| Handler | Runs as | Program it needs | How to get it |
+|---|---|---|---|
+| `builtin` | stages inside the node | none | |
+
+Drone Remote ID (ASTM F3411), read from the packets of a Wi-Fi or Bluetooth LE job. The row has no decoder and no receiver of its own: start `wifi_decode` or `ble_decode`, then attach it with `job_attach`. It needs `onair-rx`, which runs both parents; without it no parent job gives packets to attach to. The rider holds no lease, follows a retune and stops with its parent.
+
+A Wi-Fi beacon or probe response walks its information elements by their declared lengths. Its vendor specific element (OUI FA-0B-BC, type 0x0D) holds a one-byte message counter and then a message pack. A NAN service discovery frame is a public action frame: category 4, action 9, OUI 50-6F-9A and type 0x13. Its NAN attributes are walked by their declared lengths. The messages sit in a service descriptor attribute for Open Drone ID's service id, 88-69-19-9D-92-09, whose service info is a counter and then the messages.
+
+A Bluetooth LE legacy advertisement carries one message. The message follows its service data's UUID 0xFFFA and app code 0x0D, after a counter. A message is 25 bytes: Basic ID, Location, System or Operator ID. A message pack carries one to nine. Each event names its message in `message_type` and carries the message's `protocol_version`. The other message types' fields are absent.
+
+Basic ID gives `uas_id`, `id_type` and `ua_type`. Location gives `status`, `height_type`, `heading_deg`, the speeds, the position and three altitudes. The height type is above takeoff or above ground. The heading is the direction of travel, 0 to 359 degrees. The speed runs to 255 m/s, in 0.25 m/s steps or, above 63.75 m/s, 0.75 m/s steps. The altitudes are metres to 0.5 m.
+
+System gives the operator's position, the area count, radius, ceiling and floor; the radius is the wire's 10 m steps, multiplied out. Operator ID gives `operator_id` and `operator_id_type`.
+
+One drone is one subject. A Location, System or Operator ID message carries no UAS ID of its own. So the rider resolves a Basic ID anywhere in a Wi-Fi frame before emitting that frame's events. It remembers each transmitter's Basic ID: a Wi-Fi frame's source address or a Bluetooth advertiser's. An entry lasts a minute after its transmitter was last seen, and the rider keeps at most 256. Every message from one drone then names its `uas_id`: two drones' tracks stay two, and an unknown transmitter's message has none.
+
+A NAN frame alone is `fixtures/remote-id-nan.pcap`, and the row's test has a case on it. So NAN is covered by a pcap case. Whether `wifi_decode` and `ble_decode`'s real packets carry NAN action frames is unverified. `onair-rx` is not on the build host, and `UAT.md` 56.6 carries the check. Whole beacons with vendor elements and BLE advertising data are unverified too.
+
+Authentication and Self-ID messages are not read, and neither is an unknown message type. The node never guesses a Remote ID message it cannot parse.
+
 ### rs41_decode
 
 Vaisala RS41 radiosonde. Bandwidth: 12.5 kHz.

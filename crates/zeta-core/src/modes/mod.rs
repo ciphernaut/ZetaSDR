@@ -312,7 +312,7 @@ pub(crate) fn nullable_enum<T: JsonSchema>(g: &mut schemars::SchemaGenerator) ->
 }
 
 /// The embedded rows, one file each under `modes/` in the repo.
-const EMBEDDED: [(&str, &str); 40] = [
+const EMBEDDED: [(&str, &str); 41] = [
     (
         "modes/acars_decode.json",
         include_str!("../../../../modes/acars_decode.json"),
@@ -416,6 +416,10 @@ const EMBEDDED: [(&str, &str); 40] = [
     (
         "modes/rds_decode.json",
         include_str!("../../../../modes/rds_decode.json"),
+    ),
+    (
+        "modes/remote_id_decode.json",
+        include_str!("../../../../modes/remote_id_decode.json"),
     ),
     (
         "modes/rs41_decode.json",

@@ -25,6 +25,7 @@ use zeta_core::types::{StreamId, StreamKind, Timestamp};
 
 #[cfg(feature = "test-fake")]
 mod echo;
+mod remote_id;
 pub mod replay;
 
 /// Under `test-fake`, a pause before a rider's first read, so a test can make the rider
@@ -84,6 +85,7 @@ pub fn rider(name: &str) -> Option<Box<dyn PacketRider>> {
     match name {
         #[cfg(feature = "test-fake")]
         "echo" => Some(Box::new(echo::Echo)),
+        remote_id::NAME => Some(Box::new(remote_id::RemoteId::default())),
         _ => None,
     }
 }
@@ -94,6 +96,7 @@ pub fn names() -> Vec<&'static str> {
     if cfg!(feature = "test-fake") {
         names.push("echo");
     }
+    names.push(remote_id::NAME);
     names
 }
 

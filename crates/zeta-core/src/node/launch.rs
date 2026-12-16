@@ -1967,7 +1967,8 @@ async fn forward_iq(
 /// and sizing it to the memory budget at the new rate when the rate changes
 /// (a retune; the ring restarts, so the old rate's samples are not trimmed).
 /// Each push bumps the source's ring tick ([`Inner::ring_tick`]) once the ring
-/// is unlocked.
+/// is unlocked. A node with no ring budget ([`ring_seconds_for`]) makes no ring
+/// and pushes nothing: it logs once per rate that the ring is disabled.
 pub(super) async fn feed_ring(inner: Arc<Inner>, source: SourceId, mut rx: IqReceiver) {
     let mut logged: HashSet<u64> = HashSet::new();
     let tick = inner.ring_tick_tx(&source);
@@ -1983,11 +1984,19 @@ pub(super) async fn feed_ring(inner: Arc<Inner>, source: SourceId, mut rx: IqRec
         let rate = block.sample_rate_hz.0;
         let seconds = ring_seconds_for(inner.ring_budget_bytes, rate, inner.ring_seconds);
         if logged.insert(rate) {
-            eprintln!(
-                "zeta: ring for {}: {seconds:.2} s at {rate} Hz ({:.1} MB)",
-                source.0,
-                seconds * rate as f64 * 8.0 / 1e6
-            );
+            match seconds > 0.0 {
+                true => eprintln!(
+                    "zeta: ring for {}: {seconds:.2} s at {rate} Hz ({:.1} MB)",
+                    source.0,
+                    seconds * rate as f64 * 8.0 / 1e6
+                ),
+                // No ring is made at all: the node keeps no IQ (a pcap check's scratch
+                // node, whose replayer never reads a sample back).
+                false => eprintln!("zeta: ring for {}: disabled (no IQ retained)", source.0),
+            }
+        }
+        if seconds <= 0.0 {
+            continue;
         }
         let ring = inner
             .rings
