@@ -57,9 +57,11 @@
 //!   bit 0 the speed's multiplier. Byte 2 is the direction of travel below 180 degrees,
 //!   plus 180 when the segment bit is set. Byte 3 is the horizontal speed: quarter
 //!   metres per second, or, with the multiplier, 63.75 m/s plus three quarters a step;
-//!   0 is a speed and 255 is "not known". Byte 4 is the vertical speed, a signed byte in
-//!   half metres per second; 63 is "not known". Bytes 5 to 8 are the latitude and 9 to
-//!   12 the longitude, signed little endian in 1e-7 degrees, 0 for "not known". Bytes
+//!   0 is a speed and 255 is "not known" only with the multiplier (without it, 255 is
+//!   63.75 m/s). Byte 4 is the vertical speed, a signed byte in half metres per second;
+//!   63 is "not known". Bytes 5 to 8 are the latitude and 9 to 12 the longitude, signed
+//!   little endian in 1e-7 degrees: both zero together is "not known", and a zero on one
+//!   axis alone is a valid fix. Bytes
 //!   13 to 14, 15 to 16 and 17 to 18 are the pressure altitude, the geodetic altitude
 //!   and the height above takeoff or ground, unsigned little endian in half metres from
 //!   -1000 m, 0 for "not known". The accuracies, the timestamp and the reserved bytes
@@ -529,6 +531,7 @@ fn location(m: &[u8]) -> Value {
         _ => "other",
     };
     let flags = m[1] & 0x0F;
+    let (lat, lon) = position_pair(&m[5..9], &m[9..13]);
     json!({
         "message_type": "location",
         "status": status,
@@ -540,8 +543,8 @@ fn location(m: &[u8]) -> Value {
         "speed_mps": speed(m[3], flags & 0x01 != 0),
         // Byte 4: a signed byte in half metres per second.
         "vertical_speed_mps": vertical_speed(m[4]),
-        "lat": position(&m[5..9]),
-        "lon": position(&m[9..13]),
+        "lat": lat,
+        "lon": lon,
         "baro_altitude_m": altitude(&m[13..15]),
         "altitude_m": altitude(&m[15..17]),
         "height_m": altitude(&m[17..19]),
@@ -553,10 +556,11 @@ fn location(m: &[u8]) -> Value {
 /// The area's radius is a byte in 10 m steps; its ceiling and floor use the same half
 /// metre altitude encoding as a Location message's.
 fn system(m: &[u8]) -> Value {
+    let (operator_lat, operator_lon) = position_pair(&m[2..6], &m[6..10]);
     json!({
         "message_type": "system",
-        "operator_lat": position(&m[2..6]),
-        "operator_lon": position(&m[6..10]),
+        "operator_lat": operator_lat,
+        "operator_lon": operator_lon,
         "area_count": u16::from_le_bytes([m[10], m[11]]),
         "area_radius_m": u32::from(m[12]) * 10,
         "area_ceiling_m": altitude(&m[13..15]),
@@ -579,11 +583,22 @@ fn text(bytes: &[u8]) -> String {
     String::from_utf8_lossy(&bytes[..end]).trim().to_string()
 }
 
-/// A latitude or longitude: signed little endian, 1e-7 degrees, 0 for "not known".
-fn position(bytes: &[u8]) -> Option<f64> {
+/// A latitude and longitude pair: each signed little endian in 1e-7 degrees. Both zero
+/// together is "not known"; a zero on one axis alone is a valid fix.
+fn position_pair(lat: &[u8], lon: &[u8]) -> (Option<f64>, Option<f64>) {
+    let (Some(lat), Some(lon)) = (coordinate(lat), coordinate(lon)) else {
+        return (None, None);
+    };
+    if lat == 0 && lon == 0 {
+        return (None, None);
+    }
+    (Some(f64::from(lat) / 1e7), Some(f64::from(lon) / 1e7))
+}
+
+/// A latitude or longitude field: signed little endian in 1e-7 degrees.
+fn coordinate(bytes: &[u8]) -> Option<i32> {
     let b: [u8; 4] = bytes.get(..4)?.try_into().ok()?;
-    let value = i32::from_le_bytes(b);
-    (value != 0).then(|| f64::from(value) / 1e7)
+    Some(i32::from_le_bytes(b))
 }
 
 /// An altitude, ceiling or floor: unsigned little endian in half-metre steps from
@@ -604,9 +619,9 @@ fn direction(raw: u8, east: bool) -> Option<f64> {
 
 /// The horizontal speed: quarter metres per second up to 63.75, then, with the speed
 /// multiplier set, 63.75 m/s plus three quarters for each raw value up to 255 m/s. Zero
-/// is a speed; 255 is "not known".
+/// is a speed; 255 is "not known" only with the multiplier.
 fn speed(raw: u8, multiplied: bool) -> Option<f64> {
-    if raw == 255 {
+    if raw == 255 && multiplied {
         return None;
     }
     let value = f64::from(raw);
@@ -1207,16 +1222,18 @@ mod tests {
     #[test]
     fn a_location_message_reads_both_horizontal_speed_scales() {
         let mut m = location();
-        // Zero is a speed, and 255 is "not known" in either scale.
+        // Zero is a speed. 255 is "not known" only with the multiplier: without it, it
+        // is the quarter-metre scale's top, 63.75 m/s.
         m[3] = 0;
         let got = events(WIFI, &beacon(&element(&pack(&[m.clone()]))));
         assert_eq!(got[0]["speed_mps"], json!(0.0));
-        for multiplied in [false, true] {
-            m[1] = (2 << 4) | u8::from(multiplied);
-            m[3] = 255;
-            let got = events(WIFI, &beacon(&element(&pack(&[m.clone()]))));
-            assert_eq!(got[0]["speed_mps"], Value::Null, "{multiplied}");
-        }
+        m[1] = 2 << 4;
+        m[3] = 255;
+        let got = events(WIFI, &beacon(&element(&pack(&[m.clone()]))));
+        assert_eq!(got[0]["speed_mps"], json!(63.75));
+        m[1] = (2 << 4) | 0x01;
+        let got = events(WIFI, &beacon(&element(&pack(&[m.clone()]))));
+        assert_eq!(got[0]["speed_mps"], Value::Null, "the multiplier's 255");
         // The multiplier's scale starts where the quarter-metre one ends.
         m[1] = 2 << 4;
         m[3] = 254;
@@ -1229,6 +1246,31 @@ mod tests {
         m[3] = 2;
         let got = events(WIFI, &beacon(&element(&pack(&[m]))));
         assert_eq!(got[0]["speed_mps"], json!(65.25));
+    }
+
+    #[test]
+    fn a_position_is_unknown_only_when_both_axes_are_zero() {
+        // A zero on one axis is a valid fix: the pair means "not known" only together.
+        let mut m = location();
+        m[5..9].copy_from_slice(&position_wire(0.0));
+        let got = events(WIFI, &beacon(&element(&pack(&[m.clone()]))));
+        assert_eq!(got[0]["lat"], json!(0.0));
+        assert!((got[0]["lon"].as_f64().unwrap() - LON).abs() < 1e-6);
+        m[9..13].copy_from_slice(&position_wire(0.0));
+        let got = events(WIFI, &beacon(&element(&pack(&[m]))));
+        assert_eq!(got[0]["lat"], Value::Null);
+        assert_eq!(got[0]["lon"], Value::Null);
+
+        // The System message's operator position follows the same pair rule.
+        let mut s = system();
+        s[6..10].copy_from_slice(&position_wire(0.0));
+        let got = events(WIFI, &beacon(&element(&pack(&[s.clone()]))));
+        assert!((got[0]["operator_lat"].as_f64().unwrap() - LAT).abs() < 1e-6);
+        assert_eq!(got[0]["operator_lon"], json!(0.0));
+        s[2..6].copy_from_slice(&position_wire(0.0));
+        let got = events(WIFI, &beacon(&element(&pack(&[s]))));
+        assert_eq!(got[0]["operator_lat"], Value::Null);
+        assert_eq!(got[0]["operator_lon"], Value::Null);
     }
 
     #[test]

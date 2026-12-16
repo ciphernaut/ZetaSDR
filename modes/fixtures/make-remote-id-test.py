@@ -12,17 +12,20 @@ first byte's high nibble and the protocol version (2) in the low nibble:
                      east/west segment and bit 0 the speed multiplier. Byte 2:
                      the direction of travel, below 180 degrees. Byte 3: the
                      horizontal speed, in 0.25 m/s steps without the multiplier
-                     and as 63.75 m/s plus 0.75 m/s a step with it (255 unknown).
+                     and as 63.75 m/s plus 0.75 m/s a step with it (255 unknown
+                     only with the multiplier; without it 255 is 63.75 m/s).
                      Byte 4: the vertical speed, a signed byte in 0.5 m/s steps
                      (63 unknown). Bytes 5-8 and 9-12: latitude and longitude,
-                     signed little endian in 1e-7 degrees (0 unknown). Bytes 13-14,
+                     signed little endian in 1e-7 degrees (both zero unknown; a
+                     zero on one axis alone is a valid fix). Bytes 13-14,
                      15-16 and 17-18: the barometric altitude, the geodetic altitude
                      and the height, unsigned little endian in 0.5 m steps from
                      -1000 m (0 unknown).
-  0x4 System         bytes 2-5 and 6-9: the operator's latitude and longitude;
-                     bytes 10-11: the area count; byte 12: the area radius in
-                     10 m steps; bytes 13-14 and 15-16: the area ceiling and floor,
-                     as the altitudes above.
+  0x4 System         bytes 2-5 and 6-9: the operator's latitude and longitude
+                     (both zero unknown, as a Location's position); bytes 10-11:
+                     the area count; byte 12: the area radius in 10 m steps;
+                     bytes 13-14 and 15-16: the area ceiling and floor, as the
+                     altitudes above.
   0x5 Operator ID    byte 1: the operator ID type; bytes 2-21: the 20-byte ASCII
                      operator ID, NUL padded.
   0xF Message pack   byte 1: the size of one message (25); byte 2: the number of them
