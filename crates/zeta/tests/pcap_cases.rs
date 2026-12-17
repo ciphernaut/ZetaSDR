@@ -23,10 +23,24 @@ fn check(dir: &Path, id: &str) -> std::process::Output {
 /// [`check`] with `envs` set for the checker: the rider delay hook (`test-fake`) and the
 /// rider's row it is keyed to.
 fn check_with(dir: &Path, id: &str, envs: &[(&str, &str)]) -> std::process::Output {
+    check_by(Path::new(ZETA), Some(ZETA), dir, id, envs)
+}
+
+/// [`check_with`], run by the node at `program`, with `ZETA_BIN` set to `replayer` or unset.
+fn check_by(
+    program: &Path,
+    replayer: Option<&str>,
+    dir: &Path,
+    id: &str,
+    envs: &[(&str, &str)],
+) -> std::process::Output {
     std::fs::create_dir_all(dir.join("modes")).unwrap();
-    Command::new(ZETA)
-        .env("ZETA_BIN", ZETA)
-        .env_remove("ZETA_FIXTURES_DIR")
+    let mut cmd = Command::new(program);
+    match replayer {
+        Some(p) => cmd.env("ZETA_BIN", p),
+        None => cmd.env_remove("ZETA_BIN"),
+    };
+    cmd.env_remove("ZETA_FIXTURES_DIR")
         .env_remove("ZETA_NODE")
         .env_remove("ZETA_SECRET")
         .envs(envs.iter().copied())
@@ -313,4 +327,48 @@ fn a_lagging_rider_passes_on_a_retry_that_keeps_up() {
     let text = stdout(&out);
     assert_eq!(out.status.code(), Some(0), "{text}");
     assert!(text.lines().any(|l| l == "pcap_ride: ok"), "{text}");
+}
+
+/// A deployed node's file has its own name, and an older `zeta` may lie beside it: the
+/// check replays with the running executable, whatever it is called. Linked rather than
+/// copied, so no other test's fork holds the new file open for writing as it starts.
+#[cfg(unix)]
+#[test]
+fn a_renamed_node_replays_with_itself_and_not_a_zeta_beside_it() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    pcap_parent(dir.path(), "pcap_parent_a");
+    let a = fixture(dir.path(), "a.pcap");
+    classic_pcap(&a, 147, &[vec![1, 2, 3, 4]]);
+    pcap_rider(
+        dir.path(),
+        "pcap_ride",
+        &["pcap_parent_a"],
+        json!({"kind": "pcap", "cases": [
+            {"path": a.display().to_string(), "link_type": 147,
+             "parent": "pcap_parent_a",
+             "expect": {"length_bytes": 4}, "within_ms": 5000}
+        ]}),
+    );
+    let bin = tempfile::tempdir_in(Path::new(ZETA).parent().unwrap()).unwrap();
+    let renamed = bin.path().join("main-0000000-zeta");
+    std::fs::hard_link(ZETA, &renamed).unwrap();
+    let older = bin.path().join("zeta");
+    std::fs::write(&older, "#!/bin/sh\nexit 1\n").unwrap();
+    std::fs::set_permissions(&older, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    for with_older in [true, false] {
+        if !with_older {
+            std::fs::remove_file(&older).unwrap();
+        }
+        let out = check_by(&renamed, None, dir.path(), "pcap_ride", &[]);
+        let text = stdout(&out);
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "older beside: {with_older}: {text}"
+        );
+        assert!(text.lines().any(|l| l == "pcap_ride: ok"), "{text}");
+    }
 }

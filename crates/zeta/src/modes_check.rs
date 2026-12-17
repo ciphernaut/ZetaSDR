@@ -554,8 +554,10 @@ async fn run_in_scratch(
 
 /// The node binary a pcap case's handler runs: this build's `zeta`, whose hidden
 /// `pcap-replay` serves the case's packets. `ZETA_BIN` names it in a test; else it is the
-/// running executable (a released `zeta modes check`), or the node beside the test
-/// executable (`<target>/debug/zeta`, with `CARGO_TARGET_DIR` as a last place to look).
+/// running executable, whatever its file is called (a deployed node has its own name, and a
+/// `zeta` beside it may be another build). This binary's unit tests run as their own
+/// executable, which is not the node: they look for the node beside it
+/// (`<target>/debug/zeta`, with `CARGO_TARGET_DIR` as a last place to look).
 fn node_program() -> Result<PathBuf, String> {
     if let Some(p) = std::env::var_os("ZETA_BIN") {
         let p = PathBuf::from(p);
@@ -565,6 +567,9 @@ fn node_program() -> Result<PathBuf, String> {
             .ok_or_else(|| format!("ZETA_BIN={} is not a file", p.display()));
     }
     let exe = std::env::current_exe().map_err(|e| format!("locating this executable: {e}"))?;
+    if !cfg!(test) {
+        return Ok(exe);
+    }
     let mut looked = Vec::new();
     if let Some(dir) = exe.parent() {
         looked.push(dir.join("zeta"));

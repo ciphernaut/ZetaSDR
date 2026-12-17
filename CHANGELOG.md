@@ -31,6 +31,9 @@
   no retry. A feed too long for the case's `within_ms` (or the
   checker's 30 s cap) fails at once, naming the packet count and the limit. A `pcap` test on
   another decoder kind, or a `synth` or `fixture` test on a packets row, is refused.
+- `zeta modes check` replays a `pcap` test with the node that runs the check, whatever its file
+  is called. It looked for a file named `zeta` beside it, so a deployed build under another name
+  failed the check, or ran an older `zeta` that lay there.
 - A mode row may ride a job's packets: `rides.stream: packet` names the modes it attaches
   to, and its decoder is `{"kind": "packets", "parser": <name>}`, an in-process parser of
   the parent's packet stream. Attach it with `job_attach` to a running job of a listed
