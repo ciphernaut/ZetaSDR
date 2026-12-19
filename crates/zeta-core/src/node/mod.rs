@@ -346,6 +346,9 @@ struct JobEntry {
     /// stopped the job gated itself clears only its own token (see
     /// [`Inner::store_graph`]), never a `replace`'s that came during its teardown.
     gated_stop: Option<u64>,
+    /// Set by a stop whose caller idles the port itself ([`Inner::stop_unidled`]): the
+    /// supervisor then does not idle it, which would take the source's gate.
+    unidled: bool,
     /// Set by the supervisor once the lease is released and the streams are
     /// unregistered, when all that is left is the port's idle.
     released: bool,
@@ -371,6 +374,17 @@ struct JobEntry {
     /// dropped stays held for the lines its transcriber kept, and it takes no lock. One
     /// flag per id: each launch's entry takes over the last entry's.
     held: Arc<AtomicBool>,
+}
+
+/// How [`Inner::stop_with`] stops a job.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum StopMode {
+    /// [`Inner::stop`]: the port idled before the stop returns.
+    Plain,
+    /// [`Inner::stop_gated`]: the caller holds the source's gate.
+    Gated,
+    /// [`Inner::stop_unidled`]: the caller idles the port itself.
+    Unidled,
 }
 
 /// The tokens of gated stops ([`JobEntry::gated_stop`]): each takes the next.
@@ -480,6 +494,7 @@ impl JobEntry {
             move_mark: false,
             move_failed: None,
             gated_stop: None,
+            unidled: false,
             released: false,
             restarting: false,
             restart_stopped: false,
@@ -1052,7 +1067,7 @@ impl Inner {
 
     /// See [`Node::job_stop`].
     async fn stop(&self, id: &JobId) -> Result<(), NodeError> {
-        self.stop_with(id, false, false).await.map(|_| ())
+        self.stop_with(id, StopMode::Plain, false).await.map(|_| ())
     }
 
     /// Store `graph` as job `id`'s (`capture_rate_hz` as in [`Node::job_graph_set`]) and,
@@ -1158,7 +1173,11 @@ impl Inner {
             if let Some(e) = self.jobs.lock().unwrap().get_mut(id) {
                 e.restarting = true;
             }
-            match self.stop_with(id, gated, true).await {
+            let mode = match gated {
+                true => StopMode::Gated,
+                false => StopMode::Plain,
+            };
+            match self.stop_with(id, mode, true).await {
                 Ok(token) => own = token,
                 Err(e) => {
                     if let Some(e) = self.jobs.lock().unwrap().get_mut(id) {
@@ -1273,13 +1292,47 @@ impl Inner {
     /// released and its streams unregistered when this returns, unless another
     /// stop took the supervisor first (see [`Node::replace_holders`]).
     async fn stop_gated(&self, id: &JobId) -> Result<(), NodeError> {
-        self.stop_with(id, true, false).await.map(|_| ())
+        self.stop_with(id, StopMode::Gated, false).await.map(|_| ())
     }
 
-    /// Stop `id`, gated or not (see [`Inner::stop_gated`]). A gated stop sets a fresh
-    /// token in [`JobEntry::gated_stop`] (over any earlier one) and returns it when it
-    /// was this stop that ended the record (else `None`: the record was already
-    /// stopped or failed); an ungated stop returns `None`. An ungated stop that is not a
+    /// [`Inner::stop`] that never waits on the job's source gate, for a caller that may
+    /// be awaited by someone holding it and does not hold it itself (a watch's end, see
+    /// `watch::release`). The record is written as [`Inner::stop`] writes it, but the
+    /// port is not idled, and a supervisor already past its cleanup and waiting on the
+    /// gate to idle is not awaited: the caller idles the port itself, from a task that
+    /// does not hold it up. The job's lease is released and its streams unregistered when
+    /// this returns, as with the other stops. Always `Ok(None)` on success: it sets no
+    /// gated stop's token.
+    pub(super) async fn stop_unidled(&self, id: &JobId) -> Result<Option<u64>, NodeError> {
+        self.stop_with(id, StopMode::Unidled, false).await
+    }
+
+    /// [`Inner::stop_unidled`], then the job's port, which nobody may hold now, idled from
+    /// a task that ends at the node's shutdown: a stop that never waits on the job's
+    /// source gate, for a caller someone holding that gate may be waiting for. Nothing to
+    /// idle for an attached or leaseless job.
+    pub(super) async fn stop_idle_later(self: &Arc<Self>, id: &JobId) {
+        let source = (self.jobs.lock().unwrap())
+            .get(id)
+            .map(|e| &e.record)
+            .filter(|rec| rec.input.is_none() && !rec.leaseless())
+            .map(|rec| rec.source.clone());
+        let _ = self.stop_unidled(id).await;
+        if let Some(port) = source.and_then(|s| self.port(&s)) {
+            let inner = self.clone();
+            tokio::spawn(async move {
+                tokio::select! {
+                    _ = inner.shutdown.cancelled() => {}
+                    _ = inner.leases.idle_if_unheld(port.as_ref()) => {}
+                }
+            });
+        }
+    }
+
+    /// Stop `id` as `mode` says. A gated stop sets a fresh token in
+    /// [`JobEntry::gated_stop`] (over any earlier one) and returns it when it was this
+    /// stop that ended the record (else `None`: the record was already stopped or
+    /// failed); the other stops return `None`. A stop that is neither gated nor a
     /// restart's writes a `Failed` record `stopped`, the reason kept in its context's
     /// `stopped_after`, so its source's heal does not relaunch it; a gated one leaves it
     /// as it is. `restart` is a restart's own stop ([`Inner::store_graph`]); any other
@@ -1290,9 +1343,10 @@ impl Inner {
     async fn stop_with(
         &self,
         id: &JobId,
-        gated: bool,
+        mode: StopMode,
         restart: bool,
     ) -> Result<Option<u64>, NodeError> {
+        let gated = mode == StopMode::Gated;
         let (done, token) = {
             let mut jobs = self.jobs.lock().unwrap();
             let entry = jobs
@@ -1342,6 +1396,9 @@ impl Inner {
                 entry.gated_stop = Some(t);
                 token = live.then_some(t);
             }
+            if mode == StopMode::Unidled {
+                entry.unidled = true;
+            }
             // A stop during a restart (in its teardown, or before its relaunch records
             // the job running) is the last word: the relaunch is refused.
             if !restart && entry.restarting {
@@ -1352,7 +1409,7 @@ impl Inner {
             }
             let done = entry.done.take();
             // A supervisor that already released may be waiting on the gate to idle.
-            let done = done.filter(|_| !(gated && entry.released));
+            let done = done.filter(|_| !(mode != StopMode::Plain && entry.released));
             let ended = entry.ended.clone();
             self.prune_history(&mut jobs);
             ((done, ended), token)
@@ -1361,8 +1418,8 @@ impl Inner {
             let _ = h.await;
         }
         // Another stop (or a relaunch) took the supervisor: wait for the run to
-        // release all the same. Closed already once it has, so a gated stop never
-        // waits here on a supervisor that waits on the gate to idle.
+        // release all the same. Closed already once it has, so a gated or unidled stop
+        // never waits here on a supervisor that waits on the gate to idle.
         if let Some(mut ended) = done.1 {
             let _ = ended.changed().await;
         }

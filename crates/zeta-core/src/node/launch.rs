@@ -1257,6 +1257,7 @@ impl Inner {
                 move_mark: false,
                 move_failed: None,
                 gated_stop: None,
+                unidled: false,
                 released: false,
                 restarting: false,
                 restart_stopped: false,
@@ -1825,19 +1826,20 @@ async fn supervise_run(
         inner.bus.unregister(s);
     }
     // Read under the lock a gated stop sets it under (`Inner::stop_gated`): that
-    // stop holds the source's gate, so the idle (which takes it) is left out.
-    let gated_stop = {
+    // stop holds the source's gate, so the idle (which takes it) is left out. So is
+    // it after a stop whose caller idles the port itself (`Inner::stop_unidled`).
+    let unidled = {
         let mut jobs = inner.jobs.lock().unwrap();
         match jobs.get_mut(&id) {
             Some(e) if e.run == run => {
                 // A relaunch keeps the lease; nothing was released.
                 e.released = !relaunch;
-                let gated = e.gated_stop.is_some();
+                let unidled = e.gated_stop.is_some() || e.unidled;
                 // An owned or transient record that ended goes now (see `Inner::prune_history`).
                 if e.record.owner.is_some() || e.record.transient {
                     inner.prune_history(&mut jobs);
                 }
-                gated
+                unidled
             }
             _ => false,
         }
@@ -1848,7 +1850,7 @@ async fn supervise_run(
     drop(hold);
     if let Some(port) = port
         && !keep
-        && !gated_stop
+        && !unidled
     {
         inner.leases.idle_if_unheld(port.as_ref()).await;
     }

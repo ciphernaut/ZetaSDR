@@ -3614,6 +3614,143 @@ async fn a_replace_holding_the_gate_is_not_kept_waiting_by_a_watch_ending_a_drop
     );
 }
 
+/// A port over a file source that counts its idles.
+struct Idling {
+    inner: Arc<FileSource>,
+    idles: AtomicUsize,
+}
+
+impl Idling {
+    fn idles(&self) -> usize {
+        self.idles.load(Ordering::SeqCst)
+    }
+}
+
+#[async_trait]
+impl Port for Idling {
+    fn id(&self) -> &SourceId {
+        self.inner.id()
+    }
+    fn capabilities(&self) -> &Capabilities {
+        self.inner.capabilities()
+    }
+    async fn tune(&self, t: Tuning) -> Result<Tuning, PortError> {
+        self.inner.tune(t).await
+    }
+    fn current(&self) -> Option<Tuning> {
+        self.inner.current()
+    }
+    fn subscribe(&self) -> IqReceiver {
+        self.inner.subscribe()
+    }
+    fn fault(&self) -> Option<String> {
+        self.inner.fault()
+    }
+    async fn idle(&self) {
+        self.idles.fetch_add(1, Ordering::SeqCst);
+        self.inner.idle().await
+    }
+}
+
+/// A node over a tunable `rx` and a plain, untunable `rx2` that counts its idles.
+async fn free_rx2_counting_idles(dir: &Path) -> (Arc<Node>, Arc<Idling>) {
+    let a = file_source("rx", &fixtures().pocsag);
+    let b = file_source_with("rx2", &fixtures().pocsag, false);
+    let idling = Arc::new(Idling {
+        inner: b.clone(),
+        idles: AtomicUsize::new(0),
+    });
+    let ports: Vec<(Arc<dyn Port>, Arc<FileSource>)> = vec![(a.clone(), a), (idling.clone(), b)];
+    (Arc::new(node_over(dir, ports, None).await), idling)
+}
+
+/// A healthy watch on `rx` keeping its decoder on `rx2`, replaced by a `job_start` that
+/// holds `rx`'s gate while something else holds `rx2`'s (a crossed replace, or a set's
+/// start holding both): the replace answers, the decoder is stopped, and once `rx2`'s
+/// gate is let go the radio nobody holds is idled.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_replace_of_a_healthy_watch_is_not_kept_waiting_by_its_decoders_gate() {
+    let _one = SERIAL.lock().await;
+    zeta_core::node::watch::test_timing(0, 0);
+    let dir = tempfile::tempdir().unwrap();
+    let (node, rx2_port) = free_rx2_counting_idles(dir.path()).await;
+    let (watch, job) = watch_decoding_on_rx2(&node).await;
+    let gate = node.debug_gate(&rx2()).await;
+    let idles = rx2_port.idles();
+    let op = Op::JobStart {
+        options: Default::default(),
+        kind: JobKind::Measure,
+        source: rx(),
+        center_hz: Hz(POCSAG_HZ),
+        bandwidth_hz: Hz(12_500),
+        deviation_hz: None,
+        sideband: None,
+        dwell_ms: None,
+        average: None,
+        bits: None,
+        method: None,
+        bin_hz: None,
+        audio_policy: None,
+        speech_level: None,
+        dwell_scale: None,
+        elastic: false,
+        replace: vec![watch.clone()],
+        handler: None,
+        needs: vec![],
+        beside: None,
+        choose: None,
+    };
+    let measure = match tokio::time::timeout(Duration::from_secs(10), node.apply(op))
+        .await
+        .expect("the replace answers while rx2's gate is held")
+    {
+        Ok(OpResult::Job(j)) => j,
+        r => panic!("replace of the watch: {r:?}"),
+    };
+    assert_eq!(state(&node, &watch), Some(JobState::Stopped));
+    assert_eq!(state(&node, &job), Some(JobState::Stopped));
+    drop(gate);
+    until("rx2 is idled", Duration::from_secs(10), || {
+        rx2_port.idles() > idles
+    })
+    .await;
+    assert!(
+        node.lease_holders(&rx2()).is_empty(),
+        "{:?}",
+        node.lease_holders(&rx2())
+    );
+    node.job_stop(&measure).await.unwrap();
+}
+
+/// A stop of a healthy watch whose caller holds the gates of both the watch's source and
+/// its decoder's, taken in source-id order as a set's start takes them, ends the watch and
+/// its decoder on the other source.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stop_holding_both_gates_ends_a_watch_and_its_decoder_elsewhere() {
+    let _one = SERIAL.lock().await;
+    zeta_core::node::watch::test_timing(0, 0);
+    let dir = tempfile::tempdir().unwrap();
+    let (node, rx2_port) = free_rx2_counting_idles(dir.path()).await;
+    let (watch, job) = watch_decoding_on_rx2(&node).await;
+    let gates = (node.debug_gate(&rx()).await, node.debug_gate(&rx2()).await);
+    let idles = rx2_port.idles();
+    tokio::time::timeout(Duration::from_secs(10), node.debug_stop_gated(&watch))
+        .await
+        .expect("the stop returns while both gates are held")
+        .unwrap();
+    assert_eq!(state(&node, &watch), Some(JobState::Stopped));
+    assert_eq!(state(&node, &job), Some(JobState::Stopped));
+    drop(gates);
+    until("rx2 is idled", Duration::from_secs(10), || {
+        rx2_port.idles() > idles
+    })
+    .await;
+    until("nothing holds rx or rx2", Duration::from_secs(10), || {
+        node.lease_holders(&rx()).is_empty() && node.lease_holders(&rx2()).is_empty()
+    })
+    .await;
+}
+
 /// A node over a faultable `rx` alone, `rx2` absent.
 async fn faultable_alone(dir: &Path) -> Arc<Node> {
     let a = file_source("rx", &fixtures().pocsag);

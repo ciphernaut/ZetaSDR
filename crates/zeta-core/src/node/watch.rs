@@ -1390,7 +1390,7 @@ impl Drop for State {
             .chain(
                 std::mem::take(&mut self.decoding)
                     .into_iter()
-                    .flat_map(Decoding::teardown),
+                    .flat_map(|d| d.teardown(&source)),
             )
             .collect();
         let captures = std::mem::take(&mut self.capturing)
@@ -1412,9 +1412,20 @@ impl Drop for State {
 /// decoder a proof it landed left, never adopted), a proved decoder being placed,
 /// `decoders` (the `choose` children trying signals with nothing kept, then, in order,
 /// each kept job's `choose` child, its attached job and the job itself,
-/// [`Decoding::teardown`]) and the capture children `captures`. Gated on `source`
-/// (the watch's lease is held meanwhile, so there is nothing to idle, and a `replace`
-/// holding the gate never waits on it), plainly on another source. A decoder its own
+/// [`Decoding::teardown`]) and the capture children `captures`.
+///
+/// The rule for every end of a watch (this teardown, a stop of what its run started,
+/// [`Inner::drop_kept`], [`Inner::end_placed`]): it awaits at most its own source's gate,
+/// and never a supervisor that will take another source's. A `replace` of the watch
+/// holds the watch's gate and awaits this run; whoever holds another source's gate (a
+/// crossed `replace`, a set's start holding every gate in use) may be waiting on the
+/// first. So the jobs on `source` are stopped gated (the watch's lease is held
+/// meanwhile, so there is nothing to idle, and a `replace` holding the gate never waits
+/// on it), and those on another source with [`Inner::stop_unidled`]: their supervisor
+/// does not idle that source, which would take its gate, and the port is idled from a
+/// task nothing waits for ([`Inner::stop_idle_later`]).
+///
+/// A decoder its own
 /// source's fault or absence ended ([`Inner::failed_with_source`]), which a stop leaves
 /// as it is, is marked the watch's `watch` first ([`Inner::mark_placed`], under no
 /// gate, as nothing here waits on one), so that source's heal does not bring it back.
@@ -1456,10 +1467,12 @@ async fn release(
         if failed {
             inner.mark_placed(watch, &job, Cause::Ended);
         }
-        let _ = match on == *source {
-            true => inner.stop_gated(&job).await,
-            false => inner.stop(&job).await,
-        };
+        match on == *source {
+            true => {
+                let _ = inner.stop_gated(&job).await;
+            }
+            false => inner.stop_idle_later(&job).await,
+        }
         // A `choose` child's verdict, when it ended meanwhile, is nobody's to take.
         inner.verdicts.lock().unwrap().remove(&job);
         if failed && on != *source {
@@ -1601,19 +1614,27 @@ enum Gate {
     /// The caller holds the gate (a `replace` of the watch), so it is not taken again;
     /// stopped as [`Inner::stop_gated`] does.
     Held,
+    /// The gate taken; stopped as [`Inner::stop_idle_later`] does: another source than
+    /// the watch's, ended by the watch's run, which a `replace` of the watch may be
+    /// waiting for (the rule on [`release`]). The wait for the gate gives way to the
+    /// run's cancel.
+    Elsewhere,
 }
 
 impl Decoding {
     /// What stopping it stops, in order: its `choose` child (no trial outlives it), each
     /// job attached to it (so a transcriber ends while its input is still held, dropping
     /// what it kept, and no rider is left on a channel that is gone), then the job, each
-    /// with the source it runs on.
-    fn teardown(self) -> Vec<(JobId, SourceId)> {
+    /// with the source it runs on: the `choose` child on `watch_on`, the source of the
+    /// watch whose trial it is, the others on the decoder's.
+    fn teardown(self, watch_on: &SourceId) -> Vec<(JobId, SourceId)> {
         let on = self.source;
-        (self.choose.into_iter())
-            .chain(self.attached)
-            .chain([self.job])
-            .map(|j| (j, on.clone()))
+        (self.choose.map(|c| (c, watch_on.clone())).into_iter())
+            .chain(
+                (self.attached.into_iter())
+                    .chain([self.job])
+                    .map(|j| (j, on.clone())),
+            )
             .collect()
     }
 }
@@ -1860,14 +1881,14 @@ impl Inner {
     /// false when the stop came first, and the caller keeps `d` listed for the watch's
     /// teardown to end ([`release`]). Each job ended while it did not run is traced in
     /// `watch.ended` and published as an `ended` event.
-    async fn end_dropped(&self, r: &Run, d: &Decoding) -> bool {
+    async fn end_dropped(self: &Arc<Self>, r: &Run, d: &Decoding) -> bool {
         if !self.failed_with_source(&d.job) {
             return true;
         }
-        for (job, on) in d.clone().teardown() {
+        for (job, on) in d.clone().teardown(&r.prov.source) {
             let gate = match on == r.prov.source {
                 true => Gate::Gated,
-                false => Gate::Plain,
+                false => Gate::Elsewhere,
             };
             let since = now().0;
             let found = self
@@ -1939,7 +1960,7 @@ impl Inner {
     /// child, the watch's own trial of it, stopped, and one `released` event naming the
     /// decoder and the jobs attached to it, which go with it ([`Inner::unlist`] notes
     /// them, once the restart's launch runs: perhaps after this run saw the decoder run).
-    async fn let_go_of(&self, r: &Run, d: &Decoding) {
+    async fn let_go_of(self: &Arc<Self>, r: &Run, d: &Decoding) {
         if let Some(c) = &d.choose {
             self.stop_started(r, c, &r.prov.source).await;
             self.verdicts.lock().unwrap().remove(c);
@@ -1976,14 +1997,18 @@ impl Inner {
         }
     }
 
-    /// Stop a job the watch started: gated on the watch's own source (the watch's lease
-    /// is held meanwhile, so there is nothing to idle, and a `replace` holding the gate
-    /// never waits on it), plainly on another source.
-    async fn stop_started(&self, r: &Run, job: &JobId, source: &SourceId) {
-        let _ = match *source == r.prov.source {
-            true => self.stop_gated(job).await,
-            false => self.stop(job).await,
-        };
+    /// Stop a job the watch started on `source`, under the rule on [`release`] (a
+    /// `replace` holding the watch's gate may be waiting for this run to end): gated on
+    /// the watch's own source (the watch's lease is held meanwhile, so there is nothing
+    /// to idle, and a `replace` holding the gate never waits on it), on another source
+    /// with [`Inner::stop_idle_later`].
+    async fn stop_started(self: &Arc<Self>, r: &Run, job: &JobId, source: &SourceId) {
+        match *source == r.prov.source {
+            true => {
+                let _ = self.stop_gated(job).await;
+            }
+            false => self.stop_idle_later(job).await,
+        }
     }
 
     /// [`identify_band`] of `s` with the node's rows, the watch's band and its `modes`.
@@ -3234,25 +3259,29 @@ impl Inner {
     /// `held` is the source whose gate the caller holds (a `replace`'s): the decoders on
     /// it are marked at once, under that hold ([`Inner::mark_placed`]), then stopped as
     /// [`Inner::stop_gated`] does, awaited. Those on other sources take their own
-    /// source's gate, and with `held` the caller does not wait for them (the lock order
-    /// is in [`Inner::end_placed`]).
+    /// source's gate, and with `held` the caller does not wait for them (the rule on
+    /// [`release`]); the `choose` of such a decoder, which runs on the watch's source,
+    /// is ended with it, by the same task.
     ///
     /// The list is taken and those marks made before the first wait, and the ends run in
     /// tasks of their own: a caller dropped during the waits (a transport's timeout) does
     /// not take the ends of the decoders still to end with it.
     pub(super) async fn drop_kept(self: &Arc<Self>, id: &JobId, held: Option<&SourceId>) {
+        let Some(watch_on) = self.source_of(id) else {
+            return;
+        };
         let (here, elsewhere): (Vec<_>, Vec<_>) = self
             .take_kept(id, |_| true, |_, _, _| true)
             .into_iter()
             .partition(|(d, _)| held == Some(&d.source));
         for (d, _) in &here {
-            for (job, _) in d.clone().teardown() {
+            for (job, _) in d.clone().teardown(&watch_on) {
                 self.mark_placed(id, &job, Cause::Ended);
             }
         }
         let end = |kept: Vec<(Decoding, Ending)>, gate: Gate| {
-            let (inner, id) = (self.clone(), id.clone());
-            tokio::spawn(async move { inner.end_kept(&id, kept, gate).await })
+            let (inner, id, on) = (self.clone(), id.clone(), watch_on.clone());
+            tokio::spawn(async move { inner.end_kept(&id, &on, kept, gate).await })
         };
         // Both spawned before either is awaited.
         let here = (!here.is_empty()).then(|| end(here, Gate::Held));
@@ -3267,12 +3296,18 @@ impl Inner {
         }
     }
 
-    /// End `kept`, decoders the watch `id` kept, each with what its teardown lists, as the
-    /// watch's ([`Inner::end_placed`], by `gate`), each let go of the `ending` set once
-    /// ended.
-    async fn end_kept(&self, id: &JobId, kept: Vec<(Decoding, Ending)>, gate: Gate) {
+    /// End `kept`, decoders the watch `id` on `watch_on` kept, each with what its teardown
+    /// lists, as the watch's ([`Inner::end_placed`], by `gate`), each let go of the
+    /// `ending` set once ended.
+    async fn end_kept(
+        self: &Arc<Self>,
+        id: &JobId,
+        watch_on: &SourceId,
+        kept: Vec<(Decoding, Ending)>,
+        gate: Gate,
+    ) {
         for (d, mut ending) in kept {
-            for (job, source) in d.teardown() {
+            for (job, source) in d.teardown(watch_on) {
                 self.end_placed(id, &job, &source, Cause::Ended, None, gate)
                     .await;
                 ending.done(&job);
@@ -3291,7 +3326,10 @@ impl Inner {
     /// with the watch. Each taken job stays the watch's until its end is done
     /// ([`Ending`]), so the operator's restart of one the bound has not reached yet is
     /// released by the watch's `on_restart`, and that end leaves it.
-    pub(super) async fn drop_stranded(&self, id: &JobId, failed_ns: u64) {
+    pub(super) async fn drop_stranded(self: &Arc<Self>, id: &JobId, failed_ns: u64) {
+        let Some(watch_on) = self.source_of(id) else {
+            return;
+        };
         let taken = self.take_kept(
             id,
             |rec| {
@@ -3305,7 +3343,7 @@ impl Inner {
         }
         let (mut stopped, mut ended, mut left) = (Vec::new(), Vec::new(), Vec::new());
         for (d, mut ending) in taken {
-            for (job, source) in d.teardown() {
+            for (job, source) in d.teardown(&watch_on) {
                 match self
                     .end_placed(id, &job, &source, Cause::Bound, None, Gate::Plain)
                     .await
@@ -3352,7 +3390,7 @@ impl Inner {
     /// the wait for the gate gives way to it: `None`, nothing done. `gate` says how the gate
     /// is come by and the job stopped ([`Gate`]).
     async fn end_placed(
-        &self,
+        self: &Arc<Self>,
         watch: &JobId,
         job: &JobId,
         source: &SourceId,
@@ -3366,13 +3404,14 @@ impl Inner {
         let found = match self.runs(job) {
             true => Found::Runs,
             false => {
-                // Lock order: at most one gate is awaited here, `source`'s, and never by a
-                // caller that holds another. A `replace` of the watch holds the gate of
-                // the watch's own source: its decoders there are `Gate::Held` (the gate
-                // not taken again), and those on other sources are ended by a task the
-                // `replace` does not wait for ([`Inner::drop_kept`]). So a `replace` on
-                // the other source, or a set's start holding both gates, never waits on
-                // it in turn.
+                // Lock order, the rule on [`release`]: at most one gate is awaited here,
+                // `source`'s, and never by a caller that holds another. A `replace` of the
+                // watch holds the gate of the watch's own source: its decoders there are
+                // `Gate::Held` (the gate not taken again), and those on other sources are
+                // ended by a task the `replace` does not wait for ([`Inner::drop_kept`]),
+                // or by the watch's run, whose wait gives way to its cancel
+                // (`Gate::Elsewhere`). So a `replace` on the other source, or a set's start
+                // holding both gates, never waits on it in turn.
                 let wait = self.leases.gate_guard(source);
                 let _gate = match (gate, cancel) {
                     (Gate::Held, _) => None,
@@ -3401,10 +3440,15 @@ impl Inner {
             let note = serde_json::json!({"note": format!("watch {} failed", watch.0)});
             let _ = self.context_merge(job, note);
         }
-        let _ = match gate {
-            Gate::Plain => self.stop(job).await,
-            Gate::Gated | Gate::Held => self.stop_gated(job).await,
-        };
+        match gate {
+            Gate::Plain => {
+                let _ = self.stop(job).await;
+            }
+            Gate::Gated | Gate::Held => {
+                let _ = self.stop_gated(job).await;
+            }
+            Gate::Elsewhere => self.stop_idle_later(job).await,
+        }
         Some(found)
     }
 
@@ -3482,7 +3526,7 @@ impl Inner {
             let decoding = w.context["watch"]["decoding"].as_array();
             decoding.into_iter().flatten().any(|v| {
                 serde_json::from_value::<Decoding>(v.clone())
-                    .is_ok_and(|d| d.teardown().iter().any(|(j, _)| j == id))
+                    .is_ok_and(|d| d.teardown(&w.source).iter().any(|(j, _)| j == id))
             })
         };
         // Listed, or taken off the list by the watch to end and not yet ended (`ending`,
@@ -3526,14 +3570,15 @@ impl Inner {
     /// leave it alone. A decoder's entry leaves nothing untracked: the jobs attached to it
     /// go with it, each noted `released` as it is (a job riding on the operator's
     /// decoder cannot stay the watch's), and its `choose`, the watch's own trial, is ended
-    /// as the watch's ([`Cause::Released`]): marked now, under the gate of the decoder's
-    /// source the caller holds, then stopped by a task nothing waits for
-    /// ([`Inner::end_placed`]), which takes that gate once the caller lets it go.
+    /// as the watch's ([`Cause::Released`]): marked now, then stopped by a task nothing
+    /// waits for ([`Inner::end_placed`]), which takes the gate of the watch's source, where
+    /// the `choose` runs ([`Decoding::teardown`]); the caller holds the decoder's.
     pub(super) fn unlist(self: &Arc<Self>, r: &Released) {
         let mut jobs = self.jobs.lock().unwrap();
         let Some(e) = jobs.get_mut(&r.watch) else {
             return;
         };
+        let watch_on = e.record.source.clone();
         let w = &mut e.record.context["watch"];
         let Some(listed) = w["decoding"].as_array().cloned() else {
             return;
@@ -3589,13 +3634,19 @@ impl Inner {
         };
         self.mark_placed(&r.watch, &choose, Cause::Released);
         self.verdicts.lock().unwrap().remove(&choose);
-        let (inner, watch, source) = (self.clone(), r.watch.clone(), d.source);
+        let (inner, watch) = (self.clone(), r.watch.clone());
         tokio::spawn(async move {
             tokio::select! {
                 _ = inner.shutdown.cancelled() => {}
-                _ = inner.end_placed(&watch, &choose, &source, Cause::Released, None, Gate::Plain) => {}
+                _ = inner.end_placed(&watch, &choose, &watch_on, Cause::Released, None, Gate::Plain) => {}
             }
         });
+    }
+
+    /// The source of the job `id`, while it has a record.
+    fn source_of(&self, id: &JobId) -> Option<SourceId> {
+        let jobs = self.jobs.lock().unwrap();
+        jobs.get(id).map(|e| e.record.source.clone())
     }
 
     /// Take off the watch `id`'s `job_context.watch.decoding` (under the jobs lock, and
@@ -3618,6 +3669,7 @@ impl Inner {
         if rec.kind != JobKind::Watch.name() || !guard(rec) {
             return Vec::new();
         }
+        let watch_on = rec.source.clone();
         let listed = rec.context["watch"]["decoding"]
             .as_array()
             .cloned()
@@ -3647,7 +3699,9 @@ impl Inner {
         let mut set = self.ending.lock().unwrap();
         (taken.into_iter())
             .map(|d| {
-                let jobs: Vec<JobId> = d.clone().teardown().into_iter().map(|(j, _)| j).collect();
+                let jobs: Vec<JobId> = (d.clone().teardown(&watch_on).into_iter())
+                    .map(|(j, _)| j)
+                    .collect();
                 for j in &jobs {
                     set.insert(j.clone(), id.clone());
                 }
@@ -3754,7 +3808,7 @@ pub(super) async fn watch_loop(inner: Arc<Inner>, mut r: Run) -> Result<(), Stag
         false => Vec::new(),
     };
     let decoders = choosing
-        .chain(kept.into_iter().flat_map(Decoding::teardown))
+        .chain(kept.into_iter().flat_map(|d| d.teardown(&r.prov.source)))
         .collect();
     release(
         &inner,
@@ -5015,7 +5069,7 @@ async fn decoders(inner: &Arc<Inner>, r: &Run, w: &mut State) -> bool {
                 continue;
             }
         };
-        for (job, on) in d.clone().teardown() {
+        for (job, on) in d.clone().teardown(&r.prov.source) {
             inner.stop_started(r, &job, &on).await;
             inner.verdicts.lock().unwrap().remove(&job);
         }
@@ -5535,8 +5589,33 @@ mod tests {
             "attached": ["scribe", "rider"], "choose": "child"
         });
         let d: Decoding = serde_json::from_value(v).unwrap();
-        let order: Vec<String> = d.teardown().into_iter().map(|(j, _)| j.0).collect();
+        let rx = SourceId("rx".into());
+        let order: Vec<String> = d.teardown(&rx).into_iter().map(|(j, _)| j.0).collect();
         assert_eq!(order, ["child", "scribe", "rider", "demod"]);
+    }
+
+    /// A decoder's `choose` runs on the watch's source, whatever the decoder's: its
+    /// teardown pairs it with that source, so it is stopped under the watch's gate, and
+    /// the decoder and its riders with their own.
+    #[test]
+    fn a_decoders_choose_is_stopped_on_the_watchs_source() {
+        let v = serde_json::json!({
+            "mode": "wfm_demod", "job": "demod", "source": "rx2",
+            "signal": {"center_hz": 1, "bandwidth_hz": 1, "snr_db": 1.0, "first_ns": 0,
+                "last_ns": 0},
+            "since_ns": 0, "placed": "free", "via": "choose",
+            "attached": ["scribe"], "choose": "child"
+        });
+        let d: Decoding = serde_json::from_value(v).unwrap();
+        let (rx, rx2) = (SourceId("rx".into()), SourceId("rx2".into()));
+        assert_eq!(
+            d.teardown(&rx),
+            [
+                (JobId("child".into()), rx),
+                (JobId("scribe".into()), rx2.clone()),
+                (JobId("demod".into()), rx2),
+            ]
+        );
     }
 
     /// A decoder persisted before plan 49 with one `attached` job reads as a list of it;

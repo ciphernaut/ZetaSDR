@@ -1742,9 +1742,12 @@ struct TrialGuard {
 }
 
 impl TrialGuard {
+    /// The port is idled from a task ([`Inner::stop_idle_later`]): a `choose` stopped by a
+    /// `replace` holding its source's gate (or a watch's, whose `choose` it is) stops its
+    /// trial here, and the `replace` waits for it.
     async fn stop(&mut self) {
         if let Some(job) = self.job.take() {
-            let _ = self.inner.stop(&job).await;
+            self.inner.stop_idle_later(&job).await;
         }
     }
 }
