@@ -70,6 +70,7 @@
 - [Decode DSC, Morse, SSTV and WeFax with intercept-rx](how-to/decode-with-intercepts-decoders.md)
 - [Decode ISM remote controls and sensors](how-to/decode-ism-sensors.md)
 - [Decode utility meters with rtlamr](how-to/decode-utility-meters.md)
+- [Receive a DVB-S carrier](how-to/receive-dvb-s.md)
 - [Decode APRS on 2 m](how-to/decode-aprs-on-2-m.md)
 - [Track drones with Remote ID](how-to/track-drone-remote-id.md)
 - [Track vessels with AIS](how-to/track-vessels-with-ais.md)

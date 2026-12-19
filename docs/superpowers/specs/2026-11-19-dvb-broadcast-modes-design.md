@@ -4,6 +4,9 @@ Design doc. From the operator, 2026-11-19 ("park the [Wireshark] spec and make
 another one for expanding other dvb modes"; scope chosen "DVB-S (first-gen) + T2",
 satellite measurement-only — the DVB-S2 GSE/IP decapsulation boundary unchanged).
 
+> **Note (2026-12-20):** plan 57 builds the DVB-S half. Where it departs from this spec, see
+> "What the spec got wrong" in `docs/superpowers/plans/2026-12-20-dvbs-broadcast.md`.
+
 Prior art in the repo: plan 39 (`modes/dvbt_decode.json`, the external `dvbt-rx`
 wrapping SDRangel's `modemdvb`), and the two TODO gists "DVB-T: picture, sound and
 services" and "GEO DVB-S2 reception and measurement".

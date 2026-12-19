@@ -165,6 +165,7 @@ program makes its row `unavailable`, and the rest of the node runs on.
 | `meters_decode` | `rtlamr`, as a program row, through the node's rtl_tcp bridge | Utility meters (ERT), a 2.36 MHz band in 902-928 MHz |
 | `lrpt_decode`, `apt_decode` | SatDump 1.2.x, as program rows | Meteor LRPT and NOAA APT weather pictures at 137.9, 137.1, 137.62 or 137.9125 MHz |
 | `dvbt_decode` | `dvbt-rx`, a separate GPL program that the operator builds | A DVB-T multiplex |
+| `dvbs_decode` | `onair-rx`, a handler, as the row has no decoder of its own | A first-generation DVB-S carrier on a dish's intermediate frequency, run only when named |
 
 `vdl2_decode` and `hfdl_decode` run beside the in-process `acars_decode`. `dfm_decode` and
 `m20_decode` have synthesised captures; the DFM test is not set yet (see `TODO.md`).

@@ -9,6 +9,9 @@ Eleven mode rows have no decoder of their own (`decoder: null`): `zigbee_decode`
 `gsmr_decode`, `lte_decode` and `dvbs_ip_decode`. Only OnAir, through `onair-rx`, runs them. Their
 point is the packets: a `packets` job writes them to a packet file for Wireshark.
 
+A twelfth row, `dvbs_decode`, also has no decoder of its own. It reports a carrier's lock and
+writes no packets: see [Receive a DVB-S carrier](receive-dvb-s.md).
+
 Each of these modes reads `ready` while the wrapper is there, and `unavailable` otherwise. An
 unavailable mode gives the reason `no decoder of its own, and no handler for it is ready`, and the
 missing program's line.
