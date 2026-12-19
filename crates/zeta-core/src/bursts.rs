@@ -162,6 +162,20 @@ impl CaptureRecord {
     }
 }
 
+/// Make `dir` and any missing parents, each new one with mode 0700 (an existing one keeps
+/// its mode: the system temp directory is shared). The samples of unpinned captures are
+/// readable only by the node's account this way, on a tmpfs other accounts can see.
+fn create_private(dir: &Path) -> std::io::Result<()> {
+    let mut b = std::fs::DirBuilder::new();
+    b.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        b.mode(0o700);
+    }
+    b.create(dir)
+}
+
 fn yes() -> bool {
     true
 }
@@ -298,7 +312,7 @@ impl BurstStore {
         std::fs::create_dir_all(&dir)?;
         let volatile = match volatile {
             Some(v) => {
-                std::fs::create_dir_all(v)?;
+                create_private(v)?;
                 // Compared as resolved paths: a relative or symlinked spelling of the state
                 // directory is still inside it, and a pin there would remove its own copy.
                 let (state, resolved) = (state_dir.canonicalize()?, v.canonicalize()?);
@@ -2529,6 +2543,26 @@ mod tests {
         old.as_object_mut().unwrap().remove("store");
         let r: CaptureRecord = serde_json::from_value(old).unwrap();
         assert_eq!(r.store, CaptureStore::State);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_missing_volatile_dir_is_made_private_and_an_existing_one_keeps_its_mode() {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        let root = tempfile::tempdir().unwrap();
+        let state = tempfile::tempdir().unwrap();
+        // A missing `a/b`: both directories it makes are private to the account.
+        let made = root.path().join("a").join("b");
+        drop(split(state.path(), &made));
+        assert_eq!(mode(&root.path().join("a")), 0o700);
+        assert_eq!(mode(&made), 0o700);
+        // A directory that exists keeps its mode.
+        let existing = root.path().join("shared");
+        std::fs::create_dir(&existing).unwrap();
+        std::fs::set_permissions(&existing, std::fs::Permissions::from_mode(0o755)).unwrap();
+        drop(split(state.path(), &existing));
+        assert_eq!(mode(&existing), 0o755);
     }
 
     #[test]
