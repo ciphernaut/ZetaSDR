@@ -74,6 +74,11 @@
   centres, the check against the row's own synthesised press, the input-gain comparison and
   the licence terms. Its sister row `meters_decode` (rtlamr) is deferred: rtlamr is not on the
   build host, so the row is not written until its bridge check is run and recorded.
+- `ism_decode` passes a weather sensor's readings through: `temperature_c`, `humidity` and
+  `battery_ok`, with a column each in the Subjects tab. It also decodes a short tap of a 25-bit
+  remote, as `Remote-25bit`: rtl_433's Kerui decoder wants nine repeats of the code and knows six
+  buttons, so the row turns it off and reads the same codes from three repeats. A Kerui sensor is
+  a `Remote-25bit` too, its command the `button`.
 - Four handler files ship in `handlers/`, each a second decoder of a mode the node decodes
   itself: `direwolf.json` (Dire Wolf 1.7 or later, APRS), `multimon.json` (multimon-ng 1.5.0
   or later, POCSAG), `ais_catcher.json` (AIS-catcher 0.71 or later, AIS, built from its

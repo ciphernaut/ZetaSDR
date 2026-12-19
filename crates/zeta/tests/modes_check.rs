@@ -635,6 +635,82 @@ fn which(program: &str) -> Option<String> {
     (out.status.success() && !path.is_empty()).then_some(path)
 }
 
+/// `repeats` rows of a 25-bit pulse-width remote (a 20-bit id, a 4-bit button and the sync
+/// pulse, a long pulse a one) as cs16 IQ at 250 kHz, silence before and after.
+fn remote_press(id: u32, button: u32, repeats: usize) -> Vec<u8> {
+    let mut iq = Vec::new();
+    let mut level = |on: bool, us: usize| {
+        for _ in 0..us / 4 {
+            iq.extend_from_slice(&(if on { 16_000i16 } else { 0 }).to_le_bytes());
+            iq.extend_from_slice(&0i16.to_le_bytes());
+        }
+    };
+    level(false, 100_000);
+    let code = id << 4 | button;
+    for _ in 0..repeats {
+        for bit in (0..24).rev() {
+            let pulse = if code >> bit & 1 == 1 { 960 } else { 360 };
+            level(true, pulse);
+            level(false, 1_320 - pulse);
+        }
+        level(true, 360);
+        level(false, 9_600);
+    }
+    level(false, 200_000);
+    iq
+}
+
+/// What rtl_433 prints for `iq` under the shipped `ism_decode` row's own arguments.
+fn ism_lines(program: &str, iq: &[u8]) -> Vec<serde_json::Value> {
+    let row: serde_json::Value =
+        serde_json::from_str(include_str!("../../../modes/ism_decode.json")).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("press.cs16");
+    std::fs::write(&file, iq).unwrap();
+    let args =
+        row["decoder"]["args"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|a| match a.as_str().unwrap() {
+                "cs16:-" => format!("cs16:{}", file.display()),
+                "$center_hz" => "433920000".into(),
+                "$rate_hz" => "250000".into(),
+                other => other.to_string(),
+            });
+    let out = std::process::Command::new(program)
+        .args(args)
+        .output()
+        .unwrap();
+    String::from_utf8(out.stdout)
+        .unwrap()
+        .lines()
+        .filter_map(|l| serde_json::from_str(l).ok())
+        .collect()
+}
+
+/// UAT 56.4.6's finding: a short tap of a 25-bit remote carries three to seven whole codes,
+/// and rtl_433's Kerui decoder wants nine and knows six commands. Through the row's
+/// arguments a tap of any button is one event, and a long press is one, not one a decoder.
+#[test]
+fn a_short_tap_of_a_25_bit_remote_is_one_ism_event() {
+    let Some(program) = which("rtl_433") else {
+        eprintln!("skipped: rtl_433 is not installed");
+        return;
+    };
+    // Button 13 is not one of Kerui's commands; 5 is.
+    for (button, repeats) in [(13, 4), (5, 4), (5, 20)] {
+        let lines = ism_lines(&program, &remote_press(0x0a5c3, button, repeats));
+        assert_eq!(lines.len(), 1, "button {button} x{repeats}: {lines:?}");
+        assert_eq!(lines[0]["model"], "Remote-25bit", "{lines:?}");
+        assert_eq!(lines[0]["id"], 0x0a5c3, "{lines:?}");
+        assert_eq!(lines[0]["button"], button, "{lines:?}");
+    }
+    // Two codes are no proof: nothing.
+    let lines = ism_lines(&program, &remote_press(0x0a5c3, 5, 2));
+    assert!(lines.is_empty(), "{lines:?}");
+}
+
 /// Where `rs41mod` lives on this host, if anywhere on `PATH`.
 fn rs41mod() -> Option<String> {
     which("rs41mod")

@@ -2610,6 +2610,10 @@ The built-in decoder rows with notes (`modes_show` has every row in full; an ope
 
   The row's input carries an AGC holding the level at -6 dBFS. A fob at the edge of the radio's reach is scaled up to where the demodulator sees it; the quantisation noise is not. `rssi` and `snr` are measured after this gain, so they describe the level the demodulator saw, not the antenna. On a real radio the AGC raises the noise between presses to about -6 dBFS. Its silence freeze engages only on an input of exact zeros. With no gain a weak remote spans a few counts of cs16 and decodes nothing.
 
+  A weather sensor's event carries `temperature_c`, `humidity` and `battery_ok` (1 good, 0 low), where the sensor sends them. `-C si` makes rtl_433 give Celsius for every model.
+
+  rtl_433's Kerui decoder (protocol 68) is off, and a decoder for the same 25-bit remotes and sensors stands in its place, `Remote-25bit`. Kerui's wants nine repeats of the code, so a short tap of a remote decodes nothing. It also knows only six commands, and drops any other button. This one wants three repeats and gives the 20-bit `id` and the 4-bit `button` of any of them. A real Kerui door or motion sensor is therefore a `Remote-25bit` with its command as the button. The code has no checksum: its repetition is the only proof.
+
   Identify proves the row on any two events of its protocol in one trial, whatever remotes or sensors they come from. A fixed-code remote's only proof is its own repetition; rtl_433's own sync and timing checks have passed twice.
 - `lorawan_decode`: LoRaWAN, decoded by OnAir's receiver through the onair-rx handler. The row has no decoder of its own, so only a handler runs it. One job reads every channel of one regional plan that lies inside its band. Start it with a band of 2 MHz on the plan's channels; the handler takes 2 MHz of IQ. The handler exits at start when no regional plan has a channel inside the band. The plan used is the one with the most channels inside.
 

@@ -3127,6 +3127,28 @@ fn joined_field_paths_join_their_parts_as_text() {
     assert_eq!(ev["key"], "9223372036854775809", "{ev}");
 }
 
+/// The shipped `ism_decode` row passes a weather sensor's readings through: rtl_433's line
+/// for a sensor with a low battery, in the Celsius its `-C si` asks for.
+#[test]
+fn the_ism_row_carries_a_weather_sensors_readings() {
+    let row: Value = serde_json::from_str(include_str!("../../../modes/ism_decode.json")).unwrap();
+    let args = row["decoder"]["args"].as_array().unwrap();
+    assert!(
+        args.windows(2).any(|w| w[0] == "-C" && w[1] == "si"),
+        "{args:?}"
+    );
+    let map = field_map(row["decoder"]["output"]["fields"].clone());
+    let ev = zeta_ext::apply_fields(
+        &map,
+        &json!({"model": "Ambientweather-F007TH", "id": 42, "channel": 1, "battery_ok": 0,
+                "temperature_C": 25.444, "humidity": 40}),
+    );
+    assert_eq!(ev["device"], "Ambientweather-F007TH 42", "{ev}");
+    assert_eq!(ev["temperature_c"], 25.444, "{ev}");
+    assert_eq!(ev["humidity"], 40, "{ev}");
+    assert_eq!(ev["battery_ok"], 0, "{ev}");
+}
+
 #[test]
 fn a_joined_part_takes_the_first_pointer_that_resolves() {
     // An entry of `join` is one pointer or a list of them, the first that resolves to a

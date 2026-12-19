@@ -23,11 +23,23 @@ event is one decoded row of one remote or sensor, with its level measured (`freq
 | `device` | the subject: `model` and `id` joined into one name, or `model` and `channel` when the line has no id; one row per remote or sensor in the Subjects tab |
 | `model`, `id` | the decoder's own names for the remote or sensor |
 | `channel`, `button`, `code` | the controls a remote carries |
+| `temperature_c`, `humidity`, `battery_ok` | a weather sensor's readings, where it sends them; `battery_ok` is 1 for good and 0 for low |
 | `data`, `rows`, `mic` | the raw code, its rows, and the message integrity check where one exists |
 | `freq`, `rssi`, `snr` | the measurement of that event, after the row's input gain |
 
 The event's `summary` reads the remote or sensor and its button. Each event carries
 `access: "restricted"`, so treat it as you would pager text.
+
+## 25-bit remotes
+
+Many cheap remotes and alarm sensors send a 20-bit id and a 4-bit button, repeated while the
+button is held. The row reads them all as `Remote-25bit`. Three repeats are enough, so a short
+tap decodes.
+
+rtl_433's own Kerui decoder is off. It wants nine repeats, and knows six button codes. A Kerui
+door or motion sensor therefore shows as `Remote-25bit`, with its command as the `button`.
+
+These codes have no checksum. Their repetition is the only proof.
 
 ## Where to centre the job
 

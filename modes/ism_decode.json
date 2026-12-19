@@ -14,7 +14,9 @@
   "decoder": {
     "kind": "program",
     "programs": ["rtl_433"],
-    "args": ["-r", "cs16:-", "-f", "$center_hz", "-s", "$rate_hz", "-F", "json", "-M", "level"],
+    "args": ["-r", "cs16:-", "-f", "$center_hz", "-s", "$rate_hz", "-F", "json", "-C", "si", "-M", "level",
+             "-R", "-68",
+             "-X", "n=Remote-25bit,m=OOK_PWM,s=420,l=960,g=1100,r=9900,t=160,bits=25,repeats>=3,invert,unique,get=@0:{20}:id,get=@20:{4}:button"],
     "input": {
       "stream": "iq",
       "format": "cs16",
@@ -35,6 +37,9 @@
         "code": ["/code", "/tristate"],
         "data": "/data",
         "rows": "/rows",
+        "temperature_c": "/temperature_C",
+        "humidity": "/humidity",
+        "battery_ok": "/battery_ok",
         "freq": "/freq",
         "rssi": "/rssi",
         "snr": "/snr",
@@ -56,13 +61,16 @@
         "code": {"type": ["string", "null"]},
         "data": {"type": ["string", "null"]},
         "rows": {"type": ["integer", "null"]},
+        "temperature_c": {"type": ["number", "null"]},
+        "humidity": {"type": ["number", "null"]},
+        "battery_ok": {"type": ["number", "null"]},
         "freq": {"type": ["number", "null"]},
         "rssi": {"type": ["number", "null"]},
         "snr": {"type": ["number", "null"]},
         "mic": {"type": ["string", "null"]}
       }
     },
-    "summary": "{model} {id?} {button?} {code?}"
+    "summary": "{model} {id?} {button?} {code?} {temperature_c?} {humidity?}"
   },
   "identify": {
     "proof": "event",
@@ -83,6 +91,9 @@
       {"field": "id", "label": "Id", "unit": null},
       {"field": "button", "label": "Button", "unit": null},
       {"field": "code", "label": "Code", "unit": null},
+      {"field": "temperature_c", "label": "Temp °C", "unit": null},
+      {"field": "humidity", "label": "Humidity %", "unit": null},
+      {"field": "battery_ok", "label": "Battery ok", "unit": null},
       {"field": "snr", "label": "SNR", "unit": null}
     ],
     "heading": null,
@@ -101,5 +112,5 @@
     "bandwidth_hz": 48000,
     "center_hz": 868300000
   },
-  "notes": "ISM remotes and sensors on 315, 433.92, 868.3 and 915 MHz, decoded by rtl_433 (253 of its 290 protocols on by default). One job reads a whole band: start it on a centre with the row's 250 kHz. The decoder demodulates the envelope (OOK) or the discriminator (FSK) across its whole input band. A SAW fob's frequency drift inside the band changes nothing. With `-M level` each event carries its measured frequency, RSSI and SNR, so the drift is reported per press rather than fought.\n\nEach event is one decoded row of one remote or sensor: a remote press, a sensor reading, a meter's report. The subject is that remote or sensor: the model and the id joined, or the model and the channel when the line carries no id. A multichannel remote stays one row as it moves channel. Two sensors of one model on different channels stay apart even when they carry no id. Every remote, doorbell and sensor keeps one row in the Subjects tab, whatever it says on its case. A decoder such as TPMS gives `id` as a hex string, so the field takes a string or an integer.\n\nThe row's input carries an AGC holding the level at -6 dBFS. A fob at the edge of the radio's reach is scaled up to where the demodulator sees it; the quantisation noise is not. `rssi` and `snr` are measured after this gain, so they describe the level the demodulator saw, not the antenna. On a real radio the AGC raises the noise between presses to about -6 dBFS. Its silence freeze engages only on an input of exact zeros. With no gain a weak remote spans a few counts of cs16 and decodes nothing.\n\nIdentify proves the row on any two events of its protocol in one trial, whatever remotes or sensors they come from. A fixed-code remote's only proof is its own repetition; rtl_433's own sync and timing checks have passed twice."
+  "notes": "ISM remotes and sensors on 315, 433.92, 868.3 and 915 MHz, decoded by rtl_433 (253 of its 290 protocols on by default). One job reads a whole band: start it on a centre with the row's 250 kHz. The decoder demodulates the envelope (OOK) or the discriminator (FSK) across its whole input band. A SAW fob's frequency drift inside the band changes nothing. With `-M level` each event carries its measured frequency, RSSI and SNR, so the drift is reported per press rather than fought.\n\nEach event is one decoded row of one remote or sensor: a remote press, a sensor reading, a meter's report. The subject is that remote or sensor: the model and the id joined, or the model and the channel when the line carries no id. A multichannel remote stays one row as it moves channel. Two sensors of one model on different channels stay apart even when they carry no id. Every remote, doorbell and sensor keeps one row in the Subjects tab, whatever it says on its case. A decoder such as TPMS gives `id` as a hex string, so the field takes a string or an integer.\n\nThe row's input carries an AGC holding the level at -6 dBFS. A fob at the edge of the radio's reach is scaled up to where the demodulator sees it; the quantisation noise is not. `rssi` and `snr` are measured after this gain, so they describe the level the demodulator saw, not the antenna. On a real radio the AGC raises the noise between presses to about -6 dBFS. Its silence freeze engages only on an input of exact zeros. With no gain a weak remote spans a few counts of cs16 and decodes nothing.\n\nA weather sensor's event carries `temperature_c`, `humidity` and `battery_ok` (1 good, 0 low), where the sensor sends them. `-C si` makes rtl_433 give Celsius for every model.\n\nrtl_433's Kerui decoder (protocol 68) is off, and a decoder for the same 25-bit remotes and sensors stands in its place, `Remote-25bit`. Kerui's wants nine repeats of the code, so a short tap of a remote decodes nothing. It also knows only six commands, and drops any other button. This one wants three repeats and gives the 20-bit `id` and the 4-bit `button` of any of them. A real Kerui door or motion sensor is therefore a `Remote-25bit` with its command as the button. The code has no checksum: its repetition is the only proof.\n\nIdentify proves the row on any two events of its protocol in one trial, whatever remotes or sensors they come from. A fixed-code remote's only proof is its own repetition; rtl_433's own sync and timing checks have passed twice."
 }
