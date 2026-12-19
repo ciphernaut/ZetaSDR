@@ -47,7 +47,7 @@
         }
       }
     },
-    "summary": "locked {locked} · {standard?} {code_rate?} {symbol_rate_baud?} Bd"
+    "summary": "locked {locked} · {standard?} {code_rate?} {Bd symbol_rate_baud?}"
   },
   "identify": {
     "proof": "field",

@@ -462,7 +462,8 @@ files, one case each, not a capture:
   gives what OnAir gives for each mode. It also gives how OnAir differs from the mode row's own
   decoder, and what it was measured to cost.
 - [Decode the modes only OnAir runs](../docs/how-to/decode-modes-only-onair-runs.md) gives the
-  eleven mode rows only OnAir decodes, with no row decoder behind them.
+  twelve mode rows only OnAir decodes, with no row decoder behind them. Eleven write packets;
+  `dvbs_decode` does not.
 
 ## The embedded `intercept.json`
 

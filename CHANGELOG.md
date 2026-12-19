@@ -8,7 +8,8 @@
   `esno_db`. It writes no packets; `dvbs_ip_decode` is unchanged. It has no range, since the
   node holds no record of an LNB's local oscillator, and identify, classify and a watch try it
   only when named. A DVB-S2 carrier is an event naming `dvbs2`, which `locked` does not
-  distinguish. The row's test is a made-up carrier from `modes/fixtures/make-dvbs-test.py`.
+  distinguish, so identify takes it as proof. The row's test is a made-up carrier from
+  `modes/fixtures/make-dvbs-test.py`. `docs/how-to/receive-dvb-s.md` gives the steps and the limits.
 - A new mode row `meters_decode` decodes ERT utility meters in 902-928 MHz by running rtlamr
   (AGPL-3.0-or-later, installed by the operator with Go) through the node's rtl_tcp bridge, its
   first user. rtlamr asks for 2,359,296 Hz (`-symbollength=72`), the row's `input.rate_hz`, so

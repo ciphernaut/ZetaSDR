@@ -2110,10 +2110,20 @@ fn the_onair_dvbs_entry_maps_a_status_line() {
         &serde_json::json!({"locked": false}),
         "an unlocked line carries locked alone"
     );
+    // The summary drops a label with its absent field: an unlocked line reads `locked false`.
+    let template = &reg.get("dvbs_decode").unwrap().row.event.summary;
+    let fill = zeta_core::modes::summary::fill;
+    assert_eq!(fill(template, unlocked), "locked false");
+    assert!(
+        fill(template, a).ends_with("Bd 1000000"),
+        "{}",
+        fill(template, a)
+    );
     // The known limit: identify's proof is the boolean `locked` and the handler map cannot
     // tie it to `standard`, so a DVB-S2 carrier reads `locked: true` and proves the row in
-    // identify. Plan 57 Task 4 fixes it with the wrapper's `--standard dvbs` hint; this
-    // assertion should flip when it lands.
+    // identify. Plan 57 Tasks 4 and 5 fix it (the wrapper's `--standard dvbs` hint, passed in
+    // the entry's `args`). The fixture's DVB-S2 line is hand-made, so this assertion must be
+    // changed by hand then.
     assert_eq!(s2["locked"], true);
     assert_eq!(s2["standard"], "dvbs2");
     assert!(s2["symbol_rate_baud"].is_u64(), "{s2}");

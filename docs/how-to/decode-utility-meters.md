@@ -67,8 +67,7 @@ own default.
 | `all` | `scm`, `scm+`, `idm` and `r900` together |
 
 The message types do not share one id space. Under `all`, two meters of different types
-with the same id number would share one row. A band of 100 kHz is the narrowest the row
-takes, not a recommendation: a meter hops, so a wide band hears more.
+with the same id number would share one row.
 
 ## Steps
 

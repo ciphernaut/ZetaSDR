@@ -16,7 +16,8 @@ Each of these modes reads `ready` while the wrapper is there, and `unavailable` 
 unavailable mode gives the reason `no decoder of its own, and no handler for it is ready`, and the
 missing program's line.
 
-Each of these mode rows carries `content: network_traffic`. Nothing reads this fact about the row
+Each of the eleven packet rows carries `content: network_traffic`, and `dvbs_decode` carries
+`broadcast`. Nothing reads this fact about the row
 yet; it is there for a later policy. It shows on `modes_list`, in a job's context and in a packet
 file's record.
 

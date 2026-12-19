@@ -4,7 +4,7 @@
 
 **Goal:** A `dvbs_decode` row that locks on a first-generation DVB-S carrier (EN 300 421, QPSK), reports what it measures, and hands the carrier's transport stream to the node's existing service, picture and sound path. With no dish on the station, every proof is on a generated capture.
 
-**Architecture:** The row has no decoder of its own yet. OnAir, through the `onair-rx` wrapper the node already runs for 21 modes, serves it as a handler. Phase A needs nothing new outside this repository: a fixture generator written from the standard, the row, and a handler entry on the installed `onair-rx` 0.6.0. Phase B adds the transport stream, which needs `onair-rx` 0.7.0 (its own repository). Phase C is not built: it waits on the operator.
+**Architecture:** The row has no decoder of its own yet. OnAir, through the `onair-rx` wrapper the node already runs for 28 modes, serves it as a handler. Phase A needs nothing new outside this repository: a fixture generator written from the standard, the row, and a handler entry on the installed `onair-rx` 0.6.0. Phase B adds the transport stream, which needs `onair-rx` 0.7.0 (its own repository). Phase C is not built: it waits on the operator.
 
 **Tech Stack:** JSON rows and handler files, Python with numpy (the fixture generator, run through `uv` inline metadata), Rust 1.97 (the row's tests and name lists), C++ (`onair-rx`, its own repository, Phase B only).
 
@@ -21,6 +21,11 @@ Found while planning, each read in the code or run on the build host:
 - The operator's decision 1 (build a `dvbs-rx` wrapper on DecSAT) rested on those two lines. This plan does not overrule it: the row's own decoder stays open for it (Phase C), and OnAir comes in as a handler, as it did for ten rows in plan 45.
 - The spec's bookkeeping names `crates/zeta/src/agents_md.rs`; the prose lives in `crates/zeta/src/operating_guide.rs`.
 - The spec's order (DVB-T2 first) has not happened. DVB-S goes first on the operator's word of 2026-12-20.
+
+## Rulings made in the build
+
+- Phase A accepts that a DVB-S2 carrier reads `locked: true` and proves the row in identify, because identify's proof is a boolean and a handler map cannot tie it to `standard`. Review Focus 3 and Task 2's identify ruling are met in the events only.
+- The fix is Task 4's `--standard dvbs` hint, and Task 5 passes it in the entry's `args`. After that a DVB-S2 carrier no longer locks on this row, so UAT 57.4, the how-to's section on `standard` and the pinned test in `crates/zeta-core/tests/modes.rs` change with it.
 
 ## Global Constraints
 
@@ -140,7 +145,8 @@ Found while planning, each read in the code or run on the build host:
 
 **Rulings (controller):**
 - Nothing in `zeta-ext`'s transport reader, `ts_service` or `av_decode` changes: the picture-and-sound spec says a DVB-S row reuses them by declaring `transport`. A change there is a finding to report, not to make.
-- A handler file's version floor covers all its modes today. If raising it to 0.7.0 would take the other 21 rows from a node still on 0.6.0, do not raise it: have the entry's notes and the how-to say that the service list needs 0.7.0, and make the job fail by name when the program refuses `--ts-port`. Report which.
+- The entry passes `--standard dvbs` in its `args`.
+- A handler file's version floor covers all its modes today. If raising it to 0.7.0 would take the other 28 rows from a node still on 0.6.0, do not raise it: have the entry's notes and the how-to say that the service list needs 0.7.0, and make the job fail by name when the program refuses `--ts-port`. Report which.
 - Tests: the strict check still reads `ok` and now sees a `services` event naming the fixture's services; a `job_attach kind: service` to the scrambled one is refused as it is for DVB-T.
 
 **Commit:** `Modes: dvbs_decode gives its transport stream to the service list, pictures and sound`

@@ -2,7 +2,7 @@
 /.superpowers
 *.sigmf-data
 !/modes/fixtures/*.sigmf-data
-# The generators' default outputs (ZETA_FIXTURES_DIR unset), never committed.
+# The DVB-S and LRPT generators' default outputs (ZETA_FIXTURES_DIR unset), never committed.
 /modes/fixtures/dvbs-test.sigmf-data
 /modes/fixtures/dvbs-test.sigmf-meta
 /modes/fixtures/lrpt-meteor-137900k.sigmf-data

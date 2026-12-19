@@ -21,8 +21,8 @@ not the transponder's frequency.
 
 ## What the row gives a job
 
-One job locks to the carrier nearest the centre of its band. The row has no range, so no identify,
-classify or watch tries it unless you name it. Each event is one report of the lock.
+One job locks to the carrier nearest the centre of its band. The row runs only when named
+(`identify.when_named`), so no identify, classify or watch tries it. Each event is one report of the lock.
 
 | Field | What it is |
 |---|---|
@@ -53,8 +53,9 @@ The carrier must lie inside the job's band.
 
 ## What the row stops at
 
-The row stops at the transport stream's tables and its broadcast services. It writes no packets
-and decapsulates no IP datagram. The service list, pictures and sound are not built yet.
+Today the row gives lock and measurement only. Its scope ends at the transport stream's tables and
+its broadcast services. It writes no packets and decapsulates no IP datagram. The service list,
+pictures and sound are not built yet.
 
 ## Steps
 
@@ -64,8 +65,7 @@ and decapsulates no IP datagram. The service list, pictures and sound are not bu
    zeta modes list
    ```
 
-2. Start the job by name, with the band as wide as the carrier needs. A carrier of 2 Msym/s
-   fits in 4 MHz:
+2. Start the job by name. A carrier of 2 Msym/s fits in a band of 4 MHz:
 
    ```bash
    zeta job start --kind dvbs_decode --source <id> --center-hz <if_hz> \
@@ -92,11 +92,13 @@ OnAir prints one line on stderr that its GPU decoder is switched off. That is ex
 The row is proved by a made-up carrier, not a real one:
 
 ```bash
-uv run modes/fixtures/make-dvbs-test.py --seconds 3 --out-dir $ZETA_FIXTURES_DIR/fixtures
+uv run modes/fixtures/make-dvbs-test.py --seconds 3
 zeta modes check dvbs_decode --strict
 ```
 
-The check reads `dvbs_decode@onair: ok`. Without the capture or the program it reads `skipped`.
+Run both commands from the checkout, or with `ZETA_FIXTURES_DIR` set for both. The check reads
+`dvbs_decode@onair: ok`. Without the capture or the program it fails under `--strict`, and reads
+`skipped` without that flag.
 
 The generator writes a QPSK 2/3 carrier of 1 Msym/s from the standard. The receiver stays locked
 with the payload's randomisation wrong or I and Q swapped, so the capture does not prove the
