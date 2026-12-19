@@ -12465,6 +12465,54 @@ def scenario_quiet_subject_jobs_share_one_line(page, url, secret):
         stop_job(url, secret, job)
 
 
+def scenario_a_quiet_sibling_group_keeps_its_section(page, url, secret):
+    select_source(page, url, secret, "tone")
+    job = start_job(url, secret, "fake_subjects", "tone", 100_000_000, 40_000)
+    try:
+        open_subjects(page)
+        r = page.evaluate(
+            """async (id) => {
+              const { state } = await import('./app.js');
+              const pane = state.subjectsPane;
+              const store = pane.store;
+              for (let i = 0; !state.subjects.rows.has('fake_subjects'); i += 1) {
+                if (i > 200) throw new Error('the fake_subjects row was never looked up');
+                await state.subjects.lookup(['fake_subjects']);
+                await new Promise((r) => setTimeout(r, 50));
+              }
+              const base = state.subjects.rowOf('fake_subjects');
+              store.rows.set('stub_sib', {...base, label: 'Sib',
+                subject: {...base.subject, merge: []}});
+              const real = pane.jobs;
+              const all = real();
+              const one = all.find((j) => j.id === id);
+              // A Send-to group, its origin listed first, and a job on its own; none heard
+              // anything.
+              const stubs = [
+                {...one, id: 'stub-sib-a', kind: 'stub_sib', group: 'stub-sib-a'},
+                {...one, id: 'stub-sib-b', kind: 'stub_sib', group: 'stub-sib-a'},
+                {...one, id: 'stub-sib-lone', kind: 'stub_sib'},
+              ];
+              pane.jobs = () => stubs;
+              store.sync([...all, ...stubs]);
+              pane.render();
+              const sections = [...document.querySelectorAll('#subjects section.subject-job')]
+                .map((s) => s.dataset.job).filter((j) => j.startsWith('stub-sib'));
+              const quiet = document.querySelector('#subjects details.subject-quiet');
+              const summary = quiet?.querySelector('summary').textContent ?? null;
+              pane.jobs = real;
+              store.rows.delete('stub_sib');
+              store.sync(all);
+              pane.render();
+              return {sections, summary};
+            }""", job)
+        # The group is one section, and only the lone job is on the quiet line.
+        assert r["sections"] == ["stub-sib-a"], r
+        assert r["summary"] == "listening, nothing yet: 1 Sib", r
+    finally:
+        stop_job(url, secret, job)
+
+
 def scenario_subject_jobs_show_with_no_subjects_yet(page, url, secret):
     select_source(page, url, secret, "tone")
     job = start_job(url, secret, "fake_subjects", "tone", 100_000_000, 40_000)

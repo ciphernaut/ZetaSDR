@@ -10,7 +10,8 @@
 //         follow           target | free (default target)
 //         zoom_out         scan | none (default scan)
 //         auto_scan_stop   inside | keep (default inside)
-//         finished_rows_s  a non-negative integer of seconds a finished job stays in the list before the ended fold (default 60, 0 = at once)
+//         finished_rows_s  a non-negative integer of seconds a finished job stays in the list
+//                          before the ended fold (default 60, 0 = at once)
 //         scanner          auto (the shown source) | a source id (default auto; coarse.js)
 //         plan             auto | none | a loaded channel plan id (default auto; plans.js)
 //         main             rf | map (default rf): what #main shows, the waterfall or the map

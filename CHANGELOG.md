@@ -5,7 +5,7 @@
 - A `replace` of a watch that keeps a decoder on another radio no longer hangs. A watch that
   ends stops such a decoder without waiting on that radio's gate, and the radio is idled a
   moment later. A `set_start` with `replace` across two radios could hang on its own before.
-  A `job_stop` is unchanged: the radio is idle when it answers.
+  A `job_stop` is unchanged: the job's own radio is idle when it answers.
 - The page's Subjects tab scrolls when its jobs no longer fit: a job's section keeps its
   height. Jobs that have heard nothing share one line, `listening, nothing yet: 24 ISM, 6
   Zigbee`, which opens to the list.

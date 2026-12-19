@@ -1248,12 +1248,20 @@ async fn choose_loop(
     drop(slice);
     let kept = match kept.as_mut().and_then(|k| k.job.take()) {
         Some(job) => {
-            // Under the gate: no request is between its decision and its tune.
-            let gate = inner.leases.gate_guard(&r.source).await;
-            let settled = inner.leases.settle_trial(&r.source, &job, &gate);
+            // Under the gate: no request is between its decision and its tune. A `replace`
+            // of this choose may hold the gate and wait for the choose to end: cancelled, it
+            // settles nothing. A trial not settled is stopped without the gate, its port
+            // idled from a task ([`Inner::stop_idle_later`]).
+            let gate = tokio::select! {
+                g = inner.leases.gate_guard(&r.source) => Some(g),
+                _ = r.cancel.cancelled() => None,
+            };
+            let settled = gate
+                .as_ref()
+                .is_some_and(|g| inner.leases.settle_trial(&r.source, &job, g));
             drop(gate);
             if !settled {
-                let _ = inner.stop(&job).await;
+                inner.stop_idle_later(&job).await;
             }
             settled.then_some(job)
         }
@@ -1264,6 +1272,9 @@ async fn choose_loop(
         inner.disown(&job);
         r.ctx.insert("started".into(), job.0.into());
     } else if r.ask.start
+        // A cancelled choose starts nothing: its `job_start` would wait on the gate the
+        // stopper may hold.
+        && !r.cancel.is_cancelled()
         && let Some(job) = &choice.job
     {
         let started = start_task(&inner, &r.source, job).await;

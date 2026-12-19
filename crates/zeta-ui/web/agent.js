@@ -66,8 +66,9 @@
 //       the job's id with its reason, in sessionStorage); view.onClear drops every finished
 //       row, the fold's too. A row's context notes (contextNotes) read in `span.notes` and in
 //       its title; a stopped row's `stopped_after` is its `.reason`. A finished row shows
-//       `.reason` (the state's reason, or `stopped`) and no Stop, ▶ or Transcribe button. With onRestart given, a finished row that restartable(job)
-//       accepts has a `button.restart` (Restart) before its graph button, calling
+//       `.reason` (the state's reason, or `stopped`) and no Stop, ▶ or Transcribe button.
+//       With onRestart given, a finished row that restartable(job) accepts has a
+//       `button.restart` (Restart) before its graph button, calling
 //       onRestart(job) (app.js: `job_restart` through applyOp, so a conflict offers the replace
 //       retry). A replay's row (a record with `replay`, plan 44) is
 //       `.job.replay`, its `.source` reading `replay`, its `.tag.handler` always there (the

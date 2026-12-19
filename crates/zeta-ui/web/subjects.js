@@ -1729,14 +1729,21 @@ class SubjectsPane {
       return w && w.context?.watch ? w : null;
     };
     // A sibling group (plan 43 call 14) is one entry, its first member's, under the group's
-    // id: one section, and one member of a merge across rows (call 29).
+    // id: one section, and one member of a merge across rows (call 29). An entry that stands
+    // for two or more members is marked `siblings`: never a quiet job, whatever its id.
+    const listed = new Map(); // group id -> how many of its jobs are wanted
+    for (const x of wanted) {
+      if (watchOf(x)) continue;
+      const groupId = this.store.groupId(x.job.id);
+      listed.set(groupId, (listed.get(groupId) ?? 0) + 1);
+    }
     const seen = new Set();
     wanted = wanted.flatMap((x) => {
       if (watchOf(x)) return [x];
       const groupId = this.store.groupId(x.job.id);
       if (seen.has(groupId)) return [];
       seen.add(groupId);
-      return [{ ...x, groupId }];
+      return [{ ...x, groupId, siblings: listed.get(groupId) > 1 }];
     });
     const byName = new Map(); // subject.name -> the merging jobs' entries
     for (const x of wanted) {
@@ -1826,7 +1833,7 @@ class SubjectsPane {
   // Whether a part is a quiet job: one job of its own (no watch, sibling group or merged name)
   // that is watched, holds no subject and whose row has table columns.
   isQuiet(part) {
-    if (part.group || part.members || part.capture !== undefined || !part.job) return false;
+    if (part.group || part.members || part.siblings || part.capture !== undefined || !part.job) return false;
     return (
       part.id === part.job.id &&
       part.watched &&

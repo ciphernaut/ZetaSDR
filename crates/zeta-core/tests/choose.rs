@@ -1334,6 +1334,69 @@ async fn a_step_three_child_is_stopped_unless_started() {
     assert_eq!(state(&node, &fm), Some(JobState::Running));
 }
 
+/// A `replace` naming a `choose` holds its source's gate while the choose has proved a
+/// step-3 trial it would keep and waits on that gate to settle it: the choose's stop
+/// answers, the trial is stopped, and no verdict's job is started.
+#[cfg(feature = "test-fixtures")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_gated_stop_of_a_choose_settling_its_kept_trial_answers() {
+    let dir = tempfile::tempdir().unwrap();
+    let node = node_over(dir.path(), &dmr_iq(), DMR_HZ, 10.0).await;
+    live_only(&node, LeaseSetting::Share).await;
+    let fm = start_fm(&node).await;
+    let id = start(
+        &node,
+        choose_op(
+            DMR_HZ,
+            20_000,
+            serde_json::json!({"up_to": 3, "start": true}),
+        ),
+    )
+    .await;
+    let trial = || {
+        node.job_list()
+            .into_iter()
+            .find(|r| r.kind == "dmr_decode" && r.owner.as_ref() == Some(&id))
+    };
+    until("the DMR trial runs", ENDS_WITHIN, || {
+        trial().is_some_and(|r| r.state == JobState::Running)
+    })
+    .await;
+    let trial = trial().unwrap().id;
+    // Held before the trial proves: the choose then waits on it to settle the trial.
+    let gate = node.debug_gate(&rx()).await;
+    until("the trial proves", ENDS_WITHIN, || {
+        let ctx = node.job_context(&id).unwrap_or_default();
+        live_trials(&ctx["choose"])
+            .iter()
+            .any(|t| t["outcome"] == "proved")
+    })
+    .await;
+    assert_eq!(
+        state(&node, &id),
+        Some(JobState::Running),
+        "the choose settled before the gate was held"
+    );
+    tokio::time::timeout(Duration::from_secs(10), node.debug_stop_gated(&id))
+        .await
+        .expect("the gated stop answers")
+        .unwrap();
+    drop(gate);
+    until("the trial stops", ENDS_WITHIN, || {
+        node.job_list()
+            .iter()
+            .all(|r| r.id != trial || r.state != JobState::Running)
+    })
+    .await;
+    assert!(running(&node, "dmr_decode").is_empty());
+    let ctx = node.job_context(&id).map(|c| c["choose"].clone());
+    assert!(
+        ctx.as_ref().is_none_or(|c| c["started"].is_null()),
+        "{ctx:#?}"
+    );
+    assert_eq!(state(&node, &fm), Some(JobState::Running));
+}
+
 /// The frequency the [`Growing`] radio hears the DMR call on.
 const CALL_HZ: u64 = DMR_HZ;
 /// The rigid holder's band: its 48 kHz capture's lower edge is 4.5 kHz below the call,

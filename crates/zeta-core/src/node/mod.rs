@@ -1310,11 +1310,13 @@ impl Inner {
     /// [`Inner::stop_unidled`], then the job's port, which nobody may hold now, idled from
     /// a task that ends at the node's shutdown: a stop that never waits on the job's
     /// source gate, for a caller someone holding that gate may be waiting for. Nothing to
-    /// idle for an attached or leaseless job.
+    /// idle for an attached or leaseless job, nor for one that had already ended (a
+    /// failed decoder): a plain stop of it idles nothing either.
     pub(super) async fn stop_idle_later(self: &Arc<Self>, id: &JobId) {
         let source = (self.jobs.lock().unwrap())
             .get(id)
             .map(|e| &e.record)
+            .filter(|rec| !job_ended(&rec.state))
             .filter(|rec| rec.input.is_none() && !rec.leaseless())
             .map(|rec| rec.source.clone());
         let _ = self.stop_unidled(id).await;
