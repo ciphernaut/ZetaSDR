@@ -6,7 +6,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use num_complex::Complex;
-use zeta_core::bursts::{CaptureRecord, NewCapture};
+use zeta_core::bursts::{CaptureRecord, CaptureStore, NewCapture};
 use zeta_core::classify::FeatureRecord;
 use zeta_core::node::{Node, NodeConfig};
 use zeta_core::ops::{Op, OpError, OpResult};
@@ -19,9 +19,15 @@ const CENTER_HZ: u64 = 433_920_000;
 const WIDTH_HZ: u64 = 20_000;
 
 async fn open(dir: &Path) -> Node {
+    open_with(dir, None).await
+}
+
+/// A node over `dir` whose burst store keeps unpinned samples in `bursts_dir`
+/// (`--bursts-dir`), when given.
+async fn open_with(dir: &Path, bursts_dir: Option<&Path>) -> Node {
     let cfg = NodeConfig {
         burst_policy: Default::default(),
-        bursts_dir: None,
+        bursts_dir: bursts_dir.map(Path::to_path_buf),
         state_dir: dir.join("state"),
         ring_seconds: 1.0,
         ring_budget_bytes: 64 << 20,
@@ -383,6 +389,126 @@ async fn retract_and_delete_unpin_the_captures_no_remaining_record_holds() {
     let node = open(dir.path()).await;
     assert!(list(&node, None).await.is_empty());
     assert!(node.signatures().load_errors().is_empty());
+}
+
+/// The volatile burst directory of a node opened over `dir` by [`open_volatile`].
+fn volatile(dir: &Path) -> std::path::PathBuf {
+    dir.join("volatile")
+}
+
+/// A node over `dir` whose unpinned samples are kept in [`volatile`].
+async fn open_volatile(dir: &Path) -> Node {
+    open_with(dir, Some(&volatile(dir))).await
+}
+
+/// Each capture of `ids` is in the state directory, its samples there and readable,
+/// and gone from the volatile directory; pinned as `pinned` says.
+fn in_state_dir(node: &Node, dir: &Path, ids: &[String], pinned: bool) {
+    let bursts = node.bursts();
+    for id in ids {
+        let r = bursts.get(id).expect("listed");
+        assert_eq!(r.pinned, pinned, "{id} pinned");
+        assert_eq!(r.store, CaptureStore::State, "{id}");
+        assert!(r.data_path.starts_with(dir.join("state")), "{id}: {r:?}");
+        assert_eq!(r.read().unwrap().1.len(), fsk_iq().len(), "{id} reads");
+        assert!(!volatile(dir).join(format!("{id}.sigmf-data")).exists());
+    }
+}
+
+#[tokio::test]
+async fn an_accept_with_a_volatile_store_moves_and_pins_its_captures() {
+    let dir = tempfile::tempdir().unwrap();
+    let node = open_volatile(dir.path()).await;
+    let set = write_set(&node, "01SET");
+    assert!(set.iter().all(|c| c.store == CaptureStore::Volatile));
+    let p = propose(&node, &set[0].id, None).await.unwrap();
+    let rec = decided(
+        &node,
+        Op::SignatureAccept {
+            id: p.id.clone(),
+            name: None,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(rec.state, SignatureState::Accepted);
+    assert_eq!(rec.provenance.captures.len(), 2);
+    in_state_dir(&node, dir.path(), &rec.provenance.captures, true);
+    // The capture list says so too.
+    let OpResult::Captures(listed) = node.apply(Op::CaptureList { signal: None }).await.unwrap()
+    else {
+        panic!("captures")
+    };
+    for id in &rec.provenance.captures {
+        let c = listed.iter().find(|c| &c.id == id).expect("listed");
+        assert!(c.pinned && c.store == CaptureStore::State, "{c:?}");
+    }
+}
+
+#[tokio::test]
+async fn an_accept_refused_after_its_stage_leaves_the_captures_readable_and_unpinned() {
+    let dir = tempfile::tempdir().unwrap();
+    let node = open_volatile(dir.path()).await;
+    let set = write_set(&node, "01SET");
+    let p = propose(&node, &set[0].id, None).await.unwrap();
+    let caps = p.provenance.captures.clone();
+    node.signature_stage(&p.id).unwrap();
+    in_state_dir(&node, dir.path(), &caps, false);
+    // Rejected between the stage and the accept: the accept is refused, and nothing
+    // undoes the move.
+    decided(&node, Op::SignatureReject { id: p.id.clone() })
+        .await
+        .unwrap();
+    let e = decided(
+        &node,
+        Op::SignatureAccept {
+            id: p.id.clone(),
+            name: None,
+        },
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(
+        e,
+        OpError::Other {
+            message: format!("signature {} is rejected, not proposed", p.id)
+        }
+    );
+    let OpResult::Captures(listed) = node.apply(Op::CaptureList { signal: None }).await.unwrap()
+    else {
+        panic!("captures")
+    };
+    for id in &caps {
+        let c = listed.iter().find(|c| &c.id == id).expect("listed");
+        assert!(!c.pinned && c.store == CaptureStore::State, "{c:?}");
+    }
+    in_state_dir(&node, dir.path(), &caps, false);
+}
+
+#[tokio::test]
+async fn a_retract_beside_an_accept_leaves_a_shared_capture_pinned() {
+    let dir = tempfile::tempdir().unwrap();
+    let node = open_volatile(dir.path()).await;
+    let set = write_set(&node, "01SET");
+    // Two proposals over one set, B accepted.
+    let a = propose(&node, &set[0].id, None).await.unwrap();
+    let b = propose(&node, &set[1].id, None).await.unwrap();
+    let caps = a.provenance.captures.clone();
+    let accept = |id: &str| Op::SignatureAccept {
+        id: id.into(),
+        name: None,
+    };
+    decided(&node, accept(&b.id)).await.unwrap();
+    assert_eq!(pinned(&node, &caps), [true, true]);
+    // A's stage runs outside the gate; B's retract lands between it and A's accept.
+    node.signature_stage(&a.id).unwrap();
+    decided(&node, Op::SignatureRetract { id: b.id.clone() })
+        .await
+        .unwrap();
+    assert_eq!(pinned(&node, &caps), [false, false]);
+    decided(&node, accept(&a.id)).await.unwrap();
+    assert_eq!(pinned(&node, &caps), [true, true]);
+    in_state_dir(&node, dir.path(), &caps, true);
 }
 
 /// The `ops.log` entries naming `op`.

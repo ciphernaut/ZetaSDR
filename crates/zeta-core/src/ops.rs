@@ -7724,9 +7724,16 @@ pub(crate) async fn apply(node: &Node, op: Op, transport: &str) -> Result<OpResu
             .signature_propose(&capture, name, framing, transport)
             .await
             .map(signature_result),
-        Op::SignatureAccept { id, name } => node
-            .signature_accept(&id, name, transport)
-            .map(signature_result),
+        Op::SignatureAccept { id, name } => {
+            // The captures' volatile samples are copied into the state directory off the
+            // runtime's workers and outside the signature gate; the accept pins them.
+            let (staging, stage_id) = (node.shared(), id.clone());
+            tokio::task::spawn_blocking(move || staging.signature_stage(&stage_id))
+                .await
+                .map_err(other)??;
+            node.signature_accept(&id, name, transport)
+                .map(signature_result)
+        }
         Op::SignatureReject { id } => node.signature_reject(&id, transport).map(signature_result),
         Op::SignatureRetract { id } => node.signature_retract(&id).map(signature_result),
         Op::SignatureDelete { id } => node.signature_delete(&id).map(signature_result),

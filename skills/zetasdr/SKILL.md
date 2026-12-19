@@ -1160,7 +1160,7 @@ JSON: `{"op":"signature_accept","id":"<id>","name":null}`
 
 CLI: `zeta signature accept --id <id> [--name NAME]`
 
-Through `ask` without `allow.accept_signatures` the call is refused as `not_allowed`. Report the proposal (its `id`, `name`, `confidence` and `evidence`), and do not retry. Never accept a proposal the request did not name. The captures it was learned from are pinned: never expired nor deleted. A record not `proposed` is `other` (`signature <id> is accepted, not proposed`).
+Through `ask` without `allow.accept_signatures` the call is refused as `not_allowed`. Report the proposal (its `id`, `name`, `confidence` and `evidence`), and do not retry. Never accept a proposal the request did not name. The captures it was learned from are pinned: never expired nor deleted. With `--bursts-dir` the accept copies the proposal's captures into the state directory before it answers, so a wide set takes a moment. A record not `proposed` is `other` (`signature <id> is accepted, not proposed`).
 
 Accepting a framed signature (a `framing` with a `crc`, and a `symbol_rate_baud`) also writes its decoder row, `learned_<id>`, the id lowercased. It goes to `learned_<id>.json` in the operator's modes directory: `--modes-dir`, else `$XDG_CONFIG_HOME/zetasdr/modes` or `~/.config/zetasdr/modes`. The rows are reloaded. The row is a frame row of the signature's band, demodulator and framing, with the `opaque` parser. One CRC-clean frame proves it, and `modes_list` lists it at once.
 

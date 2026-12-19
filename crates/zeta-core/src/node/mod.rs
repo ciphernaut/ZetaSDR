@@ -3113,9 +3113,48 @@ impl Node {
             .map_err(|e| self.signature_error(e))
     }
 
+    /// A `Node` sharing this one, to move into a blocking closure
+    /// (`tokio::task::spawn_blocking`): its drop shuts nothing down.
+    pub(crate) fn shared(&self) -> Node {
+        Node::handle(&self.inner)
+    }
+
+    /// Before [`Node::signature_accept`]: move every capture of the proposal `id` into
+    /// the state directory ([`crate::bursts::BurstStore::move_to_state`]), so the
+    /// accept's pins under the signature gate are a meta write and an index write each,
+    /// not a copy. It takes no gate: the accept checks the record again under it. A
+    /// capture expired or deleted meanwhile is skipped, as the accept skips it. A record
+    /// that is unknown or not proposed is left alone, so the accept gives its refusal;
+    /// captures moved before a refusal stay in the state directory, unpinned, and expire
+    /// with the rest. It copies files: call it off the runtime's workers.
+    pub fn signature_stage(&self, id: &str) -> Result<(), OpError> {
+        use crate::signatures::SignatureState;
+        let Some(rec) = self.signatures().get(id) else {
+            return Ok(());
+        };
+        if rec.state != SignatureState::Proposed {
+            return Ok(());
+        }
+        let bursts = self.bursts();
+        for c in &rec.provenance.captures {
+            match bursts.move_to_state(c) {
+                // Expired or deleted since the proposal: nothing left to keep.
+                Ok(()) | Err(crate::bursts::StoreError::Unknown(_)) => {}
+                Err(e) => {
+                    return Err(OpError::Other {
+                        message: format!("capture {c}: {e}"),
+                    });
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// `signature_accept`: accept the proposal `id` (renamed to `name` when given) by the
     /// transport `by`, pinning every one of its captures still in the burst store. The
     /// captures are pinned first, so an accepted record never has captures left to expire.
+    /// Under the gate a capture [`Node::signature_stage`] has moved is pinned with a meta
+    /// write and an index write; one still volatile is copied there first.
     pub fn signature_accept(
         &self,
         id: &str,

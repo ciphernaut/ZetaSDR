@@ -286,7 +286,7 @@ impl BurstStore {
     /// names it).
     ///
     /// A record whose volatile samples are gone (a reboot emptied the tmpfs) is dropped
-    /// with its meta, one stderr line giving the count. A pin's move cut short after its
+    /// with its meta, one stderr line giving the count. A move cut short after its
     /// rename keeps the state directory's copy, which is whole, and removes the volatile
     /// one; a partial copy (`<id>.sigmf-data.moving-<ulid>`) is removed.
     pub fn open_in(
@@ -704,9 +704,9 @@ impl BurstStore {
     /// slice its `choose` holds, the pin is claimed: it outlives the `choose`'s release
     /// ([`unpin_trial`](Self::unpin_trial)) and a restart. This is the keeping pin (an
     /// accept's or the operator's): a capture whose samples are volatile has them moved
-    /// into the state directory first (copied and synced outside the index lock, then
-    /// renamed into place), so the pin outlives a reboot; the volatile file is removed once
-    /// the index says so. A failed copy leaves the capture volatile and unpinned. A
+    /// into the state directory first ([`move_to_state`](Self::move_to_state)), so the
+    /// pin outlives a reboot. A failed copy leaves the capture volatile and unpinned; a
+    /// pin that fails after the move leaves it unpinned in the state directory. A
     /// `choose`'s own hold on its slice ([`write_trial`](Self::write_trial)) moves nothing.
     pub fn pin(&self, id: &str) -> Result<(), StoreError> {
         if self.read_only {
@@ -717,97 +717,116 @@ impl BurstStore {
         if pin_record(&current) && current.store == CaptureStore::State {
             return Ok(());
         }
-        let staged = match current.store {
-            CaptureStore::Volatile => match self.stage_copy(&current) {
-                Ok(tmp) => Some(tmp),
-                // Another pin moved the samples meanwhile: that pin is this one's answer.
-                Err(_)
-                    if self
-                        .get(id)
-                        .is_some_and(|r| pin_record(&r) && r.store == CaptureStore::State) =>
-                {
-                    return Ok(());
-                }
-                Err(e) => return Err(io(e)),
-            },
-            CaptureStore::State => None,
-        };
-        let discard = |staged: Option<PathBuf>| {
-            if let Some(p) = staged {
-                let _ = std::fs::remove_file(p);
-            }
-        };
+        self.move_to_state(id)?;
         let mut index = self.index.lock().unwrap();
         let Some(rec) = index.iter_mut().find(|r| r.id == id) else {
-            discard(staged);
             return Err(StoreError::Unknown(id.into()));
         };
         let before = rec.clone();
-        // The move: the copy renamed into place beside the meta.
-        let mut moved = None;
-        match staged {
-            Some(tmp) if rec.store == CaptureStore::Volatile => {
-                let dest = self.dir.join(format!("{id}.sigmf-data"));
-                // The samples are already the state directory's file under another name:
-                // nothing to move, and nothing to remove afterwards.
-                if dest == rec.data_path || same_file(&dest, &rec.data_path) {
-                    discard(Some(tmp));
-                    rec.data_path = dest;
-                    rec.store = CaptureStore::State;
-                } else if let Err(e) = std::fs::rename(&tmp, &dest) {
-                    discard(Some(tmp));
-                    return Err(io(e));
-                } else {
-                    sync_dir(&self.dir);
-                    rec.data_path = dest.clone();
-                    rec.store = CaptureStore::State;
-                    moved = Some(dest);
-                }
-            }
-            // Moved by another pin meanwhile.
-            other => discard(other),
-        }
-        let undo_move = |moved: &Option<PathBuf>| {
-            if let Some(dest) = moved
-                && *dest != before.data_path
-            {
-                let _ = std::fs::remove_file(dest);
-            }
-        };
         let meta_path = rec.meta_path.clone();
         let recorded = !pin_record(rec);
-        if recorded
-            && let Err(e) = write_meta_annotation(&meta_path, PIN_KEY, Some(&Value::Bool(true)))
-        {
-            *rec = before.clone();
-            undo_move(&moved);
-            return Err(io(e));
+        if recorded {
+            write_meta_annotation(&meta_path, PIN_KEY, Some(&Value::Bool(true))).map_err(io)?;
         }
         rec.pinned = true;
         rec.trial_pin = false;
         if let Err(e) = self.persist(&index) {
             if let Some(r) = index.iter_mut().find(|r| r.id == id) {
-                *r = before.clone();
+                *r = before;
             }
             if recorded {
                 let _ = write_meta_annotation(&meta_path, PIN_KEY, Some(&Value::Bool(false)));
             }
-            undo_move(&moved);
+            return Err(io(e));
+        }
+        Ok(())
+    }
+
+    /// Move the volatile samples of the capture `id` into the state directory: copied
+    /// and synced outside the index lock ([`stage_copy`](Self::stage_copy)), renamed into
+    /// place beside the meta, and the index records `store: state`; the volatile file is
+    /// removed once the index says so. Its pin, in the index and in the meta, is left as
+    /// it is: an unpinned capture moved here expires under the budget with the rest. A
+    /// capture already in the state directory, or moved by another call meanwhile,
+    /// answers at once. One gone before or during the move, its record or its samples,
+    /// is [`StoreError::Unknown`]. A failed copy leaves the capture volatile.
+    pub fn move_to_state(&self, id: &str) -> Result<(), StoreError> {
+        if self.read_only {
+            return Err(StoreError::Io(read_only_error().to_string()));
+        }
+        let io = |e: std::io::Error| StoreError::Io(e.to_string());
+        let unknown = || StoreError::Unknown(id.into());
+        let current = self.get(id).ok_or_else(unknown)?;
+        if current.store == CaptureStore::State {
+            return Ok(());
+        }
+        let tmp = match self.stage_copy(&current) {
+            Ok(tmp) => tmp,
+            Err(e) => {
+                return match self.get(id) {
+                    // Another move put the samples there meanwhile: that is this one's answer.
+                    Some(r) if r.store == CaptureStore::State => Ok(()),
+                    // Expired or deleted meanwhile, or its samples are gone.
+                    None => Err(unknown()),
+                    Some(_)
+                        if e.kind() == std::io::ErrorKind::NotFound
+                            && matches!(current.data_path.try_exists(), Ok(false)) =>
+                    {
+                        Err(unknown())
+                    }
+                    Some(_) => Err(io(e)),
+                };
+            }
+        };
+        let discard = |tmp: PathBuf| {
+            let _ = std::fs::remove_file(tmp);
+        };
+        let mut index = self.index.lock().unwrap();
+        let Some(rec) = index.iter_mut().find(|r| r.id == id) else {
+            discard(tmp);
+            return Err(unknown());
+        };
+        // Moved by another call meanwhile.
+        if rec.store == CaptureStore::State {
+            discard(tmp);
+            return Ok(());
+        }
+        let before = rec.clone();
+        let dest = self.dir.join(format!("{id}.sigmf-data"));
+        // The samples are already the state directory's file under another name: nothing
+        // to move, and nothing to remove afterwards.
+        let moved = if dest == rec.data_path || same_file(&dest, &rec.data_path) {
+            discard(tmp);
+            false
+        } else if let Err(e) = std::fs::rename(&tmp, &dest) {
+            discard(tmp);
+            return Err(io(e));
+        } else {
+            sync_dir(&self.dir);
+            true
+        };
+        rec.data_path = dest.clone();
+        rec.store = CaptureStore::State;
+        if let Err(e) = self.persist(&index) {
+            if let Some(r) = index.iter_mut().find(|r| r.id == id) {
+                *r = before;
+            }
+            if moved {
+                let _ = std::fs::remove_file(&dest);
+            }
             return Err(io(e));
         }
         drop(index);
         // The index names the state directory's copy now: the volatile one goes.
-        if let Some(dest) = moved
-            && dest != before.data_path
-        {
+        if moved {
             let _ = std::fs::remove_file(&before.data_path);
         }
         Ok(())
     }
 
     /// Copy the volatile samples of `rec` into the store's directory as
-    /// `<id>.sigmf-data.moving-<ulid>`, synced: [`pin`](Self::pin)'s move, before its
-    /// rename. The partial copy is removed on failure.
+    /// `<id>.sigmf-data.moving-<ulid>`, synced: [`move_to_state`](Self::move_to_state)'s
+    /// copy, before its rename. The partial copy is removed on failure.
     fn stage_copy(&self, rec: &CaptureRecord) -> std::io::Result<PathBuf> {
         let tmp = self.dir.join(format!(
             "{}.sigmf-data{MOVING}{}",
@@ -1122,7 +1141,7 @@ fn write_meta_annotation(path: &Path, key: &str, value: Option<&Value>) -> std::
     std::fs::rename(&tmp, path)
 }
 
-/// The infix of a pin's partial copy: `<id>.sigmf-data.moving-<ulid>`.
+/// The infix of a move's partial copy: `<id>.sigmf-data.moving-<ulid>`.
 const MOVING: &str = ".moving-";
 
 /// The `volatile-dir` file of the store's directory `dir`.
@@ -1153,7 +1172,7 @@ fn sync_dir(dir: &Path) {
     }
 }
 
-/// Remove the partial copies of pins cut short in `dir`.
+/// Remove the partial copies of moves cut short in `dir`.
 fn remove_partial_moves(dir: &Path) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
@@ -1170,7 +1189,7 @@ fn remove_partial_moves(dir: &Path) {
 /// A record naming samples in `known` is volatile whatever its `store` says (an older
 /// binary rewrites the index without the field). A volatile record's samples are
 /// looked for where the index names them, else under `known` by file name. One whose
-/// samples are also in `dir` (a pin's move cut short after its rename, the copy synced
+/// samples are also in `dir` (a move cut short after its rename, the copy synced
 /// before it) takes that copy, and the volatile file it no longer needs is returned.
 /// Whether `store` changed.
 fn locate(dir: &Path, known: Option<&Path>, r: &mut CaptureRecord) -> (bool, Option<PathBuf>) {
@@ -1364,7 +1383,7 @@ mod tests {
     }
 
     thread_local! {
-        /// Run on this thread when a pin starts copying volatile samples.
+        /// Run on this thread when a move starts copying volatile samples.
         static STAGING: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
             const { std::cell::RefCell::new(None) };
     }
@@ -2581,6 +2600,80 @@ mod tests {
         // Once the directory is writable again the pin goes through.
         s.pin(&a.id).unwrap();
         assert_eq!(s.get(&a.id).unwrap().store, CaptureStore::State);
+    }
+
+    #[test]
+    fn a_move_leaves_the_capture_unpinned_in_the_state_dir() {
+        let (state, vol) = two_dirs();
+        let s = split(state.path(), vol.path());
+        let a = s.write(new_capture(t(0)), &samples()).unwrap();
+        s.move_to_state(&a.id).unwrap();
+        let bursts = state.path().join(BURSTS_DIR);
+        let r = s.get(&a.id).unwrap();
+        assert_eq!(r.store, CaptureStore::State);
+        assert!(!r.pinned);
+        assert_eq!(meta_pin(&r.meta_path), Some(false));
+        assert_eq!(r.data_path, bursts.join(format!("{}.sigmf-data", a.id)));
+        assert_eq!(r.read().unwrap().1, samples());
+        assert!(!a.data_path.exists());
+        assert!(!names(&bursts).iter().any(|n| n.contains(MOVING)));
+        // The index says so: a reopen finds it there, still unpinned.
+        drop(s);
+        let s = split(state.path(), vol.path());
+        let r = s.get(&a.id).unwrap();
+        assert_eq!(r.store, CaptureStore::State);
+        assert!(!r.pinned);
+        // A second move does nothing.
+        s.move_to_state(&a.id).unwrap();
+        assert_eq!(s.get(&a.id).unwrap().read().unwrap().1, samples());
+    }
+
+    #[test]
+    fn a_pin_after_a_move_copies_nothing() {
+        let (state, vol) = two_dirs();
+        let s = split(state.path(), vol.path());
+        let a = s.write(new_capture(t(0)), &samples()).unwrap();
+        s.move_to_state(&a.id).unwrap();
+        let copied = Arc::new(AtomicBool::new(false));
+        let seen = copied.clone();
+        STAGING.with_borrow_mut(|h| {
+            *h = Some(Box::new(move || seen.store(true, Ordering::SeqCst)));
+        });
+        s.pin(&a.id).unwrap();
+        let fired = copied.load(Ordering::SeqCst);
+        STAGING.with_borrow_mut(|h| *h = None);
+        assert!(!fired, "the pin copied the samples again");
+        let r = s.get(&a.id).unwrap();
+        assert!(r.pinned);
+        assert_eq!(r.store, CaptureStore::State);
+        assert_eq!(meta_pin(&r.meta_path), Some(true));
+        assert_eq!(r.read().unwrap().1, samples());
+    }
+
+    #[test]
+    fn a_capture_gone_before_its_move_is_unknown() {
+        let (state, vol) = two_dirs();
+        let s = split(state.path(), vol.path());
+        let unknown = |r: &Result<(), StoreError>| matches!(r, Err(StoreError::Unknown(_)));
+        // Deleted, its volatile file with its record, before the move looks.
+        let a = s.write(new_capture(t(0)), &samples()).unwrap();
+        s.delete(&a.id).unwrap();
+        assert!(!a.data_path.exists());
+        let r = s.move_to_state(&a.id);
+        assert!(unknown(&r), "{r:?}");
+        // Deleted after the move found its record, as its copy starts.
+        let b = s.write(new_capture(t(1)), &samples()).unwrap();
+        let (other, id) = (s.clone(), b.id.clone());
+        STAGING.with_borrow_mut(|h| *h = Some(Box::new(move || drop(other.delete(&id)))));
+        let r = s.move_to_state(&b.id);
+        assert!(unknown(&r), "{r:?}");
+        // Its volatile file gone, the record left alone.
+        let c = s.write(new_capture(t(2)), &samples()).unwrap();
+        std::fs::remove_file(&c.data_path).unwrap();
+        let r = s.move_to_state(&c.id);
+        assert!(unknown(&r), "{r:?}");
+        let bursts = state.path().join(BURSTS_DIR);
+        assert!(!names(&bursts).iter().any(|n| n.contains(MOVING)));
     }
 
     #[test]
