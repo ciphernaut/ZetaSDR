@@ -732,6 +732,21 @@ From the operator, 2026-11-06: "whilst a job is running then the relevant tables
 
 Plan 23 merges each subject's events on the page, so a refresh starts the Subjects tab, the tracks and the dim and drop clocks empty and refills them from live traffic (an aircraft re-announces within seconds; a sonde every second, an APRS station only when it next transmits). Wanted: the node maintains each running job's tables itself, the subject state as `job_context.subjects` (the merged state by key, first and last seen, count, the track) and, for rows with no subject (POCSAG, RDS), a bounded recent-events list; persisted with the job so a node restart keeps them, cleared when the job is stopped (or kept as a closed record: decide). The page then seeds the Subjects tab from the node and follows the feed, so a refresh, a second page, the agent and the CLI ("what did ACARS hear since midnight?", "which aircraft are up?") all see the same picture. The cheap first half is done (2026-11-06): the node tees every source's feed to `events.log` in the state directory (one JSON line per event with the job, source, tuning and the event; rotated past 32 MiB) and `zeta events tail [--job] [--source] [--protocol]` reads it, so the night's traffic can be reviewed after the fact and real events can be lifted as fixtures. Still wanted: the node-held tables above, an op (and so `--node`, the page and the agent) that reads them or the log, and where the dim and drop settings live.
 
+## Subjects: many jobs at once squash the pane
+
+From the operator, 2026-12-19, with about 35 decoders running for an ISM band survey: each job's section in the Subjects pane was about 20 px high, its text cut off, with a scrollbar of its own, and the pane itself did not scroll. Two causes:
+
+- `#subjects .subject-job` (`crates/zeta-ui/web/style.css`) is `flex: 0 1 auto; min-height: 0; overflow: auto`, so the sections share out the pane's height however many there are.
+- Every running job whose row has table columns draws a section, heard from or not (`subjects.js`: "so a job heard nothing from yet says `0 aircraft`").
+
+Wanted, the first two small:
+
+- A section keeps room for its heading, its header row and a few subjects, and the pane scrolls once they no longer fit.
+- Jobs that have heard nothing share one line (`listening, nothing yet: 24 ISM, 6 Zigbee`), which opens to the list.
+- Jobs of one mode on one source share one table, with the frequency a column. The merge across jobs needs `subject.merge` in the row, which the ISM, Zigbee, Wi-Fi and Wi-SUN rows do not declare.
+
+A page scenario with 30 fake decoder jobs would hold it: no section below its least height, and the last one reachable by scrolling.
+
 ## Subjects: leftovers
 
 Rulings of plan 23 an operator may want otherwise:
