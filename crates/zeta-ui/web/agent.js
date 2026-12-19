@@ -60,9 +60,13 @@
 //       job's outline and tag, and on the row).
 //       Polls `job_list` every 2 s and renders the running jobs, and the finished ones
 //       (stopped, failed) for view.get("finished_rows_s") seconds after this page first saw
-//       them finished (0: never; without `view`, 60 s); view.onClear drops the finished rows
-//       at once. A finished row shows `.reason` (the state's reason, or `stopped`) and no
-//       Stop, ▶ or Transcribe button. With onRestart given, a finished row that restartable(job)
+//       them finished (0: at once; without `view`, 60 s), then in `details.jobs-ended`
+//       (summary `ended: <n>`, closed by default) at the end of the pane. A job that failed
+//       (failedJob) stays in the list until its `button.dismiss` is pressed (a dismissal is
+//       the job's id with its reason, in sessionStorage); view.onClear drops every finished
+//       row, the fold's too. A row's context notes (contextNotes) read in `span.notes` and in
+//       its title; a stopped row's `stopped_after` is its `.reason`. A finished row shows
+//       `.reason` (the state's reason, or `stopped`) and no Stop, ▶ or Transcribe button. With onRestart given, a finished row that restartable(job)
 //       accepts has a `button.restart` (Restart) before its graph button, calling
 //       onRestart(job) (app.js: `job_restart` through applyOp, so a conflict offers the replace
 //       retry). A replay's row (a record with `replay`, plan 44) is
@@ -724,6 +728,7 @@ function jobRow(
   job,
   onStop,
   { onPlay, onTranscribe, onGraph, onRestart, playing, squelch, plan, position, onHot, mixText, mute, onBits, onOrigins, onMore, audioKind, scanInfo, onLook, voiceOf, onVoice, rate, heard, picture },
+  onDismiss = null,
 ) {
   const row = document.createElement("div");
   const attached = !!job.input;
@@ -891,19 +896,32 @@ function jobRow(
     span.title = "the last sweep's time";
     row.append(span);
   }
-  if (job.state && job.state.reason) row.title = job.state.reason;
+  // The context notes (contextNotes): `stopped after` is the reason of a stopped row, the rest
+  // sit in one span before the id, and all of them in the row's title.
+  const { stoppedAfter, notes } = contextNotes(job);
+  const titles = [job.state && job.state.reason, stoppedAfter, ...notes].filter(Boolean);
+  if (titles.length > 0) row.title = titles.join("\n");
   if (finished && !note) {
     const reason = document.createElement("span");
-    reason.className = "reason";
-    reason.textContent = (job.state && job.state.reason) || "stopped";
+    reason.className = stoppedAfter && !job.state?.reason ? "reason stopped-after" : "reason";
+    reason.textContent = (job.state && job.state.reason) || stoppedAfter || "stopped";
     reason.dir = "auto";
     reason.title = reason.textContent;
     row.append(reason);
+  }
+  if (notes.length > 0) {
+    const span = document.createElement("span");
+    span.className = "notes";
+    span.textContent = notes.join(" · ");
+    span.dir = "auto";
+    span.title = notes.join("\n");
+    row.append(span);
   }
   const actions = document.createElement("span");
   actions.className = "actions";
   if (finished) {
     if (onRestart && restartable(job)) actions.append(restartButton(job, onRestart));
+    if (onDismiss) actions.append(dismissButton(job, onDismiss));
     if (onGraph) actions.append(graphButton(job, onGraph));
     row.append(actions);
     return row;
@@ -999,6 +1017,34 @@ function jobRow(
   return row;
 }
 
+// What a job's context notes say, from job.context (the record's top-level `input` is the job
+// an attached job reads, another thing): `stoppedAfter` is the text of `stopped after:
+// <reason>` for a stopped job that failed first, `notes` the others in reading order.
+function contextNotes(job) {
+  const c = job.context || {};
+  const tail = (id) => String(id ?? "").slice(-6);
+  const notes = [];
+  if (typeof c.forced === "string" && c.forced) notes.push(`forced: ${c.forced}`);
+  if (c.released && typeof c.released === "object") {
+    notes.push(`released from watch ${tail(c.released.from)}`);
+  }
+  if (typeof c.kept_by === "string" && c.kept_by) notes.push(`kept by watch ${tail(c.kept_by)}`);
+  if (c.input && typeof c.input === "object") {
+    notes.push(`input skipped ${c.input.skipped_frames ?? 0} frames (${c.input.skipped_ms ?? 0} ms)`);
+  }
+  const reason = typeof c.stopped_after === "string" && c.stopped_after ? c.stopped_after : null;
+  return { stoppedAfter: reason && `stopped after: ${reason}`, notes };
+}
+
+function dismissButton(job, onDismiss) {
+  const b = document.createElement("button");
+  b.className = "dismiss";
+  b.textContent = "\u00d7";
+  b.title = "Dismiss this row; the job is not changed";
+  b.onclick = () => onDismiss(job);
+  return b;
+}
+
 // Whether a finished row offers Restart (`job_restart`): not an elastic job or the page's own
 // automatic scan (the page starts its own), not a replay, a `packets` capture or a `choose`
 // (each starts afresh), and not a job a watch or an identify started (its owner's to run).
@@ -1061,6 +1107,70 @@ function underInputs(jobs) {
   };
   for (const j of jobs) if (!(j.input && ids.has(j.input))) place(j);
   return out;
+}
+
+// A job that failed: its status is `failed`, or it was stopped after failing (the record keeps
+// the reason in context.stopped_after). Such a row stays in the list until it is dismissed.
+export const failedJob = (j) =>
+  isFinished(j) && (j.state.status === "failed" || !!j.context?.stopped_after);
+
+// What a dismissal is keyed on: the job's id with its reason, so the same job failing again
+// for another reason shows again.
+export const failureKey = (j) => [j.id, j.state?.reason || j.context?.stopped_after || ""].join("|");
+
+export const DISMISSED_KEY = "zeta.jobs.dismissed"; // sessionStorage: a JSON array of failureKeys
+export const DISMISSED_MAX = 64;
+export const ENDED_FOLD_KEY = "zeta.jobs.ended"; // sessionStorage: "open" | "closed"
+
+// The dismissed failures still to remember: those of jobs still listed as failed, the newest
+// DISMISSED_MAX.
+export function stillDismissed(dismissed, jobs) {
+  const failures = new Set((jobs || []).filter(failedJob).map(failureKey));
+  return new Set([...dismissed].filter((f) => failures.has(f)).slice(-DISMISSED_MAX));
+}
+
+function loadDismissed() {
+  try {
+    const v = JSON.parse(sessionStorage.getItem(DISMISSED_KEY) || "[]");
+    return new Set(Array.isArray(v) ? v.filter((x) => typeof x === "string") : []);
+  } catch {
+    return new Set();
+  }
+}
+
+function saveDismissed(set) {
+  try {
+    sessionStorage.setItem(DISMISSED_KEY, JSON.stringify([...set]));
+  } catch {
+    /* the dismissals are not remembered */
+  }
+}
+
+// The fold of the rows that ended: made once and kept across renders, closed unless the
+// operator opened it this session. Only a change of the fold is written.
+function endedFold() {
+  const stored = () => {
+    try {
+      return sessionStorage.getItem(ENDED_FOLD_KEY) === "open";
+    } catch {
+      return false;
+    }
+  };
+  const g = document.createElement("details");
+  g.className = "jobs-ended";
+  g.open = stored();
+  g.addEventListener("toggle", () => {
+    if (g.open === stored()) return;
+    try {
+      sessionStorage.setItem(ENDED_FOLD_KEY, g.open ? "open" : "closed");
+    } catch {
+      /* the fold is not remembered */
+    }
+  });
+  const summary = document.createElement("summary");
+  summary.dir = "auto";
+  g.append(summary);
+  return g;
 }
 
 // The fold of the operator's choice: "closed" when folded this session, else open.
@@ -1289,6 +1399,7 @@ export function startJobs(
   let last = null;
   // id -> performance.now() when this page first saw the job finished (-Infinity: cleared).
   const finishedAt = new Map();
+  const endedEl = endedFold(); // the fold of the rows that ended, kept across renders
   // id -> the voice picked on the job's row (its stream picker), for the page's life; a job
   // not in it uses its main stream.
   const picks = new Map();
@@ -1333,27 +1444,52 @@ export function startJobs(
     const s = view ? Number(view.get("finished_rows_s")) : 60;
     return Number.isFinite(s) && s > 0 ? s * 1000 : 0;
   };
-  // The jobs listed now: running ones, and finished ones still inside finished_rows_s;
-  // schedules a redraw for when the next finished row ages out.
+  // The failures the operator dismissed on this page, as failureKey strings, for the page's
+  // life (sessionStorage), pruned to the jobs still failed and capped (video.js's model).
+  let dismissed = loadDismissed();
+  // The jobs listed now, and those moved to the ended fold. A running job, and a failed one not
+  // dismissed, is listed. A finished one is listed for finished_rows_s after this page first saw
+  // it finished, then moves to the fold, with a dismissed one. A cleared one is in neither.
+  // Schedules a redraw for when the next finished row ages out.
   const visible = (jobs) => {
     const now = performance.now();
     const ids = new Set(jobs.map((j) => j.id));
     for (const id of finishedAt.keys()) if (!ids.has(id)) finishedAt.delete(id);
+    const pruned = stillDismissed(dismissed, jobs);
+    if (pruned.size !== dismissed.size) saveDismissed((dismissed = pruned));
     const keep = keepMs();
     let next = Infinity;
-    const out = jobs.filter((j) => {
+    const listed = [];
+    const ended = [];
+    for (const j of jobs) {
       if (!isFinished(j)) {
         finishedAt.delete(j.id);
-        return true;
+        listed.push(j);
+        continue;
       }
       if (!finishedAt.has(j.id)) finishedAt.set(j.id, now);
-      const left = finishedAt.get(j.id) + keep - now;
-      if (left > 0) next = Math.min(next, left);
-      return left > 0;
-    });
+      const at = finishedAt.get(j.id);
+      if (at === -Infinity) continue;
+      if (failedJob(j)) {
+        (dismissed.has(failureKey(j)) ? ended : listed).push(j);
+        continue;
+      }
+      const left = at + keep - now;
+      if (left > 0) {
+        next = Math.min(next, left);
+        listed.push(j);
+      } else {
+        ended.push(j);
+      }
+    }
     clearTimeout(ageTimer);
     ageTimer = next < Infinity && !stopped ? setTimeout(() => redraw(), next + 20) : null;
-    return out;
+    return { listed, ended };
+  };
+  const dismiss = (job) => {
+    dismissed.add(failureKey(job));
+    saveDismissed((dismissed = stillDismissed(dismissed, last || [])));
+    redraw();
   };
   const redraw = () => {
     if (last && !stopped) render(last);
@@ -1593,7 +1729,8 @@ export function startJobs(
   const render = (jobs) => {
     last = jobs;
     // A job a controller (a watch) started is shown through its owner, not on its own.
-    const shown = underInputs(visible(jobs)).filter((j) => !j.owner);
+    const { listed, ended } = visible(jobs);
+    const shown = underInputs(listed).filter((j) => !j.owner);
     // A row whose look select or stream picker has the focus stays as it is: a rebuilt one
     // would close the open dropdown under the pointer.
     const focused = document.activeElement?.matches?.("select.scan-look, select.voice")
@@ -1611,8 +1748,8 @@ export function startJobs(
       focused.dataset.state = fresh.dataset.state;
       return focused;
     };
-    const rows = shown.map((j) => {
-      const fresh = jobRow(j, async (id, button) => {
+    const makeRow = (j) =>
+      jobRow(j, async (id, button) => {
         button.disabled = true;
         try {
           await api.op({ op: "job_stop", job: id });
@@ -1620,10 +1757,13 @@ export function startJobs(
           if (!(e.json && e.status === 422)) transcript.note(`job_stop: ${e.message}`, true);
         }
         refresh();
-      }, buttons);
+      }, buttons, failedJob(j) && !dismissed.has(failureKey(j)) ? dismiss : null);
+    const rows = shown.map((j) => {
+      const fresh = makeRow(j);
       return focused && focused.dataset.job === j.id && focused.parentNode ? keep(fresh) : fresh;
     });
-    placeChildren(el, fold(shown, rows, jobs));
+    const nodes = fold(shown, rows, jobs);
+    const endedJobs = ended.filter((j) => !j.owner);
     if (countEl) {
       const n = shown.filter((j) => !isFinished(j)).length;
       countEl.textContent = String(n);
@@ -1633,8 +1773,16 @@ export function startJobs(
       const empty = document.createElement("div");
       empty.className = "empty";
       empty.textContent = "no jobs";
-      el.append(empty);
+      nodes.push(empty);
     }
+    if (endedJobs.length > 0) {
+      const summary = endedEl.querySelector("summary");
+      const text = `ended: ${endedJobs.length}`;
+      if (summary.textContent !== text) summary.textContent = text;
+      placeChildren(endedEl, [summary, ...endedJobs.map(makeRow)]);
+      nodes.push(endedEl);
+    }
+    placeChildren(el, nodes);
     if (onJobs) onJobs(jobs);
   };
   // One refresh at a time: the poll loop and the page's other callers (an applied op, a held

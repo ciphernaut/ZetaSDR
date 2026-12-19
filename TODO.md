@@ -292,7 +292,6 @@ One line each, from the round's reviews:
 - **Captures:** the index's temp file is not synced before its rename (`persist`, `bursts.rs`), so a power cut shortly after `capture_pin` answers can leave the samples in the state directory with an index that says unpinned. The open then corrects the meta from that index, and the capture may expire.
 - **Captures:** at an open, a record whose volatile samples are gone is dropped whatever its `pinned` says, inside one count. A pinned record with volatile samples exists after a pin by an older binary (a rollback, then forward again): name pinned losses apart from the rest. On an index rebuild (`record_from_meta`), a meta whose volatile samples are gone is skipped, and its meta file stays for good.
 - **Captures:** no run on a real tmpfs yet: the volatile store's reboot is modelled in tests by deleting a temporary directory. `UAT.md`'s R7.5 checks it, if the operator turns `--bursts-dir` on. The field host's node has it on since 2026-12-08, on the shared-memory tmpfs; the reboot half of R7.5 is still open.
-- **UI:** the Jobs pane drops a finished row 60 s after the page first sees it finished (`finished_rows_s`), so a failed job the operator stops is out of reach of its Restart button a minute later, short of a page reload. Found in round 7's acceptance run, where every stopped row went at once and read as the jobs being cleared. Keep a row the operator stopped or that failed until it is dismissed, or give the pane a fold that lists the finished jobs.
 - **Tests:** `UAT.md`'s R7.3 runs only with the decoder on a second radio (`decode_on: free`): on the watch's own radio the restart needs the radio, and the relaunched watch drops the stopped decoder at once. Say so in the check's text.
 - **Watch:** a running watch whose kept decoders were restarted and later stopped by hand did not keep a decoder on those signals again in about five minutes, and its signal list no longer held them, though both were still on air; a new watch on the same band kept both within a minute. Seen once, in round 7's acceptance run. Find whether a released or operator-stopped decoder leaves its signal marked as handled.
 - **Events:** a replay's lines share `events.log`'s 32 MiB rotation, so a large replay can push live lines out sooner. A separate replay log, or a limit, is a question for the DVB-S sprint.
@@ -304,7 +303,6 @@ One line each, from the round's reviews:
 - **Stop:** `forced` is cleared only by `job_restart` (`launch.rs`). A job that failed with `forced` and is relaunched by its source's heal, or resumed at a start, carries the note while it runs.
 - **Retune:** in `move_capture`'s refused arm (`retune.rs`), a shutdown during the afters answers the shutdown's message, not the conflict. Build the error in the caller, as `job_retune` does through `after_refused`.
 - **Tests:** the watch `on_restart` tests' negative checks sit behind fixed sleeps (3 000, 2 000 and 2 500 ms). They cannot fail by host speed, but on a slow host they can pass before the thing they guard against could have happened. Wait for a positive mark first, as the bound-race test does.
-- **UI:** the page shows none of the round's context notes (`stopped_after`, `forced`, `released`, `kept_by`, `input`). A failed job the operator stops reads plain `stopped` in the Jobs pane, its reason gone from view.
 
 ## UI: per-footprint layout in theme.json (`footprints`)
 
@@ -429,7 +427,7 @@ From the operator, after running a set across several radios. Built the same day
 ## Jobs: restart a stopped or failed job (2026-12-05)
 
 From the operator: "can we add a 'restart' option to 'stopped' jobs?" Built the same day, with the operator's ruling that a restart keeps the job's id: `job_restart { job, replace }` (`node/restart.rs`), `zeta job restart`, and a Restart button on a finished row of the Jobs pane. Left:
-- **The button goes with the row.** A finished row is listed for `finished_rows_s` (60 s by default), while the node keeps the last 50 ended jobs, so an older job is restarted only from the CLI or the agent. A "show ended jobs" switch in the pane would reach the rest.
+- **The button goes with the row.** A finished row keeps its Restart button in the list, or in the ended fold once `finished_rows_s` has passed (a row that failed stays in the list until dismissed), for as long as the node lists the job. The node keeps the last 50 ended jobs, so an older job is restarted only from the CLI or the agent.
 - **Restarting an input does not restart its riders.** An attached job that ended with its input keeps its own Restart, which works once the input runs.
 
 ## UI: a selected job lit on the waterfall

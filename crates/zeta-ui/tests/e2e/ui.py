@@ -2347,29 +2347,169 @@ def scenario_finished_rows_age_out(page, url, secret):
     job_row(page, job)
     stop_job(url, secret, job)
     page.evaluate("window.zetaTest.poll()")
-    row = page.locator(f'#jobs .job[data-id="{job}"]')
+    row = page.locator(f'#jobs > .job[data-id="{job}"]')
     expect(row.locator(".reason")).to_have_text("stopped")
     expect(row.locator("button.stop")).to_have_count(0)
+    # Past finished_rows_s the row moves into the ended fold; it does not vanish.
     expect(row).to_have_count(0, timeout=3_000)
-    # 0: a stopped job is never listed.
+    expect(page.locator(f'#jobs details.jobs-ended .job[data-id="{job}"]')).to_have_count(1)
+    # 0: a stopped job goes to the fold at once.
     run_cmd(page, "view set finished_rows_s 0")
     job = start_job(url, secret, "passthrough", "tone", 100_000_000, 10_000)
     stop_job(url, secret, job)
     for _ in range(5):
         page.evaluate("window.zetaTest.poll()")
         page.wait_for_timeout(300)
-        expect(page.locator(f'#jobs .job[data-id="{job}"]')).to_have_count(0)
-    # view clear drops the finished rows at once.
+        expect(page.locator(f'#jobs > .job[data-id="{job}"]')).to_have_count(0)
+    expect(page.locator(f'#jobs details.jobs-ended .job[data-id="{job}"]')).to_have_count(1)
+    # view clear drops the finished rows at once, the fold's too.
     run_cmd(page, "view set finished_rows_s 60")
     job = start_job(url, secret, "passthrough", "tone", 100_000_000, 10_000)
     stop_job(url, secret, job)
     page.evaluate("window.zetaTest.poll()")
-    expect(page.locator(f'#jobs .job[data-id="{job}"] .reason')).to_have_text("stopped")
+    expect(page.locator(f'#jobs > .job[data-id="{job}"] .reason')).to_have_text("stopped")
     run_cmd(page, "view clear")
     expect(page.locator(f'#jobs .job[data-id="{job}"]')).to_have_count(0)
+    expect(page.locator("#jobs details.jobs-ended")).to_have_count(0)
     page.evaluate("window.zetaTest.poll()")
     page.wait_for_timeout(300)
     expect(page.locator(f'#jobs .job[data-id="{job}"]')).to_have_count(0)
+
+
+def only_jobs(page, rewrite):
+    """Answer the page's job_list with `rewrite(jobs)`: the node's own records, changed. The
+    test node cannot cheaply fail a job, nor add a job's context notes, and an earlier
+    scenario's ended jobs would also fill the ended fold, so a rewrite returns just the
+    records the scenario means."""
+    def route(r):
+        if '"job_list"' not in (r.request.post_data or ""):
+            return r.continue_()
+        resp = r.fetch()
+        data = resp.json()
+        data["value"] = rewrite(data.get("value") or [])
+        return r.fulfill(response=resp, body=json.dumps(data))
+
+    page.route("**/op", route)
+
+
+def scenario_a_failed_row_stays_until_dismissed(page, url, secret):
+    select_source(page, url, secret, "tone")
+    run_cmd(page, "view set finished_rows_s 1")
+    expect(view_line(page, "finished_rows_s = 1")).to_be_visible()
+    job = start_job(url, secret, "passthrough", "tone", 100_000_000, 10_000)
+    stop_job(url, secret, job)
+    why = {"reason": "decoder crashed"}
+
+    def fail(jobs):
+        out = []
+        for j in jobs:
+            if j["id"] == job:
+                j["state"] = {"status": "failed", "reason": why["reason"]}
+                out.append(j)
+        return out
+
+    only_jobs(page, fail)
+    row = job_row(page, job)
+    expect(row.locator(".reason")).to_have_text("decoder crashed")
+    expect(row.locator("button.restart")).to_have_count(1)
+    # Past finished_rows_s, a failed row is still in the list, Restart and all.
+    page.wait_for_timeout(3_000)
+    page.evaluate("window.zetaTest.poll()")
+    row = page.locator(f'#jobs > .job[data-id="{job}"]')
+    expect(row).to_have_count(1)
+    expect(row.locator("button.restart")).to_have_count(1)
+    expect(page.locator("#jobs details.jobs-ended")).to_have_count(0)
+    dismiss = row.locator("button.dismiss")
+    expect(dismiss).to_have_text("\u00d7")
+    expect(dismiss).to_have_attribute("title", "Dismiss this row; the job is not changed")
+    dismiss.click()
+    ended = page.locator("#jobs details.jobs-ended")
+    expect(page.locator(f'#jobs > .job[data-id="{job}"]')).to_have_count(0)
+    expect(ended).to_have_count(1)
+    expect(ended.locator("summary")).to_have_text("ended: 1")
+    page.evaluate("window.zetaTest.poll()")
+    expect(page.locator(f'#jobs > .job[data-id="{job}"]')).to_have_count(0)
+    # The same job failing for another reason is a new failure: back in the list.
+    why["reason"] = "the device went away"
+    page.evaluate("window.zetaTest.poll()")
+    row = page.locator(f'#jobs > .job[data-id="{job}"]')
+    expect(row).to_have_count(1)
+    expect(row.locator(".reason")).to_have_text("the device went away")
+
+
+def scenario_a_stopped_row_ages_into_the_ended_fold(page, url, secret):
+    select_source(page, url, secret, "tone")
+    run_cmd(page, "view set finished_rows_s 1")
+    expect(view_line(page, "finished_rows_s = 1")).to_be_visible()
+    job = start_job(url, secret, "passthrough", "tone", 100_000_000, 10_000)
+    def mine(jobs):
+        ended = ("stopped", "failed")
+        return [j for j in jobs if j["id"] == job or (j.get("state") or {}).get("status") not in ended]
+
+    only_jobs(page, mine)
+    job_row(page, job)
+    stop_job(url, secret, job)
+    page.evaluate("window.zetaTest.poll()")
+    in_list = page.locator(f'#jobs > .job[data-id="{job}"]')
+    expect(in_list).to_have_count(0, timeout=3_000)
+    ended = page.locator("#jobs details.jobs-ended")
+    expect(ended.locator("summary")).to_have_text("ended: 1")
+    expect(ended).not_to_have_attribute("open", "")
+    ended.locator("summary").click()
+    row = ended.locator(f'.job[data-id="{job}"]')
+    expect(row).to_be_visible()
+    expect(row.locator(".reason")).to_have_text("stopped")
+    expect(row.locator("button.restart")).to_have_count(1)
+    run_cmd(page, "view clear")
+    expect(page.locator("#jobs details.jobs-ended")).to_have_count(0)
+    expect(page.locator(f'#jobs .job[data-id="{job}"]')).to_have_count(0)
+
+
+def scenario_a_row_shows_its_context_notes(page, url, secret):
+    select_source(page, url, secret, "tone")
+    ended = start_job(url, secret, "passthrough", "tone", 100_000_000, 10_000)
+    stop_job(url, secret, ended)
+    running = start_job(url, secret, "passthrough", "tone", 100_010_000, 10_000)
+    try:
+        def notes(jobs):
+            out = []
+            for j in jobs:
+                if j["id"] == ended:
+                    j.setdefault("context", {}).update({
+                        "stopped_after": "the device went away",
+                        "forced": "a stage did not end within 5 s",
+                        "released": {"from": "watch-abc123456789", "by": "job_restart", "t_ns": 1},
+                        "kept_by": "watch-def987654321",
+                        "input": {"skipped_frames": 12, "skipped_ms": 340, "last_skip_ns": 2},
+                    })
+                    out.append(j)
+                elif j["id"] == running:
+                    j.setdefault("context", {})["released"] = {
+                        "from": "watch-abc111222333", "by": "job_restart", "t_ns": 1}
+                    out.append(j)
+            return out
+
+        only_jobs(page, notes)
+        row = job_row(page, ended)
+        reason = row.locator(".reason")
+        expect(reason).to_have_text("stopped after: the device went away")
+        text = row.locator("span.notes")
+        expect(text).to_have_count(1)
+        for want in ["forced: a stage did not end within 5 s",
+                     "released from watch 456789",
+                     "kept by watch 654321",
+                     "input skipped 12 frames (340 ms)"]:
+            expect(text).to_contain_text(want)
+        title = row.get_attribute("title")
+        for want in ["stopped after: the device went away", "forced: a stage did not end within 5 s",
+                     "released from watch 456789", "kept by watch 654321",
+                     "input skipped 12 frames (340 ms)"]:
+            assert want in title, f"title {title!r} lacks {want!r}"
+        run_row = job_row(page, running)
+        expect(run_row.locator("span.notes")).to_have_text("released from watch 222333")
+        assert "released from watch 222333" in run_row.get_attribute("title")
+    finally:
+        stop_job(url, secret, running)
 
 
 def scenario_conflict_offers_replace(page, url, secret):

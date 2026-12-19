@@ -585,7 +585,7 @@ details.turn > pre { white-space: pre-wrap; overflow-wrap: anywhere; margin: 2px
 .job select.scan-look { font: inherit; font-size: 11px; max-inline-size: 11em; }
 /* The stream picker of a job with several voices, beside its ▶. */
 .job select.voice { font: inherit; font-size: 11px; max-inline-size: 7em; }
-.job > .reason { order: 10; }
+.job > .reason, .job > .notes { order: 10; }
 .job > .id { order: 11; flex: 0 0 auto; margin-inline-start: auto; }
 .job .kind { color: var(--accent); }
 .job.attached .kind { color: var(--dim); padding-inline-start: 0.6em; }
@@ -618,7 +618,12 @@ details.turn > pre { white-space: pre-wrap; overflow-wrap: anywhere; margin: 2px
 /* A finished row (stopped, failed) is dimmed; its reason reads on line two. */
 .job.finished { opacity: 0.7; }
 .job .reason { color: var(--dim); }
-.job[data-state="failed"] .reason { color: var(--error); }
+.job[data-state="failed"] .reason, .job .reason.stopped-after { color: var(--error); }
+/* The row's context notes (forced, released, kept by, input skipped), beside the reason. */
+.job .notes { color: var(--dim); font-size: 11px; }
+/* The rows that ended, folded at the end of the pane (agent.js endedFold). */
+details.jobs-ended { margin-block: 2px; }
+details.jobs-ended > summary { cursor: pointer; color: var(--dim); }
 /* The last decoded position's distance and bearing from home. */
 .job .pos { color: var(--dim); }
 /* The start edge in the job's colour (channelColour), the speaking ground's green. */

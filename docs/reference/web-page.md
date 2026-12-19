@@ -129,7 +129,7 @@ brings its own look and layout into the shared store. Every tab after it takes t
 | `follow` | `target` (ease to a new capture over about 400 ms), `free` |
 | `zoom_out` | `scan`, `none` |
 | `auto_scan_stop` | `inside` (stop when back inside the capture), `keep` |
-| `finished_rows_s` | seconds a finished job stays listed, `60`; `0` never shows them |
+| `finished_rows_s` | seconds a finished job stays in the list before it moves to the ended fold, `60`; `0` moves it at once. A job that failed stays in the list until you dismiss it |
 | `scanner` | `auto` (the shown source, when nothing holds it), or a source id (that source scans for this tab) |
 | `theme` | a ready theme's id, set on `<html data-theme>`: the built-ins `console` (default), `plain` (tags on the outlines, level ribbons), `cyberpunk`, `terminal`, `psytrance`, `vibecoder` (the light one), and any operator theme in `--themes-dir` (`zeta themes list`; [Themes](themes.md) is the author's guide) |
 | `side` | `both`, `transcript`, `jobs`, `none`: which of the side panes show |
@@ -153,7 +153,7 @@ These are typed at the command line:
 | `view set <key> <value>` | Sets one policy. An unknown key or value answers with the allowed values. |
 | `view show` | Shows the policies |
 | `view reset` | Every policy back to its default |
-| `view clear` | Drops the finished job rows from the list |
+| `view clear` | Drops the finished job rows from the list and the ended fold |
 
 Other text starting with `view` (`view the strongest signal`) is a question for the agent.
 

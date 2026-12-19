@@ -299,7 +299,10 @@ Jobs:
 
 - `.job`: a job row in the jobs pane. Its parts include `.job .kind` and `.job .band` (also
   `.source`, `.state`, `.id`). `.job[data-state="running"]` and `.job[data-state="failed"]` carry
-  the job's state; a finished row also has `.finished`.
+  the job's state; a finished row also has `.finished`. A failed row has `button.dismiss`, and its
+  `.reason` reads `stopped after: …` when it was stopped after failing (`.reason.stopped-after`).
+  The row's context notes are in `.job .notes`. Finished rows past `finished_rows_s` sit in
+  `details.jobs-ended` at the end of the pane, its `summary` reading `ended: <n>`.
 - A running scan's row also has `.sweep-ms` (the last sweep's time) and `select.scan-look`. The
   look is fast, averaged, long look, and coarse and fast where the source has a lossy depth.
 - `.job-group[data-kind="siblings"]`: the fold of jobs sent from one another (Send to): the
