@@ -315,6 +315,13 @@ def read_samples(path, fmt):
 
 
 def self_test(data, fmt, args, sent, coded_symbols):
+    # An independent constant of the standard (a separate LFSR): the dispersal
+    # bytes after the group's first, inverted, sync byte.
+    first = bytes(prbs_mask()[1:9])
+    if first != bytes.fromhex("03F6083430B8A393"):
+        print(f"self-test: FAILED: energy dispersal starts {first.hex().upper()}, "
+              "the standard's sequence is 03F6083430B8A393")
+        return False
     iq = read_samples(data, fmt)
     count = int(round(iq.size * args.symbol_rate / args.sample_rate))
     z = matched(iq, args.symbol_rate, args.sample_rate, count)

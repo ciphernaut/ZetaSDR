@@ -1978,6 +1978,33 @@ fn the_onair_zwave_entry_writes_user2_not_mode_s() {
     );
 }
 
+/// A status line mapped through an entry's field paths, as zeta-ext's `apply_fields`: the
+/// first pointer that resolves to a non-null value; the `trim` form strips its characters
+/// from a string result.
+fn map_fields(
+    paths: &std::collections::BTreeMap<String, zeta_core::modes::FieldPath>,
+    line: &serde_json::Value,
+) -> serde_json::Map<String, serde_json::Value> {
+    use zeta_core::modes::FieldPath;
+    paths
+        .iter()
+        .filter_map(|(k, p)| {
+            let v = p
+                .pointers()
+                .iter()
+                .filter_map(|p| line.pointer(p))
+                .find(|v| !v.is_null())?;
+            let v = match (p, v.as_str()) {
+                (FieldPath::Trimmed(t), Some(s)) => {
+                    serde_json::Value::from(s.trim_matches(|c| t.trim.contains(c)))
+                }
+                _ => v.clone(),
+            };
+            Some((k.clone(), v))
+        })
+        .collect()
+}
+
 /// OnAir's `dvbt_decode` entry reads the wrapper's status lines (`fixtures/
 /// onair-dvbt-status.jsonl`: two lines `onair-rx` wrote on its own generated multiplex,
 /// one before lock and one locked with the service list) as the node's `json_lines` stage
@@ -1985,7 +2012,6 @@ fn the_onair_zwave_entry_writes_user2_not_mode_s() {
 /// row's schema; the locked one carries the signalling and `services` names `ZETA TEST`.
 #[test]
 fn the_onair_dvbt_entry_maps_a_status_line() {
-    use zeta_core::modes::FieldPath;
     let mut reg = ModeRegistry::load(&stages(), None);
     zeta_core::modes::handlers::probe_handler_files(&mut reg);
     let block = reg.program_block("dvbt_decode", "onair").unwrap();
@@ -1993,20 +2019,6 @@ fn the_onair_dvbt_entry_maps_a_status_line() {
     let extra = reg.handler_extra("dvbt_decode", "onair");
     assert_eq!(extra.keys().collect::<Vec<_>>(), ["services"]);
     assert!(reg.handler_consts("dvbt_decode", "onair").is_empty());
-    // As zeta-ext's `apply_fields`: the first pointer that resolves to a non-null value.
-    let map = |paths: &std::collections::BTreeMap<String, FieldPath>, line: &serde_json::Value| {
-        paths
-            .iter()
-            .filter_map(|(k, p)| {
-                let v = p
-                    .pointers()
-                    .iter()
-                    .filter_map(|p| line.pointer(p))
-                    .find(|v| !v.is_null())?;
-                Some((k.clone(), v.clone()))
-            })
-            .collect::<serde_json::Map<_, _>>()
-    };
     let schema = &reg.get("dvbt_decode").unwrap().row.event.schema;
     let validator = jsonschema::validator_for(schema).unwrap();
     let text = include_str!("fixtures/onair-dvbt-status.jsonl");
@@ -2014,8 +2026,8 @@ fn the_onair_dvbt_entry_maps_a_status_line() {
         .lines()
         .map(|l| {
             let line: serde_json::Value = serde_json::from_str(l).unwrap();
-            let mut ev = map(&fields, &line);
-            ev.extend(map(&extra, &line));
+            let mut ev = map_fields(&fields, &line);
+            ev.extend(map_fields(&extra, &line));
             serde_json::Value::Object(ev)
         })
         .collect();
@@ -2049,11 +2061,10 @@ fn the_onair_dvbt_entry_maps_a_status_line() {
 /// two lines the program wrote on the generated carrier at 2/3 and 7/8, the unlocked line's
 /// shape, and a DVB-S2 line made by hand in the same shape). Each event passes the row's
 /// schema; the symbol rate stays an integer; the code rate is the modcod without `QPSK `; an
-/// unlocked line carries `locked` alone; a DVB-S2 line names its standard, which is not `dvbs`.
+/// unlocked line carries `locked` alone; a DVB-S2 line names its standard (and, a known limit, reads locked).
 /// The entry gives no packets, and the row is passed over unless named.
 #[test]
 fn the_onair_dvbs_entry_maps_a_status_line() {
-    use zeta_core::modes::FieldPath;
     let mut reg = ModeRegistry::load(&stages(), None);
     zeta_core::modes::handlers::probe_handler_files(&mut reg);
     let block = reg.program_block("dvbs_decode", "onair").unwrap();
@@ -2074,31 +2085,11 @@ fn the_onair_dvbs_entry_maps_a_status_line() {
             "symbol_rate_baud"
         ]
     );
-    let map = |paths: &std::collections::BTreeMap<String, FieldPath>, line: &serde_json::Value| {
-        paths
-            .iter()
-            .filter_map(|(k, p)| {
-                let v = p
-                    .pointers()
-                    .iter()
-                    .filter_map(|p| line.pointer(p))
-                    .find(|v| !v.is_null())?;
-                // The `trim` form strips its characters from a string result.
-                let v = match (p, v.as_str()) {
-                    (FieldPath::Trimmed(t), Some(s)) => {
-                        serde_json::Value::from(s.trim_matches(|c| t.trim.contains(c)))
-                    }
-                    _ => v.clone(),
-                };
-                Some((k.clone(), v))
-            })
-            .collect::<serde_json::Map<_, _>>()
-    };
     let schema = &reg.get("dvbs_decode").unwrap().row.event.schema;
     let validator = jsonschema::validator_for(schema).unwrap();
     let events: Vec<serde_json::Value> = include_str!("fixtures/onair-dvbs-status.jsonl")
         .lines()
-        .map(|l| serde_json::Value::Object(map(&fields, &serde_json::from_str(l).unwrap())))
+        .map(|l| serde_json::Value::Object(map_fields(&fields, &serde_json::from_str(l).unwrap())))
         .collect();
     assert_eq!(events.len(), 4);
     for ev in &events {
@@ -2119,9 +2110,12 @@ fn the_onair_dvbs_entry_maps_a_status_line() {
         &serde_json::json!({"locked": false}),
         "an unlocked line carries locked alone"
     );
-    // A DVB-S2 carrier is said to be one: it never reads as `dvbs`.
+    // The known limit: identify's proof is the boolean `locked` and the handler map cannot
+    // tie it to `standard`, so a DVB-S2 carrier reads `locked: true` and proves the row in
+    // identify. Plan 57 Task 4 fixes it with the wrapper's `--standard dvbs` hint; this
+    // assertion should flip when it lands.
+    assert_eq!(s2["locked"], true);
     assert_eq!(s2["standard"], "dvbs2");
-    assert_ne!(s2["standard"], "dvbs");
     assert!(s2["symbol_rate_baud"].is_u64(), "{s2}");
     // The row is offered only when named, and has no decoder of its own.
     let row = &reg.get("dvbs_decode").unwrap().row;
