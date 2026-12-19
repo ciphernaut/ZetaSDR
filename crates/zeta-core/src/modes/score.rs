@@ -711,6 +711,11 @@ mod tests {
         assert!(passed_over(marked, None));
         assert!(passed_over(marked, Some(&["rds_decode".to_string()])));
         assert!(!passed_over(marked, Some(&["dvbs_ip_decode".to_string()])));
+        // DVB-S's measurement row is passed over unless named, as DVB-S IP is.
+        let dvbs = modes.get("dvbs_decode").unwrap();
+        assert!(dvbs.row.identify.when_named);
+        assert!(passed_over(dvbs, None));
+        assert!(!passed_over(dvbs, Some(&["dvbs_decode".to_string()])));
         // The two weather-picture rows are offered only when named, as DVB-S IP is.
         for id in ["apt_decode", "lrpt_decode"] {
             let m = modes.get(id).unwrap();
@@ -733,7 +738,12 @@ mod tests {
         for m in modes.all().iter().filter(|m| {
             !matches!(
                 m.row.id.0.as_str(),
-                "dvbs_ip_decode" | "morse_decode" | "apt_decode" | "lrpt_decode" | "meters_decode"
+                "dvbs_decode"
+                    | "dvbs_ip_decode"
+                    | "morse_decode"
+                    | "apt_decode"
+                    | "lrpt_decode"
+                    | "meters_decode"
             ) && m.row.identify.proof != Proof::None
         }) {
             assert!(!passed_over(m, None), "{}", m.row.id.0);
@@ -754,7 +764,7 @@ mod tests {
             &|_| 0.0,
         ));
         let order: Vec<&str> = got.iter().map(|g| g.0.as_str()).collect();
-        // video, rds, dvbs_ip, m17 and morse at 0.4 (tv, broadcast, satellite, then amateur_voice by id), then dmr and
+        // dvbs and video (tv, by id), rds, dvbs_ip, m17 and morse at 0.4 (tv, broadcast, satellite, then amateur_voice by id), then dmr and
         // p25 (two_way, by id) at 0.4 with priority -1; wefax then joins the amateur_voice group at 0.4. Then at 0 rs41 (priority 1),
         // then tv (dvbt, outside its range), aviation (acars, adsb, hfdl, vdl2), maritime (ais, dsc),
         // satellite (apt, lrpt, their centres off the 1 Hz asked), two_way (tetra), cellular_rail (gsmr, lte),
@@ -764,6 +774,7 @@ mod tests {
         assert_eq!(
             order,
             [
+                "dvbs_decode",
                 "video_decode",
                 "rds_decode",
                 "dvbs_ip_decode",

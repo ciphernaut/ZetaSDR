@@ -151,6 +151,26 @@ Each event is a call whose check bits passed. It has the format (`format_text`, 
 
 Ranges and bands: 156.525 MHz is VHF channel 70, the DSC channel of ITU-R M.493 on VHF. The channel is 25 kHz wide; the row's least band is 9.6 kHz, the 2.5 kHz deviation's Carson bandwidth.
 
+### dvbs_decode
+
+DVB-S digital television (carrier). Bandwidth: 10 MHz. The mode row has no decoder of its own: a handler file's handler runs it.
+
+| Handler | Runs as | Program it needs | How to get it |
+|---|---|---|---|
+| `onair` (OnAir) | an external program | `onair-rx` 0.6.0 or later | <https://github.com/ciphernaut/onair-rx> |
+
+A first-generation DVB-S carrier (ETSI EN 300 421, QPSK) on a dish's intermediate frequency, locked and measured by OnAir's receiver through the onair-rx handler. The row has no decoder of its own, so only a handler runs it. It is a status row, as DVB-T's is. One job locks to the carrier nearest the centre of its band and reports what it measures. It writes no packets. The row `dvbs_ip_decode` runs the same program for the IP datagrams a carrier holds.
+
+An event comes at first lock (or after 2 s), then when a member changes and at least every 2 s. `locked` says the error correction delivers. While locked, `standard` is `dvbs`, `dvbs2` or `dvbs2x`. A DVB-S2 carrier is an event with `standard` naming it, and it is not a DVB-S lock. Read `standard` with `locked`. Identify's proof is `locked` alone, so a DVB-S2 carrier proves the row there too.
+
+`symbol_rate_baud` is in symbols a second, to 1 ksym/s. `code_rate` is the inner code's rate, `2/3` for example. It is the program's `modcod` with its `QPSK ` prefix taken off, so an 8PSK modcod keeps its whole text. `esno_db` is Es/N0 from the symbols. An unlocked event carries `locked` alone. The program (0.6.0) prints no roll-off, offset, inversion or MER, so the row has no field for them.
+
+The job's band is passed to the wrapper as `--width`, and what lies outside it is filtered off before the receiver. The carrier must lie inside the band. The handler takes 10 MHz of IQ, so a carrier is bounded at about 5.7 Msym/s.
+
+Ranges and bands: none. The operator's LNB and radio decide the intermediate frequency. The node holds no record of an LNB's local oscillator, so a range would offer the row over terrestrial signals. Amateurs send DVB-S on other bands too. A job started by hand runs anywhere.
+
+Identify, classify and a watch's default modes pass over the row (`identify.when_named`). An eight-second trial with a heavy decoder is worth it only when asked. Name the row in identify's `candidates`, a watch's `modes`, or a set or plan. Its identify rule is DVB-T's (`min_span_ms` 0: the dwell is what a lock needs). OnAir prints one line on stderr that its GPU decoder is switched off. That is expected: the wrapper runs the decoders on the CPU.
+
 ### dvbs_ip_decode
 
 DVB-S IP (satellite). Bandwidth: 10 MHz. The mode row has no decoder of its own: a handler file's handler runs it.

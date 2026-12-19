@@ -664,6 +664,24 @@
         "link_types": { "101": "raw_ip" }
       }
     },
+    "dvbs_decode": {
+      "args": [
+        "--mode", "dvbs", "--rate", "$rate_hz", "--format", "cs16",
+        "--freq", "$center_hz", "--width", "$bandwidth_hz"
+      ],
+      "input": { "stream": "iq", "format": "cs16", "rate_hz": 10000000, "via": "stdin" },
+      "output": {
+        "via": "stdout",
+        "parser": "json_lines",
+        "fields": {
+          "locked": "/locked",
+          "standard": "/standard",
+          "symbol_rate_baud": "/symbol_rate",
+          "code_rate": { "pointers": ["/modcod"], "trim": "QPSK " },
+          "esno_db": "/snr_db"
+        }
+      }
+    },
     "dvbs_ip_decode": {
       "args": [
         "--mode", "dvbs", "--rate", "$rate_hz", "--format", "cs16",

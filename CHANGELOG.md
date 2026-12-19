@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- A new mode row `dvbs_decode` locks on a first-generation DVB-S carrier and reports what it
+  measures, through OnAir's receiver in the `onair-rx` handler (0.6.0): `locked`, `standard`,
+  `symbol_rate_baud` (an integer), `code_rate` (the program's modcod without `QPSK `),
+  `esno_db`. It writes no packets; `dvbs_ip_decode` is unchanged. It has no range, since the
+  node holds no record of an LNB's local oscillator, and identify, classify and a watch try it
+  only when named. A DVB-S2 carrier is an event naming `dvbs2`, which `locked` does not
+  distinguish. The row's test is a made-up carrier from `modes/fixtures/make-dvbs-test.py`.
 - A new mode row `meters_decode` decodes ERT utility meters in 902-928 MHz by running rtlamr
   (AGPL-3.0-or-later, installed by the operator with Go) through the node's rtl_tcp bridge, its
   first user. rtlamr asks for 2,359,296 Hz (`-symbollength=72`), the row's `input.rate_hz`, so

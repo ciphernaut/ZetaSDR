@@ -22,7 +22,7 @@ fn stages() -> StageRegistry {
     r
 }
 
-const EMBEDDED: [&str; 42] = [
+const EMBEDDED: [&str; 43] = [
     "acars_decode",
     "adsb_decode",
     "ais_decode",
@@ -33,6 +33,7 @@ const EMBEDDED: [&str; 42] = [
     "dfm_decode",
     "dmr_decode",
     "dsc_decode",
+    "dvbs_decode",
     "dvbs_ip_decode",
     "dvbt_decode",
     "flex_decode",
@@ -1091,6 +1092,8 @@ async fn modes_list_and_show_carry_content() {
             Some("dvbt_decode" | "lrpt_decode" | "apt_decode")
         );
         let want = match m["decoder_kind"].is_null() {
+            // DVB-S's measurement row has no decoder and carries a broadcast.
+            true if m["id"] == "dvbs_decode" => serde_json::json!("broadcast"),
             true => serde_json::json!("network_traffic"),
             // DVB-T's row and the two weather-picture rows say they carry broadcast content.
             false if broadcast => serde_json::json!("broadcast"),
@@ -1835,7 +1838,7 @@ fn the_embedded_onair_handler_serves_its_modes() {
     let both = [StreamKind::Event, StreamKind::Packet];
     let ts = [StreamKind::Event, StreamKind::Ts];
     // (mode id, the streams its OnAir entry gives, its input rate)
-    let modes: [(&str, &[StreamKind], u64); 27] = [
+    let modes: [(&str, &[StreamKind], u64); 28] = [
         ("pocsag_decode", &events, 1_000_000),
         ("flex_decode", &events, 1_000_000),
         ("acars_decode", &events, 1_000_000),
@@ -1866,6 +1869,8 @@ fn the_embedded_onair_handler_serves_its_modes() {
         ("gsmr_decode", &both, 2_000_000),
         ("lte_decode", &both, 20_000_000),
         ("dvbs_ip_decode", &both, 10_000_000),
+        // DVB-S's measurement row: the same program, no packets.
+        ("dvbs_decode", &events, 10_000_000),
     ];
     for (id, outputs, rate) in modes {
         assert_eq!(
@@ -2038,6 +2043,91 @@ fn the_onair_dvbt_entry_maps_a_status_line() {
         .filter_map(|s| s["name"].as_str())
         .collect();
     assert!(names.contains(&"ZETA TEST"), "{locked}");
+}
+
+/// The `dvbs_decode` entry on `onair-rx`'s DVB-S status lines (`fixtures/onair-dvbs-status.jsonl`:
+/// two lines the program wrote on the generated carrier at 2/3 and 7/8, the unlocked line's
+/// shape, and a DVB-S2 line made by hand in the same shape). Each event passes the row's
+/// schema; the symbol rate stays an integer; the code rate is the modcod without `QPSK `; an
+/// unlocked line carries `locked` alone; a DVB-S2 line names its standard, which is not `dvbs`.
+/// The entry gives no packets, and the row is passed over unless named.
+#[test]
+fn the_onair_dvbs_entry_maps_a_status_line() {
+    use zeta_core::modes::FieldPath;
+    let mut reg = ModeRegistry::load(&stages(), None);
+    zeta_core::modes::handlers::probe_handler_files(&mut reg);
+    let block = reg.program_block("dvbs_decode", "onair").unwrap();
+    assert!(block.packets.is_none(), "the row writes no packets");
+    assert!(
+        !block.args.iter().any(|a| a.contains("pcap")),
+        "{:?}",
+        block.args
+    );
+    let fields = block.output.fields.expect("the entry's field map");
+    assert_eq!(
+        fields.keys().map(String::as_str).collect::<Vec<_>>(),
+        [
+            "code_rate",
+            "esno_db",
+            "locked",
+            "standard",
+            "symbol_rate_baud"
+        ]
+    );
+    let map = |paths: &std::collections::BTreeMap<String, FieldPath>, line: &serde_json::Value| {
+        paths
+            .iter()
+            .filter_map(|(k, p)| {
+                let v = p
+                    .pointers()
+                    .iter()
+                    .filter_map(|p| line.pointer(p))
+                    .find(|v| !v.is_null())?;
+                // The `trim` form strips its characters from a string result.
+                let v = match (p, v.as_str()) {
+                    (FieldPath::Trimmed(t), Some(s)) => {
+                        serde_json::Value::from(s.trim_matches(|c| t.trim.contains(c)))
+                    }
+                    _ => v.clone(),
+                };
+                Some((k.clone(), v))
+            })
+            .collect::<serde_json::Map<_, _>>()
+    };
+    let schema = &reg.get("dvbs_decode").unwrap().row.event.schema;
+    let validator = jsonschema::validator_for(schema).unwrap();
+    let events: Vec<serde_json::Value> = include_str!("fixtures/onair-dvbs-status.jsonl")
+        .lines()
+        .map(|l| serde_json::Value::Object(map(&fields, &serde_json::from_str(l).unwrap())))
+        .collect();
+    assert_eq!(events.len(), 4);
+    for ev in &events {
+        assert!(validator.is_valid(ev), "{ev}");
+        assert!(ev["locked"].is_boolean(), "{ev}");
+    }
+    let (a, b, unlocked, s2) = (&events[0], &events[1], &events[2], &events[3]);
+    assert_eq!(a["locked"], true);
+    assert_eq!(a["standard"], "dvbs");
+    assert_eq!(a["code_rate"], "2/3");
+    assert_eq!(b["code_rate"], "7/8");
+    assert_eq!(a["esno_db"], 19.9);
+    // An integer stays one: not 1000000.0.
+    assert!(a["symbol_rate_baud"].is_u64(), "{a}");
+    assert_eq!(a["symbol_rate_baud"], 1_000_000);
+    assert_eq!(
+        unlocked,
+        &serde_json::json!({"locked": false}),
+        "an unlocked line carries locked alone"
+    );
+    // A DVB-S2 carrier is said to be one: it never reads as `dvbs`.
+    assert_eq!(s2["standard"], "dvbs2");
+    assert_ne!(s2["standard"], "dvbs");
+    assert!(s2["symbol_rate_baud"].is_u64(), "{s2}");
+    // The row is offered only when named, and has no decoder of its own.
+    let row = &reg.get("dvbs_decode").unwrap().row;
+    assert!(row.identify.when_named);
+    assert!(row.decoder.is_none());
+    assert_eq!(row.band.range_hz, None);
 }
 
 /// A field built by joining several of a program's fields: the joined form
@@ -2954,11 +3044,12 @@ fn the_embedded_rows_with_no_decoder_carry_content_and_a_fixture_test() {
         }
         let id = &row.id.0;
         seen.push(id.clone());
-        assert_eq!(
-            row.content,
-            Some(zeta_core::modes::Content::NetworkTraffic),
-            "{file}"
-        );
+        // DVB-S's measurement row carries a broadcast, the rest network traffic.
+        let content = match id.as_str() {
+            "dvbs_decode" => zeta_core::modes::Content::Broadcast,
+            _ => zeta_core::modes::Content::NetworkTraffic,
+        };
+        assert_eq!(row.content, Some(content), "{file}");
         assert!(row.identify.quick.is_none(), "{id}");
         let test = row.test.as_ref().unwrap_or_else(|| panic!("{id}: no test"));
         let v = serde_json::to_value(test).unwrap();
@@ -2988,6 +3079,7 @@ fn the_embedded_rows_with_no_decoder_carry_content_and_a_fixture_test() {
         "gsmr_decode",
         "lte_decode",
         "dvbs_ip_decode",
+        "dvbs_decode",
         "dsc_decode",
         "morse_decode",
     ] {

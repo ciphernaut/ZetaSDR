@@ -1139,7 +1139,7 @@ async fn a_node_opened_without_the_cli_probes_its_handler_files() {
         reason,
         "onair-rx: missing (https://github.com/ciphernaut/onair-rx) — modes: acars_decode, \
          adsb_decode, ais_decode, aprs_decode, ble_decode, dfm_decode, \
-         dmr_decode, dvbs_ip_decode, dvbt_decode, flex_decode, gsmr_decode, \
+         dmr_decode, dvbs_decode, dvbs_ip_decode, dvbt_decode, flex_decode, gsmr_decode, \
          hfdl_decode, ism_decode, lorawan_decode, lte_decode, m17_decode, m20_decode, \
          p25_decode, pocsag_decode, rds_decode, rs41_decode, tetra_decode, \
          thread_decode, vdl2_decode, wifi_decode, wisun_decode, zigbee_decode, \

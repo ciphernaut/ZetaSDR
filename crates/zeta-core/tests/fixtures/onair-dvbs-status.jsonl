@@ -1,0 +1,4 @@
+{"event":"dvbs.status","t_sample":999424,"locked":true,"standard":"dvbs","symbol_rate":1000000,"modcod":"QPSK 2/3","snr_db":19.9,"datagrams":0}
+{"event":"dvbs.status","t_sample":999424,"locked":true,"standard":"dvbs","symbol_rate":1000000,"modcod":"QPSK 7/8","snr_db":20.0,"datagrams":0}
+{"event":"dvbs.status","t_sample":2000000,"locked":false,"datagrams":0}
+{"event":"dvbs.status","t_sample":999424,"locked":true,"standard":"dvbs2","symbol_rate":5000000,"modcod":"8PSK 3/5","snr_db":14.2,"datagrams":12}
