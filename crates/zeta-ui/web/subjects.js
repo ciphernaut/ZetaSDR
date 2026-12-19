@@ -120,13 +120,23 @@
 //     gone), the first decoder row's columns (a subject's row when no decoder runs) and the
 //     usual tail. It stays while its watch runs and holds subjects, every decoder lost or not,
 //     and goes when the watch stops.
-//     One `section.subject-job[data-job]` per other running job with subjects or whose row has table
-//     columns (a sibling group's members one section, `data-job` the group's id, headed by its
-//     first listed member), so a job heard nothing from yet says `0 aircraft` (an `h3` and a table of
-//     `tr.subject[data-job][data-key]`, classes `dim`, `selected` and `station`: a fixed
-//     station's own row, its row's `subject.station.key` non-null and its state matching
-//     `station.when`, plan 35), and one for a subject job
-//     `watching(id)` denies, with `.not-watched`, after the watched ones. The default order is
+//     One `section.subject-job[data-job]` per other running job holding subjects (a sibling
+//     group's members one section, `data-job` the group's id, headed by its first listed member;
+//     an `h3` and a table of `tr.subject[data-job][data-key]`, classes `dim`, `selected` and
+//     `station`: a fixed station's own row, its row's `subject.station.key` non-null and its
+//     state matching `station.when`, plan 35), and one for a subject job `watching(id)` denies,
+//     with `.not-watched` (which says `0 aircraft` while it holds none), after the watched ones.
+//     A section keeps the height of its content, up to the pane's, and the pane scrolls among
+//     them. A job on its own that holds no subject yet, is watched and whose row has table
+//     columns is no section: it is a line of the one `details.subject-quiet`, drawn after the
+//     sections and before the replays, closed until opened (kept in sessionStorage under
+//     `zeta.subjects.quiet`). Its summary reads `listening, nothing yet: 24 ISM, 6 Zigbee`
+//     (a count for each label of the row, else its name, else the job's kind; the largest
+//     count first, ties by label), and each `.quiet-job` line the heading its section would
+//     have had (`<kind> <source>, 0 <subject name>`) with the job's centre frequency and
+//     bandwidth as bandText writes them. A job that hears its first subject leaves the line for
+//     a section at the next draw. A watch's decoders, a sibling group and a merged name are
+//     never on the line. The default order is
 //     last seen in SORT_STEP_MS steps, newest step first, then the key, so a busy table does not
 //     churn. `th[data-col]` sorts exactly: a first click ascending, a second reversed, nulls last
 //     either way, kept for as long as the job is listed. While the pointer is over a job's table
@@ -185,7 +195,7 @@
 import { groupOf as watchGroupOf } from "./agent.js";
 import { distanceBearing, positionOf } from "./map.js";
 import { Selection, isSite } from "./selection.js";
-import { metricText, mhzText } from "./units.js";
+import { bandText, metricText, mhzText } from "./units.js";
 import { homeOf } from "./view.js";
 
 const TICK_MS = 1000;
@@ -197,6 +207,8 @@ const MERGE_SECTION_CLASS = "subject-merged";
 const REPLAY_SECTION_CLASS = "subject-replay";
 // A replay's group id is this and the id of the capture it names (plan 44 call 19).
 export const REPLAY_GROUP = "replay:";
+// The quiet line's fold: "open" | "closed", the operator's, for this session.
+export const QUIET_FOLD_KEY = "zeta.subjects.quiet";
 
 const isReplayGroup = (id) => typeof id === "string" && id.startsWith(REPLAY_GROUP);
 
@@ -225,6 +237,15 @@ function subjectMode(s) {
 function clockText(ms) {
   const d = new Date(ms);
   return [d.getHours(), d.getMinutes(), d.getSeconds()].map((n) => String(n).padStart(2, "0")).join(":");
+}
+
+// The quiet line's fold of the operator's choice: closed unless opened this session.
+function storedQuietOpen() {
+  try {
+    return sessionStorage.getItem(QUIET_FOLD_KEY) === "open";
+  } catch {
+    return false;
+  }
 }
 
 const isRunning = (j) => !!(j && j.state && j.state.status === "running");
@@ -1094,6 +1115,7 @@ class SubjectsPane {
     this.selection = selection;
     this.siteChannels = siteChannels;
     this.site = null; // the selected site's section: {el, cells}, while one is selected
+    this.quiet = null; // the quiet jobs' line: {el, summary, list, lines}, while a job is quiet
     // section id (a job id, or `merged:<name>`) -> {el, h3, note, table, head, body, sig,
     // rows: row id -> tr, hover, order: the row ids as last sorted}
     this.sections = new Map();
@@ -1801,6 +1823,78 @@ class SubjectsPane {
     return this.site.el;
   }
 
+  // Whether a part is a quiet job: one job of its own (no watch, sibling group or merged name)
+  // that is watched, holds no subject and whose row has table columns.
+  isQuiet(part) {
+    if (part.group || part.members || part.capture !== undefined || !part.job) return false;
+    return (
+      part.id === part.job.id &&
+      part.watched &&
+      this.store.size(part.id) === 0 &&
+      this.store.rowOf(part.job.kind).subject.columns.length > 0
+    );
+  }
+
+  // The quiet jobs' one `details.subject-quiet`, made once and kept (so its fold and a focused
+  // summary stay); null, and gone, while no job is quiet.
+  drawQuiet(quiet) {
+    if (quiet.length === 0) {
+      this.quiet?.el.remove();
+      this.quiet = null;
+      return null;
+    }
+    if (!this.quiet) {
+      const el = document.createElement("details");
+      el.className = "subject-quiet";
+      el.open = storedQuietOpen();
+      el.addEventListener("toggle", () => {
+        if (el.open === storedQuietOpen()) return;
+        try {
+          sessionStorage.setItem(QUIET_FOLD_KEY, el.open ? "open" : "closed");
+        } catch {
+          /* the fold is not remembered */
+        }
+      });
+      const summary = document.createElement("summary");
+      summary.dir = "auto";
+      const list = document.createElement("div");
+      el.append(summary, list);
+      this.quiet = { el, summary, list, lines: "" };
+    }
+    const counts = new Map();
+    const lines = quiet.map(({ job }) => {
+      const row = this.store.rowOf(job.kind);
+      const label = row.label || row.name || job.kind;
+      counts.set(label, (counts.get(label) || 0) + 1);
+      const t = job.tuning;
+      let band = "";
+      if (t && Number.isFinite(t.center_hz)) {
+        band = Number.isFinite(t.bandwidth_hz) && t.bandwidth_hz > 0
+          ? bandText(t.center_hz, t.bandwidth_hz)
+          : `${mhzText(t.center_hz)} MHz`;
+      }
+      return `${job.kind} ${job.source}, 0 ${row.subject.name}${band ? ` \u00b7 ${band}` : ""}`;
+    });
+    const summary = [...counts]
+      .sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0))
+      .map(([label, n]) => `${n} ${label}`)
+      .join(", ");
+    setText(this.quiet.summary, `listening, nothing yet: ${summary}`);
+    const joined = lines.join("\n");
+    if (joined !== this.quiet.lines) {
+      this.quiet.lines = joined;
+      this.quiet.list.replaceChildren(
+        ...lines.map((text) => {
+          const div = document.createElement("div");
+          div.className = "quiet-job";
+          div.textContent = text;
+          return div;
+        }),
+      );
+    }
+    return this.quiet.el;
+  }
+
   render() {
     if (this.destroyed || this.isHidden()) return;
     this.lastRender = Date.now();
@@ -1817,9 +1911,13 @@ class SubjectsPane {
           this.store.rowOf(x.job.kind).subject.columns.length > 0,
       )
       .sort((a, b) => b.watched - a.watched);
-    const parts = this.parts(wanted, jobs);
+    const all = this.parts(wanted, jobs);
+    // A watched job of its own that holds nothing yet goes on the quiet line, no section.
+    const quiet = all.filter((p) => this.isQuiet(p));
+    const parts = all.filter((p) => !quiet.includes(p));
     // The replays' groups, after the live views: a capture's subjects stay until closed.
-    for (const id of this.store.replayGroups()) parts.push({ id, capture: id.slice(REPLAY_GROUP.length) });
+    const replays = this.store.replayGroups().map((id) => ({ id, capture: id.slice(REPLAY_GROUP.length) }));
+    parts.push(...replays);
     const ids = new Set(parts.map((p) => p.id));
     for (const [id, sec] of [...this.sections]) {
       if (ids.has(id)) continue;
@@ -1831,13 +1929,17 @@ class SubjectsPane {
       // A replay table's sort is `<group id>\0<mode>`: kept while its section is listed.
       if (!listed.has(id.split("\u0000")[0])) this.sorts.delete(id);
     }
+    // The quiet line stands between the live sections and the replays.
+    const at0 = first + parts.length - replays.length;
+    const line = this.drawQuiet(quiet);
+    if (line && this.el.children[at0] !== line) this.el.insertBefore(line, this.el.children[at0] || null);
     parts.forEach((part, i) => {
       const sec = this.section(part.id, part.name ?? null, part.capture ?? null);
       if (part.capture !== undefined) this.drawReplaySection(sec, part);
       else if (part.group) this.drawWatchSection(sec, part);
       else if (part.members) this.drawMergedSection(sec, part);
       else this.drawJobSection(sec, part);
-      const at = first + i;
+      const at = first + i + (line && i >= parts.length - replays.length ? 1 : 0);
       if (this.el.children[at] !== sec.el) this.el.insertBefore(sec.el, this.el.children[at] || null);
     });
   }

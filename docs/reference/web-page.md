@@ -349,6 +349,10 @@ stays inside the source ring.
 - The map draws each with a heading-turned marker and a track. The track keeps a point only on
   movement, and thins its older half at the row's `track_points`.
 - A job with a table is one line on the waterfall.
+- A section keeps the height of its content, and the pane scrolls when they no longer fit.
+- Jobs that have heard nothing yet share one closed line, `listening, nothing yet: 24 ISM, 6
+  Zigbee`, after the sections. Open it for a line a job, with its frequency. A job leaves the
+  line for a section when it hears its first subject.
 - A click on a table row selects on the map, and the reverse.
 
 ### Many channels at once

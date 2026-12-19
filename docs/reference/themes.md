@@ -312,6 +312,8 @@ Jobs:
 - `.mark-1`, `.mark-2`, `.mark-3`, `.mark-4`: a merged subject's value, drawn in its handler's
   slot; `.mark-differs`: a field two handlers hold different values for.
 - `.subject-legend`: the line under the Subjects heading naming each handler in its mark.
+- `details.subject-quiet`: the one closed line for the jobs that heard nothing yet (`summary`
+  and a `.quiet-job` line a job), after the Subjects sections.
 
 State hooks (classes and attributes the page toggles; style them, never depend on their timing):
 

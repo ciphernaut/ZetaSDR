@@ -12195,41 +12195,173 @@ def scenario_selected_marker_rises(page, url, secret):
         stop_job(url, secret, job)
 
 
+def scenario_subjects_pane_scrolls_with_many_jobs(page, url, secret):
+    select_source(page, url, secret, "tone")
+    job = start_job(url, secret, "fake_subjects", "tone", 100_000_000, 40_000)
+    try:
+        open_subjects(page)
+        r = page.evaluate(
+            """async (id) => {
+              const { state } = await import('./app.js');
+              const pane = state.subjectsPane;
+              const store = pane.store;
+              for (let i = 0; !state.subjects.rows.has('fake_subjects'); i += 1) {
+                if (i > 200) throw new Error('the fake_subjects row was never looked up');
+                await state.subjects.lookup(['fake_subjects']);
+                await new Promise((r) => setTimeout(r, 50));
+              }
+              const base = state.subjects.rowOf('fake_subjects');
+              // No merge, so each stub job keeps a section of its own.
+              store.rows.set('stub_many', {...base, label: 'Many',
+                subject: {...base.subject, merge: []}});
+              const real = pane.jobs;
+              const all = real();
+              const stubs = [];
+              for (let n = 0; n < 30; n += 1) {
+                stubs.push({...all.find((j) => j.id === id), id: `stub-many-${n}`,
+                            kind: 'stub_many'});
+              }
+              pane.jobs = () => [...all, ...stubs];
+              stubs.forEach((j, n) => {
+                for (const k of ['A', 'B', 'C']) {
+                  store.event(j, {icao: `${k}${String(n).padStart(2, '0')}`});
+                }
+              });
+              pane.render();
+              const secs = [...document.querySelectorAll('#subjects section.subject-job')]
+                .filter((s) => s.dataset.job.startsWith('stub-many-'));
+              const short = secs.filter((s) => {
+                const need = s.querySelector('h3').offsetHeight
+                  + s.querySelector('thead').offsetHeight
+                  + [...s.querySelectorAll('tbody tr')]
+                    .reduce((a, tr) => a + tr.offsetHeight, 0);
+                return s.clientHeight < need;
+              }).map((s) => s.dataset.job);
+              const box = document.querySelector('#subjects');
+              const last = secs[secs.length - 1];
+              last.scrollIntoView({block: 'end'});
+              const lr = last.getBoundingClientRect();
+              const pr = document.querySelector('#pane').getBoundingClientRect();
+              const out = {count: secs.length, short,
+                           scrolls: box.scrollHeight > box.clientHeight,
+                           inside: lr.top >= pr.top - 1 && lr.bottom <= pr.bottom + 1};
+              pane.jobs = real;
+              store.rows.delete('stub_many');
+              pane.render();
+              return out;
+            }""", job)
+        assert r["count"] == 30 and r["short"] == [] and r["scrolls"] and r["inside"], r
+    finally:
+        stop_job(url, secret, job)
+
+
+def scenario_quiet_subject_jobs_share_one_line(page, url, secret):
+    select_source(page, url, secret, "tone")
+    job = start_job(url, secret, "fake_subjects", "tone", 100_000_000, 40_000)
+    try:
+        open_subjects(page)
+        r = page.evaluate(
+            """async (id) => {
+              const { state } = await import('./app.js');
+              const pane = state.subjectsPane;
+              const store = pane.store;
+              for (let i = 0; !state.subjects.rows.has('fake_subjects'); i += 1) {
+                if (i > 200) throw new Error('the fake_subjects row was never looked up');
+                await state.subjects.lookup(['fake_subjects']);
+                await new Promise((r) => setTimeout(r, 50));
+              }
+              const base = state.subjects.rowOf('fake_subjects');
+              const row = (label) => ({...base, label, subject: {...base.subject, merge: []}});
+              store.rows.set('stub_ism', row('ISM'));
+              store.rows.set('stub_zigbee', row('Zigbee'));
+              const real = pane.jobs;
+              const all = real().filter((j) => j.id === id);
+              const stubs = [];
+              for (let n = 0; n < 30; n += 1) {
+                stubs.push({...all[0], id: `stub-quiet-${n}`,
+                            kind: n < 24 ? 'stub_ism' : 'stub_zigbee',
+                            tuning: {center_hz: 433_000_000 + n * 10_000, bandwidth_hz: 25_000}});
+              }
+              // The real job is left out of the list: only the stubs are counted.
+              pane.jobs = () => stubs;
+              pane.render();
+              const q = () => document.querySelectorAll('#subjects details.subject-quiet');
+              const mine = () => [...document.querySelectorAll('#subjects section.subject-job')]
+                .filter((s) => s.dataset.job.startsWith('stub-quiet-')).length;
+              const out = {};
+              out.groups = q().length;
+              out.summary = q()[0].querySelector('summary').textContent;
+              out.sections = mine();
+              const d = q()[0];
+              out.closed = d.open === false;
+              d.open = true;
+              await new Promise((r) => setTimeout(r, 50));
+              pane.render();
+              out.lines = d.querySelectorAll('.quiet-job').length;
+              out.first = d.querySelector('.quiet-job').textContent;
+              d.open = false;
+              // One subject for one ISM job gives it a section.
+              store.event(stubs[0], {icao: 'Z00001'});
+              pane.render();
+              out.after = q()[0].querySelector('summary').textContent;
+              out.sectionAfter = mine();
+              out.afterGroups = q().length;
+              pane.jobs = real;
+              store.rows.delete('stub_ism');
+              store.rows.delete('stub_zigbee');
+              pane.render();
+              out.gone = q().length;
+              return out;
+            }""", job)
+        assert r["groups"] == 1 and r["sections"] == 0, r
+        assert r["summary"] == "listening, nothing yet: 24 ISM, 6 Zigbee", r
+        assert r["closed"] is True and r["lines"] == 30, r
+        assert r["first"].startswith("stub_ism tone, 0 "), r
+        assert "433.0000 MHz" in r["first"], r
+        assert r["after"] == "listening, nothing yet: 23 ISM, 6 Zigbee", r
+        assert r["sectionAfter"] == 1 and r["afterGroups"] == 1, r
+        assert r["gone"] == 0, r
+    finally:
+        stop_job(url, secret, job)
+
+
 def scenario_subject_jobs_show_with_no_subjects_yet(page, url, secret):
     select_source(page, url, secret, "tone")
     job = start_job(url, secret, "fake_subjects", "tone", 100_000_000, 40_000)
     try:
         open_subjects(page)
-        sec = page.locator(f'#subjects section.subject-job[data-job="{job}"]')
-        expect(sec.locator("h3")).to_have_text(re.compile(r"^fake_subjects tone, \d aircraft$"))
         r = page.evaluate(
             """async (id) => {
               const { state } = await import('./app.js');
               const pane = state.subjectsPane;
               const real = pane.jobs;
               const all = real();
-              // A job the store has nothing for: its section says 0, with no table.
+              // A job the store has nothing for goes on the quiet line, with no section.
               const stub = {...all.find((j) => j.id === id), id: 'stub-empty'};
               pane.jobs = () => [...all, stub];
               pane.render();
-              const empty = document.querySelector(
+              const section = document.querySelector(
                 '#subjects section.subject-job[data-job="stub-empty"]');
-              const text = empty.querySelector('h3').textContent;
-              const tableHidden = empty.querySelector('table').hidden;
-              // A not-watched section goes after the watched ones, though listed first.
+              const quiet = document.querySelector('#subjects details.subject-quiet');
+              const summary = quiet.querySelector('summary').textContent;
+              const lines = [...quiet.querySelectorAll('.quiet-job')].map((l) => l.textContent);
+              // A not-watched job keeps a section, after the watched ones, though listed first.
               const watching = pane.watching;
               pane.watching = (j) => j !== id;
               pane.render();
               const order = [...document.querySelectorAll('#subjects section.subject-job')]
                 .map((s) => s.dataset.job);
+              const note = !!document.querySelector(
+                `#subjects section.subject-job[data-job="${id}"] .not-watched`);
               pane.watching = watching;
               pane.jobs = real;
               pane.render();
-              return {text, tableHidden, order};
+              return {section: !!section, summary, lines, order, note};
             }""", job)
-        assert r["text"] == "fake_subjects tone, 0 aircraft", r
-        assert r["tableHidden"] is True, r
-        assert r["order"][-1] == job and "stub-empty" in r["order"], r
+        assert r["section"] is False, r
+        assert re.fullmatch(r"listening, nothing yet: \d+ FAKE", r["summary"]), r
+        assert any(l.startswith("fake_subjects tone, 0 aircraft") for l in r["lines"]), r
+        assert r["order"][-1] == job and r["note"], r
     finally:
         stop_job(url, secret, job)
 

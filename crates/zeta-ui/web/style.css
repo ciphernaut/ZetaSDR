@@ -278,7 +278,12 @@ html[data-dock="right"][data-strip] #waterfall, html[data-dock="right"][data-str
    row sticks to it and its first column (the key) stays put when the rest is scrolled in. */
 #subjects { display: flex; flex-direction: column; }
 #subjects[hidden] { display: none; }
-#subjects .subject-job, #subjects .subject-merged, #subjects .subject-site, #subjects .subject-replay { flex: 0 1 auto; min-height: 0; margin: 4px 8px; overflow: auto; }
+/* A section keeps the height of its content, up to the pane's, and the pane scrolls among them. */
+#subjects .subject-job, #subjects .subject-merged, #subjects .subject-site, #subjects .subject-replay { flex: 0 0 auto; max-height: 100%; margin: 4px 8px; overflow: auto; }
+/* The jobs that heard nothing yet, one line closed, a line a job open (subjects.js). */
+#subjects details.subject-quiet { flex: 0 0 auto; margin: 4px 8px; font-size: 12px; color: var(--dim); }
+#subjects details.subject-quiet > summary { cursor: pointer; }
+#subjects details.subject-quiet .quiet-job { padding-inline-start: 12px; white-space: nowrap; }
 /* A replay's subjects (plan 44): a recording's, set apart from the live views, closed by its ×. */
 #subjects .subject-replay { border-inline-start: 2px dashed var(--dim); padding-inline-start: 6px; }
 #subjects .subject-replay h3 { display: flex; align-items: baseline; gap: 0.6em; color: var(--dim); font-style: italic; }

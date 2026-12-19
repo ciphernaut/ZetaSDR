@@ -730,18 +730,9 @@ Plan 23 merges each subject's events on the page, so a refresh starts the Subjec
 
 ## Subjects: many jobs at once squash the pane
 
-From the operator, 2026-12-19, with about 35 decoders running for an ISM band survey: each job's section in the Subjects pane was about 20 px high, its text cut off, with a scrollbar of its own, and the pane itself did not scroll. Two causes:
+From the operator, 2026-12-19, with about 35 decoders running for an ISM band survey: each job's section in the Subjects pane was about 20 px high and the pane did not scroll. Done: a section keeps the height of its content and the pane scrolls, and jobs that heard nothing share one `listening, nothing yet: 24 ISM, 6 Zigbee` line.
 
-- `#subjects .subject-job` (`crates/zeta-ui/web/style.css`) is `flex: 0 1 auto; min-height: 0; overflow: auto`, so the sections share out the pane's height however many there are.
-- Every running job whose row has table columns draws a section, heard from or not (`subjects.js`: "so a job heard nothing from yet says `0 aircraft`").
-
-Wanted, the first two small:
-
-- A section keeps room for its heading, its header row and a few subjects, and the pane scrolls once they no longer fit.
-- Jobs that have heard nothing share one line (`listening, nothing yet: 24 ISM, 6 Zigbee`), which opens to the list.
-- Jobs of one mode on one source share one table, with the frequency a column. The merge across jobs needs `subject.merge` in the row, which the ISM, Zigbee, Wi-Fi and Wi-SUN rows do not declare.
-
-A page scenario with 30 fake decoder jobs would hold it: no section below its least height, and the last one reachable by scrolling.
+Still wanted: jobs of one mode on one source share one table, with the frequency a column. The merge across jobs needs `subject.merge` in the row, which the ISM, Zigbee, Wi-Fi and Wi-SUN rows do not declare.
 
 ## Subjects: leftovers
 
