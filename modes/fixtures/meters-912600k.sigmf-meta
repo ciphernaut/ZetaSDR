@@ -1,0 +1,29 @@
+{
+  "annotations": [
+    {
+      "core:freq_lower_edge": 912667232,
+      "core:freq_upper_edge": 912732768,
+      "core:sample_count": 13824,
+      "core:sample_start": 11796,
+      "zeta:expected": {
+        "meter": 12345678,
+        "type": "SCM",
+        "ert_type": 7,
+        "consumption": 123456
+      },
+      "zeta:source": "synthesised"
+    }
+  ],
+  "captures": [
+    {
+      "core:datetime": "2026-12-20T00:00:00Z",
+      "core:frequency": 912600000,
+      "core:sample_start": 0
+    }
+  ],
+  "global": {
+    "core:datatype": "ci8",
+    "core:sample_rate": 2359296,
+    "core:version": "1.0.0"
+  }
+}

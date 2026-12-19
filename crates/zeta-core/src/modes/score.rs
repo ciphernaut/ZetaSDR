@@ -717,6 +717,12 @@ mod tests {
             assert!(m.row.identify.when_named, "{id}");
             assert!(passed_over(m, None), "{id}");
         }
+        // The meter row is too: a meter's messages come seldom, each on one hop of a
+        // 26 MHz span, so a trial of the row on a band rarely ends.
+        let meters = modes.get("meters_decode").unwrap();
+        assert!(meters.row.identify.when_named);
+        assert!(passed_over(meters, None));
+        assert!(!passed_over(meters, Some(&["meters_decode".to_string()])));
         // A row that says it cannot be proved in a trial is passed over even when
         // named: no trial of it can end it. APT's pictures come only at its exit.
         let apt = modes.get("apt_decode").unwrap();
@@ -727,7 +733,7 @@ mod tests {
         for m in modes.all().iter().filter(|m| {
             !matches!(
                 m.row.id.0.as_str(),
-                "dvbs_ip_decode" | "morse_decode" | "apt_decode" | "lrpt_decode"
+                "dvbs_ip_decode" | "morse_decode" | "apt_decode" | "lrpt_decode" | "meters_decode"
             ) && m.row.identify.proof != Proof::None
         }) {
             assert!(!passed_over(m, None), "{}", m.row.id.0);
@@ -752,7 +758,7 @@ mod tests {
         // p25 (two_way, by id) at 0.4 with priority -1; wefax then joins the amateur_voice group at 0.4. Then at 0 rs41 (priority 1),
         // then tv (dvbt, outside its range), aviation (acars, adsb, hfdl, vdl2), maritime (ais, dsc),
         // satellite (apt, lrpt, their centres off the 1 Hz asked), two_way (tetra), cellular_rail (gsmr, lte),
-        // pagers (flex, pocsag), iot (ble, ism, lorawan, thread, wifi, wisun, zigbee, zwave),
+        // pagers (flex, pocsag), iot (ble, ism, lorawan, meters, thread, wifi, wisun, zigbee, zwave),
         // weather_science (dfm, m20), amateur_digital, then the sstv rows (amateur_voice, their fixed centres not matching),
         // then remote_id_decode (general, a packet rider whose band does not fit the 1 Hz asked).
         assert_eq!(
@@ -784,6 +790,7 @@ mod tests {
                 "ble_decode",
                 "ism_decode",
                 "lorawan_decode",
+                "meters_decode",
                 "thread_decode",
                 "wifi_decode",
                 "wisun_decode",

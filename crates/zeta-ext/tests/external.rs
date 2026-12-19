@@ -3149,6 +3149,55 @@ fn the_ism_row_carries_a_weather_sensors_readings() {
     assert_eq!(ev["battery_ok"], 0, "{ev}");
 }
 
+/// The shipped `meters_decode` row reads each message type rtlamr writes: the meter's id,
+/// the message type, the ERT type and the consumption, wherever that type's `Message`
+/// keeps them. The lines are rtlamr's JSON form with made-up meters.
+#[test]
+fn the_meters_row_reads_every_message_type() {
+    let row: Value =
+        serde_json::from_str(include_str!("../../../modes/meters_decode.json")).unwrap();
+    let map = field_map(row["decoder"]["output"]["fields"].clone());
+    let cases = [
+        (
+            json!({"Type": "SCM", "Message": {"ID": 12345678, "Type": 7, "TamperPhy": 0,
+                   "TamperEnc": 0, "Consumption": 123456, "ChecksumVal": 1}}),
+            (12345678, 7, 123456),
+        ),
+        (
+            json!({"Type": "SCM+", "Message": {"FrameSync": 5795, "ProtocolID": 30,
+                   "EndpointType": 156, "EndpointID": 23456789, "Consumption": 2345,
+                   "Tamper": 0, "PacketCRC": 1}}),
+            (23456789, 156, 2345),
+        ),
+        (
+            json!({"Type": "IDM", "Message": {"ERTType": 7, "ERTSerialNumber": 12345678,
+                   "LastConsumptionCount": 123457}}),
+            (12345678, 7, 123457),
+        ),
+        (
+            json!({"Type": "NetIDM", "Message": {"ERTType": 8, "ERTSerialNumber": 34567890,
+                   "LastConsumption": 4567, "LastConsumptionNet": 4000}}),
+            (34567890, 8, 4567),
+        ),
+        (
+            json!({"Type": "R900", "Message": {"ID": 1234567890u32, "Consumption": 5678,
+                   "Leak": 0}}),
+            (1234567890, -1, 5678),
+        ),
+    ];
+    for (line, (meter, ert_type, consumption)) in cases {
+        let ev = zeta_ext::apply_fields(&map, &line);
+        assert_eq!(ev["type"], line["Type"], "{ev}");
+        assert_eq!(ev["meter"], meter, "{ev}");
+        assert_eq!(ev["consumption"], consumption, "{ev}");
+        match ert_type {
+            // R900 names no ERT type.
+            -1 => assert!(ev["ert_type"].is_null(), "{ev}"),
+            t => assert_eq!(ev["ert_type"], t, "{ev}"),
+        }
+    }
+}
+
 #[test]
 fn a_joined_part_takes_the_first_pointer_that_resolves() {
     // An entry of `join` is one pointer or a list of them, the first that resolves to a

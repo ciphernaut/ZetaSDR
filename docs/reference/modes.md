@@ -351,6 +351,24 @@ Meteomodem M20 radiosonde. Bandwidth: 12.5 kHz.
 
 Meteomodem M20 radiosondes anywhere in 400.05-406 MHz; start the job on the measured centre. One job decodes one sonde. `m20mod` 1.8.1 (sonde-decoders) takes `--json` only. It has no `--ecc` or `--crc`: an unknown option is read as the input file (error: open).
 
+### meters_decode
+
+Utility meters (ERT). Bandwidth: 2.359296 MHz.
+
+| Handler | Runs as | Program it needs | How to get it |
+|---|---|---|---|
+| `rtlamr` | an external program | `rtlamr` | <https://github.com/bemasher/rtlamr> |
+
+ERT utility meters in 902-928 MHz, decoded by rtlamr, a North American system: expect none outside region 2. The program reads only from an rtl_tcp server. So the row serves its band through the node's rtl_tcp bridge on a loopback port (`$iq_port`).
+
+The program times its symbols from the rate it asks for: 32768 samples a second for each sample of a chip. The row passes `-symbollength=72`, so it asks for 2,359,296 Hz, the row's `input.rate_hz`. The bridge always delivers that rate and ignores rtlamr's own tuning. The job's context shows the rate asked for, the band leased and the rate delivered (`external.rtl_tcp`).
+
+Start a job on 912.6 MHz, the row's 2,359,296 Hz wide. A band down to 100 kHz is resampled to the same rate. A meter hops across the span, so a narrow band hears fewer messages.
+
+Each event is one message of one meter. The subject is the meter's id, whatever message type carried it. An SCM and an IDM of one meter are one row in the Subjects tab. The types do not share one id space, so under `all` two meters with the same number would share a row. `type` names the message, `ert_type` the commodity, and `consumption` the reading in the meter's own units. The option `msgtype` picks the messages: `scm` (rtlamr's default), `scm+`, `idm`, `netidm`, `r900`, `r900bcd`, or `all` for scm, scm+, idm and r900.
+
+A meter's id and reading belong to a household: the events carry `access: restricted`. Identify tries the row only when named. A meter's messages come seldom, each on one hop of the span, so a trial rarely ends.
+
 ### morse_decode
 
 Morse code (CW). Bandwidth: 6 kHz. The mode row has no decoder of its own: a handler file's handler runs it.

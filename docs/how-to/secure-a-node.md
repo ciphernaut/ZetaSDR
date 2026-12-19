@@ -129,7 +129,7 @@ operator's own program: the node starts it as a separate process and never links
 
 A row whose program reads its IQ through the rtl_tcp bridge (`$iq_port`) is served its band's
 `cu8` IQ on a loopback TCP port. The first local client to connect holds it, and the listener
-closes with the run.
+closes with the run. `meters_decode` is the shipped row that uses it.
 
 > [!WARNING]
 > Any account on the node's host can read the band from that port. With one account, the node's

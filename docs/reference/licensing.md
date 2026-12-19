@@ -50,6 +50,7 @@ These decoders are GPL programs:
 - `dumphfdl`, `dumpvdl2` and `multimon-ng`;
 - Dire Wolf (`direwolf`), AIS-catcher and acarsdec (the f00b4r0 fork);
 - rtl_433 (the ISM remotes and sensors row's own decoder);
+- rtlamr (the utility meters row's own decoder), under the AGPL;
 - the operator-built `zeta-mbe` (linking mbelib-neo) and `dvbt-rx` (wrapping SDRangel's DVB
   receiver);
 - [SatDump](https://github.com/SatDump/SatDump), the satellite data suite the `lrpt_decode` and
@@ -67,7 +68,9 @@ acarsdec's is read from its licence file and README. Its source headers name the
 General Public License version 2. The handler files
 ([`handlers/README.md`](../../handlers/README.md)) ship; the programs never do.
 
-rtl_433 is GPL-2.0-or-later, and it is the `ism_decode` mode row's own decoder. SatDump is
+rtl_433 is GPL-2.0-or-later, and it is the `ism_decode` mode row's own decoder. rtlamr is
+AGPL-3.0-or-later, and it is the `meters_decode` mode row's own decoder. The node runs it
+unmodified, as a separate process, and offers it to no one over a network. SatDump is
 GPL-3.0-or-later, and the `lrpt_decode` and `apt_decode` mode rows run it. Each licence is read
 from the project's licence file and the headers of its sources. The mode rows ship; the programs
 never do.
@@ -116,6 +119,7 @@ have installed them, and never ships:
 | [Dire Wolf](https://github.com/wb2osz/direwolf) | APRS, through the shipped `handlers/direwolf.json` beside the row's own decoder |
 | multimon-ng | POCSAG pagers, through the shipped `handlers/multimon.json` beside the row's own decoder; FLEX pagers, as the `flex_decode` row's own decoder |
 | [rtl_433](https://github.com/merbanan/rtl_433) | ISM remote controls and sensors, as the `ism_decode` mode row's own decoder |
+| [rtlamr](https://github.com/bemasher/rtlamr) | Utility meters, as the `meters_decode` mode row's own decoder, through the node's rtl_tcp bridge |
 | [AIS-catcher](https://github.com/jvde-github/AIS-catcher) | AIS, through the shipped `handlers/ais_catcher.json` beside the row's own decoder |
 | [acarsdec](https://github.com/f00b4r0/acarsdec), the f00b4r0 fork | ACARS, through the shipped `handlers/acarsdec.json` beside the row's own decoder |
 | Codec 2's `c2dec` | M17 speech |
@@ -145,8 +149,8 @@ RDS. It also decodes POCSAG and FLEX pagers, and M17, P25 phase 1 and DMR digita
 > your responsibility, and nothing here is legal advice.
 
 - The pager mode rows (`pocsag_decode`, `flex_decode`), the P25 and DMR mode rows, and the
-  `dsc_decode` and `ism_decode` mode rows are marked `access: restricted`. A later access control
-  can gate their events on the mark. Nothing gates on it yet.
+  `dsc_decode`, `ism_decode` and `meters_decode` mode rows are marked `access: restricted`. A
+  later access control can gate their events on the mark. Nothing gates on it yet.
 - For an unknown third-party signal, the agent's playbook ends at a report. The agent measures
   and classifies the signal, captures a few bursts, and names who the licence register says
   transmits there. It does not set out to recover the content.

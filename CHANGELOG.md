@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- A new mode row `meters_decode` decodes ERT utility meters in 902-928 MHz by running rtlamr
+  (AGPL-3.0-or-later, installed by the operator with Go) through the node's rtl_tcp bridge, its
+  first user. rtlamr asks for 2,359,296 Hz (`-symbollength=72`), the row's `input.rate_hz`, so
+  the rate it is served is the rate it times its symbols from. One event is one message of one
+  meter; the subject is the meter's id across the message types, and the option `msgtype`
+  picks them (`scm` by default, or `scm+`, `idm`, `netidm`, `r900`, `r900bcd`, `all`). The
+  events carry `access: "restricted"`, and identify tries the row only when named.
+  `docs/how-to/decode-utility-meters.md` gives the rates, the message types and the check
+  against the row's own test recording, one made-up meter's SCM.
 - A `replace` of a watch that keeps a decoder on another radio no longer hangs. A watch that
   ends stops such a decoder without waiting on that radio's gate, and the radio is idled a
   moment later. A `set_start` with `replace` across two radios could hang on its own before.
@@ -92,8 +101,7 @@
   The row's input carries an AGC holding the level at -6 dBFS (attack 200 ms, release 2 s), and
   its events carry `access: "restricted"`. `docs/how-to/decode-ism-sensors.md` gives the
   centres, the check against the row's own synthesised press, the input-gain comparison and
-  the licence terms. Its sister row `meters_decode` (rtlamr) is deferred: rtlamr is not on the
-  build host, so the row is not written until its bridge check is run and recorded.
+  the licence terms.
 - `ism_decode` passes a weather sensor's readings through: `temperature_c`, `humidity` and
   `battery_ok`, with a column each in the Subjects tab. It also decodes a short tap of a 25-bit
   remote, as `Remote-25bit`: rtl_433's Kerui decoder wants nine repeats of the code and knows six

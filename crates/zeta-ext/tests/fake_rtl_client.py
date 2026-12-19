@@ -22,7 +22,9 @@ IQ was read, and the program then waits for its IQ to close before it exits) or
 on stdout, and exits with `--exit`'s status (default 0), holding its command
 socket open for `--hold-after-answer` seconds first; `--half-close-before-answer`
 closes its write side before it opens that output, and `--answer-delay MS` waits
-that long before opening it. Each command is sent
+that long before opening it. `--lines-file PATH`, after that line on stdout, writes
+PATH's lines to stdout (a program's decoded output, as a mode row's test gives it) and
+reads its IQ to the bridge's close, as a decoder does. Each command is sent
 `--pace-ms N` milliseconds after the last (default 0), and the socket is made
 with `--recv-buffer N` bytes before connecting when given (a small window, so
 the bridge's writes press back sooner).
@@ -156,6 +158,14 @@ def main() -> int:
                 }
             )
         )
+        if "--lines-file" in args:
+            # A decoder's output: its recorded lines, then its IQ read on to the end.
+            with open(opt(args, "--lines-file")) as f:
+                for line in f.read().splitlines():
+                    print(line, flush=True)
+            while s.recv(65536):
+                pass
+            return int(opt(args, "--exit", "0"))
         if "--hold-open" in args:
             # A program that stopped reading and does not exit: its socket closed.
             s.close()

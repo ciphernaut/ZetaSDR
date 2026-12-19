@@ -3765,6 +3765,7 @@ fn modes_list_prints_the_embedded_rows() {
     let mut cmd = zeta(dir.path(), &["--modes-dir", &modes_dir, "modes", "list"]);
     cmd.env("ZETA_HANDLER_DUMP1090", fake_dump1090());
     cmd.env("ZETA_HANDLER_RTL_433", fake_lines());
+    cmd.env("ZETA_HANDLER_RTLAMR", fake_lines());
     for var in SONDE_HANDLERS
         .iter()
         .chain(&AIRCRAFT_LINK_HANDLERS)
@@ -3804,6 +3805,7 @@ fn modes_list_prints_the_embedded_rows() {
             "lte_decode",
             "m17_decode",
             "m20_decode",
+            "meters_decode",
             "morse_decode",
             "p25_decode",
             "pocsag_decode",

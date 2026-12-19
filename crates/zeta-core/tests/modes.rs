@@ -22,7 +22,7 @@ fn stages() -> StageRegistry {
     r
 }
 
-const EMBEDDED: [&str; 41] = [
+const EMBEDDED: [&str; 42] = [
     "acars_decode",
     "adsb_decode",
     "ais_decode",
@@ -45,6 +45,7 @@ const EMBEDDED: [&str; 41] = [
     "lte_decode",
     "m17_decode",
     "m20_decode",
+    "meters_decode",
     "morse_decode",
     "p25_decode",
     "pocsag_decode",
@@ -973,7 +974,7 @@ fn rows_with_several_ranges_are_tried_in_each_and_not_between() {
 }
 
 #[test]
-fn the_restricted_rows_are_the_pagers_digital_voice_dsc_and_ism_remotes() {
+fn the_restricted_rows_are_the_pagers_digital_voice_dsc_ism_remotes_and_meters() {
     let reg = ModeRegistry::load(&stages(), None);
     let restricted: Vec<&str> = reg
         .all()
@@ -988,6 +989,7 @@ fn the_restricted_rows_are_the_pagers_digital_voice_dsc_and_ism_remotes() {
             "dsc_decode",
             "flex_decode",
             "ism_decode",
+            "meters_decode",
             "p25_decode",
             "pocsag_decode"
         ]
@@ -1092,8 +1094,10 @@ async fn modes_list_and_show_carry_content() {
             true => serde_json::json!("network_traffic"),
             // DVB-T's row and the two weather-picture rows say they carry broadcast content.
             false if broadcast => serde_json::json!("broadcast"),
-            // ISM remotes name their traffic: rtl_433's rows are one device's.
-            false if m["id"] == "ism_decode" => serde_json::json!("network_traffic"),
+            // ISM remotes and meters name their traffic: each event is one device's.
+            false if matches!(m["id"].as_str(), Some("ism_decode" | "meters_decode")) => {
+                serde_json::json!("network_traffic")
+            }
             false => serde_json::Value::Null,
         };
         assert_eq!(m["content"], want, "{}", m["id"]);
@@ -6607,6 +6611,158 @@ async fn ism_decode_keys_two_channels_of_one_remote_as_one_subject() {
         vec!["Proove-Security 42".to_string()],
         "{devices:?}"
     );
+}
+
+/// Plan 56, task 26 (a): the shipped `meters_decode` row through the rtl_tcp bridge, rtlamr
+/// replaced by zeta-ext's `fake_rtl_client`, which connects to the job's IQ port, reads
+/// some IQ and writes rtlamr's lines (an SCM and an IDM of one made-up meter, an SCM of
+/// another). The row's subject key is the meter's id, whatever the message type, so the
+/// three events are two subjects; the job's context carries the bridge's rates, the
+/// delivered one the row's.
+#[tokio::test]
+async fn meters_decode_keys_a_meter_by_its_id_across_message_types() {
+    use std::time::Duration;
+    use zeta_core::ops::OpResult;
+    use zeta_core::port::Port;
+    use zeta_core::stream::Payload;
+    use zeta_core::types::{SourceId, StreamKind};
+    use zeta_source_file::{FileOpts, FileSource, fixtures};
+
+    let dir = tempfile::tempdir().unwrap();
+    let lines = dir.path().join("lines.json");
+    std::fs::write(
+        &lines,
+        "{\"Type\":\"SCM\",\"Message\":{\"ID\":12345678,\"Type\":7,\"Consumption\":123456}}\n\
+         {\"Type\":\"IDM\",\"Message\":{\"ERTType\":7,\"ERTSerialNumber\":12345678,\"LastConsumptionCount\":123457}}\n\
+         {\"Type\":\"SCM\",\"Message\":{\"ID\":23456789,\"Type\":12,\"Consumption\":42}}\n",
+    )
+    .unwrap();
+    let mut row: serde_json::Value =
+        serde_json::from_str(include_str!("../../../modes/meters_decode.json")).unwrap();
+    let rate = row["decoder"]["input"]["rate_hz"].as_u64().unwrap();
+    row["decoder"]["programs"] = serde_json::json!([Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../zeta-ext/tests/fake_rtl_client")
+        .display()
+        .to_string()]);
+    row["decoder"]["args"] = serde_json::json!([
+        "--port",
+        "$iq_port",
+        "--read",
+        "4096",
+        "--lines-file",
+        lines.display().to_string()
+    ]);
+    let modes = dir.path().join("modes");
+    std::fs::create_dir_all(&modes).unwrap();
+    std::fs::write(modes.join("meters_decode.json"), row.to_string()).unwrap();
+
+    // The tone fixture relabelled at the row's centre and at 250 kHz, a band over the
+    // row's least (`write_tone` keeps an existing meta).
+    std::fs::write(
+        dir.path().join("tone.sigmf-meta"),
+        r#"{"global":{"core:datatype":"cf32_le","core:sample_rate":250000,"core:version":"1.0.0"},
+"captures":[{"core:sample_start":0,"core:frequency":912600000}],"annotations":[]}"#,
+    )
+    .unwrap();
+    let meta = fixtures::write_tone(dir.path());
+    let src = std::sync::Arc::new(
+        FileSource::open(
+            SourceId("file0".into()),
+            &meta,
+            FileOpts {
+                realtime: true,
+                block_samples: 4800,
+                repeat: true,
+                tune_range: None,
+            },
+        )
+        .unwrap(),
+    );
+    let port: std::sync::Arc<dyn Port> = src.clone();
+    let handle = zeta_ext::ModesHandle::default();
+    let mut stages = StageRegistry::new();
+    zeta_dsp::register_all(&mut stages);
+    stages.register(std::sync::Arc::new(
+        zeta_ext::ExternalDecodeStage::deferred(handle.clone()),
+    ));
+    let mut cfg = cfg(dir.path(), &modes);
+    cfg.state_dir = dir.path().join("state");
+    let node = Node::open_with_handle(cfg, stages, vec![port], handle)
+        .await
+        .unwrap();
+    src.start();
+
+    let op: Op = serde_json::from_value(serde_json::json!({
+        "op": "job_start", "kind": "meters_decode", "source": "file0",
+        "center_hz": 912_600_000, "bandwidth_hz": 250_000,
+        "deviation_hz": null, "sideband": null, "elastic": false, "replace": [],
+        "options": {},
+    }))
+    .expect("a job_start op");
+    let job = match node.apply(op).await {
+        Ok(OpResult::Job(job)) => job,
+        other => panic!("expected a job, got {other:?}"),
+    };
+
+    // The three events, each keyed by its meter.
+    let mut rx = None;
+    let mut meters = Vec::new();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    while meters.len() < 3 {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "no third event from job {job:?}; got {meters:?}"
+        );
+        if rx.is_none()
+            && let Some(s) =
+                node.bus().list().into_iter().find(|s| {
+                    s.kind == StreamKind::Event && s.provenance.job.as_ref() == Some(&job)
+                })
+        {
+            rx = node.bus().subscribe(&s.id);
+        }
+        if let Some(rx) = &mut rx {
+            while let Ok(f) = rx.try_recv() {
+                // The fake's own report lines carry no meter.
+                if let Payload::Event(v) = f.payload
+                    && let Some(m) = v["meter"].as_u64()
+                {
+                    assert_eq!(v["access"], "restricted", "{v}");
+                    meters.push((m, v["type"].as_str().unwrap_or_default().to_string()));
+                }
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(
+        meters,
+        [
+            (12_345_678, "SCM".to_string()),
+            (12_345_678, "IDM".to_string()),
+            (23_456_789, "SCM".to_string())
+        ]
+    );
+    let mut subjects: Vec<u64> = meters.iter().map(|(m, _)| *m).collect();
+    subjects.dedup();
+    assert_eq!(subjects, [12_345_678, 23_456_789]);
+
+    // The bridge's rates: the band leased, and the row's rate delivered.
+    let rates = |node: &Node| {
+        node.job_list()
+            .into_iter()
+            .find(|r| r.id == job)
+            .map(|r| r.context["external"]["rtl_tcp"].clone())
+            .unwrap_or_default()
+    };
+    common::until(
+        "the job notes the bridge's rates",
+        Duration::from_secs(10),
+        || !rates(&node).is_null(),
+    )
+    .await;
+    let rates = rates(&node);
+    assert_eq!(rates["leased_hz"], 250_000, "{rates}");
+    assert_eq!(rates["delivered_hz"], rate, "{rates}");
 }
 
 /// Plan 56, task 29: the two SatDump rows — what their programs are given, how their
