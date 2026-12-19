@@ -6,6 +6,9 @@
   ends stops such a decoder without waiting on that radio's gate, and the radio is idled a
   moment later. A `set_start` with `replace` across two radios could hang on its own before.
   A `job_stop` is unchanged: the job's own radio is idle when it answers.
+- A `replace` that names a `choose` with `start`, while it settles a proved trial, no longer
+  hangs: the choose stops its trial and starts no job. A cancel that comes while the verdict's
+  job is already waiting on the radio's gate can still hang (in `TODO.md`).
 - The page's Subjects tab scrolls when its jobs no longer fit: a job's section keeps its
   height. Jobs that have heard nothing share one line, `listening, nothing yet: 24 ISM, 6
   Zigbee`, which opens to the list.

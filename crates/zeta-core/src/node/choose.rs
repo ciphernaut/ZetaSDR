@@ -1250,11 +1250,13 @@ async fn choose_loop(
         Some(job) => {
             // Under the gate: no request is between its decision and its tune. A `replace`
             // of this choose may hold the gate and wait for the choose to end: cancelled, it
-            // settles nothing. A trial not settled is stopped without the gate, its port
-            // idled from a task ([`Inner::stop_idle_later`]).
+            // settles nothing, even with the gate free (the cancel is polled first). A trial
+            // not settled is stopped without the gate, its port idled from a task
+            // ([`Inner::stop_idle_later`]).
             let gate = tokio::select! {
-                g = inner.leases.gate_guard(&r.source) => Some(g),
+                biased;
                 _ = r.cancel.cancelled() => None,
+                g = inner.leases.gate_guard(&r.source) => Some(g),
             };
             let settled = gate
                 .as_ref()

@@ -7,7 +7,7 @@
 mod common;
 
 use std::path::Path;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -1336,23 +1336,21 @@ async fn a_step_three_child_is_stopped_unless_started() {
 
 /// A `replace` naming a `choose` holds its source's gate while the choose has proved a
 /// step-3 trial it would keep and waits on that gate to settle it: the choose's stop
-/// answers, the trial is stopped, and no verdict's job is started.
+/// answers, the trial is stopped, and no verdict's job is started. The choose classifies
+/// the call the ring heard (its `span`) while the radio withholds it, so its live trial
+/// can prove only once the test holds the gate and lets the call through again.
 #[cfg(feature = "test-fixtures")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_gated_stop_of_a_choose_settling_its_kept_trial_answers() {
     let dir = tempfile::tempdir().unwrap();
-    let node = node_over(dir.path(), &dmr_iq(), DMR_HZ, 10.0).await;
-    live_only(&node, LeaseSetting::Share).await;
-    let fm = start_fm(&node).await;
-    let id = start(
-        &node,
-        choose_op(
-            DMR_HZ,
-            20_000,
-            serde_json::json!({"up_to": 3, "start": true}),
-        ),
-    )
-    .await;
+    // The holder's capture is centred on the call: the DMR channel is inside it.
+    let (node, radio, holder) =
+        node_growing_at(dir.path(), LeaseSetting::Share, false, CALL_HZ).await;
+    let latest = latest_once_held(&node, 3.0).await;
+    radio.withhold(true);
+    let span = serde_json::json!({"start_ns": latest - 2 * SECOND_NS, "end_ns": latest});
+    let ask = serde_json::json!({"up_to": 3, "start": true, "span": span});
+    let id = start(&node, choose_op(CALL_HZ, 20_000, ask)).await;
     let trial = || {
         node.job_list()
             .into_iter()
@@ -1363,8 +1361,9 @@ async fn a_gated_stop_of_a_choose_settling_its_kept_trial_answers() {
     })
     .await;
     let trial = trial().unwrap().id;
-    // Held before the trial proves: the choose then waits on it to settle the trial.
+    // Held before the call comes back: the proof comes after, and the settle waits on it.
     let gate = node.debug_gate(&rx()).await;
+    radio.withhold(false);
     until("the trial proves", ENDS_WITHIN, || {
         let ctx = node.job_context(&id).unwrap_or_default();
         live_trials(&ctx["choose"])
@@ -1372,11 +1371,7 @@ async fn a_gated_stop_of_a_choose_settling_its_kept_trial_answers() {
             .any(|t| t["outcome"] == "proved")
     })
     .await;
-    assert_eq!(
-        state(&node, &id),
-        Some(JobState::Running),
-        "the choose settled before the gate was held"
-    );
+    assert_eq!(state(&node, &id), Some(JobState::Running));
     tokio::time::timeout(Duration::from_secs(10), node.debug_stop_gated(&id))
         .await
         .expect("the gated stop answers")
@@ -1394,7 +1389,7 @@ async fn a_gated_stop_of_a_choose_settling_its_kept_trial_answers() {
         ctx.as_ref().is_none_or(|c| c["started"].is_null()),
         "{ctx:#?}"
     );
-    assert_eq!(state(&node, &fm), Some(JobState::Running));
+    assert_eq!(state(&node, &holder), Some(JobState::Running));
 }
 
 /// The frequency the [`Growing`] radio hears the DMR call on.
@@ -1406,12 +1401,14 @@ const HOLDER_HZ: u64 = CALL_HZ + 19_500;
 /// A radio hearing one DMR call at [`CALL_HZ`]. It tunes to the centre asked, 48 kHz
 /// wide for a band up to 48 kHz and 96 kHz above that (its widest), and delivers the
 /// call where it falls in the capture, synthesised for the capture's rate and offset,
-/// in real time in 100 ms blocks. It counts its tunes.
+/// in real time in 100 ms blocks. It counts its tunes. While `withheld` is set it sends
+/// faint noise in place of the call, which goes on where it left off once cleared.
 struct Growing {
     id: SourceId,
     caps: Capabilities,
     cur: Mutex<Option<Tuning>>,
     tunes: AtomicUsize,
+    withheld: AtomicBool,
     tx: broadcast::Sender<IqBlock>,
 }
 
@@ -1435,6 +1432,7 @@ impl Growing {
             },
             cur: Mutex::new(None),
             tunes: AtomicUsize::new(0),
+            withheld: AtomicBool::new(false),
             tx: broadcast::channel(64).0,
         })
     }
@@ -1443,12 +1441,24 @@ impl Growing {
         self.tunes.load(Ordering::SeqCst)
     }
 
+    /// Send faint noise in place of the call while `on`.
+    #[cfg(feature = "test-fixtures")]
+    fn withhold(&self, on: bool) {
+        self.withheld.store(on, Ordering::SeqCst);
+    }
+
     /// Play the call into the current capture until the radio is dropped.
     fn start(self: &Arc<Self>) {
         let me = Arc::downgrade(self);
         tokio::spawn(async move {
             let mut clip: Option<(Tuning, Vec<Complex<f32>>)> = None;
             let (mut at, mut t_ns) = (0usize, 0u64);
+            // A small LCG: the noise sent while the call is withheld.
+            let mut seed = 0x2545_f491_u32;
+            let mut noise = move || {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                (seed >> 8) as f32 / (1u32 << 24) as f32 * 2e-3 - 1e-3
+            };
             let mut tick = tokio::time::interval(Duration::from_millis(100));
             loop {
                 tick.tick().await;
@@ -1463,8 +1473,13 @@ impl Growing {
                 }
                 let (_, iq) = clip.as_ref().unwrap();
                 let n = (cur.bandwidth_hz.0 / 10) as usize;
-                let block: Vec<Complex<f32>> = (0..n).map(|i| iq[(at + i) % iq.len()]).collect();
-                at = (at + n) % iq.len();
+                let block: Vec<Complex<f32>> = if me.withheld.load(Ordering::SeqCst) {
+                    (0..n).map(|_| Complex::new(noise(), noise())).collect()
+                } else {
+                    let b = (0..n).map(|i| iq[(at + i) % iq.len()]).collect();
+                    at = (at + n) % iq.len();
+                    b
+                };
                 let _ = me.tx.send(IqBlock {
                     t0: Timestamp(t_ns),
                     sample_rate_hz: cur.bandwidth_hz,
@@ -1540,6 +1555,16 @@ async fn node_growing_held(
     lease: LeaseSetting,
     elastic: bool,
 ) -> (Node, Arc<Growing>, JobId) {
+    node_growing_at(dir, lease, elastic, HOLDER_HZ).await
+}
+
+/// [`node_growing_held`], the holder at `holder_hz`.
+async fn node_growing_at(
+    dir: &Path,
+    lease: LeaseSetting,
+    elastic: bool,
+    holder_hz: u64,
+) -> (Node, Arc<Growing>, JobId) {
     let radio = Growing::new();
     let port: Arc<dyn Port> = radio.clone();
     let mut reg = StageRegistry::new();
@@ -1555,7 +1580,7 @@ async fn node_growing_held(
     let kind = if elastic { "spectrum" } else { "fm_demod" };
     let op = serde_json::from_value(serde_json::json!({
         "op": "job_start", "kind": kind, "source": "rx",
-        "center_hz": HOLDER_HZ, "bandwidth_hz": 12_500,
+        "center_hz": holder_hz, "bandwidth_hz": 12_500,
         "deviation_hz": null, "sideband": null, "elastic": elastic, "replace": [],
     }))
     .unwrap();
