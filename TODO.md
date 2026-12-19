@@ -996,6 +996,8 @@ What is on air in 2026, to order the rows:
 
 ## Feature: GEO DVB-S2 reception and measurement
 
+**In build (2026-12-20):** plan 57, `docs/superpowers/plans/2026-12-20-dvbs-broadcast.md`, builds a first-generation `dvbs_decode` broadcast row on generated captures. Its Phase C lists what waits on the operator: the row's own decoder, symbol rates above about 5.7 Msym/s, the L-band front end, `dvbs2_measure`, and `dvbs_ip_decode` against the scope line below.
+
 From the operator, 2026-11-15. Motivated by "Don't Look Up: There Are Sensitive Internal Links in the Clear on GEO Satellites" (Zhang, Dai, Ryan, Levin, Heninger, Schulman; ACM CCS '25, https://doi.org/10.1145/3719027.3765198), a passive scan of 39 GEO satellites / 411 transponders with ~US$600 of consumer kit that found about half of GEO IP links carry cleartext third-party traffic (cellular backhaul with call audio, SMS, IMSIs and keys; banking; grid; military tracking). The lesson is that operators should encrypt; the receive-and-measure half of that is a clean capability for this node, on the same L-band front end as the GOES/Inmarsat work in the SatDump gist.
 
 Scope is the signal, not other people's payloads:
