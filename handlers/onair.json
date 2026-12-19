@@ -3,7 +3,7 @@
   "name": "OnAir",
   "programs": ["onair-rx"],
   "install": { "url": "https://github.com/ciphernaut/onair-rx" },
-  "version": { "args": ["--version"], "match": "^onair-rx (\\d+(?:\\.\\d+)*)", "min": "0.5.0" },
+  "version": { "args": ["--version"], "match": "^onair-rx (\\d+(?:\\.\\d+)*)", "min": "0.6.0" },
   "modes": {
     "adsb_decode": {
       "args": [
@@ -370,6 +370,40 @@
         }
       },
       "extra": { "services": "/services" }
+    },
+    "ism_decode": {
+      "args": [
+        "--mode", "sensors", "--rate", "$rate_hz", "--format", "cs16", "--freq", "$center_hz",
+        "--no-decoder", "68",
+        "--flex", "n=Remote-25bit,m=OOK_PWM,s=420,l=960,g=1100,r=9900,t=160,bits=25,repeats>=3,invert,unique,get=@0:{20}:id,get=@20:{4}:button"
+      ],
+      "input": {
+        "stream": "iq",
+        "format": "cs16",
+        "rate_hz": 250000,
+        "via": "stdin",
+        "gain": { "agc": { "target_dbfs": -6, "attack_ms": 200, "release_ms": 2000 } }
+      },
+      "output": {
+        "via": "stdout",
+        "parser": "json_lines",
+        "fields": {
+          "device": { "join": ["/model", ["/id", "/channel"]], "sep": " " },
+          "model": "/model",
+          "id": "/id",
+          "channel": "/channel",
+          "button": ["/button", "/cmd"],
+          "code": ["/code", "/tristate"],
+          "data": "/data",
+          "rows": "/rows",
+          "temperature_c": "/temperature_C",
+          "humidity": "/humidity",
+          "battery_ok": "/battery_ok",
+          "rssi": "/rssi",
+          "snr": "/snr",
+          "mic": "/mic"
+        }
+      }
     },
     "ble_decode": {
       "args": [

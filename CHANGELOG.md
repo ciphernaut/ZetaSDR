@@ -79,6 +79,9 @@
   remote, as `Remote-25bit`: rtl_433's Kerui decoder wants nine repeats of the code and knows six
   buttons, so the row turns it off and reads the same codes from three repeats. A Kerui sensor is
   a `Remote-25bit` too, its command the `button`.
+- `ism_decode` has a second handler, OnAir's Sub-GHz sensors mode, through `onair-rx` 0.6.0.
+  **Upgrade the wrapper first:** 0.6.0 is now the least version `handlers/onair.json` takes, so an
+  older `onair-rx` leaves every mode's OnAir handler `unavailable`.
 - Four handler files ship in `handlers/`, each a second decoder of a mode the node decodes
   itself: `direwolf.json` (Dire Wolf 1.7 or later, APRS), `multimon.json` (multimon-ng 1.5.0
   or later, POCSAG), `ais_catcher.json` (AIS-catcher 0.71 or later, AIS, built from its

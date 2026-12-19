@@ -705,6 +705,9 @@ fn a_short_tap_of_a_25_bit_remote_is_one_ism_event() {
         assert_eq!(lines[0]["model"], "Remote-25bit", "{lines:?}");
         assert_eq!(lines[0]["id"], 0x0a5c3, "{lines:?}");
         assert_eq!(lines[0]["button"], button, "{lines:?}");
+        // The measured frequency: the job's centre, which `-f` gives, and `-M level`.
+        let freq = lines[0]["freq"].as_f64().expect("a frequency");
+        assert!((freq - 433.92).abs() < 0.005, "{lines:?}");
     }
     // Two codes are no proof: nothing.
     let lines = ism_lines(&program, &remote_press(0x0a5c3, 5, 2));
@@ -1265,7 +1268,7 @@ fn modes_check_shows_the_version_a_handler_reported() {
         )
     };
     answer("0.2.0");
-    let why = "onair-rx 0.2.0 is older than 0.5.0 (https://github.com/ciphernaut/onair-rx)";
+    let why = "onair-rx 0.2.0 is older than 0.6.0 (https://github.com/ciphernaut/onair-rx)";
     let (out, err, code) = run(false);
     assert_eq!(
         out.trim(),
@@ -1282,12 +1285,12 @@ fn modes_check_shows_the_version_a_handler_reported() {
     assert_eq!(out.trim(), format!("dfm_decode@onair: fail: {why}"));
     assert_eq!(code, 1);
 
-    answer("0.5.0");
+    answer("0.6.0");
     let (out, err, code) = run(false);
     assert_eq!(out.trim(), "dfm_decode@onair: skipped: no test", "{err}");
     assert_eq!(code, 0);
     let found = format!(
-        "zeta: handlers: onair-rx: found {} (handler onair, version 0.5.0)",
+        "zeta: handlers: onair-rx: found {} (handler onair, version 0.6.0)",
         program.display()
     );
     assert!(err.lines().any(|l| l == found), "{err}");
@@ -1331,10 +1334,10 @@ fn the_version_probe_never_sees_the_nodes_secrets() {
         "{err}"
     );
     assert!(!err.contains("9.9.9") && !err.contains("8.8.8"), "{err}");
-    let (out, err) = run(Some("0.5.1"));
+    let (out, err) = run(Some("0.6.1"));
     assert_eq!(out.trim(), "dfm_decode@onair: skipped: no test", "{err}");
     let found = format!(
-        "zeta: handlers: onair-rx: found {} (handler onair, version 0.5.1)",
+        "zeta: handlers: onair-rx: found {} (handler onair, version 0.6.1)",
         program.display()
     );
     assert!(err.lines().any(|l| l == found), "{err}");

@@ -4,13 +4,13 @@ Verified: test captures only
 
 This page runs a mode's other handler, OnAir, beside a job of the same mode, and reads its frames in Wireshark.
 
-OnAir runs through `onair-rx` 0.5.0, which the operator installs. Only some modes give frames for
+OnAir runs through `onair-rx` 0.6.0, which the operator installs. Only some modes give frames for
 Wireshark.
 
 | OnAir serves | Modes |
 |---|---|
 | Events, and packets where its `outputs` say so | `adsb_decode`, `pocsag_decode`, `flex_decode`, `acars_decode`, `aprs_decode`, `ais_decode`, `vdl2_decode`, `hfdl_decode`, `rs41_decode`, `dfm_decode` and `m20_decode` |
-| Events only | `rds_decode`, `dmr_decode`, `p25_decode`, `m17_decode` and `dvbt_decode` |
+| Events only | `rds_decode`, `dmr_decode`, `p25_decode`, `m17_decode`, `dvbt_decode` and `ism_decode` |
 
 `video_decode` has no OnAir handler. No one input rate both locked a full FPV swing and kept real
 time on an empty channel.
@@ -19,13 +19,13 @@ time on an empty channel.
 
 - `modes_show <mode>`, or on the CLI `zeta modes show <mode>` or `zeta handlers list`.
 - `handlers` lists `onair` with its `state` and its `outputs`. Only ADS-B, APRS and AIS list `packet`.
-- `ready` needs `onair-rx` 0.5.0 on `PATH`, or named by `ZETA_HANDLER_ONAIR_RX`. 0.5.0 is the least version that `handlers/onair.json` names.
+- `ready` needs `onair-rx` 0.6.0 on `PATH`, or named by `ZETA_HANDLER_ONAIR_RX`. 0.6.0 is the least version that `handlers/onair.json` names.
 
 The node asks the wrapper its version at startup:
 
 | The wrapper | The handler's state |
 |---|---|
-| Older than 0.5.0 | `unavailable`, with `onair-rx <version> is older than 0.5.0` |
+| Older than 0.6.0 | `unavailable`, with `onair-rx <version> is older than 0.6.0` |
 | Its version cannot be read | `unavailable`, with `onair-rx: its version could not be read (<what happened>)` |
 
 So the policy passes over it, and no job by it ends at launch with `onair-rx: no mode <m>`. Install

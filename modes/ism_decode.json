@@ -107,7 +107,7 @@
     "bits": "8e8e88eeeeee88e8888e88ee80000000",
     "repeat": 4,
     "gap_ms": 40,
-    "expect": {"model": "Generic-Remote", "id": 21490, "device": "Generic-Remote 21490", "freq": {"near": 868.3, "within": 0.005}},
+    "expect": {"model": "Generic-Remote", "id": 21490, "device": "Generic-Remote 21490"},
     "within_ms": 10000,
     "bandwidth_hz": 48000,
     "center_hz": 868300000

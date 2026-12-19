@@ -1831,7 +1831,7 @@ fn the_embedded_onair_handler_serves_its_modes() {
     let both = [StreamKind::Event, StreamKind::Packet];
     let ts = [StreamKind::Event, StreamKind::Ts];
     // (mode id, the streams its OnAir entry gives, its input rate)
-    let modes: [(&str, &[StreamKind], u64); 26] = [
+    let modes: [(&str, &[StreamKind], u64); 27] = [
         ("pocsag_decode", &events, 1_000_000),
         ("flex_decode", &events, 1_000_000),
         ("acars_decode", &events, 1_000_000),
@@ -1848,6 +1848,8 @@ fn the_embedded_onair_handler_serves_its_modes() {
         ("m17_decode", &events, 250_000),
         // DVB-T also gives its transport stream (`--ts-port`, onair-rx 0.5.0).
         ("dvbt_decode", &ts, 10_000_000),
+        // OnAir's Sub-GHz sensors mode (onair-rx 0.6.0), beside the row's own rtl_433.
+        ("ism_decode", &events, 250_000),
         // The modes only OnAir decodes: events and each mode's packets.
         ("ble_decode", &both, 4_000_000),
         ("lorawan_decode", &both, 2_000_000),
@@ -1870,7 +1872,7 @@ fn the_embedded_onair_handler_serves_its_modes() {
         let h = reg.handler(id, "onair").unwrap();
         assert_eq!(h.outputs, outputs, "{id}");
         assert!(!h.in_process, "{id}");
-        // Only ever the program, missing or older than the file's 0.5.0 (or its version
+        // Only ever the program, missing or older than the file's 0.6.0 (or its version
         // unread), keeps it from ready.
         if h.state != ModeState::Ready {
             let reason = h.reason.as_deref().unwrap_or_default();
@@ -1917,8 +1919,34 @@ fn the_embedded_onair_handler_serves_its_modes() {
 /// embedded file's least version, or its version not read.
 fn onair_program_reason(reason: &str) -> bool {
     reason.starts_with("onair-rx: missing")
-        || reason.contains(" is older than 0.5.0 (")
+        || reason.contains(" is older than 0.6.0 (")
         || reason.contains(": its version could not be read (")
+}
+
+/// OnAir's entry for `ism_decode` decodes as the row's own rtl_433 does: the same added
+/// decoder, Kerui's left out, the same input gain, and the same fields but the measured
+/// frequency, which OnAir does not give.
+#[test]
+fn the_onair_ism_entry_matches_the_rows_own_decoder() {
+    let row: serde_json::Value =
+        serde_json::from_str(include_str!("../../../modes/ism_decode.json")).unwrap();
+    let file: serde_json::Value =
+        serde_json::from_str(include_str!("../../../handlers/onair.json")).unwrap();
+    let (own, onair) = (&row["decoder"], &file["modes"]["ism_decode"]);
+    let after = |block: &serde_json::Value, flag: &str| {
+        let args = block["args"].as_array().unwrap();
+        let i = args.iter().position(|a| a == flag).expect("the flag");
+        args[i + 1].as_str().unwrap().to_string()
+    };
+    assert_eq!(after(own, "-X"), after(onair, "--flex"));
+    assert_eq!(
+        after(own, "-R"),
+        format!("-{}", after(onair, "--no-decoder"))
+    );
+    assert_eq!(own["input"], onair["input"]);
+    let mut fields = own["output"]["fields"].clone();
+    fields.as_object_mut().unwrap().remove("freq");
+    assert_eq!(fields, onair["output"]["fields"]);
 }
 
 /// OnAir writes Z-Wave MPDUs as link type 148 (USER1), which the node names for Mode S:
@@ -2086,7 +2114,7 @@ fn the_embedded_onair_handler_serves_adsb() {
         Some(zeta_core::modes::VersionProbe {
             args: vec!["--version".into()],
             pattern: "^onair-rx (\\d+(?:\\.\\d+)*)".into(),
-            min: "0.5.0".into(),
+            min: "0.6.0".into(),
             exit: None,
         })
     );
@@ -2103,7 +2131,7 @@ fn the_embedded_onair_handler_serves_adsb() {
     assert_eq!(onair.outputs, both);
     let installed = zeta_core::modes::handlers::find_handler(&["onair-rx".into()]);
     match installed {
-        // Found, it is ready when it reports 0.5.0 or over.
+        // Found, it is ready when it reports 0.6.0 or over.
         Some(path) if onair.state == ModeState::Ready => {
             assert_eq!(onair.program.as_ref(), Some(&path));
             assert!(onair.version.is_some(), "{onair:?}");

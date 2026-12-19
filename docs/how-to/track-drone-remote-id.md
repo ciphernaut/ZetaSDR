@@ -14,7 +14,7 @@ ID give its position, its operator and its flight.
 
 ## Before you start
 
-- `onair-rx` 0.5.0 or later on the node's `PATH`. `zeta handlers list` shows OnAir `ready`.
+- `onair-rx` 0.6.0 or later on the node's `PATH`. `zeta handlers list` shows OnAir `ready`.
 - A source that can tune to 2.4 GHz.
 - A running `zeta serve` (`zeta serve --listen 127.0.0.1:7979`): give each command `--node` with
   `http://127.0.0.1:7979`, or set `ZETA_NODE`. Both need the same `ZETA_SECRET`.
@@ -107,7 +107,7 @@ by a `pcap` case.
 | The rider is refused `job <id> runs handler <h>, which gives no packets` | The parent runs a handler that gives events only | Start the parent with `needs: ["packet"]`, or attach to a parent that gives packets |
 | `job_attach` is refused as a duplicate | One rider of a mode row per parent | Use the running rider, or stop it first |
 | `job_start` of `remote_id_decode` is refused, naming `job_attach` | A row that rides packets cannot start on its own | Attach it to a parent |
-| The parent mode row is `unavailable` | `onair-rx` is missing, or older than 0.5.0 | Install it, then run `zeta modes reload` |
+| The parent mode row is `unavailable` | `onair-rx` is missing, or older than 0.6.0 | Install it, then run `zeta modes reload` |
 | The parent gives packets and the rider gives no event | No Remote ID is on the air, or the parent's packets lack it | Open [the parent's packet file](capture-packets-for-wireshark.md) in Wireshark, and look for the Wi-Fi vendor element, the NAN service descriptor or the BLE service data |
 
 ## Related

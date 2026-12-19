@@ -18,7 +18,7 @@ ACARS aircraft messages. Bandwidth: 10 kHz.
 |---|---|---|---|
 | `builtin` | stages inside the node | none | |
 | `acarsdec` | an external program | `acarsdec` 4.3 or later | <https://github.com/f00b4r0/acarsdec> |
-| `onair` (OnAir) | an external program | `onair-rx` 0.5.0 or later | <https://github.com/ciphernaut/onair-rx> |
+| `onair` (OnAir) | an external program | `onair-rx` 0.6.0 or later | <https://github.com/ciphernaut/onair-rx> |
 
 A downlink whose text is a position report carries lat, lon, sometimes alt_ft, and a position. A downlink has a digit block id and downlink true. The position labels are H1, 80, 16, 3L and QQ. The position is the aircraft's own report, typically a few minutes old by the time it is relayed. Uplinks are never parsed. An uplink lights the register's transmitter sites on the channel as `heard`, and `job_context.stations` counts uplinks under `*`.
 
@@ -29,7 +29,7 @@ ADS-B aircraft positions. Bandwidth: 2.4 MHz.
 | Handler | Runs as | Program it needs | How to get it |
 |---|---|---|---|
 | `dump1090` | an external program | `dump1090`, `dump1090-fa`, `dump1090-mutability` or `readsb` | `apt install dump1090-fa`, <https://github.com/flightaware/dump1090> |
-| `onair` (OnAir) | an external program | `onair-rx` 0.5.0 or later | <https://github.com/ciphernaut/onair-rx> |
+| `onair` (OnAir) | an external program | `onair-rx` 0.6.0 or later | <https://github.com/ciphernaut/onair-rx> |
 
 ### ais_decode
 
@@ -39,7 +39,7 @@ AIS vessel traffic. Bandwidth: 25 kHz.
 |---|---|---|---|
 | `builtin` | stages inside the node | none | |
 | `ais_catcher` (AIS-catcher) | an external program | `AIS-catcher` 0.71 or later | <https://github.com/jvde-github/AIS-catcher> |
-| `onair` (OnAir) | an external program | `onair-rx` 0.5.0 or later | <https://github.com/ciphernaut/onair-rx> |
+| `onair` (OnAir) | an external program | `onair-rx` 0.6.0 or later | <https://github.com/ciphernaut/onair-rx> |
 
 AIS on 161975000 Hz (channel A, 87B) and 162025000 Hz (channel B, 88B), with a 25000 Hz band and one job per channel. A moving class A ship reports every 2-10 s, one at anchor every 3 min, and class B every 30 s. Names arrive in separate static messages, so a vessel's row fills over a few minutes.
 
@@ -61,7 +61,7 @@ APRS packet radio. Bandwidth: 12.5 kHz.
 |---|---|---|---|
 | `builtin` | stages inside the node | none | |
 | `direwolf` | an external program | `direwolf` 1.7 or later | `apt install direwolf`, <https://github.com/wb2osz/direwolf> |
-| `onair` (OnAir) | an external program | `onair-rx` 0.5.0 or later | <https://github.com/ciphernaut/onair-rx> |
+| `onair` (OnAir) | an external program | `onair-rx` 0.6.0 or later | <https://github.com/ciphernaut/onair-rx> |
 
 APRS at 145 175 000 Hz in AU, 144 800 000 Hz in EU and 144 390 000 Hz in the US. Its band is 12 500 Hz, and one job hears every station on the channel. Identify tries it on 2 m only from half a channel below the lowest centre to half a channel above the highest. On 70 cm it tries the catalogue's 430.3375-434.6625 MHz; these ranges are its `band.range_hz`. Positions in the three common formats (uncompressed, compressed, Mic-E) land on the map. Objects and items are named, not placed.
 
@@ -101,7 +101,7 @@ Bluetooth LE advertising. Bandwidth: 2 MHz. The mode row has no decoder of its o
 
 | Handler | Runs as | Program it needs | How to get it |
 |---|---|---|---|
-| `onair` (OnAir) | an external program | `onair-rx` 0.5.0 or later | <https://github.com/ciphernaut/onair-rx> |
+| `onair` (OnAir) | an external program | `onair-rx` 0.6.0 or later | <https://github.com/ciphernaut/onair-rx> |
 
 Bluetooth Low Energy advertising (LE 1M PHY, GFSK), decoded by OnAir's receiver through the onair-rx handler. The row has no decoder of its own, so only a handler runs it. One job reads one advertising channel: start it on 2402, 2426 or 2480 MHz (channels 37, 38 and 39) with a band of 2 MHz. The handler takes 4 MHz of IQ (OnAir's own minimum, a decimation to 4 samples a bit), so the node resamples to it.
 
@@ -116,7 +116,7 @@ Graw DFM radiosonde. Bandwidth: 12.5 kHz.
 | Handler | Runs as | Program it needs | How to get it |
 |---|---|---|---|
 | `dfm09mod` | an external program | `dfm09mod` | `apt install sonde-decoders`, <https://github.com/rs1729/RS> |
-| `onair` (OnAir) | an external program | `onair-rx` 0.5.0 or later | <https://github.com/ciphernaut/onair-rx> |
+| `onair` (OnAir) | an external program | `onair-rx` 0.6.0 or later | <https://github.com/ciphernaut/onair-rx> |
 
 Graw DFM-06/09/17 radiosondes anywhere in 400.05-406 MHz; start the job on the measured centre. One job decodes one sonde. `dfm09mod` 1.8.1 (sonde-decoders) takes `--json` and `--ecc` (Hamming ECC on the frames, wanted). It has no `--crc`: an unknown option is read as the input file (error: open). It has no `--dist` or `--auto` either, so the id comes from the frames as decoded.
 
@@ -127,7 +127,7 @@ DMR digital voice. Bandwidth: 12.5 kHz.
 | Handler | Runs as | Program it needs | How to get it |
 |---|---|---|---|
 | `builtin` | stages inside the node | `zeta-mbe`, optional | `bash tools/install-vocoders.sh`, <https://github.com/ciphernaut/zeta-mbe> |
-| `onair` (OnAir) | an external program | `onair-rx` 0.5.0 or later | <https://github.com/ciphernaut/onair-rx> |
+| `onair` (OnAir) | an external program | `onair-rx` 0.6.0 or later | <https://github.com/ciphernaut/onair-rx> |
 
 DMR digital voice (4FSK, 4800 baud, AMBE+2) on any 12500 Hz channel: a repeater's two time slots or a handheld's bursts. Start it on the measured centre. Each call gives two events: one when its link control is in hand, and one at its end (`eot`). The first comes at the call's header, or within a superframe when the job joins mid-call. Both name the calling radio (`src`), the talkgroup or called radio (`dst`) and the call type. They also carry the colour code (`color_code`), the slot (`slot`, null for a handheld) and `origin`.
 
@@ -157,7 +157,7 @@ DVB-S IP (satellite). Bandwidth: 10 MHz. The mode row has no decoder of its own:
 
 | Handler | Runs as | Program it needs | How to get it |
 |---|---|---|---|
-| `onair` (OnAir) | an external program | `onair-rx` 0.5.0 or later | <https://github.com/ciphernaut/onair-rx> |
+| `onair` (OnAir) | an external program | `onair-rx` 0.6.0 or later | <https://github.com/ciphernaut/onair-rx> |
 
 IP carried over DVB-S and DVB-S2 satellite links, decoded by OnAir's receiver through the onair-rx handler. The row has no decoder of its own, so only a handler runs it. It is a status row, as DVB-T's is. One job locks to the carrier nearest the centre of its band and reports its state. That band is an intermediate frequency from a dish's LNB, which is the operator's. The IP datagrams the carrier holds are the packets.
 
@@ -178,7 +178,7 @@ DVB-T digital television (signalling). Bandwidth: 8 MHz.
 | Handler | Runs as | Program it needs | How to get it |
 |---|---|---|---|
 | `dvbt-rx` | an external program | `dvbt-rx` | <https://github.com/ciphernaut/dvbt-rx> |
-| `onair` (OnAir) | an external program | `onair-rx` 0.5.0 or later | <https://github.com/ciphernaut/onair-rx> |
+| `onair` (OnAir) | an external program | `onair-rx` 0.6.0 or later | <https://github.com/ciphernaut/onair-rx> |
 
 DVB-T terrestrial television, signalling only. The external `dvbt-rx` locks to one multiplex and reports what the multiplex signals about itself. `dvbt-rx` is a separate GPL program the operator builds from the install pointer: a small wrapper around the modemdvb receiver of SDRangel. It reports the channel width it locked at (8, 7, 6 and 5 MHz are tried in turn), 2K or 8K carriers and guard interval. It also reports the constellation, the code rate, the hierarchy and the cell id when the multiplex sends one. Many do not, and `cell_id` is then null.
 
@@ -197,7 +197,7 @@ FLEX pagers. Bandwidth: 25 kHz.
 | Handler | Runs as | Program it needs | How to get it |
 |---|---|---|---|
 | `multimon-ng` | an external program | `multimon-ng` | `apt install multimon-ng`, <https://github.com/EliasOenal/multimon-ng> |
-| `onair` (OnAir) | an external program | `onair-rx` 0.5.0 or later | <https://github.com/ciphernaut/onair-rx> |
+| `onair` (OnAir) | an external program | `onair-rx` 0.6.0 or later | <https://github.com/ciphernaut/onair-rx> |
 
 FLEX pagers at 1600, 3200 or 6400 bps (2- or 4-level FSK, ±4800 Hz), with a 25000 Hz band. They are at 929-932 MHz in the US and 151.8-153.4 MHz elsewhere, per the catalogue. Identify tries it only in the catalogue's two ranges, 151.837-153.363 MHz and 927.278-936.598 MHz (`band.range_hz`). Start it on the measured centre. One event per page, like POCSAG. It runs multimon-ng on the node's host.
 
@@ -217,7 +217,7 @@ GSM-R cells. Bandwidth: 2 MHz. The mode row has no decoder of its own: a handler
 
 | Handler | Runs as | Program it needs | How to get it |
 |---|---|---|---|
-| `onair` (OnAir) | an external program | `onair-rx` 0.5.0 or later | <https://github.com/ciphernaut/onair-rx> |
+| `onair` (OnAir) | an external program | `onair-rx` 0.6.0 or later | <https://github.com/ciphernaut/onair-rx> |
 
 GSM-R base stations (GSM for railways, 3GPP GSM), decoded by OnAir's receiver through the onair-rx handler. The row has no decoder of its own, so only a handler runs it. It reads what each cell broadcasts on its BCCH, not calls. A job takes 2 MHz of IQ, and the receiver reads 1 MHz at the least. It searches the IQ for 200 kHz carriers: the strongest 12, outside 4 percent of each edge.
 
@@ -234,7 +234,7 @@ HFDL aircraft data link (HF). Bandwidth: 6 kHz.
 | Handler | Runs as | Program it needs | How to get it |
 |---|---|---|---|
 | `dumphfdl` | an external program | `dumphfdl` | <https://github.com/szpajder/dumphfdl> |
-| `onair` (OnAir) | an external program | `onair-rx` 0.5.0 or later | <https://github.com/ciphernaut/onair-rx> |
+| `onair` (OnAir) | an external program | `onair-rx` 0.6.0 or later | <https://github.com/ciphernaut/onair-rx> |
 
 HFDL (PSK on a 1440 Hz subcarrier, 300-1800 bit/s) between airliners and ground stations at 2.8-22.1 MHz, decoded by dumphfdl. It typically runs on a KiwiSDR's 12 kHz band. Start the job with `center_hz` on the listed (dial) frequency: the signal sits 1.44 kHz above it, inside the 6 kHz band. Take the frequencies from a list (dumphfdl's system table, or the operator's own), not a raster; they change with the hour. Each ground station sends a squitter every 32 s. So a squitter (`pdu` absent, `gs_id` set) within a minute proves the channel even when no aircraft is heard.
 
@@ -249,6 +249,7 @@ ISM remotes and sensors. Bandwidth: 250 kHz.
 | Handler | Runs as | Program it needs | How to get it |
 |---|---|---|---|
 | `rtl_433` | an external program | `rtl_433` | `apt install rtl-433`, <https://github.com/merbanan/rtl_433> |
+| `onair` (OnAir) | an external program | `onair-rx` 0.6.0 or later | <https://github.com/ciphernaut/onair-rx> |
 
 ISM remotes and sensors on 315, 433.92, 868.3 and 915 MHz, decoded by rtl_433 (253 of its 290 protocols on by default). One job reads a whole band: start it on a centre with the row's 250 kHz. The decoder demodulates the envelope (OOK) or the discriminator (FSK) across its whole input band. A SAW fob's frequency drift inside the band changes nothing. With `-M level` each event carries its measured frequency, RSSI and SNR, so the drift is reported per press rather than fought.
 
@@ -268,7 +269,7 @@ LoRaWAN. Bandwidth: 2 MHz. The mode row has no decoder of its own: a handler fil
 
 | Handler | Runs as | Program it needs | How to get it |
 |---|---|---|---|
-| `onair` (OnAir) | an external program | `onair-rx` 0.5.0 or later | <https://github.com/ciphernaut/onair-rx> |
+| `onair` (OnAir) | an external program | `onair-rx` 0.6.0 or later | <https://github.com/ciphernaut/onair-rx> |
 
 LoRaWAN, decoded by OnAir's receiver through the onair-rx handler. The row has no decoder of its own, so only a handler runs it. One job reads every channel of one regional plan that lies inside its band. Start it with a band of 2 MHz on the plan's channels; the handler takes 2 MHz of IQ. The handler exits at start when no regional plan has a channel inside the band. The plan used is the one with the most channels inside.
 
@@ -314,7 +315,7 @@ LTE cells. Bandwidth: 20 MHz. The mode row has no decoder of its own: a handler 
 
 | Handler | Runs as | Program it needs | How to get it |
 |---|---|---|---|
-| `onair` (OnAir) | an external program | `onair-rx` 0.5.0 or later | <https://github.com/ciphernaut/onair-rx> |
+| `onair` (OnAir) | an external program | `onair-rx` 0.6.0 or later | <https://github.com/ciphernaut/onair-rx> |
 
 LTE base stations (E-UTRA downlink), decoded by OnAir's receiver through the onair-rx handler. The row has no decoder of its own, so only a handler runs it. It reads what each cell broadcasts, not traffic: the cell search, the MIB and the system information. Nothing is decrypted.
 
@@ -335,7 +336,7 @@ M17 digital voice. Bandwidth: 12.5 kHz.
 | Handler | Runs as | Program it needs | How to get it |
 |---|---|---|---|
 | `builtin` | stages inside the node | `c2dec`, optional | `apt install codec2`, <https://github.com/drowe67/codec2> |
-| `onair` (OnAir) | an external program | `onair-rx` 0.5.0 or later | <https://github.com/ciphernaut/onair-rx> |
+| `onair` (OnAir) | an external program | `onair-rx` 0.6.0 or later | <https://github.com/ciphernaut/onair-rx> |
 
 M17 (4FSK, 4800 baud, Codec 2) on any 2 m or 70 cm simplex or repeater channel, with a 12500 Hz band. Start it on the measured centre. Its audio is ordinary job audio: listen to it or attach transcribe. Encrypted streams are reported, not decoded. Its speech needs c2dec (package codec2) on the node's host; without it the row still runs and reports every stream, with no audio. The speech level is `off` by default, until its speech has been heard on the air; `speech_level` `auto` levels it, set at the job's start.
 
@@ -346,7 +347,7 @@ Meteomodem M20 radiosonde. Bandwidth: 12.5 kHz.
 | Handler | Runs as | Program it needs | How to get it |
 |---|---|---|---|
 | `m20mod` | an external program | `m20mod` | `apt install sonde-decoders`, <https://github.com/rs1729/RS> |
-| `onair` (OnAir) | an external program | `onair-rx` 0.5.0 or later | <https://github.com/ciphernaut/onair-rx> |
+| `onair` (OnAir) | an external program | `onair-rx` 0.6.0 or later | <https://github.com/ciphernaut/onair-rx> |
 
 Meteomodem M20 radiosondes anywhere in 400.05-406 MHz; start the job on the measured centre. One job decodes one sonde. `m20mod` 1.8.1 (sonde-decoders) takes `--json` only. It has no `--ecc` or `--crc`: an unknown option is read as the input file (error: open).
 
@@ -373,7 +374,7 @@ P25 phase 1 digital voice. Bandwidth: 12.5 kHz.
 | Handler | Runs as | Program it needs | How to get it |
 |---|---|---|---|
 | `builtin` | stages inside the node | `zeta-mbe`, optional | `bash tools/install-vocoders.sh`, <https://github.com/ciphernaut/zeta-mbe> |
-| `onair` (OnAir) | an external program | `onair-rx` 0.5.0 or later | <https://github.com/ciphernaut/onair-rx> |
+| `onair` (OnAir) | an external program | `onair-rx` 0.6.0 or later | <https://github.com/ciphernaut/onair-rx> |
 
 P25 phase 1 digital voice (C4FM, 4800 baud, IMBE) on any 12500 Hz channel; start it on the measured centre. Each call gives two events: one when its link control is in hand, and one at its end (`eot`). The first comes at the first link control after the call's header, or within a superframe when the job joins mid-call. Both name the calling radio (`src`), the talkgroup or called radio (`dst`), the network access code (`nac`) and the call type. A control channel gives one `type: channel` event instead.
 
@@ -389,7 +390,7 @@ POCSAG pagers. Bandwidth: 12.5 kHz.
 |---|---|---|---|
 | `builtin` | stages inside the node | none | |
 | `multimon` (multimon-ng) | an external program | `multimon-ng` 1.5.0 or later | `apt install multimon-ng`, <https://github.com/EliasOenal/multimon-ng> |
-| `onair` (OnAir) | an external program | `onair-rx` 0.5.0 or later | <https://github.com/ciphernaut/onair-rx> |
+| `onair` (OnAir) | an external program | `onair-rx` 0.6.0 or later | <https://github.com/ciphernaut/onair-rx> |
 
 ### rds_decode
 
@@ -398,7 +399,7 @@ RDS broadcast data. Bandwidth: 200 kHz.
 | Handler | Runs as | Program it needs | How to get it |
 |---|---|---|---|
 | `builtin` | stages inside the node | none | |
-| `onair` (OnAir) | an external program | `onair-rx` 0.5.0 or later | <https://github.com/ciphernaut/onair-rx> |
+| `onair` (OnAir) | an external program | `onair-rx` 0.6.0 or later | <https://github.com/ciphernaut/onair-rx> |
 
 ### remote_id_decode
 
@@ -433,7 +434,7 @@ Vaisala RS41 radiosonde. Bandwidth: 12.5 kHz.
 | Handler | Runs as | Program it needs | How to get it |
 |---|---|---|---|
 | `rs41mod` | an external program | `rs41mod` | `apt install sonde-decoders`, <https://github.com/rs1729/RS> |
-| `onair` (OnAir) | an external program | `onair-rx` 0.5.0 or later | <https://github.com/ciphernaut/onair-rx> |
+| `onair` (OnAir) | an external program | `onair-rx` 0.6.0 or later | <https://github.com/ciphernaut/onair-rx> |
 
 Vaisala RS41 radiosondes (GFSK, 4800 baud, one frame a second) anywhere in 400.05-406 MHz. The frequency varies by flight, so start the job on the measured centre, not a raster. One job decodes one sonde.
 
@@ -489,7 +490,7 @@ TETRA cells. Bandwidth: 2 MHz. The mode row has no decoder of its own: a handler
 
 | Handler | Runs as | Program it needs | How to get it |
 |---|---|---|---|
-| `onair` (OnAir) | an external program | `onair-rx` 0.5.0 or later | <https://github.com/ciphernaut/onair-rx> |
+| `onair` (OnAir) | an external program | `onair-rx` 0.6.0 or later | <https://github.com/ciphernaut/onair-rx> |
 
 TETRA base stations (ETSI EN 300 392, voice plus data), decoded by OnAir's receiver through the onair-rx handler. The row has no decoder of its own, so only a handler runs it. It reads what each cell broadcasts in the clear on its downlink, not calls. A job takes 2 MHz of IQ, the handler's rate; the receiver reads 200 kHz at the least. It searches the middle 72 percent of the IQ for 25 kHz carriers, each its own cell.
 
@@ -505,7 +506,7 @@ Thread (IEEE 802.15.4). Bandwidth: 2 MHz. The mode row has no decoder of its own
 
 | Handler | Runs as | Program it needs | How to get it |
 |---|---|---|---|
-| `onair` (OnAir) | an external program | `onair-rx` 0.5.0 or later | <https://github.com/ciphernaut/onair-rx> |
+| `onair` (OnAir) | an external program | `onair-rx` 0.6.0 or later | <https://github.com/ciphernaut/onair-rx> |
 
 Thread frames on IEEE 802.15.4, decoded by OnAir's receiver (the Zigbee receiver in its Thread mode) through the onair-rx handler. The row has no decoder of its own, so only a handler runs it. One job reads one channel: start it on a 2.4 GHz channel's centre with a band of 2 MHz. The handler takes 4 MHz of IQ, OnAir's minimum.
 
@@ -520,7 +521,7 @@ VDL Mode 2 aircraft data link. Bandwidth: 25 kHz.
 | Handler | Runs as | Program it needs | How to get it |
 |---|---|---|---|
 | `dumpvdl2` | an external program | `dumpvdl2` | <https://github.com/szpajder/dumpvdl2> |
-| `onair` (OnAir) | an external program | `onair-rx` 0.5.0 or later | <https://github.com/ciphernaut/onair-rx> |
+| `onair` (OnAir) | an external program | `onair-rx` 0.6.0 or later | <https://github.com/ciphernaut/onair-rx> |
 
 VDL Mode 2 (D8PSK, 10.5 kbaud) in 25 kHz channels at 136.725-136.975 MHz, decoded by dumpvdl2. Every AVLC frame is an event keyed on its source address. An ADS-C report riding an ACARS downlink carries the aircraft's position. Without one, an aircraft frame whose ACARS text is a position report carries lat, lon, sometimes alt_ft, and a position. The position labels are H1, 80, 16, 3L and QQ. The position is the aircraft's own report, typically a few minutes old by the time it is relayed.
 
@@ -572,7 +573,7 @@ Wi-Fi access points. Bandwidth: 20 MHz. The mode row has no decoder of its own: 
 
 | Handler | Runs as | Program it needs | How to get it |
 |---|---|---|---|
-| `onair` (OnAir) | an external program | `onair-rx` 0.5.0 or later | <https://github.com/ciphernaut/onair-rx> |
+| `onair` (OnAir) | an external program | `onair-rx` 0.6.0 or later | <https://github.com/ciphernaut/onair-rx> |
 
 Wi-Fi access points (IEEE 802.11), decoded by OnAir's receiver through the onair-rx handler. The row has no decoder of its own, so only a handler runs it. One job reads one 20 MHz channel: start it on a channel's centre with a band of 20 MHz. The handler takes 20 MHz of IQ, the receiver's minimum, and the frequency picks the band.
 
@@ -590,7 +591,7 @@ Wi-SUN FAN. Bandwidth: 2 MHz. The mode row has no decoder of its own: a handler 
 
 | Handler | Runs as | Program it needs | How to get it |
 |---|---|---|---|
-| `onair` (OnAir) | an external program | `onair-rx` 0.5.0 or later | <https://github.com/ciphernaut/onair-rx> |
+| `onair` (OnAir) | an external program | `onair-rx` 0.6.0 or later | <https://github.com/ciphernaut/onair-rx> |
 
 Wi-SUN FAN (IEEE 802.15.4g SUN FSK), decoded by OnAir's receiver through the onair-rx handler. The row has no decoder of its own, so only a handler runs it. One job reads every channel of the band plan inside its band at once: nodes hop, and nothing is followed. Start it with a band of 2 MHz; the handler takes 2 MHz of IQ, the receiver's minimum. That holds a few channels: at 921.5 MHz, the four 400 kHz channels and the 200 kHz ones around them. The receiver picks the plan for the centre frequency, and the job exits at start when that plan has no channel inside the band.
 
@@ -604,7 +605,7 @@ Zigbee (IEEE 802.15.4). Bandwidth: 2 MHz. The mode row has no decoder of its own
 
 | Handler | Runs as | Program it needs | How to get it |
 |---|---|---|---|
-| `onair` (OnAir) | an external program | `onair-rx` 0.5.0 or later | <https://github.com/ciphernaut/onair-rx> |
+| `onair` (OnAir) | an external program | `onair-rx` 0.6.0 or later | <https://github.com/ciphernaut/onair-rx> |
 
 Zigbee frames on IEEE 802.15.4, decoded by OnAir's receiver through the onair-rx handler. The row has no decoder of its own, so only a handler runs it. One job reads one channel: start it on a channel's centre with a band of 2 MHz. The handler takes 4 MHz of IQ, OnAir's minimum. The frequency picks the PHY: O-QPSK at 2.4 GHz, the BPSK PHY below 1 GHz.
 
@@ -620,7 +621,7 @@ Z-Wave. Bandwidth: 2 MHz. The mode row has no decoder of its own: a handler file
 
 | Handler | Runs as | Program it needs | How to get it |
 |---|---|---|---|
-| `onair` (OnAir) | an external program | `onair-rx` 0.5.0 or later | <https://github.com/ciphernaut/onair-rx> |
+| `onair` (OnAir) | an external program | `onair-rx` 0.6.0 or later | <https://github.com/ciphernaut/onair-rx> |
 
 Z-Wave frames (ITU-T G.9959), decoded by OnAir's receiver through the onair-rx handler. The row has no decoder of its own, so only a handler runs it. One job reads every channel of one region inside its band: start it with a band of 2 MHz. The handler takes 2 MHz of IQ; EU's three channels, 868.42, 868.40 and 869.85 MHz, fit around 869.13 MHz. The job exits at start when no region has a channel inside the band.
 

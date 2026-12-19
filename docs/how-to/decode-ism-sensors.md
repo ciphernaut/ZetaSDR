@@ -41,6 +41,13 @@ door or motion sensor therefore shows as `Remote-25bit`, with its command as the
 
 These codes have no checksum. Their repetition is the only proof.
 
+## Run OnAir beside it
+
+OnAir carries its own copy of rtl_433's decoders, later than the 25.12 package's. With `onair-rx` 0.6.0
+installed, `ism_decode` has a second handler, `onair`. Pick it from the job's Send to menu, or
+start it beside the job as in [Run a second decoder beside a job](run-a-second-decoder.md). Its
+events have no `freq`, and no packets.
+
 ## Where to centre the job
 
 | Centre | Span the row serves | What is heard |

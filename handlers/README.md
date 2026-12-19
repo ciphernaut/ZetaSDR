@@ -26,7 +26,7 @@ decoder.
 ### `version`
 
 `version` is as a program row's `decoder.version`. For example:
-`{"args": ["--version"], "match": "^onair-rx (\\d+(?:\\.\\d+)*)", "min": "0.5.0"}`.
+`{"args": ["--version"], "match": "^onair-rx (\\d+(?:\\.\\d+)*)", "min": "0.6.0"}`.
 
 - `match` is a regular expression with exactly one group, the version. `min` is dotted numbers.
   Either wrong breaks the file at load.
@@ -453,10 +453,10 @@ files, one case each, not a capture:
 
 ## The embedded `onair.json`
 
-- `onair.json` runs OnAir's receivers through `onair-rx` 0.5.0, a program the operator installs.
-- It names 0.5.0 as its least version. DVB-T's entry passes `--width` and `--ts-port`, which 0.5.0
-  added; the file's floor follows the newest flag any entry passes.
-- An older one is `unavailable` (`onair-rx 0.4.0 is older than 0.5.0 (...)`), and so is one that
+- `onair.json` runs OnAir's receivers through `onair-rx` 0.6.0, a program the operator installs.
+- It names 0.6.0 as its least version. `ism_decode`'s entry runs the `sensors`
+  mode, which 0.6.0 added. The file's floor follows the newest mode or flag any entry uses.
+- An older one is `unavailable` (`onair-rx 0.4.0 is older than 0.6.0 (...)`), and so is one that
   does not know `--version`.
 - An entry has no notes field. [Run a second decoder beside a job](../docs/how-to/run-a-second-decoder.md)
   gives what OnAir gives for each mode. It also gives how OnAir differs from the mode row's own
