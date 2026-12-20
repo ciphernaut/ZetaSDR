@@ -64,6 +64,21 @@ pub struct HandlerEntry {
     /// `extra` does ([`super::ModeRegistry::handler_consts`]).
     #[serde(default, rename = "const")]
     pub consts: BTreeMap<String, serde_json::Value>,
+    /// A least version of the file's program for this entry alone, above the file's
+    /// `version.min`; `null` for the file's. The file's `version` block asks the program.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<EntryVersion>,
+}
+
+/// An entry's own least version: `{"min": "0.7.0"}`, dotted numbers. The file's `version`
+/// block asks the program its version, once; an entry whose `min` is above the version
+/// read is unavailable, the file's other entries ready.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(deny_unknown_fields)]
+pub struct EntryVersion {
+    /// The least version, dotted numbers, compared as the file's `version.min` is.
+    pub min: String,
 }
 
 /// A [`HandlerEntry`] as a file writes it, every key at one level.
@@ -99,6 +114,10 @@ struct EntryFields {
     /// (`{"crc_ok": true}`); empty for none.
     #[serde(default, rename = "const")]
     consts: BTreeMap<String, serde_json::Value>,
+    /// A least version of the file's program for this entry alone (`{"min": "0.7.0"}`);
+    /// `null` for the file's.
+    #[serde(default)]
+    version: Option<EntryVersion>,
     /// The highest port the program's ports may be, as a program row's `port_max`; `null`
     /// for the default.
     #[serde(default)]
@@ -137,6 +156,7 @@ impl From<EntryFields> for HandlerEntry {
             },
             extra: e.extra,
             consts: e.consts,
+            version: e.version,
         }
     }
 }
@@ -185,9 +205,22 @@ pub struct HandlerBlockSpec {
 }
 
 impl HandlerEntry {
-    /// The program block that runs this entry: `file`'s `programs`, `install` and
-    /// `version`, the entry's `args`, `input`, `output`, `packets`, `demod`, `files`,
-    /// `artefacts`, `options` and `status`.
+    /// The version block that holds this entry's program: `file`'s, its `min` the entry's
+    /// own when that is higher. `None` when the file has none.
+    pub fn version(&self, file: &HandlerFile) -> Option<VersionProbe> {
+        let mut v = file.version.clone()?;
+        if let Some(own) = &self.version
+            && !super::handlers::version_at_least(&v.min, &own.min)
+        {
+            v.min = own.min.clone();
+        }
+        Some(v)
+    }
+
+    /// The program block that runs this entry: `file`'s `programs` and `install`, its
+    /// `version` held to the entry's own least version ([`HandlerEntry::version`]), the
+    /// entry's `args`, `input`, `output`, `packets`, `demod`, `files`, `artefacts`,
+    /// `options` and `status`.
     pub fn program_block(&self, file: &HandlerFile) -> ProgramBlock {
         let b = &self.block;
         ProgramBlock {
@@ -204,7 +237,7 @@ impl HandlerEntry {
             options: b.options.clone(),
             artefacts: b.artefacts.clone(),
             status: b.status.clone(),
-            version: file.version.clone(),
+            version: self.version(file),
             port_max: b.port_max,
             finish: b.finish.clone(),
             // A handler's program does not end its run by itself: the job it runs
@@ -339,6 +372,20 @@ pub fn validate_entry(
     entry: &HandlerEntry,
     row: &ModeRow,
 ) -> Result<(), RowError> {
+    if let Some(own) = &entry.version {
+        if file.version.is_none() {
+            return Err(error(
+                "version",
+                "the file has no version block to ask its program the version",
+            ));
+        }
+        if super::handlers::dotted_numbers(&own.min).is_none_or(|(_, rest)| !rest.is_empty()) {
+            return Err(error(
+                "version.min",
+                format!("{:?} is not dotted numbers (0.4.0)", own.min),
+            ));
+        }
+    }
     validate_program(&entry.program_block(file), row.access.as_ref()).map_err(|e| RowError {
         field: e
             .field
@@ -630,8 +677,64 @@ mod tests {
                 "packets",
                 "port_max",
                 "status",
-                "transport"
+                "transport",
+                "version"
             ]
+        );
+    }
+
+    /// An entry's own least version (`{"min": "0.7.0"}`) holds its program block's
+    /// version block to it above the file's, and leaves the file's where it is not above
+    /// it. It needs the file's `version` block, which asks the program, and dotted
+    /// numbers; an unknown key in it breaks the entry.
+    #[test]
+    fn an_entrys_own_least_version_raises_the_files() {
+        let row = super::super::parse(include_str!("../../../../modes/adsb_decode.json")).unwrap();
+        let versioned = |min: serde_json::Value| {
+            file(|v| {
+                v["version"] = serde_json::json!(
+                    {"args": ["--version"], "match": "^alt-rx (\\d+(?:\\.\\d+)*)", "min": "0.6.0"});
+                v["modes"]["adsb_decode"]["version"] = min;
+            })
+        };
+        let block_min = |text: &str| {
+            let f = parse_handler_file(text).unwrap().0;
+            validate_entry(&f, &f.modes["adsb_decode"], &row).unwrap();
+            f.modes["adsb_decode"]
+                .program_block(&f)
+                .version
+                .unwrap()
+                .min
+        };
+        assert_eq!(
+            block_min(&versioned(serde_json::json!({"min": "0.7.0"}))),
+            "0.7.0"
+        );
+        assert_eq!(
+            block_min(&versioned(serde_json::json!({"min": "0.5"}))),
+            "0.6.0"
+        );
+        assert_eq!(block_min(&versioned(serde_json::Value::Null)), "0.6.0");
+        // The entry names it, and the file has no block to ask the program.
+        let f = parse_handler_file(&file(|v| {
+            v["modes"]["adsb_decode"]["version"] = serde_json::json!({"min": "0.7.0"});
+        }))
+        .unwrap()
+        .0;
+        let e = validate_entry(&f, &f.modes["adsb_decode"], &row).unwrap_err();
+        assert_eq!(e.field, "version", "{e}");
+        let f = parse_handler_file(&versioned(serde_json::json!({"min": "seven"})))
+            .unwrap()
+            .0;
+        let e = validate_entry(&f, &f.modes["adsb_decode"], &row).unwrap_err();
+        assert_eq!(e.field, "version.min", "{e}");
+        assert_eq!(e.error, "\"seven\" is not dotted numbers (0.4.0)");
+        let (_, broken) =
+            parse_handler_file(&versioned(serde_json::json!({"min": "0.7.0", "max": "1"})))
+                .unwrap();
+        assert!(
+            broken["adsb_decode"].error.contains("unknown field"),
+            "{broken:?}"
         );
     }
 

@@ -36,7 +36,8 @@ decoder.
 - Versions compare number by number (`0.10.0` is over `0.4.0`, `0.4` is `0.4.0`). What follows the
   numbers is ignored (`0.4.0-rc1` reads `0.4.0`).
 - Lower than `min`, every handler of the file is `unavailable`:
-  `<program> <version> is older than <min> (<hint>; <url>)`.
+  `<program> <version> is older than <min> (<hint>; <url>)`. An entry can ask a higher one of
+  its own ([an entry's `version`](#an-entrys-version)).
 - No version read (no answer within the timeout, a non-zero exit, nothing matched) is also
   `unavailable`: `<program>: its version could not be read (<what happened>)`.
 - `exit` (optional, 0 to 255): the exit status the probe's run must end with. Name it for a
@@ -62,7 +63,8 @@ decoder.
 `modes` maps a mode id to a program block, as a program row's: `args`, `input`, `output`, and the
 optional `packets`, `demod` and `status`. It also takes a program row's `files`, `launch`,
 `artefacts`, `finish` and `port_max` ([program files and the run directory](#program-files-and-the-run-directory),
-[an entry's finish](#an-entrys-finish) and [an entry's status](#an-entrys-status)).
+[an entry's finish](#an-entrys-finish) and [an entry's status](#an-entrys-status)). An entry can
+name its own least version ([an entry's `version`](#an-entrys-version)).
 
 - The block's `output.fields` maps the mode row's subject key.
 - `extra`: fields the handler adds that the mode row's event schema lacks.
@@ -97,6 +99,21 @@ Two rules read a handler's event as the row's own decoder would:
 An entry's `args` take the placeholders of a program row's: `$port`, `$packet_port`, `$iq_port`,
 `$rate_hz`, `$center_hz`, `$center_khz`, `$fifo`. They also take `$bandwidth_hz`: the job's band
 width in Hz, a whole number. A retune to a new width relaunches the program with the new one.
+
+### An entry's `version`
+
+An entry can hold the program to a least version of its own, above the file's:
+`"version": {"min": "0.7.0"}`. Use it for an entry that needs a newer mode or flag than the rest.
+Then a node with an older program keeps the file's other entries.
+
+- `min` is dotted numbers, compared as the file's `min` is. It is the only key.
+- The entry needs the file's [`version`](#version) block, which asks the program. Without it, or
+  with `min` not dotted numbers, the entry is broken at load.
+- The probe still runs the program once for the whole file. An entry whose `min` is above the
+  version read is `unavailable`: `<program> <version> is older than <min> (<hint>; <url>)`. The
+  startup line names it on its own, ending ` — modes: <ids>`. The file's other entries are ready.
+- A `min` at or below the file's changes nothing: the file's holds.
+- `zeta modes check` skips the entry with that reason, and fails it under `--strict`.
 
 ### An entry's `options`
 

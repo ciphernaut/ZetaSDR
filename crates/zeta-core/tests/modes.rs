@@ -3707,6 +3707,83 @@ fn a_handler_older_than_its_file_needs_is_unavailable_with_both_versions() {
     assert!(zeta_core::modes::handlers::probe_row_versions(&mut reg).is_empty());
 }
 
+/// An entry's own least version: `handlers/onair.json` as an operator's file whose program
+/// is a stand-in `onair-rx`, its `dvbs_decode` entry naming 0.7.0. At 0.6.0 (the file's
+/// floor) that entry is unavailable, its reason naming both versions and the install URL, in
+/// a line of its own; every other entry is ready with the version read. The program runs
+/// once. At 0.7.0 every entry is ready.
+#[test]
+fn an_entry_older_than_its_own_least_version_is_unavailable_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let runs = dir.path().join("runs");
+    let onair = |program: &Path| {
+        let mut f: serde_json::Value =
+            serde_json::from_str(include_str!("../../../handlers/onair.json")).unwrap();
+        f["programs"] = serde_json::json!([program.display().to_string()]);
+        f["modes"]["dvbs_decode"]["version"] = serde_json::json!({"min": "0.7.0"});
+        f.to_string()
+    };
+    let answer = |version: &str| {
+        stand_in(
+            dir.path(),
+            "onair-rx",
+            &format!(
+                "echo run >> '{}'\necho 'onair-rx {version}'",
+                runs.display()
+            ),
+        )
+    };
+    let program = answer("0.6.0");
+    let mut reg = with_handler_files(&[("onair.json", &onair(&program))]);
+    let lines = zeta_core::modes::handlers::probe_handler_files(&mut reg);
+    let path = program.display();
+    let why = format!(
+        "{path} 0.6.0 is older than 0.7.0 (https://github.com/ciphernaut/onair-rx) — modes: \
+         dvbs_decode"
+    );
+    let dvbs = reg.handler("dvbs_decode", "onair").unwrap();
+    assert_eq!(dvbs.state, ModeState::Unavailable, "{dvbs:?}");
+    assert_eq!(dvbs.reason.as_deref(), Some(why.as_str()));
+    assert_eq!(dvbs.program, None);
+    // The row has no decoder of its own: its reason carries the handler's.
+    let row = reg.get("dvbs_decode").unwrap();
+    assert!(
+        row.reason.as_deref().unwrap_or_default().contains(&why),
+        "{:?}",
+        row.reason
+    );
+    assert!(
+        lines.contains(&format!("zeta: handlers: {why}")),
+        "{lines:?}"
+    );
+    for id in ["dvbt_decode", "dvbs_ip_decode", "dfm_decode", "wifi_decode"] {
+        let h = reg.handler(id, "onair").unwrap();
+        assert_eq!(h.state, ModeState::Ready, "{id}: {h:?}");
+        assert_eq!(h.version.as_deref(), Some("0.6.0"), "{id}");
+        assert_eq!(h.program.as_deref(), Some(program.as_path()), "{id}");
+    }
+    // One run of the program asks the version for every entry.
+    assert_eq!(std::fs::read_to_string(&runs).unwrap().lines().count(), 1);
+
+    let program = answer("0.7.0");
+    let mut reg = with_handler_files(&[("onair.json", &onair(&program))]);
+    let lines = zeta_core::modes::handlers::probe_handler_files(&mut reg);
+    assert!(
+        lines.iter().all(|l| !l.contains("is older than")),
+        "{lines:?}"
+    );
+    for id in ["dvbs_decode", "dvbt_decode"] {
+        let h = reg.handler(id, "onair").unwrap();
+        assert_eq!(h.state, ModeState::Ready, "{id}: {h:?}");
+        assert_eq!(h.version.as_deref(), Some("0.7.0"), "{id}");
+    }
+    // A row with no decoder of its own is served by its ready handlers.
+    assert_eq!(
+        reg.get("dvbs_decode").unwrap().reason.as_deref(),
+        Some(format!("{SERVED_BY_HANDLERS} onair").as_str())
+    );
+}
+
 /// At its file's `min` or over it (on stdout or stderr), the handler is ready with its
 /// program and the version it reported, which the probe's line names.
 #[test]

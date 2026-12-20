@@ -155,7 +155,11 @@ fn probe_one(
 /// version <v>` added with a block), or `zeta: handlers: <reason>`, the reason being
 /// `<programs[0]>: missing (<hint>; <url>) — modes: <ids>` as for a row's program (the
 /// hint left out, with its `; `, when the file names no script or package), or the
-/// version's reason then ` — modes: <ids>`.
+/// version's reason then ` — modes: <ids>`. An entry naming a least version of its own,
+/// above the file's (`version.min`), is held to it with the version that one run read:
+/// under it, that entry is unavailable with `<programs[0]> <v> is older than <min> (<hint>;
+/// <url>) — modes: <ids>`, one line more, and the file's other entries are as the run
+/// found them.
 pub fn probe_handler_files(modes: &mut ModeRegistry) -> Vec<String> {
     let files: Vec<_> = modes
         .handler_files()
@@ -171,11 +175,21 @@ pub fn probe_handler_files(modes: &mut ModeRegistry) -> Vec<String> {
                 .filter(|(_, e)| e.block.launch.is_some())
                 .map(|(m, _)| m.clone())
                 .collect();
-            (id, programs, install, h.version.clone(), launched)
+            // The entries holding the program to a least version of their own, above
+            // the file's: the file's probe reads the version once, and each is held to
+            // its own floor after it.
+            let floors: Vec<(String, String)> = h
+                .modes
+                .iter()
+                .filter(|(_, e)| e.version.is_some())
+                .filter_map(|(m, e)| Some((m.clone(), e.version(h)?.min)))
+                .filter(|(_, min)| h.version.as_ref().is_some_and(|v| *min != v.min))
+                .collect();
+            (id, programs, install, h.version.clone(), launched, floors)
         })
         .collect();
     let mut lines = Vec::new();
-    for (id, programs, install, version, launched) in files {
+    for (id, programs, install, version, launched, floors) in files {
         let unprobed = |h: &super::ModeHandler| {
             h.id == id && h.state == ModeState::Ready && h.program.is_none()
         };
@@ -206,7 +220,33 @@ pub fn probe_handler_files(modes: &mut ModeRegistry) -> Vec<String> {
                 launch,
             );
             lines.push(p.line);
+            // The served entries whose own floor the version read is under, by floor.
+            let mut older: Vec<(String, Vec<String>)> = Vec::new();
+            if let Some(read) = &p.version {
+                for (mode, min) in floors.iter().filter(|(m, _)| served.contains(m)) {
+                    if version_at_least(read, min) {
+                        continue;
+                    }
+                    match older.iter_mut().find(|(m, _)| m == min) {
+                        Some((_, ids)) => ids.push(mode.clone()),
+                        None => older.push((min.clone(), vec![mode.clone()])),
+                    }
+                }
+            }
+            let first = programs.first().cloned().unwrap_or_default();
+            for (min, ids) in &older {
+                let why = older_than(&first, p.version.as_deref().unwrap_or(""), min, &install);
+                let reason = format!("{why} — modes: {}", ids.join(", "));
+                lines.push(format!("zeta: handlers: {reason}"));
+                for mode in ids {
+                    modes.set_handler_program(mode, &id, None, Some(reason.clone()));
+                    modes.set_version_read(mode, &id, None, p.stamp.clone());
+                }
+            }
             for mode in &served {
+                if older.iter().any(|(_, ids)| ids.contains(mode)) {
+                    continue;
+                }
                 modes.set_handler_program(mode, &id, p.program.clone(), p.reason.clone());
                 modes.set_version_read(mode, &id, p.version.clone(), p.stamp.clone());
             }
@@ -448,13 +488,17 @@ pub fn check_version(
         return Err(unread(format!("it reported {read:?}, not dotted numbers")));
     }
     if !version_at_least(&read, &v.min) {
-        let hint = install.hint().map(|h| format!("{h}; ")).unwrap_or_default();
-        return Err(format!(
-            "{name} {read} is older than {} ({hint}{})",
-            v.min, install.url
-        ));
+        return Err(older_than(name, &read, &v.min, install));
     }
     Ok(read)
+}
+
+/// The reason a program's version `read` is under `min`: `<name> <read> is older than
+/// <min> (<hint>; <url>)`, the hint left out, with its `; `, when `install` names no
+/// script or package.
+fn older_than(name: &str, read: &str, min: &str, install: &Install) -> String {
+    let hint = install.hint().map(|h| format!("{h}; ")).unwrap_or_default();
+    format!("{name} {read} is older than {min} ({hint}{})", install.url)
 }
 
 /// How far a reader of a probed program's pipe got.

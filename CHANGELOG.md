@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- A handler file's mode entry may name its own least version of the file's program,
+  `"version": {"min": "0.7.0"}`, above the file's. One run asks the version, as before. An
+  entry under its own floor is unavailable with `<program> <version> is older than <min>`, and
+  the file's other entries stay ready.
 - A new mode row `dvbs_decode` locks on a first-generation DVB-S carrier and reports what it
   measures, through OnAir's receiver in the `onair-rx` handler (0.6.0): `locked`, `standard`,
   `symbol_rate_baud` (an integer), `code_rate` (the program's modcod without `QPSK `),
