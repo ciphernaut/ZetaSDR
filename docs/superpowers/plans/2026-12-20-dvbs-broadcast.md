@@ -10,6 +10,8 @@
 
 **Spec:** `docs/superpowers/specs/2026-11-19-dvb-broadcast-modes-design.md`, Part 2. Where this plan departs from it, "What the spec got wrong" below says why. The operator's rulings of 2026-12-20 bind it: no dish yet, so live reception is an open acceptance check; the payload boundary of `TODO.md` "Feature: GEO DVB-S2 reception and measurement" stays (broadcast content, signalling and measurement; no GSE or MPE decapsulation, no IP reassembly).
 
+**Status (2026-12-20):** Phases A and B are built and proved on generated captures. Phase B's `onair-rx` 0.7.0 is built on the build host, not pushed, tagged or installed for the node's account. Phase C waits on the operator.
+
 **Budget:** about 1.6M subagent tokens: Phase A 0.6M, Phase B 0.7M, and 0.3M for the whole-branch review and one fix wave. Phase A alone lands a working row.
 
 ## What the spec got wrong
@@ -141,7 +143,7 @@ Found while planning, each read in the code or run on the build host:
 
 **Model:** Sonnet.
 
-**Files:** `handlers/onair.json` (the `dvbs_decode` entry gains `transport {via: tcp, port: $ts_port, container: mpegts}` and `extra.services`, and the file's floor for this entry becomes 0.7.0 if a per-entry floor exists, else the notes say what an older wrapper does), `modes/dvbs_decode.json` (the fields Task 4 adds), tests beside the DVB-T ones (`crates/zeta-ext/tests/dvb_service.rs`, `crates/zeta-core/tests/modes.rs`), the how-to.
+**Files:** `handlers/onair.json` (the `dvbs_decode` entry gains `transport {via: tcp, port: $ts_port, container: mpegts}` and `extra.services`, and the file's floor for this entry becomes 0.7.0 if a per-entry floor exists, else the notes say what an older wrapper does; built: no per-entry floor existed, so the build added one, an entry's `version.min`, and no `extra.services`, since 0.7.0 prints no service list on its DVB-S lines), `modes/dvbs_decode.json` (the fields Task 4 adds), tests beside the DVB-T ones (`crates/zeta-ext/tests/dvb_service.rs`, `crates/zeta-core/tests/modes.rs`), the how-to.
 
 **Rulings (controller):**
 - Nothing in `zeta-ext`'s transport reader, `ts_service` or `av_decode` changes: the picture-and-sound spec says a DVB-S row reuses them by declaring `transport`. A change there is a finding to report, not to make.

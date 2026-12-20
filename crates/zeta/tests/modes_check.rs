@@ -1296,6 +1296,76 @@ fn modes_check_shows_the_version_a_handler_reported() {
     assert!(err.lines().any(|l| l == found), "{err}");
 }
 
+/// `zeta modes check` holds an entry to its own least version: `dvbs_decode`'s OnAir entry
+/// names 0.7.0 above the file's 0.6.0. A stand-in `onair-rx` 0.6.0 leaves that entry
+/// skipped (failed with `--strict`) with the probe's reason, while another entry of the
+/// file is ready; at 0.7.0 the entry goes on to its test (its capture is not there).
+#[test]
+fn modes_check_holds_an_entry_to_its_own_least_version() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let fixtures = tempfile::tempdir().unwrap();
+    let program = dir.path().join("onair-rx");
+    let answer = |version: &str| {
+        let tmp = dir.path().join(".onair-rx.new");
+        std::fs::write(&tmp, format!("#!/bin/sh\necho 'onair-rx {version}'\n")).unwrap();
+        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::rename(&tmp, &program).unwrap();
+    };
+    let run = |mode: &str, strict: bool| {
+        let mut args = vec![mode, "--handler", "onair"];
+        if strict {
+            args.push("--strict");
+        }
+        let out = check(dir.path(), &args)
+            .env("ZETA_HANDLER_ONAIR_RX", &program)
+            .env("ZETA_FIXTURES_DIR", fixtures.path())
+            .output()
+            .unwrap();
+        (
+            String::from_utf8(out.stdout).unwrap(),
+            String::from_utf8(out.stderr).unwrap(),
+            out.status.code().unwrap(),
+        )
+    };
+    answer("0.6.0");
+    let why = "onair-rx 0.6.0 is older than 0.7.0 (https://github.com/ciphernaut/onair-rx)";
+    let (out, err, code) = run("dvbs_decode", false);
+    assert_eq!(
+        out.trim(),
+        format!("dvbs_decode@onair: skipped: {why}"),
+        "{err}"
+    );
+    assert_eq!(code, 0);
+    assert!(
+        err.lines()
+            .any(|l| l == format!("zeta: handlers: {why} — modes: dvbs_decode")),
+        "{err}"
+    );
+    let found = format!(
+        "zeta: handlers: onair-rx: found {} (handler onair, version 0.6.0)",
+        program.display()
+    );
+    assert!(err.lines().any(|l| l == found), "{err}");
+    let (out, _, code) = run("dvbs_decode", true);
+    assert_eq!(out.trim(), format!("dvbs_decode@onair: fail: {why}"));
+    assert_eq!(code, 1);
+    let (out, err, code) = run("dfm_decode", false);
+    assert_eq!(out.trim(), "dfm_decode@onair: skipped: no test", "{err}");
+    assert_eq!(code, 0);
+
+    answer("0.7.0");
+    let (out, err, code) = run("dvbs_decode", false);
+    assert!(
+        out.trim().starts_with(
+            "dvbs_decode@onair: skipped: fixture fixtures/dvbs-test.sigmf-meta not found"
+        ),
+        "{out}{err}"
+    );
+    assert_eq!(code, 0);
+    assert!(!err.contains("is older than"), "{err}");
+}
+
 /// The version probe runs its program with the cleared environment every external
 /// program gets: the node's credentials never reach it, and `ZETA_PLUGIN_ENV_<NAME>`
 /// does, as `<NAME>`. The stand-in `onair-rx` prints what it was given where OnAir's

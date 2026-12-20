@@ -3,7 +3,8 @@
 Verified: test captures only
 
 This page starts `dvbs_decode` on a radio: OnAir's receiver locking on a first-generation DVB-S
-carrier and reporting what it measures, through the `onair-rx` handler.
+carrier through the `onair-rx` handler. The job reports what it measures, lists the carrier's
+services, and decodes one with picture and sound.
 
 The row has been proved on a generated carrier. It has not yet been run on a real one.
 
@@ -12,9 +13,10 @@ The row has been proved on a generated carrier. It has not yet been run on a rea
 - A dish and an LNB (the dish's low-noise converter) with its power supply. The node provides
   neither.
 - A radio that tunes the LNB's output, its intermediate frequency (IF), in L band.
-- `onair-rx` 0.6.0 on the node's host, on the `PATH` or named by `ZETA_HANDLER_ONAIR_RX`. The
+- `onair-rx` 0.7.0 on the node's host, on the `PATH` or named by `ZETA_HANDLER_ONAIR_RX`. The
   steps are in [Decode the modes only OnAir runs](decode-modes-only-onair-runs.md).
 - `zeta modes list` reading `dvbs_decode` `ready`.
+- `ffmpeg` on the node's host, for pictures and sound.
 
 The node holds no record of an LNB's local oscillator. The job's centre is the IF at the radio,
 not the transponder's frequency.
@@ -27,35 +29,44 @@ One job locks to the carrier nearest the centre of its band. The row runs only w
 | Field | What it is |
 |---|---|
 | `locked` | the error correction delivers |
-| `standard` | `dvbs`, `dvbs2` or `dvbs2x` while locked |
+| `standard` | `dvbs` while locked |
 | `symbol_rate_baud` | the carrier's symbol rate, an integer, to 1 ksym/s |
 | `code_rate` | the inner code's rate, such as `2/3` |
 | `esno_db` | Es/N0 measured from the symbols |
+| `mer_db` | the modulation error ratio; OnAir gives the same value as `esno_db` |
+| `roll_off` | the filter's roll-off, such as `0.35` |
+| `roll_off_source` | `measured` from the spectrum, or `assumed` (OnAir's 0.35, under 15 dB) |
+| `offset_hz` | the carrier's offset from the job's centre, an integer |
+| `inverted` | the spectrum is inverted |
+| `rs_clean`, `rs_corrected`, `rs_failed` | transport packets through the Reed-Solomon decoder since the receiver started |
 
 An event comes at first lock, when a field changes and at least every 2 s. An unlocked event
-carries `locked` alone.
+carries `locked` alone. A climbing `rs_failed` is reception too weak for the code rate.
 
-## Read standard beside locked
+The job also gives the carrier's transport stream to the node. Its context then lists the
+services in `ts.services`, and its event stream carries a `services` event.
 
-The row is for first-generation DVB-S. A DVB-S2 carrier reads `locked: true` with
-`standard: dvbs2`, because the program reports a lock on it. Read `standard` with `locked`.
+## A DVB-S2 carrier does not lock
 
-Identify's proof is `locked` alone, so identify accepts a DVB-S2 carrier as proof for this row.
-The page's summary line shows the standard.
+The row is for first-generation DVB-S. The handler asks the receiver for DVB-S alone
+(`--standard dvbs`). So a DVB-S2 carrier reads `locked: false`, and its events carry nothing else.
+
+The row does not name a DVB-S2 carrier. If a strong carrier on the waterfall never locks, check
+its published standard. A measurement row for DVB-S2 is not built.
 
 ## Limits
 
 - **About 5.7 Msym/s.** The handler takes 10 MHz of IQ. A broadcast transponder runs at 22 to
   30 Msym/s and is out of reach.
-- **First-generation DVB-S only.** A DVB-S2 carrier is named and measured, not received as one.
+- **First-generation DVB-S only.** A DVB-S2 carrier reads `locked: false`.
 
 The carrier must lie inside the job's band.
 
 ## What the row stops at
 
-Today the row gives lock and measurement only. Its scope ends at the transport stream's tables and
-its broadcast services. It writes no packets and decapsulates no IP datagram. The service list,
-pictures and sound are not built yet.
+The row gives lock, measurement, the service list, and pictures and sound of a service. Its
+scope ends at the transport stream's tables and its broadcast services. It writes no packets and
+decapsulates no IP datagram.
 
 ## Steps
 
@@ -79,17 +90,30 @@ pictures and sound are not built yet.
    zeta stream tail --stream <stream> --max-frames 10 --timeout-ms 30000
    ```
 
+4. Wait for the job's context to list `ts.services`, then decode one service by its name or id:
+
+   ```bash
+   zeta job attach --kind service --job <id> --service "<name>"
+   ```
+
+The page's Video tab lists the carrier's services under its source and frequency, as for DVB-T.
+Click one to watch it. The service job's picture and sound are its streams, as a DVB-T service's are.
+A scrambled service, or one the node's `ffmpeg` cannot decode, is refused with the reason.
+
 ## Check the result
 
 - With a carrier in the band, an event reads `locked true` and the `standard` `dvbs`.
 - `symbol_rate_baud` and `code_rate` match the carrier's published values.
+- The job's context lists the carrier's services in `ts.services`.
+- An attached service shows a picture on the Video tab.
 - With no carrier, events read `locked false`, or none come.
 
 OnAir prints one line on stderr that its GPU decoder is switched off. That is expected.
 
 ## Check the mode row against its recording
 
-The row is proved by a made-up carrier, not a real one:
+The row is proved by a made-up carrier, not a real one. Its transport stream holds four
+made-up services: `ZETA TEST 1`, `ZETA TEST 2`, `ZETA RADIO` and `ZETA SCRAMBLED`.
 
 ```bash
 uv run modes/fixtures/make-dvbs-test.py --seconds 3
@@ -108,9 +132,11 @@ orientation. A second, independent receiver has not decoded it.
 
 | Symptom | Cause | Fix |
 |---|---|---|
-| `dvbs_decode` reads `unavailable` | `onair-rx` is missing, or older than 0.6.0 | Install it, then run `zeta modes reload`. |
+| `dvbs_decode` reads `unavailable` with `onair-rx <version> is older than 0.7.0` | the wrapper is older than this row needs | Install 0.7.0, then run `zeta modes reload`. The other OnAir rows run on 0.6.0. |
+| `dvbs_decode` reads `unavailable` with `onair-rx: missing` | `onair-rx` is not on the host | Install it, then run `zeta modes reload`. |
 | Events read `locked false` | no carrier inside the band, or the IF is wrong | Centre the job on the IF and widen the band to the carrier. |
-| `locked true` and `standard dvbs2` | the carrier is DVB-S2 | The row cannot receive it. Read the measurements as a measurement. |
+| Events read `locked false` on a carrier that is there | the carrier is DVB-S2, if its published standard says so | The row cannot receive it. |
+| No `ts.services` while `locked true` | the tables have not arrived yet | Wait a few seconds: the tables repeat. |
 
 ## Related
 

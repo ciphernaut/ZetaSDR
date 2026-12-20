@@ -5,14 +5,18 @@
 - A handler file's mode entry may name its own least version of the file's program,
   `"version": {"min": "0.7.0"}`, above the file's. One run asks the version, as before. An
   entry under its own floor is unavailable with `<program> <version> is older than <min>`, and
-  the file's other entries stay ready.
+  the file's other entries stay ready. `handlers/onair.json` uses it for `dvbs_decode`, which
+  needs `onair-rx` 0.7.0, while its other 28 entries keep 0.6.0.
 - A new mode row `dvbs_decode` locks on a first-generation DVB-S carrier and reports what it
-  measures, through OnAir's receiver in the `onair-rx` handler (0.6.0): `locked`, `standard`,
-  `symbol_rate_baud` (an integer), `code_rate` (the program's modcod without `QPSK `),
-  `esno_db`. It writes no packets; `dvbs_ip_decode` is unchanged. It has no range, since the
-  node holds no record of an LNB's local oscillator, and identify, classify and a watch try it
-  only when named. A DVB-S2 carrier is an event naming `dvbs2`, which `locked` does not
-  distinguish, so identify takes it as proof. The row's test is a made-up carrier from
+  measures, through OnAir's receiver in the `onair-rx` handler (0.7.0): `locked`, `standard`,
+  `symbol_rate_baud` and `offset_hz` (integers), `code_rate`, `esno_db`, `mer_db`, `roll_off`
+  with `roll_off_source`, `inverted`, and the Reed-Solomon counts `rs_clean`, `rs_corrected`
+  and `rs_failed`. It gives the carrier's transport stream to the node, so the job lists the
+  carrier's services and `job_attach` of `service` decodes one, picture and sound, as for DVB-T.
+  It writes no packets; `dvbs_ip_decode` is unchanged. It has no range, since the node holds no
+  record of an LNB's local oscillator, and identify, classify and a watch try it only when
+  named. The entry asks the receiver for DVB-S alone (`--standard dvbs`), so a DVB-S2 carrier
+  reads `locked: false` and is not proof for the row. The row's test is a made-up carrier from
   `modes/fixtures/make-dvbs-test.py`. `docs/how-to/receive-dvb-s.md` gives the steps and the limits.
 - A new mode row `meters_decode` decodes ERT utility meters in 902-928 MHz by running rtlamr
   (AGPL-3.0-or-later, installed by the operator with Go) through the node's rtl_tcp bridge, its

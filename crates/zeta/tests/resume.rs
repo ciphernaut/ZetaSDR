@@ -953,19 +953,28 @@ const NARROW: u64 = 200;
 /// `fake_handlers` does), and an operator's `av` file adding the row `narrow`: the `jpeg`
 /// row at a fixed 200 pixels wide.
 fn mux_serve(dir: &Path) -> common::ServeProc {
+    mux_serve_as(dir, "dvbt_decode")
+}
+
+/// [`mux_serve`], `ts_fake` serving `mode` through OnAir's entry for it: its transport
+/// declaration and field map as the embedded file has them, its arguments only the
+/// stand-in's, its input rate the source's, and no least version of its own (the stand-in
+/// file asks none).
+fn mux_serve_as(dir: &Path, mode: &str) -> common::ServeProc {
     let iq = vec![num_complex::Complex::new(0.0f32, 0.0); 800_000];
     let meta = zeta_dsp::fixtures::write_fixture(dir, "mux", &iq, 8_000_000, MUX_HZ);
     let handlers = dir.join("handlers");
     std::fs::create_dir_all(&handlers).unwrap();
     let onair: serde_json::Value =
         serde_json::from_str(include_str!("../../../handlers/onair.json")).unwrap();
-    let mut dvbt = onair["modes"]["dvbt_decode"].clone();
-    dvbt["args"] = serde_json::json!(["--ts-port", "$ts_port"]);
-    dvbt["input"]["rate_hz"] = serde_json::json!(8_000_000);
+    let mut entry = onair["modes"][mode].clone();
+    entry["args"] = serde_json::json!(["--ts-port", "$ts_port"]);
+    entry["input"]["rate_hz"] = serde_json::json!(8_000_000);
+    entry.as_object_mut().unwrap().remove("version");
     let ts_fake = serde_json::json!({
         "id": "ts_fake", "name": "Stand-in multiplex", "programs": ["fake_ts"],
         "install": {"url": "https://example.invalid/ts_fake"},
-        "modes": {"dvbt_decode": dvbt}
+        "modes": {mode: entry}
     });
     std::fs::write(handlers.join("ts_fake.json"), ts_fake.to_string()).unwrap();
     let mut narrow = zeta_core::modes::av_file::builtin()
@@ -1109,4 +1118,70 @@ async fn a_resumed_service_job_starts_on_an_operators_row() {
         .unwrap()
         .clone();
     assert_eq!(record["state"]["status"], "running", "{record}");
+}
+
+/// Plan 57: `dvbs_decode`'s OnAir entry gives its transport stream to the service path as
+/// DVB-T's does. Run through that entry (its `transport` declaration as embedded), a stand-in
+/// multiplex lists its four services in the job's context; a `service` attach to the
+/// scrambled one is refused naming it, and one to `ZETA TEST 1` starts and shows a picture.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_dvbs_job_lists_its_services_and_attaches_one() {
+    if zeta_ext::proc::find_handler(&["ffmpeg".into()]).is_none() {
+        eprintln!("skipped: ffmpeg is not installed");
+        return;
+    }
+    let onair: serde_json::Value =
+        serde_json::from_str(include_str!("../../../handlers/onair.json")).unwrap();
+    assert_eq!(
+        onair["modes"]["dvbs_decode"]["transport"],
+        serde_json::json!({"via": "tcp", "port": "$ts_port", "container": "mpegts"})
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let serve = mux_serve_as(dir.path(), "dvbs_decode");
+    let c = zeta_client::NodeClient::new(&serve.url, MUX_SECRET).unwrap();
+    let mux = mux_op(
+        &c,
+        serde_json::json!({"op": "job_start", "kind": "dvbs_decode", "source": "mux",
+            "center_hz": MUX_HZ, "bandwidth_hz": 4_000_000, "deviation_hz": null,
+            "sideband": null, "elastic": false, "replace": [], "handler": "ts_fake"}),
+    )
+    .await;
+    let mux = mux.as_str().unwrap().to_string();
+    let services = until(20, "the carrier lists its services", || async {
+        let jobs = mux_op(&c, serde_json::json!({"op": "job_list"})).await;
+        let job = jobs
+            .as_array()?
+            .iter()
+            .find(|j| j["id"] == mux.as_str())?
+            .clone();
+        let services = job["context"]["ts"]["services"].as_array()?.clone();
+        (services.len() == 4).then_some(services)
+    })
+    .await;
+    let names: Vec<&str> = services.iter().filter_map(|s| s["name"].as_str()).collect();
+    assert_eq!(
+        names,
+        ["ZETA TEST 1", "ZETA TEST 2", "ZETA RADIO", "ZETA SCRAMBLED"]
+    );
+    let attach = |service: &str| {
+        serde_json::json!({"op": "job_attach", "kind": "service", "job": mux,
+            "service": service, "sound": null, "language": null, "stream": null,
+            "picture": null})
+    };
+    let refused = c
+        .apply_value(attach("ZETA SCRAMBLED"))
+        .await
+        .expect("the node answers")
+        .expect_err("a scrambled service is refused");
+    assert!(
+        refused.to_string().contains("service 4 is scrambled"),
+        "{refused}"
+    );
+    let service = mux_op(&c, attach("ZETA TEST 1")).await;
+    let service = service.as_str().unwrap().to_string();
+    let width = until(20, "a picture of ZETA TEST 1", || {
+        picture_width(&c, &service)
+    })
+    .await;
+    assert!(width > 0);
 }

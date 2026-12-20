@@ -10,7 +10,8 @@ Eleven mode rows have no decoder of their own (`decoder: null`): `zigbee_decode`
 point is the packets: a `packets` job writes them to a packet file for Wireshark.
 
 A twelfth row, `dvbs_decode`, also has no decoder of its own. It reports a carrier's lock and
-writes no packets: see [Receive a DVB-S carrier](receive-dvb-s.md).
+gives its transport stream, not packets, and it needs `onair-rx` 0.7.0: see
+[Receive a DVB-S carrier](receive-dvb-s.md).
 
 Each of these modes reads `ready` while the wrapper is there, and `unavailable` otherwise. An
 unavailable mode gives the reason `no decoder of its own, and no handler for it is ready`, and the
@@ -32,7 +33,8 @@ file's record.
 0.6.0 is the least version that `handlers/onair.json` names. A mode row that is not ready says why
 in `reason`. An older wrapper, or one whose version cannot be read, leaves these mode rows
 `unavailable` with that reason: `onair-rx <version> is older than 0.6.0`. Their Decode entries are
-greyed with it. Install 0.6.0, then run `zeta modes reload`.
+greyed with it. Install 0.6.0, then run `zeta modes reload`. `dvbs_decode` alone needs 0.7.0:
+with 0.6.0 it reads `onair-rx 0.6.0 is older than 0.7.0`, and the eleven rows here stay ready.
 
 The wrapper needs no FFmpeg at run time. For DVB-S it sets `DECT2_NOGPU`, and OnAir prints one
 stderr line to say its GPU decoder is off.

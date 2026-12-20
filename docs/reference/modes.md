@@ -157,13 +157,17 @@ DVB-S digital television (carrier). Bandwidth: 10 MHz. The mode row has no decod
 
 | Handler | Runs as | Program it needs | How to get it |
 |---|---|---|---|
-| `onair` (OnAir) | an external program | `onair-rx` 0.6.0 or later | <https://github.com/ciphernaut/onair-rx> |
+| `onair` (OnAir) | an external program | `onair-rx` 0.7.0 or later | <https://github.com/ciphernaut/onair-rx> |
 
-A first-generation DVB-S carrier (ETSI EN 300 421, QPSK) on a dish's intermediate frequency, locked and measured by OnAir's receiver through the onair-rx handler. The row has no decoder of its own, so only a handler runs it. It is a status row, as DVB-T's is. One job locks to the carrier nearest the centre of its band and reports what it measures. It writes no packets. The row `dvbs_ip_decode` runs the same program for the IP datagrams a carrier holds.
+A first-generation DVB-S carrier (ETSI EN 300 421, QPSK) on a dish's intermediate frequency, locked and measured by OnAir's receiver through the onair-rx handler. The row has no decoder of its own, so only a handler runs it, and OnAir's entry needs onair-rx 0.7.0. With an older onair-rx the node refuses this row's handler, naming the version it needs, while OnAir's other modes keep running on 0.6.0.
 
-An event comes at first lock (or after 2 s), then when a member changes and at least every 2 s. `locked` says the error correction delivers. While locked, `standard` is `dvbs`, `dvbs2` or `dvbs2x`. A DVB-S2 carrier is an event with `standard` naming it, and it is not a DVB-S lock. Read `standard` with `locked`. Identify's proof is `locked` alone, so a DVB-S2 carrier proves the row there too.
+One job locks to the carrier nearest the centre of its band, reports what it measures and gives its transport stream to the node (`needs: ["ts"]`). The job then lists the carrier's services, and `job_attach` of `service` decodes one, picture and sound, as for DVB-T. It writes no packets. The row `dvbs_ip_decode` runs the same program for the IP datagrams a carrier holds.
 
-`symbol_rate_baud` is in symbols a second, to 1 ksym/s. `code_rate` is the inner code's rate, `2/3` for example. It is the program's `modcod` with its `QPSK ` prefix taken off, so an 8PSK modcod keeps its whole text. `esno_db` is Es/N0 from the symbols. An unlocked event carries `locked` alone. The program (0.6.0) prints no roll-off, offset, inversion or MER, so the row has no field for them.
+An event comes at first lock (or after 2 s), then when a member changes and at least every 2 s. `locked` says the error correction delivers. The entry passes `--standard dvbs`, so the receiver looks for DVB-S alone: a DVB-S2 carrier does not lock, and its events read `locked` false. While locked, `standard` is `dvbs`.
+
+`symbol_rate_baud` is in symbols a second, to 1 ksym/s. `code_rate` is the inner code's rate, `2/3` for example. `esno_db` is Es/N0 from the symbols, and `mer_db` the modulation error ratio. OnAir gives the same value for both.
+
+`roll_off` is the filter's roll-off, and `roll_off_source` says where it came from. `measured` is read from the spectrum. `assumed` is OnAir's default of 0.35, used when the carrier is under 15 dB above the noise. `offset_hz` is the carrier's offset from the job's centre, an integer, and `inverted` says the spectrum is inverted. `rs_clean`, `rs_corrected` and `rs_failed` count the transport packets through the Reed-Solomon decoder since the receiver last started: clean, corrected, and beyond correction. An unlocked event carries `locked` alone.
 
 The job's band is passed to the wrapper as `--width`, and what lies outside it is filtered off before the receiver. The carrier must lie inside the band. The handler takes 10 MHz of IQ, so a carrier is bounded at about 5.7 Msym/s.
 

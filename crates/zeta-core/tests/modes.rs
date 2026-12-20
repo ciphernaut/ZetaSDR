@@ -1821,8 +1821,8 @@ fn a_handler_file_adds_a_handler_to_each_mode_it_lists() {
 
 /// `handlers/onair.json` serves its modes, the bus modes and the polled ones: each is a
 /// handler of its row, last in its list, whose program is `onair-rx`, at the receiver's
-/// input rate; the modes with packets give events and packets, DVB-T events and its transport
-/// stream, the others events only;
+/// input rate; the modes with packets give events and packets, DVB-T and DVB-S events and their
+/// transport stream, the others events only;
 /// none is broken.
 #[test]
 fn the_embedded_onair_handler_serves_its_modes() {
@@ -1869,8 +1869,9 @@ fn the_embedded_onair_handler_serves_its_modes() {
         ("gsmr_decode", &both, 2_000_000),
         ("lte_decode", &both, 20_000_000),
         ("dvbs_ip_decode", &both, 10_000_000),
-        // DVB-S's measurement row: the same program, no packets.
-        ("dvbs_decode", &events, 10_000_000),
+        // DVB-S's broadcast row: the same program, no packets, its transport stream
+        // (`--ts-port`, onair-rx 0.7.0).
+        ("dvbs_decode", &ts, 10_000_000),
     ];
     for (id, outputs, rate) in modes {
         assert_eq!(
@@ -1881,8 +1882,8 @@ fn the_embedded_onair_handler_serves_its_modes() {
         let h = reg.handler(id, "onair").unwrap();
         assert_eq!(h.outputs, outputs, "{id}");
         assert!(!h.in_process, "{id}");
-        // Only ever the program, missing or older than the file's 0.6.0 (or its version
-        // unread), keeps it from ready.
+        // Only ever the program, missing or older than the file's 0.6.0 (DVB-S's entry:
+        // its own 0.7.0), or its version unread, keeps it from ready.
         if h.state != ModeState::Ready {
             let reason = h.reason.as_deref().unwrap_or_default();
             assert!(onair_program_reason(reason), "{id}: {reason}");
@@ -1925,10 +1926,11 @@ fn the_embedded_onair_handler_serves_its_modes() {
 }
 
 /// Whether `reason` is one the probe of `onair-rx` gives: missing, older than the
-/// embedded file's least version, or its version not read.
+/// embedded file's least version (or `dvbs_decode`'s own), or its version not read.
 fn onair_program_reason(reason: &str) -> bool {
     reason.starts_with("onair-rx: missing")
         || reason.contains(" is older than 0.6.0 (")
+        || reason.contains(" is older than 0.7.0 (")
         || reason.contains(": its version could not be read (")
 }
 
@@ -2057,12 +2059,15 @@ fn the_onair_dvbt_entry_maps_a_status_line() {
     assert!(names.contains(&"ZETA TEST"), "{locked}");
 }
 
-/// The `dvbs_decode` entry on `onair-rx`'s DVB-S status lines (`fixtures/onair-dvbs-status.jsonl`:
-/// two lines the program wrote on the generated carrier at 2/3 and 7/8, the unlocked line's
-/// shape, and a DVB-S2 line made by hand in the same shape). Each event passes the row's
-/// schema; the symbol rate stays an integer; the code rate is the modcod without `QPSK `; an
-/// unlocked line carries `locked` alone; a DVB-S2 line names its standard (and, a known limit, reads locked).
-/// The entry gives no packets, and the row is passed over unless named.
+/// The `dvbs_decode` entry on `onair-rx` 0.7.0's DVB-S status lines
+/// (`fixtures/onair-dvbs-status.jsonl`, each run with the entry's `--standard dvbs`: the
+/// first locked line on the generated carrier at 2/3 and at 7/8, the line on 2 s of
+/// silence, and the line on `onair-gen`'s DVB-S2 carrier, GSE in QPSK 2/3 at 2.279 Msym/s).
+/// Each event passes the row's schema; the symbol rate and the offset stay integers; the
+/// code rate is the program's own; an unlocked line carries `locked` alone; a DVB-S2
+/// carrier does not lock. The entry passes the hint, serves its transport stream on
+/// `$ts_port`, gives no packets, and holds `onair-rx` to 0.7.0 alone. The row is passed
+/// over unless named.
 #[test]
 fn the_onair_dvbs_entry_maps_a_status_line() {
     let mut reg = ModeRegistry::load(&stages(), None);
@@ -2074,13 +2079,42 @@ fn the_onair_dvbs_entry_maps_a_status_line() {
         "{:?}",
         block.args
     );
+    let after = |flag: &str| {
+        let i = block.args.iter().position(|a| a == flag).expect(flag);
+        block.args[i + 1].clone()
+    };
+    assert_eq!(after("--standard"), "dvbs");
+    assert_eq!(after("--ts-port"), "$ts_port");
+    let transport = block.transport.as_ref().expect("the transport declaration");
+    assert_eq!(
+        serde_json::to_value(transport).unwrap(),
+        serde_json::json!({"via": "tcp", "port": "$ts_port", "container": "mpegts"})
+    );
+    // The entry's own least version; the file's stays 0.6.0 for every other entry.
+    assert_eq!(block.version.as_ref().unwrap().min, "0.7.0");
+    assert_eq!(
+        reg.program_block("dvbt_decode", "onair")
+            .unwrap()
+            .version
+            .unwrap()
+            .min,
+        "0.6.0"
+    );
     let fields = block.output.fields.expect("the entry's field map");
     assert_eq!(
         fields.keys().map(String::as_str).collect::<Vec<_>>(),
         [
             "code_rate",
             "esno_db",
+            "inverted",
             "locked",
+            "mer_db",
+            "offset_hz",
+            "roll_off",
+            "roll_off_source",
+            "rs_clean",
+            "rs_corrected",
+            "rs_failed",
             "standard",
             "symbol_rate_baud"
         ]
@@ -2102,9 +2136,17 @@ fn the_onair_dvbs_entry_maps_a_status_line() {
     assert_eq!(a["code_rate"], "2/3");
     assert_eq!(b["code_rate"], "7/8");
     assert_eq!(a["esno_db"], 19.9);
-    // An integer stays one: not 1000000.0.
+    assert_eq!(a["mer_db"], 19.9);
+    assert_eq!(a["roll_off"], 0.35);
+    assert_eq!(a["roll_off_source"], "measured");
+    assert_eq!(a["inverted"], false);
+    assert_eq!(a["rs_clean"], 108);
+    assert_eq!(a["rs_failed"], 0);
+    // An integer stays one: not 1000000.0, and a negative offset stays whole.
     assert!(a["symbol_rate_baud"].is_u64(), "{a}");
     assert_eq!(a["symbol_rate_baud"], 1_000_000);
+    assert!(a["offset_hz"].is_i64(), "{a}");
+    assert_eq!(a["offset_hz"], -8);
     assert_eq!(
         unlocked,
         &serde_json::json!({"locked": false}),
@@ -2114,19 +2156,14 @@ fn the_onair_dvbs_entry_maps_a_status_line() {
     let template = &reg.get("dvbs_decode").unwrap().row.event.summary;
     let fill = zeta_core::modes::summary::fill;
     assert_eq!(fill(template, unlocked), "locked false");
-    assert!(
-        fill(template, a).ends_with("Bd 1000000"),
-        "{}",
-        fill(template, a)
+    assert_eq!(
+        fill(template, a),
+        "locked true · dvbs 2/3 Bd 1000000 MER 19.9"
     );
-    // The known limit: identify's proof is the boolean `locked` and the handler map cannot
-    // tie it to `standard`, so a DVB-S2 carrier reads `locked: true` and proves the row in
-    // identify. Plan 57 Tasks 4 and 5 fix it (the wrapper's `--standard dvbs` hint, passed in
-    // the entry's `args`). The fixture's DVB-S2 line is hand-made, so this assertion must be
-    // changed by hand then.
-    assert_eq!(s2["locked"], true);
-    assert_eq!(s2["standard"], "dvbs2");
-    assert!(s2["symbol_rate_baud"].is_u64(), "{s2}");
+    // With the entry's `--standard dvbs` a DVB-S2 carrier does not lock: the program skips
+    // the DVB-S2 frame hunt, and its line is an unlocked one. Without the hint the same
+    // carrier read `locked: true`, `standard: dvbs2` (plan 57, Phase A).
+    assert_eq!(s2, &serde_json::json!({"locked": false}));
     // The row is offered only when named, and has no decoder of its own.
     let row = &reg.get("dvbs_decode").unwrap().row;
     assert!(row.identify.when_named);

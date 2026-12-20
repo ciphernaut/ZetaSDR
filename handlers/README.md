@@ -472,7 +472,10 @@ files, one case each, not a capture:
 
 - `onair.json` runs OnAir's receivers through `onair-rx` 0.6.0, a program the operator installs.
 - It names 0.6.0 as its least version. `ism_decode`'s entry runs the `sensors`
-  mode, which 0.6.0 added. The file's floor follows the newest mode or flag any entry uses.
+  mode, which 0.6.0 added. The file's floor follows the newest mode or flag most entries use.
+- `dvbs_decode`'s entry names 0.7.0 as its own least version
+  ([an entry's `version`](#an-entrys-version)). It passes `--standard dvbs` and `--ts-port`,
+  which 0.7.0 added. With 0.6.0 that entry alone is `unavailable`.
 - An older one is `unavailable` (`onair-rx 0.4.0 is older than 0.6.0 (...)`), and so is one that
   does not know `--version`.
 - An entry has no notes field. [Run a second decoder beside a job](../docs/how-to/run-a-second-decoder.md)
@@ -480,7 +483,7 @@ files, one case each, not a capture:
   decoder, and what it was measured to cost.
 - [Decode the modes only OnAir runs](../docs/how-to/decode-modes-only-onair-runs.md) gives the
   twelve mode rows only OnAir decodes, with no row decoder behind them. Eleven write packets;
-  `dvbs_decode` does not.
+  `dvbs_decode` does not. It gives its transport stream instead, as `dvbt_decode`'s entry does.
 
 ## The embedded `intercept.json`
 

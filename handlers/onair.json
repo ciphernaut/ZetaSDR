@@ -665,10 +665,13 @@
       }
     },
     "dvbs_decode": {
+      "version": { "min": "0.7.0" },
       "args": [
         "--mode", "dvbs", "--rate", "$rate_hz", "--format", "cs16",
-        "--freq", "$center_hz", "--width", "$bandwidth_hz"
+        "--freq", "$center_hz", "--width", "$bandwidth_hz", "--standard", "dvbs",
+        "--ts-port", "$ts_port"
       ],
+      "transport": { "via": "tcp", "port": "$ts_port", "container": "mpegts" },
       "input": { "stream": "iq", "format": "cs16", "rate_hz": 10000000, "via": "stdin" },
       "output": {
         "via": "stdout",
@@ -677,8 +680,16 @@
           "locked": "/locked",
           "standard": "/standard",
           "symbol_rate_baud": "/symbol_rate",
-          "code_rate": { "pointers": ["/modcod"], "trim": "QPSK " },
-          "esno_db": "/snr_db"
+          "code_rate": "/code_rate",
+          "esno_db": "/snr_db",
+          "mer_db": "/mer_db",
+          "roll_off": "/roll_off",
+          "roll_off_source": "/roll_off_source",
+          "offset_hz": "/offset_hz",
+          "inverted": "/inverted",
+          "rs_clean": "/rs_clean",
+          "rs_corrected": "/rs_corrected",
+          "rs_failed": "/rs_failed"
         }
       }
     },
