@@ -289,8 +289,13 @@ async fn a_node_without_a_modes_dir_lists_only_the_embedded_rows() {
             true => ModeState::Ready,
             false => ModeState::Unavailable,
         };
-        assert_eq!(m.state, want, "{}", m.row.id.0);
         assert_eq!(m.file, format!("modes/{}.json", m.row.id.0));
+        // SatDump's rows ask the program its version as the node opens, so their state
+        // is the host's: ready with SatDump installed, unavailable without it.
+        if ["apt_decode", "lrpt_decode"].contains(&m.row.id.0.as_str()) {
+            continue;
+        }
+        assert_eq!(m.state, want, "{}", m.row.id.0);
     }
 }
 

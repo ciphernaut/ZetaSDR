@@ -3766,6 +3766,8 @@ fn modes_list_prints_the_embedded_rows() {
     cmd.env("ZETA_HANDLER_DUMP1090", fake_dump1090());
     cmd.env("ZETA_HANDLER_RTL_433", fake_lines());
     cmd.env("ZETA_HANDLER_RTLAMR", fake_lines());
+    // SatDump's rows ask its version, which no fake here answers: pinned missing.
+    cmd.env("ZETA_HANDLER_SATDUMP", "/nonexistent/zeta-test/satdump");
     for var in SONDE_HANDLERS
         .iter()
         .chain(&AIRCRAFT_LINK_HANDLERS)
@@ -3828,8 +3830,11 @@ fn modes_list_prints_the_embedded_rows() {
             "zwave_decode"
         ]
     );
-    // The rows with no decoder of their own wait for a wrapper, pinned missing here.
+    // The rows with no decoder of their own wait for a wrapper, pinned missing here, and
+    // so do SatDump's two.
     let only_a_handler = [
+        "apt_decode",
+        "lrpt_decode",
         "ble_decode",
         "dsc_decode",
         "lorawan_decode",
