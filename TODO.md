@@ -958,6 +958,12 @@ the rows' notes. What is left:
   exit cancels the job at once and the consumer is cut off mid-buffer. No shipped SatDump row
   has a downstream edge; a `graph put` of one shows it. The fix is to drain when a program has
   a downstream edge, not only on a leaseless job or a declared finish.
+- **`apt_decode` needs the network at its start.** SatDump's `noaa_apt` pipeline downloads its
+  orbit data when none is cached, and each run starts from an empty home. With the server not
+  answering (2026-12-20) SatDump got no further than the download, and after 30 s `zeta modes check apt_decode --strict`
+  failed with `exited with signal 15`; `lrpt_decode` passed the same night. A node with no route
+  out cannot run the row. Give the launcher's config copy a setting that skips the download, or
+  a cached orbit file, and make the failure say what it waited for.
 - **The LRPT composites.** SatDump 1.2.2 segfaults while making the false-colour composites when
   no TLE is cached (2026-12-15). The rows' launcher gives SatDump a config copy with automatic
   product processing off, so the job stores the channel pictures and no composites. A row that
