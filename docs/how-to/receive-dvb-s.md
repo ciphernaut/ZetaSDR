@@ -33,15 +33,18 @@ One job locks to the carrier nearest the centre of its band. The row runs only w
 | `symbol_rate_baud` | the carrier's symbol rate, an integer, to 1 ksym/s |
 | `code_rate` | the inner code's rate, such as `2/3` |
 | `esno_db` | Es/N0 measured from the symbols |
-| `mer_db` | the modulation error ratio; OnAir gives the same value as `esno_db` |
+| `mer_db` | a copy of `esno_db`: OnAir measures no MER of its own |
 | `roll_off` | the filter's roll-off, such as `0.35` |
-| `roll_off_source` | `measured` from the spectrum, or `assumed` (OnAir's 0.35, under 15 dB) |
+| `roll_off_source` | `measured` from the spectrum, or `assumed`: OnAir's default 0.35, used when the carrier is under 15 dB above the noise |
 | `offset_hz` | the carrier's offset from the job's centre, an integer |
 | `inverted` | the spectrum is inverted |
-| `rs_clean`, `rs_corrected`, `rs_failed` | transport packets through the Reed-Solomon decoder since the receiver started |
+| `rs_clean`, `rs_corrected`, `rs_failed` | transport packets through the Reed-Solomon decoder since the decoder last started (a relock can start them again) |
 
-An event comes at first lock, when a field changes and at least every 2 s. An unlocked event
-carries `locked` alone. A climbing `rs_failed` is reception too weak for the code rate.
+An event comes at first lock (or after 2 s), then when `locked`, `standard`, `symbol_rate_baud` or
+`code_rate` changes, and at least every 2 s. The measurements make no event of their own: each
+rides on the next one. They are `esno_db`, `mer_db`, `roll_off` and its source, `offset_hz`,
+`inverted` and the Reed-Solomon counts. An unlocked event carries `locked` alone. A climbing `rs_failed` is
+reception too weak for the code rate.
 
 The job also gives the carrier's transport stream to the node. Its context then lists the
 services in `ts.services`, and its event stream carries a `services` event.

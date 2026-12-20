@@ -9,7 +9,8 @@
   needs `onair-rx` 0.7.0, while its other 28 entries keep 0.6.0.
 - A new mode row `dvbs_decode` locks on a first-generation DVB-S carrier and reports what it
   measures, through OnAir's receiver in the `onair-rx` handler (0.7.0): `locked`, `standard`,
-  `symbol_rate_baud` and `offset_hz` (integers), `code_rate`, `esno_db`, `mer_db`, `roll_off`
+  `symbol_rate_baud` and `offset_hz` (integers), `code_rate`, `esno_db`, `mer_db` (a copy of
+  `esno_db`: OnAir measures no MER of its own), `roll_off`
   with `roll_off_source`, `inverted`, and the Reed-Solomon counts `rs_clean`, `rs_corrected`
   and `rs_failed`. It gives the carrier's transport stream to the node, so the job lists the
   carrier's services and `job_attach` of `service` decodes one, picture and sound, as for DVB-T.

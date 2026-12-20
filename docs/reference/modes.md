@@ -163,11 +163,13 @@ A first-generation DVB-S carrier (ETSI EN 300 421, QPSK) on a dish's intermediat
 
 One job locks to the carrier nearest the centre of its band, reports what it measures and gives its transport stream to the node (`needs: ["ts"]`). The job then lists the carrier's services, and `job_attach` of `service` decodes one, picture and sound, as for DVB-T. It writes no packets. The row `dvbs_ip_decode` runs the same program for the IP datagrams a carrier holds.
 
-An event comes at first lock (or after 2 s), then when a member changes and at least every 2 s. `locked` says the error correction delivers. The entry passes `--standard dvbs`, so the receiver looks for DVB-S alone: a DVB-S2 carrier does not lock, and its events read `locked` false. While locked, `standard` is `dvbs`.
+An event comes at first lock (or after 2 s), then when `locked`, `standard`, `symbol_rate_baud` or `code_rate` changes, and at least every 2 s. `locked` says the error correction delivers. The entry passes `--standard dvbs`, so the receiver looks for DVB-S alone: a DVB-S2 carrier does not lock, and its events read `locked` false. While locked, `standard` is `dvbs`.
 
-`symbol_rate_baud` is in symbols a second, to 1 ksym/s. `code_rate` is the inner code's rate, `2/3` for example. `esno_db` is Es/N0 from the symbols, and `mer_db` the modulation error ratio. OnAir gives the same value for both.
+`symbol_rate_baud` is in symbols a second, to 1 ksym/s. `code_rate` is the inner code's rate, `2/3` for example. `esno_db` is Es/N0 from the symbols. `mer_db` is a copy of it: OnAir measures no MER of its own.
 
-`roll_off` is the filter's roll-off, and `roll_off_source` says where it came from. `measured` is read from the spectrum. `assumed` is OnAir's default of 0.35, used when the carrier is under 15 dB above the noise. `offset_hz` is the carrier's offset from the job's centre, an integer, and `inverted` says the spectrum is inverted. `rs_clean`, `rs_corrected` and `rs_failed` count the transport packets through the Reed-Solomon decoder since the receiver last started: clean, corrected, and beyond correction. An unlocked event carries `locked` alone.
+`roll_off` is the filter's roll-off, and `roll_off_source` says where it came from. `measured` is read from the spectrum. `assumed` is OnAir's default of 0.35, used when the carrier is under 15 dB above the noise. `offset_hz` is the carrier's offset from the job's centre, an integer, and `inverted` says the spectrum is inverted. `rs_clean`, `rs_corrected` and `rs_failed` count transport packets through the Reed-Solomon decoder: clean, corrected, and beyond correction. They count since the decoder last started (a relock can start them again).
+
+None of these measurements, nor `esno_db` and `mer_db`, makes an event of its own: each rides on the next one. An unlocked event carries `locked` alone.
 
 The job's band is passed to the wrapper as `--width`, and what lies outside it is filtered off before the receiver. The carrier must lie inside the band. The handler takes 10 MHz of IQ, so a carrier is bounded at about 5.7 Msym/s.
 

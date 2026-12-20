@@ -472,7 +472,7 @@ files, one case each, not a capture:
 
 - `onair.json` runs OnAir's receivers through `onair-rx` 0.6.0, a program the operator installs.
 - It names 0.6.0 as its least version. `ism_decode`'s entry runs the `sensors`
-  mode, which 0.6.0 added. The file's floor follows the newest mode or flag most entries use.
+  mode, which 0.6.0 added. The file's floor is what any entry without a least version of its own needs.
 - `dvbs_decode`'s entry names 0.7.0 as its own least version
   ([an entry's `version`](#an-entrys-version)). It passes `--standard dvbs` and `--ts-port`,
   which 0.7.0 added. With 0.6.0 that entry alone is `unavailable`.

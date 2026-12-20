@@ -2158,11 +2158,13 @@ fn the_onair_dvbs_entry_maps_a_status_line() {
     assert_eq!(fill(template, unlocked), "locked false");
     assert_eq!(
         fill(template, a),
-        "locked true · dvbs 2/3 Bd 1000000 MER 19.9"
+        "locked true · dvbs 2/3 Bd 1000000 Es/N0 19.9"
     );
     // With the entry's `--standard dvbs` a DVB-S2 carrier does not lock: the program skips
     // the DVB-S2 frame hunt, and its line is an unlocked one. Without the hint the same
-    // carrier read `locked: true`, `standard: dvbs2` (plan 57, Phase A).
+    // carrier read `locked: true`, `standard: dvbs2` (plan 57, Phase A). The real guard is
+    // the assertion above that the entry's args carry `--standard dvbs`; this recorded line
+    // only shows the shape the row then sees, the same as the unlocked one.
     assert_eq!(s2, &serde_json::json!({"locked": false}));
     // The row is offered only when named, and has no decoder of its own.
     let row = &reg.get("dvbs_decode").unwrap().row;

@@ -28,6 +28,7 @@ Found while planning, each read in the code or run on the build host:
 
 - Phase A accepts that a DVB-S2 carrier reads `locked: true` and proves the row in identify, because identify's proof is a boolean and a handler map cannot tie it to `standard`. Review Focus 3 and Task 2's identify ruling are met in the events only.
 - The fix is Task 4's `--standard dvbs` hint, and Task 5 passes it in the entry's `args`. After that a DVB-S2 carrier no longer locks on this row, so UAT 57.4, the how-to's section on `standard` and the pinned test in `crates/zeta-core/tests/modes.rs` change with it.
+- Phase B gives up Review Focus 3's "a DVB-S2 carrier is said to be one" for an honest identify: with the hint a DVB-S2 carrier reads as no carrier on this row (`locked: false` and nothing else), so it never proves the row. Naming a DVB-S2 carrier is left to `dvbs2_measure` (Phase C).
 
 ## Global Constraints
 
@@ -122,7 +123,7 @@ Found while planning, each read in the code or run on the build host:
 
 ---
 
-## Phase B: the transport stream (needs `onair-rx` 0.7.0)
+## Phase B: the transport stream (needs `onair-rx` 0.7.0; built 2026-12-20)
 
 ### Task 4: `onair-rx` 0.7.0 gives a DVB-S transport stream and the rest of the measurement
 
@@ -169,4 +170,5 @@ Found while planning, each read in the code or run on the build host:
 - Task 4 before Task 5. Phase B lands only with `onair-rx` 0.7.0 built on the build host and the strict check reading `ok` through it.
 - One review per task, a whole-branch review, one fix wave, then the scoped gates, `scripts/public-check.sh` and `scripts/check-doc-links.sh`.
 - The controller does not merge or deploy this plan's branch: the operator's word of 2026-12-20 covered cleanup round 8. The report says what a deploy needs (for Phase B, `onair-rx` 0.7.0 installed for the node's account).
+- `onair-rx` 0.7.0 must be published before this branch reaches the public export: the install link and the `older than 0.7.0` reason point at the public repository. It must be installed for the node's account before a deploy, or `dvbs_decode` alone reads unavailable.
 - **Rollback:** a new row and a new handler entry. An older binary has neither, so stop `dvbs_decode` jobs before rolling back past it.
