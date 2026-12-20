@@ -3813,7 +3813,10 @@ fn an_entry_older_than_its_own_least_version_is_unavailable_alone() {
     let mut reg = with_handler_files(&[("onair.json", &onair(&program))]);
     let lines = zeta_core::modes::handlers::probe_handler_files(&mut reg);
     assert!(
-        lines.iter().all(|l| !l.contains("is older than")),
+        // (the host's other programs may be older than their files ask: only this one)
+        lines
+            .iter()
+            .all(|l| !(l.contains("onair-rx") && l.contains("is older than"))),
         "{lines:?}"
     );
     for id in ["dvbs_decode", "dvbt_decode"] {
