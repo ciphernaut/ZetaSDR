@@ -2065,7 +2065,7 @@ async fn parent_and_rider(node: &Node) -> (JobId, JobId) {
     h::own_goes_missing(node);
     let parent = start_adsb(node, None).await;
     assert_eq!(record_handler(node, &parent).as_deref(), Some(h::ALT));
-    node.modes_reload().await.unwrap();
+    h::own_comes_back(node);
     let rider = attach_packet_rider(node, &parent).await;
     assert!(packet_event(node, &rider, "echo", 5000).await.is_some());
     (parent, rider)

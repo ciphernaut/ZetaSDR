@@ -1268,6 +1268,8 @@ async fn a_member_whose_handler_is_gone_refuses_the_whole_retune() {
     let (node, radio, _) = group_node(dir.path(), false).await;
     let (first, sib) = pair(&node).await;
     h::alt_program_goes_missing(&node, dir.path()).await;
+    // (that probe also looked for the row's own program, which a host may lack)
+    h::own_comes_back(&node);
     let tunes = radio.tunes();
     assert_eq!(
         retune_to(&node, &first, THERE, &[]).await,

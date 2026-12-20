@@ -611,6 +611,16 @@ pub mod handlers {
         node.modes_handle().set(Arc::new(reg));
     }
 
+    /// The row's own handler ready again on the running `node`, whatever the host has:
+    /// a reload would probe for the real program, which a host may lack. The stand-in
+    /// stage runs no program, so the path names none.
+    pub fn own_comes_back(node: &Node) {
+        let mut reg = (*node.modes()).clone();
+        let program = PathBuf::from("/nonexistent/zeta-test/dump1090");
+        reg.set_handler_program(MODE, OWN, Some(program), None);
+        node.modes_handle().set(Arc::new(reg));
+    }
+
     /// Stands in for `external_decode`: it emits nothing on its events and ends when
     /// cancelled. A job run by the handler `packets_for` names gets a packet output too,
     /// on which it publishes one `user0` packet every 20 ms. Each run's packet is a byte
